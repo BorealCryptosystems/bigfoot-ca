@@ -1,0 +1,65 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package capability
+
+import (
+	"testing"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
+)
+
+func TestSLHProfileNamesAreExactAndProviderIsCheckedLater(t *testing.T) {
+	for _, profile := range slhdsa.Profiles() {
+		name := profile.String()
+		if !IsSLH(name) || CheckX509Profile(name, "softkms") != nil ||
+			CheckX509Profile(name, "candidate-kms") != nil {
+			t.Fatalf("RFC 9909 profile %s was excluded before signer binding", name)
+		}
+	}
+	for _, name := range []string{"SLH-DSA-SHA2-128s ", "slh-dsa-sha2-128s", "SLH-DSA-SHA2-128x"} {
+		if IsSLH(name) || CheckX509Profile(name, "softkms") == nil {
+			t.Fatalf("unknown SLH profile %q accepted", name)
+		}
+	}
+}
+
+func TestSLHCapabilityMatrixDistinguishesLocalAndExternalProviders(t *testing.T) {
+	entries := make(map[string]Entry)
+	for _, entry := range Current().Entries {
+		if IsSLH(entry.Algorithm) {
+			entries[entry.Algorithm+"/"+entry.Operation+"/"+entry.Provider] = entry
+		}
+	}
+	if len(entries) != len(slhdsa.Profiles())*20 {
+		t.Fatalf("SLH matrix has %d entries, want %d",
+			len(entries), len(slhdsa.Profiles())*20)
+	}
+	for _, profile := range slhdsa.Profiles() {
+		name := profile.String()
+		for _, operation := range []string{
+			"key.generate", "sign", "verify", "x509.issue",
+			"x509.renew", "x509.rekey", "x509.revoke",
+		} {
+			entry, ok := entries[name+"/"+operation+"/softkms"]
+			if !ok || entry.Status != Available || entry.MinimumGo != "1.26" {
+				t.Fatalf("local %s %s capability = %+v", name, operation, entry)
+			}
+		}
+		for _, operation := range []string{"acme.issue", "ssh.issue", "tls.identity"} {
+			entry, ok := entries[name+"/"+operation+"/softkms"]
+			if !ok || entry.Status != Unavailable {
+				t.Fatalf("unqualified %s %s capability = %+v", name, operation, entry)
+			}
+		}
+		for _, provider := range []string{
+			"cloudkms", "awskms", "azurekms", "pkcs11", "yubikey",
+			"tpmkms", "sshagentkms", "capi", "mackms", "kms",
+		} {
+			entry, ok := entries[name+"/x509.issue/"+provider]
+			if !ok || entry.Status != NotVerified || entry.Reason != SLHProviderReason {
+				t.Fatalf("external %s %s capability = %+v", name, provider, entry)
+			}
+		}
+	}
+}

@@ -1,0 +1,49 @@
+name: Build matrix
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            go: '1.27.4'
+            profile: pqc
+          - os: windows-2025
+            go: '1.27.4'
+            profile: pqc
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: '0'
+      GOAUTH: 'off'
+      GOENV: 'off'
+      GOFLAGS: ''
+      GOINSECURE: ''
+      GOVCS: '*:off'
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GONOPROXY: 'github.com/BorealCryptosystems/bigfoot-ca/*'
+      GONOSUMDB: 'github.com/BorealCryptosystems/bigfoot-ca/*'
+      GOPROXY: https://proxy.golang.org
+      GOPRIVATE: 'github.com/BorealCryptosystems/bigfoot-ca/*'
+      GOSUMDB: sum.golang.org
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install exact Go version
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: Build and inspect the four modules
+        run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"

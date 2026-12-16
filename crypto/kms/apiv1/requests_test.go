@@ -1,0 +1,76 @@
+package apiv1
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestProtectionLevel_String(t *testing.T) {
+	tests := []struct {
+		name string
+		p    ProtectionLevel
+		want string
+	}{
+		{"unspecified", UnspecifiedProtectionLevel, "unspecified"},
+		{"software", Software, "software"},
+		{"hsm", HSM, "hsm"},
+		{"unknown", ProtectionLevel(100), "unknown(100)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.p.String(); got != tt.want {
+				t.Errorf("ProtectionLevel.String() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSignatureAlgorithm_String(t *testing.T) {
+	tests := []struct {
+		name string
+		s    SignatureAlgorithm
+		want string
+	}{
+		{"UnspecifiedSignAlgorithm", UnspecifiedSignAlgorithm, "unspecified"},
+		{"SHA256WithRSA", SHA256WithRSA, "SHA256-RSA"},
+		{"SHA384WithRSA", SHA384WithRSA, "SHA384-RSA"},
+		{"SHA512WithRSA", SHA512WithRSA, "SHA512-RSA"},
+		{"SHA256WithRSAPSS", SHA256WithRSAPSS, "SHA256-RSAPSS"},
+		{"SHA384WithRSAPSS", SHA384WithRSAPSS, "SHA384-RSAPSS"},
+		{"SHA512WithRSAPSS", SHA512WithRSAPSS, "SHA512-RSAPSS"},
+		{"ECDSAWithSHA256", ECDSAWithSHA256, "ECDSA-SHA256"},
+		{"ECDSAWithSHA384", ECDSAWithSHA384, "ECDSA-SHA384"},
+		{"ECDSAWithSHA512", ECDSAWithSHA512, "ECDSA-SHA512"},
+		{"PureEd25519", PureEd25519, "Ed25519"},
+		{"MLDSA44", MLDSA44, "ML-DSA-44"},
+		{"MLDSA65", MLDSA65, "ML-DSA-65"},
+		{"MLDSA87", MLDSA87, "ML-DSA-87"},
+		{"unknown", SignatureAlgorithm(100), "unknown(100)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.s.String(); got != tt.want {
+				t.Errorf("SignatureAlgorithm.String() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewAttestSignerContext(t *testing.T) {
+	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	ctx := NewAttestSignerContext(t.Context(), signer)
+	got, ok := AttestSignerFromContext(ctx)
+	assert.Equal(t, signer, got)
+	assert.True(t, ok)
+
+	got, ok = AttestSignerFromContext(t.Context())
+	assert.Nil(t, got)
+	assert.False(t, ok)
+}

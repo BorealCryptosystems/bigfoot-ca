@@ -1,0 +1,12 @@
+# Local agent instructions and working state are not release artifacts.
+**/AGENTS.md
+**/CLAUDE.md
+**/agents.md
+**/claude.md
+
+# Local build and editor output.
+*.exe
+*.test
+*.out
+.vscode/
+.idea/

@@ -1,0 +1,54 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package mirror
+
+import (
+	"bytes"
+
+	"go.etcd.io/bbolt"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+)
+
+// SignSubtree signs a verified historical subtree of an already mirrored
+// checkpoint. Pending entries and unpublished roots are never eligible.
+func (r *Replica) SignSubtree(reference checkpoint.State,
+	referenceSignature cosign.Signature, start, end uint64,
+	subtree merkle.Hash, proof []merkle.Hash,
+) (cosign.Signature, error) {
+	if r == nil || r.state == nil || r.log == nil || r.signer == nil ||
+		reference.Origin != r.origin || reference.Validate() != nil ||
+		!merkle.ValidSubtree(start, end) || start == end ||
+		end > reference.Size || len(proof) > 63 ||
+		referenceSignature.Name != r.signer.PublicName() ||
+		cosign.Verify(r.signer.Public(), referenceSignature, r.origin,
+			0, reference.Size, reference.Root) != nil ||
+		!merkle.VerifyConsistency(reference.Size, start, end, proof,
+			subtree, reference.Root) {
+		return cosign.Signature{}, ErrReplica
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current, err := r.State()
+	if err != nil || reference.Size > current.Size {
+		return cosign.Signature{}, ErrReplica
+	}
+	err = r.state.View(func(tx *bbolt.Tx) error {
+		key := sizeKey(reference.Size)
+		if !bytes.Equal(tx.Bucket(checkpointsBucket).Get(key[:]), reference.Root[:]) {
+			return ErrReplica
+		}
+		return nil
+	})
+	if err != nil {
+		return cosign.Signature{}, err
+	}
+	actual, err := r.log.RangeHash(start, end)
+	if err != nil || actual != subtree {
+		return cosign.Signature{}, ErrReplica
+	}
+	return r.signer.Sign(r.origin, 0, start, end, subtree)
+}

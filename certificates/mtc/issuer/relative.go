@@ -1,0 +1,107 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package issuer
+
+import (
+	"bytes"
+	"context"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+)
+
+// AllocateLandmark records a published tree boundary. It uses the exact
+// notAfter of every newly covered certificate entry, so the configured
+// lifetime is a minimum allocation horizon rather than an unchecked claim.
+func (issuer *Issuer) AllocateLandmark(now time.Time,
+	cadence, maxLifetime time.Duration,
+) (ledger.Landmark, error) {
+	if issuer == nil {
+		return ledger.Landmark{}, ErrInvalid
+	}
+	return issuer.journal.AllocateLandmark(now, cadence, maxLifetime,
+		certificate.EntryExpiry)
+}
+
+// CompleteLandmarkRelative creates the optional compact form for the first
+// landmark covering this already authorized request. The standalone form is
+// completed and validated first; its durable TBS and log entry are reused.
+// A missing landmark returns ErrPending without an implicit format change.
+func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
+	requestID [32]byte, now time.Time,
+) ([]byte, error) {
+	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
+		return nil, ErrInvalid
+	}
+	if _, err := issuer.Complete(ctx, requestID, now); err != nil {
+		return nil, err
+	}
+	index, tbs, err := issuer.journal.IssuancePayload(requestID)
+	if err != nil {
+		return nil, err
+	}
+	landmark, err := issuer.journal.FirstLandmarkAfter(index)
+	if err != nil {
+		return nil, ErrPending
+	}
+	if landmark.Expires < now.Unix() {
+		return nil, ErrPending
+	}
+	previous, current, err := issuer.journal.LandmarkPair(landmark.Number)
+	if err != nil || current != landmark {
+		return nil, ErrInvalid
+	}
+	left, right, err := merkle.Cover(previous.Size, current.Size)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	selected := left
+	if index >= selected.End {
+		selected = right
+	}
+	if index < selected.Start || index >= selected.End {
+		return nil, ErrInvalid
+	}
+	entry, err := issuer.journal.Entry(index)
+	if err != nil {
+		return nil, err
+	}
+	expected, err := certificate.EntryFromTBS(tbs, nil)
+	if err != nil || !bytes.Equal(expected, entry) {
+		return nil, ErrInvalid
+	}
+	hash, err := issuer.journal.RangeHash(selected.Start, selected.End)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := issuer.journal.InclusionProof(selected.Start,
+		selected.End, index)
+	if err != nil || !merkle.VerifyInclusion(selected.Start, selected.End,
+		index, merkle.LeafHash(entry), proof, hash) {
+		return nil, ErrInvalid
+	}
+	return certificate.Assemble(tbs, merkle.Proof{
+		Subtree: selected, Inclusion: proof,
+	}, issuer.trust.Limits)
+}
+
+// LandmarkNumberForRequest identifies the first allocated landmark covering
+// one durable issuance. It is used to describe, not authorize, the alternate
+// certificate. The completion path verifies that landmark independently.
+func (issuer *Issuer) LandmarkNumberForRequest(requestID [32]byte) (uint64, error) {
+	if issuer == nil || requestID == [32]byte{} {
+		return 0, ErrInvalid
+	}
+	index, _, err := issuer.journal.IssuancePayload(requestID)
+	if err != nil {
+		return 0, err
+	}
+	landmark, err := issuer.journal.FirstLandmarkAfter(index)
+	if err != nil {
+		return 0, ErrPending
+	}
+	return landmark.Number, nil
+}

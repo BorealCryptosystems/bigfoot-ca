@@ -1,0 +1,44 @@
+# Executable names
+
+The Bigfoot CA source modules build two applications:
+
+| Source package | Executable | Package name |
+| --- | --- | --- |
+| `certificates/cmd/bigfoot-ca` | `bigfoot-ca` | `bigfoot-ca` |
+| `cli/cmd/bigfoot` | `bigfoot` | `bigfoot-cli` |
+
+Build from the relevant module with `go build ./cmd/bigfoot-ca` or
+`go build ./cmd/bigfoot`. `go install` uses the same executable names; Windows
+adds `.exe`. Existing invocations of `step-ca` and `step` must be updated to
+`bigfoot-ca` and `bigfoot` respectively. The service unit is named
+`bigfoot-ca.service`. No alias for the old command names is installed.
+The Docker image installs the bundled KMS helper as `bigfoot-kms-plugin`,
+and the CLI searches for plugin executables with the `bigfoot-` prefix.
+
+The default profile directory is `~/.bigfoot`, selected by `BIGFOOTPATH`.
+The packaged service uses `/etc/bigfoot-ca` and the `bigfoot` system account.
+The command does not discover or migrate the upstream `~/.step` or
+`/etc/step-ca` data. Keep the two products' data in separate directories.
+
+The Docker initializer uses `DOCKER_BIGFOOT_INIT_*`, and Bigfoot CLI
+configuration variables use `BIGFOOT_*` instead of their upstream `STEP_*`
+names; diagnostic output uses `BIGFOOTDEBUG` instead of `STEPDEBUG`. New CAs
+use `bigfoot` as the default super-admin subject unless `--admin-subject` is
+provided. Existing provisioner policies that refer to `step` must be reviewed
+before migrating an old `ca.json` into the admin database. Update deployment
+manifests explicitly. Historical changelogs remain attribution or reference material.
+
+Protocol identifiers such as the ACME attestation format `step`, the JWT
+issuer `step-ca-client/1.0`, and legacy SSH template keys are kept for wire
+compatibility. They are not executable names or configuration search paths.
+
+`bigfoot ca init --helm` generates values for the bundled
+`charts/bigfoot-ca` Helm chart. Build and load the `bigfoot-ca` and
+`bigfoot-ca-bootstrap` images from this repository, then set their image names
+and tags in the values before installing. The GoReleaser configurations for
+both applications retain local Bigfoot builds and disable external releases
+and Cosign signing. Local nFPM package signatures remain configured and
+require an operator-provided GPG key. The release configurations have no
+upstream package, bucket, WinGet or Scoop destination. A future release
+pipeline requires an explicitly configured Bigfoot destination and signing
+policy, with qualification before use.

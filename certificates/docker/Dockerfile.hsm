@@ -1,0 +1,39 @@
+FROM golang:trixie AS builder
+
+WORKDIR /src
+COPY . .
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc pkgconf libpcsclite-dev make
+ENV GOTOOLCHAIN=go1.27.4
+RUN cd certificates && CGO_ENABLED=1 go build -o bin/bigfoot-ca ./cmd/bigfoot-ca
+RUN cd cli && CGO_ENABLED=0 go build -o bin/bigfoot ./cmd/bigfoot
+
+FROM smallstep/step-kms-plugin:trixie AS kms
+
+FROM debian:trixie
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash ca-certificates curl jq libcap2-bin opensc opensc-pkcs11 \
+        pcscd gnutls-bin libpcsclite1 p11-kit yubihsm-pkcs11 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system bigfoot \
+    && useradd --system --create-home --gid bigfoot bigfoot \
+    && mkdir -p /run/pcscd \
+    && chown bigfoot:bigfoot /run/pcscd
+
+COPY --from=builder /src/certificates/bin/bigfoot-ca /usr/local/bin/bigfoot-ca
+COPY --from=builder /src/cli/bin/bigfoot /usr/local/bin/bigfoot
+COPY --from=kms /usr/local/bin/step-kms-plugin /usr/local/bin/bigfoot-kms-plugin
+RUN setcap cap_net_bind_service=+ep /usr/local/bin/bigfoot-ca
+
+USER bigfoot
+ENV BIGFOOTPATH=/home/bigfoot
+ENV CONFIGPATH=/home/bigfoot/config/ca.json
+ENV PWDPATH=/home/bigfoot/secrets/password
+VOLUME ["/home/bigfoot"]
+STOPSIGNAL SIGTERM
+HEALTHCHECK CMD bigfoot ca health 2>/dev/null | grep "^ok" >/dev/null
+
+COPY certificates/docker/entrypoint.sh /entrypoint.sh
+ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]
+CMD ["/usr/local/bin/bigfoot-ca", "--password-file", "/home/bigfoot/secrets/password", "/home/bigfoot/config/ca.json"]

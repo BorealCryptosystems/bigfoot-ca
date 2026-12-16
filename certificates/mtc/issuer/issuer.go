@@ -1,0 +1,397 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+// Package issuer completes standalone MTC issuance from an already authorized
+// CA request. Authorization and profile policy remain owned by the authority.
+package issuer
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"errors"
+	"math/big"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+)
+
+var ErrPending = errors.New("mtc issuer: checkpoint not yet published")
+var ErrInvalid = errors.New("mtc issuer: invalid authorized request or state")
+
+// Mirror is the already-authenticated mirror service. The network adapter
+// must pin its destination, trust roots, and mTLS client identity.
+type Mirror interface {
+	LatestSignature(context.Context) (checkpoint.State, cosign.Signature, bool, error)
+	SignSubtree(context.Context, checkpoint.State, cosign.Signature,
+		uint64, uint64, merkle.Hash, []merkle.Hash) (cosign.Signature, error)
+}
+
+type Issuer struct {
+	journal *ledger.Journal
+	view    *cosign.View
+	mirror  Mirror
+	trust   certificate.Trust
+}
+
+// Origin identifies the exact CA log to which an authority binds requests.
+func (issuer *Issuer) Origin() string {
+	if issuer == nil {
+		return ""
+	}
+	state, err := issuer.journal.State()
+	if err != nil {
+		return ""
+	}
+	return state.Origin
+}
+
+// MaxCSRBytes is the configured input bound for an already parsed CSR.
+func (issuer *Issuer) MaxCSRBytes() int {
+	if issuer == nil {
+		return 0
+	}
+	return issuer.trust.Limits.MaxCSRBytes
+}
+
+// CAID returns the exact configured trust anchor identifier. Callers may use
+// it to describe an issued path, never as a substitute for validation.
+func (issuer *Issuer) CAID() []byte {
+	if issuer == nil {
+		return nil
+	}
+	return bytes.Clone(issuer.trust.CAID)
+}
+
+func (issuer *Issuer) LogNumber() uint16 {
+	if issuer == nil {
+		return 0
+	}
+	return issuer.trust.LogNumber
+}
+
+// BindACMEOrder makes an authorized ACME reservation discoverable by the
+// supervised completion loop before its entry is appended to the journal.
+func (issuer *Issuer) BindACMEOrder(ref ledger.ACMEOrderRef, maxOutstanding int) error {
+	if issuer == nil {
+		return ErrInvalid
+	}
+	return issuer.journal.BindACMEOrder(ref, maxOutstanding)
+}
+
+// ACMEOrdersAfter pages over durable ACME bindings without loading all orders.
+func (issuer *Issuer) ACMEOrdersAfter(after [32]byte, limit int) ([]ledger.ACMEOrderRef, error) {
+	if issuer == nil {
+		return nil, ErrInvalid
+	}
+	return issuer.journal.ACMEOrdersAfter(after, limit)
+}
+
+// ACMEOrderSubmitted reports whether the exact authorized entry and payload
+// were committed; a ready reservation without append remains client-retryable.
+func (issuer *Issuer) ACMEOrderSubmitted(requestID [32]byte) (bool, error) {
+	if issuer == nil {
+		return false, ErrInvalid
+	}
+	return issuer.journal.ACMEOrderSubmitted(requestID)
+}
+
+// StoredACMECertificate returns the exact DER previously completed for a
+// terminal ACME order. It is for reconciliation only; it does not validate
+// current time or revocation and must not be used to authorize a new action.
+func (issuer *Issuer) StoredACMECertificate(requestID [32]byte) ([]byte, bool, error) {
+	if issuer == nil {
+		return nil, false, ErrInvalid
+	}
+	return issuer.journal.CompletedCertificate(requestID,
+		issuer.trust.Limits.MaxCertificateBytes)
+}
+
+// ForgetACMEOrder removes a binding only after the ACME state is terminal.
+func (issuer *Issuer) ForgetACMEOrder(ref ledger.ACMEOrderRef) error {
+	if issuer == nil {
+		return ErrInvalid
+	}
+	return issuer.journal.ForgetACMEOrder(ref)
+}
+
+// ACMECertificateChain returns the exact issuer path configured for this
+// log. Direct-key trust deliberately has no X.509 issuer chain.
+func (issuer *Issuer) ACMECertificateChain() ([]*x509.Certificate, error) {
+	if issuer == nil {
+		return nil, ErrInvalid
+	}
+	if len(issuer.trust.CACertificateDER) == 0 {
+		return nil, nil
+	}
+	chain := make([]*x509.Certificate, 0,
+		1+len(issuer.trust.IntermediateDER))
+	for _, der := range append([][]byte{issuer.trust.CACertificateDER},
+		issuer.trust.IntermediateDER...) {
+		certificate, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, certificate)
+	}
+	return chain, nil
+}
+
+func New(journal *ledger.Journal, view *cosign.View, mirror Mirror,
+	trust certificate.Trust,
+) (*Issuer, error) {
+	if journal == nil || view == nil || mirror == nil ||
+		trust.LogNumber == 0 || trust.CAPublic == nil ||
+		trust.MirrorPublic == nil || trust.Revocation !=
+		certificate.RevocationByPolicyNotRequired {
+		return nil, ErrInvalid
+	}
+	trust.Now = time.Unix(1, 0)
+	if err := trust.Validate(); err != nil {
+		return nil, err
+	}
+	trust.Now = time.Time{}
+	origin, err := certificate.LogOrigin(trust.CAID, trust.LogNumber)
+	if err != nil {
+		return nil, err
+	}
+	state, err := journal.State()
+	if err != nil || state.Origin != origin {
+		return nil, ErrInvalid
+	}
+	caPublic, err := mldsa.NewPublicKey(trust.CAPublic.Parameters(),
+		trust.CAPublic.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	mirrorPublic, err := mldsa.NewPublicKey(trust.MirrorPublic.Parameters(),
+		trust.MirrorPublic.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	trust.CAPublic = caPublic
+	trust.MirrorPublic = mirrorPublic
+	trust.CAID = bytes.Clone(trust.CAID)
+	trust.MirrorID = bytes.Clone(trust.MirrorID)
+	trust.CACertificateDER = bytes.Clone(trust.CACertificateDER)
+	trust.CRLDER = bytes.Clone(trust.CRLDER)
+	if trust.Roots != nil {
+		trust.Roots = trust.Roots.Clone()
+	}
+	if trust.IntermediateDER != nil {
+		intermediates := make([][]byte, len(trust.IntermediateDER))
+		for index, der := range trust.IntermediateDER {
+			intermediates[index] = bytes.Clone(der)
+		}
+		trust.IntermediateDER = intermediates
+	}
+	if trust.RevokedRanges != nil {
+		ranges := make([]certificate.SerialRange, len(trust.RevokedRanges))
+		for index, interval := range trust.RevokedRanges {
+			ranges[index] = certificate.SerialRange{
+				Start: new(big.Int).Set(interval.Start),
+				End:   new(big.Int).Set(interval.End),
+			}
+		}
+		trust.RevokedRanges = ranges
+	}
+	return &Issuer{journal: journal, view: view, mirror: mirror, trust: trust}, nil
+}
+
+// Submit appends the exact certificate entry and unsigned TBS atomically.
+// The authority must first authenticate the operation, verify CSR possession,
+// apply the provisioner and profile policy, and derive requestID from its own
+// instance, principal, provisioner, operation, and request digest.
+func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
+	subjectSPKI []byte,
+) (uint64, error) {
+	if issuer == nil || template == nil || len(subjectSPKI) == 0 {
+		return 0, ErrInvalid
+	}
+	return issuer.journal.AppendAuthorizedIssuance(requestID,
+		func(index uint64) ([]byte, []byte, error) {
+			entry, tbs, err := certificate.BuildEntry(template, subjectSPKI,
+				issuer.trust.CAID, issuer.trust.LogNumber, index,
+				issuer.trust.Limits)
+			return entry, tbs, err
+		},
+		func(index uint64, priorTBS []byte) error {
+			if len(priorTBS) > issuer.trust.Limits.MaxCertificateBytes {
+				return ledger.ErrCorrupt
+			}
+			_, currentTBS, err := certificate.BuildEntry(template, subjectSPKI,
+				issuer.trust.CAID, issuer.trust.LogNumber, index,
+				issuer.trust.Limits)
+			if err != nil {
+				return err
+			}
+			if !certificate.SameAuthorizedContent(priorTBS, currentTBS) {
+				return ledger.ErrConflict
+			}
+			return nil
+		})
+}
+
+// Complete returns a certificate only after the covering checkpoint was
+// published and both subtree signatures independently verify. It can run
+// after request cancellation or process restart using the durable TBS.
+func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
+	now time.Time,
+) ([]byte, error) {
+	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
+		return nil, ErrInvalid
+	}
+	index, tbs, err := issuer.journal.IssuancePayload(requestID)
+	if err != nil {
+		return nil, err
+	}
+	if len(tbs) == 0 || len(tbs) > issuer.trust.Limits.MaxCertificateBytes {
+		return nil, ErrInvalid
+	}
+	stored, err := issuer.journal.Entry(index)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := certificate.EntryFromTBS(tbs, nil)
+	if err != nil || !bytes.Equal(entry, stored) {
+		return nil, ErrInvalid
+	}
+	completed, found, err := issuer.journal.CompletedCertificate(requestID,
+		issuer.trust.Limits.MaxCertificateBytes)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return issuer.validateCompleted(completed, tbs, index, now)
+	}
+	start, end, err := issuer.journal.PublicationInterval(index)
+	if err != nil {
+		published, stateErr := issuer.journal.Published()
+		if stateErr != nil {
+			return nil, stateErr
+		}
+		if index >= published.Size {
+			return nil, ErrPending
+		}
+		return nil, ErrInvalid
+	}
+	left, right, err := merkle.Cover(start, end)
+	if err != nil {
+		return nil, err
+	}
+	selected := left
+	if index >= left.End {
+		selected = right
+	}
+	if index < selected.Start || index >= selected.End {
+		return nil, ErrInvalid
+	}
+	hash, err := issuer.journal.RangeHash(selected.Start, selected.End)
+	if err != nil {
+		return nil, err
+	}
+	inclusion, err := issuer.journal.InclusionProof(selected.Start, selected.End, index)
+	if err != nil || !merkle.VerifyInclusion(selected.Start, selected.End,
+		index, merkle.LeafHash(stored), inclusion, hash) {
+		return nil, ErrInvalid
+	}
+	viewState, _, err := issuer.view.State()
+	if err != nil || viewState.Size < end {
+		return nil, ErrPending
+	}
+	caProof, err := issuer.journal.SubtreeConsistencyProof(selected.Start,
+		selected.End, viewState.Size)
+	if err != nil || !merkle.VerifyConsistency(viewState.Size,
+		selected.Start, selected.End, caProof, hash, viewState.Root) {
+		return nil, ErrInvalid
+	}
+	caSignature, err := issuer.view.SignSubtree(ctx, selected.Start,
+		selected.End, hash, caProof)
+	if err != nil {
+		return nil, err
+	}
+	mirrorState, mirrorCheckpoint, found, err := issuer.mirror.LatestSignature(ctx)
+	if err != nil || !found || mirrorState.Size < end {
+		return nil, ErrPending
+	}
+	actualMirrorRoot, err := issuer.journal.RootAt(mirrorState.Size)
+	if err != nil || actualMirrorRoot != mirrorState.Root {
+		return nil, ErrInvalid
+	}
+	mirrorProof, err := issuer.journal.SubtreeConsistencyProof(selected.Start,
+		selected.End, mirrorState.Size)
+	if err != nil || !merkle.VerifyConsistency(mirrorState.Size,
+		selected.Start, selected.End, mirrorProof, hash, mirrorState.Root) {
+		return nil, ErrInvalid
+	}
+	mirrorSignature, err := issuer.mirror.SignSubtree(ctx, mirrorState,
+		mirrorCheckpoint, selected.Start, selected.End, hash, mirrorProof)
+	if err != nil {
+		return nil, err
+	}
+	proof := merkle.Proof{
+		Subtree: selected, Inclusion: inclusion,
+		Signatures: []merkle.Cosignature{
+			{ID: bytes.Clone(issuer.trust.CAID), Signature: caSignature.Bytes},
+			{ID: bytes.Clone(issuer.trust.MirrorID), Signature: mirrorSignature.Bytes},
+		},
+	}
+	if len(proof.Signatures[0].ID) == len(proof.Signatures[1].ID) &&
+		bytes.Compare(proof.Signatures[0].ID, proof.Signatures[1].ID) > 0 ||
+		len(proof.Signatures[0].ID) > len(proof.Signatures[1].ID) {
+		proof.Signatures[0], proof.Signatures[1] =
+			proof.Signatures[1], proof.Signatures[0]
+	}
+	der, err := certificate.Assemble(tbs, proof, issuer.trust.Limits)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := issuer.validateCompleted(der, tbs, index, now); err != nil {
+		return nil, err
+	}
+	serial := uint64(issuer.trust.LogNumber)<<48 | index
+	completed, err = issuer.journal.SaveCompletedCertificate(requestID, serial, der,
+		issuer.trust.Limits.MaxCertificateBytes)
+	if err != nil {
+		return nil, err
+	}
+	return issuer.validateCompleted(completed, tbs, index, now)
+}
+
+// ContainsCompletedSerial reports whether this log durably completed a
+// certificate with the given serial. The serial alone is not a credential.
+func (issuer *Issuer) ContainsCompletedSerial(serial uint64) (bool, error) {
+	if issuer == nil {
+		return false, ErrInvalid
+	}
+	return issuer.journal.ContainsCompletedSerial(serial)
+}
+
+// MatchesCompletedCertificate checks the exact durable DER in this log. It is
+// required when selecting an issuer for an individual revocation.
+func (issuer *Issuer) MatchesCompletedCertificate(serial uint64,
+	der []byte,
+) (bool, error) {
+	if issuer == nil {
+		return false, ErrInvalid
+	}
+	return issuer.journal.MatchesCompletedCertificate(serial, der)
+}
+
+func (issuer *Issuer) validateCompleted(der, tbs []byte, index uint64,
+	now time.Time,
+) ([]byte, error) {
+	trust := issuer.trust
+	trust.Now = now
+	parsed, err := certificate.VerifyStandalone(der, trust)
+	if err != nil || !bytes.Equal(parsed.RawTBSCertificate, tbs) ||
+		parsed.SerialNumber.Uint64() != uint64(trust.LogNumber)<<48|index {
+		return nil, ErrInvalid
+	}
+	return der, nil
+}

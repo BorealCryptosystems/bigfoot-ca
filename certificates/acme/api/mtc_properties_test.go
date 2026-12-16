@@ -1,0 +1,89 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/smallstep/nosql"
+)
+
+func TestAcceptsMTCProperties(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []string
+		want   bool
+	}{
+		{name: "absent"},
+		{name: "classic only", values: []string{"application/pem-certificate-chain"}},
+		{name: "exact", values: []string{"application/pem-certificate-chain-with-properties"}, want: true},
+		{name: "weighted", values: []string{"application/pem-certificate-chain, application/pem-certificate-chain-with-properties; q=0.5"}, want: true},
+		{name: "forbidden", values: []string{"application/pem-certificate-chain-with-properties; q=0"}},
+		{name: "invalid weight", values: []string{"application/pem-certificate-chain-with-properties; q=NaN"}},
+		{name: "lookalike", values: []string{"application/pem-certificate-chain-with-properties-extra"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := acceptsMTCProperties(tc.values); got != tc.want {
+				t.Fatalf("accept result = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetCertificateKeepsClassicResponseWithPropertiesAccept(t *testing.T) {
+	store, err := nosql.New("bbolt", filepath.Join(t.TempDir(), "acme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	db, err := acmeNoSQL.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := os.ReadFile("../../authority/testdata/certs/foo.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(encoded)
+	if block == nil {
+		t.Fatal("missing test certificate")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &acme.Certificate{
+		AccountID: "account", OrderID: "legacy-order", Leaf: leaf,
+	}
+	if err := db.CreateCertificate(context.Background(), cert); err != nil {
+		t.Fatal(err)
+	}
+	chiContext := chi.NewRouteContext()
+	chiContext.URLParams.Add("certID", cert.ID)
+	ctx := context.WithValue(context.Background(), accContextKey,
+		&acme.Account{ID: cert.AccountID})
+	ctx = context.WithValue(ctx, chi.RouteCtxKey, chiContext)
+	ctx = acme.NewDatabaseContext(ctx, db)
+	request := httptest.NewRequest(http.MethodPost, "/certificate/"+cert.ID,
+		http.NoBody).WithContext(ctx)
+	request.Header.Set("Accept", "application/pem-certificate-chain-with-properties")
+	response := httptest.NewRecorder()
+	GetCertificate(response, request)
+	if response.Code != http.StatusOK ||
+		response.Header().Get("Content-Type") != "application/pem-certificate-chain" {
+		t.Fatalf("classic response changed: %d, %q", response.Code,
+			response.Header().Get("Content-Type"))
+	}
+}

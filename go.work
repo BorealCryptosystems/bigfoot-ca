@@ -1,0 +1,23 @@
+go 1.27.0
+
+toolchain go1.27.4
+
+use (
+	./certificates
+	./cli
+	./cli-utils
+	./crypto
+)
+
+replace github.com/BorealCryptosystems/bigfoot-ca/cli-utils v0.0.0-j0.2 => ./cli-utils
+
+replace (
+	github.com/BorealCryptosystems/bigfoot-ca/crypto v0.0.0-j0.2 => ./crypto
+	github.com/BorealCryptosystems/bigfoot-ca/crypto v0.0.0-p07.1 => ./crypto
+)
+
+replace github.com/BorealCryptosystems/bigfoot-ca/certificates v0.0.0-p07.2 => ./certificates
+
+replace golang.org/x/crypto v0.60.0 => ./third_party/xcrypto
+
+replace github.com/smallstep/nosql v0.8.0 => ./third_party/nosql

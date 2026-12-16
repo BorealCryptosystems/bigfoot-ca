@@ -1,0 +1,251 @@
+package pki
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net"
+	"path/filepath"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+)
+
+var hierarchyDERLimits = composite.DERLimits{
+	MaxBytes:    composite.MaxTransportChainDERBytes,
+	MaxDepth:    32,
+	MaxElements: 10000,
+}
+
+// CompositeRootImport selects an existing encrypted root key. The private
+// key remains at KeyPath; only the public certificate is copied to the PKI.
+type CompositeRootImport struct {
+	CertificateDER []byte
+	KeyPath        string
+	Password       []byte
+}
+
+// GenerateCompositeHierarchy creates one RFC 10073 root and intermediate
+// hierarchy and, for a runnable CA, a separate classical HTTPS identity.
+// Keys are stored in one encrypted PKCS#8 file apiece. Direct file writes
+// follow the existing step ca init failure semantics; no backup is created.
+func (p *PKI) GenerateCompositeHierarchy(name, organization string,
+	password []byte, imported *CompositeRootImport,
+) error {
+	if p == nil || p.options == nil {
+		return errors.New("composite PKI is unavailable")
+	}
+	profile, err := composite.ProfileFromName(p.options.x509Profile)
+	if err != nil {
+		return err
+	}
+	if err := capability.CheckX509Profile(p.options.x509Profile, "softkms"); err != nil {
+		return err
+	}
+	if !p.casOptions.Is(apiv1.SoftCAS) || p.casOptions.KeyManager != nil ||
+		p.Kms != nil || p.options.rootKeyURI != "" ||
+		p.options.intermediateKeyURI != "" ||
+		p.options.deploymentType != StandaloneDeployment ||
+		p.options.enableAdmin || p.options.enableSSH ||
+		p.options.noDB || p.options.isHelm {
+		return errors.New("composite initialization requires standalone local CA")
+	}
+	if len(password) == 0 {
+		return localkey.ErrPassword
+	}
+	if name == "" || organization == "" || len(p.Root) == 0 ||
+		len(p.RootKey) == 0 || p.Intermediate == "" ||
+		p.IntermediateKey == "" {
+		return errors.New("composite hierarchy name or paths are missing")
+	}
+
+	var rootDER []byte
+	var rootSigner *localkey.Signer
+	if imported != nil {
+		if len(imported.CertificateDER) == 0 || imported.KeyPath == "" {
+			return errors.New("composite root import requires a certificate and key")
+		}
+		rootDER = append([]byte(nil), imported.CertificateDER...)
+		root, err := composite.ValidateTrustAnchor(rootDER, time.Now(), hierarchyDERLimits)
+		if err != nil || root.Profile() != profile {
+			return errors.New("imported composite root does not match the profile")
+		}
+		spki, err := composite.MarshalSubjectPublicKeyInfo(root.SubjectPublicKey(), hierarchyDERLimits)
+		if err != nil {
+			return err
+		}
+		rootSigner, err = localkey.OpenEncrypted(imported.KeyPath, profile, spki, imported.Password)
+		if err != nil {
+			return err
+		}
+		p.RootKey[0] = imported.KeyPath
+	} else {
+		spki, err := localkey.CreateEncrypted(p.RootKey[0], profile, password)
+		if err != nil {
+			return err
+		}
+		rootSigner, err = localkey.OpenEncrypted(p.RootKey[0], profile, spki, password)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		serial, err := compositeSerial()
+		if err != nil {
+			return err
+		}
+		rootDER, err = rootSigner.CreateCertificate(&x509.Certificate{
+			SerialNumber: serial,
+			Subject: pkix.Name{
+				CommonName:   name + " Root CA",
+				Organization: []string{organization},
+			},
+			NotBefore:             now.Add(-time.Minute),
+			NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			MaxPathLen:            1,
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		}, nil, rootSigner.PublicKey(), hierarchyDERLimits)
+		if err != nil {
+			return err
+		}
+	}
+	root, err := composite.ValidateTrustAnchor(rootDER, time.Now(), hierarchyDERLimits)
+	if err != nil || root.Profile() != profile {
+		return errors.New("composite root is invalid")
+	}
+	issuerSPKI, err := localkey.CreateEncrypted(p.IntermediateKey, profile, password)
+	if err != nil {
+		return err
+	}
+	issuerSigner, err := localkey.OpenEncrypted(p.IntermediateKey, profile, issuerSPKI, password)
+	if err != nil {
+		return err
+	}
+	serial, err := compositeSerial()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	issuerDER, err := rootSigner.CreateCertificateFromIssuer(&x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName:   name + " Intermediate CA",
+			Organization: []string{organization},
+		},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLenZero:        true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}, root, issuerSigner.PublicKey(), hierarchyDERLimits)
+	if err != nil {
+		return err
+	}
+	issuer, err := composite.ParseCertificate(issuerDER, hierarchyDERLimits)
+	if err != nil || issuer.Profile() != profile ||
+		issuer.VerifySignature(root.SubjectPublicKey()) != nil {
+		return errors.New("composite intermediate is invalid")
+	}
+	p.Files[p.Root[0]] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
+	p.Files[p.Intermediate] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER})
+	rootHash := sha256.Sum256(rootDER)
+	p.compositeRootFingerprint = hex.EncodeToString(rootHash[:])
+	p.Defaults.Fingerprint = p.compositeRootFingerprint
+	if !p.options.pkiOnly {
+		if err := p.generateCompositeServiceTLS(name, password); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func compositeSerial() (*big.Int, error) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 128)
+	for {
+		serial, err := rand.Int(rand.Reader, limit)
+		if err != nil {
+			return nil, err
+		}
+		if serial.Sign() > 0 {
+			return serial, nil
+		}
+	}
+}
+
+func (p *PKI) generateCompositeServiceTLS(name string, password []byte) error {
+	return p.generatePQCServiceTLS(name, password,
+		filepath.Join(GetPublicPath(), "service_tls.crt"),
+		filepath.Join(GetSecretsPath(), "service_tls_key"))
+}
+
+func (p *PKI) generatePQCServiceTLS(name string, password []byte,
+	certPath, keyPath string,
+) error {
+	if len(p.DnsNames) == 0 {
+		return errors.New("service TLS DNS names are missing")
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	serial, err := compositeSerial()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: name + " Service TLS"},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(365 * 24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	for _, host := range p.DnsNames {
+		if ip := net.ParseIP(host); ip != nil {
+			template.IPAddresses = append(template.IPAddresses, ip)
+		} else {
+			template.DNSNames = append(template.DNSNames, host)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, public, private)
+	if err != nil {
+		return err
+	}
+	privateDER, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		return err
+	}
+	defer clear(privateDER)
+	block, err := pemutil.EncryptPKCS8PrivateKey(rand.Reader, privateDER,
+		password, x509.PEMCipherAES256)
+	if err != nil {
+		return err
+	}
+	p.Files[certPath] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	p.Files[keyPath] = pem.EncodeToMemory(block)
+	p.serviceTLS = &config.ServiceTLSConfig{
+		Cert: certPath,
+		Key:  keyPath,
+		Root: certPath,
+	}
+	p.Defaults.Root = certPath
+	hash := sha256.Sum256(der)
+	p.Defaults.Fingerprint = hex.EncodeToString(hash[:])
+	return nil
+}

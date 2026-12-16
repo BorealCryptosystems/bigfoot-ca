@@ -1,0 +1,48 @@
+# mtctls
+
+`mtctls` is a local fork of Go 1.27.4 `crypto/tls` for TLS 1.3 trust anchor
+identifier negotiation. It lives in the Bigfoot CA `crypto` module and uses
+the draft `trust_anchors` wire format. It adds no uTLS fingerprinting API.
+
+`Config.RequestedTrustAnchorIDs` advertises anchor identifiers in
+ClientHello. `Config.RequestedClientTrustAnchorIDs` advertises them in
+CertificateRequest when client authentication is enabled. A non-nil empty
+slice advertises an empty list. Each `Certificate.TrustAnchorID` identifies
+the anchor of that configured certification path. A path may also list
+`Certificate.TrustAnchorGroupPatterns` as canonical binary min/max component
+pairs from `draft-ietf-tls-trust-anchor-ids-08` section 5.3.1. A matching
+individual ID or group pattern selects the path and sets the CertificateEntry
+match marker. Invalid patterns do not match. The caller must configure
+TLS 1.3 as the minimum version for client negotiation.
+
+The extension selects a candidate path; it does not authenticate the path.
+For an MTC certificate, the application must configure `VerifyConnection`
+to validate the proof, CA identity, name, validity and revocation under its
+independently configured MTC trust policy. When PKIX verification is disabled,
+the client refuses trust anchor negotiation without that callback. The server
+must similarly validate MTC client certificates in its authorization path;
+it refuses `RequestedClientTrustAnchorIDs` without a certificate request and
+a `VerifyConnection` callback. That callback can inspect
+`ConnectionState.RequestedTrustAnchorIDs` to bind the validated issuer to the
+ID sent in the handshake.
+
+MTC standalone paths use the CA ID; landmark-relative paths use the exact
+landmark ID `caID.1.logNumber.landmarkNumber`. Their single-log landmark
+groups are `caID.2.logNumber.latestLandmarkNumber`. The available anchor
+list used for recovery still contains individual IDs. `Dialer` can
+retry once when the first handshake fails after the server has advertised
+available IDs. It selects only an ID present in `RecoveryTrustAnchorIDs` and
+not already requested. The application must still validate the certificate
+under its own trust policy on the retry. Generic trust anchor group
+interoperability and FIPS/BoringCrypto operation are not qualified. Trust
+anchor negotiation with
+ECH or QUIC is refused. Session tickets are suppressed
+when either side negotiates trust anchor IDs, so resumption cannot bypass full
+certificate validation. The package is experimental. It is for applications
+that negotiate and validate MTC certificates issued by Bigfoot CA. The CA and
+ACME HTTPS endpoints retain their separate classical service TLS identity;
+they do not serve an MTC TLS identity.
+
+`PROVENANCE.tsv` records each copied or adapted source file. `LICENSE`
+covers copied Go code; `LICENSE-UTLS` covers the portability adaptations
+copied from uTLS. Both are BSD-style licenses.

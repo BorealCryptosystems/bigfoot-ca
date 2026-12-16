@@ -1,0 +1,212 @@
+{{- if and .Values.existingSecrets.enabled (or .Values.bootstrap.enabled .Values.inject.enabled) -}}
+{{ fail "existingSecrets requires bootstrap.enabled=false and inject.enabled=false" }}
+{{- end }}
+{{- if and .Values.inject.enabled (or (empty .Values.inject.secrets.ca_password) (empty .Values.inject.secrets.provisioner_password)) -}}
+{{ fail "inject.secrets.ca_password and inject.secrets.provisioner_password are required base64 values" }}
+{{- end }}
+# ConfigMaps that will be updated by the configuration job: 
+# 1. Bigfoot CA config directory.
+# 2. Bigfoot CA certs directory.
+{{- if or .Values.bootstrap.configmaps .Values.inject.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bigfoot-ca.labels" . | nindent 4 }}
+{{- if .Values.inject.enabled }}
+data:
+  {{- range $key, $val := .Values.inject.config.files }}
+  {{ $key }}: |
+    {{- $val | toPrettyJson | nindent 4 }}
+  {{- end }}
+  {{- range $key, $val := .Values.inject.config.templates }}
+  {{ $key }}: |
+    {{- $val | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+---
+{{- if or .Values.bootstrap.configmaps .Values.inject.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-certs
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bigfoot-ca.labels" . | nindent 4 }}
+{{- if .Values.inject.enabled }}
+data:
+  {{- if and .Values.inject.secrets.certificate_issuer.enabled (not (eq "" (.Values.inject.certificates.certificate_issuer | default "" ))) }}
+  certificate_issuer.crt: |-
+    {{- .Values.inject.certificates.certificate_issuer }}
+  {{- end }}
+  {{- if not (eq "" (.Values.inject.certificates.intermediate_ca | default "" )) }}
+  intermediate_ca.crt: |-
+    {{- .Values.inject.certificates.intermediate_ca | nindent 4 }}
+  {{- end }}
+  {{- if not (eq "" (.Values.inject.certificates.root_ca | default "" )) }}
+  root_ca.crt: |-
+    {{- .Values.inject.certificates.root_ca | nindent 4 }}
+  {{- end }}
+  {{- if .Values.inject.secrets.ssh.enabled }}
+  {{- if not (eq "" .Values.inject.certificates.ssh_host_ca) }}
+  ssh_host_ca_key.pub: {{ .Values.inject.certificates.ssh_host_ca | quote }}
+  {{- end }}
+  {{- if not (eq "" .Values.inject.certificates.ssh_user_ca) }}
+  ssh_user_ca_key.pub:  {{ .Values.inject.certificates.ssh_user_ca | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+---
+{{- if and .Values.ca.ssh.enabled ( not .Values.existingSecrets.sshTemplates ) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-templates-ssh
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bigfoot-ca.labels" . | nindent 4 }}
+{{- end }}
+---
+{{- if and .Values.bootstrap.configmaps (not .Values.inject.enabled) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-bootstrap
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bigfoot-ca.labels" . | nindent 4 }}
+data:
+  bootstrap.sh: |-
+    #!/bin/sh
+    export BIGFOOTPATH=/home/bigfoot
+    echo -e "\e[1mWelcome to Bigfoot CA configuration.\e[0m\n"
+
+    permission_error() {
+      echo -e "\033[0;31mPERMISSION ERROR:\033[0m $1\n"
+      exit 1
+    }
+
+    kbreplace() {
+      kubectl "$@" -o yaml --dry-run=client | kubectl replace -f -
+    }
+
+    echo -e "\e[1mConfiguring kubctl with service account...\e[0m"
+    # Use the service account context
+    kubectl config set-cluster cfc --server=https://kubernetes.default --certificate-authority=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    kubectl config set-credentials bootstrap --token=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+    kubectl config set-context cfc --cluster=cfc --user=bootstrap
+    kubectl config use-context cfc
+
+    echo -e "\n\e[1mChecking cluster permissions...\e[0m"
+    echo -n "Checking for permission to update Bigfoot CA config in {{ .Release.Namespace }} namespace: "
+    kubectl auth can-i update configmap/{{ include "bigfoot-ca.fullname" . }}-config --namespace {{ .Release.Namespace }}
+    if [ $? -ne 0 ]; then
+      permission_error "update Bigfoot CA config"
+    fi
+
+    echo -n "Checking for permission to update Bigfoot CA secrets in {{ .Release.Namespace }} namespace: "
+    kubectl auth can-i update secret/{{ include "bigfoot-ca.fullname" . }}-secrets --namespace {{ .Release.Namespace }}
+    if [ $? -ne 0 ]; then
+      permission_error "update Bigfoot CA secrets"
+    fi
+    {{- if .Values.autocert.enabled }}
+    echo -n "Checking for permission to patch the autocert webhook: "
+    kubectl auth can-i patch mutatingwebhookconfiguration/{{ .Release.Name }}-autocert-webhook-config
+    if [ $? -ne 0 ]; then
+      permission_error "patch autocert webhook"
+    fi
+    {{- end }}
+
+    # Setting this here on purpose, after the above section which explicitly checks
+    # for and handles exit errors.
+    set -e
+
+    echo -e "\n\e[1mInitializating the CA...\e[0m"
+
+    # Read operator-supplied passwords from Kubernetes Secrets or generate them.
+    if [ -r /run/bigfoot-ca/ca-password/password ]; then
+      CA_PASSWORD=$(cat /run/bigfoot-ca/ca-password/password)
+    else
+      CA_PASSWORD=$(head /dev/urandom | tr -dc A-Za-z0-9 | head -c 32)
+    fi
+    if [ -r /run/bigfoot-ca/provisioner-password/password ]; then
+      CA_PROVISIONER_PASSWORD=$(cat /run/bigfoot-ca/provisioner-password/password)
+    else
+      CA_PROVISIONER_PASSWORD=$(head /dev/urandom | tr -dc A-Za-z0-9 | head -c 32)
+    fi
+
+    TMP_CA_PASSWORD=$(mktemp /tmp/bigfoot-ca.XXXXXX)
+    TMP_CA_PROVISIONER_PASSWORD=$(mktemp /tmp/bigfoot-ca.XXXXXX)
+    trap 'rm -f "$TMP_CA_PASSWORD" "$TMP_CA_PROVISIONER_PASSWORD"' EXIT
+
+    printf '%s\n' "$CA_PASSWORD" > "$TMP_CA_PASSWORD"
+    printf '%s\n' "$CA_PROVISIONER_PASSWORD" > "$TMP_CA_PROVISIONER_PASSWORD"
+
+    set -- ca init --name "$CA_NAME" \
+      --dns "$CA_DNS" --address "$CA_ADDRESS" \
+      --provisioner "$CA_PROVISIONER" --with-ca-url "$CA_URL" \
+      --password-file "$TMP_CA_PASSWORD" \
+      --provisioner-password-file "$TMP_CA_PROVISIONER_PASSWORD"
+    {{ if .Values.ca.ssh.enabled }}
+    set -- "$@" --ssh
+    {{ end }}
+    {{ if not .Values.ca.db.enabled }}
+    set -- "$@" --no-db
+    {{ end }}
+    {{ if .Values.ca.kms.type }}
+    set -- "$@" "--kms=$CA_KMS_TYPE"
+    {{ end }}
+    bigfoot "$@"
+
+    {{- if .Values.ca.bootstrap.postInitHook }}
+    {{ .Values.ca.bootstrap.postInitHook | nindent 4 }}
+    {{- end }}
+
+    echo -e "\n\e[1mCreating configmaps and secrets in {{ .Release.Namespace }} namespace ...\e[0m"
+
+    # Replace secrets created on helm install
+    # It allows to properly remove them on helm delete
+    BIGFOOT_ROOT=$(bigfoot path)
+    kbreplace -n {{ .Release.Namespace }} create configmap {{ include "bigfoot-ca.fullname" . }}-config --from-file "$BIGFOOT_ROOT/config"
+    kbreplace -n {{ .Release.Namespace }} create configmap {{ include "bigfoot-ca.fullname" . }}-certs --from-file "$BIGFOOT_ROOT/certs"
+    set -- create secret generic {{ include "bigfoot-ca.fullname" . }}-secrets \
+      --from-file "intermediate_ca_key=$BIGFOOT_ROOT/secrets/intermediate_ca_key"
+    {{ if .Values.ca.ssh.enabled }}
+    set -- "$@" --from-file "ssh_host_ca_key=$BIGFOOT_ROOT/secrets/ssh_host_ca_key" \
+      --from-file "ssh_user_ca_key=$BIGFOOT_ROOT/secrets/ssh_user_ca_key"
+    {{ end }}
+    kbreplace -n {{ .Release.Namespace }} "$@"
+    {{- if .Values.ca.ssh.enabled }}
+    kbreplace -n {{ .Release.Namespace }} create configmap {{ include "bigfoot-ca.fullname" . }}-templates-ssh --from-file "$BIGFOOT_ROOT/templates/ssh"
+    {{- end }}
+
+    kbreplace -n {{ .Release.Namespace }} create secret generic {{ include "bigfoot-ca.fullname" . }}-ca-password --from-file "password=$TMP_CA_PASSWORD"
+    kbreplace -n {{ .Release.Namespace }} create secret generic {{ include "bigfoot-ca.fullname" . }}-provisioner-password --from-file "password=$TMP_CA_PROVISIONER_PASSWORD"
+
+    # Label all configmaps and secrets
+    kubectl -n {{ .Release.Namespace }} label configmap {{ include "bigfoot-ca.fullname" . }}-config {{ include "bigfoot-ca.labels" . | replace ": " "=" | replace "\n" " " }}
+    kubectl -n {{ .Release.Namespace }} label configmap {{ include "bigfoot-ca.fullname" . }}-certs {{ include "bigfoot-ca.labels" . | replace ": " "=" | replace "\n" " " }}
+    kubectl -n {{ .Release.Namespace }} label secret {{ include "bigfoot-ca.fullname" . }}-secrets {{ include "bigfoot-ca.labels" . | replace ": " "=" | replace "\n" " " }}
+    {{- if .Values.ca.ssh.enabled }}
+    kubectl -n {{ .Release.Namespace }} label configmap {{ include "bigfoot-ca.fullname" . }}-templates-ssh {{ include "bigfoot-ca.labels" . | replace ": " "=" | replace "\n" " " }}
+    {{- end }}
+    kubectl -n {{ .Release.Namespace }} label secret {{ include "bigfoot-ca.fullname" . }}-ca-password {{ include "bigfoot-ca.labels" . | replace ": " "=" | replace "\n" " " }}
+    kubectl -n {{ .Release.Namespace }} label secret {{ include "bigfoot-ca.fullname" . }}-provisioner-password {{ include "bigfoot-ca.labels" . | replace ": " "=" | replace "\n" " " }}
+
+    # Patch webhook if autocert is enabled
+    {{- if .Values.autocert.enabled }}
+    CA_BUNDLE=$(base64 < "$BIGFOOT_ROOT/certs/root_ca.crt" | tr -d '\n')
+    kubectl patch mutatingwebhookconfigurations {{ .Release.Name }}-autocert-webhook-config \
+      --type json -p="[{\"op\":\"replace\",\"path\":\"/webhooks/0/clientConfig/caBundle\",\"value\":\"$CA_BUNDLE\"}]"
+    {{- end }}
+
+    echo -e "\n\e[1mBigfoot CA installed!\e[0m"
+    echo
+    echo "CA URL: {{include "bigfoot-ca.url" .}}"
+    echo "CA Fingerprint: $(bigfoot certificate fingerprint "$BIGFOOT_ROOT/certs/root_ca.crt")"
+    echo
+{{- end }}

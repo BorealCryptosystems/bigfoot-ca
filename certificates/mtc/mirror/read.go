@@ -1,0 +1,101 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package mirror
+
+import (
+	"bytes"
+
+	"go.etcd.io/bbolt"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+)
+
+func (r *Replica) Identity() (string, string, *mldsa.PublicKey) {
+	if r == nil {
+		return "", "", nil
+	}
+	return r.origin, r.caName, r.caPublic
+}
+
+// HasEntry checks one exact durable log entry without exposing it to a caller.
+// The public distribution uses it to validate a checkpoint prefix before
+// promoting that prefix to anonymous readers.
+func (r *Replica) HasEntry(index uint64) bool {
+	if r == nil || r.log == nil {
+		return false
+	}
+	entry, err := r.log.Entry(index)
+	return err == nil && len(entry) != 0
+}
+
+func (r *Replica) MirrorIdentity() (string, *mldsa.PublicKey) {
+	if r == nil || r.signer == nil {
+		return "", nil
+	}
+	return r.signer.PublicName(), r.signer.Public()
+}
+
+func (r *Replica) NoteLine(signature cosign.Signature) ([]byte, error) {
+	if r == nil || r.signer == nil {
+		return nil, ErrReplica
+	}
+	return r.signer.NoteLine(signature)
+}
+
+// CheckpointNote returns only the fully mirrored checkpoint. A pending
+// checkpoint and its entries are never presented as a signed mirror view.
+func (r *Replica) CheckpointNote() ([]byte, error) {
+	if r == nil || r.state == nil || r.log == nil || r.signer == nil {
+		return nil, ErrReplica
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var caSignature, mirrorSignature cosign.Signature
+	state, err := r.State()
+	if err != nil || state.Size == 0 {
+		return nil, ErrReplica
+	}
+	err = r.state.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(metaBucket)
+		var decodeErr error
+		caSignature, decodeErr = decodeSignature(r.caName, meta.Get(caSignatureKey))
+		if decodeErr != nil {
+			return decodeErr
+		}
+		mirrorSignature, decodeErr = decodeSignature(r.signer.PublicName(),
+			meta.Get(mirrorSignatureKey))
+		return decodeErr
+	})
+	if err != nil || cosign.Verify(r.caPublic, caSignature, r.origin,
+		0, state.Size, state.Root) != nil ||
+		cosign.Verify(r.signer.Public(), mirrorSignature, r.origin,
+			0, state.Size, state.Root) != nil {
+		return nil, ErrReplica
+	}
+	root, err := r.log.RootAt(state.Size)
+	if err != nil || root != state.Root {
+		return nil, ErrReplica
+	}
+	note, err := cosign.NoteText(r.origin, state.Size, state.Root)
+	if err != nil {
+		return nil, err
+	}
+	caLine, err := cosign.NoteLine(r.caName, r.caPublic.Bytes(),
+		caSignature.Timestamp, caSignature.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	mirrorLine, err := r.signer.NoteLine(mirrorSignature)
+	if err != nil {
+		return nil, err
+	}
+	var output bytes.Buffer
+	output.Grow(len(note) + 1 + len(caLine) + len(mirrorLine))
+	output.Write(note)
+	output.WriteByte('\n')
+	output.Write(caLine)
+	output.Write(mirrorLine)
+	return output.Bytes(), nil
+}

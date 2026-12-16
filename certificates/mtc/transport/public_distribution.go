@@ -1,0 +1,173 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package transport
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+)
+
+// C2SPPrefixURLOID identifies the noncritical mtc-tlog v0.2.0 CA extension.
+const C2SPPrefixURLOID = "1.3.6.1.4.1.64829.2.2"
+
+type publicSnapshot struct {
+	state      checkpoint.State
+	note       []byte
+	promotedAt time.Time
+}
+
+// PublicDistribution serves an explicitly promoted local checkpoint and its
+// immutable journal prefix. Promotion performs the mirror RPC; anonymous GET
+// requests never invoke a signer, remote service, or journal mutation.
+type PublicDistribution struct {
+	Source           PrivateDistribution
+	MaxCheckpointAge time.Duration
+	snapshot         atomic.Pointer[publicSnapshot]
+	promoteMu        sync.Mutex
+	semaphore        chan struct{}
+	prefix           string
+}
+
+func NewPublicDistribution(source PrivateDistribution,
+	maxCheckpointAge time.Duration, prefixPath string,
+) (*PublicDistribution, error) {
+	if source.Journal == nil || source.View == nil || source.Mirror.RPC == nil ||
+		source.CAPublic == nil || source.MirrorPublic == nil ||
+		source.LogNumber == 0 || source.Limits.MaxConcurrent <= 0 ||
+		source.Limits.MaxResponseBytes <= 0 ||
+		source.Limits.MaxActiveLandmarks <= 0 || maxCheckpointAge <= 0 ||
+		prefixPath != "" && (path.Clean(prefixPath) != prefixPath ||
+			!strings.HasPrefix(prefixPath, "/") ||
+			strings.HasSuffix(prefixPath, "/")) {
+		return nil, errors.New("public MTC distribution configuration is incomplete")
+	}
+	return &PublicDistribution{
+		Source: source, MaxCheckpointAge: maxCheckpointAge,
+		semaphore: make(chan struct{}, source.Limits.MaxConcurrent),
+		prefix:    prefixPath + "/" + strconv.FormatUint(uint64(source.LogNumber), 10) + "/",
+	}, nil
+}
+
+// Promote verifies both checkpoint signatures, the local root and every new
+// entry before exposing a larger generation. A failed promotion retains only
+// the previous still-fresh generation.
+func (public *PublicDistribution) Promote(ctx context.Context) error {
+	if public == nil || ctx == nil || ctx.Err() != nil {
+		return errors.New("public MTC promotion is unavailable")
+	}
+	public.promoteMu.Lock()
+	defer public.promoteMu.Unlock()
+	state, note, err := public.Source.signedCheckpoint(ctx)
+	if err != nil {
+		return err
+	}
+	previous := public.snapshot.Load()
+	if previous != nil && (state.Size < previous.state.Size ||
+		state.Size == previous.state.Size && state.Root != previous.state.Root) {
+		return errors.New("public MTC checkpoint regressed or changed root")
+	}
+	start := uint64(0)
+	if previous != nil {
+		start = previous.state.Size
+	}
+	for index := start; index < state.Size; index++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entry, err := public.Source.Journal.Entry(index)
+		if err != nil || len(entry) == 0 {
+			return errors.New("public MTC entry is unavailable")
+		}
+	}
+	public.snapshot.Store(&publicSnapshot{
+		state: state, note: append([]byte(nil), note...),
+		promotedAt: time.Now(),
+	})
+	return nil
+}
+
+// Handler exposes only canonical C2SP GET paths. It reads the locally
+// promoted generation and never calls the private mirror RPC.
+func (public *PublicDistribution) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case public.semaphore <- struct{}{}:
+			defer func() { <-public.semaphore }()
+		default:
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" ||
+			r.URL.EscapedPath() != r.URL.Path ||
+			path.Clean(r.URL.Path) != r.URL.Path ||
+			!strings.HasPrefix(r.URL.Path, public.prefix) {
+			http.NotFound(w, r)
+			return
+		}
+		snapshot := public.snapshot.Load()
+		if snapshot == nil || time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
+		var data []byte
+		var contentType, cacheControl string
+		var err error
+		switch {
+		case resource == "checkpoint":
+			data = snapshot.note
+			contentType = "text/plain; charset=utf-8"
+			cacheControl = "no-cache"
+		case resource == "landmarks":
+			var latest uint64
+			var active []ledger.Landmark
+			now := time.Now()
+			latest, active, err = public.Source.Journal.ActiveLandmarks(now,
+				public.Source.Limits.MaxActiveLandmarks)
+			if err == nil {
+				for _, landmark := range active {
+					if landmark.Size > snapshot.state.Size {
+						err = errors.New("unpublished landmark")
+						break
+					}
+				}
+			}
+			if err == nil {
+				data, err = ledger.MarshalActiveLandmarks(latest, active, now)
+			}
+			contentType = "text/plain; charset=utf-8"
+			cacheControl = "no-cache"
+		case strings.HasPrefix(resource, "tile/"):
+			data, err = distributionTile(liveTileSource{
+				journal:   public.Source.Journal,
+				published: snapshot.state.Size,
+			}, strings.TrimPrefix(resource, "tile/"),
+				public.Source.Limits.MaxResponseBytes)
+			contentType = "application/octet-stream"
+			cacheControl = "public, max-age=31536000, immutable"
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil || len(data) > public.Source.Limits.MaxResponseBytes {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "resource unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", cacheControl)
+		_, _ = w.Write(data)
+	})
+}

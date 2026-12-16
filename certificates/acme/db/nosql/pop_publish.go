@@ -1,0 +1,195 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package nosql
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
+)
+
+// PublishPoPCertificate writes the PoP certificate, serial index, order and
+// slot removal in one transaction. Classic ACME certificate writes are not
+// changed. The signed chain must exactly match the durable pre-storage trace.
+func (db *DB) PublishPoPCertificate(ctx context.Context, accountID,
+	provisionerID, orderID, token string, cert *acme.Certificate,
+) (*acme.Order, error) {
+	return db.publishPoPCertificate(ctx, accountID, provisionerID,
+		orderID, token, cert, false)
+}
+
+func (db *DB) publishPoPCertificate(ctx context.Context, accountID,
+	provisionerID, orderID, token string, cert *acme.Certificate,
+	recovery bool,
+) (*acme.Order, error) {
+	return retryPoPSQLConflict(ctx, db, func() (*acme.Order, error) {
+		return db.publishPoPCertificateOnce(ctx, accountID,
+			provisionerID, orderID, token, cert, recovery)
+	})
+}
+
+func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
+	provisionerID, orderID, token string, cert *acme.Certificate,
+	recovery bool,
+) (*acme.Order, error) {
+	if db == nil || ctx == nil || ctx.Err() != nil || accountID == "" ||
+		provisionerID == "" || orderID == "" ||
+		(!recovery && token == "") ||
+		cert == nil || cert.Leaf == nil || len(cert.Intermediates) == 0 ||
+		cert.AccountID != accountID || cert.OrderID != orderID ||
+		cert.Leaf.SerialNumber == nil {
+		return nil, acme.NewError(acme.ErrorMalformedType,
+			"invalid PoP certificate publication")
+	}
+	chainDER := make([][]byte, 0, len(cert.Intermediates)+1)
+	chainDER = append(chainDER, cert.Leaf.Raw)
+	intermediatePEM := make([]byte, 0)
+	for _, issuer := range cert.Intermediates {
+		if issuer == nil || len(issuer.Raw) == 0 {
+			return nil, acme.NewError(acme.ErrorMalformedType,
+				"invalid PoP issuer chain")
+		}
+		chainDER = append(chainDER, issuer.Raw)
+		intermediatePEM = append(intermediatePEM,
+			pem.EncodeToMemory(&pem.Block{
+				Type: "CERTIFICATE", Bytes: issuer.Raw,
+			})...)
+	}
+	encodedDER, err := json.Marshal(chainDER)
+	if err != nil {
+		return nil, err
+	}
+	db.accountMu.Lock()
+	defer db.accountMu.Unlock()
+	db.popMu.Lock()
+	defer db.popMu.Unlock()
+	if err := db.capturePoPSQLGeneration(); err != nil {
+		return nil, err
+	}
+	defer db.clearPoPSQLGeneration()
+	if db.popPoisoned || !db.popReady ||
+		(recovery && db.popFinalizers[orderID] != "") ||
+		(!recovery && !db.poPFinalizerOwns(orderID, token)) {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP finalizer is no longer authorized")
+	}
+	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
+	if err != nil || account.Status != acme.StatusValid {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP account is inactive")
+	}
+	order, err := db.getDBOrder(ctx, orderID)
+	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+		order.AccountID != accountID ||
+		order.ProvisionerID != provisionerID ||
+		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
+		order.Status != acme.StatusProcessing ||
+		!time.Now().Before(order.ExpiresAt) ||
+		!bytes.Equal(cert.Leaf.RawSubjectPublicKeyInfo,
+			order.PoP.SubjectSPKI) || cert.Leaf.IsCA ||
+		cert.Leaf.KeyUsage != 0 &&
+			cert.Leaf.KeyUsage != x509.KeyUsageKeyEncipherment ||
+		cert.Leaf.CheckSignatureFrom(cert.Intermediates[0]) != nil ||
+		!popRecoveryIdentityMatches(order, cert.Leaf) {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP certificate is no longer authorized")
+	}
+	key, err := mlkem.ParseSPKI(cert.Leaf.RawSubjectPublicKeyInfo)
+	if err != nil || key.Profile() != order.PoP.Profile {
+		return nil, acme.NewErrorISE("PoP certificate subject key changed")
+	}
+	trace, err := db.readPoPTrace(orderID)
+	if err != nil || trace.Phase != popTraceStored &&
+		!(recovery && trace.Phase == popTraceSigned) ||
+		trace.AccountID != accountID ||
+		trace.ProvisionerID != provisionerID ||
+		(!recovery && trace.FinalizerID != token) ||
+		trace.Serial != cert.Leaf.SerialNumber.String() ||
+		trace.DERHash != sha256.Sum256(encodedDER) {
+		return nil, acme.NewErrorISE("PoP signed trace does not match certificate")
+	}
+	storedDER, err := db.db.Get(popTraceDERTable, []byte(orderID))
+	if err != nil || !bytes.Equal(storedDER, encodedDER) {
+		return nil, acme.NewErrorISE("PoP signed DER is unavailable or changed")
+	}
+	challenge, slot, err := db.activePoPChallenge(ctx, order)
+	if err != nil || slot != trace.Slot ||
+		challenge.Status != acme.StatusValid ||
+		len(challenge.PoPVerifier) != 0 {
+		return nil, acme.NewErrorISE("PoP proof state is inconsistent")
+	}
+	if _, err := db.db.Get(certBySerialTable,
+		[]byte(trace.Serial)); !nosql.IsErrNotFound(err) {
+		if err == nil {
+			return nil, acme.NewErrorISE("PoP certificate serial already exists")
+		}
+		return nil, err
+	}
+	cert.ID = "pop-" + orderID
+	if _, err := db.db.Get(certTable, []byte(cert.ID)); !nosql.IsErrNotFound(err) {
+		if err == nil {
+			return nil, acme.NewErrorISE("PoP certificate ID already exists")
+		}
+		return nil, err
+	}
+	accountSlots, err := db.readPoPAccountSlots(accountID, db.popCapacity)
+	if err != nil {
+		return nil, err
+	}
+	accountSlots, err = removePoPAccountSlot(accountSlots, popAccountRef{
+		Slot: slot, OrderID: orderID, ChallengeID: challenge.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	next := order.clone()
+	next.Status = acme.StatusValid
+	next.CertificateID = cert.ID
+	certificateRecord := dbCert{
+		ID: cert.ID, AccountID: accountID, OrderID: orderID,
+		CreatedAt: time.Now().UTC(),
+		Leaf: pem.EncodeToMemory(&pem.Block{
+			Type: "CERTIFICATE", Bytes: cert.Leaf.Raw,
+		}),
+		Intermediates: intermediatePEM,
+	}
+	tx := new(database.Tx)
+	if db.sqlShared {
+		tx.Cmp(accountTable, []byte(accountID), accountRaw)
+	}
+	for _, record := range []struct {
+		table []byte
+		key   string
+		value any
+	}{
+		{certTable, cert.ID, certificateRecord},
+		{certBySerialTable, trace.Serial, dbSerial{
+			Serial: trace.Serial, CertificateID: cert.ID,
+		}},
+		{orderTable, orderID, next},
+		{popAccountActiveTable, accountID, accountSlots},
+	} {
+		encoded, err := json.Marshal(record.value)
+		if err != nil {
+			return nil, err
+		}
+		tx.Set(record.table, []byte(record.key), encoded)
+	}
+	tx.Del(popActiveTable, popSlotKey(slot))
+	tx.Del(popTraceTable, []byte(orderID))
+	tx.Del(popTraceDERTable, []byte(orderID))
+	if err := db.updatePoPAtomic(tx); err != nil {
+		return nil, err
+	}
+	return db.GetOrder(ctx, orderID)
+}

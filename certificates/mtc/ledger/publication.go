@@ -1,0 +1,61 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ledger
+
+import (
+	"encoding/binary"
+
+	"go.etcd.io/bbolt"
+)
+
+// IssuancePayload returns the exact public payload committed atomically with
+// the entry for this request. An ordinary mirrored entry has no payload.
+func (j *Journal) IssuancePayload(requestID [32]byte) (uint64, []byte, error) {
+	if j == nil || j.db == nil || requestID == [32]byte{} {
+		return 0, nil, ErrCorrupt
+	}
+	var index uint64
+	var payload []byte
+	err := j.db.View(func(tx *bbolt.Tx) error {
+		intent := tx.Bucket(intentsBucket).Get(requestID[:])
+		stored := tx.Bucket(issuancePayloadBucket).Get(requestID[:])
+		if len(intent) != 8+32 || len(stored) == 0 {
+			return ErrCorrupt
+		}
+		index = binary.BigEndian.Uint64(intent[:8])
+		payload = append([]byte(nil), stored...)
+		return nil
+	})
+	return index, payload, err
+}
+
+// PublicationInterval finds the first published checkpoint interval covering
+// an entry. Intervals are written atomically with publication, so an entry
+// from a prior checkpoint can still receive its prescribed covering subtree
+// after later checkpoints have been published.
+func (j *Journal) PublicationInterval(index uint64) (uint64, uint64, error) {
+	if j == nil || j.db == nil {
+		return 0, 0, ErrCorrupt
+	}
+	var start, end uint64
+	err := j.db.View(func(tx *bbolt.Tx) error {
+		published, err := decodePublished(tx.Bucket(metaBucket))
+		if err != nil || index >= published.Size {
+			return ErrCorrupt
+		}
+		key := indexKey(index + 1)
+		cursor := tx.Bucket(publishedIntervalsBucket).Cursor()
+		foundKey, value := cursor.Seek(key[:])
+		if len(foundKey) != 8 || len(value) != 8 {
+			return ErrCorrupt
+		}
+		start = binary.BigEndian.Uint64(value)
+		end = binary.BigEndian.Uint64(foundKey)
+		if start > index || end <= index || end > published.Size {
+			return ErrCorrupt
+		}
+		return nil
+	})
+	return start, end, err
+}

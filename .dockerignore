@@ -1,0 +1,6 @@
+**/.git
+**/bin
+**/*.test
+**/coverage.txt
+certificates/examples/docker/ca/pki/secrets
+certificates/examples/docker/password.txt

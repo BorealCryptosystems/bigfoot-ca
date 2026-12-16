@@ -1,0 +1,84 @@
+{{- if and .Release.IsInstall .Values.bootstrap.enabled (not (or .Values.inject.enabled .Values.existingSecrets.enabled)) -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bigfoot-ca.labels" . | nindent 4 }}
+---
+{{- if and .Values.bootstrap.enabled (not ( or .Values.inject.enabled  .Values.existingSecrets.enabled)) -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: "{{ .Release.Name }}"
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bigfoot-ca.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      name: "{{ .Release.Name }}"
+      labels:
+        app.kubernetes.io/name: {{ include "bigfoot-ca.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ include "bigfoot-ca.fullname" . }}-config
+      restartPolicy: Never
+      volumes:
+      - name: bootstrap
+        configMap:
+          name: {{ include "bigfoot-ca.fullname" . }}-bootstrap
+      - name: ca-password
+        secret:
+          secretName: {{ include "bigfoot-ca.fullname" . }}-ca-password
+      - name: provisioner-password
+        secret:
+          secretName: {{ include "bigfoot-ca.fullname" . }}-provisioner-password
+      containers:
+      - name: config
+        image: "{{ .Values.bootstrap.image.repository }}:{{ .Values.bootstrap.image.tag }}"
+        imagePullPolicy: {{ .Values.bootstrap.image.pullPolicy }}
+        env:
+          - name: BIGFOOTPATH
+            value: "/home/bigfoot"
+          - name: CA_NAME
+            value: {{ .Values.ca.name | quote }}
+          - name: CA_DNS
+            value: {{ include "bigfoot-ca.dns" . | quote }}
+          - name: CA_ADDRESS
+            value: {{ .Values.ca.address | quote }}
+          - name: CA_PROVISIONER
+            value: {{ .Values.ca.provisioner.name | quote }}
+          - name: CA_URL
+            value: {{ include "bigfoot-ca.url" . | quote }}
+          - name: CA_KMS_TYPE
+            value: {{ .Values.ca.kms.type | quote }}
+        command: ["/bin/sh", "/home/bigfoot/bootstrap/bootstrap.sh"]
+        volumeMounts:
+          - name: bootstrap
+            mountPath: /home/bigfoot/bootstrap
+            readOnly: true
+          - name: ca-password
+            mountPath: /run/bigfoot-ca/ca-password
+            readOnly: true
+          - name: provisioner-password
+            mountPath: /run/bigfoot-ca/provisioner-password
+            readOnly: true
+        {{- with .Values.bootstrap.containerSecurityContext }}
+        securityContext:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.bootstrap.image.imagePullSecrets }}
+      imagePullSecrets:
+      {{- range .Values.bootstrap.image.imagePullSecrets }}
+        - name: {{ . }}
+      {{- end }}
+      {{- end }}
+{{- end }}
+{{- end }}

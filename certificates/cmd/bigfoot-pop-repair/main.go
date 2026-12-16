@@ -1,0 +1,229 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+// Command bigfoot-pop-repair repairs one interrupted ACME ML-KEM PoP order
+// while the CA is stopped. It never starts a network listener.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	cas "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	_ "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
+	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/poprepair"
+	_ "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
+	"github.com/smallstep/nosql"
+)
+
+type options struct {
+	configPath   string
+	orderID      string
+	backupPath   string
+	reportPath   string
+	operator     string
+	passwordPath string
+}
+
+func parseOptions(args []string) (options, error) {
+	var o options
+	flags := flag.NewFlagSet("bigfoot-pop-repair", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&o.configPath, "config", "", "Bigfoot CA configuration")
+	flags.StringVar(&o.orderID, "order", "", "ACME order ID")
+	flags.StringVar(&o.backupPath, "backup", "", "new backup directory")
+	flags.StringVar(&o.reportPath, "report", "", "new protected intervention report")
+	flags.StringVar(&o.operator, "operator", "", "operator identity for the report")
+	flags.StringVar(&o.passwordPath, "password-file", "", "optional issuer key password")
+	if err := flags.Parse(args); err != nil {
+		return o, err
+	}
+	if flags.NArg() != 0 || o.configPath == "" || o.orderID == "" ||
+		o.backupPath == "" || o.reportPath == "" ||
+		strings.TrimSpace(o.operator) == "" ||
+		strings.ContainsAny(o.orderID, "\r\n\t") {
+		return o, errors.New("config, order, backup, report and operator are required")
+	}
+	return o, nil
+}
+
+func main() {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintln(os.Stderr, "an interactive terminal is required")
+		os.Exit(2)
+	}
+	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
+	o, err := parseOptions(args)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadConfiguration(o.configPath)
+	if err != nil {
+		return err
+	}
+	if cfg.ACMEPoP == nil || cfg.ACMEPoP.Validate() != nil || cfg.DB == nil ||
+		!cfg.AuthorityConfig.Options.Is(cas.SoftCAS) ||
+		cfg.DB.ValueDir != "" || cfg.DB.Database != "" ||
+		(cfg.DB.Type != "bbolt" && cfg.DB.Type != "badgerv1" &&
+			cfg.DB.Type != "badgerv2") ||
+		(cfg.DB.Type != "bbolt" && cfg.DB.BadgerFileLoadingMode != nosql.BadgerFileIO) {
+		return errors.New("offline PoP repair requires a qualified local CA configuration")
+	}
+	if cfg.KMS != nil {
+		kmsType, err := cfg.KMS.GetType()
+		if err != nil || string(kmsType) != "softkms" {
+			return errors.New("offline PoP repair requires a local software KMS")
+		}
+	}
+	dbPath, err := filepath.Abs(cfg.DB.DataSource)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(dbPath)
+	if err != nil || !info.Mode().IsRegular() && !info.IsDir() {
+		return errors.New("CA database path is absent or is not a regular local store")
+	}
+	var storeOptions []nosql.Option
+	if cfg.DB.Type != "bbolt" {
+		storeOptions = append(storeOptions,
+			nosql.WithBadgerFileLoadingMode(nosql.BadgerFileIO))
+	}
+	store, err := nosql.New(cfg.DB.Type, dbPath, storeOptions...)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	authorityStore := &authoritydb.DB{DB: store}
+	session, err := poprepair.Start(store, store, authorityStore,
+		cfg.DB.Type, dbPath, dbPath, o.backupPath,
+		cfg.ACMEPoP.MaxActiveOrders,
+		cfg.ACMEPoP.MaxActivePerAccount,
+		cfg.ACMEPoP.MaxStoredOrderBytes)
+	if err != nil {
+		return err
+	}
+	diagnosis, err := session.Diagnose(ctx, o.orderID, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(output, "order: %s\nphase: %s\naction: %s\nstate SHA-256: %s\nconfirmation: %s\nbackup: %s\n",
+		o.orderID, diagnosis.State.Phase, diagnosis.State.Action,
+		hex.EncodeToString(diagnosis.State.StateHash[:]),
+		diagnosis.Confirmation, o.backupPath)
+	if diagnosis.State.Action == "conserve" {
+		return errors.New("the diagnosed state permits no automatic repair")
+	}
+	fmt.Fprint(output, "Type the confirmation digest to apply this one action: ")
+	line, err := bufio.NewReader(io.LimitReader(input, 256)).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != diagnosis.Confirmation {
+		return errors.New("confirmation was not given or did not match")
+	}
+	report, err := os.OpenFile(o.reportPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer report.Close()
+	write := func(result string) error {
+		entry := struct {
+			Time      time.Time `json:"time"`
+			Operator  string    `json:"operator"`
+			OrderID   string    `json:"orderID"`
+			Action    string    `json:"action"`
+			StateHash string    `json:"stateSHA256"`
+			Backup    string    `json:"backup"`
+			Result    string    `json:"result"`
+		}{time.Now().UTC(), o.operator, o.orderID,
+			diagnosis.State.Action,
+			hex.EncodeToString(diagnosis.State.StateHash[:]),
+			o.backupPath, result}
+		if err := json.NewEncoder(report).Encode(entry); err != nil {
+			return err
+		}
+		return report.Sync()
+	}
+	if err := write("intent"); err != nil {
+		return err
+	}
+	var confirm func(context.Context, string, []*x509.Certificate) error
+	if diagnosis.State.Action == "recover-signed" {
+		password, err := readPassword(o.passwordPath)
+		if err != nil {
+			return err
+		}
+		defer clear(password)
+		options := []authority.Option{authority.WithDatabase(authorityStore)}
+		if len(password) != 0 {
+			options = append(options, authority.WithPassword(password))
+		}
+		a, err := authority.New(cfg, options...)
+		if err != nil {
+			return err
+		}
+		defer a.CloseForReload()
+		if !a.KEMPoPRecoveryAvailable() {
+			return errors.New("local ML-KEM authority recovery is unavailable")
+		}
+		confirm = a.ConfirmKEMPoPStored
+	}
+	if err := session.Apply(ctx, o.orderID, diagnosis.Confirmation,
+		time.Now(), confirm); err != nil {
+		_ = write("outcome-uncertain")
+		return err
+	}
+	if err := write("completed"); err != nil {
+		return errors.New("repair completed, but the intervention report is incomplete")
+	}
+	fmt.Fprintln(output, "repair completed; verify the order before restarting the CA")
+	return nil
+}
+
+func readPassword(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() ||
+		runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("password file is absent or has unsafe permissions")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	if err != nil || len(data) == 0 || len(data) > 4096 {
+		return nil, errors.New("password file is empty, oversized or unreadable")
+	}
+	return bytes.TrimSpace(data), nil
+}
+
+func clear(data []byte) {
+	for i := range data {
+		data[i] = 0
+	}
+}

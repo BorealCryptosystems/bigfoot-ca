@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "{{ include "bigfoot-ca.fullname" . }}-test-connection"
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bigfoot-ca.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+spec:
+  containers:
+    - name: curl
+      image: alpine/curl@sha256:8692f68b4ecf2fdbf2b07cf17ba114702cfdceb1b374c9973ca8f0e6ced13d37
+      command:
+        - 'curl'
+      args:
+        - '--fail'
+        - '--silent'
+        - '--show-error'
+        - '--cacert'
+        - '/etc/bigfoot-ca/root_ca.crt'
+        - 'https://{{ include "bigfoot-ca.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/health'
+      volumeMounts:
+        - name: certs
+          mountPath: /etc/bigfoot-ca
+          readOnly: true
+  volumes:
+    - name: certs
+      {{- if and .Values.existingSecrets.enabled .Values.existingSecrets.certsAsSecret }}
+      secret:
+        secretName: {{ include "bigfoot-ca.fullname" . }}-certs
+      {{- else }}
+      configMap:
+        name: {{ include "bigfoot-ca.fullname" . }}-certs
+      {{- end }}
+  restartPolicy: Never

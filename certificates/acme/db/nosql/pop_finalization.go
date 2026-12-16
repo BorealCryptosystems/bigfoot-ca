@@ -1,0 +1,170 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package nosql
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
+)
+
+func (db *DB) RefreshPoPOrder(ctx context.Context, accountID,
+	provisionerID, orderID string,
+) (*acme.Order, error) {
+	return retryPoPSQLConflict(ctx, db, func() (*acme.Order, error) {
+		return db.refreshPoPOrderOnce(ctx, accountID, provisionerID,
+			orderID)
+	})
+}
+
+func (db *DB) refreshPoPOrderOnce(ctx context.Context, accountID,
+	provisionerID, orderID string,
+) (*acme.Order, error) {
+	if ctx == nil || ctx.Err() != nil || accountID == "" ||
+		provisionerID == "" || orderID == "" {
+		return nil, acme.NewError(acme.ErrorMalformedType,
+			"invalid PoP order lookup")
+	}
+	db.popMu.Lock()
+	defer db.popMu.Unlock()
+	if err := db.capturePoPSQLGeneration(); err != nil {
+		return nil, err
+	}
+	defer db.clearPoPSQLGeneration()
+	order, err := db.getDBOrder(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
+		order.AccountID != accountID ||
+		order.ProvisionerID != provisionerID {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP order ownership or key binding is invalid")
+	}
+	if order.Status == acme.StatusValid ||
+		order.Status == acme.StatusInvalid {
+		return db.GetOrder(ctx, orderID)
+	}
+	if !db.popReady {
+		return nil, acme.NewError(acme.ErrorNotImplementedType,
+			"ACME PoP reconciliation is required")
+	}
+	if order.Status == acme.StatusPending ||
+		order.Status == acme.StatusReady ||
+		order.Status == acme.StatusProcessing {
+		challenge, slot, err := db.activePoPChallenge(ctx, order)
+		if err != nil || challenge == nil {
+			return nil, acme.NewErrorISE("active PoP order has no challenge slot")
+		}
+		if !time.Now().Before(order.ExpiresAt) {
+			if err := db.reconcilePoPSlot(ctx, slot,
+				time.Now(), false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return db.GetOrder(ctx, orderID)
+}
+
+// ReservePoPOrder makes certificate creation single-flight for this order.
+// The finalizer is the only caller permitted to sign after this transition.
+func (db *DB) ReservePoPOrder(ctx context.Context, accountID,
+	provisionerID, orderID, token string,
+) (*acme.Order, error) {
+	return retryPoPSQLConflict(ctx, db, func() (*acme.Order, error) {
+		return db.reservePoPOrderOnce(ctx, accountID, provisionerID,
+			orderID, token)
+	})
+}
+
+func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
+	provisionerID, orderID, token string,
+) (*acme.Order, error) {
+	if ctx == nil || ctx.Err() != nil || accountID == "" ||
+		provisionerID == "" || orderID == "" || token == "" {
+		return nil, acme.NewError(acme.ErrorMalformedType,
+			"invalid PoP order reservation")
+	}
+	db.popMu.Lock()
+	defer db.popMu.Unlock()
+	if !db.poPFinalizerOwns(orderID, token) {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP finalizer does not own this order")
+	}
+	if err := db.capturePoPSQLGeneration(); err != nil {
+		return nil, err
+	}
+	defer db.clearPoPSQLGeneration()
+	if !db.popReady {
+		return nil, acme.NewError(acme.ErrorNotImplementedType,
+			"ACME PoP reconciliation is required")
+	}
+	order, err := db.getDBOrder(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
+		order.AccountID != accountID ||
+		order.ProvisionerID != provisionerID {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP order ownership or key binding is invalid")
+	}
+	if order.Status != acme.StatusReady ||
+		order.CertificateID != "" ||
+		!time.Now().Before(order.ExpiresAt) {
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+			"PoP order is not ready for issuance")
+	}
+	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
+	if err != nil || account.Status != acme.StatusValid ||
+		!accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP account is inactive")
+	}
+	challenge, slot, err := db.activePoPChallenge(ctx, order)
+	if err != nil || challenge.Status != acme.StatusValid ||
+		len(challenge.PoPVerifier) != 0 {
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+			"PoP proof has not been consumed")
+	}
+	ready, err := db.poPAuthorizationsReady(ctx, order, nil)
+	if err != nil || !ready {
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+			"PoP order authorizations are incomplete")
+	}
+	next := order.clone()
+	next.Status = acme.StatusProcessing
+	if _, err := db.db.Get(popTraceTable, []byte(orderID)); !nosql.IsErrNotFound(err) {
+		if err == nil {
+			return nil, acme.NewErrorISE("PoP order already has a durable trace")
+		}
+		return nil, err
+	}
+	encodedOrder, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	encodedTrace, err := json.Marshal(popTrace{
+		Version: 2, Phase: popTraceReserved, OrderID: orderID,
+		AccountID: accountID, ProvisionerID: provisionerID,
+		FinalizerID: token, Slot: slot, UpdatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	tx := new(database.Tx)
+	if db.sqlShared {
+		tx.Cmp(accountTable, []byte(accountID), accountRaw)
+	}
+	tx.Set(orderTable, []byte(orderID), encodedOrder)
+	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
+	if err := db.updatePoPAtomic(tx); err != nil {
+		return nil, err
+	}
+	return db.GetOrder(ctx, orderID)
+}

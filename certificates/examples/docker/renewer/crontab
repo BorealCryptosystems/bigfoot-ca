@@ -1,0 +1,2 @@
+# min	hour	day	month	weekday	command
+*	*	*	*	*	bigfoot ca renew --force /var/local/bigfoot/site.crt /var/local/bigfoot/site.key

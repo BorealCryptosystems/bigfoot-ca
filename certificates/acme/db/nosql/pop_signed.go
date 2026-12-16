@@ -1,0 +1,128 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package nosql
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
+)
+
+// StageSignedPoPOrder records the exact signed chain before authority storage.
+// A failed or ambiguous write prevents that storage; reconciliation owns the
+// resulting reservation. The caller must already own the in-process finalizer.
+func (db *DB) StageSignedPoPOrder(ctx context.Context, accountID,
+	provisionerID, orderID, token string, chain []*x509.Certificate,
+) error {
+	return retryPoPSQLConflictError(ctx, db, func() error {
+		return db.stageSignedPoPOrderOnce(ctx, accountID,
+			provisionerID, orderID, token, chain)
+	})
+}
+
+func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
+	provisionerID, orderID, token string, chain []*x509.Certificate,
+) error {
+	if db == nil || ctx == nil || ctx.Err() != nil || accountID == "" ||
+		provisionerID == "" || orderID == "" || token == "" ||
+		len(chain) < 2 || len(chain) > 32 {
+		return acme.NewError(acme.ErrorMalformedType,
+			"invalid signed PoP chain")
+	}
+	der := make([][]byte, 0, len(chain))
+	total := 0
+	for _, certificate := range chain {
+		if certificate == nil || len(certificate.Raw) == 0 ||
+			len(certificate.Raw) > composite.MaxTransportChainDERBytes-total {
+			return acme.NewError(acme.ErrorMalformedType,
+				"signed PoP chain exceeds the transport bound")
+		}
+		total += len(certificate.Raw)
+		der = append(der, certificate.Raw)
+	}
+	if chain[0].SerialNumber == nil || chain[0].IsCA ||
+		chain[0].KeyUsage != 0 &&
+			chain[0].KeyUsage != x509.KeyUsageKeyEncipherment ||
+		chain[0].CheckSignatureFrom(chain[1]) != nil {
+		return acme.NewErrorISE("signed PoP certificate is invalid")
+	}
+	if _, err := mlkem.ParseSPKI(chain[0].RawSubjectPublicKeyInfo); err != nil {
+		return acme.NewErrorISE("signed PoP subject key is invalid")
+	}
+	encodedDER, err := json.Marshal(der)
+	if err != nil {
+		return err
+	}
+	db.accountMu.Lock()
+	defer db.accountMu.Unlock()
+	db.popMu.Lock()
+	defer db.popMu.Unlock()
+	if err := db.capturePoPSQLGeneration(); err != nil {
+		return err
+	}
+	defer db.clearPoPSQLGeneration()
+	if db.popPoisoned || !db.poPFinalizerOwns(orderID, token) {
+		return acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP finalizer is no longer authorized")
+	}
+	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
+	if err != nil || account.Status != acme.StatusValid {
+		return acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP account is inactive")
+	}
+	order, err := db.getDBOrder(ctx, orderID)
+	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+		order.AccountID != accountID ||
+		order.ProvisionerID != provisionerID ||
+		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
+		order.Status != acme.StatusProcessing ||
+		!time.Now().Before(order.ExpiresAt) ||
+		!bytes.Equal(chain[0].RawSubjectPublicKeyInfo, order.PoP.SubjectSPKI) ||
+		!popRecoveryIdentityMatches(order, chain[0]) {
+		return acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP order is no longer eligible for storage")
+	}
+	trace, err := db.readPoPTrace(orderID)
+	if err != nil || trace.Phase != popTraceReserved ||
+		trace.AccountID != accountID ||
+		trace.ProvisionerID != provisionerID ||
+		trace.FinalizerID != token {
+		return acme.NewErrorISE("PoP reservation trace is inconsistent")
+	}
+	ref, err := db.readPoPSlot(trace.Slot)
+	if err != nil || ref.OrderID != orderID {
+		return acme.NewErrorISE("PoP reservation slot is inconsistent")
+	}
+	if _, err := db.db.Get(popTraceDERTable, []byte(orderID)); !nosql.IsErrNotFound(err) {
+		if err == nil {
+			return errors.New("PoP signed chain already exists")
+		}
+		return err
+	}
+	trace.Phase = popTraceSigned
+	trace.Serial = chain[0].SerialNumber.String()
+	trace.DERHash = sha256.Sum256(encodedDER)
+	trace.UpdatedAt = time.Now().UTC()
+	encodedTrace, err := json.Marshal(trace)
+	if err != nil {
+		return err
+	}
+	tx := new(database.Tx)
+	if db.sqlShared {
+		tx.Cmp(accountTable, []byte(accountID), accountRaw)
+	}
+	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
+	tx.Set(popTraceDERTable, []byte(orderID), encodedDER)
+	return db.updatePoPAtomic(tx)
+}

@@ -1,0 +1,161 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ca
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"net"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+)
+
+// The CLI process uses a real ACME account, HTTP-01 listener, CA, journal,
+// guard, mirror and proof validator configured by the calling test.
+func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
+	client *ACMEClient, rootPath string, policy, previousDER []byte,
+	previousKey ed25519.PrivateKey,
+) {
+	t.Helper()
+	cliPath := os.Getenv("BIGFOOT_MTC_CLI_BIN")
+	if cliPath == "" {
+		t.Log("NOT RUN: set BIGFOOT_MTC_CLI_BIN for the real lifecycle CLI cycle")
+		return
+	}
+	accountKey, err := json.Marshal(client.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(accountKey)
+	keyBlock, err := pemutil.Serialize(previousKey,
+		pemutil.WithPassword([]byte("password")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliDir := filepath.Join(dir, "lifecycle-cli")
+	if err := os.Mkdir(cliDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"account.json": accountKey,
+		"previous.der": previousDER,
+		"previous.key": pem.EncodeToMemory(keyBlock),
+		"password.txt": []byte("password"),
+		"policy.json":  policy,
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(cliDir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	portListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := portListener.Addr().(*net.TCPAddr).Port
+	if err := portListener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	previousPort := acme.InsecurePortHTTP01
+	acme.InsecurePortHTTP01 = port
+	defer func() { acme.InsecurePortHTTP01 = previousPort }()
+	oldLeaf, err := x509.ParseCertificate(previousDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acmeDB := acme.MustDatabaseFromContext(ca.srv.BaseContext(nil))
+	for _, operation := range []string{"renew", "rekey"} {
+		t.Run("CLI-"+operation, func(t *testing.T) {
+			signer := previousKey
+			if operation == "rekey" {
+				_, signer, err = ed25519.GenerateKey(rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			csrDER, err := x509.CreateCertificateRequest(rand.Reader,
+				&x509.CertificateRequest{
+					Subject:     pkix.Name{CommonName: "127.0.0.1"},
+					IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+				}, signer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			csrPath := filepath.Join(cliDir, operation+".csr")
+			receiptPath := filepath.Join(cliDir, operation+".json")
+			if err := os.WriteFile(csrPath, csrDER, 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"certificate", "issue-mtc",
+				client.dirLoc, filepath.Join(cliDir, "account.json"),
+				csrPath, receiptPath,
+				"--root", rootPath,
+				"--lifecycle-operation", operation,
+				"--proof-lifetime", "60s",
+				"--previous-certificate", filepath.Join(cliDir, "previous.der"),
+				"--previous-key", filepath.Join(cliDir, "previous.key"),
+				"--previous-key-password-file", filepath.Join(cliDir, "password.txt"),
+				"--trust-policy", filepath.Join(cliDir, "policy.json"),
+				"--http-listen", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+			}
+			command := exec.Command(cliPath, args...)
+			command.Env = append(os.Environ(),
+				"BIGFOOTPATH="+filepath.Join(cliDir, "profile-"+operation))
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("real MTC %s CLI cycle: %v: %s", operation, err, output)
+			}
+			receiptBytes, err := os.ReadFile(receiptPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var receipt struct {
+				OrderURL string `json:"orderURL"`
+			}
+			if err := json.Unmarshal(receiptBytes, &receipt); err != nil ||
+				receipt.OrderURL == "" {
+				t.Fatalf("invalid MTC %s CLI receipt: %v", operation, err)
+			}
+			deadline := time.Now().Add(10 * time.Second)
+			var order *acme.Order
+			for time.Now().Before(deadline) {
+				order, err = acmeDB.GetOrder(context.Background(),
+					path.Base(receipt.OrderURL))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if order.Status == acme.StatusValid {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if order == nil || order.Status != acme.StatusValid ||
+				order.MTCLifecycle == nil || order.MTCLifecycle.Operation != operation {
+				t.Fatalf("MTC %s CLI order was not valid: %+v", operation, order)
+			}
+			issued, err := acmeDB.GetCertificate(context.Background(),
+				order.CertificateID)
+			if err != nil || issued.Leaf == nil ||
+				issued.Leaf.SerialNumber.Cmp(oldLeaf.SerialNumber) == 0 {
+				t.Fatalf("MTC %s CLI certificate was not new: %v", operation, err)
+			}
+			if _, err := ca.mtc.gate.VerifyMTCLifecyclePrevious(
+				context.Background(), issued.Leaf.Raw); err != nil {
+				t.Fatalf("MTC %s CLI result is not trusted: %v", operation, err)
+			}
+		})
+	}
+}

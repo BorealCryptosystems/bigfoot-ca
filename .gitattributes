@@ -1,0 +1,2 @@
+# Preserve the audited source bytes on Windows and Linux checkouts.
+* -text

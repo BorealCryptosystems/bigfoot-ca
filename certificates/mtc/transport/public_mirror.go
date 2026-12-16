@@ -1,0 +1,205 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package transport
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
+)
+
+// PublicMirrorDistribution serves a locally promoted prefix of the mirror's
+// durable replica. It has no access to the private submission handler.
+type PublicMirrorDistribution struct {
+	Replica          *mirror.Replica
+	MaxResponseBytes int
+	MaxConcurrent    int
+	MaxCheckpointAge time.Duration
+	snapshot         atomic.Pointer[publicSnapshot]
+	promoteMu        sync.Mutex
+	semaphore        chan struct{}
+	prefix           string
+}
+
+func NewPublicMirrorDistribution(replica *mirror.Replica, maxResponseBytes,
+	maxConcurrent int, maxCheckpointAge time.Duration, prefixPath string,
+) (*PublicMirrorDistribution, error) {
+	if replica == nil || maxResponseBytes <= 0 || maxConcurrent <= 0 ||
+		maxCheckpointAge <= 0 || prefixPath != "" &&
+		(path.Clean(prefixPath) != prefixPath ||
+			!strings.HasPrefix(prefixPath, "/") ||
+			strings.HasSuffix(prefixPath, "/")) {
+		return nil, errors.New("public MTC mirror configuration is incomplete")
+	}
+	origin, caName, caPublic := replica.Identity()
+	mirrorName, mirrorPublic := replica.MirrorIdentity()
+	if origin == "" || caName == "" || mirrorName == "" ||
+		caPublic == nil || mirrorPublic == nil {
+		return nil, errors.New("public MTC mirror identity is unavailable")
+	}
+	hash := sha256.Sum256([]byte(origin))
+	return &PublicMirrorDistribution{
+		Replica:          replica,
+		MaxResponseBytes: maxResponseBytes,
+		MaxConcurrent:    maxConcurrent,
+		MaxCheckpointAge: maxCheckpointAge,
+		semaphore:        make(chan struct{}, maxConcurrent),
+		prefix:           prefixPath + "/" + hex.EncodeToString(hash[:]) + "/",
+	}, nil
+}
+
+// Promote verifies both signatures and the exact local mirrored root before
+// making a generation visible. A failed promotion retains the previous view
+// only while it remains fresh.
+func (public *PublicMirrorDistribution) Promote(ctx context.Context) error {
+	if public == nil || ctx == nil || ctx.Err() != nil {
+		return errors.New("public MTC mirror promotion is unavailable")
+	}
+	public.promoteMu.Lock()
+	defer public.promoteMu.Unlock()
+	note, err := public.Replica.CheckpointNote()
+	if err != nil {
+		return err
+	}
+	origin, caName, caPublic := public.Replica.Identity()
+	mirrorName, mirrorPublic := public.Replica.MirrorIdentity()
+	state, _, err := cosign.ParseCheckpointNote(note, origin, caName, caPublic)
+	if err != nil {
+		return err
+	}
+	mirrorState, _, err := cosign.ParseCheckpointNote(note, origin,
+		mirrorName, mirrorPublic)
+	if err != nil || mirrorState != state {
+		return errors.New("public MTC mirror checkpoint signatures disagree")
+	}
+	current, err := public.Replica.State()
+	if err != nil || current != state {
+		return errors.New("public MTC mirror state changed during promotion")
+	}
+	previous := public.snapshot.Load()
+	if previous != nil && (state.Size < previous.state.Size ||
+		state.Size == previous.state.Size && state.Root != previous.state.Root) {
+		return errors.New("public MTC mirror checkpoint regressed")
+	}
+	start := uint64(0)
+	if previous != nil {
+		start = previous.state.Size
+	}
+	for index := start; index < state.Size; index++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !public.Replica.HasEntry(index) {
+			return errors.New("public MTC mirror entry prefix is unavailable")
+		}
+	}
+	public.snapshot.Store(&publicSnapshot{
+		state:      state,
+		note:       append([]byte(nil), note...),
+		promotedAt: time.Now(),
+	})
+	return nil
+}
+
+type publicMirrorTileSource struct {
+	replica *mirror.Replica
+	state   checkpoint.State
+}
+
+func (source publicMirrorTileSource) Tile(level uint8, index uint64,
+	width uint16,
+) ([]byte, error) {
+	if level > 5 || width == 0 || width > 256 {
+		return nil, errInput
+	}
+	span := uint64(1) << (8 * level)
+	if index > (^uint64(0)/256)/span {
+		return nil, errInput
+	}
+	base := index * 256 * span
+	end := base + uint64(width)*span
+	if end < base || end > source.state.Size {
+		return nil, errInput
+	}
+	return source.replica.Tile(level, index, width)
+}
+
+func (source publicMirrorTileSource) EntryBundleLimited(index uint64,
+	width uint16, maxBytes int,
+) ([]byte, error) {
+	if width == 0 || width > 256 || index > ^uint64(0)/256 {
+		return nil, errInput
+	}
+	base := index * 256
+	end := base + uint64(width)
+	if end < base || end > source.state.Size {
+		return nil, errInput
+	}
+	return source.replica.EntryBundleLimited(index, width, maxBytes)
+}
+
+// Handler exposes only GET resources from the promoted local generation.
+func (public *PublicMirrorDistribution) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case public.semaphore <- struct{}{}:
+			defer func() { <-public.semaphore }()
+		default:
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" ||
+			r.URL.EscapedPath() != r.URL.Path ||
+			path.Clean(r.URL.Path) != r.URL.Path ||
+			!strings.HasPrefix(r.URL.Path, public.prefix) {
+			http.NotFound(w, r)
+			return
+		}
+		snapshot := public.snapshot.Load()
+		if snapshot == nil || time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
+		var data []byte
+		var err error
+		var contentType, cacheControl string
+		switch {
+		case resource == "checkpoint":
+			data = snapshot.note
+			contentType = "text/plain; charset=utf-8"
+			cacheControl = "no-cache"
+		case strings.HasPrefix(resource, "tile/"):
+			data, err = distributionTile(publicMirrorTileSource{
+				replica: public.Replica,
+				state:   snapshot.state,
+			}, strings.TrimPrefix(resource, "tile/"), public.MaxResponseBytes)
+			contentType = "application/octet-stream"
+			cacheControl = "public, max-age=31536000, immutable"
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil || len(data) > public.MaxResponseBytes {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "resource unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", cacheControl)
+		_, _ = w.Write(data)
+	})
+}

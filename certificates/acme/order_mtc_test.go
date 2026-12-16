@@ -1,0 +1,107 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package acme
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func TestMTCProcessingOrderKeepsCSRBinding(t *testing.T) {
+	csr := &x509.CertificateRequest{Raw: []byte("first CSR")}
+	order := &Order{
+		ID:        "order",
+		Status:    StatusProcessing,
+		ExpiresAt: time.Now().Add(time.Hour),
+		MTC: &MTCOrderBinding{
+			RequestID: sha256.Sum256([]byte("request")),
+			CSRHash:   sha256.Sum256(csr.Raw),
+		},
+	}
+	if err := order.Finalize(context.Background(), nil, csr, nil, nil); err == nil {
+		t.Fatal("direct signing path accepted a processing MTC order")
+	}
+	changed := &x509.CertificateRequest{Raw: []byte("different CSR")}
+	if err := order.Finalize(context.Background(), nil, changed, nil, nil); err == nil {
+		t.Fatal("a different CSR was accepted for a processing order")
+	}
+	if err := order.UpdateStatus(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var public map[string]any
+	if err := json.Unmarshal(encoded, &public); err != nil {
+		t.Fatal(err)
+	}
+	if public["status"] != "processing" || public["certificate"] != nil || public["mtc"] != nil {
+		t.Fatalf("incorrect public order: %s", encoded)
+	}
+	order.MTC = nil
+	if err := order.UpdateStatus(context.Background(), nil); err == nil {
+		t.Fatal("incomplete processing state was accepted")
+	}
+}
+
+func TestMTCReservedOrderRefusesDirectFinalization(t *testing.T) {
+	csr := &x509.CertificateRequest{Raw: []byte("CSR")}
+	order := &Order{
+		ID:        "reserved",
+		Status:    StatusReady,
+		ExpiresAt: time.Now().Add(time.Hour),
+		MTC: &MTCOrderBinding{
+			RequestID: sha256.Sum256([]byte("request")),
+			CSRHash:   sha256.Sum256(csr.Raw),
+		},
+	}
+	if err := order.Finalize(context.Background(), nil, csr, nil, nil); err == nil {
+		t.Fatal("reserved order reached the direct signing path")
+	}
+}
+
+func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
+	order := &Order{
+		ID:            "order",
+		AccountID:     "account",
+		ProvisionerID: "provisioner",
+		NotBefore:     time.Unix(1000, 0),
+		NotAfter:      time.Unix(5000, 0),
+	}
+	first, err := order.mtcBinding("origin", []byte("CSR"))
+	if err != nil || !first.Valid() {
+		t.Fatalf("valid binding rejected: %v", err)
+	}
+	retry, err := order.mtcBinding("origin", []byte("CSR"))
+	if err != nil || retry != first {
+		t.Fatalf("same request changed binding: %v", err)
+	}
+	for _, changed := range []struct {
+		order  Order
+		origin string
+		csr    []byte
+	}{
+		{order: *order, origin: "other origin", csr: []byte("CSR")},
+		{order: *order, origin: "origin", csr: []byte("other CSR")},
+		{order: Order{ID: "other", AccountID: order.AccountID,
+			ProvisionerID: order.ProvisionerID, NotBefore: order.NotBefore,
+			NotAfter: order.NotAfter}, origin: "origin", csr: []byte("CSR")},
+		{order: Order{ID: order.ID, AccountID: "other",
+			ProvisionerID: order.ProvisionerID, NotBefore: order.NotBefore,
+			NotAfter: order.NotAfter}, origin: "origin", csr: []byte("CSR")},
+	} {
+		got, err := changed.order.mtcBinding(changed.origin, changed.csr)
+		if err != nil || got.RequestID == first.RequestID {
+			t.Fatalf("changed request reused binding: %v", err)
+		}
+	}
+	if _, err := order.mtcBinding("origin", nil); err == nil {
+		t.Fatal("empty CSR received a binding")
+	}
+}

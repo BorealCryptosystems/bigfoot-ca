@@ -1,0 +1,26 @@
+<!-- Copyright 2026 BorealCryptosystems. SPDX-License-Identifier: Apache-2.0. -->
+
+# NoSQL integration
+
+This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
+
+Bigfoot CA changes the PostgreSQL and MySQL drivers and adds scoped storage operations used by the CA. The behavior relevant to SQL deployment includes:
+
+- An insertion through `CmpAndSwap` on a missing key is conditional when the new value is nonempty. The two SQL drivers reject a pre-existing table without the required primary key. Both drivers preserve the inherited equality of absent and empty old values for an already visible row. On MySQL, a concurrent insertion of an empty value can also be followed by another successful comparison against that value; PostgreSQL's conditional insert reports the competing insertion as a lost swap. Callers that reserve an index must use a nonempty stored value.
+- SQL keys longer than 255 bytes are rejected before a conditional insertion.
+- Direct PostgreSQL and MySQL `CreateTable` calls verify the required columns and primary key before returning success, including after a PostgreSQL catalog conflict. MySQL also requires InnoDB for transaction rollback. Compatible MySQL tables may widen `nkey` to `VARBINARY(255)` or greater and `nvalue` to `BLOB`, `MEDIUMBLOB` or `LONGBLOB`. Table creation through the inherited `Update(Tx)` command does not perform this verification; Bigfoot CA creates tables separately at startup.
+- MySQL conditionally inserts with an exclusive duplicate-key lock and compares the affected-row count before reporting success. The driver refuses `clientFoundRows=true`, which makes that count ambiguous. Remove this option from an existing MySQL DSN; the driver default is `false`.
+- A MySQL deadlock is returned as an error after rollback; Bigfoot CA does not retry the transaction inside the driver. The caller must reconcile an uncertain or failed operation according to its own contract.
+- The temporary MySQL connection used to ensure the database exists is closed before the operational pool is opened.
+- MySQL first connects to the configured database. It attempts database creation only when MySQL reports that the database is absent, so an application account for a provisioned database does not need database-creation privilege.
+- PostgreSQL and MySQL expose a per-pool connection limit to the Bigfoot CA database configuration. The default remains the inherited unlimited Go `database/sql` pool behavior; the bounded SQL deployment profile requires a positive `db.maxOpenConns` value.
+- SQL operations have a configurable internal deadline (`db.sqlOperationTimeout`, 15 seconds by default). It covers connection waits, direct queries and all statements in a transaction, including retries. The inherited `nosql.DB` interface has no request context, so an HTTP client disconnect does not cancel an operation immediately. A timeout of an autocommit write may leave its durable outcome uncertain; `Set` and `Del` report that uncertainty. A `COMMIT` error without an explicit PostgreSQL `40001` response is not retried.
+- A failed `Update` operation rolls back its SQL transaction before returning, including unsupported commands. MySQL DDL causes an implicit commit, so a transaction mixing table creation/deletion with data writes is not atomic; Bigfoot CA creates tables separately at startup.
+- A `Get` within SQL `Update(Tx)` locks the selected row until transaction completion. This makes the ACME nonce read-then-delete sequence single-use across concurrent SQL connections. PostgreSQL `Update` and `CmpAndSwap` retry the complete transaction after an explicit SQLSTATE `40001` abort, at most 16 attempts within the operation deadline. A nonce found consumed on retry is reported as ACME `badNonce`; an exhausted retry is a structured `serverInternal` error. Other PostgreSQL errors and uncertain commits are not retried. This changes only the PostgreSQL and MySQL drivers, not the local stores.
+- If ACME nonce creation fails, the response is a structured `serverInternal` problem without a `Replay-Nonce` header: no new nonce was stored. The client must obtain another nonce before retrying.
+- An `Update(Tx)` commit error is returned as an uncertain outcome without a misleading rollback attempt after `Commit`. The caller must reconcile the durable state before repeating a business operation.
+- MySQL database and table identifiers are quoted with escaped backticks before entering SQL text. Values continue to use bound parameters.
+
+The public `nosql.DB` interface and the behavior of bbolt and Badger are unchanged. A failed or uncertain SQL commit remains an error. This patch does not make a sequence of separate ACME operations atomic across CA instances; callers must enforce their own transaction invariants.
+
+The upstream `v0.8.0` release and checksum identify the imported baseline. Keep the upstream copyright and license notices in their original files when updating the copy. Report vulnerabilities affecting this included code through the [Bigfoot CA security policy](../../SECURITY.md).

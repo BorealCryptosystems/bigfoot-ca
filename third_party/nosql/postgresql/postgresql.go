@@ -1,0 +1,631 @@
+//go:build !nopgx
+
+// Modified by BorealCryptosystems in 2026 for conditional SQL writes and schema validation.
+
+package postgresql
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"fmt"
+	"math/rand"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	pgxstdlib "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pkg/errors"
+	"github.com/smallstep/nosql/database"
+)
+
+// DB is a wrapper over *sql.DB,
+type DB struct {
+	db                   *sql.DB
+	operationTimeout     time.Duration
+	schemaValidationOnly bool
+}
+
+func (db *DB) operationContext() (context.Context, context.CancelFunc) {
+	timeout := db.operationTimeout
+	if timeout <= 0 {
+		timeout = database.DefaultSQLOperationTimeout
+	}
+	return context.WithTimeout(context.Background(), timeout)
+}
+
+func quoteIdentifier(identifier string) string {
+	parts := strings.Split(identifier, ".")
+	return pgx.Identifier(parts).Sanitize()
+}
+
+func createDatabase(ctx context.Context, config *pgx.ConnConfig) error {
+	db := config.Database
+	if db == "" {
+		// If no explicit database name is given, PostgreSQL defaults to the
+		// database with the same name as the user.
+		db = config.User
+		if db == "" {
+			return errors.New("error creating database: database name is missing")
+		}
+	}
+
+	// The database "template1" is the default template for all new databases,
+	// so it should always exist.
+	tempConfig := config.Copy()
+	tempConfig.Database = "template1"
+
+	conn, err := pgx.ConnectConfig(ctx, tempConfig)
+	if err != nil {
+		return errors.Wrap(err, "error connecting to PostgreSQL")
+	}
+	defer conn.Close(context.Background())
+
+	_, err = conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s", quoteIdentifier(db)))
+	if err != nil {
+		if !strings.Contains(err.Error(), "(SQLSTATE 42P04)") {
+			return errors.Wrapf(err, "error creating database %s (if not exists)", db)
+		}
+	}
+
+	return nil
+}
+
+// Open creates a Driver and connects to the database with the given address
+// and access details.
+func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
+	opts := &database.Options{}
+	for _, o := range opt {
+		if err := o(opts); err != nil {
+			return err
+		}
+	}
+	db.operationTimeout = opts.SQLOperationTimeout
+	db.schemaValidationOnly = opts.SQLSchemaValidationOnly
+	if db.operationTimeout <= 0 {
+		db.operationTimeout = database.DefaultSQLOperationTimeout
+	}
+	ctx, cancel := db.operationContext()
+	defer cancel()
+
+	config, err := pgx.ParseConfig(dataSourceName)
+	if err != nil {
+		return errors.Wrap(err, "error parsing PostgreSQL DSN")
+	}
+	// An explicit database name overrides one parsed from the DSN.
+	if opts.Database != "" {
+		config.Database = opts.Database
+	}
+
+	// Attempt to open the database.
+	opened := pgxstdlib.OpenDB(*config)
+	err = opened.PingContext(ctx)
+	if err != nil && strings.Contains(err.Error(), "(SQLSTATE 3D000)") {
+		if db.schemaValidationOnly {
+			_ = opened.Close()
+			return errors.New("PostgreSQL database does not exist; run the schema migration")
+		}
+		if closeErr := opened.Close(); closeErr != nil {
+			return errors.Wrap(closeErr, "error closing PostgreSQL connection before database creation")
+		}
+		// The database does not exist. Create it.
+		err = createDatabase(ctx, config)
+		if err != nil {
+			return err
+		}
+
+		// Attempt to open the database again.
+		opened = pgxstdlib.OpenDB(*config)
+		err = opened.PingContext(ctx)
+	}
+	if err != nil {
+		if closeErr := opened.Close(); closeErr != nil {
+			return errors.Wrapf(err, "error connecting to PostgreSQL database; connection close also failed: %v", closeErr)
+		}
+		return errors.Wrapf(err, "error connecting to PostgreSQL database")
+	}
+	db.db = opened
+
+	return nil
+}
+
+// Close shutsdown the database driver.
+func (db *DB) Close() error {
+	return errors.WithStack(db.db.Close())
+}
+
+// SetMaxOpenConns limits concurrent connections from this SQL pool.
+func (db *DB) SetMaxOpenConns(limit int) {
+	db.db.SetMaxOpenConns(limit)
+}
+
+// MaxOpenConns reports the configured limit; zero means no limit.
+func (db *DB) MaxOpenConns() int {
+	return db.db.Stats().MaxOpenConnections
+}
+
+func getAllQry(bucket []byte) string {
+	return fmt.Sprintf("SELECT nkey, nvalue FROM %s", quoteIdentifier(string(bucket)))
+}
+
+func getQry(bucket []byte) string {
+	return fmt.Sprintf("SELECT nvalue FROM %s WHERE nkey = $1;", quoteIdentifier(string(bucket)))
+}
+
+func getQryForUpdate(bucket []byte) string {
+	return fmt.Sprintf("SELECT nvalue FROM %s WHERE nkey = $1 FOR UPDATE;", quoteIdentifier(string(bucket)))
+}
+
+func insertUpdateQry(bucket []byte) string {
+	return fmt.Sprintf("INSERT INTO %s (nkey, nvalue) VALUES ($1, $2) ON CONFLICT (nkey) DO UPDATE SET nvalue = excluded.nvalue;", quoteIdentifier(string(bucket)))
+}
+
+func insertIfAbsentQry(bucket []byte) string {
+	return fmt.Sprintf("INSERT INTO %s (nkey, nvalue) VALUES ($1, $2) ON CONFLICT (nkey) DO NOTHING;", quoteIdentifier(string(bucket)))
+}
+
+func delQry(bucket []byte) string {
+	return fmt.Sprintf("DELETE FROM %s WHERE nkey = $1;", quoteIdentifier(string(bucket)))
+}
+
+func createTableQry(bucket []byte) string {
+	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (nkey BYTEA CHECK (octet_length(nkey) <= 255), nvalue BYTEA, PRIMARY KEY (nkey));", quoteIdentifier(string(bucket)))
+}
+
+func deleteTableQry(bucket []byte) string {
+	return fmt.Sprintf("DROP TABLE %s;", quoteIdentifier(string(bucket)))
+}
+
+// Get retrieves the column/row with given key.
+func (db *DB) Get(bucket, key []byte) ([]byte, error) {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	var val string
+	err := db.db.QueryRowContext(ctx, getQry(bucket), key).Scan(&val)
+	switch {
+	case err == sql.ErrNoRows:
+		return nil, errors.Wrapf(database.ErrNotFound, "%s/%s not found", bucket, key)
+	case err != nil:
+		return nil, errors.Wrapf(err, "failed to get %s/%s", bucket, key)
+	default:
+		return []byte(val), nil
+	}
+}
+
+// Set inserts the key and value into the given bucket(column).
+func (db *DB) Set(bucket, key, value []byte) error {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	_, err := db.db.ExecContext(ctx, insertUpdateQry(bucket), key, value)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return errors.Wrapf(err, "failed to set %s/%s; outcome may be uncertain", bucket, key)
+		}
+		return errors.Wrapf(err, "failed to set %s/%s", bucket, key)
+	}
+	return nil
+}
+
+// Del deletes a row from the database.
+func (db *DB) Del(bucket, key []byte) error {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	_, err := db.db.ExecContext(ctx, delQry(bucket), key)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return errors.Wrapf(err, "failed to delete %s/%s; outcome may be uncertain", bucket, key)
+	}
+	return errors.Wrapf(err, "failed to delete %s/%s", bucket, key)
+}
+
+// List returns the full list of entries in a column.
+func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	rows, err := db.db.QueryContext(ctx, getAllQry(bucket))
+	if err != nil {
+		estr := err.Error()
+		if strings.Contains(estr, "(SQLSTATE 42P01)") {
+			return nil, errors.Wrapf(database.ErrNotFound, "%s", estr)
+		}
+		return nil, errors.Wrapf(err, "error querying table %s", bucket)
+	}
+	defer rows.Close()
+	var (
+		key, value string
+		entries    []*database.Entry
+	)
+	for rows.Next() {
+		err := rows.Scan(&key, &value)
+		if err != nil {
+			return nil, errors.Wrap(err, "error getting key and value from row")
+		}
+		entries = append(entries, &database.Entry{
+			Bucket: bucket,
+			Key:    []byte(key),
+			Value:  []byte(value),
+		})
+	}
+	err = rows.Err()
+	if err != nil {
+		return nil, errors.Wrap(err, "error accessing row")
+	}
+	return entries, nil
+}
+
+// HasAny checks for one row without loading table contents.
+func (db *DB) HasAny(bucket []byte) (bool, error) {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	query := fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s LIMIT 1)",
+		quoteIdentifier(string(bucket)))
+	var found bool
+	if err := db.db.QueryRowContext(ctx, query).Scan(&found); err != nil {
+		return false, errors.Wrapf(err, "failed to inspect table %s", bucket)
+	}
+	return found, nil
+}
+
+// TableExists checks the selected schema without creating a table.
+func (db *DB) TableExists(bucket []byte) (bool, error) {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	var found bool
+	err := db.db.QueryRowContext(ctx,
+		"SELECT to_regclass($1) IS NOT NULL",
+		quoteIdentifier(string(bucket))).Scan(&found)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to inspect table %s", bucket)
+	}
+	return found, nil
+}
+
+// HasAnyTable reports whether the selected schema contains any application
+// table. A new MTC authority may only claim an empty namespace.
+func (db *DB) HasAnyTable() (bool, error) {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	var found bool
+	err := db.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_tables WHERE schemaname = current_schema())`).Scan(&found)
+	if err != nil {
+		return false, errors.Wrap(err, "failed to inspect PostgreSQL schema")
+	}
+	return found, nil
+}
+
+// CmpAndSwap modifies the value at the given bucket and key (to newValue)
+// only if the existing (current) value matches oldValue.
+func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	var value []byte
+	var swapped bool
+	var err error
+	err = retrySerialization(func() (error, bool) {
+		var retry bool
+		value, swapped, err, retry = db.cmpAndSwapOnce(ctx, bucket, key, oldValue, newValue)
+		return err, retry
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return value, swapped, nil
+}
+
+func (db *DB) cmpAndSwapOnce(ctx context.Context, bucket, key, oldValue, newValue []byte) ([]byte, bool, error, bool) {
+	sqlTx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, errors.WithStack(err), false
+	}
+
+	val, swapped, err := cmpAndSwap(ctx, sqlTx, bucket, key, oldValue, newValue)
+	switch {
+	case err != nil:
+		if rollbackErr := sqlTx.Rollback(); rollbackErr != nil {
+			return nil, false, fmt.Errorf("CmpAndSwap transaction on %s/%s failed: %w; rollback failed: %v", bucket, key, err, rollbackErr), false
+		}
+		return nil, false, err, isSerializationFailure(err)
+	case swapped:
+		if err := sqlTx.Commit(); err != nil {
+			if isSerializationFailure(err) {
+				return nil, false, errors.Wrap(err, "PostgreSQL transaction rejected at commit"), true
+			}
+			return nil, false, errors.Wrap(err, "PostgreSQL commit failed; outcome may be uncertain"), false
+		}
+		return val, swapped, nil, false
+	default:
+		if err := sqlTx.Rollback(); err != nil {
+			return nil, false, errors.Wrapf(err, "failed to rollback read-only CmpAndSwap transaction on %s/%s", bucket, key), false
+		}
+		return val, swapped, nil, false
+	}
+}
+
+func cmpAndSwap(ctx context.Context, sqlTx *sql.Tx, bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
+	if len(key) > 255 {
+		return nil, false, errors.New("database key exceeds 255 bytes")
+	}
+	var current []byte
+	err := sqlTx.QueryRowContext(ctx, getQryForUpdate(bucket), key).Scan(&current)
+
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		if !bytes.Equal(nil, oldValue) {
+			return nil, false, nil
+		}
+		result, err := sqlTx.ExecContext(ctx, insertIfAbsentQry(bucket), key, newValue)
+		if err != nil {
+			return nil, false, errors.Wrap(err, "failed to conditionally set database key")
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return nil, false, errors.Wrap(err, "failed to determine conditional insert result")
+		}
+		if inserted == 1 {
+			return newValue, true, nil
+		}
+		if inserted == 0 {
+			// The conflicting row may not be visible in this transaction's
+			// snapshot. Do not report a successful swap or an absent row.
+			return nil, false, nil
+		}
+		return nil, false, errors.New("unexpected conditional insert row count")
+	}
+	if oldValue == nil || current == nil || !bytes.Equal(current, oldValue) {
+		return current, false, nil
+	}
+
+	if _, err = sqlTx.ExecContext(ctx, insertUpdateQry(bucket), key, newValue); err != nil {
+		return nil, false, errors.Wrapf(err, "failed to set %s/%s", bucket, key)
+	}
+	return newValue, true, nil
+}
+
+// A retry starts a new transaction and replays every operation. The bound
+// prevents sustained contention from retaining a caller indefinitely.
+const maxSerializationAttempts = 16
+
+func isSerializationFailure(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40001"
+}
+
+func serializationRetryDelay(attempt int) time.Duration {
+	window := time.Millisecond << min(attempt, 5)
+	return window/2 + time.Duration(rand.Int63n(int64(window/2)+1))
+}
+
+// Update performs multiple commands on one read-write transaction.
+func (db *DB) Update(tx *database.Tx) error {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	err := retrySerialization(func() (error, bool) {
+		// Results from an aborted attempt must not be visible as final results.
+		for _, operation := range tx.Operations {
+			operation.Result = nil
+			operation.Swapped = false
+		}
+		return db.updateOnce(ctx, tx)
+	})
+	if err != nil {
+		for _, operation := range tx.Operations {
+			operation.Result = nil
+			operation.Swapped = false
+		}
+	}
+	return err
+}
+
+func retrySerialization(operation func() (error, bool)) error {
+	for attempt := 0; attempt < maxSerializationAttempts; attempt++ {
+		err, retry := operation()
+		if err == nil || !retry {
+			return err
+		}
+		if attempt == maxSerializationAttempts-1 {
+			return errors.Wrap(err, "serialization retry limit exhausted")
+		}
+		time.Sleep(serializationRetryDelay(attempt))
+	}
+	return errors.New("serialization retry loop did not execute")
+}
+
+func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
+	sqlTx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.WithStack(err), false
+	}
+	rollback := func(err error) (error, bool) {
+		if rollbackErr := sqlTx.Rollback(); rollbackErr != nil {
+			return fmt.Errorf("UPDATE failed: %w; rollback failed: %v", err, rollbackErr), false
+		}
+		return errors.Wrap(err, "UPDATE failed"), isSerializationFailure(err)
+	}
+	type slot struct{ bucket, key string }
+	absent := make(map[slot]struct{})
+	for _, q := range tx.Operations {
+		currentSlot := slot{string(q.Bucket), string(q.Key)}
+		// create or delete buckets
+		switch q.Cmd {
+		case database.CreateTable:
+			if db.schemaValidationOnly {
+				return rollback(database.ErrOpNotSupported)
+			}
+			_, err := sqlTx.ExecContext(ctx, createTableQry(q.Bucket))
+			if err != nil {
+				return rollback(errors.Wrapf(err, "failed to create table %s", q.Bucket))
+			}
+		case database.DeleteTable:
+			if db.schemaValidationOnly {
+				return rollback(database.ErrOpNotSupported)
+			}
+			_, err := sqlTx.ExecContext(ctx, deleteTableQry(q.Bucket))
+			if err != nil {
+				estr := err.Error()
+				if strings.Contains(estr, "(SQLSTATE 42P01)") {
+					return rollback(errors.Wrapf(database.ErrNotFound, "%s", estr))
+				}
+				return rollback(errors.Wrapf(err, "failed to delete table %s", q.Bucket))
+			}
+		case database.Get:
+			if _, reserved := absent[currentSlot]; reserved {
+				return rollback(database.ErrNotFound)
+			}
+			var val string
+			// Keep the row locked through later writes in this transaction.
+			err := sqlTx.QueryRowContext(ctx, getQryForUpdate(q.Bucket), q.Key).Scan(&val)
+			switch {
+			case err == sql.ErrNoRows:
+				return rollback(errors.Wrapf(database.ErrNotFound, "%s/%s not found", q.Bucket, q.Key))
+			case err != nil:
+				return rollback(errors.Wrapf(err, "failed to get %s/%s", q.Bucket, q.Key))
+			default:
+				q.Result = []byte(val)
+			}
+		case database.Set:
+			if _, err = sqlTx.ExecContext(ctx, insertUpdateQry(q.Bucket), q.Key, q.Value); err != nil {
+				return rollback(errors.Wrapf(err, "failed to set %s/%s", q.Bucket, q.Key))
+			}
+			delete(absent, currentSlot)
+		case database.Delete:
+			if _, err = sqlTx.ExecContext(ctx, delQry(q.Bucket), q.Key); err != nil {
+				return rollback(errors.Wrapf(err, "failed to delete %s/%s", q.Bucket, q.Key))
+			}
+			delete(absent, currentSlot)
+		case database.CmpAndSwap:
+			if _, reserved := absent[currentSlot]; reserved && q.CmpValue == nil {
+				_, err = sqlTx.ExecContext(ctx, insertUpdateQry(q.Bucket),
+					q.Key, q.Value)
+				q.Result, q.Swapped = q.Value, err == nil
+				delete(absent, currentSlot)
+			} else {
+				q.Result, q.Swapped, err = cmpAndSwap(ctx, sqlTx,
+					q.Bucket, q.Key, q.CmpValue, q.Value)
+			}
+			if err != nil {
+				return rollback(errors.Wrapf(err, "failed to load-or-store %s/%s", q.Bucket, q.Key))
+			}
+		case database.CmpOrRollback:
+			if q.Value == nil {
+				if _, reserved := absent[currentSlot]; reserved {
+					continue
+				}
+				result, insertErr := sqlTx.ExecContext(ctx,
+					insertIfAbsentQry(q.Bucket), q.Key, nil)
+				if insertErr != nil {
+					return rollback(insertErr)
+				}
+				inserted, countErr := result.RowsAffected()
+				if countErr != nil {
+					return rollback(countErr)
+				}
+				if inserted != 1 {
+					return rollback(database.ErrCompareFailed)
+				}
+				absent[currentSlot] = struct{}{}
+				continue
+			}
+			var actual []byte
+			readErr := sqlTx.QueryRowContext(ctx,
+				getQryForUpdate(q.Bucket), q.Key).Scan(&actual)
+			if errors.Is(readErr, sql.ErrNoRows) ||
+				readErr == nil && (actual == nil || !bytes.Equal(actual, q.Value)) {
+				return rollback(database.ErrCompareFailed)
+			}
+			if readErr != nil {
+				return rollback(readErr)
+			}
+		default:
+			return rollback(database.ErrOpNotSupported)
+		}
+	}
+	for key := range absent {
+		if _, err := sqlTx.ExecContext(ctx, delQry([]byte(key.bucket)),
+			[]byte(key.key)); err != nil {
+			return rollback(err)
+		}
+	}
+
+	if err := sqlTx.Commit(); err != nil {
+		if isSerializationFailure(err) {
+			// PostgreSQL's explicit 40001 response means the transaction aborted.
+			return errors.Wrap(err, "UPDATE commit rejected by PostgreSQL"), true
+		}
+		return errors.Wrap(err, "UPDATE commit failed; outcome may be uncertain"), false
+	}
+	return nil, false
+}
+
+// CreateTable creates a table in the database.
+func (db *DB) CreateTable(bucket []byte) error {
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	if db.schemaValidationOnly {
+		return db.verifyTable(ctx, bucket)
+	}
+	_, err := db.db.ExecContext(ctx, createTableQry(bucket))
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) &&
+			(pgErr.Code == "23505" || pgErr.Code == "42P07" || pgErr.Code == "42710") {
+			// CREATE TABLE IF NOT EXISTS can race on PostgreSQL catalog indexes.
+			// Accept the concurrent creator only if its committed schema is valid.
+			if verifyErr := db.verifyTable(ctx, bucket); verifyErr == nil {
+				return nil
+			}
+		}
+		return errors.Wrapf(err, "failed to create table %s", bucket)
+	}
+	return db.verifyTable(ctx, bucket)
+}
+
+// verifyTable checks the columns and unique key required by ON CONFLICT.
+func (db *DB) verifyTable(ctx context.Context, bucket []byte) error {
+	identifier := quoteIdentifier(string(bucket))
+	var columns, keyColumns, valueColumns int
+	err := db.db.QueryRowContext(ctx, `SELECT count(*),
+		count(*) FILTER (WHERE attname = 'nkey' AND atttypid = 'bytea'::regtype AND attnotnull),
+		count(*) FILTER (WHERE attname = 'nvalue' AND atttypid = 'bytea'::regtype)
+		FROM pg_attribute
+		WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped`, identifier).
+		Scan(&columns, &keyColumns, &valueColumns)
+	if err != nil {
+		return errors.Wrapf(err, "failed to inspect table %s", bucket)
+	}
+	if columns != 2 || keyColumns != 1 || valueColumns != 1 {
+		return errors.Errorf("incompatible SQL table %s: unexpected columns", bucket)
+	}
+	var primaryKeys int
+	err = db.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_index i
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attname = 'nkey'
+		WHERE i.indrelid = to_regclass($1) AND i.indisprimary AND i.indisvalid
+		AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum`, identifier).Scan(&primaryKeys)
+	if err != nil {
+		return errors.Wrapf(err, "failed to inspect primary key of table %s", bucket)
+	}
+	if primaryKeys != 1 {
+		return errors.Errorf("incompatible SQL table %s: primary key on nkey is required", bucket)
+	}
+	return nil
+}
+
+// DeleteTable deletes a table in the database.
+func (db *DB) DeleteTable(bucket []byte) error {
+	if db.schemaValidationOnly {
+		return database.ErrOpNotSupported
+	}
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	_, err := db.db.ExecContext(ctx, deleteTableQry(bucket))
+	if err != nil {
+		estr := err.Error()
+		if strings.Contains(estr, "(SQLSTATE 42P01)") {
+			return errors.Wrapf(database.ErrNotFound, "%s", estr)
+		}
+		return errors.Wrapf(err, "failed to delete table %s", bucket)
+	}
+	return nil
+}

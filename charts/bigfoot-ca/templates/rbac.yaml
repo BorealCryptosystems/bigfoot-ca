@@ -1,0 +1,86 @@
+{{- if and .Release.IsInstall .Values.bootstrap.enabled (not (or .Values.inject.enabled .Values.existingSecrets.enabled)) -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "bigfoot-ca.chart" . }}
+    app.kubernetes.io/name: {{ include "bigfoot-ca.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion }}
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames:
+    - {{ include "bigfoot-ca.fullname" . }}-config
+    - {{ include "bigfoot-ca.fullname" . }}-certs
+    - {{ include "bigfoot-ca.fullname" . }}-templates-ssh
+  verbs: ["get", "update", "patch"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames:
+    - {{ include "bigfoot-ca.fullname" . }}-secrets
+    - {{ include "bigfoot-ca.fullname" . }}-ca-password
+    - {{ include "bigfoot-ca.fullname" . }}-provisioner-password
+  verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "bigfoot-ca.chart" . }}
+    app.kubernetes.io/name: {{ include "bigfoot-ca.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  apiGroup: rbac.authorization.k8s.io
+---
+{{ if .Values.autocert.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  labels:
+    helm.sh/chart: {{ include "bigfoot-ca.chart" . }}
+    app.kubernetes.io/name: {{ include "bigfoot-ca.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion }}
+rules:
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources: ["mutatingwebhookconfigurations"]
+  resourceNames: ["{{ .Release.Name }}-autocert-webhook-config"]
+  verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "bigfoot-ca.chart" . }}
+    app.kubernetes.io/name: {{ include "bigfoot-ca.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ include "bigfoot-ca.fullname" . }}-config
+  apiGroup: rbac.authorization.k8s.io
+{{- end }} # if .Values.autocert.enabled
+{{- end }}

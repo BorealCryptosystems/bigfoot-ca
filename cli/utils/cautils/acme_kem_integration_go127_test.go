@@ -1,0 +1,316 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build go1.27
+
+package cautils
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/urfave/cli"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	acmeapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
+	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/smallstep/nosql"
+)
+
+func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.LoadConfiguration("../../../certificates/ca/testdata/ca.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := filepath.Abs("../../../certificates/ca/testdata/secrets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Root = []string{filepath.Join(secrets, "root_ca.crt")}
+	cfg.IntermediateCert = filepath.Join(secrets, "intermediate_ca.crt")
+	cfg.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
+	cfg.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
+	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners,
+		&provisioner.ACME{Name: "pop-acme", Type: "ACME"})
+	authorityDB, err := db.New(&db.Config{
+		Type: "bbolt", DataSource: filepath.Join(dir, "authority.db"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = authorityDB.Shutdown() })
+	authorityInstance, err := authority.New(cfg,
+		authority.WithDatabase(authorityDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(authorityInstance.CloseForReload)
+	store, err := nosql.New("bbolt", filepath.Join(dir, "acme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	acmeDB, err := acmeNoSQL.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acmeDB.ConfigurePoP(4, 4, 32<<10); err != nil {
+		t.Fatal(err)
+	}
+	if err := acmeDB.ReconcilePoP(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	base := authority.NewContext(context.Background(), authorityInstance)
+	base = acme.NewContext(base, acmeDB, acme.NewClient(),
+		acme.NewLinker("", "acme"), nil)
+	router := chi.NewRouter()
+	router.Route("/acme", func(r chi.Router) { acmeapi.Route(r) })
+	var requests atomic.Int64
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,
+		r *http.Request,
+	) {
+		requests.Add(1)
+		router.ServeHTTP(w, r)
+	}))
+	server.Config.BaseContext = func(net.Listener) context.Context { return base }
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	rootFile := filepath.Join(dir, "service-root.pem")
+	root := pem.EncodeToMemory(&pem.Block{
+		Type: "CERTIFICATE", Bytes: server.Certificate().Raw,
+	})
+	if err := os.WriteFile(rootFile, root, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	webroot := filepath.Join(dir, "www")
+	if err := os.MkdirAll(webroot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	webServer := &http.Server{Handler: http.FileServer(http.Dir(webroot))}
+	go func() { _ = webServer.Serve(listener) }()
+	t.Cleanup(func() { _ = webServer.Close() })
+	port := listener.Addr().(*net.TCPAddr).Port
+	acme.InsecurePortHTTP01 = port
+	t.Cleanup(func() { acme.InsecurePortHTTP01 = 0 })
+	passwordFile := filepath.Join(dir, "password.txt")
+	if err := os.WriteFile(passwordFile, []byte("test-only-password"),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+	accountPasswordFile := filepath.Join(dir, "account-password.txt")
+	if err := os.WriteFile(accountPasswordFile,
+		[]byte("test-only-account-password"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accountFile := filepath.Join(dir, "account.jwe")
+	for _, profile := range []mlkem.Profile{
+		mlkem.MLKEM512, mlkem.MLKEM768, mlkem.MLKEM1024,
+	} {
+		t.Run(string(profile), func(t *testing.T) {
+			certFile := filepath.Join(dir, string(profile)+".crt")
+			keyFile := filepath.Join(dir, string(profile)+".key")
+			flags := flag.NewFlagSet("kem", flag.ContinueOnError)
+			flags.String("acme", server.URL+"/acme/pop-acme/directory", "")
+			flags.String("root", rootFile, "")
+			flags.String("password-file", passwordFile, "")
+			flags.String("acme-account-file", accountFile, "")
+			flags.String("acme-account-password-file", accountPasswordFile, "")
+			flags.String("webroot", webroot, "")
+			flags.String("kty", string(profile), "")
+			flags.String("acme-account-algorithm", "", "")
+			flags.String("kms", "", "")
+			flags.String("token", "", "")
+			flags.String("attestation-uri", "", "")
+			flags.String("curve", "", "")
+			flags.Int("size", 0, "")
+			flags.Bool("offline", false, "")
+			flags.Bool("no-password", false, "")
+			flags.Bool("standalone", false, "")
+			flags.String("set", "", "")
+			flags.String("set-file", "", "")
+			flags.String("not-before", "", "")
+			flags.String("not-after", "", "")
+			flags.String("ca-url", "", "")
+			flags.String("provisioner", "", "")
+			flags.String("http-listen", "", "")
+			if err := flags.Parse([]string{
+				"--acme", server.URL + "/acme/pop-acme/directory",
+				"--root", rootFile, "--password-file", passwordFile,
+				"--acme-account-file", accountFile,
+				"--acme-account-password-file", accountPasswordFile,
+				"--webroot", webroot, "127.0.0.1", certFile, keyFile,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := cli.NewContext(cli.NewApp(), flags, nil)
+			if profile == mlkem.MLKEM512 {
+				original := []byte("existing test key")
+				if err := os.WriteFile(keyFile, original, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				before := requests.Load()
+				if err := ACMEKEMCreateCertFlow(ctx, profile,
+					"pop-acme"); !errors.Is(err, os.ErrExist) {
+					t.Fatalf("existing key did not stop CLI before ACME: %v", err)
+				}
+				if requests.Load() != before {
+					t.Fatal("existing key triggered an ACME request")
+				}
+				stored, err := os.ReadFile(keyFile)
+				if err != nil || !bytes.Equal(stored, original) {
+					t.Fatalf("existing key changed before ACME: %v", err)
+				}
+				if err := os.Remove(keyFile); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := ACMEKEMCreateCertFlow(ctx, profile, "pop-acme"); err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := pemutil.Read(keyFile,
+				pemutil.WithPassword([]byte("test-only-password")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, ok := parsed.(*mlkem.PrivateKey)
+			if !ok || key.Profile() != profile {
+				t.Fatalf("unexpected private key %T", parsed)
+			}
+			key.Destroy()
+			certificates, err := pemutil.ReadCertificateBundle(certFile)
+			if err != nil || len(certificates) < 2 {
+				t.Fatal(err)
+			}
+			leaf := certificates[0]
+			if leaf.KeyUsage != x509.KeyUsageKeyEncipherment {
+				t.Fatal("ML-KEM leaf has incorrect key usage")
+			}
+			issuedKey, err := mlkem.ParseSPKI(leaf.RawSubjectPublicKeyInfo)
+			if err != nil || issuedKey.Profile() != profile {
+				t.Fatalf("issued ML-KEM key profile: %v", err)
+			}
+			roots := x509.NewCertPool()
+			rootDER, err := os.ReadFile(filepath.Join(secrets, "root_ca.crt"))
+			if err != nil || !roots.AppendCertsFromPEM(rootDER) {
+				t.Fatal("failed to load CA root")
+			}
+			intermediates := x509.NewCertPool()
+			for _, certificate := range certificates[1:] {
+				intermediates.AddCert(certificate)
+			}
+			if _, err := leaf.Verify(x509.VerifyOptions{
+				Roots: roots, Intermediates: intermediates,
+			}); err != nil {
+				t.Fatalf("issued ML-KEM chain is invalid: %v", err)
+			}
+			lifecycleFlags := flag.NewFlagSet("kem-lifecycle", flag.ContinueOnError)
+			lifecycleFlags.String("acme", "", "")
+			lifecycleFlags.String("root", "", "")
+			lifecycleFlags.String("ca-root", "", "")
+			lifecycleFlags.String("acme-account-file", "", "")
+			lifecycleFlags.String("acme-account-password-file", "", "")
+			lifecycleFlags.String("password-file", "", "")
+			lifecycleFlags.String("webroot", "", "")
+			lifecycleFlags.String("http-listen", "", "")
+			lifecycleFlags.String("kms", "", "")
+			lifecycleFlags.String("token", "", "")
+			lifecycleFlags.String("private-key", "", "")
+			lifecycleFlags.Bool("offline", false, "")
+			lifecycleFlags.Bool("daemon", false, "")
+			lifecycleFlags.Bool("standalone", false, "")
+			lifecycleFlags.Bool("force", false, "")
+			if err := lifecycleFlags.Parse([]string{
+				"--acme", server.URL + "/acme/pop-acme/directory",
+				"--root", rootFile, "--ca-root", cfg.Root[0],
+				"--acme-account-file", accountFile,
+				"--acme-account-password-file", accountPasswordFile,
+				"--password-file", passwordFile, "--webroot", webroot,
+				certFile, keyFile,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			lifecycle := cli.NewContext(cli.NewApp(), lifecycleFlags, nil)
+			renewedCert := filepath.Join(dir, string(profile)+"-renew.crt")
+			if err := KEMCertificateLifecycle(lifecycle, "renew", certFile,
+				keyFile, renewedCert, ""); err != nil {
+				t.Fatal(err)
+			}
+			renewed, err := pemutil.ReadCertificateBundle(renewedCert)
+			if err != nil || len(renewed) < 2 ||
+				renewed[0].SerialNumber.Cmp(leaf.SerialNumber) == 0 ||
+				!bytes.Equal(renewed[0].RawSubjectPublicKeyInfo,
+					leaf.RawSubjectPublicKeyInfo) {
+				t.Fatalf("CLI ML-KEM renew changed the key or kept the serial: %v", err)
+			}
+			rekeyCert := filepath.Join(dir, string(profile)+"-rekey.crt")
+			rekeyKey := filepath.Join(dir, string(profile)+"-rekey.key")
+			if err := KEMCertificateLifecycle(lifecycle, "rekey", renewedCert,
+				keyFile, rekeyCert, rekeyKey); err != nil {
+				t.Fatal(err)
+			}
+			rekeyed, err := pemutil.ReadCertificateBundle(rekeyCert)
+			if err != nil || len(rekeyed) < 2 ||
+				rekeyed[0].SerialNumber.Cmp(renewed[0].SerialNumber) == 0 ||
+				bytes.Equal(rekeyed[0].RawSubjectPublicKeyInfo,
+					leaf.RawSubjectPublicKeyInfo) {
+				t.Fatalf("CLI ML-KEM rekey kept the key or serial: %v", err)
+			}
+			parsedRekey, err := pemutil.Read(rekeyKey,
+				pemutil.WithPassword([]byte("test-only-password")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rekeyPrivate, ok := parsedRekey.(*mlkem.PrivateKey)
+			if !ok {
+				t.Fatalf("CLI rekey did not write ML-KEM key: %T", parsedRekey)
+			}
+			defer rekeyPrivate.Destroy()
+			rekeyPublic, err := rekeyPrivate.PublicKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rekeySPKI, err := mlkem.MarshalSPKI(rekeyPublic)
+			if err != nil || !bytes.Equal(rekeySPKI,
+				rekeyed[0].RawSubjectPublicKeyInfo) {
+				t.Fatal("CLI rekey output key does not match certificate")
+			}
+			beforeRevoke := requests.Load()
+			if err := KEMRevokeCertificate(lifecycle, rekeyCert,
+				"wrong-serial", 0); err == nil || requests.Load() != beforeRevoke {
+				t.Fatal("CLI revocation accepted wrong serial or sent a request")
+			}
+			if err := KEMRevokeCertificate(lifecycle, rekeyCert,
+				rekeyed[0].SerialNumber.String(), 0); err != nil {
+				t.Fatal(err)
+			}
+			revoked, err := authorityDB.IsRevoked(rekeyed[0].SerialNumber.String())
+			if err != nil || !revoked {
+				t.Fatalf("CLI account revocation is not durable: %v", err)
+			}
+		})
+	}
+}

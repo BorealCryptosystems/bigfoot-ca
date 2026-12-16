@@ -1,0 +1,42 @@
+version: '3.3'
+
+services:
+  ca:
+    image: bigfoot-ca-test:latest
+    ports:
+      - "8443:443"
+    restart: always
+
+  renewer:
+    depends_on:
+      - ca
+    image: bigfoot-renewer-test:latest
+    volumes:
+      - certificates:/var/local/bigfoot
+    secrets:
+      - password
+    environment:
+      BIGFOOTPATH: /home/bigfoot
+      BIGFOOT_CA_URL: https://ca
+      BIGFOOT_FINGERPRINT: 84a033e84196f73bd593fad7a63e509e57fd982f02084359c4e8c5c864efc27d
+      BIGFOOT_ROOT: /var/local/bigfoot/root_ca.crt
+      BIGFOOT_KID: DmAtZt2EhmZr_iTJJ387fr4Md2NbzMXGdXQNW1UWPXk
+      BIGFOOT_PASSWORD_FILE: /run/secrets/password
+      COMMON_NAME: nginx
+
+  nginx:
+    depends_on:
+      - renewer
+    image: nginx-test:latest
+    ports:
+      - "4443:443"
+    volumes:
+      - certificates:/var/local/bigfoot:ro
+    restart: always
+
+volumes:
+  certificates:
+
+secrets:
+  password:
+    file: ./password.txt

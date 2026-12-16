@@ -1,0 +1,130 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package composite
+
+import (
+	"crypto/x509"
+	"fmt"
+)
+
+// verifyPathCore is the shared path construction, signature and policy loop.
+// Composite and SLH callers supply closed certificate variants and revocation
+// evaluators; neither route can infer a trust decision from classification.
+func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
+	role pathTerminalRole, allowSLH bool,
+	checkRevocation func(int, []pathSignedCertificate, []pathCertificate) error,
+) ([]pathSignedCertificate, error) {
+	if options.Time.IsZero() ||
+		role != pathIssuer && role != pathRenewal &&
+			options.Purpose == x509.ExtKeyUsageAny ||
+		options.MaxCertificates < 2 || options.MaxCRLs < 1 ||
+		role == pathEndEntity && len(pathDER) == 0 ||
+		len(pathDER) >= options.MaxCertificates || checkRevocation == nil ||
+		options.DERLimits.MaxBytes <= 0 || options.DERLimits.MaxDepth <= 0 ||
+		options.DERLimits.MaxElements <= 0 || options.MaxPolicyWork <= 0 || options.MaxNameWork <= 0 {
+		return nil, ErrChain
+	}
+	usageOID, ok := extendedUsageOID(options.Purpose)
+	if !ok && role != pathIssuer && role != pathRenewal {
+		return nil, ErrChain
+	}
+	certificates := make([]pathSignedCertificate, 0, len(pathDER)+1)
+	views := make([]pathCertificate, 0, len(pathDER)+1)
+	for i := 0; i <= len(pathDER); i++ {
+		encoded := anchorDER
+		if i > 0 {
+			encoded = pathDER[i-1]
+		}
+		if len(encoded) > options.DERLimits.MaxBytes {
+			return nil, ErrChain
+		}
+		certificate, err := parsePathSignedCertificate(encoded, options.DERLimits, allowSLH)
+		if err != nil {
+			return nil, fmt.Errorf("chain certificate %d: %w", i, ErrChain)
+		}
+		view, err := readPathCertificate(certificate, options.DERLimits)
+		if err != nil || !view.validAt(options.Time) ||
+			len(view.constraints) != 0 && !view.isCA {
+			return nil, fmt.Errorf("chain certificate %d: %w", i, ErrChain)
+		}
+		if !allowSLH && certificate.Profile() != viewsProfile(views, certificate.Profile()) {
+			return nil, ErrChain
+		}
+		certificates = append(certificates, certificate)
+		views = append(views, view)
+	}
+	if !pathDNEqual(views[0].subject, views[0].issuer) ||
+		certificates[0].verifySignature(certificates[0]) != nil {
+		return nil, ErrChain
+	}
+	nameWork := options.MaxNameWork
+	for i := range certificates {
+		if i < len(certificates)-1 {
+			if !views[i].isCA ||
+				views[i].pqcSubject && !views[i].keyUsagePresent ||
+				views[i].keyUsagePresent && !views[i].canSignCert ||
+				!allowSLH && !views[i].keyUsagePresent ||
+				role == pathEndEntity && !views[i].allowsPurpose(usageOID) {
+				return nil, fmt.Errorf("unauthorized issuer %d: %w", i, ErrChain)
+			}
+			if views[i].maxPathLen >= 0 {
+				below := 0
+				for j := i + 1; j < len(certificates)-1; j++ {
+					if !pathDNEqual(views[j].subject, views[j].issuer) {
+						below++
+					}
+				}
+				if below > views[i].maxPathLen {
+					return nil, ErrChain
+				}
+			}
+		}
+		if i == 0 {
+			continue
+		}
+		if i == len(views)-1 || !pathDNEqual(views[i].subject, views[i].issuer) {
+			for j := 0; j < i; j++ {
+				if !views[j].permitsNames(views[i], &nameWork) {
+					return nil, fmt.Errorf("name constraint %d: %w", i, ErrChain)
+				}
+			}
+		}
+		if !pathDNEqual(views[i].issuer, views[i-1].subject) ||
+			!views[i].issuerKeyMatches(views[i-1]) ||
+			certificates[i].verifySignature(certificates[i-1]) != nil {
+			return nil, fmt.Errorf("invalid issuer link %d: %w", i, ErrChain)
+		}
+		if err := checkRevocation(i, certificates, views); err != nil {
+			return nil, fmt.Errorf("revocation check %d: %w", i, ErrChain)
+		}
+	}
+	terminal := views[len(views)-1]
+	switch role {
+	case pathEndEntity:
+		if !terminal.allowsPurpose(usageOID) ||
+			!allowSLH && (terminal.isCA || !terminal.canAuthenticate()) {
+			return nil, ErrChain
+		}
+	case pathCRLSigner:
+		if !terminal.keyUsagePresent || !terminal.canSignCRL {
+			return nil, ErrChain
+		}
+	case pathIssuer:
+		if !terminal.isCA ||
+			terminal.pqcSubject && !terminal.keyUsagePresent ||
+			terminal.keyUsagePresent && !terminal.canSignCert {
+			return nil, ErrChain
+		}
+	case pathRenewal:
+		if options.Purpose != x509.ExtKeyUsageAny {
+			return nil, ErrChain
+		}
+	default:
+		return nil, ErrChain
+	}
+	if err := verifyPathPolicies(views, options); err != nil {
+		return nil, err
+	}
+	return certificates, nil
+}

@@ -1,0 +1,172 @@
+<!-- Copyright 2026 BorealCryptosystems -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# MTC CA configuration
+
+Bigfoot CA accepts one optional `mtc` object at the top level of `ca.json`.
+Omitting it leaves ordinary CA startup unchanged. With `laboratory: true`,
+the CA, guard, mirror and distribution listeners and destinations must be
+loopback. With `laboratory: false`, their explicitly configured addresses
+may be nonlocal; TLS authentication and the same authorization checks remain
+mandatory. Laboratory identifiers and persistent state must not be reused
+for another log identity.
+When `laboratory` is omitted, its value is `false`; set it to `true` to require
+loopback confinement. A nonlocal listener still requires an explicit nonlocal
+`address`.
+
+The `caId`, `mirrorId`, `caPublic`, `mirrorPublic` and any `groupPatterns`
+are base64 strings in JSON. IDs are the exact bytes of DER RELATIVE-OID
+contents, at most 32 bytes. Both public keys are raw ML-DSA-44 public keys.
+The CA key and mirror key must be different. `signingKey` references one
+encrypted PKCS#8 softkms key file; Bigfoot CA checks that it can sign with
+the configured `caPublic`. The mirror's private key remains with the
+independent mirror service.
+
+| Field | Meaning |
+| --- | --- |
+| `provisionerId` | Exact ID of the ACME provisioner assigned to this log |
+| `logNumber` | Positive log number within the CA ID |
+| `journalPath`, `viewPath` | Distinct local bbolt files in existing directories |
+| `guardUrl`, `mirrorUrl` | Explicit HTTPS destinations for the private coordination RPC |
+| `transportRoot` | PEM trust roots for the guard and mirror servers |
+| `guardClientCert`, `mirrorClientCert` | Distinct PEM client certificate chains for the two service roles |
+| `guardClientKey`, `mirrorClientKey` | Distinct encrypted PKCS#8 client keys; they use the configured CA password |
+| `maxEntries` | Maximum number of entries in this log |
+| `maxBatch` | Maximum entries prepared in one checkpoint |
+| `maxOutstanding` | Maximum ACME order bindings awaiting completion |
+| `completionPageSize` | Maximum bindings scanned by one completion step |
+| `maxRetries` | Maximum consecutive worker errors before the CA stops; zero stops on the first error |
+| `checkpointInterval`, `landmarkCadence`, `landmarkInterval`, `maxLifetime`, `completionInterval`, `transportTimeout` | Positive duration strings, such as `"1s"`; the first five require at least one second |
+| `transportMaxRequestBytes`, `transportMaxResponseBytes` | Positive encoded RPC body limits in bytes |
+| `caCertificate` | Optional PEM MTC CA certificate required when direct CRLs are generated on revocation |
+| `maxCRLBytes`, `maxCRLEntries` | Required positive CRL bounds when `caCertificate` is set |
+| `distribution` | Optional private C2SP listener for published checkpoints, landmarks, tiles and entries |
+| `public` | Optional separate HTTPS listener for anonymously readable, locally promoted C2SP resources |
+| `lifecycle` | Optional ACME MTC renew/rekey validator; requires `distribution` |
+
+When `distribution` is configured, its fields other than `serverName` are
+required. `address`
+selects the listener; laboratory mode requires loopback. A wildcard bind
+such as `0.0.0.0` or `::` requires `serverName`, the DNS name or IP address
+used by the lifecycle client to connect and to verify the TLS certificate.
+With a specific bind address, `serverName` is optional and defaults to its
+host. The distribution listener cannot reuse the exact CA address and port.
+`serverCert` is a PEM server certificate chain covering that server name;
+`serverKey` is its encrypted PKCS#8 key, opened with the CA password.
+`clientRoot` contains PEM roots for client authentication and `readerCerts`
+lists the PEM client certificate chains that may read this log. A reader must
+both validate under `clientRoot` and match one configured certificate exactly.
+`maxResponseBytes`, `maxConcurrent` and `maxActiveLandmarks` are positive
+limits. `readHeaderTimeout`, `readTimeout`, `writeTimeout` and `idleTimeout`
+are required positive duration strings; the read timeout must cover the
+header timeout. Values are maxima, not allocations made for every request. The
+private listener requires TLS 1.3 with verified client certificates. It
+serves only a checkpoint that matches the CA's published journal, its local
+signature and the independently contacted mirror's verified signature.
+The ordinary ACME listener does not expose these distribution resources.
+
+The optional `public` object uses a listener distinct from the CA and private
+distribution addresses. It requires `address`, `serverCert`, encrypted
+`serverKey`, positive `maxResponseBytes`, `maxConcurrent` and
+`maxActiveLandmarks`, and positive `maxCheckpointAge`, `promotionInterval`,
+`readHeaderTimeout`, `readTimeout`, `writeTimeout` and `idleTimeout` durations.
+The promotion interval must be shorter than the checkpoint age. A wildcard
+listener requires `serverName`. `prefixUrl` is the exact HTTPS CA prefix URL;
+its optional path is part of the served C2SP paths. The configured
+`crlUrl` selects the exact HTTPS CRL resource on the same public listener
+origin as `prefixUrl`; it must not overlap the C2SP prefix. The response is
+the current direct MTC CRL from the authority's existing CRL slot. An absent
+or expired CRL returns 503, and anonymous reads do not sign or mutate state.
+`caCertificate` must carry the noncritical C2SP extension
+`1.3.6.1.4.1.64829.2.2`. The extension contains a DER SEQUENCE of IA5String
+prefix URLs including
+`prefixUrl`. Public mode also requires direct CRLs.
+The public handler serves only GET resources from its latest locally promoted
+checkpoint. Anonymous requests cannot trigger mirror RPCs, signatures or log
+mutations; an absent or stale checkpoint returns 503. Publishing entry bundles
+reveals certificate subjects, SANs, public keys and issuance activity. Public
+activation requires qualification of the complete CA, mirror and client path.
+
+`bigfoot certificate bootstrap-mtc-trust --public` stores a canonical v2
+policy only when its version and SHA-256 digest match values supplied out of
+band. The public policy contains the pinned CA and mirror HTTPS prefixes,
+transport roots and a separate CRL URL, without embedding CRL DER.
+`bigfoot certificate retrieve-mtc --public` requires both existing trust-state
+files and explicit checkpoint, landmark, time and tile limits. It reads the
+same ACME order for standalone and landmark-relative forms. The public
+reader compares CA and mirror checkpoints, tiles and entry bundles, checks
+the Merkle proof and fetches a current issuer-signed CRL before output. The
+entry bundle limit is configurable with `--max-entry-bundle-bytes`; its
+default covers the C2SP framing maximum of 256 entries of 65,535 bytes each.
+The private v1 reader continues to use its explicit mTLS identity.
+
+`mtc-https-demo --public` uses a pinned v2 policy and existing trust-state
+files. Supply `--trust-state-config`, `--trust-state-anchor`,
+`--distribution-timeout`, `--max-checkpoint-age`, `--max-future-skew`,
+`--max-checkpoint-bytes`, `--max-landmark-bytes`,
+`--max-active-landmarks` and `--max-tile-requests`. Its policy and PEM bundle
+limits can be selected with `--max-policy-bytes` and `--max-bundle-bytes`.
+Startup checks both representations against one public checkpoint, current
+CRL and the same certificate body before listening. Each TLS client still
+needs its own MTC validation policy.
+
+The `lifecycle` block requires an encrypted PKCS#8 `clientKey` and matching
+`clientCert` explicitly present in `distribution.readerCerts`. The client
+trusts the distribution server through `transportRoot`. `statePath` and
+`anchorPath` are two distinct durable files for the validator's policy and
+high-water checkpoint; they must be backed up and restored as separate
+restoration domains. `policyDigest` is the base64 SHA-256 digest of the
+canonical version-1 trust policy encoded from the configured CA ID, log
+number, mirror ID, ML-DSA-44 public keys, direct-key mode and MTC limits.
+Startup refuses a digest mismatch or a missing half of the durable state.
+`maxPolicyBytes`, `maxCheckpointBytes`, `maxLandmarkBytes`,
+`maxActiveLandmarks` and `maxTileRequests` bound authenticated distribution
+validation. `maxCheckpointAge` and `maxFutureSkew` bound signature freshness.
+`maxProofBytes` and `maxProofHeaderBytes` bound the old-key JWS;
+`maxProofLifetime` and `proofClockSkew` bound its time claims. The maximum
+proof lifetime must be at least one second because proof timestamps use
+whole Unix seconds. The Bigfoot ACME client uses 120 seconds by default;
+`bigfoot certificate issue-mtc --proof-lifetime` selects a shorter lifetime
+when the CA policy requires it. The selected lifetime must be a whole number
+of seconds and must not exceed the CA's configured maximum.
+The replay identifier is retained through the accepted `exp + proofClockSkew`
+window. All limits are explicitly configured; no proof buffer is
+preallocated to its maximum.
+`maxReplayRecords` is the required maximum number of persistent proof
+identifiers. Expired records are deleted transactionally at startup and when
+a new proof is reserved. If all slots still hold unexpired proofs, new
+lifecycle requests
+fail closed until a slot expires or the operator raises this configured
+capacity. A reservation reads and copies the complete replay table through
+`nosql.List` under the local order lock, then parses every row. For a database
+written only by this CA, the retained row count is at most the configured
+`maxReplayRecords`; CPU, temporary memory, and lock time therefore grow with
+that value. Choose the value with the available memory and expected request
+rate in mind. A database modified externally or containing oversized corrupt
+rows can require more memory before the startup integrity check refuses it;
+the configuration limit is not a byte limit on arbitrary database content.
+
+All fields without an `optional` description are required when `mtc` is
+present. Invalid or duplicate `mtc` fields are refused before a journal is
+opened. Startup also refuses an absent or non-ACME provisioner, mismatched
+CA signing key, shared client identity, unreachable guard or mirror, and
+divergent durable state. The journal and local cosigner view are reconciled
+before the CA serves MTC orders. Checkpoint, landmark and ACME completion
+services run under the CA supervisor. A terminal service error closes MTC
+admission and stops the CA. Configuration reload for an MTC CA requires a
+full restart so an issuer cannot retain an old authority.
+
+The guard and mirror must be separately configured with their own durable
+stores and mTLS server identities. Their private coordination handlers are
+provided by `mtc/transport` and can be launched using
+`bigfoot-ca mtc-service` as documented in [LABORATORY_SERVICE.md](LABORATORY_SERVICE.md).
+The CA configuration does not launch those services. A valid MTC certificate still needs independent proof and trust
+validation by its relying party. The experimental `mtcLifecycle` ACME
+extension is available only while `lifecycle` is configured and all MTC
+services are active. It binds an old-key JWS and the exact previous MTC
+certificate to a new ACME order, CSR, account and CA identity. `renew`
+requires the same subject key and identity; `rekey` requires a different
+subject key. A conventional ACME order without the extension remains a
+separate issuance. The nonlocal listener capability is distinct from a
+production qualification of the MTC system, which requires its own deployment
+and security evidence.

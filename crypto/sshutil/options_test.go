@@ -1,0 +1,191 @@
+package sshutil
+
+import (
+	"bytes"
+	"encoding/base64"
+	"reflect"
+	"testing"
+)
+
+func TestGetFuncMap(t *testing.T) {
+	ok := []string{"fail", "contains", "split"}
+	fail := []string{"env", "expandenv"}
+
+	funcMap := GetFuncMap()
+	for _, name := range ok {
+		if _, ok := funcMap[name]; !ok {
+			t.Errorf("GetFuncMap() does not contain the function %s", name)
+		}
+	}
+	for _, name := range fail {
+		if _, ok := funcMap[name]; ok {
+			t.Errorf("GetFuncMap() contains the function %s", name)
+		}
+	}
+}
+
+func TestWithTemplate(t *testing.T) {
+	key := mustGeneratePublicKey(t)
+	cr := CertificateRequest{
+		Key: key,
+	}
+
+	type args struct {
+		text string
+		data TemplateData
+		cr   CertificateRequest
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    Options
+		wantErr bool
+	}{
+		{"user", args{DefaultTemplate, TemplateData{
+			TypeKey:       "user",
+			KeyIDKey:      "jane@doe.com",
+			PrincipalsKey: []string{"jane", "jane@doe.com"},
+			ExtensionsKey: DefaultExtensions(UserCert),
+		}, cr}, Options{
+			CertBuffer: bytes.NewBufferString(`{
+	"type": "user",
+	"keyId": "jane@doe.com",
+	"principals": ["jane","jane@doe.com"],
+	"extensions": {"permit-X11-forwarding":"","permit-agent-forwarding":"","permit-port-forwarding":"","permit-pty":"","permit-user-rc":""},
+	"criticalOptions": null
+}`)}, false},
+		{"host", args{DefaultTemplate, TemplateData{
+			TypeKey:            "host",
+			KeyIDKey:           "foo",
+			PrincipalsKey:      []string{"foo.internal"},
+			CriticalOptionsKey: map[string]string{"foo": "bar"},
+		}, cr}, Options{
+			CertBuffer: bytes.NewBufferString(`{
+	"type": "host",
+	"keyId": "foo",
+	"principals": ["foo.internal"],
+	"extensions": null,
+	"criticalOptions": {"foo":"bar"}
+}`)}, false},
+		{"fail", args{`{{ fail "a message" }}`, TemplateData{}, cr}, Options{}, true},
+		{"failTemplate", args{`{{ fail "fatal error }}`, TemplateData{}, cr}, Options{}, true},
+		{"error", args{`{{ mustHas 3 .Data }}`, TemplateData{
+			"Data": 3,
+		}, cr}, Options{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got Options
+			fn := WithTemplate(tt.args.text, tt.args.data)
+			if err := fn(tt.args.cr, &got); (err != nil) != tt.wantErr {
+				t.Errorf("WithTemplate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("WithTemplate() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWithTemplateBase64(t *testing.T) {
+	key := mustGeneratePublicKey(t)
+	cr := CertificateRequest{
+		Key: key,
+	}
+
+	type args struct {
+		s    string
+		data TemplateData
+		cr   CertificateRequest
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    Options
+		wantErr bool
+	}{
+		{"host", args{base64.StdEncoding.EncodeToString([]byte(DefaultTemplate)), TemplateData{
+			TypeKey:            "host",
+			KeyIDKey:           "foo.internal",
+			PrincipalsKey:      []string{"foo.internal", "bar.internal"},
+			ExtensionsKey:      map[string]any{"foo": "bar"},
+			CriticalOptionsKey: map[string]any{"bar": "foo"},
+		}, cr}, Options{
+			CertBuffer: bytes.NewBufferString(`{
+	"type": "host",
+	"keyId": "foo.internal",
+	"principals": ["foo.internal","bar.internal"],
+	"extensions": {"foo":"bar"},
+	"criticalOptions": {"bar":"foo"}
+}`)}, false},
+		{"badBase64", args{"foobar", TemplateData{}, cr}, Options{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got Options
+			fn := WithTemplateBase64(tt.args.s, tt.args.data)
+			if err := fn(tt.args.cr, &got); (err != nil) != tt.wantErr {
+				t.Errorf("WithTemplateBase64() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("WithTemplateBase64() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWithTemplateFile(t *testing.T) {
+	key := mustGeneratePublicKey(t)
+	cr := CertificateRequest{
+		Key: key,
+	}
+
+	data := TemplateData{
+		TypeKey:       "user",
+		KeyIDKey:      "jane@doe.com",
+		PrincipalsKey: []string{"jane", "jane@doe.com"},
+		ExtensionsKey: DefaultExtensions(UserCert),
+		InsecureKey: TemplateData{
+			UserKey: map[string]any{
+				"username": "jane",
+			},
+		},
+	}
+
+	type args struct {
+		path string
+		data TemplateData
+		cr   CertificateRequest
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    Options
+		wantErr bool
+	}{
+		{"github.com", args{"./testdata/github.tpl", data, cr}, Options{
+			CertBuffer: bytes.NewBufferString(`{
+	"type": "user",
+	"keyId": "jane@doe.com",
+	"principals": ["jane","jane@doe.com"],
+	"extensions": {"login@github.com":"jane","permit-X11-forwarding":"","permit-agent-forwarding":"","permit-port-forwarding":"","permit-pty":"","permit-user-rc":""}
+}`),
+		}, false},
+		{"missing", args{"./testdata/missing.tpl", data, cr}, Options{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got Options
+			fn := WithTemplateFile(tt.args.path, tt.args.data)
+			if err := fn(tt.args.cr, &got); (err != nil) != tt.wantErr {
+				t.Errorf("WithTemplateFile() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got.CertBuffer != nil {
+				got.CertBuffer = bytes.NewBuffer(bytes.ReplaceAll(got.CertBuffer.Bytes(), []byte("\r\n"), []byte("\n")))
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("WithTemplateFile() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

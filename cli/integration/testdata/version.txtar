@@ -1,0 +1,2 @@
+exec step version
+stdout 'Bigfoot CA CLI/0000000-dev'

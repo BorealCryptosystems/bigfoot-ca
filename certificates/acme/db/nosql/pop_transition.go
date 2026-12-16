@@ -1,0 +1,252 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package nosql
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/popkem"
+	"github.com/smallstep/nosql/database"
+)
+
+// VerifyPoPChallenge consumes the verifier exactly once, even when the
+// submitted proof is wrong. Its caller must authenticate the account and
+// provisioner before this method; ownership is checked again here.
+func (db *DB) VerifyPoPChallenge(ctx context.Context, accountID,
+	authorizationID, challengeID string, proof []byte,
+) (*acme.Challenge, error) {
+	return retryPoPSQLConflict(ctx, db, func() (*acme.Challenge, error) {
+		return db.verifyPoPChallengeOnce(ctx, accountID,
+			authorizationID, challengeID, proof)
+	})
+}
+
+func (db *DB) verifyPoPChallengeOnce(ctx context.Context, accountID,
+	authorizationID, challengeID string, proof []byte,
+) (*acme.Challenge, error) {
+	if ctx == nil || ctx.Err() != nil || accountID == "" ||
+		authorizationID == "" || challengeID == "" {
+		return nil, acme.NewError(acme.ErrorMalformedType,
+			"invalid PoP challenge request")
+	}
+	db.popMu.Lock()
+	defer db.popMu.Unlock()
+	if !db.popSupported || !db.popReady || db.popCapacity <= 0 {
+		return nil, acme.NewError(acme.ErrorNotImplementedType,
+			"ACME PoP storage is unavailable")
+	}
+	if err := db.capturePoPSQLGeneration(); err != nil {
+		return nil, err
+	}
+	defer db.clearPoPSQLGeneration()
+	challenge, err := db.getDBChallenge(ctx, challengeID)
+	if err != nil {
+		return nil, err
+	}
+	if challenge.Type != acme.POP01 || challenge.PoPOrderID == "" ||
+		challenge.PoPAuthzID != authorizationID ||
+		challenge.AccountID != accountID ||
+		challenge.PoPSlot < 0 || challenge.PoPSlot >= db.popCapacity {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP challenge does not belong to this authorization")
+	}
+	authorization, err := db.getDBAuthz(ctx, authorizationID)
+	if err != nil {
+		return nil, err
+	}
+	order, err := db.getDBOrder(ctx, challenge.PoPOrderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
+		order.AccountID != accountID || authorization.AccountID != accountID ||
+		authorization.PoPOrderID != order.ID ||
+		authorization.Identifier.Type != acme.PoP ||
+		len(authorization.ChallengeIDs) != 1 ||
+		authorization.ChallengeIDs[0] != challenge.ID ||
+		!containsPoPID(order.AuthorizationIDs, authorization.ID) ||
+		challenge.PoPKey != base64.RawURLEncoding.EncodeToString(order.PoP.SubjectSPKI) {
+		return nil, acme.NewErrorISE("ACME PoP state linkage is corrupt")
+	}
+	account, err := db.getDBAccount(ctx, accountID)
+	if err != nil || account.Status != acme.StatusValid ||
+		!accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"ACME PoP account is inactive")
+	}
+	if challenge.Status != acme.StatusPending {
+		if len(challenge.PoPVerifier) != 0 {
+			return nil, acme.NewErrorISE("terminal PoP challenge retains a verifier")
+		}
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"ML-KEM proof has already been consumed")
+	}
+	ref, err := db.readPoPSlot(challenge.PoPSlot)
+	if err != nil || ref.Version != 1 || ref.OrderID != order.ID ||
+		ref.ChallengeID != challenge.ID ||
+		!ref.ExpiresAt.Equal(order.ExpiresAt) ||
+		len(challenge.PoPVerifier) != sha256.Size ||
+		order.Status != acme.StatusPending ||
+		authorization.Status != acme.StatusPending {
+		return nil, acme.NewErrorISE("ACME PoP active state is corrupt")
+	}
+	var verifier [sha256.Size]byte
+	copy(verifier[:], challenge.PoPVerifier)
+	valid := time.Now().Before(order.ExpiresAt) &&
+		popkem.VerifyProof(verifier, proof)
+	nextChallenge := challenge.clone()
+	nextAuthorization := authorization.clone()
+	nextOrder := order.clone()
+	nextChallenge.PoPVerifier = nil
+	nextChallenge.ValidatedAt = clock.Now().Format(time.RFC3339)
+	if valid {
+		nextChallenge.Status = acme.StatusValid
+		nextAuthorization.Status = acme.StatusValid
+		ready, err := db.poPAuthorizationsReady(ctx, nextOrder,
+			nextAuthorization)
+		if err != nil {
+			return nil, err
+		}
+		if ready {
+			nextOrder.Status = acme.StatusReady
+		}
+	} else {
+		nextChallenge.Status = acme.StatusInvalid
+		nextAuthorization.Status = acme.StatusInvalid
+		nextOrder.Status = acme.StatusInvalid
+		nextChallenge.Error = acme.NewError(acme.ErrorUnauthorizedType,
+			"ML-KEM proof is invalid or expired")
+		nextOrder.Error = nextChallenge.Error
+	}
+	if err := db.commitPoPTransition(challenge.PoPSlot,
+		nextChallenge, nextAuthorization, nextOrder, !valid); err != nil {
+		return nil, err
+	}
+	return db.GetChallenge(ctx, challengeID, authorizationID)
+}
+
+func containsPoPID(ids []string, id string) bool {
+	for _, candidate := range ids {
+		if candidate == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (db *DB) poPAuthorizationsReady(ctx context.Context,
+	order *dbOrder, changed *dbAuthz,
+) (bool, error) {
+	for _, id := range order.AuthorizationIDs {
+		if changed != nil && id == changed.ID {
+			if changed.Status != acme.StatusValid {
+				return false, nil
+			}
+			continue
+		}
+		other, err := db.getDBAuthz(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if other.PoPOrderID != order.ID ||
+			other.AccountID != order.AccountID {
+			return false, acme.NewErrorISE("ACME PoP authorization link is corrupt")
+		}
+		if other.Status != acme.StatusValid {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (db *DB) commitPoPTransition(slot int, challenge *dbChallenge,
+	authorization *dbAuthz, order *dbOrder, consume bool,
+) error {
+	return db.commitPoPTransitionWithExtra(slot, challenge,
+		authorization, order, nil, consume, "")
+}
+
+func (db *DB) commitPoPTransitionWithExtra(slot int, challenge *dbChallenge,
+	authorization *dbAuthz, order *dbOrder, extra *dbChallenge,
+	consume bool, deleteTrace string,
+) error {
+	tx := new(database.Tx)
+	if challenge != nil {
+		encoded, err := json.Marshal(challenge)
+		if err != nil {
+			return err
+		}
+		tx.Set(challengeTable, []byte(challenge.ID), encoded)
+	}
+	if extra != nil {
+		encoded, err := json.Marshal(extra)
+		if err != nil {
+			return err
+		}
+		tx.Set(challengeTable, []byte(extra.ID), encoded)
+	}
+	if authorization != nil {
+		encoded, err := json.Marshal(authorization)
+		if err != nil {
+			return err
+		}
+		tx.Set(authzTable, []byte(authorization.ID), encoded)
+		if authorization.Status == acme.StatusValid {
+			db.authzIndexMu.Lock()
+			defer db.authzIndexMu.Unlock()
+			if err := db.addPoPNameIndexWrite(tx, authorization); err != nil {
+				return err
+			}
+		}
+	}
+	if order != nil {
+		encoded, err := json.Marshal(order)
+		if err != nil {
+			return err
+		}
+		tx.Set(orderTable, []byte(order.ID), encoded)
+	}
+	if consume {
+		ref, err := db.readPoPSlot(slot)
+		if err != nil || ref.Version != 1 || ref.OrderID == "" {
+			return errors.New("ACME PoP active slot is unavailable")
+		}
+		storedOrder, err := db.getDBOrder(context.Background(), ref.OrderID)
+		if err != nil || storedOrder.PoP == nil ||
+			(order != nil && order.ID != storedOrder.ID) {
+			return errors.New("ACME PoP active order is unavailable")
+		}
+		accountSlots, err := db.readPoPAccountSlots(storedOrder.AccountID,
+			db.popCapacity)
+		if err != nil {
+			return err
+		}
+		accountSlots, err = removePoPAccountSlot(accountSlots,
+			popAccountRef{Slot: slot, OrderID: ref.OrderID,
+				ChallengeID: ref.ChallengeID})
+		if err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(accountSlots)
+		if err != nil {
+			return err
+		}
+		tx.Set(popAccountActiveTable, []byte(storedOrder.AccountID), encoded)
+		tx.Del(popActiveTable, popSlotKey(slot))
+	}
+	if deleteTrace != "" {
+		tx.Del(popTraceTable, []byte(deleteTrace))
+		tx.Del(popTraceDERTable, []byte(deleteTrace))
+	}
+	if err := db.updatePoPAtomic(tx); err != nil {
+		return err
+	}
+	return nil
+}

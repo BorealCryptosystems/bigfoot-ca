@@ -1,0 +1,537 @@
+# Build capabilities
+
+`bigfoot capabilities` and `bigfoot-ca capabilities` print the same JSON capability
+matrix for the running build. Each entry names an algorithm, operation,
+protocol, key provider, minimum Go version, status, and refusal reason when
+applicable. `goVersion` reports the compiler used to build that binary.
+`available` means the operation is supported in the stated scope;
+`unavailable` means it is refused; `not_verified` means that provider has no
+qualifying evidence. A local signing primitive does not imply CA issuance,
+ACME, SSH, or TLS support.
+
+## Composite SSH certificates
+
+With Go 1.27.4, the SSH CA can issue host and user certificates whose subject
+key is `ssh-mldsa44-ed25519` or `ssh-mldsa87-p384`. The SSH CA signing key is
+configured separately and may use a different algorithm. Host certificates
+using either composite subject key can be renewed and rekeyed through the
+existing SSH routes with an SSHPOP provisioner. Rekey retains the subject key
+algorithm; a change between the two composite profiles or to a classical key
+is refused. User certificates cannot use SSHPOP renewal or rekey. Composite
+SSHPOP revocation is available for composite certificates on the existing SSH
+revoke route, as is revocation with an authorized JWK provisioner. Classical
+SSH certificates retain their existing paths.
+
+The composite SSHPOP proof uses a private `bigfoot-ca` JWS algorithm and the
+SSH composite signature format with both key components. It is bound to the
+certificate subject key and the SSHPOP token claims. Generic JOSE verifiers
+cannot verify it. Existing SSHPOP endpoints and request fields are retained;
+older clients that do not implement this proof cannot renew or rekey a
+composite SSH certificate. The subject private key is kept in one encrypted
+OpenSSH key file; the CLI refuses an unencrypted composite rekey key.
+
+`authority.sshCompositeCertificateLimitBytes` sets the maximum raw composite
+SSH certificate size for issuance, renewal, and rekey. Its default is 21 KiB,
+twice an observed 10,309-byte certificate signed by a composite SSH CA,
+rounded up to a KiB. It is a maximum, not a routine allocation. The maximum
+SSHPOP token size is derived from this certificate limit, the maximum claims
+size and the composite signature bound. For a custom server limit, pass the
+matching `--ssh-composite-certificate-limit` in `bigfoot ssh renew` and
+`bigfoot ssh rekey` or `bigfoot ssh revoke`; an explicit zero or negative CLI limit is refused.
+Renewal, rekey and revocation accept a password file to open the encrypted
+subject key. If several password options are supplied, the existing priority
+is `--provisioner-password-file`, then `--admin-password-file`, then
+`--password-file`. During composite rekey, `--password-file` also encrypts the
+replacement key; it must contain the password that opens the old key when no
+higher-priority password option is supplied. For composite rekey, the CLI
+validates a non-empty replacement-key password before sending the request.
+When SSHPOP opens a composite subject key for renew, rekey or revoke, an
+explicitly selected password file that is empty or contains only whitespace
+is refused without a password prompt or SSH operation POST. The provisioner
+discovery GET can precede this refusal. An unreadable higher-priority file
+is also refused without trying a lower-priority file. A revoke request with
+an explicit JWK token does not use SSHPOP or open the subject key.
+
+A certificate issued under a larger limit may be refused for later renewal
+if the server or client limit is subsequently reduced. The inherited HTTP
+JSON reader processes the outer body before the composite token limit applies;
+the token limit does not bound the reader's initial allocation.
+
+Composite SSH rekey writes the replacement key and certificate directly. An
+interruption can leave the pair incomplete; without `--out`, the old key file
+is overwritten. Back up the key and certificate before rekey if their loss
+would require reissuance. OpenSSH clients verifying host certificates and
+OpenSSH servers verifying user certificates may need an explicit
+`CASignatureAlgorithms` setting for `ssh-mldsa44-ed25519` or
+`ssh-mldsa87-p384`; trusting the CA alone does not enable its signature
+algorithm. Host and user key algorithm settings must also allow the matching
+composite certificate profile.
+
+## HTTP request log formats
+
+The optional `logger.format` in `ca.json` accepts `text` (also the default
+when `format` is omitted), `json`, `common`, `audit-txt`, and `audit-json`.
+Only the two formats named `audit` include the raw `ott` field attached to
+HTTP issuance, renewal, rekey, or revocation requests. The ordinary formats
+omit that field. The audit variants otherwise use the same text and JSON
+rendering as `text` and `json`.
+
+Collectors that need the `ott` field must select `audit-txt` or
+`audit-json`; `text` and `json` configurations omit it.
+
+```json
+{"logger":{"format":"audit-json"}}
+```
+
+An OTT may remain valid and reusable according to its provisioner. Audit
+output therefore contains sensitive credentials and claims. Select an audit
+format only when the service journal and any collectors have access and
+retention controls appropriate for tokens. The logger writes to stderr; the
+format does not create a file or set Linux file permissions. Changing a
+format does not remove OTTs already present in earlier log records.
+
+## X.509 issuer profiles
+
+The CA configuration accepts an optional `authority.x509Profile` string:
+
+```json
+{"authority":{"x509Profile":"classic"}}
+```
+
+Omitting the field or setting it to exactly `classic` retains the existing
+classical issuance path.
+An issuer using `classic` can sign a certificate whose subject key is ML-DSA
+on Go 1.27 when the existing provisioner authorizes the request; the
+certificate signature remains classical. `x509Profile` selects the issuer
+algorithm, not a restriction on every subject key type. This mixed chain
+does not claim a postquantum issuer signature.
+
+On Go 1.27, `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87`
+select a local `softkms` root, intermediate and X.509 issuing CA. For an
+explicit ML-DSA profile, the server loads an issuer signer only when it
+matches the intermediate certificate,
+checks CSR proof of possession and the exact parameter set before issuance,
+and can present a matching ML-DSA TLS identity. ML-DSA X.509 issuance
+requires a configured JWK or ACME provisioner on the HTTP path; other
+provisioner types and calls without a provisioner are refused before signing.
+The direct authority API accepts a non-nil JWK value supplied by its caller;
+HTTP resolves the configured JWK from the authenticated token. Under an explicit ML-DSA profile, a
+registered certificate issued by the current intermediate can be renewed with
+its existing key or rekeyed with a distinct key of the same parameter set.
+Renewal and rekey require an authorized JWK provisioner and a local issuance
+database that can persist the replacement. An unregistered or revoked
+certificate, a different parameter set, a classical key, or an unchanged key
+submitted as a rekey is refused before signing. An algorithm or issuer rotation
+uses a separate, explicit issuance path. ML-DSA mTLS revocation requires a
+TLS-verified client chain and an exact certificate record. It also accepts a
+registered certificate from an earlier intermediate when its client chain
+still verifies. This earlier-intermediate path has only a unit-level chain
+simulation; an actual intermediate rotation has not been exercised. The
+current issuer signs the new CRL, and third-party handling of an older
+issuer's certificate in that CRL is not qualified. While an ML-DSA profile is
+active, the profile guard refuses mTLS revocation of a certificate registered
+under another algorithm or ML-DSA parameter set. This behavior follows from
+code inspection; a real profile rotation has not been exercised. Switching
+from ML-DSA to a classical profile is outside this statement and is not
+qualified here. The refusal message for a classical certificate can report a
+serial mismatch even when the serial is correct. Plan a separately qualified
+revocation procedure before changing profiles.
+Go 1.27 is the minimum supported toolchain. Other KMS and CAS
+providers are not qualified for ML-DSA issuance. The exact RFC 10073 profile
+names `id-MLDSA44-Ed25519-SHA512`, `id-MLDSA65-ECDSA-P256-SHA512`, and
+`id-MLDSA87-ECDSA-P384-SHA512` select the local composite X.509 CA path
+under Go 1.27. Its issuer is one encrypted composite PKCS#8 key bound to
+the configured issuer certificate and root. The loader checks the issuer
+and root validity periods and CA path length before starting. The HTTPS service uses a
+separate classical certificate, encrypted key and trust root. The existing
+JWK provisioner, bbolt certificate database and passive revocation database
+support the composite `/sign`, `/renew`, `/rekey`, `/revoke` and CRL paths.
+Renewal and rekey use a signed `x5cInsecure` JWS from the old composite key.
+The token carries a nonempty one-time `jti`, the old certificate subject,
+issuer, the exact operation (`operation`: `renew` or `rekey`), an operation
+specific audience, and explicit `iat`, `nbf`, and `exp`. Its validity interval
+from `iat` to `exp` must be positive and no more than five minutes. A rekey
+token must also carry `csr_sha256`: base64url without padding of the SHA-256
+digest of the exact DER of the newly signed composite CSR. The CSR subject
+must match the old certificate subject. A renewal token cannot authorize
+rekey, and a rekey token cannot authorize renewal or a different CSR. The
+rekey audience is an exact configured HTTPS hostname with `/1.0/rekey` or
+`/rekey`; a bare path is refused. Renewal uses the configured renewal HTTPS
+audience. Existing clients may send the compact JWS in
+`Authorization: Bearer`. Large X5C chains can instead carry `token` in
+the JSON body of `/renew` or `/rekey`; sending both is refused. Both
+locations use the same signature, audience, operation, replay and
+revocation checks. The legacy header proof remains limited to 1 MiB; a
+proof in the JSON body follows the configurable lifecycle bound. The
+global HTTP header limit is unchanged. JSON request bodies for composite
+`/sign` default to 1 MiB. Operators can set
+`authority.compositeRequestLimitBytes` in `ca.json` to a positive number
+of bytes; zero and negative values are refused at startup. `null` uses the
+default, as does an omitted field. This limit
+does not affect classical or ML-DSA request bodies. The default covers
+the Go transport-sized composite CSR after encoding; smaller operator limits
+can reject larger attributes or template data. Their JSON readers require
+EOF after the first object, rejecting a second value or excessive trailing
+whitespace. A composite certificate DER object is limited to 261,975 bytes;
+the complete emitted chain must fit in the 262,144-byte Go TLS Certificate
+message envelope with empty context and extensions. LF or CRLF PEM issuer
+bundles are bounded by their corresponding encoded size. The separate TLS
+service files and composite CRLs retain their existing independent limits.
+At startup, the configured issuer bundle must leave room for a leaf at least
+as large as its direct issuer certificate; otherwise startup is refused.
+A leaf enlarged by names or extensions can still exceed the chain limit
+and is refused at issuance before storage. The ACME certificate-key
+revocation path identifies RFC 10073 signatures independently of the
+composite DER bound, including certificates issued under a larger bound.
+Composite lifecycle bodies and
+**all ACME JWS request bodies on a composite CA** default to 2 MiB, including
+`newAccount`, `newOrder`, `finalize` and `revokeCert`. The positive
+`authority.compositeLifecycleLimitBytes` value in `ca.json` changes this
+limit without widening `/sign`; zero and negative values are refused.
+The ACME bound applies before account authentication. It is a maximum, not
+a preallocation; a small request uses memory according to its actual size.
+Near-limit JWS requests can require multiple copies and CPU during decoding.
+The ACME middleware requires an authority in the request context and returns
+HTTP 500 before reading a JWS if it is absent. The deprecated `handler.Route`
+adapter supplies this context for a concrete `*authority.Authority` and preserves
+the inherited JWS behavior for a custom `HandlerOptions.CA` when no composite
+profile is selected, even if it implements the composite interface. A custom
+CA with a selected composite profile requires a concrete authority context and
+otherwise fails before reading the body. An interrupted body read remains a server
+error; only a body exceeding the configured maximum is classified `malformed`.
+If lowering the setting, account for the largest accepted composite CSR or
+certificate after base64url/JWS encoding. Raising the configurable JSON
+limits does not raise the fixed composite DER and chain transport bounds.
+Short tokens retain the old
+header protocol; large tokens require a CA with JSON body token support.
+The five-minute interval is enforced
+without an additional expiry grace period or future-issued `iat` allowance.
+The new CSR proves possession of both replacement key components. Clients that
+generate composite renewal tokens must use this format; classical and ML-DSA
+token formats are unchanged. Issued and stored certificates
+retain their composite DER. The capability matrix reports `available`
+only for these local X.509 operations under Go 1.27. Composite `acme.issue`
+is available for a standalone software CA with a configured ACME provisioner,
+an existing challenge, a classical or ML-DSA account, and a composite CSR of
+the configured profile. ACME renewal uses a new order and revocation uses
+the account key. Composite JOSE accounts and revocation by the certificate key
+are unavailable. These rows do not claim external KMS, composite TLS, SSH or
+production qualification.
+For these rows, `softkms` denotes the configured local key mode: the
+composite issuer opens one encrypted PKCS#8 key file. It does not imply
+that an external KMS can sign with either component.
+External KMS and other CA services refuse the composite profile before
+issuer access. Under Go 1.27, `bigfoot ca init` can create a local
+standalone composite hierarchy with a separate classical TLS service
+identity; `id-MLDSA65-ECDSA-P256-SHA512` is the suggested composite profile. The composite CLI
+commands and their limits are documented in `cli/docs/composite.md`.
+For the profiles it can initialize, `bigfoot ca init` requires a JWK
+administrative provisioner. Add `--acme` to configure the ACME provisioner
+for composite issuance at initialization.
+Unknown names are refused at configuration load. There is no silent fallback
+to classical issuance. An explicit empty value, `null`, a non-text value, or duplicate
+`authority` or `x509Profile` fields are refused. The configuration check
+also refuses any second JSON value after the first object, even if both
+objects are otherwise valid. Profile values are case-sensitive; an explicit
+empty value differs from an omitted field.
+The configuration check
+precedes key and database access and server startup. A present invalid
+configuration is refused even when a linked RA token is supplied; a missing
+configuration file can still select the linked RA setup. With an explicit
+ML-DSA profile, linked RA configuration that selects StepCAS or another
+unqualified CAS is refused at startup after retrieving the linked service
+configuration, before creating the CA service or issuing a certificate. An external key
+provider is not advertised for ML-DSA
+unless it has been verified separately.
+`ca.json` has an operational size limit of 36 MiB (37,748,736 bytes) for
+`LoadConfiguration`, `Save`, and `Commit`; a larger file or serialized result
+is refused with `ErrConfigurationTooLarge`. The loader reads at most one byte
+past that limit and validates the profile and configuration from the same file
+snapshot. `Save` and `Commit` refuse an oversized result before changing the
+destination. For migration, measure and back up an existing configuration,
+compact only verified redundant content, then test load, startup, and rewrite
+on a copy. If the necessary configuration still exceeds 36 MiB, keep the
+previous version until its capacity need is addressed. A file at or below the
+limit can load yet fail `Commit` if initialization and JSON formatting make
+its serialized form larger than 36 MiB; the original file remains intact.
+The limit bounds file
+input and output, but an in-memory configuration can consume more memory while
+JSON is encoded, and direct file writes are not atomic. Errors for unknown
+profiles and key algorithms do not repeat the supplied value.
+
+The Go 1.27 build can generate local ML-DSA keys and use the signing and
+verification primitives. This
+includes the `crypto` module's CSR, certificate-chain and CRL encoding paths
+for ML-DSA-44, ML-DSA-65 and ML-DSA-87. The private-key PEM/PKCS#8 export of
+a generated or `both` key uses the 32-byte `seed` representation recommended
+by RFC 9881. Import accepts the `seed`, `expandedKey`, and `both`
+representations for all three parameter sets, including encrypted PKCS#8 PEM.
+An imported `expandedKey` remains an expanded key on export because its seed
+cannot be recovered. Import checks that the two parts of `both` agree, that an
+optional public key matches the private key, and that an expanded key can sign
+a message verified by its derived public key. For expanded keys it also checks
+the encoded secret coefficient ranges, canonical re-encoding, and the `tr`
+hash of the derived public key. It independently recomputes `A*s1+s2` from
+`rho`, then compares its `t0` and `t1` coefficients with the private and
+public key encodings. An inconsistent expanded key is refused at import.
+Every signature from an expanded key is also verified against its public key
+before it is returned; an invalid signature is refused. CIRCL signing for an
+expanded key is deterministic and ignores the random reader. Expanded keys
+currently refuse nonempty ML-DSA signing contexts. An expanded or `both` PKCS#8
+input over 8192 bytes is refused. A caller loading a key for an existing
+certificate can use `kms.CreateSignerForPublicKey` with the certificate's
+public key; it refuses a missing expected key or a mismatch before returning
+the signer. For ML-DSA it also requires `softkms` and verifies a fresh challenge
+signature before returning the signer. The CA issuer loading path uses this
+binding operation for both ML-DSA and classical issuers. A mismatched
+classical issuer key fails at startup, whereas the inherited loading path
+could reach issuance before detecting the mismatch. The underlying
+`softkms.CreateSigner` alone does not perform the binding. The
+PKCS#8 algorithm OID determines which ML-DSA parameter set expands the seed.
+On Go 1.27, `softkms` can create, save and reopen local keys for all three
+ML-DSA parameter sets and import all three PKCS#8 representations. Other KMS
+providers remain unverified for ML-DSA. AWS KMS and Cloud KMS key creation
+refuse ML-DSA before an SDK call, and `CreateSignerForPublicKey` refuses a
+non-software manager for an expected ML-DSA key. Direct provider `CreateSigner`
+is not a qualified ML-DSA path. The verified challenge adds one local signature
+and verification when loading an ML-DSA signer.
+
+Before updating an existing classical CA, back up its intermediate certificate,
+matching private key and configuration under the usual key access controls.
+Compare the public key exported from the top-level `key` path in `ca.json`
+with the public key in its top-level `crt` path. For local PEM files, the following
+commands print SHA-256 hashes of the same DER SubjectPublicKeyInfo form; the
+two hashes must match:
+
+```sh
+openssl x509 -in certs/intermediate_ca.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256
+openssl pkey -in secrets/intermediate_ca_key -pubout -outform DER | openssl dgst -sha256
+```
+
+An encrypted key may prompt for its password. For an external key provider,
+use that provider's public-key export and compare the same encoded public key.
+If startup refuses a mismatch, restore the certificate and its matching key
+from the verified backup before restarting; no certificate database migration
+is performed by this check.
+The software KMS diagnostic
+for a failed local key read or decryption can include the key file path, as in
+the inherited Step-CA behavior; avoid placing secrets in that path. The
+encrypted PEM container does
+not provide authenticated encryption of the key file. For DER-encoded CRLs,
+`x509util.ParseRevocationList` accepts one complete CRL and rejects trailing
+bytes. A direct call to Go's `x509.ParseRevocationList` does not provide that
+trailing-byte check. Parsing alone does not verify the CRL signature;
+callers must verify it against the expected issuer and bound the input size at
+their trust boundary. CA issuance and TLS identity have been exercised with a
+real Go 1.27 server and client and OpenSSL 3.5.5; this does not establish
+general relying-party interoperability or an approved FIPS implementation.
+ACME issuance is available on a standalone software CA with a configured
+ACME provisioner, HTTP-01 challenge, local database and exact ML-DSA CSR
+parameter set. Both ES256 and RFC 9964 ML-DSA-44/65/87 account signatures
+are supported; the account algorithm is independent of the issuer and CSR
+algorithm. At finalization, the account key must differ from the CSR's
+certificate key for classical and ML-DSA profiles. Account creation and
+rollover do not search previously issued certificates, so they cannot
+guarantee that a holder never reuses a certificate key as an account key. The
+`key-change` URL advertised by the ACME directory supports account key
+rollover authenticated by the old and new keys on bbolt and Badger V2 local
+databases. Other database drivers refuse key change. A key already held by
+another account receives HTTP 409 and that account's `Location` if known;
+an inactive account or a stale old key receives HTTP 401. A CSR outside the
+issuer profile receives the ACME `badCSR` problem. Existing accounts and
+orders require no database migration. Clients must use the directory's
+`keyChange` URL; the older route with a trailing account ID was not a
+working rollover endpoint. The client API returns a newly generated private
+account key even if a rollover response is uncertain, so callers must retain
+it until they know which key the server accepts.
+`NewACMEClientWithAccountKey` accepts only a `newAccount` response with HTTP
+200 or 201 and a nonempty `Location`; `NewACMEClient` uses
+the same check. A caller that relied on an incomplete account response must
+correct its ACME server or handle the returned error. On bbolt and Badger V2,
+the rollover writes the account and both key indexes in one database
+transaction. An error during commit can leave the client uncertain whether
+the old or new key is active; it must not infer the state from the HTTP error.
+The transaction prevents a new rollover from leaving one of its key indexes
+orphaned between separate writes. An existing database may still contain
+inconsistent account indexes; an empty index blocks account creation and
+rollover until it is diagnosed. Preserve a backup before diagnosing or
+repairing such a database. There is no automated server repair. Use one active
+CA writer per account database; concurrent writers outside the same CA instance
+are not qualified. For a
+durable account, persist the existing account URL and both private keys in
+approved secret storage before calling `RotateAccountKeyWithKey`. On an uncertain response,
+use `OpenACMEClientWithAccountKey` against that URL with each key to identify
+the active one without creating a new account. The supplied key remains
+owned by the caller and must not be mutated while a client uses it. The
+convenience `RotateAccountKey(algorithm)` generates its key inside the
+request; a process crash before it returns can lose that key. The decoded inner
+key-change JWS is limited to 128 KiB; oversized requests are refused before
+its additional parsing. The inherited ACME middleware still reads the outer
+HTTP body in full before this check. SSH issuance remains
+unavailable for ML-DSA. The `x509.issue`, `acme.issue`,
+`x509.renew`, `x509.rekey` and `x509.revoke` matrix entries describe the
+local JWK or ACME provisioner and software CA scope; they do not authorize every
+provisioner, database, CAS provider or protocol.
+Inspect the JSON matrix for the exact status of each combination.
+
+## ML-DSA command-line workflows
+
+With Go 1.27, `bigfoot ca init --x509-profile=ML-DSA-44`, `ML-DSA-65`, or
+`ML-DSA-87` selects the X.509 profile for a standalone software CA. The
+existing `--profile` flag selects a CLI context and does not select an X.509
+algorithm. Omitting `--x509-profile` keeps the classical default. The ML-DSA
+path requires a local database and a JWK or ACME provisioner and refuses RA, external
+KMS, SSH, remote management, Helm, and linked deployment options. A
+pre-existing root supplied by `--root` and `--key` must be a matching,
+self-signed CA of the selected ML-DSA set; `--key-password-file` decrypts its
+key. An imported ML-DSA root is refused when `--x509-profile` is omitted,
+set to `classic`, or names another parameter set. These inputs are checked
+before generating the intermediate or writing
+the new PKI. The provisioner's JWK key is separate from the X.509 issuer
+keys and is not claimed to be ML-DSA.
+
+`bigfoot certificate create --csr --kty=ML-DSA-44` (or 65/87) creates a local
+key and CSR. `--key` can import a PEM key instead; `bigfoot crypto key public`,
+`sign`, `verify`, `fingerprint`, and `format` accept the RFC 9881 PKCS#8
+`seed`, `expandedKey`, and `both` forms for all three sets. DER/PEM conversion
+preserves an expanded-only key as expanded-only. `bigfoot ca certificate` creates
+and requests an end-entity certificate; `bigfoot ca sign` submits an existing CSR. The CA still
+resolves the configured JWK or ACME provisioner before calling the authority,
+which enforces CSR proof of possession and refuses unsupported provisioner types.
+For ACME, initialize with `bigfoot ca init --x509-profile=ML-DSA-44 --acme`
+(or 65/87), then request a certificate with `bigfoot ca certificate localhost
+leaf.crt leaf.key --kty=ML-DSA-44
+--acme=https://localhost:9443/acme/acme/directory --root=root_ca.crt
+--standalone --acme-account-algorithm=ML-DSA-44`. The account algorithm
+defaults to ES256; on Go 1.27 it can also be ML-DSA-44/65/87. The CLI currently creates
+a fresh account for each invocation; applications retaining an account can
+use the ACME client API for additional orders and key rollover. ML-DSA SSH
+and the separate `bigfoot crypto key` JWK conversion command are unsupported.
+
+`bigfoot certificate inspect --format=json` reports the subject key algorithm
+in `subject_key_info.key_algorithm` and the issuer's certificate signature
+algorithm in `signature_algorithm`. For a CSR, the corresponding fields are
+`PublicKeyAlgorithm` and `SignatureAlgorithm`. The two can differ. Inspection
+parses a certificate but does not establish trust. Use `bigfoot certificate
+verify --roots=<root>` for chain validation. For revocation checks, enable
+CRL generation in the CA configuration, then add `--verify-crl`,
+`--issuing-ca=<issuer>` and `--crl-endpoint=<url>` or use a certificate's
+distribution point. ML-DSA verification binds the certificate and CRL to the
+selected issuer, verifies their signatures, and refuses `--insecure` in CRL
+mode. This also applies to a classical subject signed by an ML-DSA issuer.
+Without an available CRL, verification fails.
+
+`bigfoot ca renew` retains the ML-DSA leaf key and parameter set. `bigfoot ca
+rekey` creates a different key of the leaf's set when `--kty` is omitted;
+an explicit incompatible type or set is refused. Explicit `--curve` and
+`--size` options are also refused for ML-DSA rekey. ML-DSA rekey refuses
+`--daemon` because the inherited daemon loop performs renewal rather than a
+key change. Both commands validate the returned ML-DSA certificate and chain
+against the configured root before changing outputs. The CLI validates both
+destinations and takes operating-system locks beside them before writing.
+Existing files are written in place, preserving their mode and owner; new
+files are created exclusively with mode `0600` on Unix. On Windows, new files
+use native filesystem permissions; the CLI does not manage Windows ACLs.
+The ML-DSA path creates no temporary certificate or private-key backup on
+either platform. Lock files remain after the operation, but their locks are
+released when the process exits. These locks coordinate participating writers;
+another writer can ignore them, and a concurrent reader can see a truncated
+file while it is being written.
+
+An error or interruption during renewal or rekey can leave a certificate
+partially written, a new destination absent, or a certificate and key from
+different generations. The pair is not an atomic transaction, and recovery
+after sudden power loss has not been qualified. Stop consumers and writers of
+the pair. Inspect the current certificate and key, including their public-key
+fingerprints with `bigfoot crypto key fingerprint`, and verify the chain before
+resuming. If the pair is incomplete or mismatched, restore a coherent external
+backup or reissue it; no rekey backup is created by the CLI. A reported write
+error can occur after an earlier output was already replaced, so inspect both
+outputs even when the command fails. External KMS paths have not been
+qualified for these CLI workflows.
+
+To build this four-module fork, install Go 1.27.4 and resolve the local
+module graph as described in the [contribution guide](CONTRIBUTING.md). Build the
+server from `certificates` and the client from `cli`. For tests, run
+`go test ./capability ./mldsa` from `crypto`, the configuration and authority
+tests from `certificates`. The [CI workflow](.github/workflows/build.yml)
+builds both binaries and runs the real binary integration suite through:
+
+```sh
+go run ./ci/matrix.go --mode modfile --profile pqc --go-version 1.27.4 --out /absolute/output-directory
+```
+
+The output directory must be outside the candidate source tree. The workflow
+sets its network and module environment explicitly; run the same configuration
+when reproducing CI results.
+The real CA integration test uses CA and CLI binaries, a local loopback port,
+and `softkms`; the Linux test also uses OpenSSL. It verifies issuer binding,
+TLS 1.3, HTTP issuance refusals and a signed CRL for all three parameter sets.
+The real CA test also inspects the certificate and CRL DER algorithm identifiers,
+absent parameters, key and signature sizes, extensions, trust rejection, and
+tampered CRL refusal. It exercises mTLS renewal, rekey and revocation,
+incompatible-key refusal, duplicate revocation and CRL persistence after a
+restart. The Linux restart uses the configured Badger v2 database with a clean
+stop. The Windows restart test uses bbolt because forcibly terminating the
+default Badger v2 process can require value-log truncation before reopening;
+that forced-stop case is not claimed as recovered.
+
+The capability error reports a stable reason to Go callers and HTTP 422 when
+rendered by the existing HTTP error handler. Successful ML-DSA `/renew` and
+`/rekey` return HTTP 201 with a new certificate. An invalid CSR on `/sign` or
+`/rekey` returns HTTP 400. An incompatible rekey key is refused with HTTP 4xx
+in the real CA tests; its exact status and the status for an incompatible
+presented certificate are inferred from code, not pinned by HTTP assertions.
+An absent issuance record produces a profile refusal whose 422 status is
+verified at the authority boundary, without an HTTP route test for that case;
+an unavailable register or CAS
+produces an error without a new certificate. Unsupported provisioners are
+refused before signing.
+The CA profile is
+selected in `ca.json`, not by an individual HTTP request. The server refuses
+a CSR of a different parameter set or with invalid proof of possession; it
+does not silently issue a classical certificate.
+
+The server validates the new ML-DSA certificate's parameter set, key, issuer
+signature, current validity, a lifetime equal to the previous certificate's,
+retained subject attributes (subject, usages, SAN and policies), and signed
+extensions before storage or delivery. Subject key identifier and authority
+key identifier are
+excluded from the extension comparison because they can change with the
+replacement key and issuer. Signing
+and database storage are separate operations: a storage failure can leave a
+signed certificate inside a CAS provider that was not delivered. Revocation
+storage precedes CRL regeneration; a CRL failure leaves the revocation active
+and requires CRL regeneration after the fault is resolved. Once storage is
+healthy, a server restart regenerates the CRL from the persisted revocations;
+the configured periodic CRL update also retries. Repeating the same revoke
+request does not regenerate a failed CRL. Neither sequence is
+an atomic transaction across the CAS and database. A revoked certificate cannot
+be renewed by the implemented path.
+
+## SLH-DSA X.509 capability
+
+The capability matrix lists all 24 RFC 9909 Pure and Hash profiles. Local
+key generation, signing, verification and X.509 issue/renew/rekey/revoke
+are `available` with Go 1.27.4. `softkms` in these rows names
+the local encrypted-key mode; it is not a claim about an external KMS.
+External KMS X.509 issuance rows are `not_verified`. A capable provider can
+still be selected through the existing signer interface when the CA binds
+its public key to the configured issuer certificate and verifies the
+signature; the matrix does not certify that provider. ACME accounts with
+SLH subject keys, SSH certificates with SLH subject keys and SLH service
+TLS identities are `unavailable` in this matrix. X5C authentication by
+an SLH key for the existing SSHSign route is a different operation.
+
+A classical or ML-DSA CA can issue a certificate with an SLH subject key
+through the existing CA routes. Its configured issuer profile, provisioner
+authorization and service TLS identity remain in force. A CA configured
+with an SLH issuer uses the same X.509 routes and the 24-profile JWS table
+for renew/rekey and X5C authorization. The exact names, protected header,
+configuration limits, CLI commands and unqualified modes are documented in
+[SLH-DSA commands](cli/docs/slh-dsa.md).
+Rekey from an SLH subject key to an Ed25519, ECDSA, RSA or supported
+ML-DSA subject key retains the configured CA issuer. The old SLH key signs
+the proof and the replacement CSR signs with its new key; both bindings
+are checked before the certificate and encrypted replacement key are
+written. This is a subject-key change, not a CA issuer rotation.
