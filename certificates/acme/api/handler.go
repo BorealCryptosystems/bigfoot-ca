@@ -413,6 +413,10 @@ func GetChallenge(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, acme.WrapErrorISE(err, "error retrieving challenge"))
 		return
 	}
+	if ch == nil {
+		render.Error(w, r, acme.NewErrorISE("challenge lookup returned no challenge"))
+		return
+	}
 	ch.AuthorizationID = azID
 	if acc.ID != ch.AccountID {
 		render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
@@ -424,6 +428,10 @@ func GetChallenge(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			render.Error(w, r, acme.WrapErrorISE(err,
 				"error retrieving challenge authorization"))
+			return
+		}
+		if az == nil {
+			render.Error(w, r, acme.NewErrorISE("authorization lookup returned no authorization"))
 			return
 		}
 		if az.AccountID != acc.ID || ch.AccountID != az.AccountID {

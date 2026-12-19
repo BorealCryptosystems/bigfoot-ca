@@ -743,9 +743,39 @@ func TestHandler_GetChallenge(t *testing.T) {
 			}
 		},
 	}
+	tests["fail/nil-challenge"] = func(t *testing.T) test {
+		candidate := tests["fail/no-jwk"](t)
+		candidate.db.(*acme.MockDB).MockGetChallenge = func(context.Context,
+			string, string,
+		) (*acme.Challenge, error) {
+			return nil, nil
+		}
+		candidate.err = acme.NewErrorISE("challenge lookup returned no challenge")
+		return candidate
+	}
+	tests["fail/nil-authorization"] = func(t *testing.T) test {
+		candidate := tests["fail/no-jwk"](t)
+		candidate.db.(*acme.MockDB).MockGetAuthorization = func(context.Context,
+			string,
+		) (*acme.Authorization, error) {
+			return nil, nil
+		}
+		candidate.err = acme.NewErrorISE("authorization lookup returned no authorization")
+		return candidate
+	}
 	for name, run := range tests {
 		tc := run(t)
 		t.Run(name, func(t *testing.T) {
+			if mock, ok := tc.db.(*acme.MockDB); ok &&
+				mock.MockGetAuthorization == nil {
+				mock.MockGetAuthorization = func(context.Context,
+					string,
+				) (*acme.Authorization, error) {
+					return &acme.Authorization{
+						AccountID: "accID", Status: acme.StatusPending,
+					}, nil
+				}
+			}
 			ctx := acme.NewContext(tc.ctx, tc.db, nil, acme.NewLinker("test.ca.smallstep.com", "acme"), nil)
 			req := httptest.NewRequest("GET", u, http.NoBody)
 			req = req.WithContext(ctx)
