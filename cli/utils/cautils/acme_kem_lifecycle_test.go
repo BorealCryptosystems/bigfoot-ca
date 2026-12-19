@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urfave/cli"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
 )
 
@@ -24,24 +26,58 @@ func TestKEMLifecycleOrderPayloadPreservesIdentifiers(t *testing.T) {
 		DNSNames:    []string{"service.example.test"},
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 	}
-	payload, err := kemLifecycleOrderPayload(old, []byte{1, 2, 3})
+	payload, err := kemLifecycleOrderPayload(old, []byte{1, 2, 3}, "AQID.Kg")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var order acmeapi.NewOrderRequest
 	if err := json.Unmarshal(payload, &order); err != nil ||
-		len(order.Identifiers) != 3 || order.PopKey == "" {
+		len(order.Identifiers) != 3 || order.PopKey == "" ||
+		order.Replaces == nil || *order.Replaces != "AQID.Kg" {
 		t.Fatalf("ML-KEM lifecycle order lost identifiers or PoP: %v", err)
 	}
+	payload, err = kemLifecycleOrderPayload(old, []byte{1, 2, 3}, "")
+	if err != nil || strings.Contains(string(payload), `"replaces"`) {
+		t.Fatalf("unannounced ARI replacement was serialized: %s, %v", payload, err)
+	}
+	old.NotAfter = time.Now().Add(-time.Hour)
+	payload, err = kemLifecycleOrderPayload(old, []byte{1, 2, 3}, "AQID.Kg")
+	if err != nil || !strings.Contains(string(payload), `"replaces":"AQID.Kg"`) {
+		t.Fatalf("expired predecessor replacement was lost: %s, %v", payload, err)
+	}
 	old.EmailAddresses = []string{"person@example.test"}
-	if _, err := kemLifecycleOrderPayload(old, []byte{1}); err == nil {
+	if _, err := kemLifecycleOrderPayload(old, []byte{1}, ""); err == nil {
 		t.Fatal("unsupported email SAN was silently dropped")
 	}
 	old.EmailAddresses = nil
 	old.DNSNames = nil
 	old.IPAddresses = nil
-	if _, err := kemLifecycleOrderPayload(old, []byte{1}); err == nil {
+	if _, err := kemLifecycleOrderPayload(old, []byte{1}, ""); err == nil {
 		t.Fatal("order without an ACME identifier was accepted")
+	}
+}
+
+func TestVerifyKEMOrderReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		order    *acme.Order
+		expected string
+		wantErr  bool
+	}{
+		{name: "matching pending", order: &acme.Order{Status: acme.StatusPending, Replaces: "AQID.Kg"}, expected: "AQID.Kg"},
+		{name: "matching ready", order: &acme.Order{Status: acme.StatusReady, Replaces: "AQID.Kg"}, expected: "AQID.Kg"},
+		{name: "matching valid", order: &acme.Order{Status: acme.StatusValid, Replaces: "AQID.Kg"}, expected: "AQID.Kg"},
+		{name: "missing", order: &acme.Order{}, expected: "AQID.Kg", wantErr: true},
+		{name: "different", order: &acme.Order{Replaces: "AQID.Kw"}, expected: "AQID.Kg", wantErr: true},
+		{name: "unexpected", order: &acme.Order{Replaces: "AQID.Kg"}, wantErr: true},
+		{name: "nil", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := verifyKEMOrderReplacement(tc.order, tc.expected)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("replacement verification = %v, wantErr %t", err, tc.wantErr)
+			}
+		})
 	}
 }
 

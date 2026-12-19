@@ -27,7 +27,7 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = store.Close() })
-				initial, err := New(store)
+				initial, err := newMigratedACMEStore(t, store)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -112,7 +112,7 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 						UpdatedAt: time.Now().UTC(),
 					})
 				}
-				index, err := initial.buildPoPCapacityIndex(1)
+				index, err := initial.buildPoPCapacityIndex(1, 32<<10)
 				if err != nil {
 					t.Fatal(err)
 				}

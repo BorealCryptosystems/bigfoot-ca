@@ -17,10 +17,10 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/wire"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	wireprovisioner "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/wire"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_wireDPOP01Validate(t *testing.T) {
@@ -428,6 +428,9 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return errors.New("fail")
 						},
 					},
+					MockResolveOrderByAuthorization: func(context.Context, string, string, string, string) (string, error) {
+						return "orderID", nil
+					},
 				},
 				expectedErr: &Error{
 					Type:   "urn:ietf:params:acme:error:serverInternal",
@@ -576,16 +579,16 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return nil, errors.New("fail")
+						return "", errors.New("fail")
 					},
 				},
 				expectedErr: &Error{
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`could not find current order by account id: fail`),
+					Err:    errors.New(`could not resolve Wire challenge order: fail`),
 				},
 			}
 		},
@@ -728,16 +731,16 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return []string{}, nil
+						return "", nil
 					},
 				},
 				expectedErr: &Error{
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`there are not enough orders for this account for this custom OIDC challenge`),
+					Err:    errors.New(`Wire challenge has no bound order`),
 				},
 			}
 		},
@@ -880,9 +883,9 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return []string{"orderID"}, nil
+						return "orderID", nil
 					},
 					MockCreateDpopToken: func(ctx context.Context, orderID string, dpop map[string]any) error {
 						assert.Equal(t, "orderID", orderID)
@@ -2641,9 +2644,9 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return []string{"orderID"}, nil
+						return "orderID", nil
 					},
 					MockCreateDpopToken: func(ctx context.Context, orderID string, dpop map[string]any) error {
 						assert.Equal(t, "orderID", orderID)
@@ -3347,6 +3350,9 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return errors.New("fail")
 						},
 					},
+					MockResolveOrderByAuthorization: func(context.Context, string, string, string, string) (string, error) {
+						return "orderID", nil
+					},
 				},
 				expectedErr: &Error{
 					Type:   "urn:ietf:params:acme:error:serverInternal",
@@ -3452,16 +3458,16 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return nil, errors.New("fail")
+						return "", errors.New("fail")
 					},
 				},
 				expectedErr: &Error{
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`could not retrieve current order by account id: fail`),
+					Err:    errors.New(`could not resolve Wire challenge order: fail`),
 				},
 			}
 		},
@@ -3561,16 +3567,16 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return []string{}, nil
+						return "", nil
 					},
 				},
 				expectedErr: &Error{
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`there are not enough orders for this account for this custom OIDC challenge`),
+					Err:    errors.New(`Wire challenge has no bound order`),
 				},
 			}
 		},
@@ -3670,9 +3676,9 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return []string{"orderID"}, nil
+						return "orderID", nil
 					},
 					MockCreateOidcToken: func(ctx context.Context, orderID string, idToken map[string]any) error {
 						assert.Equal(t, "orderID", orderID)
@@ -3890,9 +3896,9 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
 						assert.Equal(t, "accID", accountID)
-						return []string{"orderID"}, nil
+						return "orderID", nil
 					},
 					MockCreateOidcToken: func(ctx context.Context, orderID string, idToken map[string]any) error {
 						assert.Equal(t, "orderID", orderID)

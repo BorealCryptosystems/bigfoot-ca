@@ -1,3 +1,12 @@
+{{- $caConfig := index .Values.inject.config.files "ca.json" -}}
+{{- $strictClientAuth := or (and .Values.inject.enabled $caConfig $caConfig.requireClientCertificate) .Values.ca.probes.strictClientAuth -}}
+{{- if and $strictClientAuth (not .Values.ca.probes.testClientIdentitySecret) -}}
+{{- fail "strict client authentication requires ca.probes.testClientIdentitySecret for the Helm connection test" -}}
+{{- end -}}
+{{- $hookSecurity := .Values.podSecurityContext -}}
+{{- if and $strictClientAuth (or (not (kindIs "map" $hookSecurity)) (not $hookSecurity.runAsNonRoot) (le (int $hookSecurity.runAsUser) 0) (le (int $hookSecurity.runAsGroup) 0) (le (int $hookSecurity.fsGroup) 0)) -}}
+{{- fail "strict client authentication requires a non-root podSecurityContext with runAsUser, runAsGroup and fsGroup for the Helm connection test" -}}
+{{- end -}}
 apiVersion: v1
 kind: Pod
 metadata:
@@ -8,6 +17,10 @@ metadata:
   annotations:
     "helm.sh/hook": test
 spec:
+  {{- if $strictClientAuth }}
+  securityContext:
+    {{- toYaml $hookSecurity | nindent 4 }}
+  {{- end }}
   containers:
     - name: curl
       image: alpine/curl@sha256:8692f68b4ecf2fdbf2b07cf17ba114702cfdceb1b374c9973ca8f0e6ced13d37
@@ -19,11 +32,22 @@ spec:
         - '--show-error'
         - '--cacert'
         - '/etc/bigfoot-ca/root_ca.crt'
+        {{- if $strictClientAuth }}
+        - '--cert'
+        - '/etc/bigfoot-ca-client/tls.crt'
+        - '--key'
+        - '/etc/bigfoot-ca-client/tls.key'
+        {{- end }}
         - 'https://{{ include "bigfoot-ca.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/health'
       volumeMounts:
         - name: certs
           mountPath: /etc/bigfoot-ca
           readOnly: true
+        {{- if $strictClientAuth }}
+        - name: client-identity
+          mountPath: /etc/bigfoot-ca-client
+          readOnly: true
+        {{- end }}
   volumes:
     - name: certs
       {{- if and .Values.existingSecrets.enabled .Values.existingSecrets.certsAsSecret }}
@@ -33,4 +57,10 @@ spec:
       configMap:
         name: {{ include "bigfoot-ca.fullname" . }}-certs
       {{- end }}
+    {{- if $strictClientAuth }}
+    - name: client-identity
+      secret:
+        secretName: {{ .Values.ca.probes.testClientIdentitySecret | quote }}
+        defaultMode: 0440
+    {{- end }}
   restartPolicy: Never

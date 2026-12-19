@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -66,8 +67,8 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 		return errors.New("ACME PoP requires repair after account deactivation")
 	}
 	if db.sqlShared {
-		if _, err := db.db.Get(popMetadataTable,
-			[]byte(popSQLPoisonKey)); !nosql.IsErrNotFound(err) {
+		if _, err := db.getPoPBounded(popMetadataTable,
+			[]byte(popSQLPoisonKey), 32); !nosql.IsErrNotFound(err) {
 			return errors.New("ACME PoP SQL requires repair after account deactivation")
 		}
 	}
@@ -75,14 +76,12 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 	const perAccountKey = "perAccountCapacity"
 	const orderBytesKey = "maxStoredOrderBytes"
 	prior := 0
-	versioned := false
-	stored, err := db.db.Get(popMetadataTable, []byte(metadataKey))
+	stored, err := db.getPoPBounded(popMetadataTable, []byte(metadataKey), 32)
 	switch {
 	case err == nil:
-		value := string(stored)
-		if upgraded, ok := strings.CutPrefix(value, "v2:"); ok {
-			value = upgraded
-			versioned = true
+		value, ok := strings.CutPrefix(string(stored), "v2:")
+		if !ok {
+			return errors.New("ACME PoP capacity metadata has an unsupported format")
 		}
 		prior, err = strconv.Atoi(value)
 		if err != nil || prior <= 0 || prior > config.MaxPoPActiveOrders {
@@ -91,31 +90,32 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 	case !nosql.IsErrNotFound(err):
 		return err
 	default:
-		// A missing metadata record is safe only if the PoP active namespace
-		// is empty. This is an exceptional startup check, not the sweeper.
-		entries, listErr := db.db.List(popActiveTable)
-		if listErr != nil {
-			return listErr
+		// A missing capacity is safe only when all PoP-exclusive state is
+		// empty. The name authorization index is shared with classic ACME
+		// authorizations and can predate PoP configuration.
+		pager, ok := db.db.(boundedStorePager)
+		if !ok {
+			return errors.New("ACME PoP bootstrap requires bounded paging")
 		}
-		if len(entries) != 0 {
-			return errors.New("ACME PoP bootstrap metadata is absent with existing state")
+		for _, table := range [][]byte{
+			popActiveTable,
+			popAccountActiveTable,
+			popMetadataTable,
+			popTraceTable,
+			popTraceDERTable,
+		} {
+			entries, listErr := pager.ListPage(table, nil, 1, 2048)
+			if listErr != nil || len(entries) != 0 {
+				return errors.New("ACME PoP bootstrap found state without capacity metadata")
+			}
 		}
 	}
-	if db.sqlShared && prior > 0 && !versioned {
-		return errors.New("ACME PoP SQL does not accept legacy capacity metadata")
-	}
-	if db.sqlShared && prior == 0 {
-		entries, err := db.db.List(popTraceTable)
-		if err != nil || len(entries) != 0 {
-			return errors.New("ACME PoP SQL bootstrap found unowned trace state")
-		}
-	}
-	if db.sqlShared && versioned {
+	if db.sqlShared && prior > 0 {
 		for key, expected := range map[string]int{
 			perAccountKey: perAccount,
 			orderBytesKey: orderBytes,
 		} {
-			value, err := db.db.Get(popMetadataTable, []byte(key))
+			value, err := db.getPoPBounded(popMetadataTable, []byte(key), 32)
 			if err != nil || string(value) != strconv.Itoa(expected) {
 				return errors.New("ACME PoP SQL instances require identical capacity settings")
 			}
@@ -137,17 +137,19 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 		if slot >= capacity {
 			return errors.New("ACME PoP capacity reduction hides an active slot")
 		}
-		storedOrder, readErr := db.db.Get(orderTable, []byte(ref.OrderID))
-		if readErr != nil || len(storedOrder) > orderBytes {
+		order, readErr := db.getPoPDBOrder(context.Background(), ref.OrderID)
+		if readErr != nil || len(order.coreRaw) == 0 ||
+			len(order.coreRaw) > orderBytes {
 			return errors.New("ACME PoP active order exceeds configured size")
 		}
-		order, readErr := db.getDBOrder(context.Background(), ref.OrderID)
-		if readErr != nil || order.PoP == nil || !order.PoP.Valid() {
+		if order.PoP == nil || !order.PoP.Valid() {
 			return errors.New("ACME PoP active order is corrupt")
 		}
-		account, readErr := db.getDBAccount(context.Background(),
-			order.AccountID)
-		if readErr != nil || account.Status != acme.StatusValid {
+		storedAccount, readErr := db.getPoPBounded(accountTable,
+			[]byte(order.AccountID), maxClassicSQLAccountRecordBytes)
+		var account dbAccount
+		if readErr != nil || json.Unmarshal(storedAccount, &account) != nil ||
+			account.ID != order.AccountID || account.Status != acme.StatusValid {
 			return errors.New("ACME PoP active slot references an inactive account")
 		}
 		activePerAccount[order.AccountID]++
@@ -159,7 +161,7 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 			return errors.New("ACME PoP per-account capacity reduction hides active orders")
 		}
 	}
-	incidentCount, incidentByAccount, err := db.countPoPIncidents(activeOrders)
+	incidentCount, incidentByAccount, err := db.countPoPIncidents(activeOrders, capacity)
 	if err != nil || len(activeOrders)+incidentCount > capacity {
 		return errors.New("ACME PoP incidents exceed configured capacity or are corrupt")
 	}
@@ -168,13 +170,13 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 			return errors.New("ACME PoP incidents exceed per-account capacity")
 		}
 	}
-	rebuilt, err := db.buildPoPCapacityIndex(prior)
+	rebuilt, err := db.buildPoPCapacityIndex(prior, orderBytes)
 	if err != nil && prior > 0 {
 		return err
 	}
-	if versioned {
-		storedIndex, err := db.db.Get(popMetadataTable,
-			[]byte(popIndexKey))
+	if prior > 0 {
+		storedIndex, err := db.getPoPBounded(popMetadataTable,
+			[]byte(popIndexKey), popCapacityIndexByteLimit(prior))
 		if err != nil {
 			return errors.New("ACME PoP capacity index is missing")
 		}
@@ -183,8 +185,8 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 			return errors.New("ACME PoP capacity index differs from durable state")
 		}
 	}
-	if capacity != prior || !versioned {
-		index, err := db.buildPoPCapacityIndex(capacity)
+	if capacity != prior || prior == 0 {
+		index, err := db.buildPoPCapacityIndex(capacity, orderBytes)
 		if err != nil {
 			return err
 		}
@@ -194,24 +196,21 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 		}
 		generation := uint64(1)
 		var oldGeneration []byte
-		if versioned {
+		if prior > 0 {
 			generation, err = db.readPoPGeneration()
 			if err != nil || generation == math.MaxUint64 {
 				return errors.New("ACME PoP generation is corrupt or exhausted")
 			}
 			generation++
 			oldGeneration = []byte(strconv.FormatUint(generation-1, 10))
-		} else if _, err := db.db.Get(popMetadataTable,
-			[]byte("generation")); !nosql.IsErrNotFound(err) {
-			return errors.New("ACME PoP legacy metadata has an unexpected generation")
 		}
 		tx := new(database.Tx)
 		if db.sqlShared {
 			tx.Cmp(popMetadataTable, []byte(metadataKey), stored)
 			tx.Cmp(popMetadataTable, []byte("generation"), oldGeneration)
-			if versioned {
-				priorIndex, err := db.db.Get(popMetadataTable,
-					[]byte(popIndexKey))
+			if prior > 0 {
+				priorIndex, err := db.getPoPBounded(popMetadataTable,
+					[]byte(popIndexKey), popCapacityIndexByteLimit(prior))
 				if err != nil {
 					return err
 				}
@@ -249,6 +248,7 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 
 // SetPoPSQLConflictRetries selects the number of full-intent retries after a
 // confirmed SQL comparison rollback. It has no effect on local backends.
+// Reapplying the same budget is safe when startup retries on one DB handle.
 func (db *DB) SetPoPSQLConflictRetries(retries int) error {
 	if db == nil || retries < 0 ||
 		retries > config.MaxPoPSQLConflictRetries ||
@@ -258,7 +258,10 @@ func (db *DB) SetPoPSQLConflictRetries(retries int) error {
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
 	if db.popStarted || db.popReady {
-		return errors.New("ACME PoP retry budget cannot change while active")
+		if db.popSQLConflictRetries != retries {
+			return errors.New("ACME PoP retry budget cannot change while active")
+		}
+		return nil
 	}
 	db.popSQLConflictRetries = retries
 	return nil
@@ -270,32 +273,84 @@ func (db *DB) SetPoPSQLConflictRetries(retries int) error {
 func (db *DB) CreatePoPOrder(ctx context.Context, order *acme.Order,
 	authorizations []*acme.Authorization, verifier [sha256.Size]byte,
 ) error {
+	return db.createPoPOrderWithReplacement(ctx, order, authorizations,
+		verifier, "")
+}
+
+// CreatePoPOrderReplacing adds the predecessor reservation to the same
+// transaction as the PoP capacity, verifier and newOrder resources.
+func (db *DB) CreatePoPOrderReplacing(ctx context.Context,
+	order *acme.Order, authorizations []*acme.Authorization,
+	verifier [sha256.Size]byte, replacesID string,
+) error {
+	if replacesID == "" || len(replacesID) > 512 {
+		return acme.NewError(acme.ErrorMalformedType,
+			"invalid predecessor certificate identifier")
+	}
+	return db.createPoPOrderWithReplacement(ctx, order, authorizations,
+		verifier, replacesID)
+}
+
+func (db *DB) createPoPOrderWithReplacement(ctx context.Context,
+	order *acme.Order, authorizations []*acme.Authorization,
+	verifier [sha256.Size]byte, replacesID string,
+) error {
 	if db == nil {
 		return errors.New("ACME PoP store is absent")
 	}
+	var lastRetryable error
 	for attempt := 0; attempt <= db.popSQLConflictRetries; attempt++ {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := db.createPoPOrderOnce(ctx, order, authorizations, verifier)
-		if !db.sqlShared || !errors.Is(err, database.ErrCompareFailed) {
+		if replacesID != "" {
+			if err := db.replacementOccupied(ctx, replacesID); err != nil {
+				return err
+			}
+		}
+		err := db.createPoPOrderOnce(ctx, order, authorizations,
+			verifier, replacesID)
+		if replacesID != "" && errors.Is(err, database.ErrCompareFailed) {
+			if occupied := db.replacementOccupied(ctx, replacesID); occupied != nil {
+				return occupied
+			}
+		}
+		if !db.sqlShared ||
+			(!errors.Is(err, database.ErrCompareFailed) &&
+				!errors.Is(err, database.ErrTimeConditionFailed)) {
 			return err
 		}
+		lastRetryable = err
+		// Both conditions are rejected before COMMIT. No generated ID was
+		// published, so a fresh attempt may allocate its own complete set.
 		resetPoPIDs(order, authorizations)
 	}
-	return errors.New("ACME PoP SQL conflict retry budget is exhausted")
+	return fmt.Errorf("ACME PoP SQL retry budget is exhausted: %w",
+		lastRetryable)
 }
 
 func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	authorizations []*acme.Authorization, verifier [sha256.Size]byte,
+	replacesID string,
 ) error {
 	if ctx == nil || ctx.Err() != nil || order == nil || !order.PoP.Valid() ||
 		order.ID != "" || order.AccountID == "" || order.ProvisionerID == "" ||
-		order.Status != acme.StatusPending || !time.Now().Before(order.ExpiresAt) ||
+		order.Replaces != replacesID ||
+		order.Status != acme.StatusPending ||
 		verifier == [sha256.Size]byte{} || len(authorizations) == 0 ||
 		len(authorizations) != len(order.Identifiers) ||
 		len(order.Identifiers) > acme.MaxPoPIdentifiers {
 		return acme.NewError(acme.ErrorMalformedType, "invalid PoP order")
+	}
+	createdAt, err := db.orderNow(ctx)
+	if err != nil {
+		return err
+	}
+	if !createdAt.Before(order.ExpiresAt) {
+		return acme.NewError(acme.ErrorMalformedType, "invalid PoP order")
+	}
+	if _, err := db.orderV3Active(); err != nil {
+		return err
 	}
 	db.popMu.Lock()
 	orderBytes := db.popOrderBytes
@@ -310,19 +365,12 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		ProvisionerID: order.ProvisionerID, Identifiers: order.Identifiers,
 		AuthorizationIDs: make([]string, len(authorizations)),
 		Status:           order.Status, NotBefore: order.NotBefore,
-		NotAfter: order.NotAfter, CreatedAt: clock.Now(),
+		NotAfter: order.NotAfter, CreatedAt: createdAt,
 		ExpiresAt: order.ExpiresAt, PoP: order.PoP,
+		Replaces: replacesID,
 	}
 	for index := range projected.AuthorizationIDs {
 		projected.AuthorizationIDs[index] = placeholderID
-	}
-	projectedBytes, err := json.Marshal(projected)
-	if err != nil {
-		return err
-	}
-	if len(projectedBytes) > orderBytes {
-		return acme.NewError(acme.ErrorMalformedType,
-			"PoP order exceeds configured stored size")
 	}
 	popAuthorizations := 0
 	var popChallenge *acme.Challenge
@@ -331,7 +379,8 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 			authorization.AccountID != order.AccountID ||
 			!matchesPoPOrderIdentifier(order.Identifiers[index], authorization) ||
 			authorization.Status != acme.StatusPending ||
-			len(authorization.Challenges) == 0 {
+			len(authorization.Challenges) == 0 ||
+			len(authorization.Challenges) > acme.MaxPoPIdentifiers {
 			return acme.NewError(acme.ErrorMalformedType, "invalid PoP authorization")
 		}
 		if authorization.Identifier.Type == acme.PoP {
@@ -360,12 +409,9 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		return acme.NewError(acme.ErrorMalformedType, "PoP challenge key or ciphertext is invalid")
 	}
 
-	// Account mutations take accountMu first. The account order index then
-	// precedes PoP allocation; legacy index reads use this order.
+	// Account mutations take accountMu before PoP allocation.
 	db.accountMu.Lock()
 	defer db.accountMu.Unlock()
-	ordersByAccountMux.Lock()
-	defer ordersByAccountMux.Unlock()
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
 	if !db.popSupported || !db.popReady || db.popCapacity <= 0 ||
@@ -416,26 +462,12 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	if err := db.ensurePoPIDsFree(order, authorizations); err != nil {
 		return err
 	}
-	var priorOrders []string
-	ordersBytes, err := db.db.Get(ordersByAccountIDTable,
-		[]byte(order.AccountID))
-	if err == nil {
-		if err := json.Unmarshal(ordersBytes, &priorOrders); err != nil {
-			return errors.New("ACME account order index is corrupt")
-		}
-	} else if !nosql.IsErrNotFound(err) {
-		return err
-	}
-	indexBytes, err := json.Marshal(append(priorOrders, order.ID))
-	if err != nil {
-		return err
-	}
 	tx := new(database.Tx)
+	if replacesID != "" {
+		tx.Cmp(orderReplacementTable, []byte(replacesID), nil)
+	}
 	if db.sqlShared {
 		tx.Cmp(accountTable, []byte(order.AccountID), accountRaw)
-		tx.Cmp(ordersByAccountIDTable, []byte(order.AccountID),
-			ordersBytes)
-		tx.Cmp(orderTable, []byte(order.ID), nil)
 	}
 	order.AuthorizationIDs = make([]string, len(authorizations))
 	for i, authorization := range authorizations {
@@ -447,7 +479,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 				ID: challenge.ID, AccountID: challenge.AccountID,
 				Type: challenge.Type, Status: challenge.Status,
 				Token: challenge.Token, Value: challenge.Value,
-				Target: challenge.Target, CreatedAt: clock.Now(),
+				Target: challenge.Target, CreatedAt: createdAt,
 				PoPOrderID: order.ID, PoPAuthzID: authorization.ID,
 			}
 			if challenge == popChallenge {
@@ -469,7 +501,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 			ID: authorization.ID, AccountID: authorization.AccountID,
 			Identifier: authorization.Identifier, Status: authorization.Status,
 			Token: authorization.Token, ChallengeIDs: challengeIDs,
-			CreatedAt: clock.Now(), ExpiresAt: authorization.ExpiresAt,
+			CreatedAt: createdAt, ExpiresAt: authorization.ExpiresAt,
 			PoPOrderID: order.ID,
 		}
 		encoded, err := json.Marshal(record)
@@ -484,20 +516,23 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	record := projected
 	record.ID = order.ID
 	record.AuthorizationIDs = order.AuthorizationIDs
-	encoded, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	if len(encoded) > db.popOrderBytes {
+	records, err := encodeOrderV3(&record, 1, nil, nil)
+	if err != nil || len(records.core) > db.popOrderBytes {
 		return acme.NewError(acme.ErrorMalformedType,
 			"PoP order exceeds configured stored size")
 	}
-	tx.Set(orderTable, []byte(order.ID), encoded)
+	if err := db.createOrderV3Tx(tx, &record); err != nil {
+		return err
+	}
+	if replacesID != "" {
+		tx.Set(orderReplacementTable, []byte(replacesID),
+			[]byte(order.ID))
+	}
 	ref := popActiveRef{
 		Version: 1, OrderID: order.ID,
 		ChallengeID: popChallenge.ID, ExpiresAt: order.ExpiresAt,
 	}
-	encoded, err = json.Marshal(ref)
+	encoded, err := json.Marshal(ref)
 	if err != nil {
 		return err
 	}
@@ -517,7 +552,16 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		return err
 	}
 	tx.Set(popAccountActiveTable, []byte(order.AccountID), encoded)
-	tx.Set(ordersByAccountIDTable, []byte(order.AccountID), indexBytes)
+	if db.sqlShared {
+		tx.AssertBeforeServerTime(order.ExpiresAt)
+	}
+	if db.sqlShared {
+		// Capacity comparisons added after createOrderV3Tx must lock before
+		// the quota window is asserted and before any data write.
+		if err := orderTimeGuardsAfterComparisons(tx); err != nil {
+			return err
+		}
+	}
 	if err := db.updatePoPAtomic(tx); err != nil {
 		return err
 	}
@@ -544,7 +588,7 @@ func resetPoPIDs(order *acme.Order, authorizations []*acme.Authorization) {
 }
 
 func (db *DB) readPoPSlot(slot int) (popActiveRef, error) {
-	encoded, err := db.db.Get(popActiveTable, popSlotKey(slot))
+	encoded, err := db.getPoPBounded(popActiveTable, popSlotKey(slot), 512)
 	if err != nil {
 		return popActiveRef{}, err
 	}
@@ -594,10 +638,13 @@ func matchesPoPOrderIdentifier(identifier acme.Identifier,
 func (db *DB) ensurePoPIDsFree(order *acme.Order,
 	authorizations []*acme.Authorization,
 ) error {
+	if _, err := db.orderV3Active(); err != nil {
+		return err
+	}
 	objects := []struct {
 		table []byte
 		id    string
-	}{{orderTable, order.ID}}
+	}{{orderCoreV3Table, order.ID}}
 	for _, authorization := range authorizations {
 		objects = append(objects, struct {
 			table []byte
@@ -611,7 +658,7 @@ func (db *DB) ensurePoPIDsFree(order *acme.Order,
 		}
 	}
 	for _, object := range objects {
-		_, err := db.db.Get(object.table, []byte(object.id))
+		_, err := db.getPoPBounded(object.table, []byte(object.id), 1)
 		if err == nil {
 			return errors.New("ACME PoP resource ID collision")
 		}

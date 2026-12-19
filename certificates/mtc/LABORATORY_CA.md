@@ -10,6 +10,14 @@ loopback. With `laboratory: false`, their explicitly configured addresses
 may be nonlocal; TLS authentication and the same authorization checks remain
 mandatory. Laboratory identifiers and persistent state must not be reused
 for another log identity.
+The MTC authority role accepts `bbolt`, `badger`/`badgerv1`, `badgerv2`,
+`postgresql` and `mysql`. The journal uses the authority's selected `nosql`
+driver. A separate signing view and, when enabled, two lifecycle stores use
+the same driver. Guard and mirror storage are independent of the CA driver.
+The view must be empty when a new authority role is created. If view
+preparation succeeds but authority publication fails, inspect and repair
+the two stores offline; startup does not reuse the prepared view for a new
+authority history.
 When `laboratory` is omitted, its value is `false`; set it to `true` to require
 loopback confinement. A nonlocal listener still requires an explicit nonlocal
 `address`.
@@ -17,16 +25,17 @@ loopback confinement. A nonlocal listener still requires an explicit nonlocal
 The `caId`, `mirrorId`, `caPublic`, `mirrorPublic` and any `groupPatterns`
 are base64 strings in JSON. IDs are the exact bytes of DER RELATIVE-OID
 contents, at most 32 bytes. Both public keys are raw ML-DSA-44 public keys.
-The CA key and mirror key must be different. `signingKey` references one
-encrypted PKCS#8 softkms key file; Bigfoot CA checks that it can sign with
-the configured `caPublic`. The mirror's private key remains with the
-independent mirror service.
+The CA key and mirror key must be different. `signingKey` references an
+encrypted PKCS#8 key file or a configured PKCS#11 key; Bigfoot CA checks
+that it can sign with the configured `caPublic`. The mirror's private key
+remains with the independent mirror service.
 
 | Field | Meaning |
 | --- | --- |
 | `provisionerId` | Exact ID of the ACME provisioner assigned to this log |
 | `logNumber` | Positive log number within the CA ID |
-| `journalPath`, `viewPath` | Distinct local bbolt files in existing directories |
+| `viewStore` | Independent `nosql` target using the authority database driver; the journal is in the authority database |
+| `journalPath`, `viewPath` | Must be empty; these fields cannot select a second CA storage driver |
 | `guardUrl`, `mirrorUrl` | Explicit HTTPS destinations for the private coordination RPC |
 | `transportRoot` | PEM trust roots for the guard and mirror servers |
 | `guardClientCert`, `mirrorClientCert` | Distinct PEM client certificate chains for the two service roles |
@@ -43,6 +52,12 @@ independent mirror service.
 | `distribution` | Optional private C2SP listener for published checkpoints, landmarks, tiles and entries |
 | `public` | Optional separate HTTPS listener for anonymously readable, locally promoted C2SP resources |
 | `lifecycle` | Optional ACME MTC renew/rekey validator; requires `distribution` |
+
+The private guard and mirror RPC clients verify each server certificate
+against the hostname in its own `guardUrl` or `mirrorUrl`, using
+`transportRoot`. A `ServerName` in a TLS configuration injected through the
+Go API does not override these two destination names. Their client
+certificates and keys remain distinct.
 
 When `distribution` is configured, its fields other than `serverName` are
 required. `address`
@@ -81,6 +96,17 @@ or expired CRL returns 503, and anonymous reads do not sign or mutate state.
 `1.3.6.1.4.1.64829.2.2`. The extension contains a DER SEQUENCE of IA5String
 prefix URLs including
 `prefixUrl`. Public mode also requires direct CRLs.
+The certificate can be prepared offline with
+`bigfoot ca init --mtc-ca-certificate` as documented in `cli/docs/mtc.md`.
+At startup, the CA checks its exact CA ID, ML-DSA-44 cosigner public key,
+critical draft-09 MTC capability for the configured log number and
+`maxEntries`, validity, and PKIX chain against its configured roots. A
+configuration with more than 2^48−1 entries or a mismatched certificate is
+refused before the MTC service starts.
+The issuer certificate must carry both `keyCertSign` and `cRLSign` when used
+for direct MTC CRLs. Certificates that previously carried only `cRLSign`
+are refused by the shared revocation issuer validator; replace them with a
+root-signed certificate satisfying draft-09 §5.5 before enabling this path.
 The public handler serves only GET resources from its latest locally promoted
 checkpoint. Anonymous requests cannot trigger mirror RPCs, signatures or log
 mutations; an absent or stale checkpoint returns 503. Publishing entry bundles
@@ -98,6 +124,10 @@ reader compares CA and mirror checkpoints, tiles and entry bundles, checks
 the Merkle proof and fetches a current issuer-signed CRL before output. The
 entry bundle limit is configurable with `--max-entry-bundle-bytes`; its
 default covers the C2SP framing maximum of 256 entries of 65,535 bytes each.
+Checkpoint, landmark, entry bundle and hash tile limits apply to decoded
+bytes. For gzip responses, the reader separately limits the encoded body to
+the decoded resource limit plus one sixteenth of that limit and 1024 bytes.
+Gzip streams beyond this local resource limit are refused even when valid.
 The private v1 reader continues to use its explicit mTLS identity.
 
 `mtc-https-demo --public` uses a pinned v2 policy and existing trust-state
@@ -112,11 +142,19 @@ needs its own MTC validation policy.
 
 The `lifecycle` block requires an encrypted PKCS#8 `clientKey` and matching
 `clientCert` explicitly present in `distribution.readerCerts`. The client
-trusts the distribution server through `transportRoot`. `statePath` and
-`anchorPath` are two distinct durable files for the validator's policy and
-high-water checkpoint; they must be backed up and restored as separate
-restoration domains. `policyDigest` is the base64 SHA-256 digest of the
-canonical version-1 trust policy encoded from the configured CA ID, log
+trusts the distribution server through `transportRoot`. Set `stateStore`
+and `anchorStore` to two distinct targets of the authority's `nosql` driver;
+leave `statePath` and `anchorPath` empty. Local stores are initialized only
+when both are empty and contain no other tables; an asymmetric or occupied
+pair is refused. For PostgreSQL or MySQL, prepare the two trust tables
+offline with `bigfoot-sql-init --store lifecycle-state` and `--store
+lifecycle-anchor`, each with its own inspected target digest and
+initialization database configuration. Back up and restore the stores as
+separate domains. SQL MTC authority state, including the journal and signing
+view, remains in SQL databases without a local bbolt file.
+
+`policyDigest` is the base64 SHA-256 digest of the canonical version-1 trust
+policy encoded from the configured CA ID, log
 number, mirror ID, ML-DSA-44 public keys, direct-key mode and MTC limits.
 Startup refuses a digest mismatch or a missing half of the durable state.
 `maxPolicyBytes`, `maxCheckpointBytes`, `maxLandmarkBytes`,

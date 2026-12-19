@@ -30,6 +30,134 @@ and namespace as appropriate:
 helm install bigfoot-ca ./charts/bigfoot-ca -f values.yaml
 ```
 
+The API and ACME use separate HTTPS listeners. Set `ca.address`,
+`ca.acmeAddress` and `ca.acmePublicURL` explicitly for bootstrap, or set
+`address`, `acmeAddress` and `acmePublicURL` in an injected `ca.json`.
+`service.targetPort` and `service.acmeTargetPort` must match the respective
+listen ports. The Service exposes them at `service.port` and
+`service.acmePort`. When using Ingress, configure `/acme` and
+`/2.0/acme` paths; the template sends those paths to the ACME service
+port and all other paths to the API service port. The external HTTPS Host
+must match `acmePublicURL`, including its port when the public ACME Service
+is reached directly on a nonstandard port. `bigfoot ca init --helm` requires
+`--acme-address` and `--acme-public-url`. `--with-ca-url` remains the API
+URL in `defaults.json`. In bootstrap mode, `ca init` adds the host of
+`ca.acmePublicURL` to the generated HTTPS certificate's DNS or IP names when
+it is absent from `ca.dns`; the first configured name and API URL remain
+unchanged. This also covers the default `ca.example.com` origin. When using
+an injected configuration or existing certificate, verify its SAN covers the
+published ACME origin before serving traffic.
+
+`ca.role` must agree with the authority configuration. For an MTC authority,
+set `ca.role: mtc` and inject a `ca.json` containing an `mtc` object, or supply
+an existing configuration Secret with that object. The built-in bootstrap job
+creates a classic authority and cannot be used with `ca.role: mtc`. Helm cannot
+inspect the contents of an existing configuration Secret; verify its role
+before installing or upgrading the release.
+
+The chart refuses `ingress.enabled` together with strict client certificate
+authentication. A path-routing Ingress terminates the external TLS
+connection, so the CA cannot see the external client's TLS certificate.
+Even if a controller presents its own certificate to both HTTPS backends,
+the CA authenticates the controller rather than the external client. Expose
+the two HTTPS listeners through a network path that preserves each client's
+TLS connection and does not require inspecting encrypted URL paths. An HTTP
+header carrying a client certificate is not the CA's TLS client identity.
+
+When `requireClientCertificate` is enabled in `ca.json`, the default
+Kubernetes HTTPS probes cannot authenticate and must be replaced. For an
+injected `ca.json`, the chart refuses to render until both
+`ca.probes.liveness` and `ca.probes.readiness` are explicit `exec` probes.
+For an externally supplied or bootstrapped `ca.json`, set
+`ca.probes.strictClientAuth: true` as well; the chart cannot inspect that
+configuration. Mount an already issued client certificate and key from a
+Kubernetes Secret readable by the CA container. The chart does not issue
+that identity. The bundled image contains `curl`; a local probe can use
+the public server name for certificate verification while connecting to
+loopback:
+
+```yaml
+ca:
+  probes:
+    strictClientAuth: true
+    liveness:
+      exec:
+        command:
+          - /usr/bin/curl
+          - --fail
+          - --silent
+          - --show-error
+          - --cacert
+          - /home/bigfoot/certs/root_ca.crt
+          - --cert
+          - /home/bigfoot/probe/tls.crt
+          - --key
+          - /home/bigfoot/probe/tls.key
+          - --resolve
+          - ca.example.com:9000:127.0.0.1
+          - https://ca.example.com:9000/livez
+    readiness:
+      exec:
+        command:
+          - /usr/bin/curl
+          - --fail
+          - --silent
+          - --show-error
+          - --cacert
+          - /home/bigfoot/certs/root_ca.crt
+          - --cert
+          - /home/bigfoot/probe/tls.crt
+          - --key
+          - /home/bigfoot/probe/tls.key
+          - --resolve
+          - ca.example.com:9000:127.0.0.1
+          - https://ca.example.com:9000/health
+extraVolumes:
+  - name: probe-client
+    secret:
+      secretName: ca-probe-client
+      defaultMode: 0440
+extraVolumeMounts:
+  - name: probe-client
+    mountPath: /home/bigfoot/probe
+    readOnly: true
+```
+
+The Helm connection test also calls `/health` over HTTPS. In strict mode,
+set `ca.probes.testClientIdentitySecret: ca-probe-client` to mount the same
+existing Secret in the test Pod. It must contain `tls.crt` and `tls.key`.
+The chart refuses to render a strict connection test without this Secret
+name. Maintain and rotate this identity together with the probe identity;
+the chart does not create or renew it.
+The test Pod uses `podSecurityContext` with a non-root UID/GID and `fsGroup`;
+the chart refuses strict mode when these values are absent or root. The
+default UID 100 and GID/`fsGroup` 101 let that process read the mounted
+Secret's group-readable `0440` files. If you customize the pod identity,
+retain a compatible non-root user and group.
+
+Replace the server name, port, Secret and paths with the deployed values.
+The certificate must chain to a configured client trust root and have
+`clientAuth` usage. The liveness request to `/livez` tests only whether the
+HTTP process responds after TLS and client-certificate authentication; it
+does not check the database, HSM or certificate revocation. In strict mTLS
+mode, an otherwise valid but revoked client certificate can therefore read
+this constant liveness response; all other HTTPS routes check revocation
+for each request. Readiness on `/health` requires a 200 response. During a
+configuration reload, new business requests and readiness receive 503 while
+liveness remains 200.
+The CA logs when reload admission closes and its elapsed duration when it
+reopens or fails. Monitor these diagnostics and choose an alert threshold
+for the deployment; the chart does not infer a safe duration from probe
+timing. A liveness 200 during reload is not evidence that ACME or the API
+is ready.
+Set probe timing according to the measured deployment latency. Custom
+images must contain the command used by their exec probes.
+Keep the mounted client identity valid and rotate the Secret before
+expiration. Kubernetes updates a mounted Secret asynchronously; plan a
+validity overlap so both certificate and matching key are available during
+rotation. The exec probe reads the files on each invocation. Do not put
+the private key in chart values or a ConfigMap.
+
 The chart supports injection, existing secrets and the bootstrap job. The
 bootstrap image includes `bigfoot` and `kubectl`, and the job writes private
 keys to a Kubernetes Secret rather than a ConfigMap. The service account,
@@ -53,6 +181,15 @@ offline Bigfoot command before the CA starts. A MTC authority uses
 The server also enforces the durable role and exclusive MTC SQL ownership;
 Helm values describing an external config must match that config. SQL PoP and
 MTC capabilities remain unavailable until their integration qualification.
+
+Badger value-log compaction runs periodically while the authority serves.
+If an HTTPS listener fails during a compaction call, the listeners close,
+but the compaction call has no cancellation or duration bound: `Run` may
+delay reporting the failure indefinitely. Configure an external health
+supervisor to detect loss of both listeners and restart the process when
+needed. This documented Badger limitation does not describe the SQL
+backends. Stopping Badger while a compaction call is active also waits for
+that call; no fixed shutdown duration is guaranteed.
 
 The chart templates and initial values are adapted from the upstream chart at
 revision `267870d6738bdf2886bd20189a27130a31e10441`, under Apache-2.0. The

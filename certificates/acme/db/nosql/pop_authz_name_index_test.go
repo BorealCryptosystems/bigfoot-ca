@@ -24,7 +24,7 @@ func TestPoPNameAuthorizationIndexOnRealStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,7 +215,7 @@ func TestPoPNameAuthorizationIndexConcurrent(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

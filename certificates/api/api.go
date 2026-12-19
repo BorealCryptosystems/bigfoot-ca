@@ -8,9 +8,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -545,8 +547,9 @@ type stepProvisioner struct {
 
 func logOtt(w http.ResponseWriter, token string) {
 	if rl, ok := w.(logging.ResponseLogger); ok {
+		digest := sha256.Sum256([]byte(token))
 		rl.WithFields(map[string]any{
-			"ott": token,
+			"ott_sha256": hex.EncodeToString(digest[:]),
 		})
 	}
 }

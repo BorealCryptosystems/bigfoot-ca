@@ -209,12 +209,12 @@ func TestHandler_CreateExternalAccountKey(t *testing.T) {
 			ctx := context.WithValue(context.Background(), chi.RouteCtxKey, chiCtx)
 			return test{
 				ctx:        ctx,
-				statusCode: 501,
+				statusCode: 401,
 				err: &admin.Error{
-					Type:    admin.ErrorNotImplementedType.String(),
-					Status:  http.StatusNotImplemented,
-					Message: "this functionality is not available in Bigfoot CA",
-					Detail:  "not implemented",
+					Type:    admin.ErrorUnauthorizedType.String(),
+					Status:  http.StatusUnauthorized,
+					Message: "EAB administration is unavailable",
+					Detail:  "unauthorized",
 				},
 			}
 		},
@@ -262,12 +262,12 @@ func TestHandler_DeleteExternalAccountKey(t *testing.T) {
 			ctx := context.WithValue(context.Background(), chi.RouteCtxKey, chiCtx)
 			return test{
 				ctx:        ctx,
-				statusCode: 501,
+				statusCode: 401,
 				err: &admin.Error{
-					Type:    admin.ErrorNotImplementedType.String(),
-					Status:  http.StatusNotImplemented,
-					Message: "this functionality is not available in Bigfoot CA",
-					Detail:  "not implemented",
+					Type:    admin.ErrorUnauthorizedType.String(),
+					Status:  http.StatusUnauthorized,
+					Message: "EAB administration is unavailable",
+					Detail:  "unauthorized",
 				},
 			}
 		},
@@ -315,13 +315,13 @@ func TestHandler_GetExternalAccountKeys(t *testing.T) {
 			ctx := context.WithValue(context.Background(), chi.RouteCtxKey, chiCtx)
 			return test{
 				ctx:        ctx,
-				statusCode: 501,
+				statusCode: 401,
 				req:        req,
 				err: &admin.Error{
-					Type:    admin.ErrorNotImplementedType.String(),
-					Status:  http.StatusNotImplemented,
-					Message: "this functionality is not available in Bigfoot CA",
-					Detail:  "not implemented",
+					Type:    admin.ErrorUnauthorizedType.String(),
+					Status:  http.StatusUnauthorized,
+					Message: "EAB administration is unavailable",
+					Detail:  "unauthorized",
 				},
 			}
 		},

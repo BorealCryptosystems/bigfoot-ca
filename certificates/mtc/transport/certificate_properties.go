@@ -13,9 +13,12 @@ import (
 )
 
 const (
-	trustAnchorIDProperty     uint16 = 0
-	trustAnchorGroupsProperty uint16 = 1
-	maxPropertyListBytes             = 1<<16 - 1
+	// CertificatePropertiesMediaType is the PEM chain format in Trust Anchor
+	// IDs -08, section 7.3, used by the ACME extension in section 7.4.
+	CertificatePropertiesMediaType        = "application/pem-certificate-chain-with-properties"
+	trustAnchorIDProperty          uint16 = 0
+	trustAnchorGroupsProperty      uint16 = 1
+	maxPropertyListBytes                  = 1<<16 - 1
 )
 
 // EncodeCertificateProperties encodes the certification path properties from

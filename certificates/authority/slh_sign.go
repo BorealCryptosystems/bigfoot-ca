@@ -54,7 +54,29 @@ func (a *Authority) SignSLHWithContext(ctx context.Context,
 	if a.mtcRole {
 		return nil, errs.Forbidden("classical signing is unavailable in an MTC authority")
 	}
-	chain, prov, err := a.signSLH(ctx, request, signOpts, extraOpts...)
+	chain, prov, err := a.signSLH(ctx, request, signOpts, nil, nil,
+		extraOpts...)
+	var projected []*x509.Certificate
+	if err == nil {
+		projected, err = projectSLHChain(chain)
+	}
+	a.meter.X509Signed(projected, prov, err)
+	return chain, err
+}
+
+// SignSLHWithContextClaim reserves one ACME signing effect after all local
+// policy checks and immediately before the issuer service is invoked.
+func (a *Authority) SignSLHWithContextClaim(ctx context.Context,
+	request casapi.X509Request, signOpts provisioner.SignOptions,
+	claim func(context.Context, []byte) error,
+	stage func(context.Context, []casapi.X509Certificate) error,
+	extraOpts ...provisioner.SignOption,
+) ([]casapi.X509Certificate, error) {
+	if a.mtcRole || claim == nil || stage == nil {
+		return nil, errs.Forbidden("SLH ACME signing claim is unavailable")
+	}
+	chain, prov, err := a.signSLH(ctx, request, signOpts,
+		claim, stage, extraOpts...)
 	var projected []*x509.Certificate
 	if err == nil {
 		projected, err = projectSLHChain(chain)
@@ -64,7 +86,10 @@ func (a *Authority) SignSLHWithContext(ctx context.Context,
 }
 
 func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
-	signOpts provisioner.SignOptions, extraOpts ...provisioner.SignOption,
+	signOpts provisioner.SignOptions,
+	claim func(context.Context, []byte) error,
+	stage func(context.Context, []casapi.X509Certificate) error,
+	extraOpts ...provisioner.SignOption,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
 	name, slhIssuer := a.SLHX509Profile()
 	_, slhSubjectErr := request.SLH()
@@ -212,6 +237,36 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 		return nil, prov, errs.InternalServer("SLH issuer CAS is unavailable")
 	}
 	lifetime := leaf.NotAfter.Sub(leaf.NotBefore.Add(signOpts.Backdate))
+	storeProvisioner := prov
+	if prov != nil {
+		storeProvisioner = wrapProvisioner(prov, attData)
+	}
+	var certificateDataJSON []byte
+	var exactStore *db.DB
+	if claim != nil {
+		if _, external := a.adminDB.(interface {
+			StoreCertificateChain(provisioner.Interface, ...*x509.Certificate) error
+		}); external {
+			return nil, prov, errs.InternalServer("SLH ACME authority store is not local")
+		}
+		if _, external := a.adminDB.(interface {
+			StoreCertificateChain(...*x509.Certificate) error
+		}); external {
+			return nil, prov, errs.InternalServer("SLH ACME authority store is not local")
+		}
+		var ok bool
+		exactStore, ok = a.db.(*db.DB)
+		if !ok {
+			return nil, prov, errs.InternalServer("SLH ACME authority store is unavailable")
+		}
+		certificateDataJSON, err = preauthorizedCertificateData(storeProvisioner)
+		if err != nil {
+			return nil, prov, err
+		}
+		if err := claim(ctx, certificateDataJSON); err != nil {
+			return nil, prov, err
+		}
+	}
 	response, err := service.CreateSLHCertificate(&casapi.CreateSLHCertificateRequest{
 		Template: leaf, CSR: request, Lifetime: lifetime, Backdate: signOpts.Backdate,
 	})
@@ -235,15 +290,38 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 	if err != nil {
 		return nil, prov, errs.InternalServer("signed SLH chain is invalid")
 	}
-	if prov != nil {
-		prov = wrapProvisioner(prov, attData)
+	resultContext := ctx
+	if stage != nil || claim != nil {
+		var cancelResult context.CancelFunc
+		resultContext, cancelResult = a.preauthorizedResultContext(ctx)
+		defer cancelResult()
 	}
-	if err := a.storeCertificate(prov, projected); err != nil &&
+	if stage != nil {
+		if err := stage(resultContext, chain); err != nil {
+			return nil, prov, err
+		}
+	}
+	if claim != nil {
+		chainDER := make([][]byte, 0, len(chain))
+		for _, item := range chain {
+			chainDER = append(chainDER, item.RawDER())
+		}
+		if err := exactStore.EnsureExactSLHACMECertificate(resultContext,
+			db.ExactSLHACMECertificate{
+				Serial:              projected[0].SerialNumber.String(),
+				ProvisionerID:       storeProvisioner.GetID(),
+				ChainDER:            chainDER,
+				CertificateDataJSON: certificateDataJSON,
+			}); err != nil {
+			return nil, storeProvisioner, errs.Wrap(http.StatusInternalServerError,
+				err, "error storing exact SLH ACME certificate")
+		}
+	} else if err := a.storeCertificate(storeProvisioner, projected); err != nil &&
 		!errors.Is(err, db.ErrNotImplemented) {
-		return nil, prov, errs.Wrap(http.StatusInternalServerError, err,
+		return nil, storeProvisioner, errs.Wrap(http.StatusInternalServerError, err,
 			"error storing SLH certificate")
 	}
-	return chain, prov, nil
+	return chain, storeProvisioner, nil
 }
 
 func chainFromSLHResponse(response *casapi.CreateSLHCertificateResponse) []casapi.X509Certificate {
@@ -253,8 +331,19 @@ func chainFromSLHResponse(response *casapi.CreateSLHCertificateResponse) []casap
 func verifyIssuedSLHPath(a *Authority, chain []casapi.X509Certificate,
 	slhIssuer bool,
 ) bool {
+	chainDER := make([][]byte, 0, len(chain))
+	for _, item := range chain {
+		chainDER = append(chainDER, item.RawDER())
+	}
+	return verifyIssuedSLHPathDER(a, chainDER, slhIssuer, time.Now())
+}
+
+func verifyIssuedSLHPathDER(a *Authority, chain [][]byte,
+	slhIssuer bool, at time.Time,
+) bool {
 	if len(chain) < 2 || len(chain) > composite.MaxTransportCertificates ||
-		len(a.rootX509Certs) == 0 {
+		len(a.rootX509Certs) == 0 || at.IsZero() ||
+		composite.CheckTransportChain(chain) != nil {
 		return false
 	}
 	for _, root := range a.rootX509Certs {
@@ -263,7 +352,7 @@ func verifyIssuedSLHPath(a *Authority, chain []casapi.X509Certificate,
 		}
 		path := make([][]byte, 0, len(chain))
 		for i := len(chain) - 1; i >= 0; i-- {
-			der := chain[i].RawDER()
+			der := chain[i]
 			if i == len(chain)-1 && bytes.Equal(der, root.Raw) {
 				continue
 			}
@@ -273,7 +362,7 @@ func verifyIssuedSLHPath(a *Authority, chain []casapi.X509Certificate,
 			continue
 		}
 		options := composite.ChainOptions{
-			Time: time.Now(), DERLimits: issuerDERLimits,
+			Time: at, DERLimits: issuerDERLimits,
 			MaxCertificates: len(path) + 1, MaxCRLs: 1,
 			MaxPolicyWork: 10000, MaxNameWork: 10000,
 		}

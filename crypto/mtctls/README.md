@@ -43,6 +43,17 @@ that negotiate and validate MTC certificates issued by Bigfoot CA. The CA and
 ACME HTTPS endpoints retain their separate classical service TLS identity;
 they do not serve an MTC TLS identity.
 
+For a completed TLS 1.3 handshake, `ConnectionState.LocalCertificateMessageBytes`
+reports the exact serialized length of the `Certificate` Handshake message
+sent by this endpoint, including the four-byte Handshake header and any
+certificate entry extensions. It is zero if this endpoint did not send such
+a message, including a resumed handshake. The value excludes TLS record
+framing, encryption overhead and other handshake messages; it is distinct
+from the DER certificate sizes and from socket byte counts. The message
+format is defined by [RFC 9846 §4.4.2](https://www.rfc-editor.org/rfc/rfc9846#section-4.4.2).
+An empty client `Certificate` message still has a nonzero serialized size;
+the counter does not establish that a certificate was presented or accepted.
+
 `PROVENANCE.tsv` records each copied or adapted source file. `LICENSE`
 covers copied Go code; `LICENSE-UTLS` covers the portability adaptations
 copied from uTLS. Both are BSD-style licenses.

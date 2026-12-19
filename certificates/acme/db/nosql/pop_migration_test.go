@@ -23,7 +23,7 @@ func TestPoPVersionedCapacityRejectsCorruptionWithoutBlockingClassic(t *testing.
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			database, err := New(store)
+			database, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,7 +55,7 @@ func TestPoPVersionedCapacityRejectsCorruptionWithoutBlockingClassic(t *testing.
 				[]byte(popIndexKey), []byte("{broken")); err != nil {
 				t.Fatal(err)
 			}
-			reopened, err := New(store)
+			reopened, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

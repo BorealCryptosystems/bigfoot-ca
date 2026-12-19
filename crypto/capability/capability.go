@@ -23,6 +23,8 @@ const (
 	CompositeQualificationReason  = "composite X.509 CA integration is under verification"
 	CompositeInitializationReason = "composite CA initialization is not integrated in this command"
 	SLHProviderReason             = "SLH-DSA key provider has not been verified"
+	PKCS11ModuleReason            = "PKCS #11 v3.2 code path present; module and profile not verified"
+	PKCS11DisabledReason          = "PKCS #11 support is disabled in this build"
 	UnknownProfileCode            = "unknown_profile"
 	InvalidProfileCode            = "invalid_profile"
 	ToolchainCode                 = "toolchain_unavailable"
@@ -113,7 +115,9 @@ func IsSLH(name string) bool {
 
 // CheckX509Profile validates an explicitly requested CA profile. The classic
 // setting preserves the existing CA behavior. An explicit ML-DSA profile is
-// admitted only with a supported toolchain and the qualified local provider.
+// admitted only with a supported toolchain and a provider with a binding
+// checked at key use. PKCS #11 additionally requires a compatible token;
+// accepting the provider name does not attest a module.
 // For SLH, the issuer signer is proved and bound to its certificate at startup;
 // this profile check does not qualify the provider for interoperability.
 func CheckX509Profile(profile, provider string) error {
@@ -124,6 +128,12 @@ func CheckX509Profile(profile, provider string) error {
 		if !mldsaCompiled {
 			return ToolchainUnavailable()
 		}
+		if provider == "pkcs11" {
+			if !pkcs11Compiled {
+				return &Error{Code: NotIntegratedCode, Reason: PKCS11DisabledReason}
+			}
+			return nil
+		}
 		if provider != "softkms" {
 			return &Error{Code: ProviderUnknownCode, Reason: KeyProviderReason}
 		}
@@ -132,6 +142,9 @@ func CheckX509Profile(profile, provider string) error {
 	if IsSLH(profile) {
 		// The selected signer is bound to the issuer SPKI at startup. A
 		// provider name alone cannot prove or disprove RFC 9909 signing.
+		if provider == "pkcs11" && !pkcs11Compiled {
+			return &Error{Code: NotIntegratedCode, Reason: PKCS11DisabledReason}
+		}
 		return nil
 	}
 	if !IsMLDSA(profile) {
@@ -141,7 +154,10 @@ func CheckX509Profile(profile, provider string) error {
 	if !mldsaCompiled {
 		return ToolchainUnavailable()
 	}
-	if provider != "softkms" {
+	if provider == "pkcs11" && !pkcs11Compiled {
+		return &Error{Code: NotIntegratedCode, Reason: PKCS11DisabledReason}
+	}
+	if provider != "softkms" && provider != "pkcs11" {
 		return &Error{Code: ProviderUnknownCode, Reason: KeyProviderReason}
 	}
 	return nil
@@ -157,14 +173,17 @@ func CheckKeyGeneration(algorithm, provider string) error {
 	if !mldsaCompiled {
 		return ToolchainUnavailable()
 	}
-	if provider != "softkms" {
+	if provider == "pkcs11" && !pkcs11Compiled {
+		return &Error{Code: NotIntegratedCode, Reason: PKCS11DisabledReason}
+	}
+	if provider != "softkms" && provider != "pkcs11" {
 		return &Error{Code: ProviderUnknownCode, Reason: KeyProviderReason}
 	}
 	return nil
 }
 
-// Current builds a fresh, deterministic matrix. ML-DSA X.509, ACME issuance,
-// and TLS identity rows cover the local software CA on Go 1.27 only.
+// Current builds a fresh, deterministic matrix. PKCS #11 rows describe code
+// paths but remain NotVerified until a selected real module is qualified.
 func Current() Matrix {
 	matrix := Matrix{SchemaVersion: 1, GoVersion: runtime.Version()}
 	matrix.Entries = append(matrix.Entries, Entry{
@@ -207,6 +226,31 @@ func Current() Matrix {
 		}
 		for _, provider := range []string{"cloudkms", "awskms", "azurekms",
 			"pkcs11", "yubikey", "tpmkms", "sshagentkms", "capi", "mackms", "kms"} {
+			if provider == "pkcs11" {
+				operations := []struct{ name, protocol string }{
+					{"key.generate", "local"}, {"sign", "local"}, {"verify", "local"},
+					{"x509.issue", "x509"}, {"x509.renew", "x509"},
+					{"x509.rekey", "x509"}, {"x509.revoke", "x509"},
+					{"acme.issue", "acme"},
+				}
+				if algorithm == "ML-DSA-44" {
+					operations = append(operations, struct{ name, protocol string }{"mtc.cosign", "mtc"})
+				}
+				for _, operation := range operations {
+					status, reason := NotVerified, PKCS11ModuleReason
+					if !mldsaCompiled {
+						status, reason = Unavailable, ToolchainReason
+					} else if !pkcs11Compiled {
+						status, reason = Unavailable, PKCS11DisabledReason
+					}
+					matrix.Entries = append(matrix.Entries, Entry{
+						Algorithm: algorithm, Operation: operation.name,
+						Protocol: operation.protocol, Provider: provider,
+						MinimumGo: "1.27", Status: status, Reason: reason,
+					})
+				}
+				continue
+			}
 			entry := Entry{
 				Algorithm: algorithm, Operation: "key.generate", Protocol: "local",
 				Provider: provider, MinimumGo: "1.27", Status: NotVerified,
@@ -320,6 +364,24 @@ func Current() Matrix {
 			"cloudkms", "awskms", "azurekms", "pkcs11", "yubikey",
 			"tpmkms", "sshagentkms", "capi", "mackms", "kms",
 		} {
+			if provider == "pkcs11" {
+				for _, operation := range []struct{ name, protocol string }{
+					{"key.generate", "local"}, {"sign", "local"}, {"verify", "local"},
+					{"x509.issue", "x509"}, {"x509.renew", "x509"},
+					{"x509.rekey", "x509"}, {"x509.revoke", "x509"},
+				} {
+					status, reason := NotVerified, PKCS11ModuleReason
+					if !pkcs11Compiled {
+						status, reason = Unavailable, PKCS11DisabledReason
+					}
+					matrix.Entries = append(matrix.Entries, Entry{
+						Algorithm: algorithm, Operation: operation.name,
+						Protocol: operation.protocol, Provider: provider,
+						MinimumGo: "1.26", Status: status, Reason: reason,
+					})
+				}
+				continue
+			}
 			matrix.Entries = append(matrix.Entries, Entry{
 				Algorithm: algorithm,
 				Operation: "x509.issue",

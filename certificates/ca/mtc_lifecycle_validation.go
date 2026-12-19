@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
@@ -22,6 +23,10 @@ import (
 type mtcLifecycleOptions struct {
 	statePath        string
 	anchorPath       string
+	stateStore       *authoritydb.Config
+	anchorStore      *authoritydb.Config
+	stateDomainID    [32]byte
+	anchorDomainID   [32]byte
 	policyDigest     [32]byte
 	client           transport.DistributionClient
 	maxProofBytes    int64
@@ -46,6 +51,9 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 		return nil, errMTCServices
 	}
 	selected := source.Lifecycle
+	if (selected.StateStore == nil) != (selected.AnchorStore == nil) {
+		return nil, errMTCServices
+	}
 	identity, err := loadMTCClientIdentity(selected.ClientCert,
 		selected.ClientKey, password)
 	if err != nil {
@@ -80,8 +88,16 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 	}
 	var expected [32]byte
 	copy(expected[:], selected.PolicyDigest)
+	var stateStore, anchorStore *authoritydb.Config
+	if selected.StateStore != nil {
+		stateCopy := *selected.StateStore
+		anchorCopy := *selected.AnchorStore
+		stateStore = &stateCopy
+		anchorStore = &anchorCopy
+	}
 	return &mtcLifecycleOptions{
 		statePath: selected.StatePath, anchorPath: selected.AnchorPath,
+		stateStore: stateStore, anchorStore: anchorStore,
 		policyDigest: expected,
 		client: transport.DistributionClient{
 			RPC: rpc, LogNumber: source.LogNumber,
@@ -101,8 +117,133 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 	}, nil
 }
 
+func openMTCLifecycleState(options mtcLifecycleOptions,
+	identity string, excludedTargets ...[]byte,
+) (*truststate.Store, error) {
+	if options.stateStore == nil {
+		return truststate.Open(options.statePath, options.anchorPath,
+			identity, options.client.MaxPolicyBytes)
+	}
+	if options.anchorStore == nil {
+		return nil, errMTCServices
+	}
+	table, valueBytes, err := truststate.ValueRequirement(
+		options.client.MaxPolicyBytes)
+	if err != nil {
+		return nil, err
+	}
+	stateDB, err := authoritydb.OpenForRole(options.stateStore)
+	if err != nil {
+		return nil, err
+	}
+	anchorDB, err := authoritydb.OpenForRole(options.anchorStore)
+	if err != nil {
+		return nil, errors.Join(err, stateDB.Shutdown())
+	}
+	closeOnError := func(source error) (*truststate.Store, error) {
+		return nil, errors.Join(source, anchorDB.Shutdown(),
+			stateDB.Shutdown())
+	}
+	if !isSQLAuthorityStore(options.stateStore) {
+		if options.statePath != "" || options.anchorPath != "" ||
+			len(excludedTargets) != 0 {
+			return closeOnError(errMTCServices)
+		}
+		var empty [2]bool
+		for index, store := range []*authoritydb.DB{stateDB, anchorDB} {
+			inspector, ok := store.DB.(interface {
+				HasNoTablesOrKeys() (bool, error)
+				HasOnlyTable([]byte) (bool, error)
+			})
+			if !ok {
+				return closeOnError(errMTCServices)
+			}
+			empty[index], err = inspector.HasNoTablesOrKeys()
+			if err != nil {
+				return closeOnError(err)
+			}
+			if !empty[index] {
+				onlyTrust, inventoryErr := inspector.HasOnlyTable(table)
+				if inventoryErr != nil || !onlyTrust {
+					return closeOnError(errors.Join(inventoryErr, errMTCServices))
+				}
+			}
+		}
+		if empty[0] != empty[1] {
+			return closeOnError(errors.New("MTC lifecycle local domains have different initialization states"))
+		}
+		if empty[0] {
+			for _, store := range []*authoritydb.DB{stateDB, anchorDB} {
+				if err := store.CreateTable(table); err != nil {
+					return closeOnError(err)
+				}
+			}
+		}
+		state, err := truststate.OpenOwnedWithDatabases(stateDB,
+			anchorDB, identity, options.client.MaxPolicyBytes)
+		if err != nil {
+			return closeOnError(err)
+		}
+		return state, nil
+	}
+	stateTarget, err := stateDB.SQLMigrationTargetIdentity(context.Background())
+	if err != nil || len(stateTarget) == 0 || len(stateTarget) > 4096 {
+		return closeOnError(errors.New("MTC lifecycle state target is unavailable"))
+	}
+	anchorTarget, err := anchorDB.SQLMigrationTargetIdentity(context.Background())
+	if err != nil || len(anchorTarget) == 0 || len(anchorTarget) > 4096 ||
+		bytes.Equal(stateTarget, anchorTarget) {
+		return closeOnError(errors.New("MTC lifecycle anchor is not independent"))
+	}
+	for _, excluded := range excludedTargets {
+		if len(excluded) == 0 || len(excluded) > 4096 ||
+			bytes.Equal(stateTarget, excluded) ||
+			bytes.Equal(anchorTarget, excluded) {
+			return closeOnError(errors.New("MTC lifecycle target overlaps another CA store"))
+		}
+	}
+	for index, store := range []*authoritydb.DB{stateDB, anchorDB} {
+		inspector, ok := store.DB.(interface {
+			TableExists([]byte) (bool, error)
+		})
+		if !ok {
+			return closeOnError(errMTCServices)
+		}
+		authorityPresent, inspectErr := inspector.TableExists(
+			authorityRoleTable)
+		if inspectErr != nil || authorityPresent {
+			return closeOnError(errors.Join(errMTCServices, inspectErr))
+		}
+		markerPresent, inspectErr := inspector.TableExists(emptySQLInitTable)
+		if inspectErr != nil || !markerPresent {
+			return closeOnError(errors.New("MTC lifecycle SQL initialization marker table is unavailable"))
+		}
+		domainID, inspectErr := readMTCSQLDomainID(store)
+		expected := options.stateDomainID
+		if index == 1 {
+			expected = options.anchorDomainID
+		}
+		if inspectErr != nil || domainID != expected {
+			return closeOnError(errors.New("MTC lifecycle SQL domain differs from authority role"))
+		}
+		if err := store.EnsureClassicSQLValueCapacity(table,
+			valueBytes, false); err != nil {
+			return closeOnError(err)
+		}
+		if err := store.VerifyACMESQLTransportCapacity(valueBytes); err != nil {
+			return closeOnError(err)
+		}
+	}
+	state, err := truststate.OpenOwnedWithDatabases(stateDB, anchorDB,
+		identity, options.client.MaxPolicyBytes)
+	if err != nil {
+		return closeOnError(err)
+	}
+	return state, nil
+}
+
 func openMTCLifecycleValidator(trust certificate.Trust,
-	options mtcLifecycleOptions,
+	options mtcLifecycleOptions, excludedTargets ...[]byte,
 ) (*mtcLifecycleValidator, *truststate.Store, error) {
 	trust.Now = time.Now().UTC()
 	identity, err := certificate.TrustStateIdentity(trust)
@@ -113,8 +254,8 @@ func openMTCLifecycleValidator(trust certificate.Trust,
 	if err != nil || sha256.Sum256(policy) != options.policyDigest {
 		return nil, nil, errors.New("MTC lifecycle trust policy differs from pinned digest")
 	}
-	state, err := truststate.Open(options.statePath, options.anchorPath,
-		identity, options.client.MaxPolicyBytes)
+	state, err := openMTCLifecycleState(options, identity,
+		excludedTargets...)
 	if err != nil {
 		return nil, nil, err
 	}

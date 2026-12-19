@@ -5,6 +5,7 @@ package cautils
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/urfave/cli"
 
@@ -148,10 +150,6 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if operation == "rekey" && bytes.Equal(spki, old.RawSubjectPublicKeyInfo) {
 		return errors.New("ML-KEM rekey generated the existing subject key")
 	}
-	payload, err := kemLifecycleOrderPayload(old, spki)
-	if err != nil {
-		return err
-	}
 	var options []ca.ClientOption
 	if root := ctx.String("root"); root != "" {
 		options = append(options, ca.WithRootFile(root))
@@ -161,8 +159,32 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil {
 		return err
 	}
+	directory, err := client.GetDirectory()
+	if err != nil || directory == nil {
+		return errors.New("ACME directory is unavailable")
+	}
+	var replacesID string
+	if directory.RenewalInfo != "" {
+		replacesID, err = acme.ARIIdentifier(old)
+		if err != nil {
+			return fmt.Errorf("ML-KEM certificate has no ARI identifier: %w", err)
+		}
+		if time.Now().Before(old.NotAfter) {
+			info, err := client.GetRenewalInfo(context.Background(), old)
+			if err := ShowManualRenewalInformation(ctx.App.Writer, info, err); err != nil {
+				return fmt.Errorf("display ACME renewal information: %w", err)
+			}
+		}
+	}
+	payload, err := kemLifecycleOrderPayload(old, spki, replacesID)
+	if err != nil {
+		return err
+	}
 	order, err := client.NewOrder(payload)
 	if err != nil {
+		return err
+	}
+	if err := verifyKEMOrderReplacement(order, replacesID); err != nil {
 		return err
 	}
 	if err := authorizeKEMOrder(ctx, client, order, selectedKey, payload); err != nil {
@@ -172,6 +194,9 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil || ready.Status != acme.StatusReady {
 		return errors.New("ML-KEM lifecycle order is not ready")
 	}
+	if err := verifyKEMOrderReplacement(ready, replacesID); err != nil {
+		return err
+	}
 	if err := client.FinalizePoPOrder(order.FinalizeURL); err != nil {
 		return err
 	}
@@ -179,6 +204,9 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil || issued.Status != acme.StatusValid ||
 		issued.CertificateURL == "" {
 		return errors.New("ML-KEM lifecycle order did not issue a certificate")
+	}
+	if err := verifyKEMOrderReplacement(issued, replacesID); err != nil {
+		return err
 	}
 	leaf, issuers, err := client.GetCertificate(issued.CertificateURL)
 	if err != nil || leaf == nil {
@@ -209,7 +237,9 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	return nil
 }
 
-func kemLifecycleOrderPayload(old *x509.Certificate, spki []byte) ([]byte, error) {
+func kemLifecycleOrderPayload(old *x509.Certificate, spki []byte,
+	replacesID string,
+) ([]byte, error) {
 	if old == nil || len(spki) == 0 {
 		return nil, errors.New("ML-KEM lifecycle identity is missing")
 	}
@@ -218,6 +248,9 @@ func kemLifecycleOrderPayload(old *x509.Certificate, spki []byte) ([]byte, error
 	}
 	request := acmeapi.NewOrderRequest{
 		PopKey: base64.RawURLEncoding.EncodeToString(spki),
+	}
+	if replacesID != "" {
+		request.Replaces = &replacesID
 	}
 	for _, name := range old.DNSNames {
 		if strings.Contains(name, "*") || name == "" {
@@ -239,6 +272,13 @@ func kemLifecycleOrderPayload(old *x509.Certificate, spki []byte) ([]byte, error
 	request.Identifiers = append(request.Identifiers,
 		acme.Identifier{Type: acme.PoP})
 	return json.Marshal(request)
+}
+
+func verifyKEMOrderReplacement(order *acme.Order, expected string) error {
+	if order == nil || order.Replaces != expected {
+		return errors.New("ML-KEM ACME order replacement differs from request")
+	}
+	return nil
 }
 
 func verifyKEMLifecycleCertificate(old, leaf *x509.Certificate,

@@ -23,6 +23,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/landmark"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
 )
 
@@ -36,8 +37,10 @@ type Mirror interface {
 }
 
 // Options contains only CA-owned state and already configured service clients.
-// The caller owns the signer and remote clients. JournalPath and ViewPath must
-// name distinct files in existing directories. No private key is persisted.
+// The caller owns the signer and remote clients. Open requires distinct local
+// JournalPath and ViewPath files; OpenFencedStores requires both paths empty
+// and accepts preinitialized stores selected by the CA driver. No private key
+// is persisted by the runtime.
 type Options struct {
 	JournalPath     string
 	ViewPath        string
@@ -51,11 +54,35 @@ type Options struct {
 	MaxLifetime     time.Duration
 }
 
+// Journal is the storage contract shared by issuance, checkpoint coordination,
+// landmark allocation and distribution. The selected implementation owns all
+// of these records in one persistence driver.
+type Journal interface {
+	issuer.Log
+	worker.Log
+	landmark.Log
+	transport.DistributionLog
+	Close() error
+}
+
+// View is the independently restorable CA signing state.
+type View interface {
+	issuer.SigningView
+	worker.SigningView
+	transport.CheckpointView
+	Close() error
+}
+
+var _ Journal = (*ledger.Journal)(nil)
+var _ Journal = (*ledger.NoSQLJournal)(nil)
+var _ View = (*cosign.View)(nil)
+var _ View = (*cosign.NoSQLView)(nil)
+
 // Runtime owns the journal and the local cosigner view. Worker and Landmark
 // are blocking services that the CA must supervise and stop before Close.
 type Runtime struct {
-	Journal  *ledger.Journal
-	View     *cosign.View
+	Journal  Journal
+	View     View
 	Issuer   *issuer.Issuer
 	Worker   *worker.Worker
 	Landmark *landmark.Manager
@@ -112,12 +139,19 @@ func Open(ctx context.Context, options Options) (_ *Runtime, err error) {
 			_ = view.Close()
 		}
 	}()
+	return openLocalComponents(ctx, options, journal, view)
+}
+
+func openLocalComponents(ctx context.Context, options Options,
+	journal Journal, view View,
+) (*Runtime, error) {
 	engine, err := issuer.New(journal, view, options.Mirror, options.Trust)
 	if err != nil {
 		return nil, err
 	}
 	coordinator, err := worker.New(journal, view, options.Guard,
-		options.Mirror, signer.Public(), options.Trust.MirrorPublic,
+		options.Mirror, options.Trust.CAPublic,
+		options.Trust.MirrorPublic,
 		options.MaxBatch)
 	if err != nil {
 		return nil, err
@@ -127,14 +161,16 @@ func Open(ctx context.Context, options Options) (_ *Runtime, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = coordinator.Step(ctx); err != nil {
+	if _, err := coordinator.Step(ctx); err != nil {
 		return nil, fmt.Errorf("mtc runtime reconciliation: %w", err)
 	}
 	return &Runtime{Journal: journal, View: view, Issuer: engine,
 		Worker: coordinator, Landmark: manager}, nil
 }
 
-// Close releases local files after the caller has stopped Worker and Landmark.
+// Close releases resources owned by the journal and view wrappers after the
+// caller stops Worker and Landmark. Stores borrowed by OpenLocalStores remain
+// owned by its caller and must be closed separately.
 func (r *Runtime) Close() error {
 	if r == nil {
 		return nil

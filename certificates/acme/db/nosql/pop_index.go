@@ -5,6 +5,7 @@ package nosql
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -97,7 +98,11 @@ func (index *popCapacityIndex) put(orderID string,
 	return nil
 }
 
-func (db *DB) buildPoPCapacityIndex(capacity int) (*popCapacityIndex,
+func popCapacityIndexByteLimit(capacity int) int {
+	return capacity*(3*idLen+128) + 1024
+}
+
+func (db *DB) buildPoPCapacityIndex(capacity, orderBytes int) (*popCapacityIndex,
 	error,
 ) {
 	index := newPoPCapacityIndex(capacity)
@@ -109,8 +114,12 @@ func (db *DB) buildPoPCapacityIndex(capacity int) (*popCapacityIndex,
 		if err != nil || ref.Version != 1 || ref.OrderID == "" {
 			return nil, errors.New("ACME PoP index has a corrupt active slot")
 		}
-		order, err := db.getDBOrder(nil, ref.OrderID)
-		if err != nil || order.PoP == nil || !order.PoP.Valid() {
+		order, err := db.getPoPDBOrder(context.Background(), ref.OrderID)
+		if err != nil || len(order.coreRaw) == 0 ||
+			len(order.coreRaw) > orderBytes {
+			return nil, errors.New("ACME PoP index has an oversized active order")
+		}
+		if order.PoP == nil || !order.PoP.Valid() {
 			return nil, errors.New("ACME PoP index has a corrupt active order")
 		}
 		if err := index.put(ref.OrderID, popIndexMember{
@@ -119,37 +128,30 @@ func (db *DB) buildPoPCapacityIndex(capacity int) (*popCapacityIndex,
 			return nil, err
 		}
 	}
-	entries, err := db.db.List(popTraceTable)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		if entry == nil || len(entry.Key) == 0 {
-			return nil, errors.New("ACME PoP index has a corrupt trace")
-		}
-		trace, err := db.readPoPTrace(string(entry.Key))
-		if err != nil {
-			return nil, err
-		}
+	err := db.scanPoPTraces(capacity, func(trace *popTrace) error {
 		member, exists := index.Members[trace.OrderID]
 		if trace.Phase != popTraceIncident {
 			if !exists || member.AccountID != trace.AccountID ||
 				member.Slot != trace.Slot {
-				return nil, errors.New("ACME PoP trace has no active slot")
+				return errors.New("ACME PoP trace has no active slot")
 			}
-			continue
+			return nil
 		}
 		if exists {
 			if member.AccountID != trace.AccountID {
-				return nil, errors.New("ACME PoP incident account mismatch")
+				return errors.New("ACME PoP incident account mismatch")
 			}
 			member.Incident = true
 			index.Members[trace.OrderID] = member
 		} else if err := index.put(trace.OrderID, popIndexMember{
 			AccountID: trace.AccountID, Incident: true,
 		}); err != nil {
-			return nil, err
+			return err
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if len(index.Members) > capacity {
 		return nil, errors.New("ACME PoP index exceeds global capacity")
@@ -158,12 +160,10 @@ func (db *DB) buildPoPCapacityIndex(capacity int) (*popCapacityIndex,
 }
 
 func (db *DB) readPoPCapacityIndex() (*popCapacityIndex, error) {
-	data, err := db.db.Get(popMetadataTable, []byte(popIndexKey))
+	data, err := db.getPoPBounded(popMetadataTable, []byte(popIndexKey),
+		popCapacityIndexByteLimit(db.popCapacity))
 	if err != nil {
 		return nil, err
-	}
-	if len(data) > db.popCapacity*(3*idLen+128)+1024 {
-		return nil, errors.New("ACME PoP capacity index exceeds configured bound")
 	}
 	var index popCapacityIndex
 	if err := json.Unmarshal(data, &index); err != nil ||
@@ -292,11 +292,12 @@ func (db *DB) extendPoPCapacityIndex(tx *database.Tx) error {
 			// The order is part of this transaction and is not yet stored.
 			for _, entry := range tx.Operations {
 				if entry != nil && entry.Cmd == database.Set &&
-					bytes.Equal(entry.Bucket, orderTable) &&
-					string(entry.Key) == orderID {
-					var order dbOrder
-					if json.Unmarshal(entry.Value, &order) == nil {
-						next.AccountID = order.AccountID
+					string(entry.Key) == orderID &&
+					bytes.Equal(entry.Bucket, orderCoreV3Table) {
+					var core orderCoreV3
+					if canonicalOrderJSON(entry.Value, &core,
+						maxOrderV3CoreBytes) == nil && core.ID == orderID {
+						next.AccountID = core.AccountID
 					}
 				}
 			}

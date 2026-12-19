@@ -35,7 +35,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 						t.Error(err)
 					}
 				})
-				db, err := New(store)
+				db, err := newMigratedACMEStore(t, store)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -152,7 +152,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				reduced, err := New(store)
+				reduced, err := newMigratedACMEStore(t, store)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -231,7 +231,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 					[]byte("257")); err != nil {
 					t.Fatal(err)
 				}
-				unconfiguredCapacity, err := New(store)
+				unconfiguredCapacity, err := newMigratedACMEStore(t, store)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -246,7 +246,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 					[]byte("slotCapacity")); err != nil {
 					t.Fatal(err)
 				}
-				unconfigured, err := New(store)
+				unconfigured, err := newMigratedACMEStore(t, store)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -257,7 +257,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 					[]byte("slotCapacity"), metadata); err != nil {
 					t.Fatal(err)
 				}
-				reopened, err := New(store)
+				reopened, err := newMigratedACMEStore(t, store)
 				if err != nil {
 					t.Fatal(err)
 				}

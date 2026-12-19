@@ -67,6 +67,13 @@ func (public *PublicMirrorDistribution) Promote(ctx context.Context) error {
 	if public == nil || ctx == nil || ctx.Err() != nil {
 		return errors.New("public MTC mirror promotion is unavailable")
 	}
+	fenced, err := public.Replica.FencedProtocol()
+	if err != nil {
+		return err
+	}
+	if fenced {
+		return errors.New("public MTC mirror promotion requires an effect claim")
+	}
 	public.promoteMu.Lock()
 	defer public.promoteMu.Unlock()
 	note, err := public.Replica.CheckpointNote()
@@ -168,7 +175,8 @@ func (public *PublicMirrorDistribution) Handler() http.Handler {
 			return
 		}
 		snapshot := public.snapshot.Load()
-		if snapshot == nil || time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
+		if snapshot == nil || time.Now().Before(snapshot.promotedAt) ||
+			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
 			return

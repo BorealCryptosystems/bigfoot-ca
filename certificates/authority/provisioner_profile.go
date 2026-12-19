@@ -18,6 +18,13 @@ func (a *Authority) validateIssuanceProvisionerProfile(profile string, prov prov
 			if selected != nil {
 				return nil
 			}
+		case *provisioner.ACME:
+			if selected != nil && a.provisioners != nil {
+				configured, err := a.LoadProvisionerByID(selected.GetID())
+				if err == nil && configured == prov {
+					return nil
+				}
+			}
 		}
 		return &capability.Error{
 			Code:   capability.NotIntegratedCode,

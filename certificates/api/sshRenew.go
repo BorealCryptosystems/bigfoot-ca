@@ -58,6 +58,10 @@ func SSHRenew(w http.ResponseWriter, r *http.Request) {
 	ctx = provisioner.NewContextWithToken(ctx, body.OTT)
 
 	a := mustAuthority(ctx)
+	if err := requireOptionalLocalIdentityPeer(a, r); err != nil {
+		render.Error(w, r, errs.ForbiddenErr(err))
+		return
+	}
 	_, err := a.Authorize(ctx, body.OTT)
 	if err != nil {
 		render.Error(w, r, errs.UnauthorizedErr(err))
@@ -68,7 +72,6 @@ func SSHRenew(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, errs.InternalServerErr(err))
 		return
 	}
-
 	newCert, err := a.RenewSSH(ctx, oldCert)
 	if err != nil {
 		render.Error(w, r, errs.ForbiddenErr(err, "error renewing ssh certificate"))
@@ -97,9 +100,16 @@ func renewIdentityCertificate(r *http.Request, notBefore, notAfter time.Time) ([
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		return nil, nil
 	}
+	peer, err := verifiedTLSPeer(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireLocalIssuedTLSPeer(mustAuthority(r.Context()), peer); err != nil {
+		return nil, err
+	}
 
 	// Clone the certificate as we can modify it.
-	cert, err := x509.ParseCertificate(r.TLS.PeerCertificates[0].Raw)
+	cert, err := x509.ParseCertificate(peer.Raw)
 	if err != nil {
 		return nil, errors.Wrap(err, "error parsing client certificate")
 	}

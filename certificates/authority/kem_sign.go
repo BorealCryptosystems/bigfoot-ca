@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
-	"errors"
 	"net/http"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -237,10 +236,27 @@ func (a *Authority) signKEM(ctx context.Context,
 		return nil, prov, errs.Wrap(http.StatusInternalServerError,
 			err, "error recording signed ML-KEM certificate")
 	}
-	if err := a.storeCertificate(prov, chain); err != nil &&
-		!errors.Is(err, db.ErrNotImplemented) {
+	if err := a.storeCertificate(prov, chain); err != nil {
 		return nil, prov, errs.Wrap(http.StatusInternalServerError,
 			err, "error storing ML-KEM certificate")
+	}
+	store, ok := a.db.(*db.DB)
+	if !ok || store == nil || !a.KEMPoPRecoveryAvailable() {
+		return nil, prov, errs.InternalServer(
+			"ML-KEM local authority store changed after signing")
+	}
+	serial := issued.SerialNumber.String()
+	confirmed, err := store.GetCertificate(serial)
+	if err != nil || confirmed == nil ||
+		!bytes.Equal(confirmed.Raw, issued.Raw) {
+		return nil, prov, errs.InternalServer(
+			"ML-KEM authority certificate read-back failed")
+	}
+	data, err := store.GetCertificateData(serial)
+	if err != nil || data == nil || data.Provisioner == nil ||
+		data.Provisioner.ID != prov.GetID() {
+		return nil, prov, errs.InternalServer(
+			"ML-KEM authority provenance read-back failed")
 	}
 	return chain, prov, nil
 }

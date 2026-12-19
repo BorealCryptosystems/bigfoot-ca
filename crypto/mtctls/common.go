@@ -340,6 +340,14 @@ type ConnectionState struct {
 	// are not resumed (DidResume is false).
 	LocalCertificate [][]byte
 
+	// LocalCertificateMessageBytes is the exact number of serialized TLS 1.3
+	// Handshake bytes in the Certificate message sent by this endpoint,
+	// including its four-byte handshake header and certificate extensions.
+	// It excludes TLS record framing, encryption, and other handshake messages.
+	// It is zero when no TLS 1.3 Certificate message was sent. Like the other
+	// fields, it is meaningful only after HandshakeComplete is true.
+	LocalCertificateMessageBytes int
+
 	// ekm is a closure exposed via ExportKeyingMaterial.
 	ekm func(label string, context []byte, length int) ([]byte, error)
 

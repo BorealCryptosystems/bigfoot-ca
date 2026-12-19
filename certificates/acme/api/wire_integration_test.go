@@ -21,20 +21,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/wire"
-	nosqlDB "github.com/smallstep/nosql"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/minica"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/go-chi/chi/v5"
+	nosqlDB "github.com/smallstep/nosql"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -210,6 +210,8 @@ func runWireIntegration(
 	// create tables
 	db, err := nosql.New(rawDB)
 	require.NoError(t, err)
+	require.NoError(t, rawDB.Set([]byte("acme_account_order_meta_v1"),
+		[]byte("complete"), []byte("v1")))
 
 	// make DB available to handlers
 	ctx = acme.NewDatabaseContext(ctx, db)

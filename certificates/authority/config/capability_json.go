@@ -10,8 +10,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 )
 
-// checkProfileJSON rejects ambiguous or non-text profile declarations before
-// the standard decoder can collapse them into a classical zero value.
+// checkProfileJSON rejects ambiguous security profiles and database targets
+// before the standard decoder can collapse or overwrite their JSON fields.
 func checkProfileJSON(input io.Reader) error {
 	decoder := json.NewDecoder(input)
 	token, err := decoder.Token()
@@ -23,6 +23,7 @@ func checkProfileJSON(input io.Reader) error {
 	}
 	authoritySeen := false
 	mtcSeen := false
+	dbSeen := false
 	for decoder.More() {
 		name, err := decoder.Token()
 		if err != nil {
@@ -35,6 +36,16 @@ func checkProfileJSON(input io.Reader) error {
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return err
+		}
+		if strings.EqualFold(field, "db") {
+			if field != "db" || dbSeen {
+				return fmt.Errorf("duplicate or noncanonical database configuration")
+			}
+			dbSeen = true
+			if err := checkDBJSON(value); err != nil {
+				return err
+			}
+			continue
 		}
 		if strings.EqualFold(field, "mtc") {
 			if mtcSeen {
@@ -67,6 +78,55 @@ func checkProfileJSON(input io.Reader) error {
 		}
 		return &capability.Error{Code: capability.InvalidProfileCode,
 			Reason: "extra JSON after authority configuration"}
+	}
+	return nil
+}
+
+// checkDBJSON keeps the selected storage target unambiguous before the
+// standard decoder applies its case-insensitive, last-value-wins matching.
+func checkDBJSON(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("invalid database configuration object")
+	}
+	if token != json.Delim('{') {
+		return nil
+	}
+	known := []string{
+		"type", "dataSource", "valueDir", "database", "maxOpenConns",
+		"sqlOperationTimeout", "badgerFileLoadingMode",
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("invalid database configuration field")
+		}
+		field, ok := name.(string)
+		if !ok {
+			return fmt.Errorf("invalid database configuration field")
+		}
+		folded := strings.ToLower(field)
+		if seen[folded] {
+			return fmt.Errorf("duplicate database configuration field")
+		}
+		seen[folded] = true
+		for _, canonical := range known {
+			if strings.EqualFold(field, canonical) && field != canonical {
+				return fmt.Errorf("noncanonical database configuration field")
+			}
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("invalid database configuration value")
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("invalid database configuration object")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("extra JSON after database configuration")
 	}
 	return nil
 }

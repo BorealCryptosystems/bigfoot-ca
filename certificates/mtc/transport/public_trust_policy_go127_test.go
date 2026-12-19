@@ -36,6 +36,7 @@ func TestPublicTrustPolicyV2IsSeparateFromPrivateCRL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	minimumSerial := new(big.Int).Lsh(big.NewInt(1), 48)
 	capability, err := asn1.Marshal(struct {
 		Algorithm struct{ OID asn1.ObjectIdentifier }
 		Min       *big.Int
@@ -44,12 +45,13 @@ func TestPublicTrustPolicyV2IsSeparateFromPrivateCRL(t *testing.T) {
 		Algorithm: struct{ OID asn1.ObjectIdentifier }{
 			OID: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17},
 		},
-		Min: big.NewInt(1), Max: big.NewInt(1024),
+		Min: minimumSerial,
+		Max: new(big.Int).Add(minimumSerial, big.NewInt(1023)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := "https://ca.example.test/mtc"
+	prefix := "https://ca.example.test"
 	urlDER, err := asn1.MarshalWithParams(prefix, "ia5")
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +107,35 @@ func TestPublicTrustPolicyV2IsSeparateFromPrivateCRL(t *testing.T) {
 	if err != nil || decoded.PolicyVersion != 1 || len(trust.CRLDER) != 0 {
 		t.Fatalf("public policy decoding: %v", err)
 	}
+	rootMirror := policy
+	rootMirror.MirrorPrefixURL = "https://mirror.example.test"
+	if _, err := EncodePublicTrustPolicyV2(rootMirror, now, 1<<20); err != nil {
+		t.Fatalf("root mirror prefix rejected: %v", err)
+	}
+	for _, alias := range []string{
+		"https://CA.example.test",
+		"https://ca.example.test:443",
+		"https://ca.example.test:",
+		"https://ca.example.test.",
+	} {
+		variant := policy
+		variant.MirrorPrefixURL = alias
+		if _, err := EncodePublicTrustPolicyV2(variant, now, 1<<20); err == nil {
+			t.Fatalf("noncanonical mirror alias %q accepted", alias)
+		}
+	}
+	unknownVersion := policy
+	unknownVersion.FormatVersion = 3
+	unknownWire, err := json.Marshal(unknownVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := DecodePublicTrustPolicyV2(unknownWire, now, 1<<20); err == nil {
+		t.Fatal("unknown public policy format accepted")
+	}
+	if _, err := DecodeTrustPolicy(encoded, now, 1<<20); err == nil {
+		t.Fatal("public policy accepted by private decoder")
+	}
 	identity, err := certificate.TrustStateIdentity(trust)
 	if err != nil || ValidatePublicTrustPolicyForIdentity(identity,
 		1, 1<<20)(encoded) != nil {
@@ -114,6 +145,30 @@ func TestPublicTrustPolicyV2IsSeparateFromPrivateCRL(t *testing.T) {
 		1<<20)(encoded) == nil {
 		t.Fatal("wrong policy version accepted")
 	}
+	invalidCapability, err := asn1.Marshal(struct {
+		Algorithm struct{ OID asn1.ObjectIdentifier }
+		Min       *big.Int
+		Max       *big.Int
+	}{
+		Algorithm: struct{ OID asn1.ObjectIdentifier }{
+			OID: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17},
+		},
+		Min: big.NewInt(1), Max: big.NewInt(1024),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTemplate.ExtraExtensions[0].Value = invalidCapability
+	invalidCA, err := x509.CreateCertificate(rand.Reader, caTemplate,
+		root, caKey.Public(), rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.CACertificateDER = invalidCA
+	if _, err := EncodePublicTrustPolicyV2(policy, now, 1<<20); err == nil {
+		t.Fatal("CA serial capability below 2^48 accepted")
+	}
+	policy.CACertificateDER = caDER
 	policy.CAPrefixURL = "https://ca.example.test/other"
 	if _, err := EncodePublicTrustPolicyV2(policy, now, 1<<20); err == nil {
 		t.Fatal("CA URL absent from certificate extension accepted")

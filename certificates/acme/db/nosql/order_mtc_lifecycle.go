@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -22,10 +23,9 @@ type mtcLifecycleReplay struct {
 }
 
 // ReserveMTCLifecycleOrder consumes a proof identifier and fixes the order
-// intent in one backend transaction. This store is qualified only where one
-// active CA owns the bbolt or Badger database file. All order mutations in
-// this adapter share orderMu, so the transaction cannot overwrite a
-// concurrent in-process order transition after its initial read.
+// intent in one backend transaction. Embedded stores use their exclusive file
+// owner and orderMu; an enabled SQL store must have the authority's exclusive
+// lease and validates expiry again under its transaction locks.
 func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 	accountID, provisionerID string, binding acme.MTCOrderBinding,
 	lifecycle acme.MTCLifecycleBinding, jti string,
@@ -39,7 +39,16 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 		return nil, acme.NewError(acme.ErrorMalformedType,
 			"invalid MTC lifecycle reservation")
 	}
-	if !time.Now().Before(expiresAt) {
+	if db.sqlShared {
+		if err := db.requireMTCSQLAuthorityFence(); err != nil {
+			return nil, err
+		}
+	}
+	now, err := db.orderNow(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !now.Before(expiresAt) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"MTC lifecycle proof has expired")
 	}
@@ -78,6 +87,9 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 	if err != nil {
 		return nil, err
 	}
+	if len(encodedReplay) > maxMTCLifecycleReplayRecordBytes {
+		return nil, acme.NewErrorISE("MTC lifecycle replay record exceeds stored size limit")
+	}
 
 	db.orderMu.Lock()
 	defer db.orderMu.Unlock()
@@ -85,12 +97,23 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 	if err != nil {
 		return nil, err
 	}
+	if len(old.stateRaw) == 0 {
+		return nil, acme.NewErrorISE("MTC lifecycle order requires v3 state")
+	}
+	now, err = db.orderNow(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !now.Before(expiresAt) {
+		return nil, acme.NewError(acme.ErrorUnauthorizedType,
+			"MTC lifecycle proof has expired")
+	}
 	if old.AccountID != accountID || old.ProvisionerID != provisionerID {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"account or provisioner does not own order")
 	}
 	if old.CertificateID != "" || old.Status != acme.StatusReady ||
-		!time.Now().Before(old.ExpiresAt) {
+		!now.Before(old.ExpiresAt) {
 		if old.MTC == nil || old.MTCLifecycle == nil ||
 			*old.MTC != binding || *old.MTCLifecycle != lifecycle ||
 			(old.Status != acme.StatusProcessing && old.Status != acme.StatusValid) {
@@ -104,7 +127,7 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 			"order is reserved for another MTC request")
 	}
-	priorReplay, err := db.db.Get(mtcLifecycleReplayTable, replayKey[:])
+	priorReplay, err := db.getMTCLifecycleReplay(replayKey[:])
 	if err == nil {
 		var stored mtcLifecycleReplay
 		if json.Unmarshal(priorReplay, &stored) != nil ||
@@ -113,30 +136,19 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 			return nil, acme.NewError(acme.ErrorUnauthorizedType,
 				"MTC lifecycle proof identifier is already used")
 		}
-		return db.GetOrder(ctx, orderID)
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+			"reserved MTC lifecycle order requires reconciliation")
 	}
 	if !nosql.IsErrNotFound(err) {
 		return nil, err
 	}
-	tx := new(database.Tx)
-	entries, err := db.db.List(mtcLifecycleReplayTable)
+	if old.MTC != nil {
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+			"MTC lifecycle intent requires reconciliation")
+	}
+	active, err := db.countMTCLifecycleReplay(ctx, now, true)
 	if err != nil {
 		return nil, err
-	}
-	active := 0
-	now := time.Now().UTC()
-	for _, entry := range entries {
-		var previous mtcLifecycleReplay
-		if entry == nil || len(entry.Key) != sha256.Size ||
-			json.Unmarshal(entry.Value, &previous) != nil ||
-			previous.OrderID == "" || previous.ExpiresAt.IsZero() {
-			return nil, acme.NewErrorISE("MTC lifecycle replay state is corrupt")
-		}
-		if now.Before(previous.ExpiresAt) {
-			active++
-		} else {
-			tx.Del(mtcLifecycleReplayTable, entry.Key)
-		}
 	}
 	if active >= db.mtcLifecycleReplayLimit {
 		const detail = "MTC lifecycle replay capacity is exhausted"
@@ -146,22 +158,43 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 		problem.Detail = detail
 		return nil, problem
 	}
-	if old.MTC == nil {
-		next := old.clone()
-		next.MTC = &binding
-		next.MTCLifecycle = &lifecycle
-		encodedOrder, marshalErr := json.Marshal(next)
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
-		tx.Set(orderTable, []byte(orderID), encodedOrder)
+	next := old.clone()
+	next.MTC = &binding
+	next.MTCLifecycle = &lifecycle
+	next.Status = acme.StatusProcessing
+	tx := new(database.Tx)
+	authorizationExpiry, err := db.compareOrderAuthorizationAtTx(tx,
+		old, now)
+	if err != nil {
+		return nil, err
 	}
+	if err := db.transitionOrderV3Tx(tx, old, next); err != nil {
+		return nil, err
+	}
+	tx.Cmp(mtcLifecycleReplayTable, replayKey[:], nil)
 	tx.Set(mtcLifecycleReplayTable, replayKey[:], encodedReplay)
+	if db.sqlShared {
+		deadline := expiresAt
+		for _, candidate := range []time.Time{old.ExpiresAt,
+			authorizationExpiry} {
+			if candidate.Before(deadline) {
+				deadline = candidate
+			}
+		}
+		tx.AssertBeforeServerTime(deadline)
+		if err := orderTimeGuardsAfterComparisons(tx); err != nil {
+			return nil, err
+		}
+	}
 	if err := db.db.Update(tx); err != nil {
+		if errors.Is(err, database.ErrTimeConditionFailed) {
+			return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+				"MTC lifecycle reservation expired")
+		}
 		// The backend can report an error after a durable commit. Do not
 		// retry the writes or issue a second intent until both records agree.
 		latest, orderErr := db.getDBOrder(ctx, orderID)
-		storedBytes, replayErr := db.db.Get(mtcLifecycleReplayTable,
+		storedBytes, replayErr := db.getMTCLifecycleReplay(
 			replayKey[:])
 		var stored mtcLifecycleReplay
 		if orderErr != nil || replayErr != nil ||

@@ -1,13 +1,21 @@
 package ca
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,6 +23,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	stepca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/minica"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
@@ -57,12 +66,18 @@ func Test_healthAction(t *testing.T) {
 	// get a random address to listen on and connect to; currently no nicer way to get one before starting the server
 	// TODO(hs): find/implement a nicer way to expose the CA URL, similar to how e.g. httptest.Server exposes it?
 	host, port := reservePort(t)
+	_, acmePort := reservePort(t)
+	for acmePort == port {
+		_, acmePort = reservePort(t)
+	}
 
 	cfg := &config.Config{
 		Root:             []string{rootFilepath},
 		IntermediateCert: intermediateCertFilepath,
 		IntermediateKey:  intermediateKeyFilepath,
 		Address:          net.JoinHostPort(host, port), // reuse the address that was just "reserved"
+		ACMEAddress:      net.JoinHostPort(host, acmePort),
+		ACMEPublicURL:    fmt.Sprintf("https://localhost:%s", acmePort),
 		DNSNames:         []string{"127.0.0.1", "[::1]", "localhost"},
 		AuthorityConfig: &config.AuthConfig{
 			AuthorityID:    "stepca-test",
@@ -93,4 +108,125 @@ func Test_healthAction(t *testing.T) {
 	require.NoError(t, err)
 
 	wg.Wait()
+}
+
+func TestHealthWithStrictClientAuthentication(t *testing.T) {
+	dir := t.TempDir()
+	mini, err := minica.New(minica.WithName("Health client authentication"))
+	require.NoError(t, err)
+	rootFile := filepath.Join(dir, "root.crt")
+	_, err = pemutil.Serialize(mini.Root, pemutil.WithFilename(rootFile))
+	require.NoError(t, err)
+	issuerFile := filepath.Join(dir, "issuer.crt")
+	_, err = pemutil.Serialize(mini.Intermediate, pemutil.WithFilename(issuerFile))
+	require.NoError(t, err)
+	issuerKeyFile := filepath.Join(dir, "issuer.key")
+	_, err = pemutil.Serialize(mini.Signer, pemutil.WithFilename(issuerKeyFile))
+	require.NoError(t, err)
+
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	clientCert, err := mini.Sign(&x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "health-probe"},
+		PublicKey:    publicKey,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	require.NoError(t, err)
+	clientCertFile := filepath.Join(dir, "client.crt")
+	chainPEM := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: clientCert.Raw}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: mini.Intermediate.Raw})...)
+	require.NoError(t, os.WriteFile(clientCertFile, chainPEM, 0600))
+	privateKeyDER, err := x509.MarshalPKCS8PrivateKey(privateKey)
+	require.NoError(t, err)
+	clientKeyFile := filepath.Join(dir, "client.key")
+	require.NoError(t, os.WriteFile(clientKeyFile,
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKeyDER}), 0600))
+
+	host, port := reservePort(t)
+	_, acmePort := reservePort(t)
+	for acmePort == port {
+		_, acmePort = reservePort(t)
+	}
+	config := &config.Config{
+		Root:                     []string{rootFile},
+		IntermediateCert:         issuerFile,
+		IntermediateKey:          issuerKeyFile,
+		Address:                  net.JoinHostPort(host, port),
+		ACMEAddress:              net.JoinHostPort(host, acmePort),
+		ACMEPublicURL:            fmt.Sprintf("https://localhost:%s", acmePort),
+		DNSNames:                 []string{"127.0.0.1", "[::1]", "localhost"},
+		RequireClientCertificate: true,
+		DB:                       &db.Config{Type: "badgerv1", DataSource: filepath.Join(dir, "ca.db")},
+		AuthorityConfig:          &config.AuthConfig{AuthorityID: "health-mtls-test", DeploymentType: "standalone-test"},
+	}
+	server, err := stepca.New(config)
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- server.Run() }()
+	t.Cleanup(func() {
+		_ = server.Stop()
+		<-done
+	})
+	address := net.JoinHostPort("localhost", port)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		connection, dialErr := net.DialTimeout("tcp", address, time.Second)
+		if dialErr == nil {
+			connection.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("strict API listener did not start: %v", dialErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	app := cli.NewApp()
+	app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
+	err = app.Run([]string{"bigfoot", "ca", "health", "--root", rootFile,
+		"--ca-url", "https://" + address, "--client-cert", clientCertFile, "--client-key", clientKeyFile})
+	require.NoError(t, err)
+	t.Setenv("BIGFOOT_HEALTH_CLIENT_CERT", clientCertFile)
+	t.Setenv("BIGFOOT_HEALTH_CLIENT_KEY", clientKeyFile)
+	app = cli.NewApp()
+	app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
+	err = app.Run([]string{"bigfoot", "ca", "health", "--root", rootFile,
+		"--ca-url", "https://" + address})
+	require.NoError(t, err)
+}
+
+func TestHealthRejectsIncompleteClientIdentity(t *testing.T) {
+	rootFile := filepath.Join(t.TempDir(), "root.crt")
+	require.NoError(t, os.WriteFile(rootFile, []byte("unused"), 0600))
+	for _, args := range [][]string{
+		{"--client-cert", "client.crt"},
+		{"--client-key", "client.key"},
+	} {
+		app := cli.NewApp()
+		app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
+		command := append([]string{"bigfoot", "ca", "health", "--root", rootFile, "--ca-url", "https://localhost:9000"}, args...)
+		err := app.Run(command)
+		require.ErrorContains(t, err, "client-cert and client-key must be provided together")
+	}
+}
+
+func TestHealthRejectsUnreadableClientIdentity(t *testing.T) {
+	rootFile := filepath.Join(t.TempDir(), "root.crt")
+	require.NoError(t, os.WriteFile(rootFile, []byte("unused"), 0600))
+	app := cli.NewApp()
+	app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
+	err := app.Run([]string{"bigfoot", "ca", "health", "--root", rootFile, "--ca-url", "https://localhost:9000", "--client-cert", "missing.crt", "--client-key", "missing.key"})
+	require.ErrorContains(t, err, "load health client certificate and key")
+}
+
+func TestHealthRejectsIncompleteClientIdentityFromEnvironment(t *testing.T) {
+	rootFile := filepath.Join(t.TempDir(), "root.crt")
+	require.NoError(t, os.WriteFile(rootFile, []byte("unused"), 0600))
+	t.Setenv("BIGFOOT_HEALTH_CLIENT_CERT", "client.crt")
+	t.Setenv("BIGFOOT_HEALTH_CLIENT_KEY", "")
+	app := cli.NewApp()
+	app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
+	err := app.Run([]string{"bigfoot", "ca", "health", "--root", rootFile, "--ca-url", "https://localhost:9000"})
+	require.ErrorContains(t, err, "client-cert and client-key must be provided together")
 }

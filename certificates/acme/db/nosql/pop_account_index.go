@@ -21,19 +21,24 @@ type popAccountRef struct {
 }
 
 func (db *DB) readPoPAccountSlots(accountID string, capacity int) ([]popAccountRef, error) {
-	encoded, err := db.db.Get(popAccountActiveTable, []byte(accountID))
+	limit := db.popAccountCapacity
+	if limit == 0 {
+		limit = config.MaxPoPAccountOrders
+	}
+	if limit < 0 || limit > config.MaxPoPActiveOrders {
+		return nil, errors.New("ACME PoP account capacity is out of range")
+	}
+	maxBytes := limit * (2*idLen + 80)
+	encoded, err := db.getPoPBounded(popAccountActiveTable,
+		[]byte(accountID), maxBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	limit := db.popAccountCapacity
-	if limit == 0 {
-		limit = config.MaxPoPAccountOrders
-	}
 	// IDs are generated at idLen bytes. The envelope includes slot digits.
-	if len(encoded) > limit*(2*idLen+80) {
+	if len(encoded) > maxBytes {
 		return nil, errors.New("ACME PoP account index exceeds its size bound")
 	}
 	var refs []popAccountRef

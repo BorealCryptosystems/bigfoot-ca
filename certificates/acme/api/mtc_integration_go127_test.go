@@ -53,6 +53,9 @@ import (
 
 type completionGuard struct{ store *guard.Store }
 
+// The issuer still selects the MTC role, but exposes no revocation capability.
+type orderOnlyMTCIssuer struct{ acme.MTCOrderIssuer }
+
 func (g completionGuard) Reserve(_ context.Context, id [32]byte,
 	candidate checkpoint.Candidate, proof []merkle.Hash,
 ) (guard.Reservation, error) {
@@ -184,8 +187,9 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	cfg.IntermediateCert = filepath.Join(secrets, "intermediate_ca.crt")
 	cfg.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
 	cfg.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
-	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners,
-		&provisioner.ACME{Name: "mtc-acme", Type: "ACME"})
+	cfg.AuthorityConfig.Provisioners = provisioner.List{
+		&provisioner.ACME{Name: "mtc-acme", Type: "ACME"},
+	}
 	authStore, err := db.New(&db.Config{
 		Type: "bbolt", DataSource: filepath.Join(dir, "authority.db"),
 	})
@@ -193,7 +197,8 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = authStore.Shutdown() })
-	a, err := authority.New(cfg, authority.WithDatabase(authStore))
+	a, err := authority.New(cfg, authority.WithDatabase(authStore),
+		authority.WithMTCRole())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +214,10 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	db, err := acmeNoSQL.New(store)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set([]byte("acme_account_order_meta_v1"),
+		[]byte("complete"), []byte("v1")); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetMTCLifecycleReplayLimit(64); err != nil {
@@ -1022,22 +1031,30 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		&payloadInfo{value: revokeBody})
 	revokeRequest := httptest.NewRequest(http.MethodPost,
 		"https://example.test/acme/mtc-acme/revoke-cert", http.NoBody)
-	missingIssuer := acme.NewMTCOrderIssuerContext(revokeContext, nil)
+	wrongRole := acme.NewMTCOrderIssuerContext(revokeContext, nil)
+	wrongRoleResponse := httptest.NewRecorder()
+	RevokeCert(wrongRoleResponse, revokeRequest.WithContext(wrongRole))
+	if wrongRoleResponse.Code != http.StatusBadRequest {
+		t.Fatalf("MTC revocation without MTC role: %d", wrongRoleResponse.Code)
+	}
+	missingRevocation := acme.NewMTCOrderIssuerContext(revokeContext,
+		orderOnlyMTCIssuer{adapter})
 	missingResponse := httptest.NewRecorder()
-	RevokeCert(missingResponse, revokeRequest.WithContext(missingIssuer))
+	RevokeCert(missingResponse, revokeRequest.WithContext(missingRevocation))
 	if missingResponse.Code != http.StatusNotImplemented {
-		t.Fatalf("MTC revocation without issuer: %d", missingResponse.Code)
+		t.Fatalf("MTC revocation without revocation capability: %d",
+			missingResponse.Code)
 	}
 	if revoked, err := a.IsRevoked(issued.Leaf.SerialNumber.String()); err != nil || revoked {
 		t.Fatalf("rejected MTC revocation changed state: %v, %v", revoked, err)
 	}
 	revokeResponse := signedMTCRequest(t, client, accountPrivate, nonceURL, accountURL,
 		server.URL+"/acme/mtc-acme/revoke-cert", revokeBody, "")
-	_, err = io.Copy(io.Discard, revokeResponse.Body)
+	revokeResult, err := io.ReadAll(revokeResponse.Body)
 	revokeResponse.Body.Close()
 	if err != nil || revokeResponse.StatusCode != http.StatusOK {
-		t.Fatalf("signed ACME MTC revocation: %d, %v",
-			revokeResponse.StatusCode, err)
+		t.Fatalf("signed ACME MTC revocation: %d, %v, %s",
+			revokeResponse.StatusCode, err, revokeResult)
 	}
 	if revoked, err := a.IsRevoked(issued.Leaf.SerialNumber.String()); err != nil || !revoked {
 		t.Fatalf("authorized MTC revocation missing: %v, %v", revoked, err)

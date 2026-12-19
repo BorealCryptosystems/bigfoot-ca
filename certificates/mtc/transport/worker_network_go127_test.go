@@ -382,6 +382,42 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("C2SP tile-backed subtree: %v", err)
 	}
+	landmarkNumber, landmarkExpiry, err := trusted.Landmark()
+	if err != nil || landmarkNumber != firstLandmark.Number ||
+		landmarkExpiry.Unix() != firstLandmark.Expires {
+		t.Fatalf("authenticated landmark metadata: %d, %v, %v",
+			landmarkNumber, landmarkExpiry, err)
+	}
+	wrongNumber := trusted
+	wrongNumber.landmarkNumber++
+	if _, _, err := wrongNumber.Landmark(); err == nil {
+		t.Fatal("landmark metadata disagreed with verified subtree")
+	}
+	expiredPolicy := trusted
+	expiredPolicy.policyExpiry = time.Now().Add(-time.Second).Unix()
+	if _, _, err := expiredPolicy.Landmark(); err == nil {
+		t.Fatal("landmark metadata escaped expired policy")
+	}
+	_, checkpointNote := get(guardCert, "/1/checkpoint")
+	pastTrust := trust
+	pastTrust.Now = time.Now().Add(-2 * time.Hour)
+	for _, expiry := range []int64{
+		time.Now().Unix(), time.Now().Add(-time.Second).Unix(),
+	} {
+		expiredTree, err := certificate.AuthenticateLandmarkSubtree(
+			checkpointNote, pastTrust, certificate.LandmarkWindow{
+				Number: firstLandmark.Number, PreviousSize: 0, Size: 1,
+				Expires: expiry,
+			}, merkle.Interval{Start: 0, End: 1}, hash, nil, 64<<10)
+		if err != nil {
+			t.Fatalf("past landmark fixture: %v", err)
+		}
+		expiredLandmark := trusted
+		expiredLandmark.tree = expiredTree
+		if _, _, err := expiredLandmark.Landmark(); err == nil {
+			t.Fatalf("landmark at expiry %d was accepted", expiry)
+		}
+	}
 	propertiesPEM, err := LandmarkPropertiesPEM(caID, 1,
 		firstLandmark.Number)
 	if err != nil {
@@ -391,6 +427,14 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	anchorID, groups, err := DecodeCertificateProperties(propertiesBlock.Bytes)
 	if err != nil || trusted.VerifyProperties(anchorID, groups) != nil {
 		t.Fatalf("authenticated landmark properties rejected: %v", err)
+	}
+	independentTrust, err := trusted.CurrentTrust()
+	if err != nil {
+		t.Fatal(err)
+	}
+	independentTrust.CAID[0] ^= 1
+	if trusted.VerifyProperties(anchorID, groups) != nil {
+		t.Fatal("caller mutated subtree trust handle")
 	}
 	wrongAnchor := append([]byte(nil), anchorID...)
 	wrongAnchor[len(wrongAnchor)-1] ^= 1
@@ -498,6 +542,9 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if err := state.ApplyAuthenticated(2, changedPayload,
 		ValidateTrustPolicyForIdentity(stateIdentity, 64<<10)); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, err := trusted.Landmark(); err == nil {
+		t.Fatal("old landmark handle survived authenticated policy update")
 	}
 	if _, err := trusted.Verify(relativeDER); err == nil {
 		t.Fatal("old policy used after authenticated update")

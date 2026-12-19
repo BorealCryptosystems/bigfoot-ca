@@ -28,7 +28,7 @@ func TestK04PoPMaintenanceAndClassicAtCapacity(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -193,7 +193,7 @@ func TestK04PoPSweepBatchWrapsWithoutEviction(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			database, err := New(store)
+			database, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

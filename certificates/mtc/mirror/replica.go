@@ -18,6 +18,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -85,6 +86,9 @@ func Open(logPath, statePath, origin, caName string, caPublic *mldsa.PublicKey,
 			return err
 		}
 		if _, err := tx.CreateBucketIfNotExists(checkpointsBucket); err != nil {
+			return err
+		}
+		if err := effect.Init(tx); err != nil {
 			return err
 		}
 		if old := meta.Get(originKey); old != nil {
@@ -253,6 +257,12 @@ func (r *Replica) LatestSignature() (checkpoint.State, cosign.Signature, bool, e
 func (r *Replica) Apply(c checkpoint.Candidate, records []ledger.Record,
 	proof []merkle.Hash, caSignature cosign.Signature,
 ) (cosign.Signature, error) {
+	return r.apply(c, records, proof, caSignature, false)
+}
+
+func (r *Replica) apply(c checkpoint.Candidate, records []ledger.Record,
+	proof []merkle.Hash, caSignature cosign.Signature, fenced bool,
+) (cosign.Signature, error) {
 	if r == nil {
 		return cosign.Signature{}, ErrReplica
 	}
@@ -268,6 +278,9 @@ func (r *Replica) Apply(c checkpoint.Candidate, records []ledger.Record,
 	var signed bool
 	err := r.state.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
+		if !mirrorModeAllows(meta, fenced) {
+			return ErrReplica
+		}
 		current, err := readState(meta, r.origin)
 		if err != nil {
 			return err

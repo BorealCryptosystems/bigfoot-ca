@@ -12,7 +12,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/logging"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 )
 
 // RevokeResponse is the response object that returns the health of the server.
@@ -97,19 +96,18 @@ func Revoke(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, errs.BadRequest("missing ott or client certificate"))
 			return
 		}
-		opts.Crt = r.TLS.PeerCertificates[0]
+		peer, err := verifiedTLSPeer(r)
+		if err != nil {
+			render.Error(w, r, errs.ForbiddenErr(err))
+			return
+		}
+		opts.Crt = peer
 		if serialNumber := opts.Crt.SerialNumber.String(); opts.Serial != serialNumber {
 			render.Error(w, r, errs.Forbidden(
 				"request serial number %q and certificate serial number %q do not match", opts.Serial, serialNumber))
 			return
 		}
-		if capability.IsMLDSA(opts.Crt.SignatureAlgorithm.String()) {
-			if len(r.TLS.VerifiedChains) == 0 {
-				render.Error(w, r, errs.Forbidden("client certificate chain was not verified"))
-				return
-			}
-			opts.VerifiedChains = r.TLS.VerifiedChains
-		}
+		opts.VerifiedChains = r.TLS.VerifiedChains
 		// TODO: should probably be checking if the certificate was revoked here.
 		// Will need to thread that request down to the authority, so will need
 		// to add API for that.

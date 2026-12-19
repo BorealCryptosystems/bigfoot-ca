@@ -18,9 +18,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 )
 
-// C2SPPrefixURLOID identifies the noncritical mtc-tlog v0.2.0 CA extension.
-const C2SPPrefixURLOID = "1.3.6.1.4.1.64829.2.2"
-
 type publicSnapshot struct {
 	state      checkpoint.State
 	note       []byte
@@ -42,7 +39,8 @@ type PublicDistribution struct {
 func NewPublicDistribution(source PrivateDistribution,
 	maxCheckpointAge time.Duration, prefixPath string,
 ) (*PublicDistribution, error) {
-	if source.Journal == nil || source.View == nil || source.Mirror.RPC == nil ||
+	if nilDistributionStore(source.Journal) ||
+		nilDistributionStore(source.View) || source.Mirror.RPC == nil ||
 		source.CAPublic == nil || source.MirrorPublic == nil ||
 		source.LogNumber == 0 || source.Limits.MaxConcurrent <= 0 ||
 		source.Limits.MaxResponseBytes <= 0 ||
@@ -68,6 +66,9 @@ func (public *PublicDistribution) Promote(ctx context.Context) error {
 	}
 	public.promoteMu.Lock()
 	defer public.promoteMu.Unlock()
+	if public.Source.Journal.FencedCheckpointsReady() {
+		return errors.New("public MTC promotion requires an effect claim")
+	}
 	state, note, err := public.Source.signedCheckpoint(ctx)
 	if err != nil {
 		return err
@@ -116,7 +117,8 @@ func (public *PublicDistribution) Handler() http.Handler {
 			return
 		}
 		snapshot := public.snapshot.Load()
-		if snapshot == nil || time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
+		if snapshot == nil || time.Now().Before(snapshot.promotedAt) ||
+			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
 			return

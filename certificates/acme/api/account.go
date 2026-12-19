@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -46,10 +48,10 @@ type UpdateAccountRequest struct {
 // Validate validates a update-account request body.
 func (u *UpdateAccountRequest) Validate() error {
 	switch {
-	case len(u.Status) > 0 && len(u.Contact) > 0:
+	case len(u.Status) > 0 && u.Contact != nil:
 		return acme.NewError(acme.ErrorMalformedType, "incompatible input; contact and "+
 			"status updates are mutually exclusive")
-	case len(u.Contact) > 0:
+	case u.Contact != nil:
 		if err := validateContacts(u.Contact); err != nil {
 			return err
 		}
@@ -138,20 +140,21 @@ func NewAccount(w http.ResponseWriter, r *http.Request) {
 			ProvisionerID:   prov.GetID(),
 			ProvisionerName: prov.Name,
 		}
-		if err := db.CreateAccount(ctx, acc); err != nil {
+		if eak == nil {
+			err = db.CreateAccount(ctx, acc)
+		} else {
+			bound, ok := db.(acme.BoundAccountStore)
+			if !ok {
+				render.Error(w, r, acme.NewErrorISE("atomic external account binding is unavailable"))
+				return
+			}
+			err = bound.CreateAccountWithEAB(ctx, acc, eak)
+		}
+		if err != nil {
 			render.Error(w, r, acme.WrapErrorISE(err, "error creating account"))
 			return
 		}
-
-		if eak != nil { // means that we have a (valid) External Account Binding key that should be bound, updated and sent in the response
-			if err := eak.BindTo(acc); err != nil {
-				render.Error(w, r, err)
-				return
-			}
-			if err := db.UpdateExternalAccountKey(ctx, prov.ID, eak); err != nil {
-				render.Error(w, r, acme.WrapErrorISE(err, "error updating external account binding key"))
-				return
-			}
+		if eak != nil {
 			acc.ExternalAccountBinding = nar.ExternalAccountBinding
 		}
 	} else {
@@ -185,20 +188,20 @@ func GetOrUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	// If PostAsGet just respond with the account, otherwise process like a
 	// normal Post request.
 	if !payload.isPostAsGet {
-		var uar UpdateAccountRequest
-		if err := json.Unmarshal(payload.value, &uar); err != nil {
+		uar, err := decodeAccountUpdate(payload.value)
+		if err != nil {
 			render.Error(w, r, acme.WrapError(acme.ErrorMalformedType, err,
-				"failed to unmarshal new-account request payload"))
+				"failed to decode account update request"))
 			return
 		}
 		if err := uar.Validate(); err != nil {
 			render.Error(w, r, err)
 			return
 		}
-		if len(uar.Status) > 0 || len(uar.Contact) > 0 {
+		if len(uar.Status) > 0 || uar.Contact != nil {
 			if len(uar.Status) > 0 {
 				acc.Status = uar.Status
-			} else if len(uar.Contact) > 0 {
+			} else if uar.Contact != nil {
 				acc.Contact = uar.Contact
 			}
 
@@ -224,6 +227,11 @@ func logOrdersByAccount(w http.ResponseWriter, oids []string) {
 	}
 }
 
+// OrdersListResponse is the RFC 8555 account orders resource.
+type OrdersListResponse struct {
+	Orders []string `json:"orders"`
+}
+
 // GetOrdersByAccountID ACME api for retrieving the list of order urls belonging to an account.
 func GetOrdersByAccountID(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -241,14 +249,50 @@ func GetOrdersByAccountID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	orders, err := db.GetOrdersByAccountID(ctx, acc.ID)
+	after, err := accountOrderCursor(r, acc.ID)
+	if err != nil {
+		render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
+			"invalid account orders cursor"))
+		return
+	}
+	pager, ok := db.(acme.AccountOrderPager)
+	if !ok {
+		render.Error(w, r, acme.NewErrorISE("account orders pagination is unavailable"))
+		return
+	}
+	orders, next, err := pager.GetAccountOrderPage(ctx, acc.ID, after,
+		accountOrderPageSize)
 	if err != nil {
 		render.Error(w, r, err)
 		return
 	}
+	if len(orders) > accountOrderPageSize {
+		render.Error(w, r, acme.NewErrorISE("account orders page exceeded its limit"))
+		return
+	}
+	if len(next) != 0 {
+		if len(after) != 0 && bytes.Compare(next, after) <= 0 {
+			render.Error(w, r, acme.NewErrorISE("account orders cursor did not advance"))
+			return
+		}
+		token, err := encodeAccountOrderCursor(acc.ID, next)
+		if err != nil {
+			render.Error(w, r, acme.NewErrorISE("account orders cursor is invalid"))
+			return
+		}
+		base := linker.GetLink(ctx, acme.OrdersByAccountLinkType, acc.ID)
+		if strings.ContainsAny(base, "?#") || base == "" {
+			render.Error(w, r, acme.NewErrorISE("account orders URL is invalid"))
+			return
+		}
+		w.Header().Set("Link", "<"+base+"?cursor="+token+">; rel=\"next\"")
+	}
 
 	linker.LinkOrdersByAccountID(ctx, orders)
 
-	render.JSON(w, r, orders)
+	if orders == nil {
+		orders = []string{}
+	}
+	render.JSON(w, r, OrdersListResponse{Orders: orders})
 	logOrdersByAccount(w, orders)
 }

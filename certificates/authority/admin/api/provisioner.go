@@ -1,15 +1,17 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/smallstep/linkedca"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/read"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
@@ -95,6 +97,11 @@ func CreateProvisioner(w http.ResponseWriter, r *http.Request) {
 	// validate the templates and template data
 	if err := validateTemplates(prov.X509Template, prov.SshTemplate); err != nil {
 		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err, "invalid template"))
+		return
+	}
+	if err := validateCAAProvisionerConfiguration(r.Context(), prov); err != nil {
+		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err,
+			"invalid CAA provisioner configuration"))
 		return
 	}
 
@@ -193,12 +200,25 @@ func UpdateProvisioner(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err, "invalid template"))
 		return
 	}
+	if err := validateCAAProvisionerConfiguration(ctx, nu); err != nil {
+		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err,
+			"invalid CAA provisioner configuration"))
+		return
+	}
 
 	if err := auth.UpdateProvisioner(r.Context(), nu); err != nil {
 		render.Error(w, r, err)
 		return
 	}
 	render.ProtoJSON(w, nu)
+}
+
+func validateCAAProvisionerConfiguration(ctx context.Context, prov *linkedca.Provisioner) error {
+	if prov != nil && len(prov.GetDetails().GetACME().GetCaaIdentities()) > 0 &&
+		!acme.CAACheckerConfigured(ctx) {
+		return fmt.Errorf("caaResolver is required when caaIdentities is configured")
+	}
+	return nil
 }
 
 // validateTemplates validates the X.509 and SSH templates and template data if set.

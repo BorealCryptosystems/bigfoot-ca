@@ -148,6 +148,7 @@ data:
 
     set -- ca init --name "$CA_NAME" \
       --dns "$CA_DNS" --address "$CA_ADDRESS" \
+      --acme-address "$CA_ACME_ADDRESS" --acme-public-url "$CA_ACME_PUBLIC_URL" \
       --provisioner "$CA_PROVISIONER" --with-ca-url "$CA_URL" \
       --password-file "$TMP_CA_PASSWORD" \
       --provisioner-password-file "$TMP_CA_PROVISIONER_PASSWORD"

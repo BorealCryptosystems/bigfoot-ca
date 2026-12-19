@@ -4,16 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"sync"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/pkg/errors"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
-
-// Mutex for locking ordersByAccount index operations.
-var ordersByAccountMux sync.Mutex
 
 type dbOrder struct {
 	ID               string                    `json:"id"`
@@ -27,10 +24,17 @@ type dbOrder struct {
 	CreatedAt        time.Time                 `json:"createdAt"`
 	ExpiresAt        time.Time                 `json:"expiresAt"`
 	CertificateID    string                    `json:"certificate,omitempty"`
+	Replaces         string                    `json:"replaces,omitempty"`
 	Error            *acme.Error               `json:"error,omitempty"`
 	MTC              *acme.MTCOrderBinding     `json:"mtc,omitempty"`
 	MTCLifecycle     *acme.MTCLifecycleBinding `json:"mtcLifecycle,omitempty"`
 	PoP              *acme.PoPOrderBinding     `json:"pop,omitempty"`
+	coreRaw          []byte                    `json:"-"`
+	stateRaw         []byte                    `json:"-"`
+	indexRaw         []byte                    `json:"-"`
+	terminalAt       *time.Time                `json:"-"`
+	retainUntil      *time.Time                `json:"-"`
+	policyRaw        []byte                    `json:"-"`
 }
 
 func (a *dbOrder) clone() *dbOrder {
@@ -39,23 +43,11 @@ func (a *dbOrder) clone() *dbOrder {
 }
 
 // getDBOrder retrieves and unmarshals an ACME Order type from the database.
-func (db *DB) getDBOrder(_ context.Context, id string) (*dbOrder, error) {
-	b, err := db.db.Get(orderTable, []byte(id))
-	if nosql.IsErrNotFound(err) {
-		return nil, acme.NewError(acme.ErrorMalformedType, "order %s not found", id)
-	} else if err != nil {
-		return nil, errors.Wrapf(err, "error loading order %s", id)
+func (db *DB) getDBOrder(ctx context.Context, id string) (*dbOrder, error) {
+	if _, err := db.orderV3Active(); err != nil {
+		return nil, err
 	}
-	o := new(dbOrder)
-	if err := json.Unmarshal(b, &o); err != nil {
-		return nil, errors.Wrapf(err, "error unmarshaling order %s into dbOrder", id)
-	}
-	if o.MTCLifecycle != nil &&
-		(o.MTC == nil || !o.MTC.Valid() || !o.MTCLifecycle.Valid() ||
-			o.MTCLifecycle.CSRHash != o.MTC.CSRHash) {
-		return nil, acme.NewErrorISE("invalid MTC lifecycle order binding")
-	}
-	return o, nil
+	return db.loadOrderV3(ctx, id)
 }
 
 // GetOrder retrieves an ACME Order from the database.
@@ -64,18 +56,32 @@ func (db *DB) GetOrder(ctx context.Context, id string) (*acme.Order, error) {
 	if err != nil {
 		return nil, err
 	}
-	if db.sqlShared && dbo.Status == acme.StatusProcessing && dbo.MTC == nil {
-		if err := db.CheckClassicFinalization(ctx, dbo.ID,
-			dbo.AccountID, [32]byte{}); err != nil {
+	if dbo.Status == acme.StatusProcessing &&
+		dbo.MTC == nil && dbo.PoP == nil {
+		if db.slhFinalizationSupported {
+			if err := db.CheckSLHFinalization(ctx, dbo.ID,
+				dbo.AccountID, [32]byte{}); err == nil {
+				return dbOrderToACME(dbo)
+			} else if !errors.Is(err, acme.ErrNotFound) {
+				return nil, err
+			}
+		}
+		if err := db.CheckClassicProcessingV3(ctx,
+			dbo.ID, dbo.AccountID); err != nil {
 			return nil, err
 		}
+		return dbOrderToACME(dbo)
 	}
+	return dbOrderToACME(dbo)
+}
 
+func dbOrderToACME(dbo *dbOrder) (*acme.Order, error) {
 	o := &acme.Order{
 		ID:               dbo.ID,
 		AccountID:        dbo.AccountID,
 		ProvisionerID:    dbo.ProvisionerID,
 		CertificateID:    dbo.CertificateID,
+		Replaces:         dbo.Replaces,
 		Status:           dbo.Status,
 		ExpiresAt:        dbo.ExpiresAt,
 		Identifiers:      dbo.Identifiers,
@@ -101,6 +107,10 @@ func (db *DB) GetOrder(ctx context.Context, id string) (*acme.Order, error) {
 func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 	db.orderMu.Lock()
 	if o == nil || o.MTC != nil || o.MTCLifecycle != nil || o.PoP != nil ||
+		o.Replaces != "" ||
+		len(o.Identifiers) == 0 ||
+		len(o.Identifiers) > acme.MaxOrderIdentifiers ||
+		len(o.AuthorizationIDs) > acme.MaxOrderIdentifiers ||
 		o.Status == acme.StatusProcessing {
 		db.orderMu.Unlock()
 		return acme.NewErrorISE("invalid new order state")
@@ -112,7 +122,16 @@ func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 		return err
 	}
 
-	now := clock.Now()
+	var now time.Time
+	if db.sqlShared {
+		now, err = db.orderNow(ctx)
+		if err != nil {
+			db.orderMu.Unlock()
+			return err
+		}
+	} else {
+		now = clock.Now()
+	}
 	dbo := &dbOrder{
 		ID:               o.ID,
 		AccountID:        o.AccountID,
@@ -129,21 +148,72 @@ func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 		db.orderMu.Unlock()
 		return db.createSQLOrder(ctx, dbo)
 	}
-	if err := db.save(ctx, o.ID, dbo, nil, "order", orderTable); err != nil {
-		db.orderMu.Unlock()
+	defer db.orderMu.Unlock()
+	if _, err := db.orderV3Active(); err != nil {
 		return err
 	}
-	db.orderMu.Unlock()
-
-	_, err = db.updateAddOrderIDs(ctx, o.AccountID, false, o.ID)
+	accountKey := []byte(dbo.AccountID)
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return errors.New("bounded ACME account reads are unavailable")
+	}
+	accountRaw, err := getter.GetBounded(accountTable, accountKey,
+		maxClassicSQLAccountRecordBytes)
 	if err != nil {
+		return errors.Wrap(err, "read ACME account for order")
+	}
+	var account dbAccount
+	if json.Unmarshal(accountRaw, &account) != nil ||
+		account.ID != dbo.AccountID ||
+		account.ProvisionerID != dbo.ProvisionerID ||
+		account.Status != acme.StatusValid {
+		return acme.ErrAccountKeyInactive
+	}
+	tx := new(database.Tx)
+	tx.Cmp(accountTable, accountKey, accountRaw)
+	if err := db.createOrderV3Tx(tx, dbo); err != nil {
 		return err
 	}
-	return nil
+	return db.db.Update(tx)
 }
 
 // UpdateOrder saves an updated ACME Order to the database.
 func (db *DB) UpdateOrder(ctx context.Context, o *acme.Order) error {
+	return db.updateOrder(ctx, o, orderUpdateGeneral)
+}
+
+type orderUpdateKind uint8
+
+const (
+	orderUpdateGeneral orderUpdateKind = iota
+	orderUpdateExpired
+	orderUpdateReady
+)
+
+// UpdateExpiredOrder accepts only the expiry transition selected by
+// Order.UpdateStatus. SQL rechecks the deadline after locking the old state.
+func (db *DB) UpdateExpiredOrder(ctx context.Context, o *acme.Order) error {
+	if o == nil || o.Status != acme.StatusInvalid {
+		return acme.NewErrorISE("invalid expired order transition")
+	}
+	return db.updateOrder(ctx, o, orderUpdateExpired)
+}
+
+// UpdateReadyOrder validates account, authorization and expiry again in the
+// SQL transaction that publishes a newly ready order.
+func (db *DB) UpdateReadyOrder(ctx context.Context, o *acme.Order) error {
+	if o == nil || o.Status != acme.StatusReady {
+		return acme.NewErrorISE("invalid ready order transition")
+	}
+	return db.updateOrder(ctx, o, orderUpdateReady)
+}
+
+func (db *DB) updateOrder(ctx context.Context, o *acme.Order,
+	kind orderUpdateKind,
+) error {
+	if kind > orderUpdateReady {
+		return acme.NewErrorISE("invalid order update operation")
+	}
 	db.orderMu.Lock()
 	defer db.orderMu.Unlock()
 	if o == nil {
@@ -152,6 +222,48 @@ func (db *DB) UpdateOrder(ctx context.Context, o *acme.Order) error {
 	old, err := db.getDBOrder(ctx, o.ID)
 	if err != nil {
 		return err
+	}
+	if len(old.stateRaw) == 0 {
+		return acme.NewErrorISE("ACME order requires v3 state")
+	}
+	if db.sqlShared && (old.MTC != nil || o.MTC != nil) {
+		if err := db.requireMTCSQLAuthorityFence(); err != nil {
+			return err
+		}
+	}
+	if kind == orderUpdateExpired && old.Status != acme.StatusPending &&
+		old.Status != acme.StatusReady {
+		return acme.NewErrorISE("order is no longer pending or ready")
+	}
+	if kind == orderUpdateReady && old.Status != acme.StatusPending {
+		return acme.NewErrorISE("order is no longer pending")
+	}
+	if old.MTC == nil &&
+		(old.Status == acme.StatusProcessing ||
+			old.Status == acme.StatusValid ||
+			old.Status == acme.StatusInvalid ||
+			o.Status == acme.StatusProcessing ||
+			o.Status == acme.StatusValid) {
+		return acme.NewErrorISE("classic v3 order requires its atomic transition")
+	}
+	if old.MTC != nil &&
+		(old.Status == acme.StatusProcessing ||
+			old.Status == acme.StatusValid ||
+			old.Status == acme.StatusInvalid) {
+		return acme.NewErrorISE("MTC v3 order requires its atomic terminal transition")
+	}
+	if db.slhFinalizationSupported && old.Status == acme.StatusProcessing &&
+		old.MTC == nil {
+		getter, ok := db.db.(boundedPointGetter)
+		if !ok {
+			return errors.New("bounded SLH intent reads are unavailable")
+		}
+		if _, err := getter.GetBounded(slhFinalizationTable,
+			[]byte(old.ID), maxSLHIntentRecordBytes); err == nil {
+			return acme.NewErrorISE("SLH processing order requires its terminal transaction")
+		} else if !nosql.IsErrNotFound(err) {
+			return err
+		}
 	}
 	if db.sqlShared && old.MTC == nil &&
 		(old.Status == acme.StatusProcessing ||
@@ -217,13 +329,45 @@ func (db *DB) UpdateOrder(ctx context.Context, o *acme.Order) error {
 	nu.Status = o.Status
 	nu.Error = o.Error
 	nu.CertificateID = o.CertificateID
-
-	return db.save(ctx, old.ID, nu, old, "order", orderTable)
+	if err := db.setOrderV3Retention(ctx, nu); err != nil {
+		return err
+	}
+	tx := new(database.Tx)
+	if err := db.transitionOrderV3Tx(tx, old, nu); err != nil {
+		return err
+	}
+	if db.sqlShared && old.Status == acme.StatusPending &&
+		nu.Status == acme.StatusReady {
+		now, err := db.orderNow(ctx)
+		if err != nil {
+			return err
+		}
+		authorizationDeadline, err := db.compareOrderAuthorizationAtTx(
+			tx, old, now)
+		if err != nil {
+			return err
+		}
+		deadline := old.ExpiresAt
+		if authorizationDeadline.Before(deadline) {
+			deadline = authorizationDeadline
+		}
+		tx.AssertBeforeServerTime(deadline)
+	}
+	if kind == orderUpdateExpired && db.sqlShared {
+		tx.AssertAtOrAfterServerTime(old.ExpiresAt)
+	}
+	if db.sqlShared && (kind == orderUpdateExpired || old.Status == acme.StatusPending &&
+		nu.Status == acme.StatusReady) {
+		if err := orderTimeGuardsAfterComparisons(tx); err != nil {
+			return err
+		}
+	}
+	return db.db.Update(tx)
 }
 
-// ReserveMTCOrder atomically binds an owned ready order to exactly one MTC
-// request. The public state stays ready until the log entry is durable. A
-// crash before submission leaves a retryable ready order with the same binding.
+// ReserveMTCOrder atomically binds an owned ready order to one MTC request
+// and marks it processing before the caller can append to the journal.
+// A reserved request requires reconciliation rather than blind resubmission.
 func (db *DB) ReserveMTCOrder(ctx context.Context, orderID, accountID,
 	provisionerID string, binding acme.MTCOrderBinding,
 ) (*acme.Order, error) {
@@ -233,6 +377,11 @@ func (db *DB) ReserveMTCOrder(ctx context.Context, orderID, accountID,
 		provisionerID == "" || !binding.Valid() {
 		return nil, acme.NewError(acme.ErrorMalformedType, "invalid MTC order reservation")
 	}
+	if db.sqlShared {
+		if err := db.requireMTCSQLAuthorityFence(); err != nil {
+			return nil, err
+		}
+	}
 	old, err := db.getDBOrder(ctx, orderID)
 	if err != nil {
 		return nil, err
@@ -241,10 +390,17 @@ func (db *DB) ReserveMTCOrder(ctx context.Context, orderID, accountID,
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"account or provisioner does not own order")
 	}
+	now, err := db.orderNow(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if old.Status != acme.StatusReady ||
-		old.CertificateID != "" || !clock.Now().Before(old.ExpiresAt) {
+		old.CertificateID != "" || !now.Before(old.ExpiresAt) {
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 			"order is not ready for MTC issuance")
+	}
+	if len(old.stateRaw) == 0 {
+		return nil, acme.NewErrorISE("MTC reservation requires v3 order state")
 	}
 	if old.MTC != nil {
 		if old.MTCLifecycle != nil {
@@ -255,19 +411,44 @@ func (db *DB) ReserveMTCOrder(ctx context.Context, orderID, accountID,
 			return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 				"order is reserved for a different MTC request")
 		}
-		return db.GetOrder(ctx, orderID)
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+			"reserved MTC order requires reconciliation")
 	}
 	nu := old.clone()
 	nu.MTC = &binding
-	if err := db.save(ctx, orderID, nu, old, "order", orderTable); err != nil {
+	nu.Status = acme.StatusProcessing
+	tx := new(database.Tx)
+	authorizationDeadline, err := db.compareOrderAuthorizationAtTx(tx,
+		old, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.transitionOrderV3Tx(tx, old, nu); err != nil {
+		return nil, err
+	}
+	if db.sqlShared {
+		deadline := old.ExpiresAt
+		if authorizationDeadline.Before(deadline) {
+			deadline = authorizationDeadline
+		}
+		tx.AssertBeforeServerTime(deadline)
+		if err := orderTimeGuardsAfterComparisons(tx); err != nil {
+			return nil, err
+		}
+	}
+	if err := db.db.Update(tx); err != nil {
+		if db.sqlShared && errors.Is(err, database.ErrTimeConditionFailed) {
+			return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+				"MTC order expired before reservation")
+		}
 		return nil, err
 	}
 	return db.GetOrder(ctx, orderID)
 }
 
-// MarkMTCOrderProcessing publishes the ACME processing state only after the
-// authorized request has been appended to the MTC journal. Its caller owns
-// proof of that append; the database enforces the same durable binding.
+// MarkMTCOrderProcessing checks the binding after submission. A current
+// reservation is already processing; an unreserved ready order cannot
+// advance without its guarded issuance reservation.
 func (db *DB) MarkMTCOrderProcessing(ctx context.Context, orderID, accountID,
 	provisionerID string, binding acme.MTCOrderBinding,
 ) (*acme.Order, error) {
@@ -293,95 +474,16 @@ func (db *DB) MarkMTCOrderProcessing(ctx context.Context, orderID, accountID,
 	if old.Status == acme.StatusProcessing {
 		return db.GetOrder(ctx, orderID)
 	}
-	if old.Status != acme.StatusReady || !clock.Now().Before(old.ExpiresAt) {
-		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
-			"order is not ready for MTC processing")
-	}
-	nu := old.clone()
-	nu.Status = acme.StatusProcessing
-	if err := db.save(ctx, orderID, nu, old, "order", orderTable); err != nil {
-		return nil, err
-	}
-	return db.GetOrder(ctx, orderID)
-}
-
-func (db *DB) updateAddOrderIDs(ctx context.Context, accID string, includeReadyOrders bool, addOids ...string) ([]string, error) {
-	ordersByAccountMux.Lock()
-	defer ordersByAccountMux.Unlock()
-
-	var oldOids []string
-	b, err := db.db.Get(ordersByAccountIDTable, []byte(accID))
-	if err != nil {
-		if !nosql.IsErrNotFound(err) {
-			return nil, errors.Wrapf(err, "error loading orderIDs for account %s", accID)
-		}
-	} else {
-		if err := json.Unmarshal(b, &oldOids); err != nil {
-			return nil, errors.Wrapf(err, "error unmarshaling orderIDs for account %s", accID)
-		}
-	}
-
-	// Remove any order that is not in PENDING state and update the stored list
-	// before returning.
-	//
-	// According to RFC 8555:
-	// The server SHOULD include pending orders and SHOULD NOT include orders
-	// that are invalid in the array of URLs.
-	pendOids := []string{}
-	for _, oid := range oldOids {
-		o, err := db.GetOrder(ctx, oid)
-		if err != nil {
-			return nil, acme.WrapErrorISE(err, "error loading order %s for account %s", oid, accID)
-		}
-		// A closed PoP gate must not block the legacy account order index.
-		// Exclude expired PoP orders here; their durable transition belongs to
-		// the PoP worker or their own route.
-		if o.PoP != nil && !clock.Now().Before(o.ExpiresAt) {
-			continue
-		}
-		if o.PoP == nil {
-			err = o.UpdateStatus(ctx, db)
-		}
-		if err != nil {
-			return nil, acme.WrapErrorISE(err, "error updating order %s for account %s", oid, accID)
-		}
-
-		if o.Status == acme.StatusPending || (o.Status == acme.StatusReady && includeReadyOrders) {
-			pendOids = append(pendOids, oid)
-		}
-	}
-	pendOids = append(pendOids, addOids...)
-	var (
-		_old any = oldOids
-		_new any = pendOids
-	)
-	switch {
-	case len(oldOids) == 0 && len(pendOids) == 0:
-		// If list has not changed from empty, then no need to write the DB.
-		return []string{}, nil
-	case len(oldOids) == 0:
-		_old = nil
-	case len(pendOids) == 0:
-		_new = nil
-	}
-	if err = db.save(ctx, accID, _new, _old, "orderIDsByAccountID", ordersByAccountIDTable); err != nil {
-		// Delete all orders that may have been previously stored if orderIDsByAccountID update fails.
-		for _, oid := range addOids {
-			// Ignore error from delete -- we tried our best.
-			// TODO when we have logging w/ request ID tracking, logging this error.
-			db.db.Del(orderTable, []byte(oid))
-		}
-		return nil, errors.Wrapf(err, "error saving orderIDs index for account %s", accID)
-	}
-	return pendOids, nil
+	return nil, acme.NewError(acme.ErrorOrderNotReadyType,
+		"MTC order requires a prior issuance reservation")
 }
 
 // GetOrdersByAccountID returns a list of order IDs owned by the account.
 func (db *DB) GetOrdersByAccountID(ctx context.Context, accID string) ([]string, error) {
-	return db.updateAddOrderIDs(ctx, accID, false)
+	return db.projectAccountOrders(ctx, accID, false)
 }
 
 // GetAllOrdersByAccountID returns a list of any order IDs owned by the account.
 func (db *DB) GetAllOrdersByAccountID(ctx context.Context, accID string) ([]string, error) {
-	return db.updateAddOrderIDs(ctx, accID, true)
+	return db.projectAccountOrders(ctx, accID, true)
 }

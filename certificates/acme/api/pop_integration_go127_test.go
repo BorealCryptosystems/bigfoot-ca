@@ -221,6 +221,10 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Set([]byte("acme_account_order_meta_v1"),
+		[]byte("complete"), []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
 	if err := acmeDB.ConfigurePoP(4, 4, 32<<10); err != nil {
 		t.Fatal(err)
 	}

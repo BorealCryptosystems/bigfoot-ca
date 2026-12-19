@@ -10,6 +10,10 @@ import (
 	"github.com/smallstep/nosql"
 )
 
+// Wire token values use MySQL's existing BLOB column. This is an independent
+// limit from EAB, measured on the complete JSON value stored in the database.
+const maxWireTokenRecordBytes = 65535
+
 type dbDpopToken struct {
 	ID        string    `json:"id"`
 	Content   []byte    `json:"content"`
@@ -18,7 +22,8 @@ type dbDpopToken struct {
 
 // getDBDpopToken retrieves and unmarshals an DPoP type from the database.
 func (db *DB) getDBDpopToken(_ context.Context, orderID string) (*dbDpopToken, error) {
-	b, err := db.db.Get(wireDpopTokenTable, []byte(orderID))
+	b, err := db.getPoPBounded(wireDpopTokenTable, []byte(orderID),
+		maxWireTokenRecordBytes)
 	if err != nil {
 		if nosql.IsErrNotFound(err) {
 			return nil, acme.NewError(acme.ErrorMalformedType, "dpop token %q not found", orderID)
@@ -59,6 +64,9 @@ func (db *DB) CreateDpopToken(ctx context.Context, orderID string, dpop map[stri
 		Content:   content,
 		CreatedAt: now,
 	}
+	if err := checkWireTokenRecordSize(dbDpop); err != nil {
+		return err
+	}
 	if err := db.save(ctx, orderID, dbDpop, nil, "dpop", wireDpopTokenTable); err != nil {
 		return fmt.Errorf("failed saving dpop token: %w", err)
 	}
@@ -73,7 +81,8 @@ type dbOidcToken struct {
 
 // getDBOidcToken retrieves and unmarshals an OIDC id token type from the database.
 func (db *DB) getDBOidcToken(_ context.Context, orderID string) (*dbOidcToken, error) {
-	b, err := db.db.Get(wireOidcTokenTable, []byte(orderID))
+	b, err := db.getPoPBounded(wireOidcTokenTable, []byte(orderID),
+		maxWireTokenRecordBytes)
 	if err != nil {
 		if nosql.IsErrNotFound(err) {
 			return nil, acme.NewError(acme.ErrorMalformedType, "oidc token %q not found", orderID)
@@ -114,8 +123,22 @@ func (db *DB) CreateOidcToken(ctx context.Context, orderID string, idToken map[s
 		Content:   content,
 		CreatedAt: now,
 	}
+	if err := checkWireTokenRecordSize(dbOidc); err != nil {
+		return err
+	}
 	if err := db.save(ctx, orderID, dbOidc, nil, "oidc", wireOidcTokenTable); err != nil {
 		return fmt.Errorf("failed saving oidc token: %w", err)
+	}
+	return nil
+}
+
+func checkWireTokenRecordSize(record any) error {
+	wire, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("encode Wire token: %w", err)
+	}
+	if len(wire) > maxWireTokenRecordBytes {
+		return fmt.Errorf("Wire token exceeds %d-byte stored limit", maxWireTokenRecordBytes)
 	}
 	return nil
 }

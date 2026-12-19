@@ -14,6 +14,14 @@ slices are borrowed for the opening calls and are not retained by the returned
 signer. An absent or empty password uses a non-interactive prompter; an
 encrypted key then fails rather than opening an implicit prompt. The caller
 owns the manager and must keep it open for the signer's lifetime.
+For a composite CA issuer configured with PKCS #11, `kms.type` may be omitted
+when `kms.uri` identifies `pkcs11`; the CA determines the effective provider
+from the URI. It refuses a conflicting explicit type and requires the actual
+manager to be PKCS #11. Such a configuration always opens the bounded token
+manifest and never the local encrypted composite key. Both referenced
+components must be on that token; a token error stops issuance without a
+software fallback. Fully software composite issuance remains a separate
+configuration.
 An opening failure reports `ErrKMSMLDSAOpen` or
 `ErrKMSTraditionalOpen` without repeating a provider error or key reference;
 an invalid component public key reports `ErrKey`.

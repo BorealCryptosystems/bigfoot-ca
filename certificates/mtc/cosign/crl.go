@@ -15,7 +15,7 @@ import (
 func (v *View) SignDirectCRL(issuer *x509.Certificate,
 	list *x509.RevocationList,
 ) ([]byte, error) {
-	if v == nil || v.db == nil || v.signer == nil ||
+	if v == nil || v.fenced || v.db == nil || v.signer == nil ||
 		issuer == nil || list == nil || !issuer.IsCA ||
 		issuer.KeyUsage&x509.KeyUsageCRLSign == 0 ||
 		len(list.ExtraExtensions) != 0 {

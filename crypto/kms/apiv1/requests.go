@@ -137,6 +137,10 @@ func (s SignatureAlgorithm) String() string {
 // GetPublicKeyRequest is the parameter used in the kms.GetPublicKey method.
 type GetPublicKeyRequest struct {
 	Name string
+	// SignatureProfile identifies an exact post-quantum key profile when the
+	// provider cannot infer its signature mode from the token object. It is
+	// empty for existing classical keys.
+	SignatureProfile string
 }
 
 // CreateKeyRequest is the parameter used in the kms.CreateKey method.
@@ -148,6 +152,9 @@ type CreateKeyRequest struct {
 
 	// SignatureAlgorithm represents the type of key to create.
 	SignatureAlgorithm SignatureAlgorithm
+	// SignatureProfile selects an exact post-quantum profile on a provider
+	// that supports it. It is empty for existing classical key requests.
+	SignatureProfile string
 
 	// Bits is the number of bits on RSA keys.
 	Bits int
@@ -210,8 +217,11 @@ type SearchKeysResponse struct {
 
 // CreateSignerRequest is the parameter used in the kms.CreateSigner method.
 type CreateSignerRequest struct {
-	Signer           crypto.Signer
-	SigningKey       string
+	Signer     crypto.Signer
+	SigningKey string
+	// SignatureProfile selects the exact post-quantum signature mode for a
+	// token key. It is empty for existing classical signer requests.
+	SignatureProfile string
 	SigningKeyPEM    []byte
 	TokenLabel       string
 	PublicKey        string

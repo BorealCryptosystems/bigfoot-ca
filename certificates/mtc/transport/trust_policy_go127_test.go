@@ -62,6 +62,17 @@ func TestTrustPolicyBindsCompleteTrust(t *testing.T) {
 	if _, err := DecodeTrustPolicy(append(bytes.Clone(data), ' '), now, 64<<10); err == nil {
 		t.Fatal("noncanonical policy accepted")
 	}
+	unknownVersion := bytes.Replace(data, []byte(`"FormatVersion":1`),
+		[]byte(`"FormatVersion":2`), 1)
+	if bytes.Equal(unknownVersion, data) {
+		t.Fatal("version field missing from encoded policy")
+	}
+	if _, err := DecodeTrustPolicy(unknownVersion, now, 64<<10); err == nil {
+		t.Fatal("unknown private policy version accepted")
+	}
+	if _, _, err := DecodePublicTrustPolicyV2(data, now, 64<<10); err == nil {
+		t.Fatal("private policy accepted by public decoder")
+	}
 	if _, err := DecodeTrustPolicy(bytes.Replace(data,
 		[]byte(`"DNSName":"example.test"`),
 		[]byte(`"DNSName":"example.test","DNSName":"other.test"`), 1),

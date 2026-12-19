@@ -82,7 +82,12 @@ without it the CLI prompts. Use **--webroot** or **--standalone** for HTTP-01.
 The new private key is encrypted with the existing key password. Provide
 **--out-cert** and **--out-key** as unused paths; this flow does not overwrite
 the previous certificate or key, including with **--force**. Daemon and
-external KMS modes do not apply to this experimental cycle.
+external KMS modes do not apply to this experimental cycle. When the ACME
+directory advertises ARI, the command displays its suggested window and
+sends the previous certificate's ARI identifier in the new order. The
+window is advisory for this manual action. If ARI is unavailable, the command
+warns and continues with the verified replacement identifier. A changed
+identifier in an order response stops it.
 
 ## POSITIONAL ARGUMENTS
 
@@ -119,8 +124,8 @@ $ bigfoot ca rekey --private-key 'yubikey:slot-id=9a?pin-value=123456' \
 Rekey a certificate using a KMS with the <--kms> flag:
 '''
 $ bigfoot ca rekey \
-  --kms 'pkcs11:module-path=/usr/local/lib/softhsm/libsofthsm2.so;token=bigfoot?pin-value=password' \
-  --private-key 'pkcs11:id=4002' pkcs11.crt 'pkcs11:id=4001'
+  --kms 'pkcs11:module-path=/usr/local/lib/softhsm/libsofthsm2.so;module-sha256=<SHA-256-DU-MODULE>;token=bigfoot;sign-timeout=30s?pin-source=/run/secrets/pkcs11-pin' \
+  --private-key 'pkcs11:id=4002;object=new-certificate-key' pkcs11.crt 'pkcs11:id=4001;object=certificate-key'
 '''
 
 '''

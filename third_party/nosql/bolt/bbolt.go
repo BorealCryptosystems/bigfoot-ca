@@ -137,6 +137,79 @@ func (db *DB) HasAny(bucket []byte) (bool, error) {
 	return found, err
 }
 
+// HasOnlyEmptyRoleTable checks the complete root namespace before a new
+// authority writes its role. A caller has already created the role bucket;
+// even an unknown empty bucket means this is not a new store.
+func (db *DB) HasOnlyEmptyRoleTable(role []byte) (bool, error) {
+	if db == nil || db.db == nil || len(role) == 0 || len(role) > 255 {
+		return false, errors.New("invalid local authority role inspection")
+	}
+	unexpected := errors.New("unexpected local authority bucket")
+	seen := false
+	err := db.db.View(func(tx *bolt.Tx) error {
+		return tx.ForEach(func(name []byte, bucket *bolt.Bucket) error {
+			if seen || !bytes.Equal(name, role) || bucket == nil {
+				return unexpected
+			}
+			seen = true
+			key, _ := bucket.Cursor().First()
+			if key != nil {
+				return unexpected
+			}
+			return nil
+		})
+	})
+	if errors.Is(err, unexpected) {
+		return false, nil
+	}
+	return seen && err == nil, err
+}
+
+// HasNoTablesOrKeys checks the root namespace before the first table is
+// created. It stops at the first bucket, including an empty unknown bucket.
+func (db *DB) HasNoTablesOrKeys() (bool, error) {
+	if db == nil || db.db == nil {
+		return false, errors.New("local authority store is unavailable")
+	}
+	occupied := errors.New("local authority store contains a bucket")
+	err := db.db.View(func(tx *bolt.Tx) error {
+		return tx.ForEach(func(_ []byte, _ *bolt.Bucket) error {
+			return occupied
+		})
+	})
+	if errors.Is(err, occupied) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// TableExists reads one exact root bucket without creating or populating it.
+func (db *DB) TableExists(bucket []byte) (bool, error) {
+	if db == nil || db.db == nil || !validLocalTableName(bucket) {
+		return false, errors.New("invalid local authority table lookup")
+	}
+	var exists bool
+	err := db.db.View(func(tx *bolt.Tx) error {
+		exists = tx.Bucket(bucket) != nil
+		return nil
+	})
+	return exists && err == nil, err
+}
+
+func validLocalTableName(name []byte) bool {
+	if len(name) == 0 || len(name) > 255 {
+		return false
+	}
+	for i, c := range name {
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' ||
+			i > 0 && c >= '0' && c <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // CmpAndSwap modifies the value at the given bucket and key (to newValue)
 // only if the existing (current) value matches oldValue.
 func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
@@ -205,6 +278,9 @@ func (db *DB) Update(tx *database.Tx) error {
 
 			// For other operations, get bucket and perform operation
 			b = boltTx.Bucket(q.Bucket)
+			if b == nil {
+				return database.ErrNotFound
+			}
 
 			switch q.Cmd {
 			case database.Get:
@@ -227,7 +303,14 @@ func (db *DB) Update(tx *database.Tx) error {
 					return errors.Wrapf(err, "failed to execute CmpAndSwap on %s/%s", q.Bucket, q.Key)
 				}
 			case database.CmpOrRollback:
-				return errors.Errorf("operation '%s' is not yet implemented", q.Cmd)
+				current := b.Get(q.Key)
+				if q.Value == nil {
+					if current != nil {
+						return database.ErrCompareFailed
+					}
+				} else if current == nil || !bytes.Equal(current, q.Value) {
+					return database.ErrCompareFailed
+				}
 			default:
 				return errors.Errorf("operation '%s' is not supported", q.Cmd)
 			}

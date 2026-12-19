@@ -35,7 +35,7 @@ func TestReserveMTCOrderRealStore(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +176,7 @@ func TestProcessingMTCOrderExpiresInRealStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -242,7 +242,7 @@ func TestReserveMTCOrderSurvivesReopen(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				store.Close()
 				t.Fatal(err)
@@ -278,7 +278,7 @@ func TestReserveMTCOrderSurvivesReopen(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			db, err = New(store)
+			db, err = newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func TestCompleteMTCOrderRealStore(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

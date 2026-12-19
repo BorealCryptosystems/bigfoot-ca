@@ -8,15 +8,12 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
-	"path"
 	"strings"
 	"time"
 
@@ -35,8 +32,14 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 	if source == nil || clientTLS == nil {
 		return mtcOptions{}, errMTCServices
 	}
-	if err := source.Validate(ca.config.Address); err != nil {
+	if err := source.ValidateForDatabase(ca.config.Address,
+		ca.config.DB); err != nil {
 		return mtcOptions{}, err
+	}
+	if isSQLAuthorityStore(ca.config.DB) &&
+		int64(int(source.TransportMaxRequestBytes)) !=
+			source.TransportMaxRequestBytes {
+		return mtcOptions{}, errors.New("MTC SQL request limit exceeds platform int capacity")
 	}
 	caPublic, err := mldsa.NewPublicKey(mldsa.MLDSA44(), source.CAPublic)
 	if err != nil {
@@ -51,13 +54,19 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 		password = []byte(ca.config.Password)
 		defer clear(password)
 	}
-	encodedSigner, err := readMTCFile(source.SigningKey,
-		certificate.DefaultLimits().MaxCertificateBytes)
-	if err != nil {
-		return mtcOptions{}, fmt.Errorf("MTC CA signing key: %w", err)
+	var signer crypto.Signer
+	if len(source.SigningKey) >= len("pkcs11:") &&
+		strings.EqualFold(source.SigningKey[:len("pkcs11:")], "pkcs11:") {
+		signer, err = ca.auth.LoadMTCCosignerFromKMS(source.SigningKey, caPublic)
+	} else {
+		encodedSigner, readErr := readMTCFile(source.SigningKey,
+			certificate.DefaultLimits().MaxCertificateBytes)
+		if readErr != nil {
+			return mtcOptions{}, fmt.Errorf("MTC CA signing key: %w", readErr)
+		}
+		defer clear(encodedSigner)
+		signer, err = ca.auth.LoadMTCCosigner(encodedSigner, caPublic)
 	}
-	defer clear(encodedSigner)
-	signer, err := ca.auth.LoadMTCCosigner(encodedSigner, caPublic)
 	if err != nil {
 		return mtcOptions{}, fmt.Errorf("MTC CA signer: %w", err)
 	}
@@ -117,6 +126,15 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 			return mtcOptions{}, errors.New("MTC CA certificate is invalid")
 		}
 		caDER = block.Bytes
+		issuers := x509.NewCertPool()
+		for _, root := range ca.auth.GetRootCertificates() {
+			issuers.AddCert(root)
+		}
+		if _, err := certificate.ValidateConfiguredMTCIssuer(caDER,
+			source.CAID, caPublic, source.LogNumber, source.MaxEntries,
+			issuers, time.Now()); err != nil {
+			return mtcOptions{}, fmt.Errorf("MTC CA certificate does not match its configured root and log: %w", err)
+		}
 	}
 	var distribution *mtcDistributionOptions
 	if source.Distribution != nil {
@@ -186,6 +204,7 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 		LandmarkInterval:   source.LandmarkInterval.Duration,
 		CompletionInterval: source.CompletionInterval.Duration,
 		MaxRetries:         source.MaxRetries,
+		MaxPayloadBytes:    int(source.TransportMaxRequestBytes),
 		Distribution:       distribution,
 		Public:             public,
 		Lifecycle:          lifecycle,
@@ -195,45 +214,7 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 func hasPublicMTCCAExtension(certificate *x509.Certificate,
 	prefixURL string,
 ) bool {
-	if certificate == nil || prefixURL == "" {
-		return false
-	}
-	for _, extension := range certificate.Extensions {
-		if extension.Id.String() == transport.C2SPPrefixURLOID {
-			if extension.Critical {
-				return false
-			}
-			var sequence asn1.RawValue
-			rest, err := asn1.Unmarshal(extension.Value, &sequence)
-			if err != nil || len(rest) != 0 || sequence.Class != 0 ||
-				sequence.Tag != asn1.TagSequence || !sequence.IsCompound ||
-				len(sequence.Bytes) == 0 {
-				return false
-			}
-			found := false
-			for content := sequence.Bytes; len(content) != 0; {
-				var item asn1.RawValue
-				content, err = asn1.Unmarshal(content, &item)
-				if err != nil || item.Class != 0 || item.Tag != asn1.TagIA5String ||
-					item.IsCompound || len(item.Bytes) == 0 {
-					return false
-				}
-				candidate := string(item.Bytes)
-				parsed, parseErr := url.Parse(candidate)
-				if parseErr != nil || parsed.Scheme != "https" ||
-					parsed.Host == "" || parsed.User != nil ||
-					parsed.RawQuery != "" || parsed.Fragment != "" ||
-					parsed.RawPath != "" || parsed.String() != candidate ||
-					parsed.Path != "" && (path.Clean(parsed.Path) != parsed.Path ||
-						strings.HasSuffix(parsed.Path, "/")) {
-					return false
-				}
-				found = found || candidate == prefixURL
-			}
-			return found
-		}
-	}
-	return false
+	return transport.HasC2SPPrefixURL(certificate, prefixURL)
 }
 
 func loadMTCDistributionOptions(source *config.MTCDistributionConfig,
@@ -302,6 +283,8 @@ func mtcClientTLS(base *tls.Config, roots *x509.CertPool,
 	result.RootCAs = roots
 	result.InsecureSkipVerify = false
 	result.MinVersion = tls.VersionTLS13
+	// Each private RPC verifies the hostname in its own HTTPS URL.
+	result.ServerName = ""
 	result.Certificates = []tls.Certificate{identity}
 	result.GetClientCertificate = nil
 	return result

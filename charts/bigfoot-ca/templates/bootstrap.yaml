@@ -49,6 +49,10 @@ spec:
             value: {{ include "bigfoot-ca.dns" . | quote }}
           - name: CA_ADDRESS
             value: {{ .Values.ca.address | quote }}
+          - name: CA_ACME_ADDRESS
+            value: {{ .Values.ca.acmeAddress | quote }}
+          - name: CA_ACME_PUBLIC_URL
+            value: {{ .Values.ca.acmePublicURL | quote }}
           - name: CA_PROVISIONER
             value: {{ .Values.ca.provisioner.name | quote }}
           - name: CA_URL

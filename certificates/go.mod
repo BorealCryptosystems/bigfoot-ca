@@ -24,6 +24,7 @@ require (
 	github.com/hashicorp/vault/api/auth/aws v0.12.0
 	github.com/hashicorp/vault/api/auth/kubernetes v0.12.0
 	github.com/jackc/pgx/v5 v5.9.2
+	github.com/miekg/dns v1.1.74
 	github.com/newrelic/go-agent/v3 v3.45.0
 	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.25.0

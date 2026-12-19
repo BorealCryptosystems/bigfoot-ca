@@ -94,6 +94,10 @@ func verifyContentType(next nextHTTP) nextHTTP {
 	}
 }
 
+// Standard ACME messages can carry a base64url-encoded 1 MiB CSR. Composite
+// profiles retain their separately configured, potentially lower bound.
+const maxStandardACMEJWSBytes int64 = 4 << 20
+
 // parseJWS is a middleware that parses a request body into a JSONWebSignature struct.
 func parseJWS(next nextHTTP) nextHTTP {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -107,15 +111,16 @@ func parseJWS(next nextHTTP) nextHTTP {
 		if ca != nil {
 			_, compositeSelected = ca.CompositeX509Profile()
 		}
-		var maxBytes int64
+		maxBytes := maxStandardACMEJWSBytes
 		if compositeSelected {
 			maxBytes = ca.MaxCompositeLifecycleBytes()
 		}
 		body, err := readJWSBody(w, r, maxBytes)
 		if err != nil {
 			var maxBytesError *http.MaxBytesError
-			if compositeSelected && errors.As(err, &maxBytesError) {
-				render.Error(w, r, acme.WrapError(acme.ErrorMalformedType, err, "failed to read request body"))
+			if errors.As(err, &maxBytesError) {
+				render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
+					"ACME JWS body exceeds its size limit"))
 			} else {
 				render.Error(w, r, acme.WrapErrorISE(err, "failed to read request body"))
 			}
@@ -132,9 +137,10 @@ func parseJWS(next nextHTTP) nextHTTP {
 }
 
 func readJWSBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
-	if maxBytes > 0 {
-		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	if maxBytes <= 0 {
+		return nil, errors.New("ACME JWS body size limit is unavailable")
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	return io.ReadAll(r.Body)
 }
 
@@ -154,6 +160,15 @@ func readJWSBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte
 //   - “url” (defined in Section 6.4)
 //   - Either “jwk” (JSON Web Key) or “kid” (Key ID) as specified below<Paste>
 func validateJWS(next nextHTTP) nextHTTP {
+	return validateJWSURL(next, false)
+}
+
+// validateJWSForOrders binds the orders page cursor to the protected JWS URL.
+func validateJWSForOrders(next nextHTTP) nextHTTP {
+	return validateJWSURL(next, true)
+}
+
+func validateJWSURL(next nextHTTP, ordersQuery bool) nextHTTP {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		db := acme.MustDatabaseFromContext(ctx)
@@ -237,6 +252,16 @@ func validateJWS(next nextHTTP) nextHTTP {
 			return
 		}
 		reqURL := &url.URL{Scheme: "https", Host: r.Host, Path: r.URL.Path}
+		if r.URL.Fragment != "" || (!ordersQuery &&
+			(r.URL.RawQuery != "" || r.URL.ForceQuery)) {
+			render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
+				"query is not permitted on this ACME resource"))
+			return
+		}
+		if ordersQuery {
+			reqURL.RawQuery = r.URL.RawQuery
+			reqURL.ForceQuery = r.URL.ForceQuery
+		}
 		if jwsURL != reqURL.String() {
 			render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
 				"url header in JWS (%s) does not match request url (%s)", jwsURL, reqURL))

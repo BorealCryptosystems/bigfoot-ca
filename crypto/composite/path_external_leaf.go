@@ -6,9 +6,9 @@ package composite
 import (
 	"crypto/x509"
 	"encoding/asn1"
-)
 
-var mtcCAExtensionOID = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 38}
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc"
+)
 
 // CheckExternallyVerifiedMTCLeafPath applies name, usage, and certificate
 // policy constraints to an MTC leaf whose proof signature was verified by
@@ -55,7 +55,7 @@ func checkExternallyVerifiedMTCLeafPath(leaf *x509.Certificate,
 		extensions := make([]DERExtension, 0, len(certificate.Extensions))
 		for _, extension := range certificate.Extensions {
 			// The caller verified this exact critical extension on the MTC CA.
-			if i == len(ordered)-2 && extension.Id.Equal(mtcCAExtensionOID) {
+			if i == len(ordered)-2 && extension.Id.Equal(mtc.CertificationAuthoritySHA256OID()) {
 				continue
 			}
 			oid, err := asn1.Marshal(extension.Id)

@@ -1,0 +1,79 @@
+# ACME client transport
+
+`ca.NewGenericACMEClient` selects an HTTPS RFC 8555 directory with a caller
+owned account private key. Its configuration requires a positive request
+timeout of at most ten minutes. `RootCAs` is optional; nil uses the system
+trust store. `ClientCertificate` is optional and is presented only when
+explicitly supplied as a matching certificate and signing key. The generic
+transport connects directly and ignores ambient HTTP proxy variables;
+deployments requiring a proxy need a separate transport design.
+
+The directory origin is approved by default. `AllowedOrigins` names at most
+16 additional HTTPS origins. Each entry is an origin without credentials,
+query, fragment or path other than `/`. Resource URLs longer than 2048 bytes,
+unapproved origins, redirects of signed requests and malformed or oversized
+replay nonces are refused. The error does not imply that an earlier ACME
+mutation was rolled back. The caller owns the account key and TLS identity
+and must not mutate them while the client is active.
+Directory and account responses must be UTF-8 `application/json` objects of
+at most 1 MiB, with unique field names and bounded nesting.
+
+`RecoverExistingACMEAccount` sends `onlyReturnExisting` with the current
+private key and selects the returned account only after a well-formed account,
+Location and orders URL have been checked. It does not create an account.
+An existing `deactivated` or `revoked` account can be read for diagnosis;
+the generic client refuses signed mutations and order listing on it.
+
+The `WithContext` constructor and account operation variants use the caller's
+`context.Context` for directory discovery, nonce retrieval, signed POST and
+response reading. A nil or already canceled context is rejected before a
+request. Cancellation while fetching a nonce prevents the signed request;
+cancellation after a signed POST may leave the server mutation committed.
+The caller must preserve a durable uncertain state and reconcile it before
+another mutation. Existing methods use `context.Background()` for callers
+that do not supply a context. The configured HTTP timeout still applies to
+each request. Waiting for another account operation to release its lock is
+cancelable for the `WithContext` operations.
+
+`RegisterGenericACMEAccount` sends one account creation request. The caller
+must persist its account key first. `AgreedTermsURL` must equal the directory's
+advertised terms URL exactly; it is empty when no terms are advertised. The
+optional external account key ID and raw MAC key must be supplied together,
+and are required when the directory advertises EAB. HS256 needs at least
+32 bytes of MAC key; the maximum accepted key is 1024 bytes and the key ID
+is at most 256 printable ASCII bytes. At most ten contact URIs of 512 bytes
+each are accepted. A failed network request may have created the account;
+retry with `onlyReturnExisting` using the same private key instead of
+repeating account creation. After an attempted registration with an uncertain
+result, the same client refuses another registration call until account
+recovery succeeds. A new process must preserve this uncertainty in its own
+durable state before another mutation. The caller owns and protects the MAC
+key. Registration and `onlyReturnExisting` recovery are serialized on one
+client instance; other ACME account mutations must not run concurrently with
+these calls.
+
+`GetAccountOrders` reads RFC 8555 `{"orders":[...]}` responses and follows
+Bigfoot CA `Link: rel="next"` cursor pages. It verifies the page URL before
+the next signed request and returns an error instead of a partial list when
+the traversal is malformed or exceeds 32 pages, 64 entries per page or
+2,048 entries total. The previous bare-array response is not accepted.
+The per-request timeout is selected when constructing the client; the page
+limit bounds the number of requests.
+
+`GetGenericACMEAccount` reads the selected account by POST-as-GET.
+`UpdateGenericACMEAccount` sends only an explicit contact list; an empty,
+non-nil list clears contacts, while nil is refused. It does not send a new
+terms agreement or EAB. The response must confirm the requested contacts.
+`DeactivateGenericACMEAccount` sends only `status=deactivated` and changes
+the selected local account state only after a validated response. A lost or
+malformed response leaves the outcome uncertain for the caller's durable
+state. Contact updates and deactivation require a selected valid account;
+account reading also accepts an inactive account. Account operations are
+serialized on one client instance.
+
+Generic error responses expose a `GenericACMEProblemError` with the problem
+type and HTTP status, without the remote detail in its error text. For
+`userActionRequired`, validated HTTPS terms and instance URLs are available
+for display to a human. They are never opened automatically. Missing or
+malformed links cause an error without either URL. The full generic CLI
+workflow remains under development.

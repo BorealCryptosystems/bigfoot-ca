@@ -39,23 +39,26 @@ type Mirror interface {
 }
 
 type Worker struct {
-	journal      *ledger.Journal
-	view         *cosign.View
+	journal      Log
+	view         SigningView
 	guard        Guard
 	mirror       Mirror
 	caPublic     *mldsa.PublicKey
 	mirrorPublic *mldsa.PublicKey
 	maxBatch     int
+	fenced       *fencedWorker
 	now          func() time.Time
 	mu           sync.Mutex
 	running      atomic.Bool
 }
 
-func New(journal *ledger.Journal, view *cosign.View, guardClient Guard,
+func New(journal Log, view SigningView, guardClient Guard,
 	mirrorClient Mirror, caPublic, mirrorPublic *mldsa.PublicKey,
 	maxBatch int,
 ) (*Worker, error) {
-	if journal == nil || view == nil || guardClient == nil || mirrorClient == nil ||
+	if nilFencedDependency(journal) || journal.FencedCheckpointsReady() ||
+		nilFencedDependency(view) || nilFencedDependency(guardClient) ||
+		nilFencedDependency(mirrorClient) ||
 		caPublic == nil || mirrorPublic == nil ||
 		bytes.Equal(caPublic.Bytes(), mirrorPublic.Bytes()) ||
 		maxBatch <= 0 {
@@ -80,6 +83,9 @@ func sameState(a, b checkpoint.State) bool {
 func (w *Worker) Step(ctx context.Context) (bool, error) {
 	if w == nil || w.running.Load() {
 		return false, ErrDivergent
+	}
+	if w.fenced != nil {
+		return w.stepFenced(ctx)
 	}
 	return w.step(ctx)
 }
@@ -221,7 +227,7 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration, maxRetries int
 	defer ticker.Stop()
 	failures := 0
 	for {
-		_, err := w.step(ctx)
+		_, err := w.stepConfigured(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -239,4 +245,11 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration, maxRetries int
 		case <-ticker.C:
 		}
 	}
+}
+
+func (w *Worker) stepConfigured(ctx context.Context) (bool, error) {
+	if w.fenced != nil {
+		return w.stepFenced(ctx)
+	}
+	return w.step(ctx)
 }

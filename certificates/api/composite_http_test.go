@@ -188,8 +188,10 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			cfg := &config.Config{
 				Root:             []string{rootCertPath},
 				IntermediateCert: issuerCertPath, IntermediateKey: issuerKeyPath,
-				Address: "127.0.0.1:0", DNSNames: []string{"ca.example.invalid"},
-				Password: password,
+				Address: "127.0.0.1:0", ACMEAddress: "127.0.0.1:0",
+				ACMEPublicURL: "https://ca.example.invalid",
+				DNSNames:      []string{"ca.example.invalid"},
+				Password:      password,
 				AuthorityConfig: &config.AuthConfig{
 					X509Profile:                name,
 					CompositeRequestLimitBytes: &compositeRequestLimit,

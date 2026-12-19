@@ -13,5 +13,10 @@ type Version struct {
 
 // Version returns the version information of the server.
 func (a *Authority) Version() Version {
-	return GlobalVersion
+	version := GlobalVersion
+	if a != nil && a.config != nil {
+		version.RequireClientAuthentication = version.RequireClientAuthentication ||
+			a.config.RequireClientCertificate
+	}
+	return version
 }

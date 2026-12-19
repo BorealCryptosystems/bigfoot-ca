@@ -19,7 +19,8 @@ func (v *View) SignSubtree(ctx context.Context, start, end uint64,
 	hash merkle.Hash, proof []merkle.Hash,
 ) (Signature, error) {
 	if v == nil || v.db == nil || v.signer == nil || v.guard == nil ||
-		ctx.Err() != nil || !merkle.ValidSubtree(start, end) ||
+		v.fenced || ctx == nil || ctx.Err() != nil ||
+		!merkle.ValidSubtree(start, end) ||
 		start == end || len(proof) > 63 {
 		return Signature{}, ErrView
 	}

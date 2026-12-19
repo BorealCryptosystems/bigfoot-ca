@@ -43,6 +43,9 @@ func (c *SoftCAS) CreateCompositeCertificate(req *apiv1.CreateCompositeCertifica
 	if c == nil || req == nil || req.Template == nil || req.Lifetime == 0 {
 		return nil, errors.New("invalid composite certificate request")
 	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
+	}
 	request, err := req.CSR.Composite()
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid composite CSR")
@@ -55,6 +58,9 @@ func (c *SoftCAS) CreateCompositeCertificate(req *apiv1.CreateCompositeCertifica
 func (c *SoftCAS) RenewCompositeCertificate(req *apiv1.RenewCompositeCertificateRequest) (*apiv1.RenewCompositeCertificateResponse, error) {
 	if c == nil || req == nil || req.Template == nil || req.Lifetime == 0 {
 		return nil, errors.New("invalid composite renewal request")
+	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
 	}
 	old, err := req.OldCertificate.Composite()
 	if err != nil {
@@ -81,6 +87,9 @@ func (c *SoftCAS) RenewCompositeCertificate(req *apiv1.RenewCompositeCertificate
 }
 
 func (c *SoftCAS) signCompositeCertificate(templateInput *x509.Certificate, subject *composite.PublicKey, profile composite.Profile, lifetime, backdate time.Duration) (*apiv1.CreateCompositeCertificateResponse, error) {
+	if err := rejectReservedNativeSerial(templateInput); err != nil {
+		return nil, err
+	}
 	if c.CompositeSigner == nil || len(c.CompositeCertificateChain) == 0 {
 		return nil, errors.New("composite issuer is not configured")
 	}

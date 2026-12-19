@@ -56,11 +56,11 @@ func TestLoggerFormatsControlOTT(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 			}))
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/sign", http.NoBody))
-			if hook.seen != tt.audit {
-				t.Errorf("OTT in log hook = %t, want %t", hook.seen, tt.audit)
+			if hook.seen {
+				t.Error("raw OTT in log hook")
 			}
-			if got := strings.Contains(output.String(), token); got != tt.audit {
-				t.Errorf("OTT in output = %t, want %t", got, tt.audit)
+			if strings.Contains(output.String(), token) {
+				t.Error("raw OTT in output")
 			}
 			if !strings.Contains(output.String(), "/sign") {
 				t.Error("request path missing from output")
@@ -70,8 +70,8 @@ func TestLoggerFormatsControlOTT(t *testing.T) {
 				if err := json.Unmarshal(output.Bytes(), &record); err != nil {
 					t.Fatal(err)
 				}
-				if got, ok := record["ott"]; ok != tt.audit || (tt.audit && got != token) {
-					t.Errorf("JSON OTT field = %v, present = %t", got, ok)
+				if got, ok := record["ott"]; ok {
+					t.Errorf("JSON raw OTT field = %v", got)
 				}
 			}
 		})

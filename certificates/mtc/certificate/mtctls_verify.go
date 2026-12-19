@@ -85,5 +85,5 @@ func ParseLandmarkGroupID(caID, requested []byte) (uint64, uint64, bool) {
 		return 0, 0, false
 	}
 	landmarkNumber, err := strconv.ParseUint(components[1], 10, 64)
-	return logNumber, landmarkNumber, err == nil
+	return logNumber, landmarkNumber, err == nil && landmarkNumber != 0
 }

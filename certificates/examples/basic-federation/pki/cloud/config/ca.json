@@ -4,6 +4,8 @@
    "crt": "pki/cloud/certs/intermediate_ca.crt",
    "key": "pki/cloud/secrets/intermediate_ca_key",
    "address": ":1443",
+    "acmeAddress": ":1444",
+    "acmePublicURL": "https://localhost:1444",
    "dnsNames": [
       "localhost"
    ],

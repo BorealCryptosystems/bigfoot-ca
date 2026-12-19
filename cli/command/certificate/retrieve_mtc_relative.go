@@ -158,8 +158,9 @@ func prepareRelativeMTCReader(ctx *cli.Context, state *truststate.Store,
 func retrieveRelativeMTCBundle(client *ca.ACMEClient, primary ca.MTCBundle,
 	limit int64, reader *relativeMTCReader, outputPath string,
 ) error {
-	if primary.AlternateURL == "" {
-		return errors.New("MTC order has no landmark-relative alternative")
+	alternateURL, err := soleMTCAlternateURL(primary)
+	if err != nil {
+		return err
 	}
 	primaryDER, err := decodeMTCBundle(primary.PEM, reader.trust)
 	if err != nil {
@@ -170,7 +171,7 @@ func retrieveRelativeMTCBundle(client *ca.ACMEClient, primary ca.MTCBundle,
 	if err != nil {
 		return fmt.Errorf("invalid standalone MTC proof: %w", err)
 	}
-	alternative, err := client.FetchMTCBundle(primary.AlternateURL, limit)
+	alternative, err := client.FetchMTCBundle(alternateURL, limit)
 	if err != nil {
 		return fmt.Errorf("retrieve landmark-relative MTC certificate: %w", err)
 	}

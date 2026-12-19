@@ -4,9 +4,14 @@
 package db
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 
 	badgerV1 "github.com/smallstep/nosql/badger/v1"
 	badgerV2 "github.com/smallstep/nosql/badger/v2"
@@ -30,9 +35,60 @@ type persistedCRL struct {
 	Writer string `json:"writer,omitempty"`
 }
 
+// ReadMTCCRLForGeneration obtains the previous CRL number even when a newer
+// revocation makes its contents unfit for public distribution. The caller may
+// use it only to construct the next CRL, never to answer a validation request.
+func (db *DB) ReadMTCCRLForGeneration() (*CertificateRevocationListInfo, error) {
+	stored, _, err := db.readOwnedCRL()
+	if err != nil {
+		return nil, err
+	}
+	return &stored.CertificateRevocationListInfo, nil
+}
+
+func (db *DB) verifyMTCSQLCRLFreshness(stored *persistedCRL) error {
+	if db == nil || stored == nil {
+		return errInvalidCRLRecord
+	}
+	controller := db.mtcSQLContinuity.Load()
+	if controller == nil {
+		if db.SQLSchemaValidationOnly() || db.authorityFence.Load() != nil {
+			return errors.New("MTC SQL CRL continuity is unavailable")
+		}
+		return nil
+	}
+	wire, err := db.GetBounded(controller.bucket, controller.key,
+		maxMTCSQLContinuityRowBytes)
+	if err != nil {
+		return errors.New("MTC SQL CRL continuity row is unavailable")
+	}
+	var current ledger.SQLContinuityState
+	if json.Unmarshal(wire, &current) != nil {
+		return errors.New("MTC SQL CRL continuity row is invalid")
+	}
+	canonical, err := ledger.SQLContinuityWire(current)
+	if err != nil || !bytes.Equal(wire, canonical) {
+		return errors.New("MTC SQL CRL continuity version is unsupported")
+	}
+	if stored.Writer != mtcCRLWriterPrefix+controller.origin ||
+		stored.Number != current.CRLNumber ||
+		sha256.Sum256(stored.DER) != current.CRLDigest ||
+		current.CRLRevocationDigest != current.RevocationDigest {
+		return errors.New("MTC SQL CRL does not cover current revocations")
+	}
+	now, err := db.ServerNow(context.Background())
+	if err != nil || now.IsZero() || !stored.ExpiresAt.After(now) {
+		return errors.New("MTC SQL CRL has expired or SQL clock is unavailable")
+	}
+	return nil
+}
+
 func (db *DB) readOwnedCRL() (*persistedCRL, []byte, error) {
 	if db == nil || db.DB == nil {
 		return nil, nil, errInvalidCRLRecord
+	}
+	if db.authorityFence.Load() != nil {
+		return db.readMTCSQLCRL()
 	}
 	raw, err := db.Get(crlTable, crlKey)
 	if err != nil {
@@ -71,14 +127,68 @@ func (db *DB) StoreMTCCRL(info *CertificateRevocationListInfo,
 	if !db.qualifiedCRLOwnership() {
 		return ErrNotImplemented
 	}
-	if continuity := db.mtcSQLContinuity.Load(); continuity != nil {
-		return db.storeMTCCRLWithSQLContinuity(continuity, info,
-			mtcCRLWriterPrefix+origin)
+	if db.mtcSQLContinuity.Load() != nil {
+		return errors.New("MTC SQL CRL requires a revocation snapshot")
 	}
 	if db.authorityFence.Load() != nil {
 		return errors.New("MTC SQL CRL continuity is unavailable")
 	}
 	return db.storeOwnedCRL(info, mtcCRLWriterPrefix+origin)
+}
+
+// MTCCRLRevocationSnapshot returns the full revocation-set digest before CRL
+// construction. A SQL CRL writer must pass it back to the atomic store so a
+// concurrent revocation cannot be omitted from a newly published CRL.
+func (db *DB) MTCCRLRevocationSnapshot(ctx context.Context) (
+	[sha256.Size]byte, bool, error,
+) {
+	if db == nil || ctx == nil || ctx.Err() != nil {
+		return [sha256.Size]byte{}, false, errInvalidCRLRecord
+	}
+	controller := db.mtcSQLContinuity.Load()
+	if controller == nil {
+		if db.authorityFence.Load() != nil {
+			return [sha256.Size]byte{}, false,
+				errors.New("MTC SQL CRL continuity is unavailable")
+		}
+		return [sha256.Size]byte{}, false, nil
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if !controller.ready || db.AuthorityFenceHealth() != nil {
+		return [sha256.Size]byte{}, true,
+			errors.New("MTC SQL CRL owner is unavailable")
+	}
+	actual, err := db.mtcRevocationDigestContext(ctx, nil, nil)
+	if err != nil {
+		return [sha256.Size]byte{}, true, err
+	}
+	if actual != controller.state.RevocationDigest {
+		controller.ready = false
+		return [sha256.Size]byte{}, true,
+			errors.New("MTC SQL revocation snapshot differs from continuity")
+	}
+	return actual, true, nil
+}
+
+// StoreMTCCRLWithSnapshot commits the signed CRL only if the revocation set
+// has not changed since it was assembled. It has no fallback to an unguarded
+// SQL write or an older CRL.
+func (db *DB) StoreMTCCRLWithSnapshot(
+	ctx context.Context, info *CertificateRevocationListInfo, origin string,
+	snapshot [sha256.Size]byte,
+) error {
+	if db == nil || ctx == nil || ctx.Err() != nil ||
+		origin == "" || strings.Contains(origin, ":") ||
+		!db.qualifiedCRLOwnership() {
+		return errInvalidCRLRecord
+	}
+	controller := db.mtcSQLContinuity.Load()
+	if controller == nil {
+		return errors.New("MTC SQL CRL continuity is unavailable")
+	}
+	return db.storeMTCCRLWithSQLContinuity(ctx, controller, info,
+		mtcCRLWriterPrefix+origin, snapshot)
 }
 
 func (db *DB) qualifiedCRLOwnership() bool {

@@ -76,22 +76,35 @@ func (trust Trust) validate() error {
 	if !standaloneAvailable {
 		return ErrToolchainUnavailable
 	}
+	if trust.CAPublic == nil || trust.MirrorPublic == nil ||
+		bytes.Equal(trust.CAPublic.Bytes(), trust.MirrorPublic.Bytes()) ||
+		trust.MirrorPublic.Parameters().String() != "ML-DSA-44" {
+		return ErrCertificate
+	}
+	if _, err := Name(trust.MirrorID); err != nil ||
+		bytes.Equal(trust.CAID, trust.MirrorID) {
+		return ErrCertificate
+	}
+	return trust.validateBase()
+}
+
+// validateBase checks the certificate and revocation inputs independently of
+// any particular cosigner topology. The public Trust API remains the strict
+// Bigfoot CA-and-mirror profile through validate above.
+func (trust Trust) validateBase() error {
+	if !standaloneAvailable {
+		return ErrToolchainUnavailable
+	}
 	if !trust.Limits.valid() || trust.LogNumber == 0 ||
 		(trust.Mode != TrustDirectKey && trust.Mode != TrustPKIX) ||
-		trust.CAPublic == nil || trust.MirrorPublic == nil ||
-		bytes.Equal(trust.CAPublic.Bytes(), trust.MirrorPublic.Bytes()) ||
+		trust.CAPublic == nil ||
 		trust.CAPublic.Parameters().String() != "ML-DSA-44" ||
-		trust.MirrorPublic.Parameters().String() != "ML-DSA-44" ||
 		trust.Now.IsZero() || trust.Revocation == RevocationUnspecified ||
 		trust.Revocation > RevocationCRLRequired {
 		return ErrCertificate
 	}
 	if _, err := Name(trust.CAID); err != nil {
 		return err
-	}
-	if _, err := Name(trust.MirrorID); err != nil ||
-		bytes.Equal(trust.CAID, trust.MirrorID) {
-		return ErrCertificate
 	}
 	if trust.Revocation == RevocationCRLRequired && len(trust.CRLDER) == 0 ||
 		trust.Revocation == RevocationByPolicyNotRequired && len(trust.CRLDER) != 0 {
@@ -260,21 +273,34 @@ func permitsUsage(usages []x509.ExtKeyUsage, purpose x509.ExtKeyUsage) bool {
 }
 
 func validDirectCRL(leaf *x509.Certificate, issuer []byte, trust Trust) bool {
-	if len(trust.CRLDER) > trust.MaxCRLBytes {
+	list := validDirectCRLPolicy(issuer, trust)
+	if list == nil {
 		return false
+	}
+	for _, revoked := range list.RevokedCertificateEntries {
+		if revoked.SerialNumber.Cmp(leaf.SerialNumber) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validDirectCRLPolicy(issuer []byte, trust Trust) *x509.RevocationList {
+	if len(trust.CRLDER) > trust.MaxCRLBytes {
+		return nil
 	}
 	if composite.ValidateDER(trust.CRLDER, composite.DERLimits{
 		MaxBytes:    trust.MaxCRLBytes,
 		MaxDepth:    trust.Limits.MaxASN1Depth,
 		MaxElements: trust.Limits.MaxASN1Elements,
 	}) != nil {
-		return false
+		return nil
 	}
 	list, err := x509.ParseRevocationList(trust.CRLDER)
 	if err != nil || !bytes.Equal(list.RawIssuer, issuer) ||
 		list.ThisUpdate.After(trust.Now) || !list.NextUpdate.After(trust.Now) ||
 		len(list.RevokedCertificateEntries) > trust.MaxCRLEntries {
-		return false
+		return nil
 	}
 	for _, extension := range list.Extensions {
 		if extension.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 28}) ||
@@ -283,23 +309,20 @@ func validDirectCRL(leaf *x509.Certificate, issuer []byte, trust Trust) bool {
 			extension.Critical &&
 				!extension.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 20}) &&
 				!extension.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 35}) {
-			return false
+			return nil
 		}
 	}
 	if !checkCRLSignature(list, trust.CAPublic) {
-		return false
+		return nil
 	}
 	for _, revoked := range list.RevokedCertificateEntries {
 		for _, extension := range revoked.Extensions {
 			if extension.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 29}) ||
 				extension.Critical &&
 					!extension.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 21}) {
-				return false
+				return nil
 			}
 		}
-		if revoked.SerialNumber.Cmp(leaf.SerialNumber) == 0 {
-			return false
-		}
 	}
-	return true
+	return list
 }

@@ -31,7 +31,7 @@ func TestPoPDeactivationBatchCapacity(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +135,7 @@ func TestPoPDeactivationBatchCapacity(t *testing.T) {
 				})
 			}
 			put(popAccountActiveTable, "account", refs)
-			index, err := db.buildPoPCapacityIndex(orders)
+			index, err := db.buildPoPCapacityIndex(orders, 32<<10)
 			if err != nil {
 				t.Fatal(err)
 			}

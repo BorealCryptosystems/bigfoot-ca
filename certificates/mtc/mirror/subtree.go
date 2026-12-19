@@ -19,6 +19,14 @@ func (r *Replica) SignSubtree(reference checkpoint.State,
 	referenceSignature cosign.Signature, start, end uint64,
 	subtree merkle.Hash, proof []merkle.Hash,
 ) (cosign.Signature, error) {
+	return r.signSubtree(reference, referenceSignature, start, end,
+		subtree, proof, false)
+}
+
+func (r *Replica) signSubtree(reference checkpoint.State,
+	referenceSignature cosign.Signature, start, end uint64,
+	subtree merkle.Hash, proof []merkle.Hash, fenced bool,
+) (cosign.Signature, error) {
 	if r == nil || r.state == nil || r.log == nil || r.signer == nil ||
 		reference.Origin != r.origin || reference.Validate() != nil ||
 		!merkle.ValidSubtree(start, end) || start == end ||
@@ -37,6 +45,9 @@ func (r *Replica) SignSubtree(reference checkpoint.State,
 		return cosign.Signature{}, ErrReplica
 	}
 	err = r.state.View(func(tx *bbolt.Tx) error {
+		if !mirrorModeAllows(tx.Bucket(metaBucket), fenced) {
+			return ErrReplica
+		}
 		key := sizeKey(reference.Size)
 		if !bytes.Equal(tx.Bucket(checkpointsBucket).Get(key[:]), reference.Root[:]) {
 			return ErrReplica

@@ -20,9 +20,9 @@ const MaxPoPActiveOrders = 256
 // of the SQL driver's own bounded transaction retries.
 const MaxPoPSQLConflictRetries = 16
 
-// PoPOrderWriteBudgetBytes bounds the aggregate serialized order records in
-// an account deactivation. A batch twice this size was exercised on all
-// qualified stores; the drivers' transaction limits are tested separately.
+// PoPOrderWriteBudgetBytes bounds the product of active orders per account
+// and the configured maximum v3 core size. State, index and proof records
+// have separate limits and are not included in this product.
 const PoPOrderWriteBudgetBytes = 4 << 20
 
 // ACMEPoPConfig explicitly enables the experimental ML-KEM PoP-01 path.

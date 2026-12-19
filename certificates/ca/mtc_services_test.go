@@ -173,7 +173,14 @@ func TestCAAttachesMTCBeforeServing(t *testing.T) {
 		t.Fatalf("MTC issuance became active before service startup: %v", err)
 	}
 	originalAuthority := ca.auth
-	if err := ca.Reload(); err == nil || ca.auth != originalAuthority {
+	configFile := filepath.Join(dir, "reload-ca.json")
+	if err := cfg.Save(configFile); err != nil {
+		t.Fatal(err)
+	}
+	ca.opts.configFile = configFile
+	if err := ca.Reload(); err == nil ||
+		!strings.Contains(err.Error(), "MTC authority reload requires a full CA restart") ||
+		ca.auth != originalAuthority {
 		t.Fatalf("MTC reload changed the active authority: %v", err)
 	}
 	if err := ca.Stop(); err != nil {

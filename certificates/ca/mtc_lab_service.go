@@ -16,6 +16,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -23,6 +25,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
+	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/pkcs11"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/uri"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -32,6 +39,7 @@ type mtcLabService struct {
 	publicServer       *http.Server
 	publicListener     net.Listener
 	publicDistribution *transport.PublicMirrorDistribution
+	fencedPublic       bool
 	promotionInterval  time.Duration
 	closeStore         func() error
 	shutdown           time.Duration
@@ -76,7 +84,7 @@ func (service *mtcLabService) run(ctx context.Context) error {
 	promotionDone := make(chan struct{})
 	go func() {
 		defer close(promotionDone)
-		if service.publicDistribution == nil {
+		if service.publicDistribution == nil || service.fencedPublic {
 			return
 		}
 		ticker := time.NewTicker(service.promotionInterval)
@@ -190,6 +198,9 @@ func openMTCLabService(cfg mtcLabConfig,
 	var handler http.Handler
 	var closeStore func() error
 	var publicReplica *mirror.Replica
+	var publicServer *http.Server
+	var publicListener net.Listener
+	var publicDistribution *transport.PublicMirrorDistribution
 	switch cfg.Role {
 	case "guard":
 		store, openErr := guard.Open(cfg.GuardPath, valid.origin,
@@ -198,10 +209,17 @@ func openMTCLabService(cfg mtcLabConfig,
 			return nil, openErr
 		}
 		closeStore = store.Close
-		handler, err = transport.NewGuardHandler(store, roles, valid.limits)
+		if cfg.FencedProtocol {
+			handler, err = transport.NewFencedGuardHandler(store, roles,
+				valid.limits)
+		} else {
+			handler, err = transport.NewGuardHandler(store, roles,
+				valid.limits)
+		}
 	case "mirror":
 		var signer *cosign.Signer
-		signer, err = mtcLabMirrorSigner(cfg.MirrorSigningKey,
+		var closeSigner func() error
+		signer, closeSigner, err = mtcLabMirrorSigner(cfg.MirrorSigningKey,
 			password, valid.mirrorName, valid.mirrorPublic)
 		if err != nil {
 			return nil, err
@@ -211,21 +229,50 @@ func openMTCLabService(cfg mtcLabConfig,
 			cfg.MirrorStatePath, valid.origin, valid.caName,
 			valid.caPublic, signer, cfg.MaxEntries, cfg.MaxBatch)
 		if err != nil {
+			if closeSigner != nil {
+				err = errors.Join(err, closeSigner())
+			}
 			return nil, err
 		}
-		closeStore = replica.Close
+		closeStore = func() error {
+			storeErr := replica.Close()
+			if closeSigner != nil {
+				return errors.Join(storeErr, closeSigner())
+			}
+			return storeErr
+		}
 		publicReplica = replica
-		handler, err = transport.NewMirrorHandler(replica, roles,
-			valid.limits)
+		if cfg.FencedProtocol {
+			if cfg.Public != nil {
+				publicServer, publicListener, publicDistribution, err =
+					openPublicMirrorService(cfg.Public, valid.public,
+						replica, password)
+				if err != nil {
+					return nil, errors.Join(err, closeStore())
+				}
+				handler, err = transport.NewFencedMirrorHandler(replica,
+					roles, valid.limits, publicDistribution)
+			} else {
+				handler, err = transport.NewFencedMirrorHandler(replica,
+					roles, valid.limits)
+			}
+		} else {
+			handler, err = transport.NewMirrorHandler(replica, roles,
+				valid.limits)
+		}
 	}
 	if err != nil {
-		_ = closeStore()
-		return nil, err
+		if publicListener != nil {
+			err = errors.Join(err, publicListener.Close())
+		}
+		return nil, errors.Join(err, closeStore())
 	}
 	listener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
-		_ = closeStore()
-		return nil, err
+		if publicListener != nil {
+			err = errors.Join(err, publicListener.Close())
+		}
+		return nil, errors.Join(err, closeStore())
 	}
 	server := &http.Server{
 		Handler:           handler,
@@ -241,23 +288,25 @@ func openMTCLabService(cfg mtcLabConfig,
 		},
 	}
 	service := &mtcLabService{
-		server:     server,
-		listener:   listener,
-		closeStore: closeStore,
-		shutdown:   valid.shutdown,
+		server:       server,
+		listener:     listener,
+		closeStore:   closeStore,
+		shutdown:     valid.shutdown,
+		fencedPublic: cfg.FencedProtocol && cfg.Public != nil,
 	}
 	if cfg.Public != nil {
-		publicServer, publicListener, distribution, publicErr :=
-			openPublicMirrorService(cfg.Public, valid.public,
-				publicReplica, password)
-		if publicErr != nil {
-			_ = listener.Close()
-			_ = closeStore()
-			return nil, publicErr
+		if publicDistribution == nil {
+			var publicErr error
+			publicServer, publicListener, publicDistribution, publicErr =
+				openPublicMirrorService(cfg.Public, valid.public,
+					publicReplica, password)
+			if publicErr != nil {
+				return nil, errors.Join(publicErr, listener.Close(), closeStore())
+			}
 		}
 		service.publicServer = publicServer
 		service.publicListener = publicListener
-		service.publicDistribution = distribution
+		service.publicDistribution = publicDistribution
 		service.promotionInterval = valid.public.interval
 	}
 	return service, nil
@@ -326,24 +375,65 @@ func mtcLabServerUsage(cert *x509.Certificate) bool {
 
 func mtcLabMirrorSigner(path string, password []byte, name string,
 	expected crypto.PublicKey,
-) (*cosign.Signer, error) {
+) (*cosign.Signer, func() error, error) {
+	if len(path) >= len("pkcs11:") &&
+		strings.EqualFold(path[:len("pkcs11:")], "pkcs11:") {
+		public, ok := expected.(*mldsa.PublicKey)
+		if !ok || public == nil || public.Parameters().String() != "ML-DSA-44" {
+			return nil, nil, errors.New("MTC mirror requires an ML-DSA-44 public key")
+		}
+		parsed, err := uri.ParseWithScheme(string(kmsapi.PKCS11), path)
+		if err != nil || parsed.Has("pin-value") ||
+			!filepath.IsAbs(parsed.Get("pin-source")) ||
+			!filepath.IsAbs(parsed.Get("module-path")) ||
+			parsed.Get("module-sha256") == "" ||
+			len(parsed.GetEncoded("id")) == 0 || parsed.Get("object") == "" {
+			return nil, nil, errors.New("MTC mirror PKCS #11 URI requires an absolute PIN source, pinned module, ID and label")
+		}
+		if timeout, timeoutErr := time.ParseDuration(parsed.Get("sign-timeout")); timeoutErr != nil || timeout <= 0 {
+			return nil, nil, errors.New("MTC mirror PKCS #11 URI requires a positive sign-timeout")
+		}
+		manager, err := pkcs11.New(context.Background(), kmsapi.Options{URI: path})
+		if err != nil {
+			return nil, nil, err
+		}
+		closeManager := func() error {
+			if err := manager.Close(); err != nil {
+				return errors.New("MTC mirror PKCS #11 close failed")
+			}
+			return nil
+		}
+		signer, err := kms.CreateSignerForPublicKey(manager,
+			&kmsapi.CreateSignerRequest{
+				SigningKey: path, SignatureProfile: "ML-DSA-44",
+			}, public)
+		if err != nil {
+			return nil, nil, errors.Join(err, closeManager())
+		}
+		cosigner, err := cosign.NewSigner(name, signer)
+		if err != nil {
+			return nil, nil, errors.Join(err, closeManager())
+		}
+		return cosigner, closeManager, nil
+	}
 	encoded, err := readMTCFile(path, 4<<20)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer clear(encoded)
 	block, rest := pem.Decode(encoded)
 	if block == nil || block.Type != "ENCRYPTED PRIVATE KEY" ||
 		len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("MTC mirror key must be encrypted PKCS#8")
+		return nil, nil, errors.New("MTC mirror key must be encrypted PKCS#8")
 	}
 	key, err := pemutil.ParseKey(encoded, pemutil.WithPassword(password))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	signer, ok := key.(crypto.Signer)
 	if !ok || keyutil.VerifyPair(expected, signer) != nil {
-		return nil, errors.New("MTC mirror signing key differs from its public key")
+		return nil, nil, errors.New("MTC mirror signing key differs from its public key")
 	}
-	return cosign.NewSigner(name, signer)
+	cosigner, err := cosign.NewSigner(name, signer)
+	return cosigner, nil, err
 }

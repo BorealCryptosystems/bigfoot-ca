@@ -1,5 +1,53 @@
 # Merkle Tree Certificate verification
 
+## Offline MTC CA intermediate
+
+`bigfoot ca init --mtc-ca-certificate` creates one public MTC CA
+intermediate without starting a CA or generating a key. Supply an existing
+self-signed PKIX root certificate and matching signing key, plus the PEM
+ML-DSA-44 public key of the already configured MTC cosigner. The root key
+signs the certificate; the MTC cosigner key is never used to sign its
+TBSCertificate. The CA startup and PKIX validator reject a chain in which
+any certificate signs a TBSCertificate with the cosigner key, including a
+certificate made by another tool.
+At startup, this refusal identifies reuse of the cosigner key in the PKIX
+certificate path; other chain failures retain the general invalid-certificate
+error.
+
+```sh
+bigfoot ca init --mtc-ca-certificate mtc-ca.pem \
+  --root root.pem --key root-key.pem \
+  --mtc-ca-public mtc-cosigner-public.pem \
+  --mtc-ca-id <base64-ca-id> --mtc-log-number 1 \
+  --mtc-max-entries 281474976710655 \
+  --mtc-prefix-url https://ca.example.test/mtc \
+  --mtc-not-before 2027-01-01T00:00:00Z \
+  --mtc-not-after 2028-01-01T00:00:00Z
+```
+
+`--mtc-ca-id` is the standard Base64 encoding of the DER RELATIVE-OID
+contents used in the MTC configuration, not a display name. Repeat
+`--mtc-prefix-url` for additional canonical HTTPS CA prefixes; the command
+accepts 1–16 URLs of at most 2048 bytes each. The log number is 1–65535 and
+the capacity is 1–(2^48−1) entries. The critical draft-09 `id-pe 38` extension
+authorizes exactly `[N·2^48, N·2^48+maxEntries-1]`. The noncritical C2SP
+mtc-tlog v0.2.0 extension contains the supplied prefixes. The subject key
+identifier is the binary CA ID, as recommended by draft-09 §5.5. Both RFC3339
+validity times must fit within the root certificate validity. Use
+`--key-password-file` when the root key is encrypted; it is refused for a
+plaintext key. The root must have a subject key identifier so the
+intermediate can carry an authority key identifier. The output path must
+not exist; the command writes only one PEM `CERTIFICATE` and refuses
+incompatible `ca init` options. Keep the root signing key in its offline
+custody domain. The configured CA startup verifies the intermediate against
+its root trust, CA ID, cosigner key, exact log capacity and public prefix.
+The output file is synchronized before it is linked into place. The parent
+directory is not synchronized by this command, so a crash immediately after
+success can still require verifying or recreating the file.
+An existing certificate whose capability covers a different serial range
+must be replaced with one signed by the configured root before enabling
+this configuration; the command does not rewrite or reissue certificates.
+
 `bigfoot certificate verify-mtc` verifies a standalone Merkle Tree Certificate
 using the independent validator in the certificates module. It never falls
 back to the ordinary X.509 path verifier. This command verifies standalone
@@ -89,9 +137,10 @@ bigfoot certificate retrieve-mtc <directory-url> <account-url> \
   --max-tile-requests <count>
 ```
 
-The CLI verifies the primary standalone certificate, follows only its
-same-origin ACME alternate link, compares the serial and exact TBS, then
-verifies the relative proof and the advertised landmark properties against
+The CLI verifies the primary standalone certificate and requires exactly one
+validated same-origin ACME alternate link. A malformed `Link` header or
+multiple alternatives refuse selection. It compares the serial and exact TBS,
+then verifies the relative proof and the advertised landmark properties against
 an authenticated subtree. A `202` response, missing link, mismatched
 properties, inaccessible distributor or failed trust check leaves no output
 file. The distributor requires mTLS. The client key is read from the
@@ -107,6 +156,20 @@ key file must contain its signing key. An encrypted key can use
 and key match before opening the account, then binds a fresh JWS to the
 account, order, provisioner, CA identity, operation and CSR. The server
 independently checks revocation, proof freshness, authorization and replay.
+
+When the ACME directory advertises `renewalInfo`, `issue-mtc` reads the
+suggested renewal window for an unexpired verified previous certificate before
+creating the order. It prints the window, the next suggested check interval
+and a validated HTTPS explanation URL when the server supplies one,
+then sets `newOrder.replaces` to that certificate's ARI identifier. If the
+previous certificate is expired, it skips the ARI GET but still sends
+`replaces`; the CA decides whether that renewal is allowed. The window is
+advisory for this manual command: an operator may proceed outside it for an
+urgent renewal or rekey. If the ARI lookup fails, the command warns and
+continues with the canonical `replaces` identifier. It still refuses any order
+response that omits or changes the requested identifier. If the directory
+does not advertise ARI, the command continues without `replaces` and refuses
+an unexpected identifier in an order response.
 
 The previous representation defaults to `standalone`. For
 `--representation landmark-relative`, supply the same trust-state,

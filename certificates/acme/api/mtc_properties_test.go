@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
@@ -85,5 +86,13 @@ func TestGetCertificateKeepsClassicResponseWithPropertiesAccept(t *testing.T) {
 		response.Header().Get("Content-Type") != "application/pem-certificate-chain" {
 		t.Fatalf("classic response changed: %d, %q", response.Code,
 			response.Header().Get("Content-Type"))
+	}
+	if links := response.Header().Values("Link"); len(links) != 0 {
+		t.Fatalf("classic response advertises MTC alternatives: %q", links)
+	}
+	returned, trailing := pem.Decode(response.Body.Bytes())
+	if returned == nil || returned.Type != "CERTIFICATE" ||
+		!bytes.Equal(returned.Bytes, leaf.Raw) || len(trailing) != 0 {
+		t.Fatal("classic response contains MTC properties or changed certificate bytes")
 	}
 }

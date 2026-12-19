@@ -1,0 +1,296 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package nosql
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
+)
+
+const maxReplacementAuthorizations = acme.MaxOrderIdentifiers
+const maxReplacementTransactionBytes = 1 << 20
+const maxReplacementChallengesPerAuthorization = 8
+const maxReplacementFieldBytes = 4096
+
+// CreateOrderReplacing writes the order, authorizations, challenges and
+// predecessor reservation together. The caller must validate replacesID.
+func (db *DB) CreateOrderReplacing(ctx context.Context, order *acme.Order,
+	authorizations []*acme.Authorization, replacesID string,
+) error {
+	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+		order == nil || order.ID != "" || order.AccountID == "" ||
+		order.ProvisionerID == "" || order.Replaces != replacesID ||
+		order.PoP != nil || order.MTC != nil || order.MTCLifecycle != nil ||
+		order.Status != acme.StatusPending ||
+		len(replacesID) == 0 || len(replacesID) > 512 ||
+		len(authorizations) == 0 ||
+		len(authorizations) != len(order.Identifiers) ||
+		len(authorizations) > maxReplacementAuthorizations {
+		return acme.NewError(acme.ErrorMalformedType,
+			"invalid ACME replacement order")
+	}
+	for i, authorization := range authorizations {
+		if authorization == nil || authorization.ID != "" ||
+			authorization.AccountID != order.AccountID ||
+			authorization.Status != acme.StatusPending ||
+			!matchesPoPOrderIdentifier(order.Identifiers[i], authorization) ||
+			len(order.Identifiers[i].Value) > maxReplacementFieldBytes ||
+			len(authorization.Token) > maxReplacementFieldBytes ||
+			len(authorization.Fingerprint) > maxReplacementFieldBytes ||
+			len(authorization.Challenges) == 0 ||
+			len(authorization.Challenges) > maxReplacementChallengesPerAuthorization {
+			return acme.NewError(acme.ErrorMalformedType,
+				"invalid replacement authorization")
+		}
+		for _, challenge := range authorization.Challenges {
+			if challenge == nil || challenge.ID != "" ||
+				challenge.AccountID != order.AccountID ||
+				challenge.Status != acme.StatusPending ||
+				len(challenge.Token) > maxReplacementFieldBytes ||
+				len(challenge.Value) > maxReplacementFieldBytes ||
+				len(challenge.Target) > maxReplacementFieldBytes ||
+				challenge.Type == acme.POP01 {
+				return acme.NewError(acme.ErrorMalformedType,
+					"invalid replacement challenge")
+			}
+		}
+	}
+	if err := assignPoPIDs(order, authorizations); err != nil {
+		return err
+	}
+	order.AuthorizationIDs = make([]string, len(authorizations))
+	for i, authorization := range authorizations {
+		order.AuthorizationIDs[i] = authorization.ID
+	}
+	for attempt := 0; attempt < 16; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		createdAt, err := db.orderNow(ctx)
+		if err != nil {
+			return err
+		}
+		if !createdAt.Before(order.ExpiresAt) {
+			return acme.NewError(acme.ErrorMalformedType,
+				"replacement order has expired")
+		}
+		if err := db.replacementOccupied(ctx, replacesID); err != nil {
+			return err
+		}
+		tx, err := db.prepareReplacementOrderTx(order,
+			authorizations, replacesID, createdAt)
+		if err != nil {
+			return err
+		}
+		if err := db.db.Update(tx); err == nil {
+			return nil
+		} else if errors.Is(err, database.ErrTimeConditionFailed) {
+			// An expiry or quota assertion refused before COMMIT.
+			// Recheck expiry, then rebuild this same order for a new window.
+			current, clockErr := db.orderNow(ctx)
+			if clockErr != nil {
+				return clockErr
+			}
+			if !current.Before(order.ExpiresAt) {
+				return acme.NewError(acme.ErrorMalformedType,
+					"replacement order has expired")
+			}
+			if attempt == 15 {
+				return fmt.Errorf("replacement order rate window kept changing: %w", err)
+			}
+			continue
+		} else if !errors.Is(err, database.ErrCompareFailed) {
+			return fmt.Errorf("replacement order outcome is uncertain: %w", err)
+		}
+		if err := db.replacementOccupied(ctx, replacesID); err != nil {
+			return err
+		}
+		if _, err := db.orderV3Active(); err != nil {
+			return err
+		}
+		getter, ok := db.db.(boundedPointGetter)
+		if !ok {
+			return errors.New("bounded replacement order read is unavailable")
+		}
+		if _, err := getter.GetBounded(orderCoreV3Table,
+			[]byte(order.ID), maxOrderV3CoreBytes); err == nil {
+			return errors.New("replacement order identifier is occupied")
+		} else if !nosql.IsErrNotFound(err) {
+			return fmt.Errorf("inspect replacement order: %w", err)
+		}
+	}
+	return errors.New("replacement order index remained contended")
+}
+
+func (db *DB) prepareReplacementOrderTx(order *acme.Order,
+	authorizations []*acme.Authorization, replacesID string,
+	createdAt time.Time,
+) (*database.Tx, error) {
+	if createdAt.IsZero() || !createdAt.Before(order.ExpiresAt) {
+		return nil, errors.New("invalid replacement creation time")
+	}
+	accountKey := []byte(order.AccountID)
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return nil, errors.New("bounded replacement account read is unavailable")
+	}
+	accountRaw, err := getter.GetBounded(accountTable, accountKey,
+		maxClassicSQLAccountRecordBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read replacement account: %w", err)
+	}
+	var account dbAccount
+	if json.Unmarshal(accountRaw, &account) != nil ||
+		account.ID != order.AccountID ||
+		account.ProvisionerID != order.ProvisionerID ||
+		account.Status != acme.StatusValid {
+		return nil, acme.ErrAccountKeyInactive
+	}
+	if _, err := db.orderV3Active(); err != nil {
+		return nil, err
+	}
+	orderRow := &dbOrder{
+		ID: order.ID, AccountID: order.AccountID,
+		ProvisionerID: order.ProvisionerID, Identifiers: order.Identifiers,
+		AuthorizationIDs: order.AuthorizationIDs, Status: order.Status,
+		NotBefore: order.NotBefore, NotAfter: order.NotAfter,
+		CreatedAt: createdAt, ExpiresAt: order.ExpiresAt,
+		Replaces: replacesID,
+	}
+	records, err := encodeOrderV3(orderRow, 1, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	totalBytes := len(records.core) + len(records.state)
+	if totalBytes > maxReplacementTransactionBytes {
+		return nil, errors.New("replacement order size exceeds limit")
+	}
+	tx := new(database.Tx)
+	tx.Cmp(accountTable, accountKey, accountRaw)
+	tx.Cmp(orderReplacementTable, []byte(replacesID), nil)
+	if db.sqlShared {
+		tx.AssertBeforeServerTime(order.ExpiresAt)
+	}
+	if err := db.createOrderV3Tx(tx, orderRow); err != nil {
+		return nil, err
+	}
+	for _, authorization := range authorizations {
+		challengeIDs := make([]string, len(authorization.Challenges))
+		for i, challenge := range authorization.Challenges {
+			challengeIDs[i] = challenge.ID
+			row := dbChallenge{
+				ID: challenge.ID, AccountID: challenge.AccountID,
+				Type: challenge.Type, Status: challenge.Status,
+				Token: challenge.Token, Value: challenge.Value,
+				Target: challenge.Target, CreatedAt: createdAt,
+			}
+			wire, err := json.Marshal(&row)
+			totalBytes += len(wire)
+			if err != nil || totalBytes > maxReplacementTransactionBytes {
+				return nil, errors.New("replacement challenge size exceeds limit")
+			}
+			tx.Cmp(challengeTable, []byte(challenge.ID), nil)
+			tx.Set(challengeTable, []byte(challenge.ID), wire)
+		}
+		row := dbAuthz{
+			ID: authorization.ID, AccountID: authorization.AccountID,
+			Identifier: authorization.Identifier, Status: authorization.Status,
+			Token: authorization.Token, Fingerprint: authorization.Fingerprint,
+			ChallengeIDs: challengeIDs, Wildcard: authorization.Wildcard,
+			CreatedAt: createdAt, ExpiresAt: authorization.ExpiresAt,
+		}
+		wire, err := json.Marshal(&row)
+		totalBytes += len(wire)
+		if err != nil || totalBytes > maxReplacementTransactionBytes {
+			return nil, errors.New("replacement authorization size exceeds limit")
+		}
+		tx.Cmp(authzTable, []byte(authorization.ID), nil)
+		tx.Set(authzTable, []byte(authorization.ID), wire)
+	}
+	tx.Set(orderReplacementTable, []byte(replacesID), []byte(order.ID))
+	if db.sqlShared {
+		if err := orderTimeGuardsAfterComparisons(tx); err != nil {
+			return nil, err
+		}
+	}
+	return tx, nil
+}
+
+func (db *DB) replacementOccupied(ctx context.Context,
+	replacesID string,
+) error {
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return errors.New("bounded replacement index read is unavailable")
+	}
+	orderID, err := getter.GetBounded(orderReplacementTable,
+		[]byte(replacesID), maxAccountOrderIDBytes)
+	if !nosql.IsErrNotFound(err) {
+		if err != nil {
+			return fmt.Errorf("read replacement index: %w", err)
+		}
+		if !validAccountOrderID(string(orderID)) {
+			return errors.New("replacement index has no order")
+		}
+		order, err := db.getDBOrder(ctx, string(orderID))
+		if err != nil || order.ID != string(orderID) ||
+			order.Replaces != replacesID {
+			return errors.New("replacement index differs from order")
+		}
+		if order.Status == acme.StatusInvalid {
+			return db.ReleaseOrderReplacement(ctx, order.ID)
+		}
+		return acme.NewError(acme.ErrorAlreadyReplacedType,
+			"certificate already has a replacement order")
+	}
+	return nil
+}
+
+// ReleaseOrderReplacement clears a predecessor reservation only after its
+// order has become invalid. A valid order permanently owns its predecessor.
+func (db *DB) ReleaseOrderReplacement(ctx context.Context,
+	orderID string,
+) error {
+	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+		orderID == "" {
+		return errors.New("invalid replacement release")
+	}
+	order, err := db.getDBOrder(ctx, orderID)
+	if err != nil || order.ID != orderID || order.Replaces == "" ||
+		order.Status != acme.StatusInvalid {
+		return errors.New("replacement order is not invalid")
+	}
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return errors.New("bounded replacement index read is unavailable")
+	}
+	indexRaw, err := getter.GetBounded(orderReplacementTable,
+		[]byte(order.Replaces), maxAccountOrderIDBytes)
+	if nosql.IsErrNotFound(err) {
+		return nil
+	}
+	if err != nil || !bytes.Equal(indexRaw, []byte(orderID)) {
+		return errors.New("replacement index does not match invalid order")
+	}
+	tx := new(database.Tx)
+	if len(order.stateRaw) == 0 {
+		return errors.New("replacement order lacks v3 state")
+	}
+	tx.Cmp(orderV3MetaTable, orderV3CompleteKey, orderV3CompleteValue)
+	tx.Cmp(orderStateV3Table, []byte(orderID), order.stateRaw)
+	tx.Cmp(orderReplacementTable, []byte(order.Replaces), indexRaw)
+	tx.Del(orderReplacementTable, []byte(order.Replaces))
+	if err := db.db.Update(tx); err != nil {
+		return fmt.Errorf("replacement release outcome is uncertain: %w", err)
+	}
+	return nil
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"math/big"
 	"net/http"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -76,6 +77,17 @@ func (a *Authority) signComposite(
 	ctx context.Context,
 	request casapi.X509Request,
 	signOpts provisioner.SignOptions,
+	extraOpts ...provisioner.SignOption,
+) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	return a.signCompositeWithPrepared(ctx, request, signOpts, nil,
+		extraOpts...)
+}
+
+func (a *Authority) signCompositeWithPrepared(
+	ctx context.Context,
+	request casapi.X509Request,
+	signOpts provisioner.SignOptions,
+	prepared *preauthorizedCompositeSign,
 	extraOpts ...provisioner.SignOption,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
 	if a == nil || a.config == nil || a.config.AuthorityConfig == nil ||
@@ -195,16 +207,29 @@ func (a *Authority) signComposite(
 	if err := a.callAuthorizingWebhooksX509(ctx, prov, webhookCtl, model, leaf, attData); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "error authorizing composite certificate")
 	}
-	service, ok := a.x509CAService.(casapi.CompositeCertificateAuthorityService)
-	if !ok {
-		return nil, prov, &capability.Error{
-			Code: capability.NotIntegratedCode, Reason: capability.CompositeIssuerReason,
-		}
-	}
 	lifetime := leaf.NotAfter.Sub(leaf.NotBefore.Add(signOpts.Backdate))
-	response, err := service.CreateCompositeCertificate(&casapi.CreateCompositeCertificateRequest{
+	signRequest := &casapi.CreateCompositeCertificateRequest{
 		Template: leaf, CSR: request, Lifetime: lifetime, Backdate: signOpts.Backdate,
-	})
+	}
+	var response *casapi.CreateCompositeCertificateResponse
+	if prepared != nil {
+		if leaf.SerialNumber != nil &&
+			leaf.SerialNumber.Cmp(prepared.serial) != 0 {
+			return nil, prov, errs.Forbidden("composite template changed the reserved serial")
+		}
+		leaf.SerialNumber = new(big.Int).Set(prepared.serial)
+		response, err = prepared.issuer.CreateCompositeCertificate(signRequest,
+			prepared.claim)
+	} else {
+		service, ok := a.x509CAService.(casapi.CompositeCertificateAuthorityService)
+		if !ok {
+			return nil, prov, &capability.Error{
+				Code:   capability.NotIntegratedCode,
+				Reason: capability.CompositeIssuerReason,
+			}
+		}
+		response, err = service.CreateCompositeCertificate(signRequest)
+	}
 	if err != nil {
 		return nil, prov, errs.Wrap(http.StatusInternalServerError, err, "error signing composite certificate")
 	}
@@ -228,6 +253,25 @@ func (a *Authority) signComposite(
 	chain := append([]casapi.X509Certificate{response.Certificate}, response.CertificateChain...)
 	if err := checkCompositeTransportChain(chain); err != nil {
 		return nil, prov, errs.InternalServerErr(err)
+	}
+	if prepared != nil {
+		if prov != nil {
+			prov = wrapProvisioner(prov, attData)
+		}
+		data, err := preauthorizedCertificateData(prov)
+		if err != nil {
+			return nil, prov, err
+		}
+		der := make([][]byte, len(chain))
+		for index, certificate := range chain {
+			der[index] = certificate.RawDER()
+		}
+		resultContext, cancel := a.preauthorizedResultContext(ctx)
+		defer cancel()
+		if err := prepared.afterSign(resultContext, der, data); err != nil {
+			return nil, prov, err
+		}
+		return chain, prov, nil
 	}
 	store, ok := a.db.(db.CompositeCertificateStorer)
 	if !ok {

@@ -68,6 +68,14 @@ func (s *stubPKCS11) FindKeyPair(id, label []byte) (crypto11.Signer, error) {
 	return nil, nil
 }
 
+func (s *stubPKCS11) FindKeyPairs(id, label []byte) ([]crypto11.Signer, error) {
+	signer, err := s.FindKeyPair(id, label)
+	if err != nil || signer == nil {
+		return nil, err
+	}
+	return []crypto11.Signer{signer}, nil
+}
+
 func (s *stubPKCS11) FindCertificate(id, label []byte, serial *big.Int) (*x509.Certificate, error) {
 	if id == nil && label == nil && serial == nil {
 		return nil, errors.New("id, label and serial cannot both be nil")

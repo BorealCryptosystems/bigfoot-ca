@@ -8,19 +8,26 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 // CompleteMTCOrder links an already validated and AuthDB-registered MTC DER
-// to its ACME order. The deterministic certificate ID lets a retry repair a
-// partial ACME write without creating another certificate or journal entry.
+// to an embedded-store ACME order. SQL requires RecoverIssuedMTCOrder so the
+// exact completed persistence effect is compared in the order transaction.
+// The deterministic certificate ID lets an embedded retry repair a partial
+// ACME write without creating another certificate or journal entry.
 func (db *DB) CompleteMTCOrder(ctx context.Context, orderID, accountID,
 	provisionerID string, binding acme.MTCOrderBinding,
 	certificate *acme.Certificate,
 ) (*acme.Order, error) {
+	if db != nil && db.sqlShared {
+		return nil, acme.NewErrorISE("SQL MTC completion requires its exact persistence effect")
+	}
 	db.orderMu.Lock()
 	defer db.orderMu.Unlock()
 	if ctx == nil || ctx.Err() != nil || !binding.Valid() ||
@@ -54,9 +61,8 @@ func (db *DB) CompleteMTCOrder(ctx context.Context, orderID, accountID,
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 			"order is not processing MTC issuance")
 	}
-	if clock.Now().After(old.ExpiresAt) {
-		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
-			"MTC order has expired")
+	if len(old.stateRaw) == 0 {
+		return nil, acme.NewErrorISE("MTC order has no valid v3 state")
 	}
 	if err := db.ensureMTCCertificate(ctx, certificateID, certificate); err != nil {
 		return nil, err
@@ -64,7 +70,15 @@ func (db *DB) CompleteMTCOrder(ctx context.Context, orderID, accountID,
 	nu := old.clone()
 	nu.Status = acme.StatusValid
 	nu.CertificateID = certificateID
-	if err := db.save(ctx, orderID, nu, old, "order", orderTable); err != nil {
+	if err := db.setOrderV3RetentionFromCertificate(nu, certificate); err != nil {
+		return nil, err
+	}
+	tx := new(database.Tx)
+	if err := db.transitionOrderV3Tx(tx, old, nu); err != nil {
+		return nil, err
+	}
+	err = db.db.Update(tx)
+	if err != nil {
 		latest, readErr := db.getDBOrder(ctx, orderID)
 		if readErr != nil || latest.Status != acme.StatusValid ||
 			latest.CertificateID != certificateID || latest.MTC == nil ||
@@ -95,10 +109,16 @@ func (db *DB) ensureMTCCertificate(ctx context.Context, id string,
 		ID: id, AccountID: certificate.AccountID, OrderID: certificate.OrderID,
 		Leaf: leaf, Intermediates: intermediates, CreatedAt: time.Now().UTC(),
 	}
-	prior, err := db.db.Get(certTable, []byte(id))
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return errors.New("bounded MTC certificate reads are unavailable")
+	}
+	prior, err := getter.GetBounded(certTable, []byte(id),
+		maxClassicSQLCertificateRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		if err := db.save(ctx, id, value, nil, "MTC certificate", certTable); err != nil {
-			prior, err = db.db.Get(certTable, []byte(id))
+			prior, err = getter.GetBounded(certTable, []byte(id),
+				maxClassicSQLCertificateRecordBytes)
 			if err != nil {
 				return err
 			}
@@ -118,10 +138,12 @@ func (db *DB) ensureMTCCertificate(ctx context.Context, id string,
 	}
 	serial := certificate.Leaf.SerialNumber.String()
 	index := &dbSerial{Serial: serial, CertificateID: id}
-	prior, err = db.db.Get(certBySerialTable, []byte(serial))
+	prior, err = getter.GetBounded(certBySerialTable, []byte(serial),
+		classicOwnerRecordLimit)
 	if nosql.IsErrNotFound(err) {
 		if err := db.save(ctx, serial, index, nil, "MTC serial", certBySerialTable); err != nil {
-			prior, err = db.db.Get(certBySerialTable, []byte(serial))
+			prior, err = getter.GetBounded(certBySerialTable,
+				[]byte(serial), classicOwnerRecordLimit)
 			if err != nil {
 				return err
 			}

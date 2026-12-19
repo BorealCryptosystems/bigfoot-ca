@@ -17,10 +17,12 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/logging"
 	mtccert "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
 type revokePayload struct {
@@ -58,6 +60,12 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, acme.WrapErrorISE(err, "error unmarshaling payload"))
 		return
 	}
+	if len(p.Certificate) > base64.RawURLEncoding.EncodedLen(
+		composite.MaxTransportChainDERBytes) {
+		render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
+			"certificate exceeds ACME DER limit"))
+		return
+	}
 
 	certBytes, err := base64.RawURLEncoding.DecodeString(p.Certificate)
 	if err != nil {
@@ -66,7 +74,7 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	certToBeRevoked, err := x509.ParseCertificate(certBytes)
+	certToBeRevoked, err := parseACMERevocationCertificate(certBytes)
 	if err != nil {
 		// in this case a client may have encoded something different than a certificate
 		render.Error(w, r, acme.WrapError(acme.ErrorMalformedType, err, "error parsing certificate"))
@@ -98,6 +106,9 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 				certToBeRevoked.RawSubjectPublicKeyInfo); profileErr == nil {
 				acmeErr = kemNameRevocationAuthorization(ctx, db,
 					dbCert, certToBeRevoked, account, acmeErr)
+			} else {
+				acmeErr = nameRevocationAuthorization(ctx, db,
+					certToBeRevoked, account, acmeErr)
 			}
 		}
 		if acmeErr != nil {
@@ -105,6 +116,11 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		if _, slhSubject := certToBeRevoked.PublicKey.(*slhdsa.PublicKey); slhSubject {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+				"SLH certificate key JWS is unavailable; use the issuing account"))
+			return
+		}
 		if err := compositeCertificateKeyRevocationError(certBytes); err != nil {
 			render.Error(w, r, err)
 			return
@@ -177,61 +193,32 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 	w.Write(nil)
 }
 
-type kemNameAuthorizationLookup interface {
-	HasValidPoPNameAuthorization(context.Context, string,
-		acme.Identifier, bool) (bool, error)
+func parseACMERevocationCertificate(der []byte) (*x509.Certificate, error) {
+	if len(der) == 0 || len(der) > composite.MaxTransportChainDERBytes {
+		return nil, fmt.Errorf("certificate DER exceeds ACME limit")
+	}
+	parsed, err := casapi.ParseSLHCertificate(der, composite.DERLimits{
+		MaxBytes: composite.MaxTransportChainDERBytes,
+		MaxDepth: 32, MaxElements: 10000,
+	})
+	if err == nil {
+		slh, slhErr := parsed.SLH()
+		if slhErr != nil {
+			return nil, slhErr
+		}
+		return slh.Metadata()
+	}
+	return x509.ParseCertificate(der)
 }
 
 func kemNameRevocationAuthorization(ctx context.Context, db acme.DB,
 	stored *acme.Certificate, certificate *x509.Certificate,
 	account *acme.Account, denied *acme.Error,
 ) *acme.Error {
-	lookup, ok := db.(kemNameAuthorizationLookup)
-	if !ok || stored == nil || stored.OrderID == "" ||
-		account == nil || !account.IsValid() {
+	if stored == nil {
 		return denied
 	}
-	order, err := db.GetOrder(ctx, stored.OrderID)
-	if err != nil {
-		return acme.NewErrorISE("error loading ML-KEM issuance order: %v", err)
-	}
-	if order == nil || order.AccountID != stored.AccountID ||
-		order.ProvisionerID == "" ||
-		order.ProvisionerID != account.ProvisionerID ||
-		len(certificate.EmailAddresses) != 0 || len(certificate.URIs) != 0 {
-		return denied
-	}
-	identifiers := make([]struct {
-		identifier acme.Identifier
-		wildcard   bool
-	}, 0, len(certificate.DNSNames)+len(certificate.IPAddresses))
-	for _, name := range certificate.DNSNames {
-		wildcard := strings.HasPrefix(name, "*.")
-		identifiers = append(identifiers, struct {
-			identifier acme.Identifier
-			wildcard   bool
-		}{acme.Identifier{Type: acme.DNS, Value: name}, wildcard})
-	}
-	for _, address := range certificate.IPAddresses {
-		identifiers = append(identifiers, struct {
-			identifier acme.Identifier
-			wildcard   bool
-		}{acme.Identifier{Type: acme.IP, Value: address.String()}, false})
-	}
-	if len(identifiers) == 0 {
-		return denied
-	}
-	for _, item := range identifiers {
-		valid, err := lookup.HasValidPoPNameAuthorization(ctx,
-			account.ID, item.identifier, item.wildcard)
-		if err != nil {
-			return acme.NewErrorISE("error checking ML-KEM name authorization: %v", err)
-		}
-		if !valid {
-			return denied
-		}
-	}
-	return nil
+	return nameRevocationAuthorization(ctx, db, certificate, account, denied)
 }
 
 // A composite certificate has no compatible certificate-key JWK revocation path.
@@ -243,13 +230,8 @@ func compositeCertificateKeyRevocationError(certBytes []byte) *acme.Error {
 	return nil
 }
 
-// isAccountAuthorized checks if an ACME account that was retrieved earlier is authorized
-// to revoke the certificate. An Account must always be valid in order to revoke a certificate.
-// In case the certificate retrieved from the database belongs to the Account, the Account is
-// authorized. If the certificate retrieved from the database doesn't belong to the Account,
-// the identifiers in the certificate are extracted and compared against the (valid) Authorizations
-// that are stored for the ACME Account. If these sets match, the Account is considered authorized
-// to revoke the certificate. If this check fails, the client will receive an unauthorized error.
+// isAccountAuthorized checks the issuing-account path. Authorization by all
+// certificate identifiers is checked separately with bounded index reads.
 func isAccountAuthorized(_ context.Context, dbCert *acme.Certificate, certToBeRevoked *x509.Certificate, account *acme.Account) *acme.Error {
 	if !account.IsValid() {
 		return wrapUnauthorizedError(certToBeRevoked, nil, fmt.Sprintf("account '%s' has status '%s'", account.ID, account.Status), nil)
@@ -259,18 +241,6 @@ func isAccountAuthorized(_ context.Context, dbCert *acme.Certificate, certToBeRe
 		return nil // return early
 	}
 
-	// TODO(hs): according to RFC8555: 7.6, a server MUST consider the following accounts authorized
-	// to revoke a certificate:
-	//
-	//	o  the account that issued the certificate.
-	//	o  an account that holds authorizations for all of the identifiers in the certificate.
-	//
-	// We currently only support the first case. The second might result in step going OOM when
-	// large numbers of Authorizations are involved when the current nosql interface is in use.
-	// We want to protect users from this failure scenario, so that's why it hasn't been added yet.
-	// This issue is tracked in https://github.com/smallstep/certificates/issues/767
-
-	// not authorized; fail closed.
 	return wrapUnauthorizedError(certToBeRevoked, nil, fmt.Sprintf("account '%s' is not authorized", account.ID), nil)
 }
 

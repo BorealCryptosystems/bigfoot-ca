@@ -583,7 +583,6 @@ func TestHandler_loadExternalAccountKey(t *testing.T) {
 						Id:          "eakID",
 						Provisioner: "provID",
 						CreatedAt:   timestamppb.New(createdAt),
-						BoundAt:     timestamppb.New(boundAt),
 					}
 					assert.Equals(t, exp, contextEAK)
 					w.Write(nil) // mock response with status 200
@@ -628,7 +627,6 @@ func TestHandler_loadExternalAccountKey(t *testing.T) {
 						Provisioner: "provID",
 						Reference:   "ref",
 						CreatedAt:   timestamppb.New(createdAt),
-						BoundAt:     timestamppb.New(boundAt),
 					}
 					assert.Equals(t, exp, contextEAK)
 					w.Write(nil) // mock response with status 200

@@ -22,6 +22,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/pkcs11"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
@@ -52,6 +53,12 @@ func (p *PKI) GenerateSLHHierarchy(name, organization string,
 	}
 	if profile.String() != p.options.x509Profile {
 		return slhdsa.ErrProfile
+	}
+	if p.options.kmsURI != "" {
+		return p.generatePKCS11SLHHierarchy(name, organization, password, imported, profile)
+	}
+	if _, ok := p.keyManager.(*pkcs11.PKCS11); ok {
+		return errors.New("SLH PKCS #11 initialization requires a configured KMS URI")
 	}
 	if !p.casOptions.Is(apiv1.SoftCAS) || p.casOptions.KeyManager != nil ||
 		p.Kms != nil || p.options.rootKeyURI != "" ||

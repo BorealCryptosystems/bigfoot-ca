@@ -383,7 +383,7 @@ func (a *Authority) init() (err error) {
 				if err != nil {
 					return err
 				}
-				chain, signer, err := loadCompositeIssuer(a.config, a.password, profile)
+				chain, signer, err := loadCompositeIssuer(a.config, a.password, profile, a.keyManager)
 				if err != nil {
 					return err
 				}
@@ -738,6 +738,11 @@ func (a *Authority) init() (err error) {
 			// attempt to create the (default) SCEP signer if the intermediate
 			// key is configured.
 			if a.config.IntermediateKey != "" {
+				if a.config.AuthorityConfig != nil {
+					if err := rejectSCEPPostQuantumIssuer(a.config.AuthorityConfig.X509Profile); err != nil {
+						return err
+					}
+				}
 				if options.Signer, err = a.keyManager.CreateSigner(&kmsapi.CreateSignerRequest{
 					SigningKey: a.config.IntermediateKey,
 					Password:   a.password,

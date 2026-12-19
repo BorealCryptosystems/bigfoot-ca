@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"math"
 
 	"github.com/smallstep/nosql/database"
 )
@@ -43,7 +42,8 @@ func (db *DB) EnablePostgreSQLSLHProofCertificateIndex(dataSource,
 	}
 	db.slhProofCertificateMu.Lock()
 	defer db.slhProofCertificateMu.Unlock()
-	if db.slhProofCertificateIndex.Load() || db.slhProofPostgreSQL != nil {
+	if db.slhProofCertificateIndex.Load() ||
+		db.activeSLHProofSQLIndex() != nil {
 		return nil, errors.New("SLH proof certificate index is already enabled")
 	}
 	store, err := NewPostgreSQLSLHProofReplayStore(db,
@@ -92,8 +92,8 @@ func (store *postgreSQLSLHProofReplayStore) appendCertificatePath(
 		return errors.New("SLH proof PostgreSQL certificate write is unavailable")
 	}
 	thumbprint := sha256.Sum256(leafDER)
-	previousLeaf, err := store.database.Get(slhProofCertificateTable,
-		thumbprint[:])
+	previousLeaf, err := store.database.GetBounded(slhProofCertificateTable,
+		thumbprint[:], maxSLHProofStoredValueBytes)
 	if err == nil {
 		if !bytes.Equal(previousLeaf, leafDER) {
 			return errors.New("SLH proof PostgreSQL certificate fingerprint is inconsistent")
@@ -102,14 +102,15 @@ func (store *postgreSQLSLHProofReplayStore) appendCertificatePath(
 		return errors.New("SLH proof PostgreSQL certificate index is unavailable")
 	}
 	pathBytes, err := json.Marshal(path)
-	if err != nil {
+	if err != nil || len(pathBytes) > maxSLHProofStoredValueBytes {
 		return errors.New("SLH proof PostgreSQL path encoding failed")
 	}
 	pathDigest := sha256.Sum256(pathBytes)
 	key := make([]byte, 0, 2*sha256.Size)
 	key = append(key, thumbprint[:]...)
 	key = append(key, pathDigest[:]...)
-	previousPath, err := store.database.Get(slhProofCertificatePathTable, key)
+	previousPath, err := store.database.GetBounded(slhProofCertificatePathTable,
+		key, maxSLHProofStoredValueBytes)
 	if err == nil {
 		if !bytes.Equal(previousPath, pathBytes) {
 			return errors.New("SLH proof PostgreSQL path digest is inconsistent")
@@ -117,8 +118,14 @@ func (store *postgreSQLSLHProofReplayStore) appendCertificatePath(
 	} else if !database.IsErrNotFound(err) {
 		return errors.New("SLH proof PostgreSQL path index is unavailable")
 	}
+	if previousLeaf == nil {
+		tx.Cmp(slhProofCertificateTable, thumbprint[:], nil)
+	} else {
+		tx.Cmp(slhProofCertificateTable, thumbprint[:], previousLeaf)
+	}
 	tx.Set(slhProofCertificateTable, thumbprint[:], leafDER)
 	if database.IsErrNotFound(err) {
+		tx.Cmp(slhProofCertificatePathTable, key, nil)
 		tx.Set(slhProofCertificatePathTable, key, pathBytes)
 	}
 	return nil
@@ -148,10 +155,7 @@ func (store *postgreSQLSLHProofReplayStore) getCertificate(
 		return nil, errors.New("SLH proof PostgreSQL leaf fingerprint is inconsistent")
 	}
 	remaining := maxRecordBytes - int64(len(leafDER))
-	rowLimit := maxRecordBytes
-	if rowLimit < math.MaxInt64 {
-		rowLimit++
-	}
+	rowLimit := remaining/minSLHProofPathJSONBytes + 1
 	rows, err := store.connection.QueryContext(ctx, selectSLHProofPostgreSQLPaths,
 		thumbprint[:], remaining, rowLimit)
 	if err != nil {
@@ -199,4 +203,4 @@ func (store *postgreSQLSLHProofReplayStore) getCertificate(
 	return record, nil
 }
 
-var _ slhProofPostgreSQLIndex = (*postgreSQLSLHProofReplayStore)(nil)
+var _ slhProofSQLIndex = (*postgreSQLSLHProofReplayStore)(nil)

@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	mtcruntime "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/runtime"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
@@ -43,6 +45,7 @@ type mtcOptions struct {
 	LandmarkInterval   time.Duration
 	CompletionInterval time.Duration
 	MaxRetries         int
+	MaxPayloadBytes    int
 	Distribution       *mtcDistributionOptions
 	Public             *mtcPublicDistributionOptions
 	Lifecycle          *mtcLifecycleOptions
@@ -56,6 +59,7 @@ func withMTC(configuration mtcOptions) Option {
 
 type mtcServices struct {
 	runtime            *mtcruntime.Runtime
+	viewStore          *authoritydb.DB
 	completion         *acme.MTCCompletionService
 	gate               *mtcIssuerGate
 	options            mtcOptions
@@ -63,8 +67,11 @@ type mtcServices struct {
 	crlRefresh         func(context.Context) error
 	crlInterval        time.Duration
 	publicDistribution *transport.PublicDistribution
+	publicPromote      func(context.Context) error
+	publicRestore      func(context.Context) (bool, error)
 	publicInterval     time.Duration
 	health             func() error
+	sqlFenced          bool
 	mu                 sync.Mutex
 	cancel             context.CancelFunc
 	done               chan struct{}
@@ -75,12 +82,21 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	options mtcOptions,
 ) (acme.MTCOrderIssuer, error) {
 	var sqlStore *authoritydb.DB
-	if store, ok := ca.opts.database.(*authoritydb.DB); ok &&
-		store.SQLSchemaValidationOnly() {
-		sqlStore = store
+	var localStore *authoritydb.DB
+	if store, ok := ca.opts.database.(*authoritydb.DB); ok {
+		if store.SQLSchemaValidationOnly() {
+			sqlStore = store
+		} else {
+			localStore = store
+		}
 	}
-	if sqlStore != nil {
-		return nil, errors.New("MTC SQL continuity requires PostgreSQL and MySQL qualification")
+	if ca.config != nil && isSQLAuthorityStore(ca.config.DB) &&
+		sqlStore == nil {
+		return nil, errors.New("MTC SQL requires a fenced authority store")
+	}
+	if ca.config != nil && !isSQLAuthorityStore(ca.config.DB) &&
+		localStore == nil {
+		return nil, errors.New("MTC local role requires a nosql authority store")
 	}
 	if ctx == nil || ctx.Err() != nil || database == nil ||
 		options.ProvisionerID == "" || options.MaxOutstanding <= 0 ||
@@ -105,20 +121,54 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 		selected.GetType() != provisioner.TypeACME {
 		return nil, errMTCServices
 	}
-	opened, err := mtcruntime.Open(ctx, options.Runtime)
+	var opened *mtcruntime.Runtime
+	var viewStore *authoritydb.DB
+	var domains MTCSQLDomainIDs
+	if sqlStore != nil {
+		roleWire, readErr := sqlStore.GetBounded(authorityRoleTable,
+			authorityRoleKey, 4096)
+		if readErr != nil {
+			return nil, errors.New("MTC SQL authority role is unavailable")
+		}
+		domains, err = decodeMTCSQLDomainIDs(roleWire,
+			options.Lifecycle != nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := preflightMTCSQLDomains(ctx, ca.config, domains); err != nil {
+			return nil, err
+		}
+		opened, viewStore, err = ca.openMTCSQLRuntime(ctx,
+			database, options, sqlStore, domains.View)
+	} else {
+		opened, viewStore, err = ca.openMTCLocalRuntime(ctx,
+			database, options, localStore)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open MTC runtime: %w", err)
 	}
 	closeOnError := func(source error) (acme.MTCOrderIssuer, error) {
-		return nil, errors.Join(source, opened.Close())
+		runtimeError := opened.Close()
+		var viewError error
+		if viewStore != nil {
+			viewError = viewStore.Shutdown()
+		}
+		return nil, errors.Join(source, runtimeError, viewError)
 	}
 	var health func() error
+	var confirmed func() (checkpoint.State, bool, error)
 	if sqlStore != nil {
-		if err := sqlStore.EnableSQLMTCContinuity(opened.Journal,
-			authorityRoleTable, authoritySQLContinuityKey); err != nil {
-			return closeOnError(fmt.Errorf("MTC SQL continuity: %w", err))
-		}
 		health = sqlStore.MTCSQLContinuityHealth
+		confirmed = func() (checkpoint.State, bool, error) {
+			record, found, err := sqlStore.ReadMTCSQLConfirmedCheckpoint(
+				authorityRoleTable)
+			if err != nil || !found {
+				return checkpoint.State{}, found, err
+			}
+			return checkpoint.State{
+				Origin: record.Origin, Size: record.Size, Root: record.Root,
+			}, true, nil
+		}
 	}
 	if len(options.CACertificateDER) != 0 {
 		if err := opened.Issuer.ValidateCRLIssuer(options.CACertificateDER); err != nil {
@@ -156,36 +206,76 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 		return closeOnError(err)
 	}
 	if options.Distribution != nil {
-		ca.mtcDistributionSrv, err = newMTCDistributionServer(opened,
-			options.Runtime, *options.Distribution, health)
+		ca.mtcDistributionSrv, err = newMTCDistributionServerWithCheckpoint(
+			opened, options.Runtime, *options.Distribution, confirmed, health)
 		if err != nil {
 			return closeOnError(err)
 		}
 	}
 	var publicDistribution *transport.PublicDistribution
 	if options.Public != nil {
-		ca.mtcPublicSrv, publicDistribution, err =
-			newMTCPublicDistributionServer(opened, options.Runtime,
-				*options.Public, ca.auth, health)
+		if sqlStore != nil {
+			ca.mtcPublicSrv, publicDistribution, err =
+				newMTCPublicDistributionServerFenced(opened,
+					options.Runtime, *options.Public, ca.auth, health)
+		} else {
+			ca.mtcPublicSrv, publicDistribution, err =
+				newMTCPublicDistributionServer(opened, options.Runtime,
+					*options.Public, ca.auth, health)
+		}
 		if err != nil {
 			return closeOnError(err)
+		}
+		if sqlStore != nil {
+			publicDistribution.Source.ConfirmedCheckpoint = confirmed
 		}
 	}
 	var validator *mtcLifecycleValidator
 	var validationState *truststate.Store
 	if options.Lifecycle != nil {
+		var excludedTargets [][]byte
+		if sqlStore != nil {
+			authorityTarget, targetErr :=
+				sqlStore.SQLMigrationTargetIdentity(ctx)
+			if targetErr != nil || len(authorityTarget) == 0 {
+				return closeOnError(errors.New("MTC authority target is unavailable"))
+			}
+			viewTarget, targetErr :=
+				viewStore.SQLMigrationTargetIdentity(ctx)
+			if targetErr != nil || len(viewTarget) == 0 ||
+				bytes.Equal(authorityTarget, viewTarget) {
+				return closeOnError(errors.New("MTC view target is not independent"))
+			}
+			excludedTargets = [][]byte{authorityTarget, viewTarget}
+		}
+		lifecycleOptions := *options.Lifecycle
+		if sqlStore != nil {
+			lifecycleOptions.stateDomainID = domains.State
+			lifecycleOptions.anchorDomainID = domains.Anchor
+		}
 		validator, validationState, err = openMTCLifecycleValidator(
-			options.Runtime.Trust, *options.Lifecycle)
+			options.Runtime.Trust, lifecycleOptions,
+			excludedTargets...)
 		if err != nil {
 			return closeOnError(err)
 		}
 	}
 	ca.mtc = &mtcServices{
-		runtime: opened, completion: completion, options: options,
+		runtime: opened, viewStore: viewStore,
+		completion: completion, options: options,
 		gate:               &mtcIssuerGate{issuer: adapter, validator: validator, health: health},
 		validationState:    validationState,
 		publicDistribution: publicDistribution,
 		health:             health,
+		sqlFenced:          sqlStore != nil,
+	}
+	if sqlStore != nil && publicDistribution != nil {
+		ca.mtc.publicRestore = func(ctx context.Context) (bool, error) {
+			return restoreMTCSQLPublic(ctx, sqlStore, publicDistribution)
+		}
+		ca.mtc.publicPromote = func(ctx context.Context) error {
+			return promoteMTCSQLPublic(ctx, sqlStore, publicDistribution)
+		}
 	}
 	if options.Public != nil {
 		ca.mtc.publicInterval = options.Public.promotionInterval
@@ -208,10 +298,19 @@ type mtcIssuerGate struct {
 	validator *mtcLifecycleValidator
 	health    func() error
 	active    atomic.Bool
+	service   atomic.Pointer[mtcGateContext]
+}
+
+type mtcGateContext struct {
+	ctx context.Context
 }
 
 func (g *mtcIssuerGate) available() bool {
 	if g == nil || !g.active.Load() {
+		return false
+	}
+	service := g.service.Load()
+	if service == nil || service.ctx.Err() != nil {
 		return false
 	}
 	return g.health == nil || g.health() == nil
@@ -315,6 +414,32 @@ func (s *mtcServices) run(parent context.Context) error {
 			return fmt.Errorf("MTC SQL continuity before service: %w", err)
 		}
 	}
+	if s.sqlFenced {
+		ready, err := s.runtime.Worker.ReconcileFenced(parent)
+		if err != nil {
+			return fmt.Errorf("MTC SQL startup reconciliation: %w", err)
+		}
+		if !ready {
+			if _, err := s.runtime.Worker.StepFenced(parent); err != nil {
+				return fmt.Errorf("MTC SQL checkpoint recovery: %w", err)
+			}
+			ready, err = s.runtime.Worker.ReconcileFenced(parent)
+			if err != nil || !ready {
+				return fmt.Errorf("MTC SQL checkpoint remains unresolved: %w",
+					errors.Join(err, errMTCUnavailable))
+			}
+		}
+		if s.publicRestore != nil {
+			if _, err := s.publicRestore(parent); err != nil {
+				return fmt.Errorf("MTC SQL public snapshot restoration: %w", err)
+			}
+		}
+		if s.publicPromote != nil {
+			if err := s.publicPromote(parent); err != nil {
+				return fmt.Errorf("MTC SQL public checkpoint promotion: %w", err)
+			}
+		}
+	}
 	s.mu.Lock()
 	if s.stopped || s.done != nil {
 		s.mu.Unlock()
@@ -324,11 +449,15 @@ func (s *mtcServices) run(parent context.Context) error {
 	s.cancel = cancel
 	s.done = make(chan struct{})
 	done := s.done
+	s.gate.service.Store(&mtcGateContext{ctx: ctx})
 	s.gate.active.Store(true)
 	s.mu.Unlock()
-	defer s.gate.active.Store(false)
-	defer cancel()
-	defer close(done)
+	defer func() {
+		s.gate.active.Store(false)
+		s.gate.service.Store(nil)
+		cancel()
+		close(done)
+	}()
 
 	group, groupContext := errgroup.WithContext(ctx)
 	if s.health != nil {
@@ -383,7 +512,11 @@ func (s *mtcServices) run(parent context.Context) error {
 			ticker := time.NewTicker(s.publicInterval)
 			defer ticker.Stop()
 			for {
-				if err := s.publicDistribution.Promote(groupContext); err != nil &&
+				promote := s.publicDistribution.Promote
+				if s.publicPromote != nil {
+					promote = s.publicPromote
+				}
+				if err := promote(groupContext); err != nil &&
 					groupContext.Err() == nil {
 					// The last fresh generation remains available; stale reads
 					// fail closed at the public handler.
@@ -439,8 +572,13 @@ func (s *mtcServices) stop() error {
 	if done != nil {
 		<-done
 	}
+	var validationError, viewError error
 	if s.validationState != nil {
-		return errors.Join(s.validationState.Close(), s.runtime.Close())
+		validationError = s.validationState.Close()
 	}
-	return s.runtime.Close()
+	runtimeError := s.runtime.Close()
+	if s.viewStore != nil {
+		viewError = s.viewStore.Shutdown()
+	}
+	return errors.Join(validationError, runtimeError, viewError)
 }

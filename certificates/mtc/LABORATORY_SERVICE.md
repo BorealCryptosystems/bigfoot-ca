@@ -43,6 +43,7 @@ explicit nonlocal `address`.
 | `mirrorLogPath`, `mirrorStatePath`, `mirrorSigningKey` | Mirror bbolt files and encrypted PKCS#8 ML-DSA-44 key, required for `mirror` |
 | `maxEntries`, `maxBatch` | Positive mirror log and checkpoint capacities, required for `mirror` |
 | `maxBodyBytes`, `maxConcurrent` | Positive request body and concurrent RPC limits |
+| `fencedProtocol` | Optional private RPC v2 mode with generation-bound effect identities; defaults to `false` |
 | `readHeaderTimeout`, `readTimeout`, `writeTimeout`, `idleTimeout`, `shutdownTimeout` | Positive Go duration strings, for example `"5s"` |
 
 The guard and mirror must use different files and restoration domains. The CA
@@ -51,6 +52,22 @@ The service validates the client certificate chain and then checks the leaf
 fingerprint for its role. A certificate trusted by `clientRoot` alone does
 not grant access. TLS 1.3 is required. Only private coordination handlers
 are exposed by default.
+
+With `fencedProtocol: true`, the service accepts only private v2 effect RPCs.
+Each effect carries a generation, a unique ID and a digest of its inputs. The
+service persists a one-shot intent and the exact successful response for
+lookup after a lost reply. An unresolved effect prevents later effects and
+generation advancement; it is never retried by elapsed time. This mode can
+start only on an empty v1 store or a store already marked v2. The mark is
+durable, and reopening the store with the v1 handler is refused. If `public`
+is configured, the mirror exposes the private v2 promotion and restoration
+routes to the authenticated CA client. A promotion requires the CA's exact
+SQL-confirmed checkpoint proof and one-shot claim; the mirror verifies both
+signatures, its local tree and the note before publishing a durable snapshot.
+After restart, anonymous reads remain unavailable until the CA supplies the
+matching completed SQL result through the private restoration route. The
+mirror does not run local periodic promotion in this mode. Selecting v2 on
+the service does not enable SQL MTC issuance on the CA.
 
 The mirror role may select an explicit `public` object. Its `prefixUrl` is the
 exact HTTPS mirror prefix URL; its optional path precedes the origin-derived
@@ -66,6 +83,13 @@ private address; laboratory mode still confines it to loopback. Failed
 promotion retains only a still-fresh view; anonymous GET never invokes the
 private submission RPC. The public source is not qualified for activation
 until its deployment and security tests are complete.
+
+For `fencedProtocol: true`, `promotionInterval` may be omitted and does not
+start a local promotion timer when supplied. The CA owns
+promotion and restoration. A restored snapshot keeps its original promotion
+time; a snapshot older than `maxCheckpointAge` is unavailable until a new
+claimed promotion succeeds. A lost CA claim or result never authorizes the
+mirror to create another promotion by itself.
 
 Laboratory identifiers remain confined to development and are not migrable.
 Allowing a nonlocal listener does not by itself qualify a deployment for

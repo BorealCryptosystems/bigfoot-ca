@@ -27,6 +27,19 @@ const (
 	mtcDefaultAccountKeyMaxBytes int64 = 256 << 10
 )
 
+func soleMTCAlternateURL(bundle ca.MTCBundle) (string, error) {
+	if bundle.AlternateError != nil {
+		return "", errors.New("MTC alternative Link is invalid")
+	}
+	if len(bundle.AlternateURLs) == 0 {
+		return "", errors.New("MTC order has no landmark-relative alternative")
+	}
+	if len(bundle.AlternateURLs) != 1 || bundle.AlternateURLs[0] == "" {
+		return "", errors.New("MTC order has ambiguous landmark-relative alternatives")
+	}
+	return bundle.AlternateURLs[0], nil
+}
+
 func retrieveMTCCommand() cli.Command {
 	return cli.Command{
 		Name:      "retrieve-mtc",
@@ -56,7 +69,7 @@ later with the same account key and order URL. The output file must not exist.`,
 			cli.Int64Flag{Name: "max-landmark-bytes", Usage: "Required maximum landmark list bytes"},
 			cli.IntFlag{Name: "max-active-landmarks", Usage: "Required maximum active landmarks"},
 			cli.IntFlag{Name: "max-tile-requests", Usage: "Required maximum tile requests per validation"},
-			cli.Int64Flag{Name: "max-entry-bundle-bytes", Value: 256 * (65535 + 2), Usage: "Maximum encoded C2SP entry bundle bytes"},
+			cli.Int64Flag{Name: "max-entry-bundle-bytes", Value: 256 * (65535 + 2), Usage: "Maximum decoded C2SP entry bundle bytes"},
 			cli.StringFlag{Name: "password-file", Usage: "Password file for an encrypted account key"},
 			cli.Int64Flag{Name: "max-policy-bytes", Value: mtcDefaultPolicyMaxBytes, Usage: "Maximum trust policy file size in bytes"},
 			cli.Int64Flag{Name: "max-account-key-bytes", Value: mtcDefaultAccountKeyMaxBytes, Usage: "Maximum encoded account key file size in bytes"},

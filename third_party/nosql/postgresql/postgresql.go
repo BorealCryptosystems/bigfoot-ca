@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,7 @@ type DB struct {
 	db                   *sql.DB
 	operationTimeout     time.Duration
 	schemaValidationOnly bool
+	boundedMTCCRL        atomic.Bool
 }
 
 func (db *DB) operationContext() (context.Context, context.CancelFunc) {
@@ -33,6 +35,24 @@ func (db *DB) operationContext() (context.Context, context.CancelFunc) {
 		timeout = database.DefaultSQLOperationTimeout
 	}
 	return context.WithTimeout(context.Background(), timeout)
+}
+
+// ServerNow reads the PostgreSQL wall clock, not the transaction-start clock.
+func (db *DB) ServerNow(ctx context.Context) (time.Time, error) {
+	if db == nil || db.db == nil || ctx == nil {
+		return time.Time{}, errors.New("PostgreSQL server clock is unavailable")
+	}
+	timeout := db.operationTimeout
+	if timeout <= 0 {
+		timeout = database.DefaultSQLOperationTimeout
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var now time.Time
+	if err := db.db.QueryRowContext(queryCtx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return time.Time{}, errors.Wrap(err, "PostgreSQL server clock read failed")
+	}
+	return now.UTC(), nil
 }
 
 func quoteIdentifier(identifier string) string {
@@ -155,6 +175,63 @@ func getQry(bucket []byte) string {
 
 func getQryForUpdate(bucket []byte) string {
 	return fmt.Sprintf("SELECT nvalue FROM %s WHERE nkey = $1 FOR UPDATE;", quoteIdentifier(string(bucket)))
+}
+
+const maxMTCCRLCompareBytes = 4 << 20
+const maxACMEStoredJSONCompareBytes = 65_535
+const maxMTCSQLEffectCompareBytes = 32 << 10
+
+func (db *DB) compareValueLimit(bucket, key []byte) int {
+	if db.boundedMTCCRL.Load() && bytes.Equal(bucket, []byte("x509_crl")) {
+		return maxMTCCRLCompareBytes
+	}
+	if bytes.Equal(bucket, []byte("bigfoot_authority_role_v1")) &&
+		(bytes.Equal(key, []byte("mtc-sql-active-effect-v2")) ||
+			bytes.HasPrefix(key, []byte("mtc-sql-effect-v2:"))) {
+		return maxMTCSQLEffectCompareBytes
+	}
+	if bytes.Equal(bucket, []byte("bigfoot_authority_role_v1")) &&
+		bytes.Equal(key, []byte("mtc-sql-confirmed-checkpoint-v2")) {
+		return 4096
+	}
+	switch string(bucket) {
+	case "acme_external_account_keys", "wire_acme_dpop_token", "wire_acme_oidc_token":
+		return maxACMEStoredJSONCompareBytes
+	case "acme_external_account_keyID_provisionerID_index":
+		return 65_535
+	case "acme_external_account_keyID_reference_index":
+		return 1_024
+	case "acme_external_account_key_account_index":
+		return 255
+	default:
+		return 0
+	}
+}
+
+// EnableBoundedMTCCRLUpdates is set only for the MTC authority after its
+// storage preflight. Classic SQL CRLs retain their own value contract.
+func (db *DB) EnableBoundedMTCCRLUpdates() {
+	db.boundedMTCCRL.Store(true)
+}
+
+func (db *DB) readForUpdate(ctx context.Context, sqlTx *sql.Tx,
+	bucket, key []byte,
+) ([]byte, error) {
+	query := getQryForUpdate(bucket)
+	limit := db.compareValueLimit(bucket, key)
+	if limit > 0 {
+		query = fmt.Sprintf("SELECT substring(nvalue from 1 for %d) FROM %s WHERE nkey = $1 FOR UPDATE",
+			limit+1, quoteIdentifier(string(bucket)))
+	}
+	var current []byte
+	err := sqlTx.QueryRowContext(ctx, query, key).Scan(&current)
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 && len(current) > limit {
+		return nil, errors.New("SQL comparison value exceeds limit")
+	}
+	return current, nil
 }
 
 func insertUpdateQry(bucket []byte) string {
@@ -319,7 +396,7 @@ func (db *DB) cmpAndSwapOnce(ctx context.Context, bucket, key, oldValue, newValu
 		return nil, false, errors.WithStack(err), false
 	}
 
-	val, swapped, err := cmpAndSwap(ctx, sqlTx, bucket, key, oldValue, newValue)
+	val, swapped, err := db.cmpAndSwap(ctx, sqlTx, bucket, key, oldValue, newValue)
 	switch {
 	case err != nil:
 		if rollbackErr := sqlTx.Rollback(); rollbackErr != nil {
@@ -342,12 +419,15 @@ func (db *DB) cmpAndSwapOnce(ctx context.Context, bucket, key, oldValue, newValu
 	}
 }
 
-func cmpAndSwap(ctx context.Context, sqlTx *sql.Tx, bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
+func (db *DB) cmpAndSwap(ctx context.Context, sqlTx *sql.Tx, bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
 	if len(key) > 255 {
 		return nil, false, errors.New("database key exceeds 255 bytes")
 	}
-	var current []byte
-	err := sqlTx.QueryRowContext(ctx, getQryForUpdate(bucket), key).Scan(&current)
+	if db.boundedMTCCRL.Load() && bytes.Equal(bucket, []byte("x509_crl")) &&
+		len(newValue) > maxMTCCRLCompareBytes {
+		return nil, false, errors.New("MTC SQL CRL write exceeds limit")
+	}
+	current, err := db.readForUpdate(ctx, sqlTx, bucket, key)
 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
@@ -438,6 +518,12 @@ func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
 	if err != nil {
 		return errors.WithStack(err), false
 	}
+	return db.updateOnSQLTx(ctx, tx, sqlTx)
+}
+
+func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
+	sqlTx *sql.Tx,
+) (error, bool) {
 	rollback := func(err error) (error, bool) {
 		if rollbackErr := sqlTx.Rollback(); rollbackErr != nil {
 			return fmt.Errorf("UPDATE failed: %w; rollback failed: %v", err, rollbackErr), false
@@ -448,6 +534,11 @@ func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
 	absent := make(map[slot]struct{})
 	for _, q := range tx.Operations {
 		currentSlot := slot{string(q.Bucket), string(q.Key)}
+		if db.boundedMTCCRL.Load() && bytes.Equal(q.Bucket, []byte("x509_crl")) &&
+			(q.Cmd == database.Set || q.Cmd == database.CmpAndSwap) &&
+			len(q.Value) > maxMTCCRLCompareBytes {
+			return rollback(errors.New("MTC SQL CRL write exceeds limit"))
+		}
 		// create or delete buckets
 		switch q.Cmd {
 		case database.CreateTable:
@@ -474,16 +565,18 @@ func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
 			if _, reserved := absent[currentSlot]; reserved {
 				return rollback(database.ErrNotFound)
 			}
-			var val string
+			var val []byte
 			// Keep the row locked through later writes in this transaction.
-			err := sqlTx.QueryRowContext(ctx, getQryForUpdate(q.Bucket), q.Key).Scan(&val)
+			val, err := db.readForUpdate(ctx, sqlTx, q.Bucket, q.Key)
 			switch {
 			case err == sql.ErrNoRows:
 				return rollback(errors.Wrapf(database.ErrNotFound, "%s/%s not found", q.Bucket, q.Key))
 			case err != nil:
 				return rollback(errors.Wrapf(err, "failed to get %s/%s", q.Bucket, q.Key))
+			case val == nil:
+				return rollback(errors.New("SQL value is null"))
 			default:
-				q.Result = []byte(val)
+				q.Result = val
 			}
 		case database.Set:
 			if _, err = sqlTx.ExecContext(ctx, insertUpdateQry(q.Bucket), q.Key, q.Value); err != nil {
@@ -502,7 +595,7 @@ func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
 				q.Result, q.Swapped = q.Value, err == nil
 				delete(absent, currentSlot)
 			} else {
-				q.Result, q.Swapped, err = cmpAndSwap(ctx, sqlTx,
+				q.Result, q.Swapped, err = db.cmpAndSwap(ctx, sqlTx,
 					q.Bucket, q.Key, q.CmpValue, q.Value)
 			}
 			if err != nil {
@@ -528,15 +621,26 @@ func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
 				absent[currentSlot] = struct{}{}
 				continue
 			}
-			var actual []byte
-			readErr := sqlTx.QueryRowContext(ctx,
-				getQryForUpdate(q.Bucket), q.Key).Scan(&actual)
+			actual, readErr := db.readForUpdate(ctx, sqlTx,
+				q.Bucket, q.Key)
 			if errors.Is(readErr, sql.ErrNoRows) ||
 				readErr == nil && (actual == nil || !bytes.Equal(actual, q.Value)) {
 				return rollback(database.ErrCompareFailed)
 			}
 			if readErr != nil {
 				return rollback(readErr)
+			}
+		case database.BeforeServerTime, database.AtOrAfterServerTime:
+			if q.TimeBoundary.IsZero() {
+				return rollback(database.ErrTimeConditionFailed)
+			}
+			var now time.Time
+			if err := sqlTx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+				return rollback(errors.Wrap(err, "PostgreSQL transaction clock read failed"))
+			}
+			if q.Cmd == database.BeforeServerTime && !now.Before(q.TimeBoundary) ||
+				q.Cmd == database.AtOrAfterServerTime && now.Before(q.TimeBoundary) {
+				return rollback(database.ErrTimeConditionFailed)
 			}
 		default:
 			return rollback(database.ErrOpNotSupported)
@@ -585,10 +689,19 @@ func (db *DB) CreateTable(bucket []byte) error {
 // verifyTable checks the columns and unique key required by ON CONFLICT.
 func (db *DB) verifyTable(ctx context.Context, bucket []byte) error {
 	identifier := quoteIdentifier(string(bucket))
+	var persistence string
+	err := db.db.QueryRowContext(ctx, `SELECT relpersistence FROM pg_class
+		WHERE oid = to_regclass($1)`, identifier).Scan(&persistence)
+	if err != nil {
+		return errors.Wrapf(err, "failed to inspect persistence of table %s", bucket)
+	}
+	if persistence != "p" {
+		return errors.Errorf("incompatible SQL table %s: permanent table is required", bucket)
+	}
 	var columns, keyColumns, valueColumns int
-	err := db.db.QueryRowContext(ctx, `SELECT count(*),
+	err = db.db.QueryRowContext(ctx, `SELECT count(*),
 		count(*) FILTER (WHERE attname = 'nkey' AND atttypid = 'bytea'::regtype AND attnotnull),
-		count(*) FILTER (WHERE attname = 'nvalue' AND atttypid = 'bytea'::regtype)
+		count(*) FILTER (WHERE attname = 'nvalue' AND atttypid = 'bytea'::regtype AND NOT attnotnull)
 		FROM pg_attribute
 		WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped`, identifier).
 		Scan(&columns, &keyColumns, &valueColumns)

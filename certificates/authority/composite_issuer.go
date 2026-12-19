@@ -2,6 +2,7 @@ package authority
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
+	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 )
 
 const maxCompositeIssuerCertificates = composite.MaxTransportCertificates - 1
@@ -151,10 +153,23 @@ func subordinateCompositeCAs(chain []*composite.Certificate) int {
 
 // loadCompositeIssuer binds the encrypted local key to the configured issuer
 // certificate and checks its signature path to one configured root.
-func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.Profile) ([]casapi.X509Certificate, *localkey.Signer, error) {
+func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.Profile,
+	managers ...kmsapi.KeyManager,
+) ([]casapi.X509Certificate, casapi.CompositeIssuerSigner, error) {
 	if cfg == nil || cfg.IntermediateCert == "" || cfg.IntermediateKey == "" ||
 		len(cfg.Root) == 0 || len(cfg.Root) > maxCompositeIssuerCertificates {
 		return nil, nil, errors.New("composite issuer configuration is incomplete")
+	}
+	if len(managers) > 1 {
+		return nil, nil, errors.New("composite issuer manager count is invalid")
+	}
+	var manager kmsapi.KeyManager
+	if len(managers) == 1 {
+		manager = managers[0]
+	}
+	tokenKMS, err := configuredTokenIssuerManager(cfg.KMS, manager)
+	if err != nil {
+		return nil, nil, err
 	}
 	chain, err := readCompositeCertificateBundle(cfg.IntermediateCert, profile)
 	if err != nil {
@@ -212,6 +227,39 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	issuerPublicDER, err := composite.MarshalSubjectPublicKeyInfo(parsed[0].SubjectPublicKey(), issuerDERLimits)
 	if err != nil {
 		return nil, nil, err
+	}
+	if tokenKMS {
+		if manager == nil {
+			return nil, nil, errors.New("composite PKCS #11 issuer manager or profile is invalid")
+		}
+		file, err := os.Open(cfg.IntermediateKey)
+		if err != nil {
+			return nil, nil, errors.New("cannot open composite PKCS #11 issuer reference")
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, composite.MaxTokenManifestBytes+1))
+		closeErr := file.Close()
+		if readErr != nil || closeErr != nil {
+			return nil, nil, errors.New("cannot read composite PKCS #11 issuer reference")
+		}
+		manifest, err := composite.ParseTokenKeyManifest(data, profile)
+		if err != nil {
+			return nil, nil, err
+		}
+		signer, err := composite.OpenKMSSigner(manager, profile,
+			composite.KMSKeyReference{Name: manifest.MLDSA},
+			composite.KMSKeyReference{Name: manifest.Traditional},
+			issuerPublicDER, issuerDERLimits)
+		if err != nil {
+			return nil, nil, errors.New("composite PKCS #11 issuer keys do not match certificate")
+		}
+		var challenge [32]byte
+		if _, err := rand.Read(challenge[:]); err != nil {
+			return nil, nil, errors.New("cannot verify composite PKCS #11 issuer")
+		}
+		if _, err := signer.Sign(challenge[:], nil); err != nil {
+			return nil, nil, errors.New("composite PKCS #11 issuer proof failed")
+		}
+		return chain, signer, nil
 	}
 	signer, err := localkey.OpenEncrypted(cfg.IntermediateKey, profile, issuerPublicDER, password)
 	if err != nil {

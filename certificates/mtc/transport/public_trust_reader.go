@@ -4,14 +4,17 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"math"
+	"math/big"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
 type publicTrustPreparation struct {
@@ -40,6 +43,75 @@ func (verified VerifiedPublicTrust) current() bool {
 	policy, crl, err := verified.state.PublicSnapshot()
 	return err == nil && policy.Version == verified.snapshot.Version &&
 		policy.Digest == verified.snapshot.Digest && crl == verified.crl
+}
+
+// CurrentTrust returns an independent snapshot of the authenticated policy
+// and CRL for consumers that validate a certificate before serving it. The
+// caller must verify the certificate and expected DNS name with this snapshot,
+// then recheck the handle before activation. For each later use, the caller
+// must obtain a new snapshot: the returned Now and CRL can become stale.
+func (verified VerifiedPublicTrust) CurrentTrust() (certificate.Trust, error) {
+	if !verified.current() {
+		return certificate.Trust{}, ErrRemote
+	}
+	trust, err := cloneCertificateTrust(verified.trust)
+	if err != nil {
+		return certificate.Trust{}, err
+	}
+	trust.Now = time.Now().UTC()
+	if trust.Revocation != certificate.RevocationCRLRequired ||
+		trust.MaxCRLBytes <= 0 || len(trust.CRLDER) == 0 ||
+		len(trust.CRLDER) > trust.MaxCRLBytes {
+		return certificate.Trust{}, ErrRemote
+	}
+	list, err := x509.ParseRevocationList(trust.CRLDER)
+	if err != nil || list.ThisUpdate.After(trust.Now) ||
+		!list.NextUpdate.After(trust.Now) || !verified.current() ||
+		!list.NextUpdate.After(time.Now().UTC()) {
+		return certificate.Trust{}, ErrRemote
+	}
+	return trust, nil
+}
+
+func cloneCertificateTrust(source certificate.Trust) (certificate.Trust, error) {
+	trust := source
+	trust.CAID = bytes.Clone(trust.CAID)
+	trust.MirrorID = bytes.Clone(trust.MirrorID)
+	trust.CRLDER = bytes.Clone(trust.CRLDER)
+	trust.CACertificateDER = bytes.Clone(trust.CACertificateDER)
+	trust.IntermediateDER = make([][]byte, len(source.IntermediateDER))
+	for i, der := range source.IntermediateDER {
+		trust.IntermediateDER[i] = bytes.Clone(der)
+	}
+	trust.RevokedRanges = make([]certificate.SerialRange,
+		len(source.RevokedRanges))
+	for i, interval := range source.RevokedRanges {
+		if interval.Start == nil || interval.End == nil {
+			return certificate.Trust{}, ErrRemote
+		}
+		trust.RevokedRanges[i] = certificate.SerialRange{
+			Start: new(big.Int).Set(interval.Start),
+			End:   new(big.Int).Set(interval.End),
+		}
+	}
+	if trust.Roots != nil {
+		trust.Roots = trust.Roots.Clone()
+	}
+	var err error
+	if trust.CAPublic == nil || trust.MirrorPublic == nil {
+		return certificate.Trust{}, ErrRemote
+	}
+	trust.CAPublic, err = mldsa.NewPublicKey(trust.CAPublic.Parameters(),
+		trust.CAPublic.Bytes())
+	if err != nil {
+		return certificate.Trust{}, ErrRemote
+	}
+	trust.MirrorPublic, err = mldsa.NewPublicKey(trust.MirrorPublic.Parameters(),
+		trust.MirrorPublic.Bytes())
+	if err != nil {
+		return certificate.Trust{}, ErrRemote
+	}
+	return trust, nil
 }
 
 // VerifyStandalone checks a standalone MTC certificate under the current
@@ -91,6 +163,15 @@ func (client PublicDistributionClient) preparePublicTrust(ctx context.Context) (
 		client.MaxEntryBundleBytes <= 0 ||
 		client.MaxCheckpointAge <= 0 || client.MaxFutureSkew < 0 {
 		return publicTrustPreparation{}, errInput
+	}
+	for _, limit := range []int64{
+		client.MaxCheckpointBytes,
+		client.MaxLandmarkBytes,
+		client.MaxEntryBundleBytes,
+	} {
+		if _, err := gzipEncodedLimit(limit); err != nil {
+			return publicTrustPreparation{}, errInput
+		}
 	}
 	snapshot, err := client.State.Snapshot()
 	if err != nil {

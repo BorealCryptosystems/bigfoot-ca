@@ -5,6 +5,7 @@ package authority
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -42,9 +43,16 @@ func (a *Authority) ConfigureSLHProofHTTP() error {
 		return errors.New("SLH proof HTTP requires a qualified database")
 	}
 	var replay db.SLHProofReplayStore
-	if a.config.DB.Type == "postgresql" {
+	if strings.EqualFold(a.config.DB.Type, "postgresql") {
 		var err error
 		replay, err = store.EnablePostgreSQLSLHProofCertificateIndex(
+			a.config.DB.DataSource, a.config.DB.Database)
+		if err != nil {
+			return err
+		}
+	} else if strings.EqualFold(a.config.DB.Type, "mysql") {
+		var err error
+		replay, err = store.EnableMySQLSLHProofCertificateIndex(
 			a.config.DB.DataSource, a.config.DB.Database)
 		if err != nil {
 			return err

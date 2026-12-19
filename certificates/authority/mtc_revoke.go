@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
 )
@@ -28,6 +29,11 @@ func (a *Authority) RevokeMTC(ctx context.Context, options *RevokeOptions,
 		options.Crt.SerialNumber.BitLen() > 64 ||
 		!certificate.HasMTCProofAlgorithm(options.Crt.Raw) {
 		return errors.New("MTC revocation requires a completed certificate and issuer")
+	}
+	if store, ok := a.db.(*db.DB); ok && store.SQLSchemaValidationOnly() {
+		if err := store.MTCSQLContinuityHealth(); err != nil {
+			return err
+		}
 	}
 	completed, err := engine.MatchesCompletedCertificate(
 		options.Crt.SerialNumber.Uint64(), options.Crt.Raw)

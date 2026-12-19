@@ -15,7 +15,21 @@ func (signer *KMSSigner) CreateCertificateFromIssuer(template *x509.Certificate,
 	if signer == nil {
 		return nil, ErrKey
 	}
-	return createCertificateFromIssuer(template, parent, subject, signer, limits)
+	return createCertificateFromIssuer(template, parent, subject, signer, limits, nil)
+}
+
+// CreateCertificateFromIssuerWithPreSign calls beforeSign after all local DER
+// bounds are checked and before either token component signs. The callback
+// may atomically claim a one-shot issuance; an error prevents signing.
+func (signer *KMSSigner) CreateCertificateFromIssuerWithPreSign(template *x509.Certificate,
+	parent *Certificate, subject *PublicKey, limits DERLimits,
+	beforeSign func(leafDERUpperBound int) error,
+) ([]byte, error) {
+	if signer == nil || beforeSign == nil {
+		return nil, ErrKey
+	}
+	return createCertificateFromIssuer(template, parent, subject, signer,
+		limits, beforeSign)
 }
 
 func (signer *KMSSigner) CreateCertificateRequest(template *x509.CertificateRequest, limits DERLimits) ([]byte, error) {

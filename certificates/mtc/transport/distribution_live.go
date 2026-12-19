@@ -25,27 +25,35 @@ import (
 // independently authenticated mirror. It is mounted only on a private mTLS
 // listener; the ordinary ACME listener does not expose these resources.
 type PrivateDistribution struct {
-	Journal      *ledger.Journal
-	View         *cosign.View
-	Mirror       MirrorClient
-	CAID         []byte
-	MirrorID     []byte
-	LogNumber    uint16
-	CAPublic     *mldsa.PublicKey
-	MirrorPublic *mldsa.PublicKey
-	Readers      [][32]byte
-	Limits       DistributionLimits
+	Journal DistributionLog
+	View    CheckpointView
+	Mirror  MirrorClient
+	// ConfirmedCheckpoint is required for a SQL-backed CA. It authorizes
+	// exposure of exactly the checkpoint and prefix returned by Published.
+	ConfirmedCheckpoint func() (checkpoint.State, bool, error)
+	CAID                []byte
+	MirrorID            []byte
+	LogNumber           uint16
+	CAPublic            *mldsa.PublicKey
+	MirrorPublic        *mldsa.PublicKey
+	Readers             [][32]byte
+	Limits              DistributionLimits
 }
 
 // Handler requires a verified client chain and an explicitly allowed leaf.
 // The mirror RPC is checked on every request, including tile and entry reads.
 func (config PrivateDistribution) Handler() (http.Handler, error) {
 	limits := config.Limits
-	if config.Journal == nil || config.View == nil || config.Mirror.RPC == nil ||
+	if nilDistributionStore(config.Journal) ||
+		nilDistributionStore(config.View) || config.Mirror.RPC == nil ||
 		config.CAPublic == nil || config.MirrorPublic == nil ||
 		config.LogNumber == 0 || len(config.Readers) == 0 ||
 		limits.MaxResponseBytes <= 0 || limits.MaxConcurrent <= 0 ||
 		limits.MaxActiveLandmarks <= 0 {
+		return nil, errInput
+	}
+	if _, sql := config.Journal.(*ledger.NoSQLJournal); sql &&
+		config.ConfirmedCheckpoint == nil {
 		return nil, errInput
 	}
 	origin, err := certificate.LogOrigin(config.CAID, config.LogNumber)
@@ -163,6 +171,14 @@ func (config PrivateDistribution) signedCheckpoint(ctx context.Context) (
 	if err != nil || published.Size == 0 {
 		return checkpoint.State{}, nil, ErrRemote
 	}
+	if config.ConfirmedCheckpoint != nil {
+		confirmed, found, confirmErr := config.ConfirmedCheckpoint()
+		if confirmErr != nil || !found || confirmed != published {
+			return checkpoint.State{}, nil, ErrRemote
+		}
+	} else if _, sql := config.Journal.(*ledger.NoSQLJournal); sql {
+		return checkpoint.State{}, nil, ErrRemote
+	}
 	root, err := config.Journal.RootAt(published.Size)
 	if err != nil || root != published.Root {
 		return checkpoint.State{}, nil, ErrRemote
@@ -175,8 +191,14 @@ func (config PrivateDistribution) signedCheckpoint(ctx context.Context) (
 	if err != nil || !mirrorFound || remoteState != published {
 		return checkpoint.State{}, nil, ErrRemote
 	}
-	caName, _ := certificate.Name(config.CAID)
-	mirrorName, _ := certificate.Name(config.MirrorID)
+	caName, err := certificate.Name(config.CAID)
+	if err != nil {
+		return checkpoint.State{}, nil, ErrRemote
+	}
+	mirrorName, err := certificate.Name(config.MirrorID)
+	if err != nil {
+		return checkpoint.State{}, nil, ErrRemote
+	}
 	if caSignature.Name != caName || mirrorSignature.Name != mirrorName ||
 		cosign.Verify(config.CAPublic, caSignature, published.Origin,
 			0, published.Size, published.Root) != nil ||
@@ -207,14 +229,14 @@ func (config PrivateDistribution) signedCheckpoint(ctx context.Context) (
 }
 
 type liveTileSource struct {
-	journal   *ledger.Journal
+	journal   DistributionLog
 	published uint64
 }
 
 func (source liveTileSource) Tile(level uint8, index uint64,
 	width uint16,
 ) ([]byte, error) {
-	if source.journal == nil || level > 5 || width == 0 || width > 256 {
+	if nilDistributionStore(source.journal) || level > 5 || width == 0 || width > 256 {
 		return nil, errInput
 	}
 	span := uint64(1) << (8 * level)
@@ -247,7 +269,7 @@ func (source liveTileSource) Tile(level uint8, index uint64,
 func (source liveTileSource) EntryBundleLimited(index uint64, width uint16,
 	maxBytes int,
 ) ([]byte, error) {
-	if source.journal == nil || width == 0 || width > 256 ||
+	if nilDistributionStore(source.journal) || width == 0 || width > 256 ||
 		index > ^uint64(0)/256 || maxBytes <= 0 {
 		return nil, errInput
 	}

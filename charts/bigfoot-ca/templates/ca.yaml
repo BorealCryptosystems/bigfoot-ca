@@ -16,6 +16,38 @@
 {{- if and .Values.inject.enabled $caConfig (ne $role "mtc") (hasKey $caConfig "mtc") -}}
 {{- fail "injected MTC configuration requires ca.role=mtc" -}}
 {{- end -}}
+{{- if and .Values.inject.enabled $caConfig (eq $role "mtc") (not (and (hasKey $caConfig "mtc") (kindIs "map" $caConfig.mtc))) -}}
+{{- fail "ca.role=mtc requires an injected ca.json with an MTC configuration object" -}}
+{{- end -}}
+{{- if and (eq $role "mtc") .Values.bootstrap.enabled (not (or .Values.inject.enabled .Values.existingSecrets.enabled)) -}}
+{{- fail "ca.role=mtc cannot use the classic-only bootstrap job; inject an MTC ca.json or supply an existing configuration Secret" -}}
+{{- end -}}
+{{- $strictInjected := and .Values.inject.enabled $caConfig $caConfig.requireClientCertificate -}}
+{{- $strictProbe := or $strictInjected .Values.ca.probes.strictClientAuth -}}
+{{- if and $strictProbe .Values.ingress.enabled -}}
+{{- fail "strict client authentication cannot use path-routing Ingress; preserve client TLS to both CA listeners" -}}
+{{- end -}}
+{{- $livenessExec := and
+  (kindIs "map" .Values.ca.probes.liveness)
+  (hasKey .Values.ca.probes.liveness "exec")
+  (kindIs "map" .Values.ca.probes.liveness.exec)
+  (hasKey .Values.ca.probes.liveness.exec "command")
+  (kindIs "slice" .Values.ca.probes.liveness.exec.command)
+  (gt (len .Values.ca.probes.liveness.exec.command) 0)
+  (not (hasKey .Values.ca.probes.liveness "httpGet"))
+  (not (hasKey .Values.ca.probes.liveness "tcpSocket")) -}}
+{{- $readinessExec := and
+  (kindIs "map" .Values.ca.probes.readiness)
+  (hasKey .Values.ca.probes.readiness "exec")
+  (kindIs "map" .Values.ca.probes.readiness.exec)
+  (hasKey .Values.ca.probes.readiness.exec "command")
+  (kindIs "slice" .Values.ca.probes.readiness.exec.command)
+  (gt (len .Values.ca.probes.readiness.exec.command) 0)
+  (not (hasKey .Values.ca.probes.readiness "httpGet"))
+  (not (hasKey .Values.ca.probes.readiness "tcpSocket")) -}}
+{{- if and $strictProbe (or (not $livenessExec) (not $readinessExec)) -}}
+{{- fail "strict client authentication requires explicit exec liveness and readiness probes with a client certificate" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: {{ .Values.kind }}
 metadata:
@@ -122,18 +154,31 @@ spec:
             - name: https
               containerPort: {{ .Values.service.targetPort }}
               protocol: TCP
+            - name: acme-https
+              containerPort: {{ .Values.service.acmeTargetPort }}
+              protocol: TCP
+          {{- if .Values.ca.probes.liveness }}
+          livenessProbe:
+            {{- toYaml .Values.ca.probes.liveness | nindent 12 }}
+          {{- else }}
           livenessProbe:
             initialDelaySeconds: 5
             httpGet:
-              path: /health
+              path: /livez
               port: {{ .Values.service.targetPort }}
               scheme: HTTPS
+          {{- end }}
+          {{- if .Values.ca.probes.readiness }}
+          readinessProbe:
+            {{- toYaml .Values.ca.probes.readiness | nindent 12 }}
+          {{- else }}
           readinessProbe:
             initialDelaySeconds: 5
             httpGet:
               path: /health
               port: {{ .Values.service.targetPort }}
               scheme: HTTPS
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           {{- with .Values.ca.containerSecurityContext }}

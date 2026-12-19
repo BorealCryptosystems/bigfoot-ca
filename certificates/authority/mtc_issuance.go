@@ -157,6 +157,10 @@ func (a *Authority) CompleteMTCWithContext(ctx context.Context,
 		requestID == [32]byte{} || now.IsZero() {
 		return nil, errs.BadRequest("invalid MTC completion request")
 	}
+	if sqlStore, ok := a.db.(*db.DB); ok &&
+		sqlStore.SQLSchemaValidationOnly() {
+		return nil, errs.Forbidden("MTC SQL completion requires the original provisioner binding")
+	}
 	der, err := engine.Complete(ctx, requestID, now)
 	if err != nil {
 		return nil, err

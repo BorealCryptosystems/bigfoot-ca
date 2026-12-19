@@ -137,7 +137,7 @@ func LandmarkTrustAnchorID(caID []byte, logNumber uint16,
 func LandmarkGroupID(caID []byte, logNumber uint16,
 	landmarkNumber uint64,
 ) ([]byte, error) {
-	if _, err := Name(caID); err != nil || logNumber == 0 {
+	if _, err := Name(caID); err != nil || logNumber == 0 || landmarkNumber == 0 {
 		return nil, ErrCertificate
 	}
 	id := append(append([]byte(nil), caID...), 2)

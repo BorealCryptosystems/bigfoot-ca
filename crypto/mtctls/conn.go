@@ -47,17 +47,18 @@ type Conn struct {
 	// handshakes counts the number of handshakes performed on the
 	// connection so far. If renegotiation is disabled then this is either
 	// zero or one.
-	handshakes       int
-	extMasterSecret  bool
-	didResume        bool // whether this connection was a session resumption
-	didHRR           bool // whether a HelloRetryRequest was sent/received
-	cipherSuite      uint16
-	curveID          CurveID
-	peerSigAlg       SignatureScheme
-	ocspResponse     []byte   // stapled OCSP response
-	scts             [][]byte // signed certificate timestamps from server
-	peerCertificates []*x509.Certificate
-	localCertificate [][]byte
+	handshakes                   int
+	extMasterSecret              bool
+	didResume                    bool // whether this connection was a session resumption
+	didHRR                       bool // whether a HelloRetryRequest was sent/received
+	cipherSuite                  uint16
+	curveID                      CurveID
+	peerSigAlg                   SignatureScheme
+	ocspResponse                 []byte   // stapled OCSP response
+	scts                         [][]byte // signed certificate timestamps from server
+	peerCertificates             []*x509.Certificate
+	localCertificate             [][]byte
+	localCertificateMessageBytes int
 	// verifiedChains contains the certificate chains that we built, as
 	// opposed to the ones presented by the server.
 	verifiedChains [][]*x509.Certificate
@@ -1061,6 +1062,9 @@ func (c *Conn) writeHandshakeRecord(msg handshakeMessage, transcript transcriptH
 	if err != nil {
 		return 0, err
 	}
+	if _, certificate := msg.(*certificateMsgTLS13); certificate {
+		c.localCertificateMessageBytes = len(data)
+	}
 	if transcript != nil {
 		transcript.Write(data)
 	}
@@ -1636,6 +1640,7 @@ func (c *Conn) connectionStateLocked() ConnectionState {
 	state.CipherSuite = c.cipherSuite
 	state.PeerCertificates = c.peerCertificates
 	state.LocalCertificate = c.localCertificate
+	state.LocalCertificateMessageBytes = c.localCertificateMessageBytes
 	state.VerifiedChains = c.verifiedChains
 	state.SignedCertificateTimestamps = c.scts
 	state.OCSPResponse = c.ocspResponse

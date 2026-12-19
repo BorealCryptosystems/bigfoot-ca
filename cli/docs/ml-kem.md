@@ -31,11 +31,12 @@ identifiers, including its PoP identifier. These bounds limit slot scans and
 the authorization records of one new order. The account limit is
 checked when orders are created and when the CA starts. The product of
 `maxActivePerAccount` and `maxStoredOrderBytes` cannot exceed 4 MiB. This
-bounds the aggregate order data held and rewritten during atomic account
-deactivation; the storage drivers have their own transaction limits.
-The size applies to the stored PoP order record, not to classical ACME
-orders. To allow a larger order, reduce the concurrent order count for the
-same account. The interval is in
+limits the sum of the configured maximum sizes of active PoP order cores for
+one account. State, index and proof records are separate and are not covered
+by that 4 MiB product; storage drivers have their own transaction limits.
+`maxStoredOrderBytes` applies to each stored PoP order core, not to classical
+ACME orders. To allow a larger core, reduce the concurrent order count for
+the same account. The interval is in
 seconds. Expiration is checked on access independently of the periodic sweep.
 An exhausted capacity refuses a new PoP order without evicting active proofs.
 An active reservation and an unresolved signed incident each use one unit of
@@ -45,25 +46,25 @@ an abandoned reservation while the CA remains running. A live finalizer keeps
 its reservation even if the order expires. If its signing outcome is uncertain,
 the reservation or incident remains until that outcome is established.
 Changing these settings requires a CA restart; hot reload rejects the change
-and keeps the old configuration active. Use one active CA instance per ACME
-database. The supported PoP stores are bbolt, Badger v1 and Badger v2.
+and keeps the old configuration active. Use one active CA instance for each
+local bbolt or Badger database. The source also enables PoP on a validated
+PostgreSQL or MySQL schema and coordinates multiple classic CA instances
+through durable comparisons and shared generation records. That SQL path
+still requires qualification on the real engines before deployment.
 
 `sqlConflictRetries` is an additional positive integer required when PoP is
 enabled on a shared PostgreSQL or MySQL store. It bounds retries of the whole
 read, decision and write operation after a confirmed transaction comparison
 rollback and may be set from 1 to 16. An uncertain COMMIT is never retried automatically. SQL PoP remains
-disabled until its multi-instance qualification is complete; setting this
-field alone does not enable it. Local stores do not need this field.
+an unqualified source capability; setting this field alone does not establish
+safe multi-instance operation. Local stores do not need this field.
 
-The PoP storage format is versioned. On first start with the current format,
-Bigfoot CA converts the prior numeric `slotCapacity` record to `v2:<count>`
-and creates a capacity index and generation record in one database transaction.
-Back up the ACME database before this upgrade. An older binary cannot use a
-v2 PoP database: it refuses the versioned capacity record. A downgrade
-requires restoring the pre-upgrade backup while the CA is stopped; copying
-individual metadata records is unsafe. A corrupt trace, index or generation
-closes PoP admission with a diagnostic while unrelated classical ACME routes
-remain available if the shared database itself is healthy.
+The PoP storage format is versioned. A fresh authority writes the
+`v2:<count>` capacity, capacity index and generation in one database
+transaction. A numeric `slotCapacity` from an earlier format is refused;
+there is no in-place upgrade or downgrade path for this first release.
+A corrupt trace, index or generation prevents startup when PoP is enabled;
+the operator must diagnose and repair the store offline.
 
 Finalization records the exact signed certificate chain before writing it to
 the authority store. Recovery compares that chain with the authority store
@@ -122,6 +123,15 @@ certificate; rekey generates a different key of the same ML-KEM profile.
 Renewal requires `--out` at a new certificate path. Both flows create their
 certificate files exclusively when the response arrives; a path that appears
 during the ACME exchange is refused without overwriting it.
+When the directory advertises ARI, both operations send the previous
+certificate's `replaces` identifier and verify it in each order response.
+They read and display the suggested window, next check interval and any
+validated HTTPS explanation URL while that certificate is valid.
+After expiry, they skip the ARI GET and leave admission to the CA while still
+sending `replaces`. A failed ARI lookup warns the operator, then the manual
+operation continues with the canonical `replaces` identifier. The CA still
+enforces possession, account authorization and quotas. The window is advisory
+for these manual commands.
 Both operations require the original account file, its password, the
 leaf-key password, the ACME directory and an issuer root independent of
 the service TLS root:

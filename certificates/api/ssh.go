@@ -299,6 +299,18 @@ func SSHSign(w http.ResponseWriter, r *http.Request) {
 	ctx = provisioner.NewContextWithCertType(ctx, opts.CertType)
 
 	a := mustAuthority(ctx)
+	var identityContext context.Context
+	var identitySignOpts []provisioner.SignOption
+	if body.IdentityCSR.CertificateRequest != nil {
+		identityContext = authority.NewContextWithSkipTokenReuse(r.Context())
+		identityContext = provisioner.NewContextWithMethod(identityContext,
+			provisioner.SignIdentityMethod)
+		identitySignOpts, err = a.Authorize(identityContext, body.OTT)
+		if err != nil {
+			render.Error(w, r, errs.UnauthorizedErr(err))
+			return
+		}
+	}
 	signOpts, err := a.Authorize(ctx, body.OTT)
 	if err != nil {
 		render.Error(w, r, errs.UnauthorizedErr(err))
@@ -324,22 +336,15 @@ func SSHSign(w http.ResponseWriter, r *http.Request) {
 	// Sign identity certificate if available.
 	var identityCertificate []Certificate
 	if cr := body.IdentityCSR.CertificateRequest; cr != nil {
-		ctx := authority.NewContextWithSkipTokenReuse(r.Context())
-		ctx = provisioner.NewContextWithMethod(ctx, provisioner.SignIdentityMethod)
-		signOpts, err := a.Authorize(ctx, body.OTT)
-		if err != nil {
-			render.Error(w, r, errs.UnauthorizedErr(err))
-			return
-		}
-
 		// Enforce the same duration as ssh certificate.
-		signOpts = append(signOpts, &identityModifier{
+		identitySignOpts = append(identitySignOpts, &identityModifier{
 			Identity:  getIdentityURI(cr),
 			NotBefore: time.Unix(cast.Int64(cert.ValidAfter), 0),
 			NotAfter:  time.Unix(cast.Int64(cert.ValidBefore), 0),
 		})
 
-		certChain, err := a.SignWithContext(ctx, cr, provisioner.SignOptions{}, signOpts...)
+		certChain, err := a.SignWithContext(identityContext, cr,
+			provisioner.SignOptions{}, identitySignOpts...)
 		if err != nil {
 			render.Error(w, r, errs.ForbiddenErr(err, "error signing identity certificate"))
 			return
@@ -468,7 +473,16 @@ func SSHCheckHost(w http.ResponseWriter, r *http.Request) {
 func SSHGetHosts(w http.ResponseWriter, r *http.Request) {
 	var cert *x509.Certificate
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-		cert = r.TLS.PeerCertificates[0]
+		var err error
+		cert, err = verifiedTLSPeer(r)
+		if err != nil {
+			render.Error(w, r, errs.ForbiddenErr(err))
+			return
+		}
+		if err := requireLocalIssuedTLSPeer(mustAuthority(r.Context()), cert); err != nil {
+			render.Error(w, r, errs.ForbiddenErr(err))
+			return
+		}
 	}
 
 	ctx := r.Context()

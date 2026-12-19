@@ -60,11 +60,17 @@ func openKMSComponents(manager apiv1.KeyManager, profile Profile, pq, traditiona
 	if err := validKMSReferences(manager, profile, pq, traditional); err != nil {
 		return nil, nil, nil, err
 	}
-	pqSigner, err := manager.CreateSigner(kmsSignerRequest(pq))
+	pqRequest := kmsSignerRequest(pq)
+	pqRequest.SignatureProfile = profileMLDSAName(profile)
+	pqSigner, err := manager.CreateSigner(pqRequest)
 	if err != nil || signerIsNil(pqSigner) {
 		return nil, nil, nil, ErrKMSMLDSAOpen
 	}
-	traditionalSigner, err := manager.CreateSigner(kmsSignerRequest(traditional))
+	traditionalRequest := kmsSignerRequest(traditional)
+	if profile == MLDSA44Ed25519 {
+		traditionalRequest.SignatureProfile = "Ed25519"
+	}
+	traditionalSigner, err := manager.CreateSigner(traditionalRequest)
 	if err != nil || signerIsNil(traditionalSigner) {
 		return nil, nil, nil, ErrKMSTraditionalOpen
 	}
@@ -73,6 +79,19 @@ func openKMSComponents(manager apiv1.KeyManager, profile Profile, pq, traditiona
 		return nil, nil, nil, err
 	}
 	return pqSigner, traditionalSigner, public, nil
+}
+
+func profileMLDSAName(profile Profile) string {
+	switch profile {
+	case MLDSA44Ed25519:
+		return "ML-DSA-44"
+	case MLDSA65P256:
+		return "ML-DSA-65"
+	case MLDSA87P384:
+		return "ML-DSA-87"
+	default:
+		return ""
+	}
 }
 
 func signerIsNil(signer crypto.Signer) bool {

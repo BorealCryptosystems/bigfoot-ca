@@ -81,4 +81,4 @@ func (store *postgreSQLSLHProofReplayStore) consumeHandle(ctx context.Context,
 	return true, nil
 }
 
-var _ slhProofPostgreSQLHandleStore = (*postgreSQLSLHProofReplayStore)(nil)
+var _ slhProofSQLHandleStore = (*postgreSQLSLHProofReplayStore)(nil)

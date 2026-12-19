@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -68,52 +67,74 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 	defer db.accountMu.Unlock()
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	quarantined, err := db.poPTracePreservationQuarantined()
+	if err != nil {
 		return err
 	}
-	defer db.clearPoPSQLGeneration()
-	if db.popPoisoned || !db.poPFinalizerOwns(orderID, token) {
+	if !quarantined {
+		if err := db.capturePoPSQLGeneration(); err != nil {
+			return err
+		}
+		defer db.clearPoPSQLGeneration()
+	}
+	if !db.poPFinalizerOwns(orderID, token) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP finalizer is no longer authorized")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || account.Status != acme.StatusValid {
-		return acme.NewError(acme.ErrorUnauthorizedType,
-			"PoP account is inactive")
+	if err != nil {
+		return acme.NewErrorISE("PoP account is unavailable after signing")
 	}
-	order, err := db.getDBOrder(ctx, orderID)
+	order, err := db.getPoPDBOrder(ctx, orderID)
 	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
 		order.AccountID != accountID ||
 		order.ProvisionerID != provisionerID ||
-		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
 		order.Status != acme.StatusProcessing ||
-		!time.Now().Before(order.ExpiresAt) ||
 		!bytes.Equal(chain[0].RawSubjectPublicKeyInfo, order.PoP.SubjectSPKI) ||
 		!popRecoveryIdentityMatches(order, chain[0]) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is no longer eligible for storage")
 	}
-	trace, err := db.readPoPTrace(orderID)
-	if err != nil || trace.Phase != popTraceReserved ||
+	traceRaw, err := db.getPoPBounded(popTraceTable, []byte(orderID), 2048)
+	if err != nil {
+		return acme.NewErrorISE("PoP signing intent is unavailable")
+	}
+	trace, err := decodePoPTrace(orderID, traceRaw)
+	if err != nil ||
+		(trace.Phase != popTraceEngaged &&
+			!(trace.Phase == popTraceIncident && trace.Serial == "" &&
+				trace.Engaged)) ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token {
 		return acme.NewErrorISE("PoP reservation trace is inconsistent")
 	}
-	ref, err := db.readPoPSlot(trace.Slot)
-	if err != nil || ref.OrderID != orderID {
-		return acme.NewErrorISE("PoP reservation slot is inconsistent")
+	if trace.Phase == popTraceEngaged && !quarantined {
+		ref, err := db.readPoPSlot(trace.Slot)
+		if err != nil || ref.OrderID != orderID {
+			return acme.NewErrorISE("PoP reservation slot is inconsistent")
+		}
 	}
-	if _, err := db.db.Get(popTraceDERTable, []byte(orderID)); !nosql.IsErrNotFound(err) {
+	if _, err := db.getPoPBounded(popTraceDERTable, []byte(orderID), 1); !nosql.IsErrNotFound(err) {
 		if err == nil {
 			return errors.New("PoP signed chain already exists")
 		}
 		return err
 	}
-	trace.Phase = popTraceSigned
+	blocked := account.Status == acme.StatusValid &&
+		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
+		account.Status != acme.StatusValid &&
+			(account.Status != acme.StatusDeactivated || !trace.Engaged)
+	if trace.Phase != popTraceIncident {
+		trace.Phase = popTraceSigned
+	}
 	trace.Serial = chain[0].SerialNumber.String()
 	trace.DERHash = sha256.Sum256(encodedDER)
-	trace.UpdatedAt = time.Now().UTC()
+	observedAt, err := db.orderNow(ctx)
+	if err != nil {
+		return err
+	}
+	trace.UpdatedAt = observedAt.UTC()
 	encodedTrace, err := json.Marshal(trace)
 	if err != nil {
 		return err
@@ -122,7 +143,21 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 	if db.sqlShared {
 		tx.Cmp(accountTable, []byte(accountID), accountRaw)
 	}
+	tx.Cmp(popTraceTable, []byte(orderID), traceRaw)
 	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
 	tx.Set(popTraceDERTable, []byte(orderID), encodedDER)
-	return db.updatePoPAtomic(tx)
+	update := db.updatePoPAtomic
+	if quarantined {
+		update = db.updatePoPAtomicNoGeneration
+	}
+	if err := update(tx); err != nil {
+		return err
+	}
+	if blocked {
+		// The exact HSM result is durable. Do not begin authority storage
+		// when the order lost eligibility before this boundary.
+		return acme.NewError(acme.ErrorUnauthorizedType,
+			"PoP signed result requires reconciliation")
+	}
+	return nil
 }

@@ -10,6 +10,8 @@ inject:
         crt: /home/bigfoot/certs/intermediate_ca.crt
         key: /home/bigfoot/secrets/intermediate_ca_key
         address: 127.0.0.1:9000
+        acmeAddress: 127.0.0.1:9001
+        acmePublicURL: https://127.0.0.1:9001
         dnsNames:
           - 127.0.0.1
         logger:
@@ -36,7 +38,7 @@ inject:
         fingerprint: e543cad8e9f6417076bb5aed3471c588152118aac1e0ca7984a43ee7f76da5e3
         root: /home/bigfoot/certs/root_ca.crt
 
-  # Certificates contains the root and intermediate certificate and 
+  # Certificates contains the root and intermediate certificate and
   # optionally the SSH host and user public keys
   certificates:
     # intermediate_ca contains the text of the intermediate CA Certificate
@@ -46,7 +48,7 @@ inject:
       dGVz
       -----END CERTIFICATE-----
       
-      
+
     # root_ca contains the text of the root CA Certificate
     root_ca: |
       -----BEGIN CERTIFICATE-----

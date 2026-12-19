@@ -110,11 +110,15 @@ func retrievePublicMTCBundle(ctx *cli.Context, client *ca.ACMEClient,
 		}
 		return writeExclusiveMTCFile(outputPath, primary.PEM)
 	}
-	if representation != "landmark-relative" || primary.AlternateURL == "" {
+	if representation != "landmark-relative" {
 		return errors.New("MTC order has no landmark-relative alternative")
 	}
+	alternateURL, err := soleMTCAlternateURL(primary)
+	if err != nil {
+		return err
+	}
 	alternative, err := fetchPublicMTCAlternative(requestContext,
-		client, primary.AlternateURL, limit)
+		client, alternateURL, limit)
 	if err != nil {
 		return err
 	}

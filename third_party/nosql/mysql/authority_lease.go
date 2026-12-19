@@ -6,6 +6,7 @@
 package mysql
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -23,6 +24,27 @@ type authorityLease struct {
 	connection int64
 	mu         sync.Mutex
 	closed     bool
+}
+
+type authorityLeaseQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (lease *authorityLease) checkHeld(ctx context.Context,
+	querier authorityLeaseQuerier,
+) error {
+	var connection int64
+	var owner sql.NullInt64
+	if err := querier.QueryRowContext(ctx,
+		"SELECT CONNECTION_ID(), IS_USED_LOCK(?)", lease.name).
+		Scan(&connection, &owner); err != nil {
+		return fmt.Errorf("MTC SQL authority lock check failed: %w", err)
+	}
+	if connection != lease.connection || !owner.Valid ||
+		owner.Int64 != lease.connection {
+		return errors.New("MTC SQL authority lock is not held on its original session")
+	}
+	return nil
 }
 
 // AcquireAuthorityLease keeps a MySQL named lock on one pinned connection.
@@ -76,18 +98,38 @@ func (lease *authorityLease) Health() error {
 	}
 	ctx, cancel := lease.db.operationContext()
 	defer cancel()
-	var connection int64
-	var owner sql.NullInt64
-	if err := lease.conn.QueryRowContext(ctx,
-		"SELECT CONNECTION_ID(), IS_USED_LOCK(?)", lease.name).
-		Scan(&connection, &owner); err != nil {
-		return fmt.Errorf("MTC SQL authority lease lost: %w", err)
+	return lease.checkHeld(ctx, lease.conn)
+}
+
+// Update executes the complete authority transaction on the same SQL session
+// that holds the named lock. A lost session cannot transfer a claim through
+// another pooled connection. The caller includes the durable generation CAS
+// in tx; an uncertain COMMIT remains uncertain to the caller.
+func (lease *authorityLease) Update(tx *database.Tx) error {
+	if lease == nil || tx == nil || len(tx.Operations) == 0 {
+		return errors.New("MTC SQL authority transaction is empty")
 	}
-	if connection != lease.connection || !owner.Valid ||
-		owner.Int64 != lease.connection {
-		return errors.New("MTC SQL authority lease changed server session or owner")
+	for _, operation := range tx.Operations {
+		if operation == nil || operation.Cmd == database.CreateTable ||
+			operation.Cmd == database.DeleteTable {
+			return errors.New("MTC SQL authority transaction cannot contain DDL")
+		}
 	}
-	return nil
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.closed {
+		return errors.New("MTC SQL authority lease is closed")
+	}
+	ctx, cancel := lease.db.operationContext()
+	defer cancel()
+	sqlTx, err := lease.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("MTC SQL authority transaction could not start: %w", err)
+	}
+	if err := lease.checkHeld(ctx, sqlTx); err != nil {
+		return errors.Join(err, sqlTx.Rollback())
+	}
+	return lease.db.updateOnSQLTx(ctx, tx, sqlTx)
 }
 
 func (lease *authorityLease) Close() error {

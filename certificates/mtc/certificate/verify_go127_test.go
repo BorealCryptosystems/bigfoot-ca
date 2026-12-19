@@ -17,6 +17,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -398,7 +399,7 @@ func TestVerifyStandaloneWithMTCACertificateChain(t *testing.T) {
 				t.Fatal(err)
 			}
 			caTemplate.ExtraExtensions = []pkix.Extension{{
-				Id: mtcCAExtensionOID, Critical: true, Value: capability,
+				Id: mtc.CertificationAuthoritySHA256OID(), Critical: true, Value: capability,
 			}}
 		}
 		encoded, err := x509.CreateCertificate(rand.Reader, caTemplate,
@@ -412,6 +413,116 @@ func TestVerifyStandaloneWithMTCACertificateChain(t *testing.T) {
 	trust.Mode = TrustPKIX
 	if _, err := VerifyStandalone(der, trust); err != nil {
 		t.Fatalf("valid CA path rejected: %v", err)
+	}
+	sameKeyRootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate,
+		rootTemplate, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameKeyRoot, err := x509.ParseCertificate(sameKeyRootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameKeyCATemplate := &x509.Certificate{
+		SerialNumber:                big.NewInt(102),
+		RawSubject:                  name,
+		NotBefore:                   trust.Now.Add(-time.Hour),
+		NotAfter:                    trust.Now.Add(3 * time.Hour),
+		SubjectKeyId:                trust.CAID,
+		KeyUsage:                    x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid:       true,
+		IsCA:                        true,
+		PermittedDNSDomainsCritical: true,
+		PermittedDNSDomains:         []string{"example.test"},
+	}
+	capability, err := EncodeMTCACapability(1, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameKeyCATemplate.ExtraExtensions = []pkix.Extension{{
+		Id:       mtc.CertificationAuthoritySHA256OID(),
+		Critical: true,
+		Value:    capability,
+	}}
+	sameKeyCADER, err := x509.CreateCertificate(rand.Reader,
+		sameKeyCATemplate, sameKeyRoot, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameKeyCA, err := x509.ParseCertificate(sameKeyCADER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameKeyRoots := x509.NewCertPool()
+	sameKeyRoots.AddCert(sameKeyRoot)
+	pathCandidate := *sameKeyCA
+	pathCandidate.UnhandledCriticalExtensions = nil
+	if _, err := pathCandidate.Verify(x509.VerifyOptions{
+		Roots:       sameKeyRoots,
+		CurrentTime: trust.Now,
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}); err != nil {
+		t.Fatalf("same-key CA fixture lacks a valid PKIX path: %v", err)
+	}
+	sameKeyTrust := trust
+	sameKeyTrust.Roots = sameKeyRoots
+	sameKeyTrust.CACertificateDER = sameKeyCADER
+	if _, err := VerifyStandalone(der, sameKeyTrust); err == nil {
+		t.Fatal("PKIX mode accepted an MTC CA signed by its cosigner key")
+	}
+	intermediatePublic, intermediatePrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intermediateTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(103),
+		NotBefore:             trust.Now.Add(-time.Hour),
+		NotAfter:              trust.Now.Add(4 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	intermediateDER, err := x509.CreateCertificate(rand.Reader,
+		intermediateTemplate, sameKeyRoot, intermediatePublic, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intermediate, err := x509.ParseCertificate(intermediateDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upperSignerCADER, err := x509.CreateCertificate(rand.Reader,
+		sameKeyCATemplate, intermediate, caKey.Public(), intermediatePrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upperSignerCA, err := x509.ParseCertificate(upperSignerCADER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathCandidate = *upperSignerCA
+	pathCandidate.UnhandledCriticalExtensions = nil
+	intermediates := x509.NewCertPool()
+	intermediates.AddCert(intermediate)
+	upperChains, err := pathCandidate.Verify(x509.VerifyOptions{
+		Roots:         sameKeyRoots,
+		Intermediates: intermediates,
+		CurrentTime:   trust.Now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	if err != nil || len(upperChains) == 0 {
+		t.Fatalf("three-certificate same-key fixture lacks a valid PKIX path: %v", err)
+	}
+	if mtcPathSignerKeysDistinct(upperChains[0], trust.CAPublic) {
+		t.Fatal("cosigner key accepted as an upper PKIX signer")
+	}
+	upperSignerTrust := trust
+	upperSignerTrust.Roots = sameKeyRoots
+	upperSignerTrust.IntermediateDER = [][]byte{intermediateDER}
+	upperSignerTrust.CACertificateDER = upperSignerCADER
+	upperSignerTrust.MaxChainCertificates = 4
+	if _, err := VerifyStandalone(der, upperSignerTrust); err == nil {
+		t.Fatal("PKIX mode accepted an upper certificate signed by the cosigner key")
 	}
 	expiredLeaf := trust
 	expiredLeaf.Now = trust.Now.Add(2 * time.Hour)

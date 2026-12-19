@@ -37,6 +37,10 @@ func (issuer *Issuer) CreateDirectCRL(caDER []byte,
 	list *x509.RevocationList,
 ) ([]byte, error) {
 	maxBytes, maxEntries := issuer.CRLBounds()
+	if issuer != nil && issuer.effects != nil &&
+		maxBytes > certificate.MaxSQLCRLDERBytes {
+		maxBytes = certificate.MaxSQLCRLDERBytes
+	}
 	if issuer == nil || list == nil || len(caDER) == 0 ||
 		len(caDER) > issuer.trust.Limits.MaxCertificateBytes ||
 		maxBytes <= 0 || maxEntries <= 0 ||
@@ -53,8 +57,17 @@ func (issuer *Issuer) CreateDirectCRL(caDER []byte,
 		list.NextUpdate.After(ca.NotAfter) {
 		return nil, ErrInvalid
 	}
-	der, err := issuer.view.SignDirectCRL(ca, list)
-	if err != nil || len(der) > maxBytes {
+	var der []byte
+	if issuer.effects != nil {
+		der, err = issuer.view.SignDirectCRLFenced(issuer.effects,
+			ca, list, maxBytes, maxEntries)
+	} else {
+		der, err = issuer.view.SignDirectCRL(ca, list)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(der) > maxBytes {
 		return nil, ErrInvalid
 	}
 	parsed, err := x509.ParseRevocationList(der)

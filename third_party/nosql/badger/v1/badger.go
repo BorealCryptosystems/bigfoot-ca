@@ -253,6 +253,98 @@ func (db *DB) HasAny(bucket []byte) (bool, error) {
 	return found, err
 }
 
+// HasOnlyEmptyRoleTable checks every live user key before a new authority
+// writes its role. The role table sentinel must be the sole visible key;
+// unknown table sentinels and malformed keys are not treated as empty.
+func (db *DB) HasOnlyEmptyRoleTable(role []byte) (bool, error) {
+	if db == nil || db.db == nil || len(role) == 0 || len(role) > 255 {
+		return false, errors.New("invalid local authority role inspection")
+	}
+	sentinel, err := badgerEncode(role)
+	if err != nil {
+		return false, err
+	}
+	var onlyRole bool
+	err = db.db.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.AllVersions = false
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		it.Rewind()
+		if !it.Valid() || !bytes.Equal(it.Item().Key(), sentinel) ||
+			it.Item().ValueSize() != 0 {
+			return nil
+		}
+		it.Next()
+		onlyRole = !it.Valid()
+		return nil
+	})
+	return onlyRole && err == nil, err
+}
+
+// HasNoTablesOrKeys checks the visible user namespace before CreateTable can
+// overwrite a table sentinel. It reads no values and stops at the first key.
+func (db *DB) HasNoTablesOrKeys() (bool, error) {
+	if db == nil || db.db == nil {
+		return false, errors.New("local authority store is unavailable")
+	}
+	var empty bool
+	err := db.db.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.AllVersions = false
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		it.Rewind()
+		empty = !it.Valid()
+		return nil
+	})
+	return empty && err == nil, err
+}
+
+// TableExists reads the exact table sentinel without creating it or loading
+// its value. A nonempty sentinel is corrupt, not evidence of a valid table.
+func (db *DB) TableExists(bucket []byte) (bool, error) {
+	if db == nil || db.db == nil || !validLocalTableName(bucket) {
+		return false, errors.New("invalid local authority table lookup")
+	}
+	sentinel, err := badgerEncode(bucket)
+	if err != nil {
+		return false, err
+	}
+	var exists bool
+	err = db.db.View(func(txn *badger.Txn) error {
+		item, err := txn.Get(sentinel)
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if item.ValueSize() != 0 {
+			return errors.New("local authority table sentinel is invalid")
+		}
+		exists = true
+		return nil
+	})
+	return exists && err == nil, err
+}
+
+func validLocalTableName(name []byte) bool {
+	if len(name) == 0 || len(name) > 255 {
+		return false
+	}
+	for i, c := range name {
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' ||
+			i > 0 && c >= '0' && c <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // CmpAndSwap modifies the value at the given bucket and key (to newValue)
 // only if the existing (current) value matches oldValue.
 func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
@@ -333,7 +425,16 @@ func (db *DB) Update(txn *database.Tx) error {
 					return errors.Wrapf(err, "failed to CmpAndSwap %s/%s", q.Bucket, q.Key)
 				}
 			case database.CmpOrRollback:
-				return database.ErrOpNotSupported
+				current, err := badgerGet(badgerTxn, bk)
+				if database.IsErrNotFound(err) {
+					if q.Value != nil {
+						return database.ErrCompareFailed
+					}
+				} else if err != nil {
+					return err
+				} else if q.Value == nil || !bytes.Equal(current, q.Value) {
+					return database.ErrCompareFailed
+				}
 			default:
 				return database.ErrOpNotSupported
 			}

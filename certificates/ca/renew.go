@@ -16,6 +16,18 @@ type RenewFunc func() (*tls.Certificate, error)
 
 var minCertDuration = time.Minute
 
+// A failed renewal must not spin on an operator-supplied near-zero jitter.
+const minTLSRenewRetry = time.Second
+
+type tlsRenewerState uint8
+
+const (
+	tlsRenewerReady tlsRenewerState = iota
+	tlsRenewerRunning
+	tlsRenewerPaused
+	tlsRenewerStopped
+)
+
 // TLSRenewer automatically renews a tls certificate using a RenewFunc.
 type TLSRenewer struct {
 	renewMutex       sync.RWMutex
@@ -25,11 +37,15 @@ type TLSRenewer struct {
 	renewBefore      time.Duration
 	renewJitter      time.Duration
 	certNotAfter     time.Time
+	state            tlsRenewerState
+	renewing         bool
+	renewalsIdle     chan struct{}
 }
 
 type tlsRenewerOptions func(r *TLSRenewer) error
 
-// WithRenewBefore modifies a tlsRenewer by setting the renewBefore attribute.
+// WithRenewBefore sets the time before expiry to renew. A negative value is
+// rejected by NewTLSRenewer; zero selects its default.
 func WithRenewBefore(b time.Duration) func(r *TLSRenewer) error {
 	return func(r *TLSRenewer) error {
 		r.renewBefore = b
@@ -37,7 +53,9 @@ func WithRenewBefore(b time.Duration) func(r *TLSRenewer) error {
 	}
 }
 
-// WithRenewJitter modifies a tlsRenewer by setting the renewJitter attribute.
+// WithRenewJitter sets the renewal jitter. A negative value is rejected by
+// NewTLSRenewer; zero selects its default. Failed-renewal retries have a
+// one-second minimum even when a smaller positive jitter is configured.
 func WithRenewJitter(j time.Duration) func(r *TLSRenewer) error {
 	return func(r *TLSRenewer) error {
 		r.renewJitter = j
@@ -76,17 +94,92 @@ func NewTLSRenewer(cert *tls.Certificate, fn RenewFunc, opts ...tlsRenewerOption
 	if r.renewJitter == 0 {
 		r.renewJitter = period / 20
 	}
+	if r.renewBefore <= 0 || r.renewJitter <= 0 {
+		return nil, errors.New("TLS renewal intervals must be positive")
+	}
 
 	return r, nil
 }
 
 // Run starts the certificate renewer for the given certificate.
 func (r *TLSRenewer) Run() {
-	cert := r.getCertificate()
-	next := r.nextRenewDuration(cert.Leaf.NotAfter)
 	r.renewMutex.Lock()
+	defer r.renewMutex.Unlock()
+	if r.state != tlsRenewerReady {
+		return
+	}
+	r.state = tlsRenewerRunning
+	next := r.nextRenewDuration(r.cert.Leaf.NotAfter)
 	r.timer = time.AfterFunc(next, r.renewCertificate)
+}
+
+func (r *TLSRenewer) startPaused() error {
+	r.renewMutex.Lock()
+	defer r.renewMutex.Unlock()
+	if r.state != tlsRenewerReady {
+		return errors.New("TLS renewer is not ready for deferred startup")
+	}
+	r.state = tlsRenewerPaused
+	return nil
+}
+
+// PauseAndWait stops new timer and handshake renewals while preserving the
+// ability to resume the same authority if a reload never commits.
+func (r *TLSRenewer) PauseAndWait(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("nil TLS renewer pause context")
+	}
+	r.renewMutex.Lock()
+	if r.state == tlsRenewerStopped {
+		r.renewMutex.Unlock()
+		return errors.New("TLS renewer is stopped")
+	}
+	r.state = tlsRenewerPaused
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	idle := r.renewalsIdle
 	r.renewMutex.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Resume restarts renewal after a reversible pause. Stop is terminal.
+func (r *TLSRenewer) Resume() bool {
+	r.renewMutex.Lock()
+	defer r.renewMutex.Unlock()
+	if r.state != tlsRenewerPaused {
+		return r.state == tlsRenewerRunning
+	}
+	r.state = tlsRenewerRunning
+	if !r.renewing {
+		next := r.nextRenewDuration(r.cert.Leaf.NotAfter)
+		if r.timer == nil {
+			r.timer = time.AfterFunc(next, r.renewCertificate)
+		} else {
+			r.timer.Reset(next)
+		}
+	}
+	return true
+}
+
+// ValidAt checks the currently installed certificate without invoking the
+// signer, so a prepared listener cannot adopt a certificate that expired
+// while a reload was waiting for its old resources to quiesce.
+func (r *TLSRenewer) ValidAt(now time.Time) bool {
+	r.renewMutex.RLock()
+	defer r.renewMutex.RUnlock()
+	if r.cert == nil || r.cert.Leaf == nil {
+		return false
+	}
+	return !now.Before(r.cert.Leaf.NotBefore) && now.Before(r.cert.Leaf.NotAfter)
 }
 
 // RunContext starts the certificate renewer for the given certificate.
@@ -98,12 +191,37 @@ func (r *TLSRenewer) RunContext(ctx context.Context) {
 	}()
 }
 
-// Stop prevents the renew timer from firing.
+// Stop terminally prevents new renewals. It does not wait for a callback
+// already executing; callers closing the signer must use StopAndWait.
 func (r *TLSRenewer) Stop() bool {
+	r.renewMutex.Lock()
+	defer r.renewMutex.Unlock()
+	r.state = tlsRenewerStopped
 	if r.timer != nil {
 		return r.timer.Stop()
 	}
 	return true
+}
+
+// StopAndWait prevents new renewals and waits for callbacks already admitted.
+// A timed-out wait does not make it safe to close the callback's authority.
+func (r *TLSRenewer) StopAndWait(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("nil TLS renewer shutdown context")
+	}
+	r.Stop()
+	r.renewMutex.RLock()
+	idle := r.renewalsIdle
+	r.renewMutex.RUnlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // GetCertificate returns the current server certificate.
@@ -148,7 +266,7 @@ func (r *TLSRenewer) getCertificateForCA() *tls.Certificate {
 	r.renewMutex.RLock()
 	// Force certificate renewal if the timer didn't run.
 	// This is an special case that can happen after a computer sleep.
-	if time.Now().After(r.certNotAfter) {
+	if r.state == tlsRenewerRunning && time.Now().After(r.certNotAfter) {
 		r.renewMutex.RUnlock()
 		r.renewCertificate()
 		r.renewMutex.RLock()
@@ -158,28 +276,43 @@ func (r *TLSRenewer) getCertificateForCA() *tls.Certificate {
 	return cert
 }
 
-// setCertificate updates the certificate using a read-write lock. It also
-// updates certNotAfter with 1m of delta; this will force the renewal of the
-// certificate if it is about to expire.
-func (r *TLSRenewer) setCertificate(cert *tls.Certificate) {
-	r.renewMutex.Lock()
-	r.cert = cert
-	r.certNotAfter = cert.Leaf.NotAfter.Add(-1 * time.Minute)
-	r.renewMutex.Unlock()
-}
-
 func (r *TLSRenewer) renewCertificate() {
+	r.renewMutex.Lock()
+	if r.state != tlsRenewerRunning || r.renewing {
+		r.renewMutex.Unlock()
+		return
+	}
+	r.renewing = true
+	r.renewalsIdle = make(chan struct{})
+	r.renewMutex.Unlock()
+
 	var next time.Duration
 	cert, err := r.RenewCertificate()
+	if err == nil && (cert == nil || cert.Leaf == nil) {
+		err = errors.New("TLS renewal returned a certificate without a parsed leaf")
+	}
 	if err != nil {
 		next = r.renewJitter / 2
+		if next < minTLSRenewRetry {
+			next = minTLSRenewRetry
+		}
 		next += time.Duration(mathRandInt63n(int64(next)))
 	} else {
-		r.setCertificate(cert)
 		next = r.nextRenewDuration(cert.Leaf.NotAfter)
 	}
 	r.renewMutex.Lock()
-	r.timer.Reset(next)
+	if err == nil && r.state != tlsRenewerStopped {
+		r.cert = cert
+		r.certNotAfter = cert.Leaf.NotAfter.Add(-1 * time.Minute)
+	}
+	if r.state == tlsRenewerRunning {
+		if r.timer != nil {
+			r.timer.Reset(next)
+		}
+	}
+	r.renewing = false
+	close(r.renewalsIdle)
+	r.renewalsIdle = nil
 	r.renewMutex.Unlock()
 }
 

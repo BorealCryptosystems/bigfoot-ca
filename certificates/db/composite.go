@@ -56,6 +56,8 @@ func (db *DB) StoreCompositeCertificateChain(p provisioner.Interface, chain ...*
 		return err
 	}
 	tx := new(database.Tx)
+	tx.Cmp(certsTable, []byte(serial), nil)
+	tx.Cmp(certsDataTable, []byte(serial), nil)
 	tx.Set(certsTable, []byte(serial), chain[0].RawDER())
 	tx.Set(certsDataTable, []byte(serial), encoded)
 	return db.Update(tx)
@@ -82,6 +84,8 @@ func (db *DB) StoreRenewedCompositeCertificate(old *composite.Certificate, chain
 		return err
 	}
 	tx := new(database.Tx)
+	tx.Cmp(certsTable, []byte(newSerial), nil)
+	tx.Cmp(certsDataTable, []byte(newSerial), nil)
 	tx.Set(certsTable, []byte(newSerial), chain[0].RawDER())
 	if oldData != nil {
 		tx.Set(certsDataTable, []byte(newSerial), oldData)

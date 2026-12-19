@@ -10,7 +10,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -28,12 +27,14 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/caa"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	adminAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/httptransport"
@@ -60,6 +61,8 @@ type options struct {
 	x509CAService   apiv1.CertificateAuthorityService
 	tlsConfig       *tls.Config
 	mtc             *mtcOptions
+	listenerGate    *listenerRequestGate
+	deferTLSRenewer bool
 }
 
 func (o *options) apply(opts []Option) {
@@ -75,6 +78,18 @@ func withPoPReloadState(database acme.DB, worker *popServices) Option {
 	return func(o *options) {
 		o.acmeDatabase = database
 		o.popWorker = worker
+	}
+}
+
+func withListenerRequestGate(gate *listenerRequestGate) Option {
+	return func(o *options) {
+		o.listenerGate = gate
+	}
+}
+
+func withDeferredTLSRenewer() Option {
+	return func(o *options) {
+		o.deferTLSRenewer = true
 	}
 }
 
@@ -165,21 +180,40 @@ func WithQuiet(quiet bool) Option {
 // CA is the type used to build the complete certificate authority. It builds
 // the HTTP server, set ups the middlewares and the HTTP handlers.
 type CA struct {
-	auth               *authority.Authority
-	config             *config.Config
-	srv                *server.Server
-	insecureSrv        *server.Server
-	metricsSrv         *server.Server
-	opts               *options
-	renewer            *TLSRenewer
-	mtc                *mtcServices
-	pop                *popServices
-	acmeDB             acme.DB
-	mtcDistributionSrv *server.Server
-	mtcPublicSrv       *server.Server
-	compactStop        chan struct{}
-	shutdownOnce       sync.Once
-	shutdownErr        error
+	auth                     *authority.Authority
+	config                   *config.Config
+	acmePublicURL            string
+	role                     authorityRole
+	srv                      *server.Server
+	acmeSrv                  *server.Server
+	insecureSrv              *server.Server
+	metricsSrv               *server.Server
+	opts                     *options
+	renewer                  *TLSRenewer
+	mtc                      *mtcServices
+	pop                      *popServices
+	acmeDB                   acme.DB
+	mtcDistributionSrv       *server.Server
+	mtcPublicSrv             *server.Server
+	compactStop              chan struct{}
+	orderCleanupMu           sync.Mutex
+	orderCleanupCancel       context.CancelFunc
+	orderCleanupDone         chan struct{}
+	orderCleanupPauseRequest chan struct{}
+	orderCleanupPaused       chan struct{}
+	orderCleanupResume       chan struct{}
+	orderCleanupPassCancel   context.CancelFunc
+	orderCleanupSLHCursor    []byte
+	stopOnce                 sync.Once
+	stopErr                  error
+	shutdownOnce             sync.Once
+	shutdownErr              error
+	listenerGate             *listenerRequestGate
+	reloadMu                 sync.Mutex
+	lifecycleMu              sync.Mutex
+	reloadDone               chan struct{}
+	stopping                 bool
+	retainedAuthority        bool
 }
 
 // New creates and initializes the CA with the given configuration and options.
@@ -190,18 +224,48 @@ func New(cfg *config.Config, opts ...Option) (*CA, error) {
 		compactStop: make(chan struct{}),
 	}
 	ca.opts.apply(opts)
+	ca.listenerGate = ca.opts.listenerGate
+	if ca.listenerGate == nil {
+		ca.listenerGate = newListenerRequestGate()
+	}
 	return ca.Init(cfg)
 }
 
 // Init initializes the CA with the given configuration.
 func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
-	if err := validateMTCRoleConfig(cfg, ca.opts); err != nil {
+	role, err := selectAuthorityRole(cfg, ca.opts)
+	if err != nil {
 		return nil, err
 	}
-	if (cfg.MTC != nil || ca.opts.mtc != nil) &&
-		isSQLAuthorityStore(cfg.DB) {
-		return nil, errors.New("MTC SQL requires PostgreSQL and MySQL qualification")
+	if err := cfg.ValidateListenerAddresses(); err != nil {
+		return nil, err
 	}
+	if err := validateMTCOptionListenerAddresses(cfg, ca.opts.mtc); err != nil {
+		return nil, err
+	}
+	ca.acmePublicURL = cfg.ACMEPublicURL
+	if cfg.PQClientTLSProfile && !cfg.RequireClientCertificate {
+		return nil, errors.New("PQ client TLS profile requires strict HTTPS client authentication")
+	}
+	if cfg.RequireClientCertificate {
+		if role.isMTC() {
+			return nil, errors.New("strict HTTPS client authentication is unavailable for an MTC authority")
+		}
+		if ca.opts.tlsConfig != nil {
+			return nil, errors.New("strict HTTPS client authentication cannot use an injected TLS configuration")
+		}
+		if cfg.DB == nil && ca.opts.database == nil {
+			return nil, errors.New("strict HTTPS client authentication requires a revocation database")
+		}
+		if cfg.InsecureAddress != "" && cfg.AuthorityConfig != nil {
+			for _, p := range cfg.AuthorityConfig.Provisioners {
+				if p != nil && p.GetType() == provisioner.TypeSCEP {
+					return nil, errors.New("strict HTTPS client authentication cannot serve SCEP over HTTP")
+				}
+			}
+		}
+	}
+	ca.role = role
 	var openedRoleDB *db.DB
 	var leasedRoleDB *db.DB
 	defer func() {
@@ -214,7 +278,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			}
 		}
 	}()
-	if cfg.MTC != nil || ca.opts.mtc != nil {
+	if role.isMTC() {
 		if cfg.DB == nil {
 			return nil, errors.New("MTC authority requires persistent database configuration")
 		}
@@ -230,7 +294,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		}
 		roleDB, ok := ca.opts.database.(*db.DB)
 		if !ok {
-			if isSQLAuthorityStore(cfg.DB) || cfg.MTC != nil || ca.opts.mtc != nil {
+			if isSQLAuthorityStore(cfg.DB) || role.isMTC() {
 				return nil, errors.New("authority role requires a qualified persistent store")
 			}
 		} else {
@@ -240,8 +304,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			if err := ensureAuthorityRole(roleDB, cfg, ca.opts); err != nil {
 				return nil, err
 			}
-			if isSQLAuthorityStore(cfg.DB) &&
-				(cfg.MTC != nil || ca.opts.mtc != nil) {
+			if isSQLAuthorityStore(cfg.DB) && role.isMTC() {
 				if err := activateSQLMTCOwner(roleDB, cfg, ca.opts); err != nil {
 					return nil, err
 				}
@@ -263,7 +326,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	if ca.opts.linkedCAToken != "" {
 		opts = append(opts, authority.WithLinkedCAToken(ca.opts.linkedCAToken))
 	}
-	if cfg.MTC != nil || ca.opts.mtc != nil {
+	if role.isMTC() {
 		opts = append(opts, authority.WithMTCRole())
 	}
 
@@ -295,11 +358,58 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		return nil, err
 	}
 	ca.auth = auth
-	if err := auth.ConfigureSLHProofHTTP(); err != nil {
+	defer func() {
+		if initErr == nil {
+			return
+		}
+		if ca.pop != nil && ca.opts.popWorker == nil {
+			if popErr := ca.pop.stop(); popErr != nil {
+				openedRoleDB = nil
+				leasedRoleDB = nil
+				initErr = errors.Join(initErr, popErr,
+					errors.New("rejected authority retained after active ACME PoP worker"))
+				return
+			}
+			if ca.pop.release != nil {
+				ca.pop.release()
+			}
+			ca.pop = nil
+		}
+		if ca.renewer != nil {
+			waitContext, cancel := context.WithTimeout(context.Background(),
+				server.ServerShutdownTimeout)
+			renewerErr := ca.renewer.StopAndWait(waitContext)
+			cancel()
+			if renewerErr != nil {
+				// The renewal callback may still use the rejected authority and DB.
+				// The outer Init defer must not close either resource on this path.
+				openedRoleDB = nil
+				leasedRoleDB = nil
+				initErr = errors.Join(initErr, renewerErr,
+					errors.New("rejected authority retained after active TLS renewal"))
+				return
+			}
+		}
 		if closeErr := closeRejectedAuthority(auth,
 			ca.opts.database != nil); closeErr != nil {
-			return nil, errors.Join(err, fmt.Errorf("closing rejected SLH proof authority: %w", closeErr))
+			initErr = errors.Join(initErr,
+				errors.New("closing rejected authority failed"))
 		}
+	}()
+	if err := validateDynamicCAAProvisioners(auth, cfg.CAAResolver); err != nil {
+		return nil, err
+	}
+	if err := validateStrictSCEPHTTP(cfg, auth.GetSCEP()); err != nil {
+		return nil, err
+	}
+	var strictClientStore *db.DB
+	if cfg.RequireClientCertificate {
+		strictClientStore, err = validateStrictClientRevocationStore(auth.GetDatabase())
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := auth.ConfigureSLHProofHTTP(); err != nil {
 		return nil, err
 	}
 
@@ -318,54 +428,51 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			return nil, err
 		}
 	}
+	if cfg.RequireClientCertificate {
+		if err := configureStrictClientAuth(tlsConfig, auth.GetRootCertificates()); err != nil {
+			return nil, err
+		}
+		if cfg.PQClientTLSProfile {
+			if err := configurePQClientTLSProfile(tlsConfig); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	webhookTransport.TLSClientConfig = clientTLSConfig
 
-	// Using chi as the main router
-	mux := chi.NewRouter()
-	handler := http.Handler(mux)
+	// API and ACME have distinct HTTPS route surfaces in both CA roles.
+	apiMux := chi.NewRouter()
+	apiHandler := http.Handler(apiMux)
+	acmeMux := chi.NewRouter()
+	acmeHandler := http.Handler(acmeMux)
 
 	insecureMux := chi.NewRouter()
 	insecureHandler := http.Handler(insecureMux)
 
 	// Add HEAD middleware
-	mux.Use(middleware.GetHead)
+	apiMux.Use(middleware.GetHead)
+	acmeMux.Use(middleware.GetHead)
 	insecureMux.Use(middleware.GetHead)
 
-	// Both roles retain the same read paths; only the classical role mounts
-	// direct certificate and SSH operations.
-	if cfg.MTC != nil || ca.opts.mtc != nil {
-		api.RouteMTC(mux)
-		mux.Route("/1.0", func(r chi.Router) {
-			api.RouteMTC(r)
-		})
-	} else {
-		api.Route(mux)
-		mux.Route("/1.0", func(r chi.Router) {
-			api.Route(r)
-		})
+	// Only the classical role mounts direct certificate and SSH operations.
+	if err := routeAuthorityAPI(apiMux, role); err != nil {
+		return nil, err
 	}
 
 	// Mount the CRL to the insecure mux
 	insecureMux.Get("/crl", api.CRL)
 	insecureMux.Get("/1.0/crl", api.CRL)
 
-	// Add ACME api endpoints in /acme and /1.0/acme
-	dns := cfg.DNSNames[0]
-	u, err := url.Parse("https://" + cfg.Address)
-	if err != nil {
-		return nil, err
-	}
-	port := u.Port()
-	if port != "" && port != "443" {
-		dns = fmt.Sprintf("%s:%s", dns, port)
-	}
-
+	// Add ACME endpoints only to the ACME listener.
 	// ACME Router is only available if we have a database.
 	var acmeDB acme.DB
 	var acmeLinker acme.Linker
 	if cfg.DB == nil && auth.HasACMEProvisioner() {
 		log.Println("WARNING: No database is configured. ACME provisioners are disabled.")
+	}
+	if cfg.DB == nil && cfg.ACMEOrderLimits != nil {
+		return nil, errors.New("ACME order limits require a configured database")
 	}
 	if cfg.DB != nil {
 		if ca.opts.acmeDatabase != nil {
@@ -380,14 +487,44 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		if err != nil {
 			return nil, fmt.Errorf("error configuring ACME DB interface: %w", err)
 		}
+		orderStore, hasOrderStore := acmeDB.(*acmeNoSQL.DB)
+		if isSQLAuthorityStore(cfg.DB) && role.isMTC() &&
+			(!hasOrderStore || !orderStore.SharesAuthorityStore(auth.GetDatabase())) {
+			return nil, errors.New("MTC SQL ACME requires the fenced authority transaction store")
+		}
+		if auth.HasACMEProvisioner() && cfg.AuthorityConfig != nil &&
+			capability.IsSLH(cfg.AuthorityConfig.X509Profile) &&
+			(!hasOrderStore || !orderStore.SharesAuthorityStore(auth.GetDatabase())) {
+			return nil, errors.New("SLH ACME requires the same qualified authority and ACME store")
+		}
+		if !hasOrderStore && cfg.ACMEOrderLimits != nil {
+			return nil, errors.New("ACME order limits require the transactional ACME store")
+		}
+		if hasOrderStore {
+			if err := orderStore.SetOrderListConcurrencyLimit(
+				config.EffectiveACMEOrderLimits(cfg.ACMEOrderLimits).MaxConcurrentLists,
+			); err != nil {
+				return nil, fmt.Errorf("configure ACME order lists: %w", err)
+			}
+			limits, err := configuredOrderV3Limits(cfg.ACMEOrderLimits)
+			if err != nil {
+				return nil, fmt.Errorf("configure ACME order limits: %w", err)
+			}
+			if err := orderStore.SetOrderV3Limits(limits); err != nil {
+				return nil, fmt.Errorf("configure ACME order limits: %w", err)
+			}
+		}
 		ca.acmeDB = acmeDB
-		acmeLinker = acme.NewLinker(dns, "acme")
-		mux.Route("/acme", func(r chi.Router) {
+		acmeLinker, err = acme.NewCanonicalLinker(cfg.ACMEPublicURL, "acme")
+		if err != nil {
+			return nil, err
+		}
+		acmeMux.Route("/acme", func(r chi.Router) {
 			acmeAPI.Route(r)
 		})
 		// Use 2.0 because, at the moment, our ACME api is only compatible with v2.0
 		// of the ACME spec.
-		mux.Route("/2.0/acme", func(r chi.Router) {
+		acmeMux.Route("/2.0/acme", func(r chi.Router) {
 			acmeAPI.Route(r)
 		})
 	}
@@ -399,7 +536,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			acmeAdminResponder := adminAPI.NewACMEAdminResponder()
 			policyAdminResponder := adminAPI.NewPolicyAdminResponder()
 			webhookAdminResponder := adminAPI.NewWebhookAdminResponder()
-			mux.Route("/admin", func(r chi.Router) {
+			apiMux.Route("/admin", func(r chi.Router) {
 				adminAPI.Route(
 					r,
 					adminAPI.WithACMEResponder(acmeAdminResponder),
@@ -430,7 +567,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		// why I've kept the API endpoints in both muxes and both HTTP
 		// as well as HTTPS can be used to request certificates
 		// using SCEP.
-		mux.Route("/"+scepPrefix, func(r chi.Router) {
+		apiMux.Route("/"+scepPrefix, func(r chi.Router) {
 			scepAPI.Route(r)
 		})
 	}
@@ -445,7 +582,8 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		if err != nil {
 			return nil, err
 		}
-		handler = m.Middleware(handler)
+		apiHandler = m.Middleware(apiHandler)
+		acmeHandler = m.Middleware(acmeHandler)
 		insecureHandler = m.Middleware(insecureHandler)
 	}
 
@@ -457,19 +595,52 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			return nil, err
 		}
 		legacyTraceHeader = logger.GetTraceHeader()
-		handler = logger.Middleware(handler)
+		apiHandler = logger.Middleware(apiHandler)
+		acmeHandler = logger.Middleware(acmeHandler)
 		insecureHandler = logger.Middleware(insecureHandler)
 	}
 
 	// always use request ID middleware; traceHeader is provided for backwards compatibility (for now)
-	handler = requestid.New(legacyTraceHeader).Middleware(handler)
+	apiHandler = requestid.New(legacyTraceHeader).Middleware(apiHandler)
+	acmeHandler = requestid.New(legacyTraceHeader).Middleware(acmeHandler)
 	insecureHandler = requestid.New(legacyTraceHeader).Middleware(insecureHandler)
+	if cfg.RequireClientCertificate {
+		revocation := boundedClientRevocationChecker{store: strictClientStore}
+		apiHandler = requireUnrevokedTLSClient(revocation, apiHandler)
+		acmeHandler = requireUnrevokedTLSClient(revocation, acmeHandler)
+		apiHandler = requireIssuedTLSClient(strictClientStore, apiHandler)
+		acmeHandler = requireIssuedTLSClient(strictClientStore, acmeHandler)
+	}
+	apiHandler = ca.listenerGate.wrap(apiHandler, false, cfg.RequireClientCertificate)
+	acmeHandler = ca.listenerGate.wrap(acmeHandler, true, cfg.RequireClientCertificate)
+	acmeHandler = requireCanonicalACMEHost(cfg.ACMEPublicURL, acmeHandler)
+	insecureHandler = ca.listenerGate.wrapWithoutLiveness(insecureHandler)
 
 	// Create context with all the necessary values.
 	baseContext := buildContext(auth, scepAuthority, acmeDB, acmeLinker)
+	if cfg.CAAResolver != "" {
+		baseContext = acme.NewCAACheckerContext(baseContext,
+			caa.NewChecker(cfg.CAAResolver))
+	}
 
-	ca.srv = server.New(cfg.Address, handler, tlsConfig)
+	apiTLSConfig := tlsConfig.Clone()
+	acmeTLSConfig := tlsConfig.Clone()
+	if tlsConfig.ClientCAs != nil {
+		apiTLSConfig.ClientCAs = tlsConfig.ClientCAs.Clone()
+		acmeTLSConfig.ClientCAs = tlsConfig.ClientCAs.Clone()
+	}
+	ca.srv = server.New(cfg.Address, apiHandler, apiTLSConfig)
+	ca.srv.RequireHTTPS = true
+	ca.srv.RequireTLS = cfg.RequireClientCertificate
+	ca.srv.RequirePQProfile = cfg.PQClientTLSProfile
 	ca.srv.BaseContext = func(net.Listener) context.Context {
+		return baseContext
+	}
+	ca.acmeSrv = server.New(cfg.ACMEAddress, acmeHandler, acmeTLSConfig)
+	ca.acmeSrv.RequireHTTPS = true
+	ca.acmeSrv.RequireTLS = cfg.RequireClientCertificate
+	ca.acmeSrv.RequirePQProfile = cfg.PQClientTLSProfile
+	ca.acmeSrv.BaseContext = func(net.Listener) context.Context {
 		return baseContext
 	}
 
@@ -487,6 +658,8 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	}
 
 	if meter != nil {
+		// Metrics reads counters only; it does not enter an authority handler
+		// or expose a certificate operation during listener replacement.
 		ca.metricsSrv = server.New(ca.config.MetricsAddress, meter, nil)
 		ca.metricsSrv.BaseContext = func(net.Listener) context.Context {
 			return baseContext
@@ -495,20 +668,12 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	mtcConfiguration := ca.opts.mtc
 	if cfg.MTC != nil {
 		if mtcConfiguration != nil {
-			if ca.renewer != nil {
-				ca.renewer.Stop()
-			}
-			return nil, errors.Join(errMTCServices,
-				closeRejectedAuthority(auth, ca.opts.database != nil))
+			return nil, errMTCServices
 		}
 		fromFile, configErr := ca.mtcOptionsFromConfig(cfg.MTC,
 			clientTLSConfig)
 		if configErr != nil {
-			if ca.renewer != nil {
-				ca.renewer.Stop()
-			}
-			return nil, errors.Join(configErr,
-				closeRejectedAuthority(auth, ca.opts.database != nil))
+			return nil, configErr
 		}
 		mtcConfiguration = &fromFile
 	}
@@ -516,11 +681,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		mtcIssuer, mtcErr := ca.attachMTC(context.Background(), acmeDB,
 			*mtcConfiguration)
 		if mtcErr != nil {
-			if ca.renewer != nil {
-				ca.renewer.Stop()
-			}
-			return nil, errors.Join(mtcErr,
-				closeRejectedAuthority(auth, ca.opts.database != nil))
+			return nil, mtcErr
 		}
 		baseContext = acme.NewMTCOrderIssuerContext(baseContext, mtcIssuer)
 	}
@@ -530,14 +691,20 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		} else {
 			popDB, ok := acmeDB.(*acmeNoSQL.DB)
 			if !ok {
-				log.Print("ACME PoP unavailable: qualified NoSQL storage is absent")
+				return nil, errors.New("ACME PoP requires qualified NoSQL storage")
 			} else {
 				ca.pop, err = startPoPServices(context.Background(), popDB,
 					cfg.ACMEPoP, auth)
 				if err != nil {
-					log.Printf("ACME PoP unavailable: %v", err)
+					return nil, fmt.Errorf("start ACME PoP services: %w", err)
 				}
 			}
+		}
+	}
+	if orderStore, ok := acmeDB.(*acmeNoSQL.DB); ok && !role.isMTC() {
+		if err := orderStore.StartClassicSQLFinalizer(
+			context.Background(), "bigfoot-ca"); err != nil {
+			return nil, err
 		}
 	}
 
@@ -592,6 +759,7 @@ func (ca *CA) Run() error {
 			authorityInfo.DNSNames[0],
 			ca.config.Address[strings.LastIndex(ca.config.Address, ":"):])
 		log.Printf("The primary server URL is %s", baseURL)
+		log.Printf("The ACME public origin is %s", ca.config.ACMEPublicURL)
 		log.Printf("Root certificates are available at %s/roots.pem", baseURL)
 		if len(authorityInfo.DNSNames) > 1 {
 			log.Printf("Additional configured hostnames: %s",
@@ -608,51 +776,63 @@ func (ca *CA) Run() error {
 		}
 	}
 
+	orderCleanupStore, orderCleanupInterval, err :=
+		ca.orderV3CleanupConfiguration()
+	if err != nil {
+		return errors.Join(err, ca.Stop())
+	}
+	bound, err := ca.bindListeners()
+	if err != nil {
+		return errors.Join(err, ca.Stop())
+	}
+	defer closeBoundCAListeners(bound)
 	eg, runContext := errgroup.WithContext(context.Background())
+	eg.Go(func() error {
+		<-runContext.Done()
+		_ = ca.shutdownServers()
+		return nil
+	})
 	if ca.mtc != nil {
 		eg.Go(func() error {
 			return ca.mtc.run(runContext)
 		})
-		eg.Go(func() error {
-			<-runContext.Done()
-			_ = ca.shutdownServers()
-			return nil
-		})
 	}
 	eg.Go(func() error {
-		ca.runCompactJob()
+		ca.runCompactJob(runContext)
 		return nil
 	})
+	if orderCleanupStore != nil {
+		if err := ca.startOrderV3Cleanup(runContext, eg,
+			orderCleanupStore, orderCleanupInterval); err != nil {
+			eg.Go(func() error { return err })
+			_ = eg.Wait()
+			return errors.Join(err, ca.Stop())
+		}
+	}
 
-	if ca.insecureSrv != nil {
+	for _, listener := range bound {
+		listener := listener
 		eg.Go(func() error {
-			return ca.insecureSrv.ListenAndServe()
+			return listener.server.Serve(listener.socket)
 		})
 	}
 
-	if ca.metricsSrv != nil {
-		eg.Go(func() error {
-			return ca.metricsSrv.ListenAndServe()
-		})
+	allServing := true
+	for _, listener := range bound {
+		select {
+		case <-listener.server.ServeReady():
+		case <-runContext.Done():
+			allServing = false
+		}
+		if !allServing {
+			break
+		}
 	}
-	if ca.mtcDistributionSrv != nil {
-		eg.Go(func() error {
-			return ca.mtcDistributionSrv.ListenAndServe()
-		})
-	}
-	if ca.mtcPublicSrv != nil {
-		eg.Go(func() error {
-			return ca.mtcPublicSrv.ListenAndServe()
-		})
+	if allServing && runContext.Err() == nil {
+		_, _ = daemon.SdNotify(true, daemon.SdNotifyReady)
 	}
 
-	eg.Go(func() error {
-		return ca.srv.ListenAndServe()
-	})
-
-	_, _ = daemon.SdNotify(true, daemon.SdNotifyReady)
-
-	err := eg.Wait()
+	err = eg.Wait()
 
 	_, _ = daemon.SdNotify(true, daemon.SdNotifyStopping)
 
@@ -675,15 +855,48 @@ func (ca *CA) Run() error {
 
 // Stop stops the CA calling to the server Shutdown method.
 func (ca *CA) Stop() error {
+	reloadDone, renewer := ca.markStopping()
+	if renewer != nil {
+		renewer.Stop()
+	}
+	ca.stopOnce.Do(func() {
+		ca.stopErr = ca.stop(reloadDone, renewer)
+	})
+	return ca.stopErr
+}
+
+func (ca *CA) stop(reloadDone <-chan struct{}, renewer *TLSRenewer) error {
 	close(ca.compactStop)
-	if ca.renewer != nil {
-		ca.renewer.Stop()
+	cleanupErr := ca.stopOrderV3Cleanup()
+	serverErr := ca.shutdownServers()
+	if reloadErr := waitForReloadRetirement(reloadDone); reloadErr != nil {
+		return errors.Join(serverErr, cleanupErr, reloadErr,
+			errors.New("CA database and authority retained after uncertain reload retirement"))
+	}
+	if ca.hasRetainedAuthority() {
+		return errors.Join(serverErr, cleanupErr,
+			errors.New("CA database and authority retained after uncertain TLS renewal retirement"))
+	}
+	if renewer != nil {
+		waitContext, cancel := context.WithTimeout(context.Background(),
+			server.ServerShutdownTimeout)
+		renewerErr := renewer.StopAndWait(waitContext)
+		cancel()
+		if renewerErr != nil {
+			return errors.Join(serverErr, cleanupErr, renewerErr,
+				errors.New("CA database and authority retained after active TLS renewal"))
+		}
 	}
 	if ca.mtc != nil || ca.pop != nil {
 		// Drain HTTP requests before closing the MTC journal and its workers.
-		serverErr := ca.shutdownServers()
-		if serverErr != nil && ca.pop != nil {
-			ca.pop.cancel()
+		if cleanupErr != nil {
+			return errors.Join(serverErr, cleanupErr,
+				errors.New("CA database retained after incomplete order cleanup"))
+		}
+		if serverErr != nil {
+			if ca.pop != nil {
+				ca.pop.cancel()
+			}
 			return errors.Join(serverErr,
 				errors.New("CA database retained after incomplete request drainage"))
 		}
@@ -700,14 +913,40 @@ func (ca *CA) Stop() error {
 		if ca.mtc != nil {
 			mtcErr = ca.mtc.stop()
 		}
+		if mtcErr != nil {
+			return errors.Join(mtcErr,
+				errors.New("CA database retained after incomplete MTC shutdown"))
+		}
+		classicErr := ca.stopClassicSQLFinalizer()
+		if classicErr != nil {
+			return errors.Join(serverErr, mtcErr, classicErr,
+				errors.New("CA database retained after uncertain SQL finalizer retirement"))
+		}
 		authErr := ca.auth.Shutdown()
 		return errors.Join(serverErr, mtcErr, authErr)
 	}
 
-	if err := ca.auth.Shutdown(); err != nil {
-		log.Printf("error stopping ca.Authority: %+v\n", err)
+	if cleanupErr != nil {
+		return errors.Join(serverErr, cleanupErr,
+			errors.New("CA database retained after incomplete order cleanup"))
 	}
-	return ca.shutdownServers()
+	if serverErr != nil {
+		return errors.Join(serverErr,
+			errors.New("CA database retained after incomplete request drainage"))
+	}
+	if err := ca.stopClassicSQLFinalizer(); err != nil {
+		return errors.Join(err,
+			errors.New("CA database retained after uncertain SQL finalizer retirement"))
+	}
+	return ca.auth.Shutdown()
+}
+
+func (ca *CA) stopClassicSQLFinalizer() error {
+	store, ok := ca.acmeDB.(*acmeNoSQL.DB)
+	if !ok {
+		return nil
+	}
+	return store.StopClassicSQLFinalizer(context.Background())
 }
 
 func (ca *CA) shutdownServers() error {
@@ -738,6 +977,11 @@ func (ca *CA) shutdownServers() error {
 				return ca.srv.Shutdown()
 			})
 		}
+		if ca.acmeSrv != nil {
+			eg.Go(func() error {
+				return ca.acmeSrv.Shutdown()
+			})
+		}
 		ca.shutdownErr = eg.Wait()
 	})
 	return ca.shutdownErr
@@ -745,18 +989,44 @@ func (ca *CA) shutdownServers() error {
 
 // Reload reloads the configuration of the CA and calls to the server Reload
 // method.
-func (ca *CA) Reload() error {
-	if ca.mtc != nil {
+func (ca *CA) Reload() (reloadErr error) {
+	ca.reloadMu.Lock()
+	defer ca.reloadMu.Unlock()
+	if ca.role.isMTC() {
 		return errors.New("MTC authority reload requires a full CA restart")
 	}
+	if err := ca.beginReload(); err != nil {
+		return err
+	}
+	stopAfterCommitFailure := false
+	listenersCommitted := false
+	defer func() {
+		ca.endReload()
+		if stopAfterCommitFailure {
+			reloadErr = errors.Join(reloadErr, ca.Stop())
+		}
+	}()
 	_, _ = daemon.SdNotify(true, daemon.SdNotifyReloading)
 
 	cfg, err := config.LoadConfiguration(ca.opts.configFile)
 	if err != nil {
 		return fmt.Errorf("error reloading ca configuration: %w", err)
 	}
-	if cfg.MTC != nil {
+	newRole, err := selectAuthorityRole(cfg, &options{})
+	if err != nil {
+		return fmt.Errorf("error reloading ca configuration: %w", err)
+	}
+	if newRole != ca.role {
 		return errors.New("error reloading ca: authority role cannot change")
+	}
+	if ca.srv.RequireTLS && !cfg.RequireClientCertificate {
+		return errors.New("error reloading ca: strict HTTPS client authentication cannot be disabled by reload")
+	}
+	if ca.srv.RequirePQProfile && !cfg.PQClientTLSProfile {
+		return errors.New("error reloading ca: PQ client TLS profile cannot be disabled by reload")
+	}
+	if ca.acmePublicURL != cfg.ACMEPublicURL {
+		return errors.New("error reloading ca: ACME public origin change requires restart")
 	}
 
 	logContinue := func(reason string) {
@@ -774,6 +1044,13 @@ func (ca *CA) Reload() error {
 		logContinue("Reload failed because ACME PoP configuration changed; restart required.")
 		return errors.New("error reloading ca: ACME PoP configuration cannot change")
 	}
+	if !reflect.DeepEqual(
+		config.EffectiveACMEOrderLimits(ca.config.ACMEOrderLimits),
+		config.EffectiveACMEOrderLimits(cfg.ACMEOrderLimits),
+	) {
+		logContinue("Reload failed because ACME order limits changed; restart required.")
+		return errors.New("error reloading ca: ACME order limits cannot change")
+	}
 
 	newCA, err := New(cfg,
 		WithPassword(ca.opts.password),
@@ -784,49 +1061,130 @@ func (ca *CA) Reload() error {
 		WithQuiet(ca.opts.quiet),
 		WithConfigFile(ca.opts.configFile),
 		WithDatabase(ca.auth.GetDatabase()),
+		WithTLSConfig(ca.opts.tlsConfig),
 		withPoPReloadState(ca.acmeDB, ca.pop),
+		withListenerRequestGate(ca.listenerGate),
+		withDeferredTLSRenewer(),
 	)
 	if err != nil {
 		logContinue("Reload failed because the CA with new configuration could not be initialized.")
 		return fmt.Errorf("error reloading ca: %w", err)
 	}
-
-	if ca.insecureSrv != nil {
-		if err = ca.insecureSrv.Reload(newCA.insecureSrv); err != nil {
-			logContinue("Reload failed because insecure server could not be replaced.")
-			return fmt.Errorf("error reloading insecure server: %w", err)
+	adopted := false
+	defer func() {
+		if adopted {
+			return
 		}
-	}
-
-	if ca.metricsSrv != nil {
-		if err = ca.metricsSrv.Reload(newCA.metricsSrv); err != nil {
-			logContinue("Reload failed because metrics server could not be replaced.")
-			return fmt.Errorf("error reloading metrics server: %w", err)
+		if stopAfterCommitFailure || listenersCommitted {
+			if err := ca.shutdownServers(); err != nil {
+				ca.retainAuthority()
+				reloadErr = errors.Join(reloadErr, err,
+					errors.New("rejected reload authority retained after incomplete listener shutdown"))
+				return
+			}
 		}
+		if newCA.renewer != nil {
+			waitContext, cancel := context.WithTimeout(context.Background(),
+				server.ServerShutdownTimeout)
+			renewerErr := newCA.renewer.StopAndWait(waitContext)
+			cancel()
+			if renewerErr != nil {
+				ca.retainAuthority()
+				reloadErr = errors.Join(reloadErr, renewerErr,
+					errors.New("rejected reload authority retained after active TLS renewal"))
+				return
+			}
+		}
+		newCA.auth.CloseForReload()
+	}()
+	if ca.isStopping() {
+		return errors.New("CA stopped before reload preparation")
 	}
-
-	if err = ca.srv.Reload(newCA.srv); err != nil {
-		logContinue("Reload failed because server could not be replaced.")
-		return fmt.Errorf("error reloading server: %w", err)
+	prepared, err := prepareCAListeners(ca, newCA)
+	if err != nil {
+		logContinue("Reload failed while preparing listeners.")
+		return fmt.Errorf("error preparing CA listeners: %w", err)
 	}
-
-	// 1. Stop previous renewer
-	// 2. Safely shutdown any internal resources (e.g. key manager)
-	// 3. Replace ca properties
-	// Do not replace ca.srv
-	if ca.renewer != nil {
-		ca.renewer.Stop()
+	defer closePreparedCAListeners(prepared)
+	drainContext, cancelDrain := context.WithTimeout(context.Background(), server.ServerShutdownTimeout)
+	defer cancelDrain()
+	gateStart := time.Now()
+	log.Println("CA reload request admission closing")
+	if err := ca.commitPreparedListenersWithRenewer(drainContext, prepared,
+		newCA.renewer); err != nil {
+		log.Printf("CA reload admission failed after %d ms", time.Since(gateStart).Milliseconds())
+		stopAfterCommitFailure = errors.Is(err, errCAListenerCommitFailed)
+		return err
 	}
+	listenersCommitted = true
 
-	ca.auth.CloseForReload()
+	ca.lifecycleMu.Lock()
+	if ca.stopping {
+		ca.lifecycleMu.Unlock()
+		return errors.New("CA stopped before reload adoption")
+	}
+	oldAuth := ca.auth
+	oldRenewer := ca.renewer
 	ca.auth = newCA.auth
 	ca.config = newCA.config
+	ca.acmePublicURL = newCA.acmePublicURL
+	ca.role = newCA.role
 	ca.opts = newCA.opts
 	ca.renewer = newCA.renewer
 	ca.pop = newCA.pop
 	ca.acmeDB = newCA.acmeDB
+	adopted = true
+	ca.lifecycleMu.Unlock()
+
+	if oldRenewer != nil {
+		waitContext, cancel := context.WithTimeout(context.Background(),
+			server.ServerShutdownTimeout)
+		renewerErr := oldRenewer.StopAndWait(waitContext)
+		cancel()
+		if renewerErr != nil {
+			ca.retainAuthority()
+			ca.markStopping()
+			stopAfterCommitFailure = true
+			return errors.Join(renewerErr,
+				errors.New("previous authority retained after active TLS renewal"))
+		}
+	}
+	oldAuth.CloseForReload()
+	ca.lifecycleMu.Lock()
+	if ca.stopping {
+		ca.lifecycleMu.Unlock()
+		return errors.New("CA stopped before reload admission reopened")
+	}
+	if err := ca.rejectExpiredCandidateLocked(); err != nil {
+		ca.lifecycleMu.Unlock()
+		stopAfterCommitFailure = true
+		return err
+	}
+	if ca.renewer != nil && !ca.renewer.Resume() {
+		ca.stopping = true
+		ca.listenerGate.closeForever()
+		ca.lifecycleMu.Unlock()
+		stopAfterCommitFailure = true
+		return errors.New("replacement TLS renewal did not start")
+	}
+	ca.opts.deferTLSRenewer = false
+	ca.lifecycleMu.Unlock()
+	ca.resumeOrderV3Cleanup()
+	ca.lifecycleMu.Lock()
+	if ca.stopping {
+		ca.lifecycleMu.Unlock()
+		return errors.New("CA stopped before reload admission reopened")
+	}
+	if err := ca.rejectExpiredCandidateLocked(); err != nil {
+		ca.lifecycleMu.Unlock()
+		stopAfterCommitFailure = true
+		return err
+	}
+	ca.listenerGate.open()
+	log.Printf("CA reload request admission reopened after %d ms", time.Since(gateStart).Milliseconds())
 
 	_, _ = daemon.SdNotify(true, daemon.SdNotifyReady)
+	ca.lifecycleMu.Unlock()
 
 	return nil
 }
@@ -866,7 +1224,13 @@ func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config,
 	if err != nil {
 		return nil, nil, err
 	}
-	ca.renewer.Run()
+	if ca.opts.deferTLSRenewer {
+		if err := ca.renewer.startPaused(); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		ca.renewer.Run()
+	}
 
 	var serverTLSConfig *tls.Config
 	if ca.config.TLS != nil {
@@ -967,7 +1331,7 @@ func (ca *CA) getConfigFileOutput() string {
 
 // runCompactJob will run the value log garbage collector if the nosql database
 // supports it.
-func (ca *CA) runCompactJob() {
+func (ca *CA) runCompactJob(ctx context.Context) {
 	caDB, ok := ca.auth.GetDatabase().(*db.DB)
 	if !ok {
 		return
@@ -978,7 +1342,7 @@ func (ca *CA) runCompactJob() {
 	}
 
 	// Compact database at start.
-	runCompact(compactor)
+	runCompact(ctx, compactor)
 
 	// Compact database every minute.
 	ticker := time.NewTicker(time.Minute)
@@ -986,17 +1350,19 @@ func (ca *CA) runCompactJob() {
 
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case <-ca.compactStop:
 			return
 		case <-ticker.C:
-			runCompact(compactor)
+			runCompact(ctx, compactor)
 		}
 	}
 }
 
 // runCompact executes the compact job until it returns an error.
-func runCompact(c nosql.Compactor) {
-	for err := error(nil); err == nil; {
+func runCompact(ctx context.Context, c nosql.Compactor) {
+	for err := error(nil); err == nil && ctx.Err() == nil; {
 		err = c.Compact(0.7)
 	}
 }

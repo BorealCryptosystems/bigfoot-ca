@@ -81,7 +81,7 @@ func TestPoPGlobalCorruptionPreservesClassicDeactivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,7 +120,7 @@ func TestPoPGlobalCorruptionPreservesClassicDeactivation(t *testing.T) {
 			if db.popReady {
 				t.Fatal("corrupt PoP index did not close PoP admission")
 			}
-			reopened, err := New(store)
+			reopened, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

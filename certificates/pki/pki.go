@@ -178,20 +178,23 @@ func GetProvisionerKey(caURL, rootFile, kid string) (string, error) {
 }
 
 type options struct {
-	provisioner        string
-	superAdminSubject  string
-	pkiOnly            bool
-	enableACME         bool
-	enableSSH          bool
-	enableAdmin        bool
-	noDB               bool
-	isHelm             bool
-	deploymentType     DeploymentType
-	rootKeyURI         string
-	intermediateKeyURI string
-	hostKeyURI         string
-	userKeyURI         string
-	x509Profile        string
+	provisioner                   string
+	superAdminSubject             string
+	pkiOnly                       bool
+	enableACME                    bool
+	enableSSH                     bool
+	enableAdmin                   bool
+	noDB                          bool
+	isHelm                        bool
+	deploymentType                DeploymentType
+	rootKeyURI                    string
+	intermediateKeyURI            string
+	compositeRootTraditionalURI   string
+	compositeIssuerTraditionalURI string
+	hostKeyURI                    string
+	userKeyURI                    string
+	kmsURI                        string
+	x509Profile                   string
 }
 
 // Option is the type of a configuration option on the pki constructor.
@@ -201,6 +204,20 @@ type Option func(p *PKI)
 func WithAddress(s string) Option {
 	return func(p *PKI) {
 		p.Address = s
+	}
+}
+
+// WithACMEAddress sets the separate HTTPS listen address for ACME.
+func WithACMEAddress(s string) Option {
+	return func(p *PKI) {
+		p.ACMEAddress = s
+	}
+}
+
+// WithACMEPublicURL sets the public HTTPS origin used in ACME links.
+func WithACMEPublicURL(s string) Option {
+	return func(p *PKI) {
+		p.ACMEPublicURL = s
 	}
 }
 
@@ -293,6 +310,15 @@ func WithKMS(name string) Option {
 	}
 }
 
+// WithKMSURI records the PKCS #11 module and token configuration used by the
+// running CA. The URI must contain only references to secret sources and
+// requires an explicit PQ X.509 profile and a matching PKCS #11 key manager.
+func WithKMSURI(value string) Option {
+	return func(p *PKI) {
+		p.options.kmsURI = value
+	}
+}
+
 // WithKeyURIs defines the key uris for X.509 and SSH keys.
 func WithKeyURIs(rootKey, intermediateKey, hostKey, userKey string) Option {
 	return func(p *PKI) {
@@ -303,12 +329,21 @@ func WithKeyURIs(rootKey, intermediateKey, hostKey, userKey string) Option {
 	}
 }
 
+// WithCompositeTokenKeys selects the traditional component of each RFC 10073
+// CA key pair. WithKeyURIs selects the corresponding ML-DSA components.
+func WithCompositeTokenKeys(rootTraditional, issuerTraditional string) Option {
+	return func(p *PKI) {
+		p.options.compositeRootTraditionalURI = rootTraditional
+		p.options.compositeIssuerTraditionalURI = issuerTraditional
+	}
+}
+
 // WithX509Profile selects the CA certificate signature algorithm and records
 // the selection in ca.json. An empty value or "classic" keeps the existing
-// default. "ML-DSA-44", "ML-DSA-65", and "ML-DSA-87" select one parameter set
-// for the root and intermediate keys. Key generation and config generation
-// refuse unknown profiles, Go versions below 1.27, and unqualified key
-// providers before creating a CA key. The returned PKI owns this setting.
+// default. ML-DSA and RFC 9909 SLH-DSA profiles select exact root and
+// intermediate signing algorithms. PKCS #11 requires a pinned KMS URI and
+// distinct token object URIs for both keys. Unsupported profiles, providers
+// and toolchains are refused before creating a CA key.
 func WithX509Profile(profile string) Option {
 	return func(p *PKI) {
 		p.options.x509Profile = profile
@@ -318,6 +353,8 @@ func WithX509Profile(profile string) Option {
 // PKI represents the Public Key Infrastructure used by a certificate authority.
 type PKI struct {
 	linkedca.Configuration
+	ACMEAddress              string
+	ACMEPublicURL            string
 	Defaults                 linkedca.Defaults
 	casOptions               apiv1.Options
 	caService                apiv1.CertificateAuthorityService
@@ -375,6 +412,11 @@ func New(o apiv1.Options, opts ...Option) (*PKI, error) {
 	}
 	for _, fn := range opts {
 		fn(p)
+	}
+	if p.options.kmsURI != "" {
+		if err := validatePKCS11KMSURI(p.options.kmsURI); err != nil {
+			return nil, err
+		}
 	}
 
 	getPath := func(dir, name string) (string, error) {
@@ -566,6 +608,9 @@ func (p *PKI) GenerateRootCertificate(name, org, resource string, pass []byte) (
 
 	if p.options.x509Profile != "" && p.options.x509Profile != "classic" {
 		if err := validateMLDSACAResponse(p.options.x509Profile, resp, nil); err != nil {
+			if resp != nil && strings.HasPrefix(resp.KeyName, "pkcs11:") {
+				return nil, errors.Wrap(err, "PKCS #11 root key remains on token")
+			}
 			return nil, err
 		}
 	}
@@ -638,10 +683,19 @@ func (p *PKI) GenerateIntermediateCertificate(name, org, resource string, parent
 		Parent: parent,
 	})
 	if err != nil {
+		if strings.HasPrefix(p.options.rootKeyURI, "pkcs11:") {
+			return errors.Wrap(err, "PKCS #11 root key may remain on token after intermediate failure")
+		}
 		return err
 	}
 	if p.options.x509Profile != "" && p.options.x509Profile != "classic" {
 		if err := validateMLDSACAResponse(p.options.x509Profile, resp, parent.Certificate); err != nil {
+			if strings.HasPrefix(p.options.rootKeyURI, "pkcs11:") {
+				return errors.Wrap(err, "PKCS #11 root key may remain on token after intermediate validation failure")
+			}
+			if resp != nil && strings.HasPrefix(resp.KeyName, "pkcs11:") {
+				return errors.Wrap(err, "PKCS #11 intermediate key remains on token")
+			}
 			return err
 		}
 	}
@@ -833,6 +887,13 @@ type ConfigOption func(c *authconfig.Config) error
 
 // GenerateConfig returns the step certificates configuration.
 func (p *PKI) GenerateConfig(opt ...ConfigOption) (*authconfig.Config, error) {
+	if err := (&authconfig.Config{
+		Address:       p.Address,
+		ACMEAddress:   p.ACMEAddress,
+		ACMEPublicURL: p.ACMEPublicURL,
+	}).ValidateListenerAddresses(); err != nil {
+		return nil, err
+	}
 	if p.compositeRootFingerprint != "" || p.slhRootFingerprint != "" {
 		if p.serviceTLS == nil || p.options.pkiOnly {
 			if p.compositeRootFingerprint != "" {
@@ -856,6 +917,8 @@ func (p *PKI) GenerateConfig(opt ...ConfigOption) (*authconfig.Config, error) {
 		IntermediateCert: p.Intermediate,
 		IntermediateKey:  p.IntermediateKey,
 		Address:          p.Address,
+		ACMEAddress:      p.ACMEAddress,
+		ACMEPublicURL:    p.ACMEPublicURL,
 		DNSNames:         p.DnsNames,
 		Logger:           []byte(`{"format": "text"}`),
 		DB: &db.Config{
@@ -885,7 +948,12 @@ func (p *PKI) GenerateConfig(opt ...ConfigOption) (*authconfig.Config, error) {
 	}
 
 	// Enable KMS if necessary
-	if p.Kms != nil {
+	if p.options.kmsURI != "" {
+		cfg.KMS = &kmsapi.Options{
+			Type: kmsapi.PKCS11,
+			URI:  p.options.kmsURI,
+		}
+	} else if p.Kms != nil {
 		typ := strings.ToLower(p.Kms.Type.String())
 		cfg.KMS = &kmsapi.Options{
 			Type: kmsapi.Type(typ),
@@ -957,6 +1025,9 @@ func (p *PKI) GenerateConfig(opt ...ConfigOption) (*authconfig.Config, error) {
 		if err := o(cfg); err != nil {
 			return nil, err
 		}
+	}
+	if err := cfg.ValidateListenerAddresses(); err != nil {
+		return nil, err
 	}
 
 	// Set authority.enableAdmin to true

@@ -141,6 +141,7 @@ func testSLHHTTPSignWithSubject(t *testing.T, profile slhdsa.Profile,
 	cfg := &config.Config{
 		Root: []string{issuerPath}, IntermediateCert: issuerPath,
 		IntermediateKey: issuerKeyPath, Address: "127.0.0.1:0",
+		ACMEAddress: "127.0.0.1:0", ACMEPublicURL: "https://ca.example.invalid",
 		DNSNames: []string{"ca.example.invalid"},
 		AuthorityConfig: &config.AuthConfig{
 			X509Profile: profile.String(),

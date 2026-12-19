@@ -73,6 +73,9 @@ func (a *Authority) loadSLHIssuer(profileName string) (
 		len(a.config.Root) == 0 {
 		return nil, nil, errors.New("SLH issuer configuration is incomplete")
 	}
+	if _, err := configuredTokenIssuerManager(a.config.KMS, a.keyManager); err != nil {
+		return nil, nil, err
+	}
 	encoded, err := readSLHCertificateBundle(a.config.IntermediateCert)
 	if err != nil {
 		return nil, nil, err
@@ -126,13 +129,17 @@ func (a *Authority) loadSLHIssuer(profileName string) (
 	if !trusted {
 		return nil, nil, errors.New("SLH issuer has no valid configured root")
 	}
-	signer, err := kms.CreateSignerForPublicKey(a.keyManager,
+	manager, wrapped := issuerUnderlyingManager(a.keyManager)
+	signer, err := kms.CreateSignerForPublicKey(manager,
 		&kmsapi.CreateSignerRequest{
 			SigningKey: a.config.IntermediateKey,
 			Password:   a.password,
 		}, public)
 	if err != nil {
 		return nil, nil, err
+	}
+	if wrapped {
+		signer = &instrumentedKMSSigner{Signer: signer, meter: a.meter}
 	}
 	chain := make([]casapi.X509Certificate, 0, len(encoded))
 	for _, certificateDER := range encoded {

@@ -6,6 +6,7 @@
 package postgresql
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -23,6 +24,31 @@ type authorityLease struct {
 	backend int64
 	mu      sync.Mutex
 	closed  bool
+}
+
+type authorityLeaseQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (lease *authorityLease) checkHeld(ctx context.Context,
+	querier authorityLeaseQuerier,
+) error {
+	classID := int64(uint32(uint64(lease.key) >> 32))
+	objectID := int64(uint32(lease.key))
+	var backend int64
+	var held bool
+	const query = `SELECT pg_backend_pid(), EXISTS (
+		SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+		AND pid = pg_backend_pid() AND granted AND mode = 'ExclusiveLock'
+		AND classid::bigint = $1 AND objid::bigint = $2 AND objsubid = 1)`
+	if err := querier.QueryRowContext(ctx, query, classID, objectID).
+		Scan(&backend, &held); err != nil {
+		return fmt.Errorf("MTC SQL advisory lock check failed: %w", err)
+	}
+	if backend != lease.backend || !held {
+		return errors.New("MTC SQL advisory lock is not held on its original backend")
+	}
+	return nil
 }
 
 // AcquireAuthorityLease holds a PostgreSQL advisory lock on a pinned
@@ -74,15 +100,38 @@ func (lease *authorityLease) Health() error {
 	}
 	ctx, cancel := lease.db.operationContext()
 	defer cancel()
-	var backend int64
-	if err := lease.conn.QueryRowContext(ctx,
-		"SELECT pg_backend_pid()").Scan(&backend); err != nil {
-		return fmt.Errorf("MTC SQL authority lease lost: %w", err)
+	return lease.checkHeld(ctx, lease.conn)
+}
+
+// Update executes the complete authority transaction on the pinned backend
+// holding the advisory lock. It does not retry on another pooled connection;
+// the caller resolves any uncertain COMMIT from the durable effect record.
+func (lease *authorityLease) Update(tx *database.Tx) error {
+	if lease == nil || tx == nil || len(tx.Operations) == 0 {
+		return errors.New("MTC SQL authority transaction is empty")
 	}
-	if backend != lease.backend {
-		return errors.New("MTC SQL authority lease changed server session")
+	for _, operation := range tx.Operations {
+		if operation == nil || operation.Cmd == database.CreateTable ||
+			operation.Cmd == database.DeleteTable {
+			return errors.New("MTC SQL authority transaction cannot contain DDL")
+		}
 	}
-	return nil
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.closed {
+		return errors.New("MTC SQL authority lease is closed")
+	}
+	ctx, cancel := lease.db.operationContext()
+	defer cancel()
+	sqlTx, err := lease.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("MTC SQL authority transaction could not start: %w", err)
+	}
+	if err := lease.checkHeld(ctx, sqlTx); err != nil {
+		return errors.Join(err, sqlTx.Rollback())
+	}
+	result, _ := lease.db.updateOnSQLTx(ctx, tx, sqlTx)
+	return result
 }
 
 func (lease *authorityLease) Close() error {

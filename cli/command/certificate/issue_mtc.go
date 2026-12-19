@@ -5,6 +5,7 @@ package certificate
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -131,6 +132,27 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if err != nil {
 		return err
 	}
+	directory, err := client.GetDirectory()
+	if err != nil || directory == nil {
+		return errors.New("ACME directory is unavailable")
+	}
+	replacesID, err := mtcLifecycleReplacementID(directory, lifecycle)
+	if err != nil {
+		return err
+	}
+	if replacesID != "" {
+		previous, err := x509.ParseCertificate(lifecycle.previousDER)
+		if err != nil {
+			return fmt.Errorf("parse verified previous MTC certificate: %w", err)
+		}
+		if time.Now().Before(previous.NotAfter) {
+			info, err := client.GetRenewalInfo(context.Background(), previous)
+			if err := cautils.ShowManualRenewalInformation(ctx.App.Writer, info, err); err != nil {
+				return fmt.Errorf("display ACME renewal information: %w", err)
+			}
+		}
+		request.Replaces = &replacesID
+	}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("encode ACME order: %w", err)
@@ -142,12 +164,18 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if order.ID == "" || order.FinalizeURL == "" {
 		return errors.New("ACME order did not provide its URLs")
 	}
+	if err := verifyMTCOrderReplacement(order, replacesID); err != nil {
+		return err
+	}
 	visible, err := client.FetchMTCOrder(order.ID, orderLimit)
 	if err != nil {
 		return fmt.Errorf("verify new ACME order: %w", err)
 	}
 	if visible.Status != acme.StatusPending {
 		return fmt.Errorf("new ACME order has status %s", visible.Status)
+	}
+	if err := verifyMTCOrderReplacement(visible, replacesID); err != nil {
+		return err
 	}
 	receipt, err := json.MarshalIndent(mtcOrderReceipt{
 		FormatVersion: 1, DirectoryURL: ctx.Args().Get(0),
@@ -169,6 +197,9 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if ready.Status != acme.StatusReady {
 		return fmt.Errorf("MTC ACME order has status %s after challenge", ready.Status)
 	}
+	if err := verifyMTCOrderReplacement(ready, replacesID); err != nil {
+		return err
+	}
 	if lifecycle != nil {
 		err = client.FinalizeMTCLifecycleOrderWithLifetime(order.FinalizeURL,
 			order.ID, lifecycle.operation, csr, lifecycle.previousDER,
@@ -189,6 +220,35 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 		finalized.Status != acme.StatusValid {
 		return fmt.Errorf("MTC ACME order has status %s after finalization",
 			finalized.Status)
+	}
+	if err := verifyMTCOrderReplacement(finalized, replacesID); err != nil {
+		return err
+	}
+	return nil
+}
+
+func mtcLifecycleReplacementID(directory *acmeAPI.Directory,
+	lifecycle *mtcIssueLifecycle,
+) (string, error) {
+	if directory == nil {
+		return "", errors.New("ACME directory is unavailable")
+	}
+	if lifecycle == nil {
+		return "", nil
+	}
+	if directory.RenewalInfo == "" {
+		return "", nil
+	}
+	previous, err := x509.ParseCertificate(lifecycle.previousDER)
+	if err != nil {
+		return "", fmt.Errorf("parse verified previous MTC certificate: %w", err)
+	}
+	return acme.ARIIdentifier(previous)
+}
+
+func verifyMTCOrderReplacement(order *acme.Order, expected string) error {
+	if order == nil || order.Replaces != expected {
+		return errors.New("MTC ACME order replacement differs from request")
 	}
 	return nil
 }

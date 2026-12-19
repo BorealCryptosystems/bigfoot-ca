@@ -61,6 +61,8 @@ func TestSLHCLIInit(t *testing.T) {
 				"--name=SLH test",
 				"--dns=127.0.0.1",
 				"--address=127.0.0.1:9000",
+				"--acme-address=127.0.0.1:9001",
+				"--acme-public-url=https://127.0.0.1:9001",
 				"--provisioner=test-jwk",
 				"--password-file="+passwordPath,
 				"--x509-profile="+profile.String())
@@ -148,6 +150,8 @@ func TestSLHCLIInit(t *testing.T) {
 					"--name=SLH imported test",
 					"--dns=127.0.0.1",
 					"--address=127.0.0.1:9000",
+					"--acme-address=127.0.0.1:9001",
+					"--acme-public-url=https://127.0.0.1:9001",
 					"--provisioner=test-jwk",
 					"--password-file="+passwordPath,
 					"--key-password-file="+passwordPath,

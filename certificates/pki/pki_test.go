@@ -31,6 +31,9 @@ func withDBDataSource(t *testing.T, dataSource string) func(c *authconfig.Config
 
 func TestPKI_GenerateConfig(t *testing.T) {
 	var preparePKI = func(t *testing.T, opts ...Option) *PKI {
+		opts = append(opts,
+			WithACMEAddress("127.0.0.1:9001"),
+			WithACMEPublicURL("https://127.0.0.1:9001"))
 		o := apiv1.Options{
 			Type:      "softcas",
 			IsCreator: true,

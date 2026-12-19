@@ -31,9 +31,9 @@ func TestSLHCapabilityMatrixDistinguishesLocalAndExternalProviders(t *testing.T)
 			entries[entry.Algorithm+"/"+entry.Operation+"/"+entry.Provider] = entry
 		}
 	}
-	if len(entries) != len(slhdsa.Profiles())*20 {
+	if len(entries) != len(slhdsa.Profiles())*26 {
 		t.Fatalf("SLH matrix has %d entries, want %d",
-			len(entries), len(slhdsa.Profiles())*20)
+			len(entries), len(slhdsa.Profiles())*26)
 	}
 	for _, profile := range slhdsa.Profiles() {
 		name := profile.String()
@@ -53,12 +53,25 @@ func TestSLHCapabilityMatrixDistinguishesLocalAndExternalProviders(t *testing.T)
 			}
 		}
 		for _, provider := range []string{
-			"cloudkms", "awskms", "azurekms", "pkcs11", "yubikey",
+			"cloudkms", "awskms", "azurekms", "yubikey",
 			"tpmkms", "sshagentkms", "capi", "mackms", "kms",
 		} {
 			entry, ok := entries[name+"/x509.issue/"+provider]
 			if !ok || entry.Status != NotVerified || entry.Reason != SLHProviderReason {
 				t.Fatalf("external %s %s capability = %+v", name, provider, entry)
+			}
+		}
+		for _, operation := range []string{
+			"key.generate", "sign", "verify", "x509.issue",
+			"x509.renew", "x509.rekey", "x509.revoke",
+		} {
+			entry, ok := entries[name+"/"+operation+"/pkcs11"]
+			want := NotVerified
+			if !pkcs11Compiled {
+				want = Unavailable
+			}
+			if !ok || entry.Status != want {
+				t.Fatalf("PKCS #11 %s %s capability = %+v", name, operation, entry)
 			}
 		}
 	}

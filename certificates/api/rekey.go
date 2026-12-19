@@ -41,6 +41,11 @@ func Rekey(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, errs.BadRequest("missing client certificate"))
 		return
 	}
+	peer, err := verifiedTLSPeer(r)
+	if err != nil {
+		render.Error(w, r, errs.ForbiddenErr(err))
+		return
+	}
 
 	var body RekeyRequest
 	if err := read.JSON(r.Body, &body); err != nil {
@@ -54,7 +59,12 @@ func Rekey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a := mustAuthority(r.Context())
-	certChain, err := a.Rekey(r.TLS.PeerCertificates[0], body.CsrPEM.CertificateRequest.PublicKey)
+	if err := requireLocalIssuedTLSPeer(a, peer); err != nil {
+		render.Error(w, r, errs.ForbiddenErr(err))
+		return
+	}
+	certChain, err := a.RenewContext(r.Context(), peer,
+		body.CsrPEM.CertificateRequest.PublicKey)
 	if err != nil {
 		render.Error(w, r, errs.Wrap(http.StatusInternalServerError, err, "cahandler.Rekey"))
 		return

@@ -10,3 +10,11 @@ type AuthorityLease interface {
 	Health() error
 	Close() error
 }
+
+// FencedAuthorityLease executes an authority mutation on the same pinned SQL
+// session that owns the lock. Implementations must not retry on a pool
+// connection after that session is lost.
+type FencedAuthorityLease interface {
+	AuthorityLease
+	Update(*Tx) error
+}

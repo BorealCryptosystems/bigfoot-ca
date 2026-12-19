@@ -1,0 +1,231 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package nosql
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/smallstep/nosql/database"
+)
+
+// The classic tables are shared by the mutually exclusive local and SQL
+// backends. A local record has its own version and cannot be read as SQL.
+type classicLocalIntentRecord struct {
+	Version           int      `json:"version"`
+	OrderID           string   `json:"orderId"`
+	AccountID         string   `json:"accountId"`
+	ProvisionerID     string   `json:"provisionerId"`
+	CSRKind           string   `json:"csrKind"`
+	CSRDER            []byte   `json:"csrDer"`
+	CSRHash           [32]byte `json:"csrHash"`
+	Profile           string   `json:"profile,omitempty"`
+	IssuerFingerprint [32]byte `json:"issuerFingerprint"`
+	Serial            string   `json:"serial"`
+}
+
+func validClassicLocalContext(db *DB, ctx context.Context) bool {
+	return db != nil && db.db != nil && !db.sqlShared &&
+		db.mtcLifecycleSupported && ctx != nil && ctx.Err() == nil
+}
+
+// NewClassicLocalSerial uses the same reserved random range and uniqueness
+// index as durable SQL issuance. The reservation transaction owns collision
+// detection; a collision must obtain a new serial before retrying.
+func NewClassicLocalSerial() (string, error) {
+	return NewClassicSQLSerial()
+}
+
+func classicLocalIntentWire(input acme.ClassicLocalFinalizationIntent) (
+	classicLocalIntentRecord, []byte, error,
+) {
+	var record classicLocalIntentRecord
+	if input.CSR == nil || !validAccountOrderID(input.OrderID) ||
+		!validAccountOrderID(input.AccountID) ||
+		len(input.ProvisionerID) == 0 ||
+		len(input.ProvisionerID) > 255 ||
+		input.IssuerFingerprint == [32]byte{} ||
+		!acme.ValidClassicSQLSerial(input.Serial) {
+		return record, nil, errors.New("invalid local finalization intent")
+	}
+	der := input.CSR.RawDER()
+	if len(der) == 0 || len(der) > maxClassicSQLCSRDERBytes {
+		return record, nil, errors.New("local finalization CSR exceeds limit")
+	}
+	record = classicLocalIntentRecord{
+		Version: 1, OrderID: input.OrderID,
+		AccountID: input.AccountID, ProvisionerID: input.ProvisionerID,
+		CSRDER: bytes.Clone(der), CSRHash: sha256.Sum256(der),
+		IssuerFingerprint: input.IssuerFingerprint, Serial: input.Serial,
+	}
+	switch csr := input.CSR.(type) {
+	case acme.ClassicX509CSR:
+		parsed, err := x509.ParseCertificateRequest(csr.DER)
+		if err != nil || parsed.CheckSignature() != nil {
+			return classicLocalIntentRecord{}, nil, errors.New("invalid signed X.509 CSR")
+		}
+		record.CSRKind = "x509"
+	case acme.ClassicCompositeCSR:
+		profile, err := csr.Profile.Name()
+		if err != nil {
+			return classicLocalIntentRecord{}, nil, err
+		}
+		if _, err := casapi.ParseCompositeRequest(csr.DER, csr.Profile,
+			composite.DERLimits{
+				MaxBytes: composite.MaxTransportChainDERBytes,
+				MaxDepth: 32, MaxElements: 10000,
+			}); err != nil {
+			return classicLocalIntentRecord{}, nil, err
+		}
+		record.CSRKind, record.Profile = "composite", profile
+	default:
+		return classicLocalIntentRecord{}, nil, errors.New("unsupported local CSR type")
+	}
+	wire, err := json.Marshal(record)
+	if err != nil || len(wire) > maxClassicSQLIntentRecordBytes {
+		return classicLocalIntentRecord{}, nil, errors.New("local intent exceeds limit")
+	}
+	return record, wire, nil
+}
+
+func (db *DB) readClassicLocalIntent(orderID string) (
+	classicLocalIntentRecord, []byte, error,
+) {
+	var record classicLocalIntentRecord
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return record, nil, errors.New("bounded local reads unavailable")
+	}
+	raw, err := getter.GetBounded(classicFinalizationTable,
+		[]byte(orderID), maxClassicSQLIntentRecordBytes)
+	if err != nil {
+		return record, nil, err
+	}
+	if canonicalClassicSQLRecord(raw, &record) != nil ||
+		record.Version != 1 || record.OrderID != orderID ||
+		!validAccountOrderID(record.AccountID) ||
+		len(record.ProvisionerID) == 0 ||
+		len(record.ProvisionerID) > 255 ||
+		len(record.CSRDER) == 0 ||
+		len(record.CSRDER) > maxClassicSQLCSRDERBytes ||
+		sha256.Sum256(record.CSRDER) != record.CSRHash ||
+		record.IssuerFingerprint == [32]byte{} ||
+		!acme.ValidClassicSQLSerial(record.Serial) {
+		return classicLocalIntentRecord{}, nil, errors.New("local intent is invalid")
+	}
+	switch record.CSRKind {
+	case "x509":
+		if record.Profile != "" {
+			return classicLocalIntentRecord{}, nil, errors.New("invalid local CSR profile")
+		}
+	case "composite":
+		if _, err := composite.ProfileFromName(record.Profile); err != nil {
+			return classicLocalIntentRecord{}, nil, err
+		}
+	default:
+		return classicLocalIntentRecord{}, nil, errors.New("invalid local CSR kind")
+	}
+	return record, raw, nil
+}
+
+// ReserveClassicLocalFinalization commits the immutable CSR and processing
+// order in one embedded transaction. A failed or uncertain commit never
+// authorizes a signer invocation.
+func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
+	input acme.ClassicLocalFinalizationIntent,
+) (*acme.Order, [32]byte, error) {
+	var empty [32]byte
+	if !validClassicLocalContext(db, ctx) {
+		return nil, empty, errors.New("local finalization unavailable")
+	}
+	record, intentRaw, err := classicLocalIntentWire(input)
+	if err != nil {
+		return nil, empty, err
+	}
+	active, err := db.orderV3Active()
+	if err != nil || !active {
+		return nil, empty, errors.New("local finalization requires v3 orders")
+	}
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return nil, empty, errors.New("bounded local reads unavailable")
+	}
+	accountRaw, err := getter.GetBounded(accountTable,
+		[]byte(record.AccountID), maxClassicSQLAccountRecordBytes)
+	if err != nil {
+		return nil, empty, err
+	}
+	var account dbAccount
+	if json.Unmarshal(accountRaw, &account) != nil ||
+		account.ID != record.AccountID ||
+		account.ProvisionerID != record.ProvisionerID ||
+		account.Status != acme.StatusValid {
+		return nil, empty, acme.ErrAccountKeyInactive
+	}
+	order, err := db.loadOrderV3(ctx, record.OrderID)
+	if err != nil || order == nil ||
+		order.AccountID != record.AccountID ||
+		order.ProvisionerID != record.ProvisionerID ||
+		order.Status != acme.StatusReady || order.CertificateID != "" ||
+		order.MTC != nil || order.PoP != nil ||
+		!clock.Now().Before(order.ExpiresAt) ||
+		len(order.AuthorizationIDs) == 0 ||
+		len(order.AuthorizationIDs) > maxClassicSQLAuthorizations {
+		return nil, empty, errors.New("local order is not ready")
+	}
+	tx := new(database.Tx)
+	tx.Cmp(orderV3MetaTable, orderV3CompleteKey, orderV3CompleteValue)
+	tx.Cmp(accountTable, []byte(record.AccountID), accountRaw)
+	authzBytes := 0
+	for _, id := range order.AuthorizationIDs {
+		if !validAccountOrderID(id) {
+			return nil, empty, errors.New("local authorization ID is invalid")
+		}
+		raw, readErr := getter.GetBounded(authzTable,
+			[]byte(id), maxClassicSQLAuthorizationRecordBytes)
+		if readErr != nil ||
+			len(raw) > maxClassicSQLAuthorizationCompareBytes-authzBytes {
+			return nil, empty, errors.New("local authorization unavailable")
+		}
+		authzBytes += len(raw)
+		var authz dbAuthz
+		if json.Unmarshal(raw, &authz) != nil ||
+			authz.ID != id || authz.AccountID != record.AccountID ||
+			authz.Status != acme.StatusValid ||
+			!clock.Now().Before(authz.ExpiresAt) {
+			return nil, empty, errors.New("local authorization is not valid")
+		}
+		tx.Cmp(authzTable, []byte(id), raw)
+	}
+	serialRaw, err := json.Marshal(classicSQLSerialRecord{
+		Version: 1, OrderID: record.OrderID,
+		IssuerFingerprint: record.IssuerFingerprint, Serial: record.Serial,
+	})
+	if err != nil {
+		return nil, empty, err
+	}
+	prior := order.clone()
+	order.Status = acme.StatusProcessing
+	if err := db.transitionOrderV3Tx(tx, prior, order); err != nil {
+		return nil, empty, err
+	}
+	tx.Cmp(classicFinalizationTable, []byte(record.OrderID), nil)
+	tx.Cmp(classicFinalizationSerialTable, []byte(record.Serial), nil)
+	tx.Cmp(certBySerialTable, []byte(record.Serial), nil)
+	tx.Set(classicFinalizationTable, []byte(record.OrderID), intentRaw)
+	tx.Set(classicFinalizationSerialTable, []byte(record.Serial), serialRaw)
+	if err := db.db.Update(tx); err != nil {
+		return nil, empty, fmt.Errorf("local reservation is uncertain: %w", err)
+	}
+	public, err := dbOrderToACME(order)
+	return public, sha256.Sum256(intentRaw), err
+}

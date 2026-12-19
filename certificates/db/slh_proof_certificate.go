@@ -23,6 +23,13 @@ var (
 	slhProofCertificatePathTable = []byte("slh_proof_certificate_path_v1")
 )
 
+const maxSLHProofStoredValueBytes = 1 << 20
+
+// A canonical issuer-path JSON object has at least the issuerDER and origin
+// fields. The shortest admitted encoding is 33 bytes; 32 is a conservative
+// lower bound for deriving a row limit from the aggregate byte budget.
+const minSLHProofPathJSONBytes = 32
+
 type slhProofCertificateDirectory struct {
 	LeafDER []byte   `json:"leafDER"`
 	PathIDs []string `json:"pathIDs"`
@@ -51,12 +58,22 @@ type SLHProofCertificateRecord struct {
 	Chains  []SLHProofIssuerChain `json:"chains"`
 }
 
-// slhProofPostgreSQLIndex keeps the multi-instance certificate path queries
-// behind a database-specific boundary. Local stores use the directory below.
-type slhProofPostgreSQLIndex interface {
+// slhProofSQLIndex keeps multi-instance certificate path queries behind the
+// selected SQL driver. Local stores use the directory below.
+type slhProofSQLIndex interface {
 	appendCertificatePath(*database.Tx, []byte, SLHProofIssuerChain) error
 	getCertificate(context.Context, [sha256.Size]byte, int64) (*SLHProofCertificateRecord, error)
 	Close() error
+}
+
+func (db *DB) activeSLHProofSQLIndex() slhProofSQLIndex {
+	if db == nil {
+		return nil
+	}
+	if db.slhProofPostgreSQL != nil {
+		return db.slhProofPostgreSQL
+	}
+	return db.slhProofMySQL
 }
 
 // EnableSLHProofCertificateIndex enables indexing for subsequent writes on a
@@ -67,7 +84,8 @@ func (db *DB) EnableSLHProofCertificateIndex() error {
 	}
 	db.slhProofCertificateMu.Lock()
 	defer db.slhProofCertificateMu.Unlock()
-	if db.slhProofCertificateIndex.Load() || db.slhProofPostgreSQL != nil {
+	if db.slhProofCertificateIndex.Load() ||
+		db.activeSLHProofSQLIndex() != nil {
 		return errors.New("SLH proof certificate index is already enabled")
 	}
 	switch db.DB.(type) {
@@ -107,12 +125,13 @@ func (db *DB) appendSLHProofCertificateRecord(tx *database.Tx,
 func (db *DB) appendSLHProofCertificatePath(tx *database.Tx, leafDER []byte,
 	path SLHProofIssuerChain,
 ) error {
-	if db.slhProofPostgreSQL != nil {
-		return db.slhProofPostgreSQL.appendCertificatePath(tx, leafDER, path)
+	if sqlIndex := db.activeSLHProofSQLIndex(); sqlIndex != nil {
+		return sqlIndex.appendCertificatePath(tx, leafDER, path)
 	}
 	thumbprint := sha256.Sum256(leafDER)
 	directory := slhProofCertificateDirectory{LeafDER: leafDER}
-	previous, err := db.Get(slhProofCertificateTable, thumbprint[:])
+	previous, err := db.GetBounded(slhProofCertificateTable,
+		thumbprint[:], maxSLHProofStoredValueBytes)
 	if err == nil {
 		if err := decodeSLHProofCertificateDirectory(previous, &directory); err != nil ||
 			!bytes.Equal(directory.LeafDER, leafDER) || len(directory.PathIDs) == 0 {
@@ -121,18 +140,24 @@ func (db *DB) appendSLHProofCertificatePath(tx *database.Tx, leafDER []byte,
 	} else if !database.IsErrNotFound(err) {
 		return errors.New("SLH proof certificate index is unavailable")
 	}
+	if database.IsErrNotFound(err) {
+		previous = nil
+	}
+	tx.Cmp(slhProofCertificateTable, thumbprint[:], previous)
 	pathBytes, err := json.Marshal(path)
-	if err != nil {
+	if err != nil || len(pathBytes) > maxSLHProofStoredValueBytes {
 		return errors.New("SLH proof certificate path encoding failed")
 	}
 	pathDigest := sha256.Sum256(pathBytes)
 	pathID := base64.RawURLEncoding.EncodeToString(pathDigest[:])
-	storedPath, err := db.Get(slhProofCertificatePathTable, pathDigest[:])
+	storedPath, err := db.GetBounded(slhProofCertificatePathTable,
+		pathDigest[:], maxSLHProofStoredValueBytes)
 	if err == nil {
 		if !bytes.Equal(storedPath, pathBytes) {
 			return errors.New("SLH proof certificate path hash is inconsistent")
 		}
 	} else if database.IsErrNotFound(err) {
+		tx.Cmp(slhProofCertificatePathTable, pathDigest[:], nil)
 		tx.Set(slhProofCertificatePathTable, pathDigest[:], pathBytes)
 	} else {
 		return errors.New("SLH proof certificate path store is unavailable")
@@ -147,7 +172,7 @@ func (db *DB) appendSLHProofCertificatePath(tx *database.Tx, leafDER []byte,
 	}
 	directory.PathIDs = append(directory.PathIDs, pathID)
 	encoded, err := json.Marshal(directory)
-	if err != nil {
+	if err != nil || len(encoded) > maxSLHProofStoredValueBytes {
 		return errors.New("SLH proof certificate directory encoding failed")
 	}
 	tx.Set(slhProofCertificateTable, thumbprint[:], encoded)
@@ -223,9 +248,9 @@ func (db *DB) storePresentedSLHProofCertificate(origin SLHProofCertificateOrigin
 
 // GetSLHProofCertificate returns the leaf and all recorded paths. The caller
 // owns the slices, validates each path, and refuses ambiguous rights.
-// maxRecordBytes bounds the directory and cumulative public path records
-// after backend Get materializes each value. The resolution policy supplies
-// this limit separately from the per-certificate proof ingestion limits.
+// maxRecordBytes bounds the directory and cumulative public path records.
+// SQL limits each value before transfer; local stores use bounded point
+// reads. The resolution policy supplies this limit separately from ingestion.
 func (db *DB) GetSLHProofCertificate(thumbprint [sha256.Size]byte,
 	maxRecordBytes int64,
 ) (*SLHProofCertificateRecord, error) {
@@ -234,8 +259,8 @@ func (db *DB) GetSLHProofCertificate(thumbprint [sha256.Size]byte,
 }
 
 // GetSLHProofCertificateContext resolves a bounded public certificate
-// record. PostgreSQL queries observe ctx cancellation; local stores check it
-// between records. A caller still validates every path against current trust.
+// record. SQL queries observe ctx cancellation; local stores check it between
+// records. A caller still validates every path against current trust.
 func (db *DB) GetSLHProofCertificateContext(ctx context.Context,
 	thumbprint [sha256.Size]byte, maxRecordBytes int64,
 ) (*SLHProofCertificateRecord, error) {
@@ -248,14 +273,15 @@ func (db *DB) GetSLHProofCertificateContext(ctx context.Context,
 	if db == nil || db.DB == nil || !db.slhProofCertificateIndex.Load() {
 		return nil, errors.New("SLH proof certificate store is unavailable")
 	}
-	if db.slhProofPostgreSQL != nil {
-		return db.slhProofPostgreSQL.getCertificate(ctx, thumbprint,
+	if sqlIndex := db.activeSLHProofSQLIndex(); sqlIndex != nil {
+		return sqlIndex.getCertificate(ctx, thumbprint,
 			maxRecordBytes)
 	}
 	if maxRecordBytes <= 0 {
 		return nil, errors.New("SLH proof certificate record limit is invalid")
 	}
-	encoded, err := db.Get(slhProofCertificateTable, thumbprint[:])
+	encoded, err := db.GetBounded(slhProofCertificateTable,
+		thumbprint[:], maxSLHProofStoredValueBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +312,15 @@ func (db *DB) GetSLHProofCertificateContext(ctx context.Context,
 		if err != nil || len(pathDigest) != sha256.Size {
 			return nil, errors.New("SLH proof certificate path ID is invalid")
 		}
-		pathBytes, err := db.Get(slhProofCertificatePathTable, pathDigest)
+		if remaining <= 0 {
+			return nil, errors.New("SLH proof certificate record exceeds the limit")
+		}
+		readLimit := maxSLHProofStoredValueBytes
+		if remaining < int64(readLimit) {
+			readLimit = int(remaining)
+		}
+		pathBytes, err := db.GetBounded(slhProofCertificatePathTable,
+			pathDigest, readLimit)
 		if err != nil || int64(len(pathBytes)) > remaining {
 			return nil, errors.New("SLH proof certificate path is missing or oversized")
 		}

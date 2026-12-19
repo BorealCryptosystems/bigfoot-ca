@@ -227,6 +227,21 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("issued ML-KEM chain is invalid: %v", err)
 			}
+			registered, err := acmeDB.GetCertificateBySerial(context.Background(),
+				leaf.SerialNumber.String())
+			if err != nil {
+				t.Fatalf("initial PoP certificate not indexed: %v", err)
+			}
+			priorOrder, err := acmeDB.GetOrder(context.Background(), registered.OrderID)
+			if err != nil {
+				t.Fatalf("initial PoP order not indexed: %v", err)
+			}
+			if registered.AccountID != priorOrder.AccountID ||
+				registered.OrderID != priorOrder.ID ||
+				priorOrder.CertificateID != registered.ID ||
+				priorOrder.Status != acme.StatusValid {
+				t.Fatal("initial PoP certificate and ACME order are not linked")
+			}
 			lifecycleFlags := flag.NewFlagSet("kem-lifecycle", flag.ContinueOnError)
 			lifecycleFlags.String("acme", "", "")
 			lifecycleFlags.String("root", "", "")

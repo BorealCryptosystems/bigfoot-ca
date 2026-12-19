@@ -1222,7 +1222,7 @@ func TestACMEClient_GetAccountOrders(t *testing.T) {
 	assert.FatalError(t, err)
 	jwk, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
 	assert.FatalError(t, err)
-	orders := []string{"foo", "bar", "baz"}
+	orders := []string{srv.URL + "/order/foo", srv.URL + "/order/bar", srv.URL + "/order/baz"}
 	ac := &ACMEClient{
 		client: &http.Client{
 			Transport: tr,
@@ -1270,7 +1270,7 @@ func TestACMEClient_GetAccountOrders(t *testing.T) {
 				rc1:    200,
 				r2:     "foo",
 				rc2:    200,
-				err:    errors.New("error reading http://127.0.0.1"),
+				err:    errors.New("ACME JSON response is not an object"),
 			}
 		},
 		"ok": func(t *testing.T) test {
@@ -1278,7 +1278,7 @@ func TestACMEClient_GetAccountOrders(t *testing.T) {
 				client: ac,
 				r1:     []byte{},
 				rc1:    200,
-				r2:     orders,
+				r2:     map[string]any{"orders": orders},
 				rc2:    200,
 			}
 		},

@@ -30,7 +30,8 @@ import (
 var errMissingPublicObject = errors.New("MTC public object unavailable")
 
 // DistributionClient reads C2SP resources from one pinned HTTPS origin.
-// All limits are required and configurable; the client never follows redirects.
+// Resource limits bound decoded bytes. Gzip responses have a separate encoded
+// limit derived from the resource limit; the client never follows redirects.
 type DistributionClient struct {
 	RPC                 *Client
 	MirrorRPC           *Client
@@ -58,6 +59,25 @@ type VerifiedSubtree struct {
 	trust          certificate.Trust
 	tree           certificate.TrustedSubtree
 	landmarkNumber uint64
+}
+
+// Landmark returns the number and expiry from the CA landmark listing while
+// the durable policy and CRL state still match this handle. The listing came
+// through the configured authenticated transport; the subtree hash was
+// checked against the cosigned checkpoint. The caller must check the expiry
+// again before selecting a relative TLS certificate.
+func (verified VerifiedSubtree) Landmark() (uint64, time.Time, error) {
+	if !verified.matchesCurrentState() {
+		return 0, time.Time{}, ErrRemote
+	}
+	number := verified.tree.LandmarkNumber()
+	expiresAt := verified.tree.ExpiresAt()
+	if number == 0 || number != verified.landmarkNumber ||
+		expiresAt.IsZero() || !time.Now().UTC().Before(expiresAt) ||
+		!verified.matchesCurrentState() {
+		return 0, time.Time{}, ErrRemote
+	}
+	return number, expiresAt, nil
 }
 
 func (verified VerifiedSubtree) matchesCurrentState() bool {
@@ -139,8 +159,14 @@ func (verified VerifiedSubtree) CurrentTrust() (certificate.Trust, error) {
 	if !verified.matchesCurrentState() {
 		return certificate.Trust{}, ErrRemote
 	}
-	trust := verified.trust
+	trust, err := cloneCertificateTrust(verified.trust)
+	if err != nil {
+		return certificate.Trust{}, err
+	}
 	trust.Now = time.Now().UTC()
+	if !verified.matchesCurrentState() {
+		return certificate.Trust{}, ErrRemote
+	}
 	return trust, nil
 }
 
@@ -183,6 +209,14 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 		maxBytes >= 1<<63-1 || !strings.HasPrefix(resource, "/") {
 		return nil, errInput
 	}
+	var maxCompressed int64
+	if client.RPC.public {
+		var err error
+		maxCompressed, err = gzipEncodedLimit(maxBytes)
+		if err != nil {
+			return nil, err
+		}
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		client.RPC.base+resource, nil)
 	if err != nil {
@@ -208,13 +242,14 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 		return nil, ErrRemote
 	}
 	var body io.Reader = response.Body
+	var compressed *io.LimitedReader
 	switch response.Header.Get("Content-Encoding") {
 	case "":
 	case "gzip":
 		if !client.RPC.public {
 			return nil, ErrRemote
 		}
-		compressed := io.LimitReader(response.Body, maxBytes+1)
+		compressed = &io.LimitedReader{R: response.Body, N: maxCompressed + 1}
 		decompressor, err := gzip.NewReader(compressed)
 		if err != nil {
 			return nil, ErrRemote
@@ -225,10 +260,24 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 		return nil, ErrRemote
 	}
 	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
-	if err != nil || int64(len(data)) > maxBytes {
+	if err != nil || int64(len(data)) > maxBytes ||
+		compressed != nil && compressed.N == 0 {
 		return nil, ErrRemote
 	}
 	return data, nil
+}
+
+// gzipEncodedLimit permits normal framing and incompressible data while
+// bounding wire bytes independently of the decoded resource limit. The
+// allowance is decodedLimit/16 + 1024 bytes. It is a local resource policy,
+// not a maximum imposed by gzip.
+func gzipEncodedLimit(decodedLimit int64) (int64, error) {
+	const framingAllowance int64 = 1024
+	allowance := decodedLimit/16 + framingAllowance
+	if decodedLimit <= 0 || decodedLimit >= math.MaxInt64-allowance {
+		return 0, errInput
+	}
+	return decodedLimit + allowance, nil
 }
 
 type verifiedTileReader struct {
@@ -454,8 +503,14 @@ func (client DistributionClient) fetchTrustedSubtreeWithNote(ctx context.Context
 	if err != nil {
 		return certificate.TrustedSubtree{}, 0, ErrRemote
 	}
-	caName, _ := certificate.Name(trust.CAID)
-	mirrorName, _ := certificate.Name(trust.MirrorID)
+	caName, err := certificate.Name(trust.CAID)
+	if err != nil {
+		return certificate.TrustedSubtree{}, 0, ErrRemote
+	}
+	mirrorName, err := certificate.Name(trust.MirrorID)
+	if err != nil {
+		return certificate.TrustedSubtree{}, 0, ErrRemote
+	}
 	checkpoint, caSignature, err := cosign.ParseCheckpointNote(note, origin,
 		caName, trust.CAPublic)
 	if err != nil {

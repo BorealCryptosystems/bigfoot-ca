@@ -7,14 +7,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
-	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -52,7 +51,7 @@ func normalizedPoPName(identifier acme.Identifier, wildcard bool) (
 	return identifier, nil
 }
 
-func popNameKey(accountID string, identifier acme.Identifier,
+func popNamePrefix(accountID string, identifier acme.Identifier,
 	wildcard bool,
 ) ([]byte, error) {
 	if accountID == "" {
@@ -63,7 +62,7 @@ func popNameKey(accountID string, identifier acme.Identifier,
 		return nil, err
 	}
 	encoded, err := json.Marshal(popNameIndexKey{
-		Domain: "bigfoot-pop-authz-name-v1", AccountID: accountID,
+		Domain: "bigfoot-pop-authz-name-v2", AccountID: accountID,
 		Type: normalized, Wildcard: wildcard,
 	})
 	if err != nil {
@@ -73,8 +72,33 @@ func popNameKey(accountID string, identifier acme.Identifier,
 	return digest[:], nil
 }
 
-// addPoPNameIndexWrite adds an authorization lookup to the same transaction
-// that makes an authorization valid. The caller holds authzIndexMu.
+// A key begins with the digest of account and normalized name. Inverting the
+// sortable signed Unix seconds and nanoseconds puts the latest expiry first.
+// The ID is included to make each authorization independently removable.
+func popNameAuthorizationKey(authorization *dbAuthz) ([]byte, error) {
+	if authorization == nil || authorization.ID == "" ||
+		len(authorization.ID) > 128 || authorization.ExpiresAt.IsZero() {
+		return nil, errors.New("name authorization identity or expiry is invalid")
+	}
+	prefix, err := popNamePrefix(authorization.AccountID,
+		authorization.Identifier, authorization.Wildcard)
+	if err != nil {
+		return nil, err
+	}
+	key := make([]byte, 0, len(prefix)+12+len(authorization.ID))
+	key = append(key, prefix...)
+	var ordered [12]byte
+	seconds := uint64(authorization.ExpiresAt.Unix()) ^ (uint64(1) << 63)
+	binary.BigEndian.PutUint64(ordered[:8], ^seconds)
+	binary.BigEndian.PutUint32(ordered[8:],
+		^uint32(authorization.ExpiresAt.Nanosecond()))
+	key = append(key, ordered[:]...)
+	key = append(key, authorization.ID...)
+	return key, nil
+}
+
+// addPoPNameIndexWrite adds one lookup in the transaction that makes an
+// authorization valid. The caller holds authzIndexMu.
 func (db *DB) addPoPNameIndexWrite(tx *database.Tx,
 	authorization *dbAuthz,
 ) error {
@@ -83,61 +107,96 @@ func (db *DB) addPoPNameIndexWrite(tx *database.Tx,
 			authorization.Identifier.Type != acme.IP) {
 		return nil
 	}
-	key, err := popNameKey(authorization.AccountID,
-		authorization.Identifier, authorization.Wildcard)
+	key, err := popNameAuthorizationKey(authorization)
 	if err != nil {
 		return err
 	}
-	previousID, err := db.db.Get(popAuthzNameIndexTable, key)
-	if err != nil && !nosql.IsErrNotFound(err) {
-		return err
-	}
-	if err == nil && len(previousID) != 0 {
-		previous, previousErr := db.getDBAuthz(context.Background(),
-			string(previousID))
-		if previousErr == nil && previous.AccountID == authorization.AccountID &&
-			previous.Status == acme.StatusValid &&
-			previous.ExpiresAt.After(authorization.ExpiresAt) {
-			return nil
-		}
-	}
+	tx.Cmp(popAuthzNameIndexTable, key, nil)
 	tx.Set(popAuthzNameIndexTable, key, []byte(authorization.ID))
 	return nil
 }
 
-// HasValidPoPNameAuthorization checks one indexed authorization without
-// loading the account's full authorization table. Missing older indexes fail
-// closed; the index never substitutes for checking the authorization record.
+func (db *DB) removePoPNameIndexWrite(tx *database.Tx,
+	authorization *dbAuthz,
+) error {
+	if authorization == nil || authorization.Status != acme.StatusValid ||
+		(authorization.Identifier.Type != acme.DNS &&
+			authorization.Identifier.Type != acme.IP) {
+		return nil
+	}
+	key, err := popNameAuthorizationKey(authorization)
+	if err != nil {
+		return err
+	}
+	tx.Cmp(popAuthzNameIndexTable, key, []byte(authorization.ID))
+	tx.Del(popAuthzNameIndexTable, key)
+	return nil
+}
+
+// HasValidPoPNameAuthorization reads only the first ordered row for the name
+// and checks the authorization itself before granting the revocation path.
 func (db *DB) HasValidPoPNameAuthorization(ctx context.Context,
 	accountID string, identifier acme.Identifier, wildcard bool,
 ) (bool, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return false, errors.New("authorization context is unavailable")
 	}
-	key, err := popNameKey(accountID, identifier, wildcard)
+	prefix, err := popNamePrefix(accountID, identifier, wildcard)
 	if err != nil {
 		return false, err
 	}
-	id, err := db.db.Get(popAuthzNameIndexTable, key)
-	if nosql.IsErrNotFound(err) {
+	pager, ok := db.db.(boundedStorePager)
+	if !ok {
+		return false, errors.New("bounded name authorization paging is unavailable")
+	}
+	page, err := pager.ListPage(popAuthzNameIndexTable, prefix, 1, 128)
+	if err != nil {
+		return false, err
+	}
+	if len(page) > 1 {
+		return false, errors.New("name authorization page exceeds limit")
+	}
+	if len(page) == 0 {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	if len(id) == 0 || len(id) > 128 {
+	entry := page[0]
+	if entry == nil || len(entry.Key) == 0 {
 		return false, errors.New("name authorization index is corrupt")
 	}
-	authorization, err := db.getDBAuthz(ctx, string(id))
+	if !bytes.HasPrefix(entry.Key, prefix) {
+		return false, nil
+	}
+	if len(entry.Key) <= len(prefix)+12 || len(entry.Key) > len(prefix)+12+128 ||
+		len(entry.Value) == 0 || len(entry.Value) > 128 ||
+		!bytes.Equal(entry.Key[len(prefix)+12:], entry.Value) {
+		return false, errors.New("name authorization index is corrupt")
+	}
+	authorization, err := db.getPoPDBAuthz(ctx, string(entry.Value))
 	if err != nil {
 		return false, err
 	}
-	expected, err := popNameKey(authorization.AccountID,
-		authorization.Identifier, authorization.Wildcard)
-	if err != nil || !bytes.Equal(expected, key) {
+	expected, err := popNameAuthorizationKey(authorization)
+	if err != nil || !bytes.Equal(expected, entry.Key) ||
+		authorization.AccountID != accountID ||
+		authorization.Status != acme.StatusValid {
 		return false, errors.New("name authorization index binding is corrupt")
 	}
-	return authorization.AccountID == accountID &&
-		authorization.Status == acme.StatusValid &&
-		time.Now().Before(authorization.ExpiresAt), nil
+	now, err := db.orderNow(ctx)
+	if err != nil {
+		return false, err
+	}
+	return now.Before(authorization.ExpiresAt), nil
+}
+
+// HasValidNameAuthorization uses the same bounded index for ordinary ACME
+// authorizations. The index is written for every valid DNS or IP
+// authorization on supported stores, independently of the order profile.
+func (db *DB) HasValidNameAuthorization(ctx context.Context,
+	accountID string, identifier acme.Identifier, wildcard bool,
+) (bool, error) {
+	if db == nil || !db.popSupported {
+		return false, errors.New("bounded name authorization index is unavailable")
+	}
+	return db.HasValidPoPNameAuthorization(ctx, accountID, identifier,
+		wildcard)
 }

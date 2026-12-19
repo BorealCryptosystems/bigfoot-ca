@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -96,10 +97,15 @@ func (c *SoftCAS) GetSigner() (crypto.Signer, error) {
 // CreateCertificate signs a new certificate using Golang or KMS crypto.
 func (c *SoftCAS) CreateCertificate(req *apiv1.CreateCertificateRequest) (*apiv1.CreateCertificateResponse, error) {
 	switch {
+	case req == nil:
+		return nil, errors.New("createCertificateRequest cannot be nil")
 	case req.Template == nil:
 		return nil, errors.New("createCertificateRequest `template` cannot be nil")
 	case req.Lifetime == 0:
 		return nil, errors.New("createCertificateRequest `lifetime` cannot be 0")
+	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
 	}
 
 	t := now()
@@ -132,10 +138,15 @@ func (c *SoftCAS) CreateCertificate(req *apiv1.CreateCertificateRequest) (*apiv1
 // RenewCertificate signs the given certificate template using Golang or KMS crypto.
 func (c *SoftCAS) RenewCertificate(req *apiv1.RenewCertificateRequest) (*apiv1.RenewCertificateResponse, error) {
 	switch {
+	case req == nil:
+		return nil, errors.New("renewCertificateRequest cannot be nil")
 	case req.Template == nil:
 		return nil, errors.New("createCertificateRequest `template` cannot be nil")
 	case req.Lifetime == 0:
 		return nil, errors.New("createCertificateRequest `lifetime` cannot be 0")
+	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
 	}
 
 	t := now()
@@ -201,8 +212,10 @@ func (c *SoftCAS) CreateCRL(req *apiv1.CreateCRLRequest) (*apiv1.CreateCRLRespon
 }
 
 // CreateCertificateAuthority creates a root or an intermediate certificate.
-func (c *SoftCAS) CreateCertificateAuthority(req *apiv1.CreateCertificateAuthorityRequest) (*apiv1.CreateCertificateAuthorityResponse, error) {
+func (c *SoftCAS) CreateCertificateAuthority(req *apiv1.CreateCertificateAuthorityRequest) (response *apiv1.CreateCertificateAuthorityResponse, err error) {
 	switch {
+	case req == nil:
+		return nil, errors.New("createCertificateAuthorityRequest cannot be nil")
 	case req.Template == nil:
 		return nil, errors.New("createCertificateAuthorityRequest `template` cannot be nil")
 	case req.Lifetime == 0:
@@ -214,11 +227,21 @@ func (c *SoftCAS) CreateCertificateAuthority(req *apiv1.CreateCertificateAuthori
 	case req.Type == apiv1.IntermediateCA && req.Parent.Signer == nil:
 		return nil, errors.New("createCertificateAuthorityRequest `parent.signer` cannot be nil")
 	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
+	}
 
 	key, err := c.createKey(req.CreateKey)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil && key != nil &&
+			key.CreateSignerRequest.SignatureProfile != "" &&
+			strings.HasPrefix(key.Name, "pkcs11:") {
+			err = errors.Wrap(err, "CA creation failed after PKCS #11 key generation; token key may remain")
+		}
+	}()
 
 	signer, err := c.createSigner(&key.CreateSignerRequest)
 	if err != nil {
@@ -315,6 +338,9 @@ func (c *SoftCAS) createSigner(req *kmsapi.CreateSignerRequest) (crypto.Signer, 
 // createCertificate sets the SignatureAlgorithm of the template if necessary
 // and calls x509util.CreateCertificate.
 func createCertificate(template, parent *x509.Certificate, pub crypto.PublicKey, signer crypto.Signer) (*x509.Certificate, error) {
+	if err := rejectReservedNativeSerial(template); err != nil {
+		return nil, err
+	}
 	// Signers can specify the signature algorithm. This is especially important
 	// when x509.CreateCertificate attempts to validate a RSAPSS signature.
 	if template.SignatureAlgorithm == 0 {

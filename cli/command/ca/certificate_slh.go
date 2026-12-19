@@ -6,6 +6,7 @@ package ca
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
@@ -31,6 +32,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
+	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
@@ -48,13 +51,25 @@ func selectSLHServiceRoot(ctx *cli.Context) error {
 
 func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	ott, subject string, sans []string, certPath, keyPath string,
-) error {
+) (retErr error) {
 	maxBytes, err := utils.SLHMaxBytes(ctx)
 	if err != nil {
 		return err
 	}
 	limits := utils.SLHDERLimits(maxBytes)
-	if slhLifecyclePathsAlias(certPath, keyPath) {
+	tokenMode := ctx.String("kms") != ""
+	if tokenMode {
+		if err := pki.ValidatePKCS11KMSURI(ctx.String("kms")); err != nil {
+			return err
+		}
+		if err := pki.ValidatePKCS11KeyURI(keyPath); err != nil {
+			return err
+		}
+		if certPath == keyPath {
+			return errors.New("SLH certificate and token key URI must differ")
+		}
+	}
+	if !tokenMode && slhLifecyclePathsAlias(certPath, keyPath) {
 		return errors.New("SLH certificate and key paths must differ")
 	}
 	var profile slhdsa.Profile
@@ -67,23 +82,29 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if profile.String() != ctx.String("kty") {
 		return slhdsa.ErrProfile
 	}
-	if ctx.IsSet("acme") || ctx.String("kms") != "" ||
+	if ctx.IsSet("acme") ||
 		ctx.String("curve") != "" || ctx.IsSet("size") ||
 		ctx.Bool("no-password") || ctx.Bool("offline") {
-		return errors.New("SLH certificate requires online local-key signing without ACME, KMS, curve, size or offline options")
+		return errors.New("SLH certificate requires online signing without ACME, curve, size or offline options")
 	}
 	passwordPath := ctx.String("password-file")
-	if passwordPath == "" || slhLifecyclePathsAlias(passwordPath, keyPath) ||
-		slhLifecyclePathsAlias(passwordPath, certPath) {
+	if !tokenMode && (passwordPath == "" || slhLifecyclePathsAlias(passwordPath, keyPath) ||
+		slhLifecyclePathsAlias(passwordPath, certPath)) {
 		return errors.New("SLH certificate requires a separate --password-file")
 	}
-	password, err := slhReadPassword(passwordPath, maxBytes)
-	if err != nil {
-		return err
+	if tokenMode && passwordPath != "" {
+		return errors.New("SLH PKCS #11 key uses the KMS PIN source, not --password-file")
 	}
-	defer clear(password)
-	if len(password) == 0 {
-		return errors.New("SLH key password is empty")
+	var password []byte
+	if !tokenMode {
+		password, err = slhReadPassword(passwordPath, maxBytes)
+		if err != nil {
+			return err
+		}
+		defer clear(password)
+		if len(password) == 0 {
+			return errors.New("SLH key password is empty")
+		}
 	}
 	notBefore, notAfter, err := flags.ParseTimeDuration(ctx)
 	if err != nil {
@@ -109,9 +130,42 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 			return errors.New("token subject and certificate subject do not match")
 		}
 	}
-	key, err := slhdsa.GenerateKey(rand.Reader, profile)
-	if err != nil {
-		return err
+	var key crypto.Signer
+	var public *slhdsa.PublicKey
+	var localKey *slhdsa.PrivateKey
+	if tokenMode {
+		manager, err := kms.New(context.Background(), kms.Options{
+			Type: kmsapi.PKCS11,
+			URI:  ctx.String("kms"),
+		})
+		if err != nil {
+			return err
+		}
+		defer func() { retErr = errors.Join(retErr, manager.Close()) }()
+		created, err := manager.CreateKey(&kmsapi.CreateKeyRequest{
+			Name: keyPath, SignatureProfile: profile.String(),
+		})
+		if err != nil || created == nil {
+			return errors.New("SLH PKCS #11 subject key creation failed; token state must be inspected")
+		}
+		public, _ = created.PublicKey.(*slhdsa.PublicKey)
+		if public == nil || public.Profile() != profile {
+			return errors.New("SLH PKCS #11 subject key has the wrong profile; token state must be inspected")
+		}
+		key, err = kms.CreateSignerForPublicKey(manager,
+			&kmsapi.CreateSignerRequest{
+				SigningKey: keyPath, SignatureProfile: profile.String(),
+			}, public)
+		if err != nil {
+			return errors.New("SLH PKCS #11 subject signer does not match; token key may remain")
+		}
+	} else {
+		localKey, err = slhdsa.GenerateKey(rand.Reader, profile)
+		if err != nil {
+			return err
+		}
+		key = localKey
+		public = localKey.PublicKey()
 	}
 	csrDER, err := composite.CreateSLHCertificateRequest(template, key, limits)
 	if err != nil {
@@ -147,15 +201,17 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if err != nil {
 		return err
 	}
-	if err := validateSLHSignResponse(ctx, key.PublicKey(), response); err != nil {
+	if err := validateSLHSignResponse(ctx, public, response); err != nil {
 		return err
 	}
-	block, err := pemutil.Serialize(key, pemutil.WithPassword(password))
-	if err != nil || block.Type != "ENCRYPTED PRIVATE KEY" {
-		return errors.New("SLH private key encryption failed")
-	}
-	if err := fileutil.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
-		return err
+	if localKey != nil {
+		block, err := pemutil.Serialize(localKey, pemutil.WithPassword(password))
+		if err != nil || block.Type != "ENCRYPTED PRIVATE KEY" {
+			return errors.New("SLH private key encryption failed")
+		}
+		if err := fileutil.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
+			return err
+		}
 	}
 	var encoded []byte
 	for _, certificate := range response.CertChainPEM {
@@ -164,6 +220,9 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 		})...)
 	}
 	if err := fileutil.WriteFile(certPath, encoded, 0o600); err != nil {
+		if tokenMode {
+			return errors.New("SLH certificate output failed; token key may remain")
+		}
 		return err
 	}
 	ui.PrintSelected("Certificate", certPath)

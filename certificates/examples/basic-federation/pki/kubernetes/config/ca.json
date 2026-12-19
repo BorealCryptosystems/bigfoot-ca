@@ -4,6 +4,8 @@
    "crt": "pki/kubernetes/certs/intermediate_ca.crt",
    "key": "pki/kubernetes/secrets/intermediate_ca_key",
    "address": ":2443",
+    "acmeAddress": ":2444",
+    "acmePublicURL": "https://localhost:2444",
    "dnsNames": [
       "localhost"
    ],

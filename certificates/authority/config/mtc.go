@@ -14,8 +14,12 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 // MTCConfig selects one MTC log. Binary IDs and public keys are
@@ -32,6 +36,7 @@ type MTCConfig struct {
 	SigningKey                string                       `json:"signingKey"`
 	JournalPath               string                       `json:"journalPath"`
 	ViewPath                  string                       `json:"viewPath"`
+	ViewStore                 *db.Config                   `json:"viewStore,omitempty"`
 	GuardURL                  string                       `json:"guardUrl"`
 	MirrorURL                 string                       `json:"mirrorUrl"`
 	TransportRoot             string                       `json:"transportRoot"`
@@ -59,6 +64,19 @@ type MTCConfig struct {
 	Distribution              *MTCDistributionConfig       `json:"distribution,omitempty"`
 	Public                    *MTCPublicDistributionConfig `json:"public,omitempty"`
 	Lifecycle                 *MTCLifecycleConfig          `json:"lifecycle,omitempty"`
+}
+
+// ValidateMTCDatabaseType accepts the nosql drivers whose conditional
+// transactions are used by the MTC journal and signing view.
+func ValidateMTCDatabaseType(databaseType string) error {
+	switch strings.ToLower(databaseType) {
+	case nosql.BBoltDriver, nosql.BadgerDriver,
+		nosql.BadgerV1Driver, nosql.BadgerV2Driver,
+		nosql.MySQLDriver, nosql.PostgreSQLDriver:
+		return nil
+	default:
+		return errors.New("mtc: unsupported authority database driver")
+	}
 }
 
 // MTCPublicDistributionConfig enables a separate HTTPS listener for anonymous
@@ -89,6 +107,8 @@ type MTCLifecycleConfig struct {
 	ClientKey           string                `json:"clientKey"`
 	StatePath           string                `json:"statePath"`
 	AnchorPath          string                `json:"anchorPath"`
+	StateStore          *db.Config            `json:"stateStore,omitempty"`
+	AnchorStore         *db.Config            `json:"anchorStore,omitempty"`
 	PolicyDigest        []byte                `json:"policyDigest"`
 	MaxPolicyBytes      int                   `json:"maxPolicyBytes"`
 	MaxCheckpointBytes  int64                 `json:"maxCheckpointBytes"`
@@ -126,17 +146,28 @@ type MTCDistributionConfig struct {
 // network listener. Laboratory mode additionally confines every endpoint to
 // loopback.
 func (m *MTCConfig) Validate(address string) error {
+	return m.ValidateForDatabase(address, nil)
+}
+
+// ValidateForDatabase also checks that all CA-owned MTC stores select the
+// authority's driver.
+func (m *MTCConfig) ValidateForDatabase(address string,
+	authorityDB *db.Config,
+) error {
 	if m == nil {
 		return nil
+	}
+	if err := m.validateStoreTopology(authorityDB); err != nil {
+		return err
 	}
 	host, port, err := net.SplitHostPort(address)
 	if err != nil || host == "" || port == "" ||
 		m.Laboratory && !mtcLoopbackHost(host) ||
 		m.ProvisionerID == "" || m.SigningKey == "" ||
-		m.JournalPath == "" || m.ViewPath == "" ||
 		m.TransportRoot == "" || m.GuardClientCert == "" ||
 		m.GuardClientKey == "" || m.MirrorClientCert == "" ||
 		m.MirrorClientKey == "" || m.MaxEntries == 0 ||
+		m.MaxEntries > merkle.MaxTreeSize ||
 		m.MaxBatch <= 0 || m.MaxOutstanding <= 0 ||
 		m.CompletionPageSize <= 0 || m.MaxRetries < 0 ||
 		m.TransportMaxRequestBytes <= 0 ||
@@ -260,9 +291,10 @@ func (m *MTCConfig) Validate(address string) error {
 	if m.Lifecycle != nil {
 		l := m.Lifecycle
 		if m.Distribution == nil || l.ClientCert == "" || l.ClientKey == "" ||
-			l.StatePath == "" || l.AnchorPath == "" ||
-			l.StatePath == l.AnchorPath || len(l.PolicyDigest) != 32 ||
-			l.MaxPolicyBytes <= 0 || l.MaxCheckpointBytes <= 0 ||
+			len(l.PolicyDigest) != 32 ||
+			l.MaxPolicyBytes <= 0 ||
+			l.MaxPolicyBytes > database.MaxBoundedGetValueBytes-40 ||
+			l.MaxCheckpointBytes <= 0 ||
 			l.MaxLandmarkBytes <= 0 || l.MaxActiveLandmarks <= 0 ||
 			l.MaxTileRequests <= 0 || l.MaxProofBytes <= 0 ||
 			l.MaxReplayRecords <= 0 ||
@@ -276,6 +308,50 @@ func (m *MTCConfig) Validate(address string) error {
 			!mtcDurationAtLeast(l.MaxProofLifetime, time.Second) ||
 			!mtcDurationAtLeast(l.ProofClockSkew, 0) {
 			return errors.New("mtc: invalid lifecycle validation configuration")
+		}
+	}
+	return nil
+}
+
+func (m *MTCConfig) validateStoreTopology(authorityDB *db.Config) error {
+	if authorityDB == nil || ValidateMTCDatabaseType(authorityDB.Type) != nil {
+		return errors.New("mtc: a supported persistent authority database is required")
+	}
+	sql := authorityDB != nil &&
+		(strings.EqualFold(authorityDB.Type, nosql.MySQLDriver) ||
+			strings.EqualFold(authorityDB.Type, nosql.PostgreSQLDriver))
+	if !sql {
+		return m.validateLocalStoreTopology(authorityDB)
+	}
+	if authorityDB.DataSource == "" {
+		return errors.New("mtc: SQL authority data source is required")
+	}
+	view := m.ViewStore
+	if m.JournalPath != "" || m.ViewPath != "" || view == nil ||
+		view.DataSource == "" || view.Database == "" ||
+		!strings.EqualFold(view.Type, authorityDB.Type) ||
+		view.DataSource == authorityDB.DataSource &&
+			view.Database == authorityDB.Database {
+		return errors.New("mtc: SQL view must use an independent store with the authority driver")
+	}
+	if lifecycle := m.Lifecycle; lifecycle != nil {
+		state, anchor := lifecycle.StateStore, lifecycle.AnchorStore
+		if state == nil || anchor == nil || state.DataSource == "" ||
+			anchor.DataSource == "" ||
+			state.DataSource == anchor.DataSource &&
+				state.Database == anchor.Database ||
+			state.DataSource == authorityDB.DataSource &&
+				state.Database == authorityDB.Database ||
+			anchor.DataSource == authorityDB.DataSource &&
+				anchor.Database == authorityDB.Database ||
+			state.DataSource == view.DataSource &&
+				state.Database == view.Database ||
+			anchor.DataSource == view.DataSource &&
+				anchor.Database == view.Database ||
+			!strings.EqualFold(state.Type, authorityDB.Type) ||
+			!strings.EqualFold(anchor.Type, authorityDB.Type) ||
+			lifecycle.StatePath != "" || lifecycle.AnchorPath != "" {
+			return errors.New("mtc: lifecycle stores must use distinct SQL data sources with the authority driver")
 		}
 	}
 	return nil

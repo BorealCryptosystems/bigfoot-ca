@@ -8,7 +8,12 @@ set -eo pipefail
 export BIGFOOTPATH=$(bigfoot path)
 
 # List of env vars required for bigfoot ca init
-declare -ra REQUIRED_INIT_VARS=(DOCKER_BIGFOOT_INIT_NAME DOCKER_BIGFOOT_INIT_DNS_NAMES)
+declare -ra REQUIRED_INIT_VARS=(
+    DOCKER_BIGFOOT_INIT_NAME
+    DOCKER_BIGFOOT_INIT_DNS_NAMES
+    DOCKER_BIGFOOT_INIT_ACME_ADDRESS
+    DOCKER_BIGFOOT_INIT_ACME_PUBLIC_URL
+)
 
 # Ensure all env vars required to run bigfoot ca init are set.
 function init_if_possible () {
@@ -20,6 +25,7 @@ function init_if_possible () {
     done
     if [ ${missing_vars} = 1 ]; then
         >&2 echo "there is no ca.json config file; please run bigfoot ca init, or provide config parameters via DOCKER_BIGFOOT_INIT_ vars"
+        return 1
     else
         bigfoot_ca_init "${@}"
     fi
@@ -48,6 +54,8 @@ function bigfoot_ca_init () {
         --password-file "${BIGFOOTPATH}/password"
         --provisioner-password-file "${BIGFOOTPATH}/provisioner_password"
         --address "${DOCKER_BIGFOOT_INIT_ADDRESS}"
+        --acme-address "${DOCKER_BIGFOOT_INIT_ACME_ADDRESS}"
+        --acme-public-url "${DOCKER_BIGFOOT_INIT_ACME_PUBLIC_URL}"
     )
     if [ -n "${DOCKER_BIGFOOT_INIT_PASSWORD_FILE}" ]; then
         cat < "${DOCKER_BIGFOOT_INIT_PASSWORD_FILE}" > "${BIGFOOTPATH}/password"

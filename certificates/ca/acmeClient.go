@@ -1,15 +1,17 @@
 package ca
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 
@@ -22,12 +24,17 @@ import (
 
 // ACMEClient implements an HTTP client to an ACME API.
 type ACMEClient struct {
-	client *http.Client
-	dirLoc string
-	dir    *acmeAPI.Directory
-	acc    *acme.Account
-	Key    *jose.JSONWebKey
-	kid    string
+	client             *http.Client
+	dirLoc             string
+	dir                *acmeAPI.Directory
+	acc                *acme.Account
+	Key                *jose.JSONWebKey
+	kid                string
+	allowedOrigins     []string
+	strictResources    bool
+	accountOperationMu sync.Mutex
+	registrationState  genericRegistrationState
+	genericInactive    atomic.Bool
 }
 
 // NewACMEClient initializes a new ACMEClient.
@@ -101,10 +108,8 @@ func OpenACMEClientWithAccountKey(endpoint, accountURL string, accountKey *jose.
 		return nil, err
 	}
 	accountLocation, accountErr := url.Parse(accountURL)
-	directoryLocation, directoryErr := url.Parse(ac.dir.NewAccount)
-	if accountErr != nil || directoryErr != nil || accountLocation.Scheme != "https" ||
-		accountLocation.Host != directoryLocation.Host || accountLocation.User != nil ||
-		accountLocation.RawQuery != "" || accountLocation.Fragment != "" || accountLocation.Path == "" {
+	if accountErr != nil || accountLocation.Scheme != "https" ||
+		ac.validateAccountURL(accountURL) != nil {
 		return nil, errors.New("ACME account URL is outside the directory origin")
 	}
 	ac.kid = accountURL
@@ -138,11 +143,43 @@ func (c *ACMEClient) AccountURL() string {
 	if c == nil {
 		return ""
 	}
+	c.accountOperationMu.Lock()
+	defer c.accountOperationMu.Unlock()
 	return c.kid
 }
 
 func newACMEClientWithKey(endpoint string, accountKey *jose.JSONWebKey, opts ...ClientOption) (*ACMEClient, error) {
-	if err := validateACMEAccountPrivateKey(accountKey); err != nil {
+	return newACMEClientWithKeyMode(endpoint, accountKey, false, opts...)
+}
+
+func newACMEClientWithKeyMode(endpoint string, accountKey *jose.JSONWebKey,
+	strictJSON bool, opts ...ClientOption,
+) (*ACMEClient, error) {
+	return newACMEClientWithKeyModeContext(context.Background(), endpoint, accountKey, strictJSON, opts...)
+}
+
+func newACMEClientWithKeyModeContext(ctx context.Context, endpoint string, accountKey *jose.JSONWebKey,
+	strictJSON bool, opts ...ClientOption,
+) (*ACMEClient, error) {
+	return newACMEClientWithKeyModeContextAllowKeyless(ctx, endpoint, accountKey,
+		strictJSON, false, opts...)
+}
+
+func newACMEClientWithKeyModeContextAllowKeyless(ctx context.Context, endpoint string,
+	accountKey *jose.JSONWebKey, strictJSON, allowKeylessRevocation bool,
+	opts ...ClientOption,
+) (*ACMEClient, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !allowKeylessRevocation {
+		if err := validateACMEAccountPrivateKey(accountKey); err != nil {
+			return nil, err
+		}
+	} else if accountKey != nil {
+		return nil, errors.New("keyless revocation client cannot select an account key")
+	}
+	if err := validateACMEResourceURL(endpoint, endpoint); err != nil {
 		return nil, err
 	}
 	// Retrieve transport from options.
@@ -156,12 +193,14 @@ func newACMEClientWithKey(endpoint string, accountKey *jose.JSONWebKey, opts ...
 	}
 	ac := &ACMEClient{
 		client: &http.Client{
-			Transport: tr,
+			Transport:     tr,
+			Timeout:       o.timeout,
+			CheckRedirect: rejectMTCACMERedirect,
 		},
 		dirLoc: endpoint,
 		Key:    accountKey,
 	}
-	req, err := http.NewRequest("GET", endpoint, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, http.NoBody)
 	if err != nil {
 		return nil, errors.Wrapf(err, "creating GET request %s failed", endpoint)
 	}
@@ -173,10 +212,21 @@ func newACMEClientWithKey(endpoint string, accountKey *jose.JSONWebKey, opts ...
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
+		if strictJSON {
+			return nil, ac.readGenericACMEProblem(resp)
+		}
 		return nil, readACMEError(resp.Body)
 	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("unexpected ACME directory response status")
+	}
 	var dir acmeAPI.Directory
-	if err := readJSON(resp.Body, &dir); err != nil {
+	if strictJSON {
+		err = readStrictACMEJSON(resp, &dir)
+	} else {
+		err = readJSON(resp.Body, &dir)
+	}
+	if err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", endpoint)
 	}
 
@@ -236,43 +286,95 @@ func (c *ACMEClient) RotateAccountKey(algorithm string) (*jose.JSONWebKey, error
 // after the server changes the active key; open the account by URL with each
 // retained key before discarding either. No key is persisted by this client.
 func (c *ACMEClient) RotateAccountKeyWithKey(newKey *jose.JSONWebKey) error {
+	return c.RotateAccountKeyWithKeyContext(context.Background(), newKey)
+}
+
+// RotateAccountKeyWithKeyContext requests a key rollover using the supplied
+// key and the caller's deadline. A response can be lost after the server
+// changes the key; callers must retain both keys until authenticated reads
+// establish which one the account accepts.
+func (c *ACMEClient) RotateAccountKeyWithKeyContext(ctx context.Context,
+	newKey *jose.JSONWebKey,
+) error {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return keyChangeNotSent(err)
+	}
+	if c == nil {
+		return keyChangeNotSent(errors.New("ACME account is not initialized for key rollover"))
+	}
+	if err := c.lockAccountOperationContext(ctx); err != nil {
+		return keyChangeNotSent(err)
+	}
+	defer c.accountOperationMu.Unlock()
+	if err := validateACMERequestContext(ctx); err != nil {
+		return keyChangeNotSent(err)
+	}
 	if c == nil || c.Key == nil || c.kid == "" || c.dir == nil || c.dir.KeyChange == "" {
-		return errors.New("ACME account is not initialized for key rollover")
+		return keyChangeNotSent(errors.New("ACME account is not initialized for key rollover"))
+	}
+	if c.strictResources {
+		if !c.validMTCResourceURL(c.dir.KeyChange) {
+			return keyChangeNotSent(errors.New("ACME key-change endpoint is outside the approved origins"))
+		}
+	} else if !sameACMEOrigin(c.dir.KeyChange, c.dir.NewAccount) {
+		return keyChangeNotSent(errors.New("ACME key-change endpoint is outside the directory origin"))
 	}
 	if err := validateACMEAccountPrivateKey(newKey); err != nil {
-		return err
+		return keyChangeNotSent(err)
 	}
 	oldPublic := c.Key.Public()
+	newPublic := newKey.Public()
+	oldThumbprint, err := jose.Thumbprint(&oldPublic)
+	if err != nil {
+		return keyChangeNotSent(err)
+	}
+	newThumbprint, err := jose.Thumbprint(&newPublic)
+	if err != nil || oldThumbprint == newThumbprint {
+		return keyChangeNotSent(errors.New("ACME key-change candidate is invalid or unchanged"))
+	}
 	innerPayload, err := json.Marshal(struct {
 		Account string          `json:"account"`
 		OldKey  jose.JSONWebKey `json:"oldKey"`
 	}{Account: c.kid, OldKey: oldPublic})
 	if err != nil {
-		return errors.Wrap(err, "error encoding key-change request")
+		return keyChangeNotSent(errors.Wrap(err, "error encoding key-change request"))
 	}
 	options := new(jose.SignerOptions)
-	options.WithHeader("jwk", newKey.Public())
+	options.WithHeader("jwk", newPublic)
 	options.WithHeader("url", c.dir.KeyChange)
 	signer, err := jose.NewSigner(jose.SigningKey{
 		Algorithm: jose.SignatureAlgorithm(newKey.Algorithm),
 		Key:       newKey.Key,
 	}, options)
 	if err != nil {
-		return errors.Wrap(err, "error creating new account signer")
+		return keyChangeNotSent(errors.Wrap(err, "error creating new account signer"))
 	}
 	inner, err := signer.Sign(innerPayload)
 	if err != nil {
-		return errors.Wrap(err, "error signing key-change request")
+		return keyChangeNotSent(errors.Wrap(err, "error signing key-change request"))
 	}
-	response, err := c.post([]byte(inner.FullSerialize()), c.dir.KeyChange, withKid(c))
+	response, err := c.postWithAcceptContext(ctx, []byte(inner.FullSerialize()),
+		c.dir.KeyChange, "", withKid(c))
 	if err != nil {
-		return err
+		var uncertain *ACMEMutationOutcomeUncertainError
+		if errors.As(err, &uncertain) || !c.strictResources {
+			return err
+		}
+		return keyChangeNotSent(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= 400 {
-		return readACMEError(response.Body)
+	if err := ctx.Err(); err != nil {
+		return &ACMEMutationOutcomeUncertainError{cause: err}
 	}
-	if response.StatusCode != http.StatusOK || response.Header.Get("Location") != c.kid {
+	if response.StatusCode >= 400 {
+		return c.readACMEMutationProblemResponse(response)
+	}
+	locations := response.Header.Values("Location")
+	if response.StatusCode != http.StatusOK || len(locations) > 1 ||
+		(len(locations) == 1 && locations[0] != c.kid) {
+		if c.strictResources {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
 		return errors.New("ACME key-change response did not confirm the account")
 	}
 	c.Key = newKey
@@ -285,10 +387,23 @@ func (c *ACMEClient) GetDirectory() (*acmeAPI.Directory, error) {
 	return c.dir, nil
 }
 
-// GetNonce makes a nonce request to the ACME api and returns an
-// ACME directory object.
+// GetNonce makes a nonce request to the ACME API.
 func (c *ACMEClient) GetNonce() (string, error) {
-	req, err := http.NewRequest("GET", c.dir.NewNonce, http.NoBody)
+	return c.GetNonceContext(context.Background())
+}
+
+// GetNonceContext retrieves an ACME replay nonce using the caller's context.
+func (c *ACMEClient) GetNonceContext(ctx context.Context) (string, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return "", err
+	}
+	if c == nil || c.dir == nil || c.client == nil {
+		return "", errors.New("ACME directory is unavailable")
+	}
+	if err := c.validateResourceURL(c.dir.NewNonce); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", c.dir.NewNonce, http.NoBody)
 	if err != nil {
 		return "", errors.Wrapf(err, "creating GET request %s failed", c.dir.NewNonce)
 	}
@@ -300,9 +415,27 @@ func (c *ACMEClient) GetNonce() (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
+		if c.strictResources {
+			return "", c.readGenericACMEProblem(resp)
+		}
 		return "", readACMEError(resp.Body)
 	}
-	return resp.Header.Get("Replay-Nonce"), nil
+	if c.strictResources && resp.StatusCode != http.StatusOK &&
+		resp.StatusCode != http.StatusNoContent {
+		return "", errors.New("unexpected ACME nonce status")
+	}
+	nonceValues := resp.Header.Values("Replay-Nonce")
+	nonce := resp.Header.Get("Replay-Nonce")
+	if c.strictResources {
+		if len(nonceValues) != 1 || len(nonce) == 0 ||
+			len(nonce) > maxGenericACMENonceBytes {
+			return "", errors.New("ACME replay nonce size is invalid")
+		}
+		if _, err := base64.RawURLEncoding.DecodeString(nonce); err != nil {
+			return "", errors.New("ACME replay nonce is not base64url")
+		}
+	}
+	return nonce, nil
 }
 
 type withHeaderOption func(so *jose.SignerOptions)
@@ -343,11 +476,47 @@ func (c *ACMEClient) post(payload []byte, url string, headerOps ...withHeaderOpt
 }
 
 func (c *ACMEClient) postWithAccept(payload []byte, url, accept string, headerOps ...withHeaderOption) (*http.Response, error) {
-	if c.Key == nil {
-		return nil, errors.New("acme client not configured with account")
+	return c.postWithAcceptContext(context.Background(), payload, url, accept, headerOps...)
+}
+
+func (c *ACMEClient) postWithAcceptContext(ctx context.Context, payload []byte, url, accept string, headerOps ...withHeaderOption) (*http.Response, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
 	}
-	nonce, err := c.GetNonce()
+	if c == nil {
+		return nil, errors.New("ACME client is not initialized")
+	}
+	return c.postWithSignerContext(ctx, payload, url, accept, c.Key, headerOps...)
+}
+
+func (c *ACMEClient) postWithSignerContext(ctx context.Context, payload []byte,
+	url, accept string, signingKey *jose.JSONWebKey,
+	headerOps ...withHeaderOption,
+) (*http.Response, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, errors.New("ACME client is not initialized")
+	}
+	if signingKey == nil {
+		return nil, errors.New("ACME signing key is missing")
+	}
+	if c.dir == nil || c.client == nil {
+		return nil, errors.New("ACME client is not initialized")
+	}
+	if err := c.validateResourceURL(url); err != nil {
+		return nil, err
+	}
+	if c.strictResources && c.genericInactive.Load() &&
+		!(url == c.kid && payload == nil) {
+		return nil, errors.New("inactive ACME account cannot send a mutation")
+	}
+	nonce, err := c.GetNonceContext(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	so := new(jose.SignerOptions)
@@ -357,8 +526,8 @@ func (c *ACMEClient) postWithAccept(payload []byte, url, accept string, headerOp
 		hop(so)
 	}
 	signer, err := jose.NewSigner(jose.SigningKey{
-		Algorithm: jose.SignatureAlgorithm(c.Key.Algorithm),
-		Key:       c.Key.Key,
+		Algorithm: jose.SignatureAlgorithm(signingKey.Algorithm),
+		Key:       signingKey.Key,
 	}, so)
 	if err != nil {
 		return nil, errors.Wrap(err, "error creating JWS signer")
@@ -371,7 +540,10 @@ func (c *ACMEClient) postWithAccept(payload []byte, url, accept string, headerOp
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest("POST", url, strings.NewReader(raw))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(raw))
 	if err != nil {
 		return nil, errors.Wrapf(err, "creating POST request %s failed", url)
 	}
@@ -382,37 +554,79 @@ func (c *ACMEClient) postWithAccept(payload []byte, url, accept string, headerOp
 		req.Header.Set("Accept-Encoding", "identity")
 	}
 	enforceRequestID(req)
-	client := c.client
-	if accept != "" {
-		// The JWS binds the exact URL. Following a 307/308 could replay that
-		// signed request at a different endpoint.
-		copy := *c.client
-		copy.CheckRedirect = rejectMTCACMERedirect
-		client = &copy
-	}
-	resp, err := client.Do(req)
+	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, errors.Wrapf(err, "client POST %s failed", c.dir.NewOrder)
+		if c.strictResources {
+			return nil, &ACMEMutationOutcomeUncertainError{cause: err}
+		}
+		return nil, errors.Wrap(err, "ACME signed POST failed")
+	}
+	if resp.StatusCode >= http.StatusMultipleChoices &&
+		resp.StatusCode < http.StatusBadRequest {
+		_ = resp.Body.Close()
+		if c.strictResources {
+			return nil, &ACMEMutationOutcomeUncertainError{}
+		}
+		return nil, errors.New("ACME signed request redirect refused")
 	}
 	return resp, nil
+}
+
+func validateACMERequestContext(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("ACME request context is nil")
+	}
+	return ctx.Err()
 }
 
 // NewOrder creates and returns the information for a new ACME order.
 func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
 	resp, err := c.post(payload, c.dir.NewOrder, withKid(c))
 	if err != nil {
+		var uncertain *ACMEMutationOutcomeUncertainError
+		if c.strictResources && errors.As(err, &uncertain) {
+			return nil, &ACMEOrderCreationUncertainError{cause: err}
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, readACMEError(resp.Body)
+	knownOrderURL := ""
+	if c.strictResources && len(resp.Header.Values("Location")) == 1 {
+		knownOrderURL, _ = c.resolveACMEResourceReference(c.dir.NewOrder,
+			resp.Header.Get("Location"))
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		responseErr := c.readACMEMutationProblemResponse(resp)
+		var uncertain *ACMEMutationOutcomeUncertainError
+		if c.strictResources && errors.As(responseErr, &uncertain) {
+			return nil, &ACMEOrderCreationUncertainError{
+				OrderURL: knownOrderURL,
+				cause:    responseErr,
+			}
+		}
+		return nil, responseErr
 	}
 
 	var o acme.Order
-	if err := readJSON(resp.Body, &o); err != nil {
+	if err := c.readACMESuccessJSON(resp, http.StatusCreated, &o); err != nil {
+		if c.strictResources {
+			return nil, &ACMEOrderCreationUncertainError{
+				OrderURL: knownOrderURL,
+				cause:    err,
+			}
+		}
 		return nil, errors.Wrapf(err, "error reading %s", c.dir.NewOrder)
 	}
+	if c.strictResources && !validACMENewOrderResponse(&o) {
+		return nil, &ACMEOrderCreationUncertainError{OrderURL: knownOrderURL}
+	}
 	o.ID = resp.Header.Get("Location")
+	if c.strictResources {
+		if knownOrderURL == "" {
+			return nil, &ACMEOrderCreationUncertainError{}
+		}
+		o.ID = knownOrderURL
+	}
 	return &o, nil
 }
 
@@ -426,12 +640,18 @@ func (c *ACMEClient) GetChallenge(url string) (*acme.Challenge, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, readACMEError(resp.Body)
+		return nil, c.readACMEProblemResponse(resp)
 	}
 
 	var ch acme.Challenge
-	if err := readJSON(resp.Body, &ch); err != nil {
+	if err := c.readACMESuccessJSON(resp, http.StatusOK, &ch); err != nil {
+		if c.strictResources {
+			return nil, errors.Wrap(err, "error reading ACME challenge response")
+		}
 		return nil, errors.Wrapf(err, "error reading %s", url)
+	}
+	if c.strictResources && (!validACMEChallengeResponse(&ch) || ch.URL != url) {
+		return nil, errors.New("invalid ACME challenge response")
 	}
 	return &ch, nil
 }
@@ -446,7 +666,16 @@ func (c *ACMEClient) ValidateChallenge(url string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return readACMEError(resp.Body)
+		return c.readACMEMutationProblemResponse(resp)
+	}
+	if c.strictResources {
+		var challenge acme.Challenge
+		if err := c.readACMESuccessJSON(resp, http.StatusOK, &challenge); err != nil {
+			return &ACMEMutationOutcomeUncertainError{cause: err}
+		}
+		if !validACMEChallengeResponse(&challenge) || challenge.URL != url {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
 	}
 	return nil
 }
@@ -460,7 +689,16 @@ func (c *ACMEClient) ValidateWithPayload(url string, payload []byte) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return readACMEError(resp.Body)
+		return c.readACMEMutationProblemResponse(resp)
+	}
+	if c.strictResources {
+		var challenge acme.Challenge
+		if err := c.readACMESuccessJSON(resp, http.StatusOK, &challenge); err != nil {
+			return &ACMEMutationOutcomeUncertainError{cause: err}
+		}
+		if !validACMEChallengeResponse(&challenge) || challenge.URL != url {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
 	}
 	return nil
 }
@@ -473,12 +711,18 @@ func (c *ACMEClient) GetAuthz(url string) (*acme.Authorization, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, readACMEError(resp.Body)
+		return nil, c.readACMEProblemResponse(resp)
 	}
 
 	var az acme.Authorization
-	if err := readJSON(resp.Body, &az); err != nil {
+	if err := c.readACMESuccessJSON(resp, http.StatusOK, &az); err != nil {
+		if c.strictResources {
+			return nil, errors.Wrap(err, "error reading ACME authorization response")
+		}
 		return nil, errors.Wrapf(err, "error reading %s", url)
+	}
+	if c.strictResources && !validACMEAuthorizationResponse(&az) {
+		return nil, errors.New("invalid ACME authorization response")
 	}
 	return &az, nil
 }
@@ -491,12 +735,21 @@ func (c *ACMEClient) GetOrder(url string) (*acme.Order, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, readACMEError(resp.Body)
+		return nil, c.readACMEProblemResponse(resp)
 	}
 
 	var o acme.Order
-	if err := readJSON(resp.Body, &o); err != nil {
+	if err := c.readACMESuccessJSON(resp, http.StatusOK, &o); err != nil {
+		if c.strictResources {
+			return nil, errors.Wrap(err, "error reading ACME order response")
+		}
 		return nil, errors.Wrapf(err, "error reading %s", url)
+	}
+	if c.strictResources && !validACMEOrderSnapshot(&o) {
+		return nil, errors.New("invalid ACME order response")
+	}
+	if c.strictResources {
+		o.ID = url
 	}
 	return &o, nil
 }
@@ -515,7 +768,16 @@ func (c *ACMEClient) FinalizeOrder(url string, csr *x509.CertificateRequest) err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return readACMEError(resp.Body)
+		return c.readACMEMutationProblemResponse(resp)
+	}
+	if c.strictResources {
+		var order acme.Order
+		if err := c.readACMESuccessJSON(resp, http.StatusOK, &order); err != nil {
+			return &ACMEMutationOutcomeUncertainError{cause: err}
+		}
+		if !validACMEOrderSnapshot(&order) {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
 	}
 	return nil
 }
@@ -532,7 +794,16 @@ func (c *ACMEClient) FinalizePoPOrder(url string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return readACMEError(resp.Body)
+		return c.readACMEMutationProblemResponse(resp)
+	}
+	if c.strictResources {
+		var order acme.Order
+		if err := c.readACMESuccessJSON(resp, http.StatusOK, &order); err != nil {
+			return &ACMEMutationOutcomeUncertainError{cause: err}
+		}
+		if !validACMEOrderSnapshot(&order) {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
 	}
 	return nil
 }
@@ -545,10 +816,12 @@ func (c *ACMEClient) GetCertificate(url string) (*x509.Certificate, []*x509.Cert
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, nil, readACMEError(resp.Body)
+		return nil, nil, c.readACMEProblemResponse(resp)
 	}
-	defer resp.Body.Close()
-	bodyBytes, err := io.ReadAll(resp.Body)
+	if c.strictResources && !validACMECertificateResponse(resp) {
+		return nil, nil, errors.New("invalid ACME certificate response")
+	}
+	bodyBytes, err := readLimitedClientBody(resp.Body, maxClientResponseBytes)
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "error reading GET certificate response")
 	}
@@ -578,71 +851,41 @@ func parseACMECertificatePEM(bodyBytes []byte) (*x509.Certificate, []*x509.Certi
 }
 
 // RevokeCertificate requests revocation using the authenticated ACME account.
-// A nil reason requests the server default; a non-nil reason is an RFC 5280
-// revocation reason code validated by the server.
+// A nil reason requests the server default; a non-nil reason must be an RFC
+// 5280 reason code supported by ACME. The server applies its own policy.
 func (c *ACMEClient) RevokeCertificate(cert *x509.Certificate, reason *int) error {
-	if c == nil || c.dir == nil || c.dir.RevokeCert == "" || cert == nil || len(cert.Raw) == 0 {
-		return errors.New("certificate or ACME revocation endpoint is missing")
-	}
-	payload, err := json.Marshal(struct {
-		Certificate string `json:"certificate"`
-		Reason      *int   `json:"reason,omitempty"`
-	}{
-		Certificate: base64.RawURLEncoding.EncodeToString(cert.Raw),
-		Reason:      reason,
-	})
-	if err != nil {
-		return errors.Wrap(err, "error encoding ACME revocation request")
-	}
-	response, err := c.post(payload, c.dir.RevokeCert, withKid(c))
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode >= 400 {
-		return readACMEError(response.Body)
-	}
-	if response.StatusCode != http.StatusOK {
-		return errors.Errorf("unexpected ACME revocation status %d", response.StatusCode)
-	}
-	return nil
+	return c.RevokeCertificateWithAccountKeyContext(context.Background(), cert, reason)
 }
 
-// GetAccountOrders retrieves the orders belonging to the given account.
+// GetAccountOrders retrieves the bounded, paginated set of order URLs
+// reported by the server for the selected account. The server may omit orders.
 func (c *ACMEClient) GetAccountOrders() ([]string, error) {
-	if c.acc == nil {
+	return c.GetAccountOrdersContext(context.Background())
+}
+
+// GetAccountOrdersContext applies one deadline to the complete paginated
+// traversal, including every signed POST-as-GET and response read.
+func (c *ACMEClient) GetAccountOrdersContext(ctx context.Context) ([]string, error) {
+	if c == nil {
 		return nil, errors.New("acme client not configured with account")
 	}
-	resp, err := c.post(nil, c.acc.OrdersURL, withKid(c))
-	if err != nil {
+	if err := c.lockAccountOperationContext(ctx); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, readACMEError(resp.Body)
-	}
-
-	var orders []string
-	if err := readJSON(resp.Body, &orders); err != nil {
-		return nil, errors.Wrapf(err, "error reading %s", c.acc.OrdersURL)
-	}
-
-	return orders, nil
+	defer c.accountOperationMu.Unlock()
+	return c.getAccountOrdersPaginated(ctx)
 }
 
 func readACMEError(r io.ReadCloser) error {
 	defer r.Close()
-	b, err := io.ReadAll(r)
+	b, err := readLimitedClientBody(r, 64<<10)
 	if err != nil {
-		return errors.Wrap(err, "error reading from body")
+		return errors.Wrap(err, "error reading ACME problem response")
 	}
 	ae := new(acme.Error)
 	err = json.Unmarshal(b, &ae)
-	// If we successfully marshaled to an ACMEError then return the ACMEError.
 	if err != nil || ae.Error() == "" {
-		fmt.Printf("b = %s\n", b)
-		// Throw up our hands.
-		return errors.Errorf("%s", b)
+		return errors.New("ACME server returned an invalid problem response")
 	}
 	return ae
 }

@@ -13,7 +13,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"path"
 	"time"
 )
 
@@ -65,9 +64,7 @@ func newClient(baseURL string, tlsConfig *tls.Config, options ClientOptions,
 			len(tlsConfig.Certificates) == 0 && tlsConfig.GetClientCertificate == nil {
 			return nil, errInput
 		}
-	} else if parsed.Path == "" || parsed.Path == "/" ||
-		path.Clean(parsed.Path) != parsed.Path ||
-		parsed.Path[len(parsed.Path)-1] == '/' ||
+	} else if !canonicalPublicURL(baseURL, true) ||
 		len(tlsConfig.Certificates) != 0 ||
 		tlsConfig.GetClientCertificate != nil {
 		return nil, errInput

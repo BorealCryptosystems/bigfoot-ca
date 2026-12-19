@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -19,11 +20,25 @@ import (
 func (issuer *Issuer) AllocateLandmark(now time.Time,
 	cadence, maxLifetime time.Duration,
 ) (ledger.Landmark, error) {
-	if issuer == nil {
+	if issuer == nil || issuer.effects != nil {
 		return ledger.Landmark{}, ErrInvalid
 	}
 	return issuer.journal.AllocateLandmark(now, cadence, maxLifetime,
 		certificate.EntryExpiry)
+}
+
+// AllocateLandmarkFenced records an exact published boundary under the
+// authority's one-shot SQL claim. An old local allocation is reconciled
+// before a new interval can be considered.
+func (issuer *Issuer) AllocateLandmarkFenced(now time.Time,
+	cadence, maxLifetime time.Duration, maxScanEntries uint64,
+) (ledger.Landmark, bool, error) {
+	if issuer == nil || issuer.effects == nil ||
+		issuer.effects.Generation() == 0 || maxScanEntries == 0 {
+		return ledger.Landmark{}, false, effect.ErrInvalid
+	}
+	return issuer.journal.AllocateLandmarkFenced(now, cadence,
+		maxLifetime, maxScanEntries, certificate.EntryExpiry, issuer.effects)
 }
 
 // CompleteLandmarkRelative creates the optional compact form for the first

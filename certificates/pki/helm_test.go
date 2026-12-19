@@ -28,7 +28,9 @@ func TestPKI_WriteHelmTemplate(t *testing.T) {
 		}
 
 		// Add default WithHelm option
-		opts = append(opts, WithHelm())
+		opts = append(opts, WithHelm(),
+			WithACMEAddress("127.0.0.1:9001"),
+			WithACMEPublicURL("https://127.0.0.1:9001"))
 
 		// TODO(hs): invoking `New` doesn't perform all operations that are executed
 		// when `ca init --helm` is executed. Ideally this logic should be handled

@@ -12,6 +12,8 @@ var (
 	StatusPending = Status("pending")
 	// StatusDeactivated -- deactivated; e.g. for an Account that is not longer valid.
 	StatusDeactivated = Status("deactivated")
+	// StatusRevoked indicates server-initiated account deactivation.
+	StatusRevoked = Status("revoked")
 	// StatusReady -- ready; e.g. for an Order that is ready to be finalized.
 	StatusReady = Status("ready")
 	// StatusProcessing -- certificate issuance has started, but no certificate is available yet.

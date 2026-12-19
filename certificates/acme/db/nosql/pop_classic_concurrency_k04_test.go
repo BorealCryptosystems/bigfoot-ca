@@ -24,7 +24,7 @@ func TestK04ClassicOrderAndPoPContention(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			database, err := New(store)
+			database, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

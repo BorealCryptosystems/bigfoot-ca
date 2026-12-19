@@ -1,0 +1,61 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+)
+
+// OpenLocalStores binds preinitialized stores selected by the authority's
+// embedded nosql driver. The caller retains the database handles; Runtime
+// owns only the journal and view wrappers. No store is created here.
+func OpenLocalStores(ctx context.Context, options Options,
+	journal *ledger.NoSQLJournal, view *cosign.NoSQLView,
+) (*Runtime, error) {
+	if ctx == nil || ctx.Err() != nil || isNilService(options.Signer) ||
+		isNilService(options.Guard) || isNilService(options.Mirror) ||
+		isNilService(journal) || isNilService(view) ||
+		options.JournalPath != "" || options.ViewPath != "" ||
+		options.MaxEntries == 0 || options.MaxBatch <= 0 ||
+		uint64(options.MaxBatch) > options.MaxEntries ||
+		options.LandmarkCadence < time.Second ||
+		options.MaxLifetime < time.Second ||
+		options.Trust.CAPublic == nil ||
+		options.Trust.MirrorPublic == nil ||
+		!journal.LocalModeReady() || !view.LocalModeReady() ||
+		!bytes.Equal(view.FencedPublicKeyBytes(),
+			options.Trust.CAPublic.Bytes()) {
+		return nil, ErrConfiguration
+	}
+	caName, err := certificate.Name(options.Trust.CAID)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := cosign.NewSigner(caName, options.Signer)
+	if err != nil || !bytes.Equal(signer.Public().Bytes(),
+		options.Trust.CAPublic.Bytes()) {
+		return nil, ErrConfiguration
+	}
+	origin, err := certificate.LogOrigin(options.Trust.CAID,
+		options.Trust.LogNumber)
+	if err != nil {
+		return nil, err
+	}
+	state, err := journal.State()
+	if err != nil || state.Origin != origin {
+		return nil, errors.Join(err, ErrConfiguration)
+	}
+	viewState, _, err := view.State()
+	if err != nil || viewState.Origin != origin {
+		return nil, errors.Join(err, ErrConfiguration)
+	}
+	return openLocalComponents(ctx, options, journal, view)
+}

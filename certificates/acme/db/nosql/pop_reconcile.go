@@ -179,7 +179,7 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 		ref.ChallengeID == "" || ref.ExpiresAt.IsZero() {
 		return acme.NewErrorISE("ACME PoP active slot is corrupt")
 	}
-	order, err := db.getDBOrder(ctx, ref.OrderID)
+	order, err := db.getPoPDBOrder(ctx, ref.OrderID)
 	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
 		!order.ExpiresAt.Equal(ref.ExpiresAt) {
 		return acme.NewErrorISE("ACME PoP active slot has no matching order")
@@ -196,19 +196,32 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 	if err != nil || actualSlot != slot || challenge.ID != ref.ChallengeID {
 		return acme.NewErrorISE("ACME PoP active slot has no matching challenge")
 	}
-	account, err := db.getDBAccount(ctx, order.AccountID)
+	account, err := db.getPoPDBAccount(ctx, order.AccountID)
 	if err != nil {
 		return acme.NewErrorISE("ACME PoP active account is unavailable")
 	}
-	if account.Status != acme.StatusValid {
-		return acme.NewErrorISE("ACME PoP active slot references an inactive account")
+	if db.sqlShared {
+		now, err = db.orderNow(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if account.Status != acme.StatusValid &&
+		account.Status != acme.StatusDeactivated {
+		return acme.NewErrorISE("ACME PoP active account has invalid status")
+	}
+	// A deactivated account is a durable cleanup marker. Its old slots are
+	// processed below without granting a new signing claim.
+	if order.Status == acme.StatusPending ||
+		order.Status == acme.StatusReady {
+		if _, err := db.readPoPTrace(order.ID); !nosql.IsErrNotFound(err) {
+			return acme.NewErrorISE("ACME PoP unprocessed order carries an intent or unreadable trace")
+		}
 	}
 	if order.Status == acme.StatusProcessing {
 		trace, traceErr := db.readPoPTrace(order.ID)
 		if nosql.IsErrNotFound(traceErr) {
-			// A pre-v2 finalization has an unknowable signing outcome. Keep its
-			// slot until an operator establishes that outcome.
-			return nil
+			return acme.NewErrorISE("ACME PoP processing order has no issuance trace")
 		}
 		if traceErr != nil || trace.AccountID != order.AccountID ||
 			trace.ProvisionerID != order.ProvisionerID || trace.Slot != slot {
@@ -217,7 +230,8 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 		if db.poPFinalizerOwns(order.ID, trace.FinalizerID) {
 			return nil
 		}
-		if trace.Phase == popTraceSigned ||
+		if trace.Phase == popTraceEngaged ||
+			trace.Phase == popTraceSigned ||
 			trace.Phase == popTraceStored ||
 			trace.Phase == popTraceIncident {
 			if trace.Phase == popTraceIncident ||
@@ -225,8 +239,16 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 				account.Status != acme.StatusValid ||
 				!accountMatchesPoPProvisioner(account,
 					order.ProvisionerID, order.PoP) {
-				return db.incidentPoPOrder(order, challenge, slot,
-					trace, "signed PoP certificate requires incident repair")
+				var guard *poPTimeGuard
+				if db.sqlShared && !now.Before(order.ExpiresAt) &&
+					trace.Phase != popTraceIncident &&
+					account.Status == acme.StatusValid &&
+					accountMatchesPoPProvisioner(account,
+						order.ProvisionerID, order.PoP) {
+					guard = &poPTimeGuard{deadline: order.ExpiresAt}
+				}
+				return db.incidentPoPOrder(order, challenge, slot, trace,
+					guard)
 			}
 			return nil
 		}
@@ -278,12 +300,19 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 	var nextAuthorization *dbAuthz
 	if challenge.Status == acme.StatusPending {
 		nextChallenge.Status = acme.StatusInvalid
-		nextAuthorization, err = db.getDBAuthz(ctx, challenge.PoPAuthzID)
+		nextAuthorization, err = db.getPoPDBAuthz(ctx, challenge.PoPAuthzID)
 		if err != nil {
 			return err
 		}
 		nextAuthorization.Status = acme.StatusInvalid
 	}
-	return db.commitPoPTransition(slot, nextChallenge,
-		nextAuthorization, nextOrder, true)
+	var guard *poPTimeGuard
+	if db.sqlShared && !now.Before(order.ExpiresAt) &&
+		account.Status == acme.StatusValid &&
+		accountMatchesPoPProvisioner(account,
+			order.ProvisionerID, order.PoP) {
+		guard = &poPTimeGuard{deadline: order.ExpiresAt}
+	}
+	return db.commitPoPTransitionWithGuard(slot, nextChallenge,
+		nextAuthorization, nextOrder, nil, true, "", guard)
 }

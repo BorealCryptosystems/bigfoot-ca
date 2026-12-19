@@ -13,7 +13,7 @@ import (
 )
 
 type authorityFence struct {
-	lease    database.AuthorityLease
+	lease    database.FencedAuthorityLease
 	bucket   []byte
 	key      []byte
 	expected []byte
@@ -31,6 +31,10 @@ func (db *DB) EnableSQLAuthorityFence(lease database.AuthorityLease,
 		len(expected) == 0 {
 		return errors.New("invalid SQL authority fence")
 	}
+	updater, ok := lease.(database.FencedAuthorityLease)
+	if !ok {
+		return errors.New("MTC SQL lease cannot execute fenced transactions")
+	}
 	if err := lease.Health(); err != nil {
 		return fmt.Errorf("MTC SQL session is unavailable: %w", err)
 	}
@@ -39,7 +43,7 @@ func (db *DB) EnableSQLAuthorityFence(lease database.AuthorityLease,
 		return errors.New("MTC SQL authority generation changed before fencing")
 	}
 	fence := &authorityFence{
-		lease: lease, bucket: bytes.Clone(bucket),
+		lease: updater, bucket: bytes.Clone(bucket),
 		key: bytes.Clone(key), expected: bytes.Clone(expected),
 	}
 	if !db.authorityFence.CompareAndSwap(nil, fence) {
@@ -117,13 +121,17 @@ func (db *DB) Update(tx *database.Tx) error {
 	if tx == nil || len(tx.Operations) == 0 {
 		return errors.New("MTC SQL mutation is empty")
 	}
-	if err := fence.lease.Health(); err != nil {
-		return fmt.Errorf("MTC SQL authority session is unavailable: %w", err)
-	}
 	fenced := new(database.Tx)
 	fenced.Cmp(fence.bucket, fence.key, fence.expected)
 	fenced.Operations = append(fenced.Operations, tx.Operations...)
-	return db.DB.Update(fenced)
+	if err := fence.lease.Update(fenced); err != nil {
+		for _, operation := range tx.Operations {
+			operation.Result = nil
+			operation.Swapped = false
+		}
+		return err
+	}
+	return nil
 }
 
 // Close releases the pinned SQL lock after the service has drained and then

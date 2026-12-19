@@ -28,6 +28,7 @@ import (
 type mtcLabConfig struct {
 	Laboratory       bool                   `json:"laboratory"`
 	Role             string                 `json:"role"`
+	FencedProtocol   bool                   `json:"fencedProtocol,omitempty"`
 	Address          string                 `json:"address"`
 	ServerName       string                 `json:"serverName,omitempty"`
 	CAID             []byte                 `json:"caId"`
@@ -236,12 +237,18 @@ func (cfg mtcLabConfig) validate() (mtcLabValidated, error) {
 			{cfg.Public.WriteTime, &public.write},
 			{cfg.Public.IdleTime, &public.idle},
 		} {
+			// The CA claims fenced promotions; the mirror has no timer.
+			if cfg.FencedProtocol && entry.out == &public.interval &&
+				entry.value == "" {
+				continue
+			}
 			*entry.out, err = time.ParseDuration(entry.value)
 			if err != nil || *entry.out <= 0 {
 				return valid, errors.New("invalid public MTC mirror duration")
 			}
 		}
-		if public.interval >= public.checkpointAge ||
+		if (!cfg.FencedProtocol &&
+			public.interval >= public.checkpointAge) ||
 			public.read < public.readHeader {
 			return valid, errors.New("inconsistent public MTC mirror durations")
 		}

@@ -48,13 +48,15 @@ func (db *DB) rotateSQLAccount(ctx context.Context, accountID string,
 	if ctx == nil || ctx.Err() != nil {
 		return errors.New("ACME account rollover was cancelled")
 	}
-	previous, err := db.db.Get(accountTable, []byte(accountID))
+	previous, err := db.getPoPBounded(accountTable, []byte(accountID),
+		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		return err
 	}
 	var current dbAccount
 	if err := json.Unmarshal(previous, &current); err != nil ||
-		current.Key == nil || current.Status != acme.StatusValid {
+		current.ID != accountID || current.Key == nil ||
+		current.Status != acme.StatusValid {
 		return acme.ErrAccountKeyInactive
 	}
 	currentID, err := acme.KeyToID(current.Key)
@@ -65,6 +67,9 @@ func (db *DB) rotateSQLAccount(ctx context.Context, accountID string,
 	encoded, err := json.Marshal(&current)
 	if err != nil {
 		return err
+	}
+	if len(encoded) > maxClassicSQLAccountRecordBytes {
+		return acme.NewErrorISE("account exceeds stored size limit")
 	}
 	tx := new(database.Tx)
 	tx.Cmp(accountTable, []byte(accountID), previous)

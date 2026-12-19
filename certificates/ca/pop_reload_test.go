@@ -259,6 +259,13 @@ func TestPoPCapacityReductionKeepsClassicCAAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	roleStore, ok := initialStore.(*db.DB)
+	if !ok {
+		t.Fatal("authority DB does not expose durable role storage")
+	}
+	if err := ensureAuthorityRole(roleStore, cfg, &options{}); err != nil {
+		t.Fatal(err)
+	}
 	backend, ok := initialStore.(nosql.DB)
 	if !ok {
 		t.Fatal("authority DB does not expose NoSQL storage")

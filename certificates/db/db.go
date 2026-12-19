@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	stderrors "errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -127,7 +128,8 @@ type DB struct {
 	slhProofHandlesEnabled   atomic.Bool
 	slhProofHandleMu         sync.Mutex
 	slhProofCertificateMu    sync.Mutex
-	slhProofPostgreSQL       slhProofPostgreSQLIndex
+	slhProofPostgreSQL       slhProofSQLIndex
+	slhProofMySQL            slhProofSQLIndex
 }
 
 // SQLSchemaValidationOnly reports whether SQL schema mutations are disabled
@@ -141,6 +143,8 @@ func authorityCoreTableNames() [][]byte {
 		revokedCertsTable, certsTable, usedOTTTable,
 		sshCertsTable, sshHostsTable, sshHostPrincipalsTable, sshUsersTable,
 		revokedSSHCertsTable, certsDataTable, crlTable,
+		classicSQLCACertificatesTable,
+		classicExternalCACertificatesTable,
 	}
 }
 
@@ -153,13 +157,14 @@ func AuthorityTableNames() [][]byte {
 }
 
 // ACMEAccountKeyRolloverSupported reports whether the wrapped local store
-// has been qualified for account-key rollover. Other drivers fail closed.
+// implements the conditional transaction used for account-key rollover.
+// Other drivers fail closed.
 func (db *DB) ACMEAccountKeyRolloverSupported() bool {
 	if db == nil {
 		return false
 	}
 	switch db.DB.(type) {
-	case *bolt.DB, *badgerV2.DB:
+	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
 		return true
 	default:
 		return false
@@ -167,7 +172,8 @@ func (db *DB) ACMEAccountKeyRolloverSupported() bool {
 }
 
 // ACMEMTCLifecycleSupported reports stores that bind lifecycle proofs and
-// orders atomically. SQL is available only to the exclusively leased MTC CA.
+// orders atomically. Embedded drivers use conditional transactions; SQL is
+// available only to the exclusively leased MTC CA.
 func (db *DB) ACMEMTCLifecycleSupported() bool {
 	if db == nil {
 		return false
@@ -181,9 +187,9 @@ func (db *DB) ACMEMTCLifecycleSupported() bool {
 	}
 }
 
-// ACMEPoPSupported reports the local transactional stores qualified for
-// ML-KEM proof and account deactivation. The wrapper keeps this capability
-// visible to the ACME adapter without qualifying unrelated drivers.
+// ACMEPoPSupported reports stores with durable transactional comparisons for
+// ML-KEM proof and account deactivation. SQL service handles use the shared
+// generation and quarantine records to coordinate independent CA processes.
 func (db *DB) ACMEPoPSupported() bool {
 	if db == nil {
 		return false
@@ -192,7 +198,7 @@ func (db *DB) ACMEPoPSupported() bool {
 	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
 		return true
 	default:
-		return false
+		return db.SQLSchemaValidationOnly()
 	}
 }
 
@@ -201,7 +207,7 @@ func New(c *Config) (AuthDB, error) {
 	if c == nil {
 		return newSimpleDB(c)
 	}
-	return openConfiguredDB(c, true, true)
+	return openConfiguredDB(c, true)
 }
 
 // OpenForRole opens a store without preparing application tables so that its
@@ -210,22 +216,10 @@ func OpenForRole(c *Config) (*DB, error) {
 	if c == nil {
 		return nil, errors.New("authority role requires a persistent database")
 	}
-	return openConfiguredDB(c, true, false)
+	return openConfiguredDB(c, false)
 }
 
-// OpenSQLForInitialization opens a SQL store with schema creation permitted.
-// It is for offline initialization of a new authority, never a running CA.
-func OpenSQLForInitialization(c *Config) (*DB, error) {
-	if c == nil || !strings.EqualFold(c.Type, nosql.MySQLDriver) &&
-		!strings.EqualFold(c.Type, nosql.PostgreSQLDriver) {
-		return nil, errors.New("SQL initialization requires a SQL database")
-	}
-	return openConfiguredDB(c, false, false)
-}
-
-func openConfiguredDB(c *Config, schemaValidationOnly,
-	prepareTables bool,
-) (*DB, error) {
+func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	if c.MaxOpenConns < 0 {
 		return nil, errors.New("maxOpenConns cannot be negative")
 	}
@@ -236,10 +230,11 @@ func openConfiguredDB(c *Config, schemaValidationOnly,
 		return nil, errors.New("sqlOperationTimeout is supported only for SQL databases")
 	}
 
+	sqlStore := strings.EqualFold(c.Type, nosql.MySQLDriver) ||
+		strings.EqualFold(c.Type, nosql.PostgreSQLDriver)
 	opts := []nosql.Option{nosql.WithDatabase(c.Database),
 		nosql.WithValueDir(c.ValueDir)}
-	if schemaValidationOnly && (strings.EqualFold(c.Type, nosql.MySQLDriver) ||
-		strings.EqualFold(c.Type, nosql.PostgreSQLDriver)) {
+	if sqlStore {
 		opts = append(opts, nosql.WithSQLSchemaValidationOnly())
 	}
 	if c.SQLOperationTimeout != "" {
@@ -269,11 +264,9 @@ func openConfiguredDB(c *Config, schemaValidationOnly,
 	}
 
 	opened := &DB{
-		DB:   db,
-		isUp: true,
-		sqlSchemaValidationOnly: schemaValidationOnly &&
-			(strings.EqualFold(c.Type, nosql.MySQLDriver) ||
-				strings.EqualFold(c.Type, nosql.PostgreSQLDriver)),
+		DB:                      db,
+		isUp:                    true,
+		sqlSchemaValidationOnly: sqlStore,
 	}
 	if prepareTables {
 		if err := opened.PrepareAuthorityTables(); err != nil {
@@ -287,8 +280,8 @@ func openConfiguredDB(c *Config, schemaValidationOnly,
 	return opened, nil
 }
 
-// PrepareAuthorityTables creates local tables or verifies a pre-migrated SQL
-// schema, according to the mode selected at OpenForRole.
+// PrepareAuthorityTables creates local tables or verifies a SQL schema,
+// according to the mode selected at OpenForRole.
 func (db *DB) PrepareAuthorityTables() error {
 	for _, table := range authorityCoreTableNames() {
 		if err := db.CreateTable(table); err != nil {
@@ -440,6 +433,9 @@ func (db *DB) GetCRL() (*CertificateRevocationListInfo, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "database Get error")
 	}
+	if err := db.verifyMTCSQLCRLFreshness(stored); err != nil {
+		return nil, errors.Wrap(err, "MTC SQL CRL is stale")
+	}
 	return &stored.CertificateRevocationListInfo, nil
 }
 
@@ -469,10 +465,21 @@ func (db *DB) GetCertificateData(serialNumber string) (*CertificateData, error) 
 	return &data, nil
 }
 
-// StoreCertificate stores a certificate PEM.
+// StoreCertificate stores one issued certificate without replacing another
+// leaf or attribution already bound to the same serial.
 func (db *DB) StoreCertificate(crt *x509.Certificate) error {
-	if err := db.Set(certsTable, []byte(crt.SerialNumber.String()), crt.Raw); err != nil {
-		return errors.Wrap(err, "database Set error")
+	if db == nil || db.DB == nil || crt == nil ||
+		crt.SerialNumber == nil || crt.SerialNumber.Sign() <= 0 ||
+		len(crt.Raw) == 0 {
+		return errors.New("invalid certificate for storage")
+	}
+	key := []byte(crt.SerialNumber.String())
+	tx := new(database.Tx)
+	tx.Cmp(certsTable, key, nil)
+	tx.Cmp(certsDataTable, key, nil)
+	tx.Set(certsTable, key, crt.Raw)
+	if err := db.Update(tx); err != nil {
+		return errors.Wrap(err, "database Update error")
 	}
 	return nil
 }
@@ -499,6 +506,11 @@ type raProvisioner interface {
 // StoreCertificateChain stores the leaf certificate and the provisioner that
 // authorized the certificate.
 func (db *DB) StoreCertificateChain(p provisioner.Interface, chain ...*x509.Certificate) error {
+	if db == nil || db.DB == nil || len(chain) == 0 ||
+		chain[0] == nil || chain[0].SerialNumber == nil ||
+		chain[0].SerialNumber.Sign() <= 0 || len(chain[0].Raw) == 0 {
+		return errors.New("invalid certificate chain for storage")
+	}
 	leaf := chain[0]
 	serialNumber := []byte(leaf.SerialNumber.String())
 	data := &CertificateData{}
@@ -518,6 +530,8 @@ func (db *DB) StoreCertificateChain(p provisioner.Interface, chain ...*x509.Cert
 	}
 	// Add certificate and certificate data in one transaction.
 	tx := new(database.Tx)
+	tx.Cmp(certsTable, serialNumber, nil)
+	tx.Cmp(certsDataTable, serialNumber, nil)
 	tx.Set(certsTable, serialNumber, leaf.Raw)
 	tx.Set(certsDataTable, serialNumber, b)
 	if db.slhProofCertificateIndex.Load() {
@@ -580,6 +594,8 @@ func (db *DB) storeRenewedCertificateData(certificateData []byte,
 
 	// Add certificate and certificate data in one transaction.
 	tx := new(database.Tx)
+	tx.Cmp(certsTable, serialNumber, nil)
+	tx.Cmp(certsDataTable, serialNumber, nil)
 	tx.Set(certsTable, serialNumber, leaf.Raw)
 	if certificateData != nil {
 		tx.Set(certsDataTable, serialNumber, certificateData)
@@ -679,21 +695,25 @@ func (db *DB) GetSSHHostPrincipals() ([]string, error) {
 
 // Shutdown sends a shutdown message to the database.
 func (db *DB) Shutdown() error {
-	var postgreSQLError error
+	var proofSQLError error
 	if db.slhProofPostgreSQL != nil {
-		postgreSQLError = db.slhProofPostgreSQL.Close()
+		proofSQLError = db.slhProofPostgreSQL.Close()
+	}
+	if db.slhProofMySQL != nil {
+		proofSQLError = stderrors.Join(proofSQLError,
+			db.slhProofMySQL.Close())
 	}
 	if db.isUp {
 		if err := db.Close(); err != nil {
-			if postgreSQLError != nil {
-				return errors.New("SLH proof PostgreSQL and database shutdown failed")
+			if proofSQLError != nil {
+				return errors.New("SLH proof SQL and database shutdown failed")
 			}
 			return errors.Wrap(err, "database shutdown error")
 		}
 		db.isUp = false
 	}
-	if postgreSQLError != nil {
-		return errors.Wrap(postgreSQLError, "SLH proof PostgreSQL shutdown error")
+	if proofSQLError != nil {
+		return errors.New("SLH proof SQL shutdown failed")
 	}
 	return nil
 }

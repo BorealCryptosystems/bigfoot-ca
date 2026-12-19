@@ -5,9 +5,10 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
+	"log"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/smallstep/nosql/database"
@@ -34,23 +35,37 @@ func (db *DB) revokeMTCWithSQLContinuity(controller *mtcSQLContinuity,
 	after := controller.state
 	after.Sequence++
 	after.RevocationDigest = afterDigest
-	intent := ledger.SQLMutationIntent{
-		Kind: "revoke", ObjectID: record.Serial,
-		PayloadDigest: sha256.Sum256(wire),
-		Before:        controller.state, After: after,
-	}
-	return db.commitMTCSQLMutation(controller, intent,
+	return db.commitMTCSQLMutation(controller, controller.state, after,
 		revokedCertsTable, serial, nil, wire)
 }
 
-func (db *DB) storeMTCCRLWithSQLContinuity(controller *mtcSQLContinuity,
+func (db *DB) storeMTCCRLWithSQLContinuity(ctx context.Context,
+	controller *mtcSQLContinuity,
 	info *CertificateRevocationListInfo, writer string,
+	revocationSnapshot [sha256.Size]byte,
 ) error {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
-	if !controller.ready || info == nil || len(info.DER) == 0 ||
+	if !controller.ready || ctx == nil || ctx.Err() != nil ||
+		info == nil || len(info.DER) == 0 ||
 		!validCRLWriter(writer) || writer == classicCRLWriter {
 		return errors.New("MTC SQL CRL is unavailable")
+	}
+	currentRevocations, err := db.mtcRevocationDigestContext(ctx,
+		nil, nil)
+	if err != nil {
+		return err
+	}
+	if currentRevocations != controller.state.RevocationDigest {
+		controller.ready = false
+		return errors.New("MTC SQL revocations changed outside continuity")
+	}
+	if revocationSnapshot != currentRevocations {
+		return ErrCRLConcurrentWrite
+	}
+	now, err := db.ServerNow(ctx)
+	if err != nil || now.IsZero() || !info.ExpiresAt.After(now) {
+		return errors.New("MTC SQL CRL is no longer fresh at publication")
 	}
 	prior, priorWire, err := db.readOwnedCRL()
 	if err != nil && !database.IsErrNotFound(err) {
@@ -70,9 +85,7 @@ func (db *DB) storeMTCCRLWithSQLContinuity(controller *mtcSQLContinuity,
 		controller.ready = false
 		return ErrCRLOwnerConflict
 	}
-	encoded, err := json.Marshal(persistedCRL{
-		CertificateRevocationListInfo: *info, Writer: writer,
-	})
+	encoded, err := marshalMTCSQLCRL(info, writer)
 	if err != nil {
 		return err
 	}
@@ -80,31 +93,31 @@ func (db *DB) storeMTCCRLWithSQLContinuity(controller *mtcSQLContinuity,
 	after.Sequence++
 	after.CRLNumber = info.Number
 	after.CRLDigest = sha256.Sum256(info.DER)
-	intent := ledger.SQLMutationIntent{
-		Kind: "crl", ObjectID: writer,
-		PayloadDigest: sha256.Sum256(encoded),
-		Before:        controller.state, After: after,
+	after.CRLRevocationDigest = revocationSnapshot
+	if err := db.commitMTCSQLMutation(controller, controller.state, after,
+		crlTable, crlKey, priorWire, encoded); err != nil {
+		return err
 	}
-	return db.commitMTCSQLMutation(controller, intent,
-		crlTable, crlKey, priorWire, encoded)
+	if len(encoded) >= mtcStoredCRLWarningBytes {
+		log.Printf("MTC SQL CRL storage nearing capacity: %d of %d bytes",
+			len(encoded), maxMTCStoredCRLBytes)
+	}
+	return nil
 }
 
-// commitMTCSQLMutation runs with the controller mutex held. It never infers a
-// rollback from a timeout: readback must prove either complete exact state.
+// commitMTCSQLMutation runs with the controller mutex held. The business row
+// and continuity row share one SQL transaction; readback resolves an uncertain
+// response only when the exact complete tuple can be proven.
 func (db *DB) commitMTCSQLMutation(controller *mtcSQLContinuity,
-	intent ledger.SQLMutationIntent, objectTable, objectKey,
+	before, after ledger.SQLContinuityState, objectTable, objectKey,
 	beforeObject, afterObject []byte,
 ) error {
-	beforeState, err := ledger.SQLContinuityWire(intent.Before)
+	beforeState, err := ledger.SQLContinuityWire(before)
 	if err != nil {
 		return err
 	}
-	afterState, err := ledger.SQLContinuityWire(intent.After)
+	afterState, err := ledger.SQLContinuityWire(after)
 	if err != nil {
-		return err
-	}
-	if err := controller.journal.BeginSQLMutation(intent); err != nil {
-		controller.ready = false
 		return err
 	}
 	tx := new(database.Tx)
@@ -113,8 +126,21 @@ func (db *DB) commitMTCSQLMutation(controller *mtcSQLContinuity,
 	tx.Set(objectTable, objectKey, afterObject)
 	tx.Set(controller.bucket, controller.key, afterState)
 	updateErr := db.Update(tx)
-	currentState, stateErr := db.Get(controller.bucket, controller.key)
-	currentObject, objectErr := db.Get(objectTable, objectKey)
+	currentState, stateErr := db.GetBounded(controller.bucket,
+		controller.key, maxMTCSQLContinuityRowBytes)
+	var currentObject []byte
+	var objectErr error
+	switch {
+	case bytes.Equal(objectTable, revokedCertsTable):
+		currentObject, objectErr = db.GetBounded(objectTable, objectKey,
+			maxMTCRevocationRecordBytes)
+	case bytes.Equal(objectTable, crlTable):
+		currentObject, objectErr = db.GetBounded(objectTable, objectKey,
+			maxMTCStoredCRLBytes)
+	default:
+		controller.ready = false
+		return errors.New("MTC SQL mutation table is invalid")
+	}
 	if database.IsErrNotFound(objectErr) {
 		currentObject, objectErr = nil, nil
 	}
@@ -125,19 +151,11 @@ func (db *DB) commitMTCSQLMutation(controller *mtcSQLContinuity,
 	}
 	if bytes.Equal(currentState, afterState) &&
 		bytes.Equal(currentObject, afterObject) {
-		if err := controller.journal.ConfirmSQLMutation(intent); err != nil {
-			controller.ready = false
-			return err
-		}
-		controller.state = intent.After
+		controller.state = after
 		return nil
 	}
 	if updateErr != nil && bytes.Equal(currentState, beforeState) &&
 		bytes.Equal(currentObject, beforeObject) {
-		if err := controller.journal.CancelSQLMutation(intent); err != nil {
-			controller.ready = false
-			return errors.Join(updateErr, err)
-		}
 		return updateErr
 	}
 	controller.ready = false

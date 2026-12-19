@@ -16,24 +16,44 @@ validation.
 | `guard` | Independent database | Atomic pre-signature reservation and confirmation |
 | `mirror` | Mirror log and state | Independent entry verification, checkpoint and subtree cosignatures |
 | `worker` | Uses the stores above | Reconciles and completes one checkpoint cycle at a time |
-| `runtime` | Opens the CA log and view | Checks the configured signer and file boundaries, then reconciles with the independently supplied guard and mirror before activation |
+| `runtime` | Opens the CA log and view | Checks the configured signer and store boundaries, then reconciles with the independently supplied guard and mirror before activation |
 | `transport` | None | Bounded HTTPS/mTLS RPC and C2SP mirror submission and monitoring handlers |
 | `issuer` | Uses the CA log | Adds an authorized entry and completes a certificate after publication and subtree cosignatures |
 | `certificate` | None | Encodes standalone certificates and verifies proofs, CA policy, and supplied revocation information |
 | `landmark` | Uses the CA log | Supervises landmark allocation after publication |
 | `truststate` | Trust configuration and independent high-water files | Rejects simple rollback of authenticated trust updates |
 
-All stores are scoped to one configured log origin. Use distinct files and
-restoration domains for the CA log, CA view, and guard. The mirror owns its
-separate log and state files. Do not restore these domains as a single backup.
-bbolt opening waits at most one second for a file lock, then returns an error
-if another process still owns it. This is a startup supervision limit, not
-the expected duration of a normal opening. The caller must supervise `worker.Run` with the CA lifecycle, cancel its
+All stores are scoped to one configured log origin. The CA's authority store
+holds ACME state and the MTC journal. The CA signing view uses a separate
+restoration target with the same configured `nosql` driver. When lifecycle
+validation is enabled, its state and anchor use two further targets of that
+driver. The guard and mirror choose their own backends independently. Do not
+restore the CA's separate targets as a single backup. The authority role pins
+the local view and lifecycle targets. Local bbolt authority stores wait at
+most five seconds for a file lock; the direct library `runtime.Open` path
+waits at most one second. These are startup supervision limits, not expected
+opening times. The caller must supervise `worker.Run` with the CA lifecycle, cancel its
 context on shutdown, and wait for it to return before closing stores.
-`runtime.Open` receives already configured service clients and a signer; it
-does not start a guard or mirror process, load a private key or expose an
-HTTP route. It opens the CA-owned files and runs one reconciliation step.
+`runtime.OpenLocalStores` and `runtime.OpenFencedStores` receive already
+configured stores, service clients and a signer; they do not start a guard or
+mirror process, load a private key or expose an HTTP route. They run a
+reconciliation step before returning.
 The caller must stop the checkpoint and landmark loops before `Runtime.Close`.
+
+For an embedded MTC CA, configure `db` and `mtc.viewStore` with the same
+driver (`bbolt`, `badger`/`badgerv1`, or `badgerv2`) and distinct local
+targets. Leave `mtc.journalPath` and `mtc.viewPath` empty: the journal lives
+in the authority database. If `mtc.lifecycle` is enabled, configure its
+`stateStore` and `anchorStore` with that driver and separate targets; leave
+`statePath` and `anchorPath` empty. A new authority publishes its role, ACME
+schema and journal genesis together only after confirming that its authority
+store is empty. An independent empty view is initialized and verified first.
+If view initialization succeeds but authority publication does not, startup
+refuses the incomplete pair until an operator inspects and repairs it offline;
+it never reuses that view to create a second authority history. An occupied
+or inconsistent store is refused. A local checkpoint signing
+intent with no durable exact signature is left for reconciliation; it does
+not authorize another call to the signer.
 
 The CA and mirror use distinct ML-DSA-44 signers. This code receives signers
 through `crypto.Signer`; it does not store private keys. The guard must be
@@ -116,9 +136,10 @@ authority using this method must configure positive CRL byte and entry bounds.
 The AuthDB CRL slot stores a durable writer identity with its DER. A classic
 CRL, including an older record without a writer mark, cannot be replaced by
 MTC; an MTC CRL cannot be replaced by the classic writer or a different MTC
-origin. On bbolt and Badger v1/v2, both writers use a conditional atomic write
-and a conflict fails closed. On other AuthDB backends, MTC CRL writing is unavailable
-and the classic writer keeps its direct-write behavior. Do not move an MTC CRL
+origin. On bbolt, Badger v1/v2 and the supported SQL backends, both writers
+use a conditional atomic write and a conflict fails closed. On other AuthDB
+backends, MTC CRL writing is unavailable and the classic writer keeps its
+direct-write behavior. Do not move an MTC CRL
 slot to such a backend or run a binary predating the owner mark against it;
 older binaries do not enforce this exclusivity. With `GenerateOnRevoke`, a
 classic revocation is recorded before CRL regeneration, so a slot conflict
@@ -148,6 +169,19 @@ declared trust domain. A public distribution policy requires an explicit
 operator decision about that disclosure before activation. The entry format
 is not redacted or encrypted by this package. No public MTC distribution
 service is activated here.
+
+Public C2SP CA and mirror prefixes may be an HTTPS origin without a path or
+an origin followed by a nontrailing, normalized path. The public policy,
+certificate extension and client require lowercase host names without a final
+dot, and reject an empty port, explicit port 443 and nonminimal decimal port
+numbers. A CRL URL requires a resource path. Policies pinned with a now
+rejected URL spelling fail closed; a replacement public policy must be pinned
+out of band before use. If any URL in the CA certificate's C2SP extension has
+a rejected spelling, replacing the policy alone does not suffice: the CA
+certificate must be reissued with a valid extension. A noncanonical configured
+prefix may be reported at CA startup as a missing matching C2SP extension.
+Different URL strings do not establish independent CA and mirror hosts: the
+operator must verify their deployment and DNS destinations separately.
 
 `certificate.DefaultLimits()` selects a 256 KiB ceiling for a CSR or
 certificate, consistent with the effective Go TLS Certificate message limit
@@ -251,13 +285,22 @@ anchors for PKIX. `TrustUpdateClient` parses the complete policy and checks
 its CA, log, mirror and key identity before accepting an update. Bootstrap
 uses `ValidateTrustPolicyForIdentity(identity, maxBytes)` and an independently
 obtained digest. The update response is limited by `ClientOptions.MaxResponseBytes`.
-`truststate.Store` keeps the
-payload and the high-water version/digest in distinct files that must reside
-in distinct restoration domains. Initial bootstrap requires an independently
-obtained exact payload digest. A simple restored configuration, missing
-high-water file, lower version or same-version substitution is refused.
+`truststate.Store` keeps the payload and the high-water version/digest in two
+distinct restoration domains. The MTC CA uses two `nosql` stores of its
+configured authority driver for these domains; the standalone library
+`truststate.Open` remains available for direct bbolt files. A
+durable domain role distinguishes the configuration from its anchor and
+refuses two handles that reach the same logical store, including aliases of
+one SQL data source. A
+policy payload may contain at most 4 MiB minus 40 bytes; the remaining
+40 bytes hold the persisted version and digest. SQL deployments prepare the
+trust table in each store before opening the service, using
+`truststate.ValueRequirement` to check the physical value capacity. MySQL
+also checks packet capacity at open. Initial bootstrap requires
+an independently obtained exact payload digest. A restored configuration,
+missing anchor, lower version or same-version substitution is refused.
 An interrupted update may be replayed at the same version and digest. If
-both files are restored together to a matching older version, local state
+both domains are restored together to a matching older version, local state
 cannot detect the rollback. The update channel must remain disabled until
 the deployment's residual risk has been explicitly decided. No private
 signature key or other protected key storage is introduced by this code.
@@ -265,18 +308,26 @@ signature key or other protected key storage is introduced by this code.
 The ACME client method `ca.ACMEClient.FetchMTCBundle(endpoint, maxBytes)`
 requests the certificate representation with `CERTIFICATE PROPERTIES` by a
 signed POST-as-GET. The endpoint must be HTTPS on the account directory's
-origin and `maxBytes` must be a positive encoded-response limit supplied by
+origin or an explicitly configured `AllowedOrigins` entry and `maxBytes` must be a positive encoded-response limit supplied by
 the caller. A `202` response returns a positive `RetryAfter` without a
 certificate; a successful response returns the bounded PEM bundle, parsed
-property ID and groups, and any same-origin optional alternative URL. These
+property ID and groups, and any optional alternative URL on an approved origin. These
 values are transport data, not proof of trust. The caller must validate the
 certificate using an independent MTC trust policy before relying on it.
+`FetchMTCBundleContext(ctx, endpoint, maxBytes)` lets the caller cancel the
+request. HTTP 408, 429 and 5xx read failures return `MTCReadHTTPError` with
+status, temporary classification and a parsed `RetryAfter` value; a lost
+signed POST, a redirect or an interrupted response body can return
+`ACMEMutationOutcomeUncertainError`.
+Neither error proves that the certificate is unavailable.
 
 `ca.ACMEClient.FetchMTCOrder(endpoint, maxBytes)` reads an existing order by
 signed POST-as-GET. The account is reopened with its original private key and
 account URL through `OpenACMEClientWithAccountKey`; this operation does not
 register a replacement account. The order and certificate URLs must be HTTPS
-on the ACME directory origin. Signed retrieval requests do not follow HTTP
+on the ACME directory origin or an explicitly approved origin.
+`FetchMTCOrderContext(ctx, endpoint, maxBytes)` lets the caller cancel an
+in-flight read. Signed retrieval requests do not follow HTTP
 redirects, and their response bodies are bounded before decoding. A returned
 order and its certificate URL are still untrusted transport data.
 

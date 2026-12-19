@@ -39,11 +39,6 @@ func testMTCApplicationSelection(t *testing.T, standaloneDER, relativeDER []byte
 	if err != nil {
 		t.Fatal(err)
 	}
-	staleGroupID, err := certificate.LandmarkGroupID(trust.CAID,
-		trust.LogNumber, subtree.LandmarkNumber()-1)
-	if err != nil {
-		t.Fatal(err)
-	}
 	metrics := make(chan demohttps.HandshakeMetric, 16)
 	server, err := demohttps.NewBoth(domain,
 		mtctls.Certificate{
@@ -99,7 +94,8 @@ func testMTCApplicationSelection(t *testing.T, standaloneDER, relativeDER []byte
 		t.Fatal(err)
 	}
 	serveResult := make(chan error, 1)
-	go func() { serveResult <- server.Serve(listener) }()
+	recordedListener := newClientHelloRecordingListener(listener)
+	go func() { serveResult <- server.Serve(recordedListener) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -112,7 +108,10 @@ func testMTCApplicationSelection(t *testing.T, standaloneDER, relativeDER []byte
 	})
 
 	request := func(ids [][]byte, serverName string,
-		verify func(mtctls.ConnectionState) error) error {
+		verify func(mtctls.ConnectionState) error,
+		expectedDER []byte,
+	) (int, error) {
+		var conn *mtctls.Conn
 		config := &mtctls.Config{
 			MinVersion:              mtctls.VersionTLS13,
 			MaxVersion:              mtctls.VersionTLS13,
@@ -126,7 +125,17 @@ func testMTCApplicationSelection(t *testing.T, standaloneDER, relativeDER []byte
 		transport := &http.Transport{
 			DisableKeepAlives: true,
 			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "tcp", listener.Addr().String())
+				connected, err := dialer.DialContext(ctx, "tcp", listener.Addr().String())
+				if err != nil {
+					return nil, err
+				}
+				var ok bool
+				conn, ok = connected.(*mtctls.Conn)
+				if !ok {
+					connected.Close()
+					return nil, errors.New("MTC dialer did not return a TLS connection")
+				}
+				return connected, nil
 			},
 		}
 		defer transport.CloseIdleConnections()
@@ -135,79 +144,201 @@ func testMTCApplicationSelection(t *testing.T, standaloneDER, relativeDER []byte
 		httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			"https://"+domain+"/", nil)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		response, err := (&http.Client{Transport: transport}).Do(httpRequest)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		defer response.Body.Close()
 		body, err := io.ReadAll(response.Body)
 		if err != nil || response.StatusCode != http.StatusOK ||
 			!bytes.Equal(body, []byte("<h1>MTC</h1>")) {
-			return errors.New("unexpected MTC demo HTTP response")
+			return 0,
+				errors.New("unexpected MTC demo HTTP response")
 		}
-		return nil
+		if conn == nil {
+			return 0,
+				errors.New("MTC response has no TLS connection")
+		}
+		state := conn.ConnectionState()
+		if !state.HandshakeComplete || state.DidResume ||
+			state.Version != mtctls.VersionTLS13 || state.HelloRetryRequest ||
+			len(state.PeerCertificates) != 1 ||
+			!bytes.Equal(state.PeerCertificates[0].Raw, expectedDER) {
+			return 0,
+				errors.New("unexpected MTC TLS state or peer DER")
+		}
+		local, ok := conn.LocalAddr().(*net.TCPAddr)
+		if !ok || local.Port == 0 {
+			return 0,
+				errors.New("MTC TLS connection has no TCP local port")
+		}
+		return local.Port, nil
 	}
-	if err := request([][]byte{trust.CAID}, domain,
-		func(state mtctls.ConnectionState) error {
-			return certificate.VerifyTLSStandalonePeer(state, trust)
-		}); err != nil {
+	expectHello := func(expectedIDs [][]byte, present bool, name string,
+		port int,
+	) {
+		t.Helper()
+		select {
+		case observation := <-recordedListener.observations:
+			if observation.err != nil || observation.trustAnchorsPresent != present ||
+				observation.serverName != name ||
+				port != 0 && observation.port != port ||
+				len(observation.requestedAnchorIDs) != len(expectedIDs) {
+				t.Fatalf("unexpected ClientHello observation: present=%t name=%q port=%d error=%v",
+					observation.trustAnchorsPresent, observation.serverName,
+					observation.port, observation.err)
+			}
+			for i := range expectedIDs {
+				if !bytes.Equal(observation.requestedAnchorIDs[i], expectedIDs[i]) {
+					t.Fatalf("unexpected ClientHello trust anchor ID at %d", i)
+				}
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("ClientHello was not observed")
+		}
+	}
+	nextMetric := func() demohttps.HandshakeMetric {
+		t.Helper()
+		select {
+		case metric := <-metrics:
+			return metric
+		case <-time.After(5 * time.Second):
+			t.Fatal("server handshake metric was not observed")
+			return demohttps.HandshakeMetric{}
+		}
+	}
+	checkSuccess := func(metric demohttps.HandshakeMetric, representation string,
+		der []byte,
+	) {
+		t.Helper()
+		if !metric.Success || !metric.HandshakeComplete || metric.DidResume ||
+			metric.TLSVersion != mtctls.VersionTLS13 || metric.HelloRetryRequest ||
+			metric.Representation != representation ||
+			metric.CertificateDERBytes != len(der) ||
+			metric.CertificateMessageBytes != 17+len(der) ||
+			metric.BytesRead <= 0 ||
+			metric.BytesWritten <= int64(metric.CertificateMessageBytes) ||
+			metric.Duration <= 0 {
+			t.Fatalf("unexpected MTC TLS metric: %+v", metric)
+		}
+	}
+	checkServerRefusal := func(metric demohttps.HandshakeMetric) {
+		t.Helper()
+		if metric.Success || metric.HandshakeComplete ||
+			metric.Representation != "" || metric.CertificateMessageBytes != 0 {
+			t.Fatalf("server refusal misattributed: %+v", metric)
+		}
+	}
+	remoteRefusal := func(err error) bool {
+		var networkError *net.OpError
+		return errors.As(err, &networkError) && networkError.Op == "remote error"
+	}
+	standaloneVerify := func(state mtctls.ConnectionState) error {
+		return certificate.VerifyTLSStandalonePeer(state, trust)
+	}
+	relativeVerify := func(state mtctls.ConnectionState) error {
+		return certificate.VerifyTLSLandmarkRelativePeer(state, trust, subtree)
+	}
+	caIDWire := []byte{0x81, 0xfd, 0x59, 0x01}
+	landmarkIDWire := []byte{0x81, 0xfd, 0x59, 0x01, 0x01, 0x01, 0x01}
+	groupIDWire := []byte{0x81, 0xfd, 0x59, 0x01, 0x02, 0x01, 0x01}
+	if !bytes.Equal(trust.CAID, caIDWire) ||
+		!bytes.Equal(landmarkID, landmarkIDWire) ||
+		!bytes.Equal(groupID, groupIDWire) {
+		t.Fatal("fixture IDs differ from MTC-09 OID encodings")
+	}
+
+	firstPort, err := request([][]byte{trust.CAID}, domain,
+		standaloneVerify, standaloneDER)
+	if err != nil {
 		t.Fatalf("standalone HTTPS: %v", err)
 	}
-	if err := request([][]byte{landmarkID}, domain,
-		func(state mtctls.ConnectionState) error {
-			return certificate.VerifyTLSLandmarkRelativePeer(state, trust, subtree)
-		}); err != nil {
+	expectHello([][]byte{caIDWire}, true, domain, firstPort)
+	first := nextMetric()
+	checkSuccess(first, "standalone", standaloneDER)
+
+	secondPort, err := request([][]byte{landmarkID}, domain,
+		relativeVerify, relativeDER)
+	if err != nil {
 		t.Fatalf("landmark-relative HTTPS: %v", err)
 	}
-	if err := request([][]byte{trust.CAID, landmarkID}, domain,
-		func(state mtctls.ConnectionState) error {
-			return certificate.VerifyTLSLandmarkRelativePeer(state, trust, subtree)
-		}); err != nil {
+	expectHello([][]byte{landmarkIDWire}, true, domain, secondPort)
+	second := nextMetric()
+	checkSuccess(second, "landmark-relative", relativeDER)
+	if firstPort == secondPort || first.Connection == second.Connection ||
+		first.CertificateMessageBytes <= second.CertificateMessageBytes {
+		t.Fatalf("standalone and relative were not distinct full handshakes: %+v, %+v",
+			first, second)
+	}
+	t.Logf("MTC TLS Certificate bytes: standalone=%d landmark-relative=%d; DER bytes: standalone=%d landmark-relative=%d",
+		first.CertificateMessageBytes, second.CertificateMessageBytes,
+		first.CertificateDERBytes, second.CertificateDERBytes)
+
+	thirdPort, err := request([][]byte{trust.CAID, landmarkID}, domain,
+		relativeVerify, relativeDER)
+	if err != nil {
 		t.Fatalf("landmark preference HTTPS: %v", err)
 	}
-	if err := request([][]byte{groupID}, domain,
-		func(state mtctls.ConnectionState) error {
-			return certificate.VerifyTLSLandmarkRelativePeer(state, trust, subtree)
-		}); err != nil {
+	expectHello([][]byte{caIDWire, landmarkIDWire}, true, domain, thirdPort)
+	third := nextMetric()
+	checkSuccess(third, "landmark-relative", relativeDER)
+
+	fourthPort, err := request([][]byte{groupID}, domain,
+		relativeVerify, relativeDER)
+	if err != nil {
 		t.Fatalf("group-only landmark HTTPS: %v", err)
 	}
-	if err := request([][]byte{staleGroupID}, domain,
+	expectHello([][]byte{groupIDWire}, true, domain, fourthPort)
+	fourth := nextMetric()
+	checkSuccess(fourth, "landmark-relative", relativeDER)
+	if third.Connection == fourth.Connection || thirdPort == fourthPort {
+		t.Fatal("landmark group reused the previous TLS connection")
+	}
+
+	wrongID := []byte{0x81, 0xfd, 0x59, 0x00}
+	_, err = request([][]byte{wrongID}, domain, standaloneVerify, nil)
+	if !remoteRefusal(err) {
+		t.Fatalf("unknown trust anchor did not cause a remote refusal: %v", err)
+	}
+	expectHello([][]byte{wrongID}, true, domain, 0)
+	checkServerRefusal(nextMetric())
+
+	_, err = request(nil, domain, standaloneVerify, nil)
+	if !remoteRefusal(err) {
+		t.Fatalf("missing trust anchor did not cause a remote refusal: %v", err)
+	}
+	expectHello(nil, false, domain, 0)
+	checkServerRefusal(nextMetric())
+
+	const wrongName = "wrong.example.test"
+	_, err = request([][]byte{trust.CAID}, wrongName,
+		standaloneVerify, nil)
+	if !remoteRefusal(err) {
+		t.Fatalf("incorrect SNI did not cause a remote refusal: %v", err)
+	}
+	expectHello([][]byte{caIDWire}, true, wrongName, 0)
+	checkServerRefusal(nextMetric())
+
+	_, err = request([][]byte{landmarkID}, domain,
 		func(state mtctls.ConnectionState) error {
-			return certificate.VerifyTLSStandalonePeer(state, trust)
-		}); err != nil {
-		t.Fatalf("stale group standalone HTTPS: %v", err)
+			return certificate.VerifyTLSLandmarkRelativePeer(state, trust,
+				certificate.TrustedSubtree{})
+		}, nil)
+	if !errors.Is(err, certificate.ErrCertificate) {
+		t.Fatalf("unapproved landmark was not rejected after Certificate: %v", err)
 	}
-	first, second, third, fourth, fifth := <-metrics, <-metrics, <-metrics,
-		<-metrics, <-metrics
-	if !first.Success || !second.Success || first.Connection == second.Connection ||
-		first.Representation != "standalone" ||
-		second.Representation != "landmark-relative" ||
-		first.CertificateDERBytes != len(standaloneDER) ||
-		second.CertificateDERBytes != len(relativeDER) ||
-		first.BytesRead == 0 || second.BytesWritten == 0 {
-		t.Fatalf("unexpected TLS selection metrics: %+v, %+v", first, second)
+	expectHello([][]byte{landmarkIDWire}, true, domain, 0)
+	failedRelative := nextMetric()
+	if failedRelative.Success || failedRelative.HandshakeComplete ||
+		failedRelative.Representation != "landmark-relative" ||
+		failedRelative.CertificateMessageBytes == 0 {
+		t.Fatalf("failed MTC handshake counted as a success: %+v", failedRelative)
 	}
-	if !third.Success || third.Connection == second.Connection ||
-		third.Representation != "landmark-relative" {
-		t.Fatalf("landmark identity not preferred: %+v", third)
-	}
-	if !fourth.Success || fourth.Representation != "landmark-relative" ||
-		fourth.Connection == third.Connection ||
-		!fifth.Success || fifth.Representation != "standalone" ||
-		fifth.Connection == fourth.Connection {
-		t.Fatalf("group selection failed: %+v, %+v", fourth, fifth)
-	}
-	wrongID := bytes.Clone(trust.CAID)
-	wrongID[len(wrongID)-1] ^= 1
-	if err := request([][]byte{wrongID}, domain, nil); err == nil {
-		t.Fatal("unknown trust anchor accepted")
-	}
-	if err := request(nil, domain, nil); err == nil {
-		t.Fatal("missing trust anchor accepted")
-	}
-	if err := request([][]byte{trust.CAID}, "wrong.example.test", nil); err == nil {
-		t.Fatal("incorrect SNI accepted")
+	select {
+	case extra := <-metrics:
+		t.Fatalf("unexpected extra handshake metric: %+v", extra)
+	default:
 	}
 }

@@ -26,6 +26,7 @@ var viewCurrent = []byte("current")
 var viewPending = []byte("pending")
 var viewLatestID = []byte("latest-id")
 var viewSignature = []byte("signature")
+var viewFencedMarker = []byte("fenced-view-v2")
 
 const stateSize = 8 + 32
 const pendingSize = 32 + 8 + 32 + 8 + 32
@@ -45,6 +46,7 @@ type View struct {
 	origin string
 	signer *Signer
 	guard  GuardReader
+	fenced bool
 }
 
 func OpenView(path, origin string, signer *Signer, guardReader GuardReader) (*View, error) {
@@ -67,6 +69,12 @@ func OpenView(path, origin string, signer *Signer, guardReader GuardReader) (*Vi
 				return ErrView
 			}
 			_, err := readViewState(meta)
+			if marker := meta.Get(viewFencedMarker); marker != nil {
+				if !bytes.Equal(marker, []byte("v2")) {
+					return ErrView
+				}
+				v.fenced = true
+			}
 			return err
 		}
 		if err := meta.Put(viewOrigin, []byte(origin)); err != nil {
@@ -98,12 +106,19 @@ func encodeState(s checkpoint.State) []byte {
 }
 
 func readViewState(meta *bbolt.Bucket) (checkpoint.State, error) {
-	data := meta.Get(viewCurrent)
+	if meta == nil {
+		return checkpoint.State{}, ErrView
+	}
+	return decodeViewState(string(meta.Get(viewOrigin)),
+		meta.Get(viewCurrent))
+}
+
+func decodeViewState(origin string, data []byte) (checkpoint.State, error) {
 	if len(data) != stateSize {
 		return checkpoint.State{}, ErrView
 	}
 	state := checkpoint.State{
-		Origin: string(meta.Get(viewOrigin)),
+		Origin: origin,
 		Size:   binary.BigEndian.Uint64(data[:8]),
 	}
 	copy(state.Root[:], data[8:])
@@ -137,8 +152,11 @@ func (v *View) State() (checkpoint.State, bool, error) {
 		meta := tx.Bucket(viewMeta)
 		var err error
 		state, err = readViewState(meta)
+		if err != nil {
+			return err
+		}
 		pending = meta.Get(viewPending) != nil
-		return err
+		return nil
 	})
 	return state, pending, err
 }
@@ -183,11 +201,21 @@ func (v *View) SignCheckpoint(ctx context.Context, id [32]byte, c checkpoint.Can
 	proof []merkle.Hash, timestamp uint64,
 ) (Signature, error) {
 	if v == nil || v.db == nil || v.signer == nil || v.guard == nil ||
-		id == [32]byte{} || c.Origin != v.origin || c.Validate() != nil || ctx.Err() != nil {
+		v.fenced || ctx == nil || id == [32]byte{} ||
+		c.Origin != v.origin || c.Validate() != nil || ctx.Err() != nil {
 		return Signature{}, ErrView
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.signCheckpoint(ctx, id, c, proof, timestamp)
+}
+
+// signCheckpoint is called only while v.mu is held. The SQL-fenced path
+// keeps the same mutex across its one-shot claim and this local mutation.
+func (v *View) signCheckpoint(ctx context.Context, id [32]byte,
+	c checkpoint.Candidate, proof []merkle.Hash,
+	timestamp uint64,
+) (Signature, error) {
 	reservation, ok, err := v.guard.Lookup(ctx, id)
 	if err != nil || !ok || reservation.Candidate != c {
 		return Signature{}, ErrView
@@ -247,6 +275,9 @@ func (v *View) SignCheckpoint(ctx context.Context, id [32]byte, c checkpoint.Can
 	}
 	err = v.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(viewMeta)
+		if meta == nil {
+			return ErrView
+		}
 		if !matchesPending(meta.Get(viewPending), id, c) {
 			return ErrView
 		}

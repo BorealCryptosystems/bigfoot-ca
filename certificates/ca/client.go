@@ -349,6 +349,18 @@ func WithCABundle(bundle []byte) ClientOption {
 func WithCertificate(cert tls.Certificate) ClientOption {
 	return func(o *clientOptions) error {
 		o.certificate = cert
+		o.getClientCertificate = nil
+		return nil
+	}
+}
+
+// WithNoDefaultIdentity prevents an ambient Step identity from being sent as
+// a TLS client certificate. A later WithCertificate option can select an
+// explicit identity for this client without changing global process state.
+func WithNoDefaultIdentity() ClientOption {
+	return func(o *clientOptions) error {
+		o.certificate = tls.Certificate{}
+		o.getClientCertificate = nil
 		return nil
 	}
 }
@@ -1545,14 +1557,31 @@ func getRootCAPath() string {
 	return filepath.Join(step.Path(), "certs", "root_ca.crt")
 }
 
+const maxClientResponseBytes int64 = 16 << 20
+
+func readLimitedClientBody(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("CA response exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
 func readJSON(r io.ReadCloser, v any) error {
 	defer r.Close()
-	return json.NewDecoder(r).Decode(v)
+	data, err := readLimitedClientBody(r, maxClientResponseBytes)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
 }
 
 func readProtoJSON(r io.ReadCloser, m proto.Message) error {
 	defer r.Close()
-	data, err := io.ReadAll(r)
+	data, err := readLimitedClientBody(r, maxClientResponseBytes)
 	if err != nil {
 		return err
 	}
@@ -1562,7 +1591,11 @@ func readProtoJSON(r io.ReadCloser, m proto.Message) error {
 func readError(r *http.Response) error {
 	defer r.Body.Close()
 	apiErr := new(errs.Error)
-	if err := json.NewDecoder(r.Body).Decode(apiErr); err != nil {
+	data, err := readLimitedClientBody(r.Body, maxClientResponseBytes)
+	if err != nil {
+		return fmt.Errorf("failed reading CA error response: %w", err)
+	}
+	if err := json.Unmarshal(data, apiErr); err != nil {
 		return fmt.Errorf("failed decoding CA error response: %w", err)
 	}
 	apiErr.RequestID = r.Header.Get("X-Request-Id")

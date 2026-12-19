@@ -304,6 +304,40 @@ func TestBigfootSQLRejectsIncompatibleTable(t *testing.T) {
 			if err := store.CreateTable([]byte(name)); err == nil || !strings.Contains(err.Error(), "incompatible SQL table") {
 				t.Fatalf("table without primary key was accepted or misdiagnosed: %v", err)
 			}
+			if backend.name == "postgresql" {
+				unloggedName := name + "_unlogged"
+				createUnlogged := fmt.Sprintf(
+					"CREATE UNLOGGED TABLE \"%s\" (nkey BYTEA PRIMARY KEY, nvalue BYTEA)",
+					unloggedName)
+				if _, err := direct.Exec(createUnlogged); err != nil {
+					t.Fatal("creating unlogged SQL test table failed")
+				}
+				t.Cleanup(func() {
+					if _, err := direct.Exec(fmt.Sprintf("DROP TABLE \"%s\"", unloggedName)); err != nil {
+						t.Errorf("removing unlogged SQL test table: %v", err)
+					}
+				})
+				if err := store.CreateTable([]byte(unloggedName)); err == nil ||
+					!strings.Contains(err.Error(), "permanent table is required") {
+					t.Fatalf("unlogged SQL table was accepted: %v", err)
+				}
+				notNullName := name + "_value_not_null"
+				createNotNull := fmt.Sprintf(
+					"CREATE TABLE \"%s\" (nkey BYTEA PRIMARY KEY, nvalue BYTEA NOT NULL)",
+					notNullName)
+				if _, err := direct.Exec(createNotNull); err != nil {
+					t.Fatal("creating non-null SQL value test table failed")
+				}
+				t.Cleanup(func() {
+					if _, err := direct.Exec(fmt.Sprintf("DROP TABLE \"%s\"", notNullName)); err != nil {
+						t.Errorf("removing non-null SQL value test table: %v", err)
+					}
+				})
+				if err := store.CreateTable([]byte(notNullName)); err == nil ||
+					!strings.Contains(err.Error(), "incompatible SQL table") {
+					t.Fatalf("non-null SQL value was accepted: %v", err)
+				}
+			}
 			if backend.name == "mysql" {
 				engineName := name + "_engine"
 				createEngine := fmt.Sprintf("CREATE TABLE `%s` (nkey VARBINARY(255), nvalue BLOB, PRIMARY KEY (nkey)) ENGINE=MyISAM", engineName)

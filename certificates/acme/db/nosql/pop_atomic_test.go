@@ -4,6 +4,7 @@
 package nosql
 
 import (
+	"bytes"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -15,6 +16,13 @@ import (
 type popFaultDB struct {
 	nosql.DB
 	mode string
+}
+
+func (f *popFaultDB) GetBounded(bucket, key []byte,
+	maxValueBytes int,
+) ([]byte, error) {
+	return f.DB.(boundedPointGetter).GetBounded(bucket, key,
+		maxValueBytes)
 }
 
 func (f *popFaultDB) Update(tx *database.Tx) error {
@@ -80,5 +88,32 @@ func TestPoPTransactionErrorReadback(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPoPTransactionReadbackBudgetRefusesBeforeMutation(t *testing.T) {
+	base, err := nosql.New("bbolt", filepath.Join(t.TempDir(), "budget.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = base.Close() })
+	table := []byte("pop_budget")
+	if err := base.CreateTable(table); err != nil {
+		t.Fatal(err)
+	}
+	store := &DB{db: base, popReady: true}
+	value := bytes.Repeat([]byte("x"), database.MaxBoundedGetValueBytes)
+	tx := new(database.Tx)
+	for index := 0; index < 9; index++ {
+		tx.Set(table, []byte{byte('a' + index)}, value)
+	}
+	if err := store.updatePoPAtomic(tx); err == nil {
+		t.Fatal("transaction above aggregate budget accepted")
+	}
+	if _, err := base.Get(table, []byte("a")); !nosql.IsErrNotFound(err) {
+		t.Fatalf("budget refusal mutated store: %v", err)
+	}
+	if !store.popReady {
+		t.Fatal("pre-commit budget refusal closed a consistent PoP gate")
 	}
 }

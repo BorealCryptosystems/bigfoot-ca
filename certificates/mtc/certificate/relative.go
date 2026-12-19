@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -43,6 +44,16 @@ func (subtree TrustedSubtree) LandmarkNumber() uint64 {
 	return subtree.landmarkNumber
 }
 
+// ExpiresAt is the expiry supplied with the landmark window. The subtree
+// hash is checked against a cosigned checkpoint; the caller's distribution
+// channel must authenticate the landmark listing itself.
+func (subtree TrustedSubtree) ExpiresAt() time.Time {
+	if subtree.expires <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(subtree.expires, 0).UTC()
+}
+
 // AuthenticateLandmarkSubtree verifies one landmark subtree against a
 // checkpoint signed by both the configured CA and the independent mirror.
 // The caller obtains the landmark sequence and checkpoint through its chosen
@@ -55,7 +66,7 @@ func AuthenticateLandmarkSubtree(note []byte, trust Trust,
 		return TrustedSubtree{}, err
 	}
 	if maxNoteBytes <= 0 || len(note) == 0 || len(note) > maxNoteBytes ||
-		window.PreviousSize >= window.Size || window.Expires < trust.Now.Unix() ||
+		window.PreviousSize >= window.Size || window.Expires <= trust.Now.Unix() ||
 		window.Size > merkle.MaxTreeSize ||
 		!merkle.ValidSubtree(interval.Start, interval.End) ||
 		interval.Start == interval.End || len(consistency) > 96 {
@@ -124,7 +135,7 @@ func verifyLandmarkRelative(der []byte, trust Trust,
 		!bytes.Equal(subtree.mirrorID, trust.MirrorID) ||
 		subtree.caKeyHash != sha256.Sum256(trust.CAPublic.Bytes()) ||
 		subtree.mirrorKeyHash != sha256.Sum256(trust.MirrorPublic.Bytes()) ||
-		trust.Now.Unix() > subtree.expires {
+		trust.Now.Unix() >= subtree.expires {
 		return nil, ErrCertificate
 	}
 	parsed, err := parse(der, trust.Limits)

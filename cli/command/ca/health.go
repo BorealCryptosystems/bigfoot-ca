@@ -2,6 +2,7 @@ package ca
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"os"
 
@@ -20,7 +21,8 @@ func healthCommand() cli.Command {
 		Action: healthAction,
 		Usage:  "get the status of the CA",
 		UsageText: `**bigfoot ca health**
-[**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]`,
+[**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
+[**--client-cert**=<file> **--client-key**=<file>]`,
 		Description: `**bigfoot ca health** makes an API request to the /health
 endpoint of the Step CA to check if it is running. If the CA is healthy, the
 response will be 'ok'.
@@ -45,11 +47,18 @@ certificate located in <$BIGFOOTPATH/certs/root_ca.crt>
 '''
 $ bigfoot ca health
 ok
-'''`,
+'''
+
+For an API listener requiring client authentication, provide both
+**--client-cert** and **--client-key** (or BIGFOOT_HEALTH_CLIENT_CERT and
+BIGFOOT_HEALTH_CLIENT_KEY). The pair must be readable by this process.
+The root certificate still verifies the CA server.`,
 		Flags: []cli.Flag{
 			flags.CaURL,
 			flags.Root,
 			flags.Context,
+			cli.StringFlag{Name: "client-cert", EnvVar: "BIGFOOT_HEALTH_CLIENT_CERT", Usage: "Client certificate PEM for an mTLS health request"},
+			cli.StringFlag{Name: "client-key", EnvVar: "BIGFOOT_HEALTH_CLIENT_KEY", Usage: "Client private key PEM for an mTLS health request"},
 		},
 	}
 }
@@ -75,6 +84,17 @@ func healthAction(ctx *cli.Context) error {
 
 	var options []ca.ClientOption
 	options = append(options, ca.WithRootFile(root))
+	certPath, keyPath := ctx.String("client-cert"), ctx.String("client-key")
+	if (certPath == "") != (keyPath == "") {
+		return fmt.Errorf("client-cert and client-key must be provided together")
+	}
+	if certPath != "" {
+		certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return fmt.Errorf("load health client certificate and key: %w", err)
+		}
+		options = append(options, ca.WithCertificate(certificate))
+	}
 
 	caClient, err := ca.NewClient(caURL, options...)
 	if err != nil {

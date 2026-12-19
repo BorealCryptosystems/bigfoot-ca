@@ -10,6 +10,8 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+const maxACMEOrderRefBytes = 4096
+
 // ACMEOrderRef links a deferred ACME order to one journal request. It carries
 // no authorization credential. The ACME database remains the source of truth
 // for account ownership, order status and certificate delivery.
@@ -86,6 +88,42 @@ func (j *Journal) ACMEOrdersAfter(after [32]byte, limit int) ([]ACMEOrderRef, er
 		return nil
 	})
 	return refs, err
+}
+
+// ACMEOrderByRequestID performs one bounded lookup. The binding is a locator,
+// never evidence that the account or order remains authorized in ACME SQL.
+func (j *Journal) ACMEOrderByRequestID(requestID [32]byte) (
+	ACMEOrderRef, bool, error,
+) {
+	if j == nil || j.db == nil || requestID == [32]byte{} {
+		return ACMEOrderRef{}, false, ErrCorrupt
+	}
+	var ref ACMEOrderRef
+	var found bool
+	err := j.db.View(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket(acmeOrdersBucket)
+		if bucket == nil {
+			return ErrCorrupt
+		}
+		value := bucket.Get(requestID[:])
+		if value == nil {
+			return nil
+		}
+		if len(value) == 0 || len(value) > maxACMEOrderRefBytes {
+			return ErrCorrupt
+		}
+		if err := json.Unmarshal(value, &ref); err != nil ||
+			!ref.valid() || ref.RequestID != requestID {
+			return ErrCorrupt
+		}
+		canonical, err := json.Marshal(ref)
+		if err != nil || !bytes.Equal(canonical, value) {
+			return ErrCorrupt
+		}
+		found = true
+		return nil
+	})
+	return ref, found, err
 }
 
 // ACMEOrderSubmitted distinguishes an authorized but unappended reservation

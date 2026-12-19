@@ -257,32 +257,34 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 	if err := newAdminClient(adminInput).DeleteProvisionerWebhook("test", webhook.Name); err != nil {
 		t.Fatalf("SLH admin webhook DELETE: %v", err)
 	}
-	for _, attempt := range []struct {
-		name string
-		run  func() error
-	}{
-		{"GET list", func() error {
-			_, err := newAdminClient(adminInput).GetExternalAccountKeysPaginate("acme-test", "")
-			return err
-		}},
-		{"GET reference", func() error {
-			_, err := newAdminClient(adminInput).GetExternalAccountKeysPaginate("acme-test", "missing")
-			return err
-		}},
-		{"POST", func() error {
-			_, err := newAdminClient(adminInput).CreateExternalAccountKey("acme-test",
-				&adminapi.CreateExternalAccountKeyRequest{})
-			return err
-		}},
-		{"DELETE", func() error {
-			return newAdminClient(adminInput).RemoveExternalAccountKey("acme-test", "missing")
-		}},
-	} {
-		if err := attempt.run(); err == nil ||
-			!strings.Contains(err.Error(), "not available in Bigfoot CA") {
-			t.Fatalf("SLH admin EAB %s changed the standalone contract: %v",
-				attempt.name, err)
+	eabClient := newAdminClient(adminInput)
+	if empty, err := eabClient.GetExternalAccountKeysPaginate("acme-test", ""); err != nil || len(empty.EAKs) != 0 {
+		t.Fatalf("SLH admin EAB initial list: %v", err)
+	}
+	createdEAB, err := eabClient.CreateExternalAccountKey("acme-test",
+		&adminapi.CreateExternalAccountKeyRequest{Reference: "slh-admin-test"})
+	if err != nil || createdEAB.GetId() == "" || len(createdEAB.GetHmacKey()) != 32 {
+		t.Fatalf("SLH admin EAB creation: %v", err)
+	}
+	if _, err := eabClient.CreateExternalAccountKey("acme-test",
+		&adminapi.CreateExternalAccountKeyRequest{Reference: "slh-admin-test"}); err == nil {
+		t.Fatal("SLH admin accepted duplicate EAB reference")
+	}
+	for _, reference := range []string{"", "slh-admin-test"} {
+		listed, err := eabClient.GetExternalAccountKeysPaginate("acme-test", reference)
+		if err != nil || len(listed.EAKs) != 1 ||
+			listed.EAKs[0].GetId() != createdEAB.GetId() ||
+			len(listed.EAKs[0].GetHmacKey()) != 0 {
+			t.Fatalf("SLH admin EAB list/reference differs or leaks secret: %v", err)
 		}
+	}
+	if err := eabClient.RemoveExternalAccountKey("acme-test",
+		createdEAB.GetId()); err != nil {
+		t.Fatalf("SLH admin EAB deletion: %v", err)
+	}
+	if _, err := eabClient.GetExternalAccountKeysPaginate(
+		"acme-test", "slh-admin-test"); err == nil {
+		t.Fatal("SLH admin EAB reference survived deletion")
 	}
 	adminProof := adminInput
 	adminProof.Operation = "admin"

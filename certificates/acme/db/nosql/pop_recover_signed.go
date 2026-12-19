@@ -53,7 +53,8 @@ func (db *DB) RecoverSignedPoPBatch(ctx context.Context, now time.Time,
 		}
 		trace, err := db.readPoPTrace(ref.OrderID)
 		if nosql.IsErrNotFound(err) {
-			continue // legacy processing outcome needs manual investigation
+			// ReconcilePoP validates the state of slots without a trace.
+			continue
 		}
 		if err != nil {
 			return err
@@ -67,7 +68,7 @@ func (db *DB) RecoverSignedPoPBatch(ctx context.Context, now time.Time,
 		if owned {
 			continue
 		}
-		order, err := db.getDBOrder(ctx, ref.OrderID)
+		order, err := db.getPoPDBOrder(ctx, ref.OrderID)
 		if err != nil || order.PoP == nil || !order.PoP.Valid() ||
 			order.Status != acme.StatusProcessing ||
 			trace.Slot != slot || trace.AccountID != order.AccountID ||
@@ -75,7 +76,7 @@ func (db *DB) RecoverSignedPoPBatch(ctx context.Context, now time.Time,
 			!now.Before(order.ExpiresAt) {
 			return errors.New("ACME PoP signed order requires incident repair")
 		}
-		account, err := db.getDBAccount(ctx, order.AccountID)
+		account, err := db.getPoPDBAccount(ctx, order.AccountID)
 		if err != nil || account.Status != acme.StatusValid ||
 			!accountMatchesPoPProvisioner(account, order.ProvisionerID,
 				order.PoP) {
@@ -108,7 +109,8 @@ func (db *DB) RecoverSignedPoPBatch(ctx context.Context, now time.Time,
 func (db *DB) readPoPSignedChain(orderID string, trace *popTrace,
 	order *dbOrder,
 ) ([]*x509.Certificate, error) {
-	data, err := db.db.Get(popTraceDERTable, []byte(orderID))
+	data, err := db.getPoPBounded(popTraceDERTable, []byte(orderID),
+		2*composite.MaxTransportChainDERBytes)
 	if err != nil || len(data) == 0 ||
 		len(data) > 2*composite.MaxTransportChainDERBytes ||
 		sha256.Sum256(data) != trace.DERHash {

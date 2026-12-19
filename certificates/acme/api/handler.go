@@ -22,6 +22,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 )
 
 func link(url, typ string) string {
@@ -167,6 +168,11 @@ func route(r api.Router, middleware func(next nextHTTP) nextHTTP) {
 	extractPayloadByKid := func(next nextHTTP) nextHTTP {
 		return validatingMiddleware(lookupJWK(verifyAndExtractJWSPayload(next)))
 	}
+	extractOrdersByKid := func(next nextHTTP) nextHTTP {
+		return commonMiddleware(addNonce(addDirLink(verifyContentType(
+			parseJWS(validateJWSForOrders(
+				lookupJWK(verifyAndExtractJWSPayload(next))))))))
+	}
 	extractPayloadByKidOrJWK := func(next nextHTTP) nextHTTP {
 		return validatingMiddleware(extractOrLookupJWK(verifyAndExtractJWSPayload(next)))
 	}
@@ -182,6 +188,8 @@ func route(r api.Router, middleware func(next nextHTTP) nextHTTP) {
 		commonMiddleware(GetDirectory))
 	r.MethodFunc("HEAD", getPath(acme.DirectoryLinkType, "{provisionerID}"),
 		commonMiddleware(GetDirectory))
+	r.MethodFunc("GET", getPath(acme.RenewalInfoLinkType, "{provisionerID}", "{certID}"),
+		commonMiddleware(GetRenewalInfo))
 
 	r.MethodFunc("POST", getPath(acme.NewAccountLinkType, "{provisionerID}"),
 		extractPayloadByJWK(NewAccount))
@@ -194,11 +202,18 @@ func route(r api.Router, middleware func(next nextHTTP) nextHTTP) {
 	r.MethodFunc("POST", getPath(acme.OrderLinkType, "{provisionerID}", "{ordID}"),
 		extractPayloadByKid(isPostAsGet(GetOrder)))
 	r.MethodFunc("POST", getPath(acme.OrdersByAccountLinkType, "{provisionerID}", "{accID}"),
-		extractPayloadByKid(isPostAsGet(GetOrdersByAccountID)))
+		extractOrdersByKid(isPostAsGet(GetOrdersByAccountID)))
+	r.MethodFunc("GET", getPath(acme.OrdersByAccountLinkType, "{provisionerID}", "{accID}"),
+		func(w http.ResponseWriter, r *http.Request) {
+			problem := acme.NewError(acme.ErrorMalformedType,
+				"account orders require POST-as-GET")
+			problem.Status = http.StatusMethodNotAllowed
+			render.Error(w, r, problem)
+		})
 	r.MethodFunc("POST", getPath(acme.FinalizeLinkType, "{provisionerID}", "{ordID}"),
 		extractPayloadByKid(FinalizeOrder))
 	r.MethodFunc("POST", getPath(acme.AuthzLinkType, "{provisionerID}", "{authzID}"),
-		extractPayloadByKid(isPostAsGet(GetAuthorization)))
+		extractPayloadByKid(GetOrDeactivateAuthorization))
 	r.MethodFunc("POST", getPath(acme.ChallengeLinkType, "{provisionerID}", "{authzID}", "{chID}"),
 		extractPayloadByKid(GetChallenge))
 	r.MethodFunc("POST", getPath(acme.CertificateLinkType, "{provisionerID}", "{certID}"),
@@ -236,12 +251,14 @@ type MTCLifecycleCapability struct {
 
 // Directory represents an ACME directory for configuring clients.
 type Directory struct {
-	NewNonce   string `json:"newNonce"`
-	NewAccount string `json:"newAccount"`
-	NewOrder   string `json:"newOrder"`
-	RevokeCert string `json:"revokeCert"`
-	KeyChange  string `json:"keyChange"`
-	Meta       *Meta  `json:"meta,omitempty"`
+	NewNonce    string `json:"newNonce"`
+	NewAccount  string `json:"newAccount"`
+	NewOrder    string `json:"newOrder"`
+	NewAuthz    string `json:"newAuthz,omitempty"`
+	RevokeCert  string `json:"revokeCert"`
+	KeyChange   string `json:"keyChange"`
+	RenewalInfo string `json:"renewalInfo,omitempty"`
+	Meta        *Meta  `json:"meta,omitempty"`
 }
 
 // ToLog enables response logging for the Directory type.
@@ -279,13 +296,20 @@ func GetDirectory(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var renewalInfo string
+	if db, ok := acme.DatabaseFromContext(ctx); ok {
+		if _, supported := db.(acme.ReplacementOrderStore); supported {
+			renewalInfo = linker.GetLink(ctx, acme.RenewalInfoLinkType)
+		}
+	}
 	render.JSON(w, r, &Directory{
-		NewNonce:   linker.GetLink(ctx, acme.NewNonceLinkType),
-		NewAccount: linker.GetLink(ctx, acme.NewAccountLinkType),
-		NewOrder:   linker.GetLink(ctx, acme.NewOrderLinkType),
-		RevokeCert: linker.GetLink(ctx, acme.RevokeCertLinkType),
-		KeyChange:  linker.GetLink(ctx, acme.KeyChangeLinkType),
-		Meta:       meta,
+		NewNonce:    linker.GetLink(ctx, acme.NewNonceLinkType),
+		NewAccount:  linker.GetLink(ctx, acme.NewAccountLinkType),
+		NewOrder:    linker.GetLink(ctx, acme.NewOrderLinkType),
+		RevokeCert:  linker.GetLink(ctx, acme.RevokeCertLinkType),
+		KeyChange:   linker.GetLink(ctx, acme.KeyChangeLinkType),
+		RenewalInfo: renewalInfo,
+		Meta:        meta,
 	})
 }
 
@@ -395,7 +419,27 @@ func GetChallenge(w http.ResponseWriter, r *http.Request) {
 			"account '%s' does not own challenge '%s'", acc.ID, ch.ID))
 		return
 	}
-	if ch.Type == acme.POP01 {
+	if !payload.isPostAsGet {
+		az, err := db.GetAuthorization(ctx, azID)
+		if err != nil {
+			render.Error(w, r, acme.WrapErrorISE(err,
+				"error retrieving challenge authorization"))
+			return
+		}
+		if az.AccountID != acc.ID || ch.AccountID != az.AccountID {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+				"account does not own challenge authorization"))
+			return
+		}
+		if az.Status != acme.StatusPending {
+			render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
+				"authorization is not pending"))
+			return
+		}
+	}
+	if payload.isPostAsGet {
+		// Reading a challenge must not trigger validation.
+	} else if ch.Type == acme.POP01 {
 		prov, err := provisionerFromContext(ctx)
 		if err != nil {
 			render.Error(w, r, err)
@@ -464,14 +508,14 @@ func GetCertificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Add("Link", link(linker.GetLink(ctx,
-			acme.MTCLandmarkCertificateLinkType, certID), "acme-optional-alternate"))
+			acme.MTCLandmarkCertificateLinkType, certID), acme.MTCOptionalAlternateRelation))
 		if acceptsMTCProperties(r.Header.Values("Accept")) {
 			certBytes = mtcIssuer.CertificatePropertiesPEM()
 			if len(certBytes) == 0 {
 				render.Error(w, r, acme.NewErrorISE("MTC certificate properties are unavailable"))
 				return
 			}
-			contentType = "application/pem-certificate-chain-with-properties"
+			contentType = transport.CertificatePropertiesMediaType
 		}
 	}
 	for _, c := range append([]*x509.Certificate{cert.Leaf}, cert.Intermediates...) {
@@ -571,7 +615,7 @@ func GetLandmarkCertificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		response = append(response, properties...)
-		contentType = "application/pem-certificate-chain-with-properties"
+		contentType = transport.CertificatePropertiesMediaType
 	}
 	for _, item := range append([]*x509.Certificate{leaf}, cert.Intermediates...) {
 		response = append(response, pem.EncodeToMemory(&pem.Block{
@@ -586,7 +630,7 @@ func acceptsMTCProperties(values []string) bool {
 	for _, value := range values {
 		for _, item := range strings.Split(value, ",") {
 			mediaType, parameters, err := mime.ParseMediaType(strings.TrimSpace(item))
-			if err != nil || mediaType != "application/pem-certificate-chain-with-properties" {
+			if err != nil || mediaType != transport.CertificatePropertiesMediaType {
 				continue
 			}
 			if quality, ok := parameters["q"]; ok {

@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -13,18 +14,21 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 )
 
-const mtcPropertiesMediaType = "application/pem-certificate-chain-with-properties"
+const mtcPropertiesMediaType = transport.CertificatePropertiesMediaType
+const mtcPEMMediaType = "application/pem-certificate-chain"
 
 func rejectMTCACMERedirect(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
@@ -33,38 +37,106 @@ func rejectMTCACMERedirect(_ *http.Request, _ []*http.Request) error {
 // MTCBundle is a bounded ACME download. PEM and the properties are untrusted
 // until a separate MTC trust policy validates the leaf and its proof.
 type MTCBundle struct {
-	PEM          []byte
-	AnchorID     []byte
-	Groups       [][]byte
-	AlternateURL string
-	RetryAfter   time.Duration
-	Pending      bool
+	PEM            []byte
+	AnchorID       []byte
+	Groups         [][]byte
+	AlternateURLs  []string
+	AlternateError error
+	RetryAfter     time.Duration
+	Pending        bool
+}
+
+// MTCReadHTTPError classifies an authenticated MTC POST-as-GET response.
+// Temporary describes HTTP 408, 429 and 5xx; the caller owns retry policy.
+// Error never includes the remote detail or a resource URL.
+type MTCReadHTTPError struct {
+	StatusCode int
+	Temporary  bool
+	RetryAfter time.Duration
+	cause      error
+}
+
+func (e *MTCReadHTTPError) Error() string {
+	if e == nil {
+		return "MTC ACME read response is unavailable"
+	}
+	return fmt.Sprintf("MTC ACME read returned HTTP %d", e.StatusCode)
+}
+
+func (e *MTCReadHTTPError) Unwrap() error {
+	return e.cause
+}
+
+func (c *ACMEClient) mtcReadHTTPError(response *http.Response) error {
+	if response == nil {
+		return errors.New("MTC ACME read response is unavailable")
+	}
+	status := response.StatusCode
+	result := &MTCReadHTTPError{
+		StatusCode: status,
+		Temporary: status == http.StatusRequestTimeout ||
+			status == http.StatusTooManyRequests ||
+			status >= http.StatusInternalServerError,
+	}
+	if result.Temporary {
+		result.RetryAfter = mtcRetryAfter(response.Header.Get("Retry-After"), time.Now())
+	}
+	if response.Body != nil {
+		result.cause = c.readGenericACMEProblem(response)
+	}
+	return result
 }
 
 // FetchMTCOrder reads an order through signed POST-as-GET without following
-// redirects. The endpoint must be HTTPS on the directory origin; maxBytes
+// redirects. The endpoint must be HTTPS on an approved origin; maxBytes
 // bounds the JSON response before decoding. It does not create an account or
 // change the order state.
 func (c *ACMEClient) FetchMTCOrder(endpoint string, maxBytes int64) (*acme.Order, error) {
+	return c.FetchMTCOrderContext(context.Background(), endpoint, maxBytes)
+}
+
+// FetchMTCOrderContext reads an MTC order with caller-controlled cancellation.
+// A transport failure after the signed POST may leave the read result unknown;
+// it never makes the order itself invalid or authorizes an automatic retry.
+func (c *ACMEClient) FetchMTCOrderContext(ctx context.Context,
+	endpoint string, maxBytes int64,
+) (*acme.Order, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
+	}
 	if c == nil || c.dir == nil || maxBytes <= 0 || maxBytes >= math.MaxInt64 ||
-		!sameACMEOrigin(endpoint, c.dir.NewAccount) {
+		!c.validMTCResourceURL(endpoint) {
 		return nil, errors.New("invalid MTC ACME order endpoint or size limit")
 	}
-	response, err := c.postWithAccept(nil, endpoint, "application/json", withKid(c))
+	response, err := c.postWithAcceptContext(ctx, nil, endpoint,
+		"application/json", withKid(c))
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	return parseMTCOrderResponse(response, maxBytes)
+	if response.StatusCode >= http.StatusBadRequest {
+		return nil, c.mtcReadHTTPError(response)
+	}
+	order, err := parseMTCOrderResponse(response, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if c.strictResources {
+		if !validACMEOrderSnapshot(order) {
+			return nil, errors.New("invalid MTC ACME order response")
+		}
+	}
+	order.ID = endpoint
+	return order, nil
 }
 
-// FinalizeMTCOrder submits the signed CSR to a same-origin ACME URL without
+// FinalizeMTCOrder submits the signed CSR to an approved ACME URL without
 // following redirects. It does not wait for the deferred certificate.
 func (c *ACMEClient) FinalizeMTCOrder(endpoint string,
 	csr *x509.CertificateRequest,
 ) error {
 	if c == nil || c.dir == nil || csr == nil || len(csr.Raw) == 0 ||
-		!sameACMEOrigin(endpoint, c.dir.NewAccount) {
+		!c.validMTCResourceURL(endpoint) {
 		return errors.New("invalid MTC ACME finalize endpoint or CSR")
 	}
 	payload, err := json.Marshal(acmeAPI.FinalizeRequest{
@@ -78,8 +150,31 @@ func (c *ACMEClient) FinalizeMTCOrder(endpoint string,
 		return err
 	}
 	defer response.Body.Close()
+	if c.strictResources && response.StatusCode >= http.StatusBadRequest {
+		return c.readACMEMutationProblemResponse(response)
+	}
+	return validateMTCFinalizeResponse(response, c.strictResources)
+}
+
+func validateMTCFinalizeResponse(response *http.Response, strict bool) error {
+	if response == nil || response.Body == nil {
+		if strict {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
+		return errors.New("invalid MTC ACME finalize response")
+	}
 	if response.StatusCode != http.StatusOK {
+		if strict {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
 		return fmt.Errorf("MTC ACME finalize returned HTTP %d", response.StatusCode)
+	}
+	if strict {
+		var order acme.Order
+		if err := readStrictACMEJSON(response, &order); err != nil ||
+			!validACMEOrderSnapshot(&order) {
+			return &ACMEMutationOutcomeUncertainError{cause: err}
+		}
 	}
 	return nil
 }
@@ -87,10 +182,10 @@ func (c *ACMEClient) FinalizeMTCOrder(endpoint string,
 // RevokeMTCCertificate submits the exact DER supplied by the caller through
 // its existing ACME account. The caller validates the certificate before use;
 // the server owns revocation authorization. This method confines the JWS to
-// the directory origin and refuses redirects.
+// an approved origin and refuses redirects.
 func (c *ACMEClient) RevokeMTCCertificate(der []byte, reason *int) error {
 	if c == nil || c.dir == nil || len(der) == 0 ||
-		!sameACMEOrigin(c.dir.RevokeCert, c.dir.NewAccount) {
+		!c.validMTCResourceURL(c.dir.RevokeCert) {
 		return errors.New("invalid MTC ACME revocation endpoint or certificate")
 	}
 	payload, err := json.Marshal(struct {
@@ -106,7 +201,13 @@ func (c *ACMEClient) RevokeMTCCertificate(der []byte, reason *int) error {
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= http.StatusBadRequest {
+		return c.readACMEMutationProblemResponse(response)
+	}
 	if response.StatusCode != http.StatusOK {
+		if c.strictResources {
+			return &ACMEMutationOutcomeUncertainError{}
+		}
 		return fmt.Errorf("MTC ACME revocation returned HTTP %d", response.StatusCode)
 	}
 	return nil
@@ -117,21 +218,28 @@ func parseMTCOrderResponse(response *http.Response, maxBytes int64) (*acme.Order
 		maxBytes >= math.MaxInt64 {
 		return nil, errors.New("invalid MTC ACME order response")
 	}
-	if response.StatusCode != http.StatusOK ||
-		response.Header.Get("Content-Type") != "application/json" ||
+	mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || mediaErr != nil ||
+		len(response.Header.Values("Content-Type")) != 1 ||
+		mediaType != "application/json" ||
 		response.Header.Get("Content-Encoding") != "" ||
 		response.ContentLength > maxBytes {
 		return nil, fmt.Errorf("unexpected MTC ACME order response: HTTP %d",
 			response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
-	if err != nil || int64(len(body)) > maxBytes {
+	if err != nil {
+		return nil, &ACMEMutationOutcomeUncertainError{cause: err}
+	}
+	if int64(len(body)) > maxBytes {
 		return nil, errors.New("MTC ACME order response exceeds limit")
 	}
+	if !utf8.Valid(body) ||
+		rejectDuplicateACMEJSONFields(body, acmeOrderObject) != nil {
+		return nil, errors.New("invalid MTC ACME order response")
+	}
 	var order acme.Order
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	if err := decoder.Decode(&order); err != nil ||
-		decoder.Decode(new(any)) != io.EOF || order.Status == "" {
+	if err := json.Unmarshal(body, &order); err != nil || order.Status == "" {
 		return nil, errors.New("invalid MTC ACME order response")
 	}
 	return &order, nil
@@ -140,90 +248,124 @@ func parseMTCOrderResponse(response *http.Response, maxBytes int64) (*acme.Order
 // FetchMTCBundle makes an authenticated ACME POST-as-GET for a standalone or
 // landmark-relative certificate. maxBytes is a required bound on the encoded
 // response; callers derive it from their selected MTC trust policy. A pending
-// alternative has Pending set and a positive RetryAfter, with no certificate.
+// alternative has Pending set and no certificate. RetryAfter is zero when the
+// server omits the header or supplies an invalid value; the caller then uses
+// its configured polling interval.
 func (c *ACMEClient) FetchMTCBundle(endpoint string, maxBytes int64) (MTCBundle, error) {
+	return c.FetchMTCBundleContext(context.Background(), endpoint, maxBytes)
+}
+
+// FetchMTCBundleContext reads a standalone or relative representation with
+// caller-controlled cancellation. An interruption after POST is not a proof
+// that the representation is unavailable.
+func (c *ACMEClient) FetchMTCBundleContext(ctx context.Context,
+	endpoint string, maxBytes int64,
+) (MTCBundle, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return MTCBundle{}, err
+	}
 	if c == nil || c.dir == nil || maxBytes <= 0 || maxBytes >= math.MaxInt64 ||
-		!sameACMEOrigin(endpoint, c.dir.NewAccount) {
+		!c.validMTCResourceURL(endpoint) {
 		return MTCBundle{}, errors.New("invalid MTC ACME endpoint or size limit")
 	}
-	response, err := c.postWithAccept(nil, endpoint, mtcPropertiesMediaType, withKid(c))
+	response, err := c.postWithAcceptContext(ctx, nil, endpoint,
+		mtcPropertiesMediaType+", "+mtcPEMMediaType, withKid(c))
 	if err != nil {
 		return MTCBundle{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusBadRequest {
-		return MTCBundle{}, fmt.Errorf("MTC ACME request failed with HTTP %d",
-			response.StatusCode)
+		return MTCBundle{}, c.mtcReadHTTPError(response)
 	}
-	return parseMTCBundleResponse(response, maxBytes, c.dir.NewAccount)
+	return parseMTCBundleResponseWithPolicy(response, maxBytes, endpoint,
+		c.validMTCResourceURL)
 }
 
 func sameACMEOrigin(candidate, directoryEndpoint string) bool {
-	parsed, err := url.Parse(candidate)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
-		parsed.Path == "" {
-		return false
-	}
-	directory, err := url.Parse(directoryEndpoint)
-	return err == nil && directory.Scheme == "https" &&
-		strings.EqualFold(parsed.Host, directory.Host)
+	return validACMEResourceSyntax(candidate) &&
+		validateACMEResourceURL(directoryEndpoint, candidate) == nil
+}
+
+func (c *ACMEClient) validMTCResourceURL(candidate string) bool {
+	return c != nil && validACMEResourceSyntax(candidate) &&
+		c.validateResourceURL(candidate) == nil
 }
 
 func parseMTCBundleResponse(response *http.Response, maxBytes int64,
-	directoryEndpoint string,
+	certificateEndpoint string,
+) (MTCBundle, error) {
+	return parseMTCBundleResponseWithPolicy(response, maxBytes,
+		certificateEndpoint, func(candidate string) bool {
+			return sameACMEOrigin(candidate, certificateEndpoint)
+		})
+}
+
+func parseMTCBundleResponseWithPolicy(response *http.Response, maxBytes int64,
+	certificateEndpoint string, allowed func(string) bool,
 ) (MTCBundle, error) {
 	if response == nil || response.Body == nil || maxBytes <= 0 ||
-		maxBytes >= math.MaxInt64 {
+		maxBytes >= math.MaxInt64 || allowed == nil {
 		return MTCBundle{}, errors.New("invalid MTC ACME response")
 	}
 	if response.StatusCode == http.StatusAccepted {
-		seconds, err := strconv.ParseInt(response.Header.Get("Retry-After"), 10, 64)
-		if err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) ||
-			response.ContentLength > 0 {
+		if response.ContentLength > 0 {
 			return MTCBundle{}, errors.New("invalid pending MTC certificate response")
 		}
 		body, err := io.ReadAll(io.LimitReader(response.Body, 1))
-		if err != nil || len(body) != 0 {
+		if err != nil {
+			return MTCBundle{}, &ACMEMutationOutcomeUncertainError{cause: err}
+		}
+		if len(body) != 0 {
 			return MTCBundle{}, errors.New("pending MTC response contains a body")
 		}
-		return MTCBundle{Pending: true, RetryAfter: time.Duration(seconds) * time.Second}, nil
+		return MTCBundle{Pending: true,
+			RetryAfter: mtcRetryAfter(response.Header.Get("Retry-After"), time.Now())}, nil
 	}
-	if response.StatusCode != http.StatusOK ||
-		response.Header.Get("Content-Type") != mtcPropertiesMediaType ||
+	mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || mediaErr != nil ||
+		len(response.Header.Values("Content-Type")) != 1 ||
+		(mediaType != mtcPropertiesMediaType && mediaType != mtcPEMMediaType) ||
 		response.Header.Get("Content-Encoding") != "" ||
 		response.ContentLength > maxBytes {
 		return MTCBundle{}, errors.New("unexpected MTC certificate response")
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
-	if err != nil || int64(len(body)) > maxBytes {
+	if err != nil {
+		return MTCBundle{}, &ACMEMutationOutcomeUncertainError{cause: err}
+	}
+	if int64(len(body)) > maxBytes {
 		return MTCBundle{}, errors.New("MTC certificate response exceeds limit")
 	}
-	anchorID, groups, err := parseMTCPropertiesBundle(body)
+	anchorID, groups, err := parseMTCChainBundle(body, mediaType == mtcPropertiesMediaType)
 	if err != nil {
 		return MTCBundle{}, err
 	}
-	alternateURL, err := mtcAlternateURL(response.Header.Values("Link"),
-		directoryEndpoint)
-	if err != nil {
-		return MTCBundle{}, err
-	}
+	alternateURLs, err := mtcAlternateURLsWithPolicy(response.Header.Values("Link"),
+		certificateEndpoint, allowed)
+	// Optional links cannot invalidate an independently valid standalone
+	// representation. On a malformed Link, no alternate URL is returned.
 	return MTCBundle{PEM: body, AnchorID: anchorID, Groups: groups,
-		AlternateURL: alternateURL}, nil
+		AlternateURLs: alternateURLs, AlternateError: err}, nil
 }
 
-func parseMTCPropertiesBundle(body []byte) ([]byte, [][]byte, error) {
-	if !bytes.HasPrefix(body, []byte("-----BEGIN CERTIFICATE PROPERTIES-----")) {
+func parseMTCChainBundle(body []byte, requireProperties bool) ([]byte, [][]byte, error) {
+	var anchorID []byte
+	var groups [][]byte
+	rest := body
+	if bytes.HasPrefix(body, []byte("-----BEGIN CERTIFICATE PROPERTIES-----")) {
+		block, next := pem.Decode(body)
+		if block == nil || block.Type != "CERTIFICATE PROPERTIES" ||
+			len(block.Headers) != 0 {
+			return nil, nil, errors.New("invalid MTC certificate properties")
+		}
+		var err error
+		anchorID, groups, err = transport.DecodeCertificateProperties(block.Bytes)
+		if err != nil {
+			return nil, nil, errors.New("invalid MTC certificate properties")
+		}
+		rest = next
+	} else if requireProperties {
 		return nil, nil, errors.New("MTC certificate properties are missing")
-	}
-	block, rest := pem.Decode(body)
-	if block == nil || block.Type != "CERTIFICATE PROPERTIES" ||
-		len(block.Headers) != 0 {
-		return nil, nil, errors.New("invalid MTC certificate properties")
-	}
-	anchorID, groups, err := transport.DecodeCertificateProperties(block.Bytes)
-	if err != nil {
-		return nil, nil, errors.New("invalid MTC certificate properties")
 	}
 	certificates := 0
 	for len(rest) != 0 {
@@ -244,24 +386,160 @@ func parseMTCPropertiesBundle(body []byte) ([]byte, [][]byte, error) {
 	return anchorID, groups, nil
 }
 
-func mtcAlternateURL(values []string, directoryEndpoint string) (string, error) {
-	var alternative string
+func mtcAlternateURLs(values []string, certificateEndpoint string) ([]string, error) {
+	return mtcAlternateURLsWithPolicy(values, certificateEndpoint,
+		func(candidate string) bool {
+			return sameACMEOrigin(candidate, certificateEndpoint)
+		})
+}
+
+func mtcAlternateURLsWithPolicy(values []string, certificateEndpoint string,
+	allowed func(string) bool,
+) ([]string, error) {
+	base, err := url.Parse(certificateEndpoint)
+	if err != nil || allowed == nil ||
+		!sameACMEOrigin(certificateEndpoint, certificateEndpoint) ||
+		!allowed(certificateEndpoint) {
+		return nil, errors.New("invalid MTC certificate URL")
+	}
+	var alternatives []string
+	var totalBytes, count int
 	for _, value := range values {
-		for _, field := range strings.Split(value, ",") {
-			field = strings.TrimSpace(field)
-			if !strings.HasSuffix(field, `;rel="acme-optional-alternate"`) {
+		totalBytes += len(value)
+		if totalBytes > maxGenericACMELinkBytes {
+			return nil, errors.New("MTC Link header is too large")
+		}
+		links, err := splitACMELinkHeader(value)
+		if err != nil {
+			return nil, err
+		}
+		for _, link := range links {
+			count++
+			if count > maxGenericACMELinks {
+				return nil, errors.New("too many MTC links")
+			}
+			target, relations, err := parseACMELink(link)
+			if err != nil {
+				return nil, err
+			}
+			isAlternate, err := hasMTCAlternateRelation(relations)
+			if err != nil {
+				return nil, err
+			}
+			if !isAlternate {
 				continue
 			}
-			field = strings.TrimSuffix(field, `;rel="acme-optional-alternate"`)
-			if len(field) < 3 || field[0] != '<' || field[len(field)-1] != '>' ||
-				alternative != "" {
-				return "", errors.New("invalid MTC alternative link")
+			applies, err := mtcLinkAppliesToCertificate(link, base,
+				certificateEndpoint)
+			if err != nil {
+				return nil, err
 			}
-			alternative = field[1 : len(field)-1]
-			if !sameACMEOrigin(alternative, directoryEndpoint) {
-				return "", fmt.Errorf("MTC alternative is outside ACME origin")
+			if !applies {
+				continue
 			}
+			if len(target) > maxGenericACMEURLBytes || hasACMEControlByte(target) ||
+				strings.ContainsAny(target, " \\<>\"#") {
+				return nil, errors.New("invalid MTC alternative URL")
+			}
+			reference, err := url.Parse(target)
+			if err != nil {
+				return nil, errors.New("invalid MTC alternative URL")
+			}
+			alternative := target
+			if !reference.IsAbs() {
+				alternative = base.ResolveReference(reference).String()
+			}
+			if !validACMEResourceSyntax(alternative) || !allowed(alternative) ||
+				len(alternative) > maxGenericACMEURLBytes || alternative == certificateEndpoint {
+				return nil, errors.New("MTC alternative is outside ACME origin or invalid")
+			}
+			for _, existing := range alternatives {
+				if existing == alternative {
+					return nil, errors.New("duplicate MTC alternative link")
+				}
+			}
+			alternatives = append(alternatives, alternative)
 		}
 	}
-	return alternative, nil
+	return alternatives, nil
+}
+
+func hasMTCAlternateRelation(relations string) (bool, error) {
+	relationTypes, err := parseACMELinkRelations(relations)
+	if err != nil {
+		return false, err
+	}
+	for _, relation := range relationTypes {
+		if strings.EqualFold(relation, acme.MTCOptionalAlternateRelation) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func mtcLinkAppliesToCertificate(link string, base *url.URL,
+	certificateEndpoint string,
+) (bool, error) {
+	closeIndex := strings.IndexByte(link, '>')
+	if closeIndex < 0 {
+		return false, errors.New("invalid MTC Link")
+	}
+	remainder := strings.TrimSpace(link[closeIndex+1:])
+	if remainder == "" {
+		return true, nil
+	}
+	parameters, err := splitACMELinkParameters(remainder[1:])
+	if err != nil {
+		return false, err
+	}
+	var anchorFound bool
+	var anchor string
+	for _, parameter := range parameters {
+		name, rawValue, ok := strings.Cut(strings.TrimSpace(parameter), "=")
+		name = strings.TrimSpace(name)
+		if !ok || !strings.EqualFold(name, "anchor") {
+			continue
+		}
+		if anchorFound {
+			return false, errors.New("ambiguous MTC Link anchor")
+		}
+		anchorFound = true
+		rawValue = strings.TrimSpace(rawValue)
+		if strings.HasPrefix(rawValue, `"`) {
+			rawValue, err = unquoteACMELinkValue(rawValue)
+			if err != nil {
+				return false, err
+			}
+		}
+		if len(rawValue) > maxGenericACMEURLBytes ||
+			hasACMEControlByte(rawValue) || strings.ContainsAny(rawValue, " \\<>\"#") {
+			return false, errors.New("invalid MTC Link anchor")
+		}
+		parsed, err := url.Parse(rawValue)
+		if err != nil {
+			return false, errors.New("invalid MTC Link anchor")
+		}
+		anchor = rawValue
+		if !parsed.IsAbs() {
+			anchor = base.ResolveReference(parsed).String()
+		}
+	}
+	return !anchorFound || anchor == certificateEndpoint, nil
+}
+
+func mtcRetryAfter(value string, now time.Time) time.Duration {
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		if seconds == 0 || seconds > math.MaxInt64/uint64(time.Second) {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	date, err := http.ParseTime(value)
+	if err != nil || !date.After(now) {
+		return 0
+	}
+	return date.Sub(now)
 }

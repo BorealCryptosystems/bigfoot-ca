@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"net"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
@@ -37,7 +36,14 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	if o.Status == StatusValid {
 		return nil
 	}
-	if o.Status != StatusReady || !time.Now().Before(o.ExpiresAt) {
+	if o.Status != StatusReady {
+		return NewError(ErrorOrderNotReadyType, "ML-KEM PoP order is not ready")
+	}
+	now, err := acmeDecisionNow(ctx, db)
+	if err != nil {
+		return WrapErrorISE(err, "error reading ACME decision clock")
+	}
+	if !now.Before(o.ExpiresAt) {
 		return NewError(ErrorOrderNotReadyType, "ML-KEM PoP order is not ready")
 	}
 	subject, err := mlkem.ParseSPKI(o.PoP.SubjectSPKI)
@@ -105,6 +111,9 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 		return WrapErrorISE(err, "error preparing ML-KEM certificate template")
 	}
 	signOptions = append(signOptions, templateOption)
+	if err := checkOrderCAA(ctx, o.Identifiers, p); err != nil {
+		return err
+	}
 	options := provisioner.SignOptions{
 		NotBefore: provisioner.NewTimeDuration(o.NotBefore),
 		NotAfter:  provisioner.NewTimeDuration(o.NotAfter),
@@ -115,9 +124,10 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	}
 	defer store.EndPoPFinalizer(o.ID, finalizerToken)
 	reservedOrder := false
+	claimConfirmed := false
 	stageAttempted := false
 	abortReserved := func(original error) error {
-		if !reservedOrder || stageAttempted {
+		if !reservedOrder || claimConfirmed || stageAttempted {
 			return original
 		}
 		if abortErr := store.AbortPoPOrder(context.WithoutCancel(ctx), o.AccountID,
@@ -140,6 +150,13 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 			reserved.PoP.Profile != o.PoP.Profile {
 			return NewErrorISE("reserved PoP subject key changed")
 		}
+		// The authority invokes the signer immediately after this callback.
+		// A separate durable claim rechecks the account after reservation.
+		if err := store.ClaimPoPSigning(ctx, o.AccountID,
+			o.ProvisionerID, o.ID, finalizerToken); err != nil {
+			return err
+		}
+		claimConfirmed = true
 		return nil
 	}
 	beforeStore := func(ctx context.Context, chain []*x509.Certificate) error {

@@ -15,6 +15,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -60,6 +61,9 @@ func Open(path, origin string, maxReservations uint64) (*Store, error) {
 			return err
 		}
 		if _, err := tx.CreateBucketIfNotExists(reservationsBucket); err != nil {
+			return err
+		}
+		if err := effect.Init(tx); err != nil {
 			return err
 		}
 		if old := meta.Get(originKey); old != nil {
@@ -121,6 +125,12 @@ func decode(origin string, data []byte) (checkpoint.Candidate, bool, error) {
 // uncertain response is resolved by Lookup with the same ID; neither timeout
 // nor saturation frees a reserved checkpoint for a different branch.
 func (s *Store) Reserve(id [32]byte, candidate checkpoint.Candidate, proof []merkle.Hash) (Reservation, error) {
+	return s.reserve(id, candidate, proof, false)
+}
+
+func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
+	proof []merkle.Hash, fenced bool,
+) (Reservation, error) {
 	if s == nil || s.db == nil || id == [32]byte{} || candidate.Origin != s.origin ||
 		candidate.Validate() != nil {
 		return Reservation{}, checkpoint.ErrInvalid
@@ -132,6 +142,9 @@ func (s *Store) Reserve(id [32]byte, candidate checkpoint.Candidate, proof []mer
 	var result Reservation
 	err = s.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
+		if !guardModeAllows(meta, fenced) {
+			return ErrConflict
+		}
 		reservations := tx.Bucket(reservationsBucket)
 		if old := reservations.Get(id[:]); old != nil {
 			stored, confirmed, err := decode(s.origin, old)
@@ -223,11 +236,18 @@ func (s *Store) Lookup(id [32]byte) (Reservation, bool, error) {
 // Confirm marks the exact latest reservation complete after the required CA
 // and mirror results have been durably observed. It never deletes history.
 func (s *Store) Confirm(id [32]byte) error {
+	return s.confirm(id, false)
+}
+
+func (s *Store) confirm(id [32]byte, fenced bool) error {
 	if s == nil || s.db == nil || id == [32]byte{} {
 		return checkpoint.ErrInvalid
 	}
 	return s.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
+		if !guardModeAllows(meta, fenced) {
+			return ErrConflict
+		}
 		if !bytes.Equal(meta.Get(latestKey), id[:]) {
 			return ErrConflict
 		}

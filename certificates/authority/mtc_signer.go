@@ -11,6 +11,8 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/pkcs11"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/uri"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
@@ -36,5 +38,33 @@ func (a *Authority) LoadMTCCosigner(keyPEM []byte,
 		&kmsapi.CreateSignerRequest{
 			SigningKeyPEM: keyPEM,
 			Password:      a.password,
+		}, public)
+}
+
+// LoadMTCCosignerFromKMS binds a token-held ML-DSA-44 key to the public key
+// pinned by the MTC trust policy. The URI is interpreted by the configured
+// key manager; no private key bytes are exported or persisted by this method.
+func (a *Authority) LoadMTCCosignerFromKMS(keyURI string,
+	public *mldsa.PublicKey,
+) (crypto.Signer, error) {
+	if a == nil || keyURI == "" || public == nil ||
+		public.Parameters().String() != "ML-DSA-44" {
+		return nil, errors.New("MTC cosigner URI and ML-DSA-44 public key are required")
+	}
+	parsed, err := uri.ParseWithScheme("pkcs11", keyURI)
+	if err != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		parsed.Host != "" || parsed.Path != "" || len(parsed.Values) != 2 ||
+		len(parsed.Values["id"]) != 1 || len(parsed.Values["object"]) != 1 ||
+		len(parsed.GetEncoded("id")) == 0 || parsed.Get("object") == "" {
+		return nil, errors.New("MTC PKCS #11 cosigner URI requires only one ID and one object label")
+	}
+	manager, _ := issuerUnderlyingManager(a.keyManager)
+	if _, ok := manager.(*pkcs11.PKCS11); !ok {
+		return nil, errors.New("MTC PKCS#11 cosigner requires a PKCS#11 key manager")
+	}
+	return kms.CreateSignerForPublicKey(manager,
+		&kmsapi.CreateSignerRequest{
+			SigningKey:       keyURI,
+			SignatureProfile: "ML-DSA-44",
 		}, public)
 }

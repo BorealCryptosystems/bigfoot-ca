@@ -6,15 +6,16 @@
 package truststate
 
 import (
+	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
-	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -22,13 +23,6 @@ import (
 var ErrState = errors.New("mtc trust: state unavailable or inconsistent")
 var ErrRollback = errors.New("mtc trust: update would roll back trust")
 var ErrLimit = errors.New("mtc trust: configuration too large")
-
-var stateBucket = []byte("state")
-var identityKey = []byte("identity")
-var versionKey = []byte("version")
-var digestKey = []byte("digest")
-var payloadKey = []byte("payload")
-var checkpointKey = []byte("checkpoint")
 
 // Checkpoint is the last cosigned tree state admitted by this relying party.
 type Checkpoint struct {
@@ -48,13 +42,12 @@ type Snapshot struct {
 // It is called before any high-water transition. A nil validator is refused.
 type Validator func([]byte) error
 
-// Store owns two bbolt files in distinct restoration domains. Restoring or
-// deleting only one file makes Snapshot fail closed. It performs no network
-// access and creates no background process.
+// Store uses two restoration domains with one nosql driver type. Restoring or
+// deleting only one domain makes Snapshot fail closed.
 type Store struct {
 	mu       sync.Mutex
-	config   *bbolt.DB
-	anchor   *bbolt.DB
+	config   domain
+	anchor   domain
 	identity string
 	maxBytes int
 }
@@ -78,9 +71,9 @@ func fileExists(path string) (bool, error) {
 	return false, err
 }
 
-// Open refuses a partial first boot or a missing restoration domain. The
-// caller supplies an identity bound to CA ID and log number, and keeps this
-// store open for the validator lifetime. Files are mode 0600 on Unix.
+// Open uses the existing nosql bbolt driver for two local files. It refuses
+// partial first boot or a missing restoration domain. Files are mode 0600 on
+// Unix; the caller keeps the store open for the validator lifetime.
 func Open(configPath, anchorPath, identity string, maxBytes int) (*Store, error) {
 	configAbs, err := filepath.Abs(configPath)
 	if err != nil {
@@ -90,7 +83,9 @@ func Open(configPath, anchorPath, identity string, maxBytes int) (*Store, error)
 	if err != nil {
 		return nil, err
 	}
-	if configAbs == anchorAbs || identity == "" || maxBytes <= 0 {
+	if configAbs == anchorAbs || len(identity) == 0 ||
+		len(identity) > 255 || maxBytes <= 0 ||
+		maxBytes > database.MaxBoundedGetValueBytes-40 {
 		return nil, ErrState
 	}
 	configExists, err := fileExists(configAbs)
@@ -104,42 +99,106 @@ func Open(configPath, anchorPath, identity string, maxBytes int) (*Store, error)
 	if configExists != anchorExists {
 		return nil, ErrState
 	}
-	config, err := bbolt.Open(configAbs, 0600, &bbolt.Options{Timeout: time.Second})
+	config, err := nosql.New(nosql.BBoltDriver, configAbs)
 	if err != nil {
 		return nil, err
 	}
-	anchor, err := bbolt.Open(anchorAbs, 0600, &bbolt.Options{Timeout: time.Second})
+	anchor, err := nosql.New(nosql.BBoltDriver, anchorAbs)
 	if err != nil {
 		_ = config.Close()
 		return nil, err
 	}
-	store := &Store{config: config, anchor: anchor, identity: identity,
-		maxBytes: maxBytes}
-	if err := store.initialize(configExists); err != nil {
-		_ = store.Close()
+	store, err := openDatabases(config, anchor, identity, maxBytes,
+		true, &configExists)
+	if err != nil {
+		_ = anchor.Close()
+		_ = config.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// OpenWithDatabases borrows two already opened nosql stores of the same
+// configured driver type. The trust table must already exist in both stores;
+// this call performs no schema migration. Their owner closes them after
+// Store.Close and configures independent backup and restoration domains.
+func OpenWithDatabases(config, anchor database.DB, identity string,
+	maxBytes int,
+) (*Store, error) {
+	return openDatabases(config, anchor, identity, maxBytes,
+		false, nil)
+}
+
+// OpenOwnedWithDatabases transfers closure of two pre-opened nosql handles to
+// the Store on success. On failure the caller still owns and closes both
+// handles. The trust table must exist in each independent restoration domain.
+func OpenOwnedWithDatabases(config, anchor database.DB, identity string,
+	maxBytes int,
+) (*Store, error) {
+	return openDatabases(config, anchor, identity, maxBytes,
+		true, nil)
+}
+
+func openDatabases(config, anchor database.DB, identity string,
+	maxBytes int, owned bool, expectedExisting *bool,
+) (*Store, error) {
+	if config == nil || anchor == nil || len(identity) == 0 ||
+		len(identity) > 255 ||
+		maxBytes <= 0 ||
+		maxBytes > database.MaxBoundedGetValueBytes-40 {
+		return nil, ErrState
+	}
+	configValue := reflect.ValueOf(config)
+	anchorValue := reflect.ValueOf(anchor)
+	if configValue.Kind() != reflect.Pointer ||
+		anchorValue.Kind() != reflect.Pointer ||
+		configValue.IsNil() || anchorValue.IsNil() ||
+		configValue.Type() != anchorValue.Type() ||
+		configValue.Pointer() == anchorValue.Pointer() {
+		return nil, ErrState
+	}
+	createTable := expectedExisting != nil && !*expectedExisting
+	configDomain, err := newNoSQLDomain(config, maxBytes,
+		owned, createTable)
+	if err != nil {
+		return nil, err
+	}
+	anchorDomain, err := newNoSQLDomain(anchor, maxBytes,
+		owned, createTable)
+	if err != nil {
+		return nil, err
+	}
+	configIdentity, configFound, err := configDomain.read(trustIdentityKey, 255)
+	if err != nil {
+		return nil, err
+	}
+	anchorIdentity, anchorFound, err := anchorDomain.read(trustIdentityKey, 255)
+	if err != nil || configFound != anchorFound ||
+		expectedExisting != nil && configFound != *expectedExisting {
+		return nil, ErrState
+	}
+	if configFound && (!bytes.Equal(configIdentity, []byte(identity)) ||
+		!bytes.Equal(anchorIdentity, []byte(identity))) {
+		return nil, ErrState
+	}
+	store := &Store{config: configDomain, anchor: anchorDomain,
+		identity: identity, maxBytes: maxBytes}
+	if err := store.initialize(configFound); err != nil {
 		return nil, err
 	}
 	return store, nil
 }
 
 func (s *Store) initialize(existing bool) error {
-	for _, db := range []*bbolt.DB{s.config, s.anchor} {
-		if err := db.Update(func(tx *bbolt.Tx) error {
-			bucket, err := tx.CreateBucketIfNotExists(stateBucket)
-			if err != nil {
-				return err
-			}
-			if prior := bucket.Get(identityKey); prior != nil {
-				if string(prior) != s.identity {
-					return ErrState
-				}
-				return nil
-			}
-			if existing {
-				return ErrState
-			}
-			return bucket.Put(identityKey, []byte(s.identity))
-		}); err != nil {
+	for _, current := range []struct {
+		store domain
+		role  string
+	}{
+		{store: s.config, role: "configuration"},
+		{store: s.anchor, role: "anchor"},
+	} {
+		if err := current.store.initialize(s.identity, current.role,
+			existing); err != nil {
 			return err
 		}
 	}
@@ -164,73 +223,6 @@ func (s *Store) Close() error {
 		s.anchor = nil
 	}
 	return first
-}
-
-func readRecord(db *bbolt.DB, maxBytes int, payload bool) (Snapshot, bool, error) {
-	var snapshot Snapshot
-	var found bool
-	err := db.View(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(stateBucket)
-		version := bucket.Get(versionKey)
-		if version == nil {
-			if bucket.Get(digestKey) != nil || bucket.Get(payloadKey) != nil {
-				return ErrState
-			}
-			return nil
-		}
-		if len(version) != 8 || len(bucket.Get(digestKey)) != 32 {
-			return ErrState
-		}
-		snapshot.Version = binary.BigEndian.Uint64(version)
-		copy(snapshot.Digest[:], bucket.Get(digestKey))
-		if snapshot.Version == 0 {
-			return ErrState
-		}
-		if payload {
-			data := bucket.Get(payloadKey)
-			if len(data) == 0 || len(data) > maxBytes ||
-				sha256.Sum256(data) != snapshot.Digest {
-				return ErrState
-			}
-			snapshot.Payload = append([]byte(nil), data...)
-		} else if bucket.Get(payloadKey) != nil {
-			return ErrState
-		}
-		found = true
-		return nil
-	})
-	return snapshot, found, err
-}
-
-func readCheckpoint(db *bbolt.DB) (Checkpoint, bool, error) {
-	var result Checkpoint
-	var found bool
-	err := db.View(func(tx *bbolt.Tx) error {
-		data := tx.Bucket(stateBucket).Get(checkpointKey)
-		if data == nil {
-			return nil
-		}
-		if len(data) != 40 {
-			return ErrState
-		}
-		result.Size = binary.BigEndian.Uint64(data[:8])
-		copy(result.Root[:], data[8:])
-		if result.Size == 0 || result.Size > merkle.MaxTreeSize {
-			return ErrState
-		}
-		found = true
-		return nil
-	})
-	return result, found, err
-}
-
-func writeCheckpoint(db *bbolt.DB, value Checkpoint) error {
-	var data [40]byte
-	binary.BigEndian.PutUint64(data[:8], value.Size)
-	copy(data[8:], value.Root[:])
-	return db.Update(func(tx *bbolt.Tx) error {
-		return tx.Bucket(stateBucket).Put(checkpointKey, data[:])
-	})
 }
 
 func (s *Store) consistentCheckpoint() (Checkpoint, bool, error) {
@@ -316,32 +308,14 @@ func (s *Store) AdvanceCheckpoint(next Checkpoint,
 		return ErrState
 	}
 	if !highFound || high != next {
-		if err := writeCheckpoint(s.anchor, next); err != nil {
+		if err := writeCheckpoint(s.anchor, high, highFound, next); err != nil {
 			return err
 		}
 	}
 	if previousFound && previous == next {
 		return nil
 	}
-	return writeCheckpoint(s.config, next)
-}
-
-func writeRecord(db *bbolt.DB, value Snapshot, payload bool) error {
-	return db.Update(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(stateBucket)
-		var version [8]byte
-		binary.BigEndian.PutUint64(version[:], value.Version)
-		if err := bucket.Put(versionKey, version[:]); err != nil {
-			return err
-		}
-		if err := bucket.Put(digestKey, value.Digest[:]); err != nil {
-			return err
-		}
-		if payload {
-			return bucket.Put(payloadKey, value.Payload)
-		}
-		return nil
-	})
+	return writeCheckpoint(s.config, previous, previousFound, next)
 }
 
 // Snapshot returns only when the independent high-water record and exact
@@ -398,10 +372,11 @@ func (s *Store) Bootstrap(version uint64, expected [32]byte,
 	}
 	value := Snapshot{Version: version, Digest: expected,
 		Payload: append([]byte(nil), config...)}
-	if err := writeRecord(s.anchor, value, false); err != nil {
+	if err := writeRecordExpected(s.anchor, Snapshot{}, false,
+		value, false); err != nil {
 		return err
 	}
-	return writeRecord(s.config, value, true)
+	return writeRecordExpected(s.config, Snapshot{}, false, value, true)
 }
 
 // ApplyAuthenticated accepts bytes only after an independently authenticated
@@ -444,9 +419,10 @@ func (s *Store) ApplyAuthenticated(version uint64, config []byte,
 	value := Snapshot{Version: version, Digest: digest,
 		Payload: append([]byte(nil), config...)}
 	if version > anchor.Version {
-		if err := writeRecord(s.anchor, value, false); err != nil {
+		if err := writeRecordExpected(s.anchor, anchor, found,
+			value, false); err != nil {
 			return err
 		}
 	}
-	return writeRecord(s.config, value, true)
+	return writeRecordExpected(s.config, prior, priorFound, value, true)
 }

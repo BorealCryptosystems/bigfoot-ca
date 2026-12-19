@@ -477,29 +477,24 @@ func wireOIDC01Validate(ctx context.Context, ch *Challenge, db WireDB, jwk *jose
 	if err != nil {
 		return storeError(ctx, db, ch, true, WrapError(ErrorRejectedIdentifierType, err, "claims in OIDC ID token don't match"))
 	}
-
-	// Update and store the challenge.
-	ch.Status = StatusValid
-	ch.Error = nil
-	ch.ValidatedAt = clock.Now().Format(time.RFC3339)
-
-	if err = db.UpdateChallenge(ctx, ch); err != nil {
-		return WrapErrorISE(err, "error updating challenge")
-	}
-
-	orders, err := db.GetAllOrdersByAccountID(ctx, ch.AccountID)
+	orderID, err := resolveWireChallengeOrder(ctx, ch, db, prov.GetID())
 	if err != nil {
-		return WrapErrorISE(err, "could not retrieve current order by account id")
-	}
-	if len(orders) == 0 {
-		return NewErrorISE("there are not enough orders for this account for this custom OIDC challenge")
+		return err
 	}
 
-	order := orders[len(orders)-1]
-	if err := db.CreateOidcToken(ctx, order, transformedIDToken); err != nil {
-		return WrapErrorISE(err, "failed storing OIDC id token")
+	completer, ok := db.(WireChallengeCompleter)
+	if !ok {
+		return NewErrorISE("Wire challenge completion is unavailable")
 	}
-
+	validated := *ch
+	validated.Status = StatusValid
+	validated.Error = nil
+	validated.ValidatedAt = clock.Now().Format(time.RFC3339)
+	if err := completer.CompleteWireChallenge(ctx, &validated,
+		prov.GetID(), orderID, transformedIDToken); err != nil {
+		return WrapErrorISE(err, "failed completing Wire OIDC challenge")
+	}
+	*ch = validated
 	return nil
 }
 
@@ -591,30 +586,44 @@ func wireDPOP01Validate(ctx context.Context, ch *Challenge, db WireDB, accountJW
 		return storeError(ctx, db, ch, true, WrapError(ErrorRejectedIdentifierType, err,
 			"failed validating Wire access token"))
 	}
-
-	// Update and store the challenge.
-	ch.Status = StatusValid
-	ch.Error = nil
-	ch.ValidatedAt = clock.Now().Format(time.RFC3339)
-
-	if err = db.UpdateChallenge(ctx, ch); err != nil {
-		return WrapErrorISE(err, "error updating challenge")
-	}
-
-	orders, err := db.GetAllOrdersByAccountID(ctx, ch.AccountID)
+	orderID, err := resolveWireChallengeOrder(ctx, ch, db, prov.GetID())
 	if err != nil {
-		return WrapErrorISE(err, "could not find current order by account id")
-	}
-	if len(orders) == 0 {
-		return NewErrorISE("there are not enough orders for this account for this custom OIDC challenge")
+		return err
 	}
 
-	order := orders[len(orders)-1]
-	if err := db.CreateDpopToken(ctx, order, map[string]any(*dpop)); err != nil {
-		return WrapErrorISE(err, "failed storing DPoP token")
+	completer, ok := db.(WireChallengeCompleter)
+	if !ok {
+		return NewErrorISE("Wire challenge completion is unavailable")
 	}
-
+	validated := *ch
+	validated.Status = StatusValid
+	validated.Error = nil
+	validated.ValidatedAt = clock.Now().Format(time.RFC3339)
+	if err := completer.CompleteWireChallenge(ctx, &validated,
+		prov.GetID(), orderID, map[string]any(*dpop)); err != nil {
+		return WrapErrorISE(err, "failed completing Wire DPoP challenge")
+	}
+	*ch = validated
 	return nil
+}
+
+func resolveWireChallengeOrder(ctx context.Context, challenge *Challenge,
+	db WireDB, provisionerID string,
+) (string, error) {
+	resolver, ok := db.(WireAuthorizationOrderResolver)
+	if !ok || challenge == nil || challenge.AuthorizationID == "" ||
+		challenge.ID == "" || challenge.AccountID == "" || provisionerID == "" {
+		return "", NewErrorISE("Wire authorization order binding is unavailable")
+	}
+	orderID, err := resolver.ResolveOrderByAuthorization(ctx,
+		challenge.AuthorizationID, challenge.ID, challenge.AccountID, provisionerID)
+	if err != nil {
+		return "", WrapErrorISE(err, "could not resolve Wire challenge order")
+	}
+	if orderID == "" {
+		return "", NewErrorISE("Wire challenge has no bound order")
+	}
+	return orderID, nil
 }
 
 type wireCnf struct {

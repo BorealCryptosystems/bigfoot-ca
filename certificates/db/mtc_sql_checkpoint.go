@@ -1,0 +1,244 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package db
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+	"github.com/smallstep/nosql/database"
+)
+
+// Keep the durable key so an older v2 row is rejected, not silently skipped.
+const MTCSQLConfirmedCheckpointKey = "mtc-sql-confirmed-checkpoint-v2"
+const MaxMTCSQLCheckpointRowBytes = 4096
+
+var ErrMTCSQLCheckpointConflict = errors.New("MTC SQL checkpoint conflicts with durable state")
+var ErrMTCSQLCheckpointUncertain = errors.New("MTC SQL checkpoint commit is uncertain")
+
+var mtcSQLAuthorityRoleKey = []byte("authority")
+
+type mtcSQLCheckpointRole struct {
+	Version          int    `json:"version"`
+	Role             string `json:"role"`
+	CAID             []byte `json:"caId,omitempty"`
+	MirrorID         []byte `json:"mirrorId,omitempty"`
+	CAPublicHash     []byte `json:"caPublicHash,omitempty"`
+	MirrorPublicHash []byte `json:"mirrorPublicHash,omitempty"`
+	LogNumber        uint16 `json:"logNumber,omitempty"`
+	Origin           string `json:"origin,omitempty"`
+	ProvisionerID    string `json:"provisionerId,omitempty"`
+	JournalPath      string `json:"journalPath,omitempty"`
+	ViewPath         string `json:"viewPath,omitempty"`
+	ViewDatabase     string `json:"viewDatabase,omitempty"`
+}
+
+// MTCSQLConfirmedCheckpoint is a CAS-controlled fact about a cosigned tree.
+// It is not a publication marker: a public snapshot needs its own claim and
+// independent comparison with the journal, Guard and Mirror.
+type MTCSQLConfirmedCheckpoint struct {
+	Version               int         `json:"version"`
+	Origin                string      `json:"origin"`
+	CandidateID           [32]byte    `json:"candidateId"`
+	Size                  uint64      `json:"size"`
+	Root                  merkle.Hash `json:"root"`
+	PreviousSize          uint64      `json:"previousSize"`
+	PreviousRoot          merkle.Hash `json:"previousRoot"`
+	CASignatureDigest     [32]byte    `json:"caSignatureDigest"`
+	MirrorSignatureDigest [32]byte    `json:"mirrorSignatureDigest"`
+	EffectIDs             [6][32]byte `json:"effectIds"`
+}
+
+func (record MTCSQLConfirmedCheckpoint) candidate() checkpoint.Candidate {
+	return checkpoint.Candidate{
+		State: checkpoint.State{
+			Origin: record.Origin, Size: record.Size, Root: record.Root,
+		},
+		PreviousSize: record.PreviousSize,
+		PreviousRoot: record.PreviousRoot,
+	}
+}
+
+func (record MTCSQLConfirmedCheckpoint) valid() bool {
+	if record.Version != 3 || record.CandidateID == [32]byte{} ||
+		record.CASignatureDigest == [32]byte{} ||
+		record.MirrorSignatureDigest == [32]byte{} {
+		return false
+	}
+	candidate := record.candidate()
+	id, err := candidate.ID()
+	if err != nil || id != record.CandidateID {
+		return false
+	}
+	seen := make(map[[32]byte]struct{}, len(record.EffectIDs))
+	for _, effectID := range record.EffectIDs {
+		if effectID == [32]byte{} {
+			return false
+		}
+		if _, duplicate := seen[effectID]; duplicate {
+			return false
+		}
+		seen[effectID] = struct{}{}
+	}
+	return true
+}
+
+func readMTCSQLConfirmedCheckpoint(db *DB, bucket []byte) (
+	MTCSQLConfirmedCheckpoint, []byte, bool, error,
+) {
+	wire, err := db.GetBounded(bucket,
+		[]byte(MTCSQLConfirmedCheckpointKey), MaxMTCSQLCheckpointRowBytes)
+	if database.IsErrNotFound(err) {
+		return MTCSQLConfirmedCheckpoint{}, nil, false, nil
+	}
+	if err != nil {
+		return MTCSQLConfirmedCheckpoint{}, nil, false, err
+	}
+	var record MTCSQLConfirmedCheckpoint
+	if json.Unmarshal(wire, &record) != nil || !record.valid() {
+		return MTCSQLConfirmedCheckpoint{}, nil, false,
+			ErrMTCSQLCheckpointConflict
+	}
+	canonical, err := json.Marshal(record)
+	if err != nil || !bytes.Equal(canonical, wire) {
+		return MTCSQLConfirmedCheckpoint{}, nil, false,
+			ErrMTCSQLCheckpointConflict
+	}
+	return record, wire, true, nil
+}
+
+// ReadMTCSQLConfirmedCheckpoint provides a bounded, validated snapshot for
+// promotion checks. A caller must verify the exact signatures and immutable
+// source snapshot again; this row alone does not authorize publication.
+func (db *DB) ReadMTCSQLConfirmedCheckpoint(bucket []byte) (
+	MTCSQLConfirmedCheckpoint, bool, error,
+) {
+	if db == nil || db.DB == nil || len(bucket) == 0 || len(bucket) > 255 {
+		return MTCSQLConfirmedCheckpoint{}, false, effect.ErrInvalid
+	}
+	record, _, found, err := readMTCSQLConfirmedCheckpoint(db, bucket)
+	return record, found, err
+}
+
+// ConfirmMTCSQLCheckpointCAS writes only a caller-verified checkpoint whose
+// six exact completed effect rows and durable authority role still match in
+// one fenced SQL transaction. It cannot grant a new effect or signature.
+// A caller must verify the independent journal, Guard, CA view and Mirror
+// before invoking it. An uncertain COMMIT is never converted to success by
+// readback, even if the row appears to have been persisted.
+func (db *DB) ConfirmMTCSQLCheckpointCAS(bucket, roleWire []byte,
+	record MTCSQLConfirmedCheckpoint,
+	claims [6]effect.Claim, results [6][]byte,
+) error {
+	if db == nil || db.DB == nil || !db.SQLSchemaValidationOnly() ||
+		len(bucket) == 0 || len(bucket) > 255 ||
+		len(roleWire) == 0 || len(roleWire) > 4096 ||
+		!record.valid() {
+		return effect.ErrInvalid
+	}
+	var role mtcSQLCheckpointRole
+	if json.Unmarshal(roleWire, &role) != nil || role.Version != 3 ||
+		role.Role != "mtc" || len(role.CAID) == 0 ||
+		len(role.MirrorID) == 0 || bytes.Equal(role.CAID, role.MirrorID) ||
+		role.ViewDatabase == "" || role.JournalPath != "" ||
+		role.ViewPath != "" ||
+		role.LogNumber == 0 || role.Origin != record.Origin ||
+		len(role.CAPublicHash) != 32 ||
+		len(role.MirrorPublicHash) != 32 ||
+		bytes.Equal(role.CAPublicHash, role.MirrorPublicHash) {
+		return ErrMTCSQLCheckpointConflict
+	}
+	canonicalRole, err := json.Marshal(role)
+	if err != nil || !bytes.Equal(canonicalRole, roleWire) {
+		return ErrMTCSQLCheckpointConflict
+	}
+	origin, err := certificate.LogOrigin(role.CAID, role.LogNumber)
+	if err != nil || origin != record.Origin {
+		return ErrMTCSQLCheckpointConflict
+	}
+	fence := db.authorityFence.Load()
+	if fence == nil || !bytes.Equal(bucket, fence.bucket) {
+		return ErrMTCSQLCheckpointConflict
+	}
+	var owner struct {
+		Generation uint64 `json:"generation"`
+	}
+	if json.Unmarshal(fence.expected, &owner) != nil ||
+		owner.Generation == 0 {
+		return ErrMTCSQLCheckpointConflict
+	}
+	var effectWires [6][]byte
+	kinds := [6]byte{
+		ledger.PrepareEffectKind,
+		guard.ReserveEffectKind,
+		cosign.CheckpointSignEffectKind,
+		mirror.ApplyEffectKind,
+		guard.ConfirmEffectKind,
+		ledger.PublishEffectKind,
+	}
+	for i, claim := range claims {
+		if !claim.Valid() || claim.ID != record.EffectIDs[i] ||
+			claim.Kind != kinds[i] ||
+			claim.Generation > owner.Generation ||
+			i > 0 && claim.Generation < claims[i-1].Generation ||
+			len(results[i]) == 0 ||
+			len(results[i]) > maxMTCSQLEffectResultBytes {
+			return effect.ErrInvalid
+		}
+		wire, err := marshalMTCSQLEffect(mtcSQLEffectRecord{
+			Version: 2, Claim: claim,
+			Phase: "complete", Result: results[i],
+		})
+		if err != nil {
+			return err
+		}
+		effectWires[i] = wire
+	}
+	prior, priorWire, found, err := readMTCSQLConfirmedCheckpoint(db, bucket)
+	if err != nil {
+		return err
+	}
+	nextWire, err := json.Marshal(record)
+	if err != nil || len(nextWire) > MaxMTCSQLCheckpointRowBytes {
+		return ErrMTCSQLCheckpointConflict
+	}
+	if found {
+		if !bytes.Equal(priorWire, nextWire) &&
+			(prior.Origin != record.Origin ||
+				prior.Size != record.PreviousSize ||
+				prior.Root != record.PreviousRoot) {
+			return ErrMTCSQLCheckpointConflict
+		}
+	} else if record.PreviousSize != 0 ||
+		record.PreviousRoot != merkle.EmptyHash() {
+		return ErrMTCSQLCheckpointConflict
+	}
+	tx := new(database.Tx)
+	tx.Cmp(bucket, mtcSQLAuthorityRoleKey, roleWire)
+	tx.Cmp(bucket, []byte(MTCSQLActiveEffectKey), nil)
+	tx.Cmp(bucket, []byte(MTCSQLConfirmedCheckpointKey), priorWire)
+	for i, claim := range claims {
+		tx.Cmp(bucket, mtcSQLEffectKey(claim.ID), effectWires[i])
+	}
+	tx.Set(bucket, []byte(MTCSQLConfirmedCheckpointKey), nextWire)
+	updateErr := db.Update(tx)
+	current, readErr := db.GetBounded(bucket,
+		[]byte(MTCSQLConfirmedCheckpointKey), MaxMTCSQLCheckpointRowBytes)
+	if updateErr != nil || readErr != nil {
+		return errors.Join(updateErr, readErr, ErrMTCSQLCheckpointUncertain)
+	}
+	if !bytes.Equal(current, nextWire) {
+		return ErrMTCSQLCheckpointConflict
+	}
+	return nil
+}

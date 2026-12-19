@@ -4,6 +4,8 @@
     "key": "testdata/secrets/intermediate_ca_key",
     "password": "password",
     "address": "127.0.0.1:0",
+    "acmeAddress": "127.0.0.1:0",
+    "acmePublicURL": "https://127.0.0.1:8443",
     "dnsNames": ["127.0.0.1"],
     "_logger": {"format": "text"},
     "tls": {

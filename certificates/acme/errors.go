@@ -65,6 +65,8 @@ const (
 	ErrorUserActionRequiredType
 	// ErrorNotImplementedType operation is not implemented
 	ErrorNotImplementedType
+	// ErrorAlreadyReplacedType a prior certificate already has a replacement order
+	ErrorAlreadyReplacedType
 )
 
 // String returns the string representation of the acme problem type,
@@ -121,6 +123,8 @@ func (ap ProblemType) String() string {
 		return "userActionRequired"
 	case ErrorNotImplementedType:
 		return "notImplemented"
+	case ErrorAlreadyReplacedType:
+		return "alreadyReplaced"
 	default:
 		return fmt.Sprintf("unsupported type ACME error type '%d'", int(ap))
 	}
@@ -240,6 +244,11 @@ var (
 			typ:     officialACMEPrefix + ErrorNotImplementedType.String(),
 			details: "The requested operation is not implemented",
 			status:  501,
+		},
+		ErrorAlreadyReplacedType: {
+			typ:     officialACMEPrefix + ErrorAlreadyReplacedType.String(),
+			details: "The certificate already has a replacement order",
+			status:  http.StatusConflict,
 		},
 		ErrorTLSType: {
 			typ:     officialACMEPrefix + ErrorTLSType.String(),

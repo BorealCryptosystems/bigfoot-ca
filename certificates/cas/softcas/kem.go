@@ -22,6 +22,9 @@ func (c *SoftCAS) CreateKEMCertificate(
 		req.Limits.MaxDepth <= 0 || req.Limits.MaxElements <= 0 {
 		return nil, errors.New("invalid ML-KEM certificate request")
 	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
+	}
 	chain, signer, err := c.getCertSigner()
 	if err != nil || len(chain) == 0 || chain[0] == nil || signer == nil {
 		return nil, errors.New("ML-KEM issuer signer is unavailable")

@@ -30,10 +30,12 @@ import (
 const defaultOnboardingURL = "https://api.smallstep.com/onboarding/"
 
 type onboardingConfiguration struct {
-	Name     string `json:"name"`
-	DNS      string `json:"dns"`
-	Address  string `json:"address"`
-	password []byte
+	Name          string `json:"name"`
+	DNS           string `json:"dns"`
+	Address       string `json:"address"`
+	ACMEAddress   string `json:"acmeAddress"`
+	ACMEPublicURL string `json:"acmePublicURL"`
+	password      []byte
 }
 
 type onboardingPayload struct {
@@ -123,6 +125,8 @@ func onboardAction(ctx *cli.Context) error {
 	ui.PrintSelected("Name", cfg.Name)
 	ui.PrintSelected("DNS", cfg.DNS)
 	ui.PrintSelected("Address", cfg.Address)
+	ui.PrintSelected("ACME address", cfg.ACMEAddress)
+	ui.PrintSelected("ACME public URL", cfg.ACMEPublicURL)
 	ui.PrintSelected("Password", password)
 	ui.Println()
 
@@ -169,8 +173,17 @@ func onboardAction(ctx *cli.Context) error {
 }
 
 func onboardPKI(cfg onboardingConfiguration) (*config.Config, string, error) {
+	if err := (&config.Config{
+		Address:       cfg.Address,
+		ACMEAddress:   cfg.ACMEAddress,
+		ACMEPublicURL: cfg.ACMEPublicURL,
+	}).ValidateListenerAddresses(); err != nil {
+		return nil, "", err
+	}
 	var opts = []pki.Option{
 		pki.WithAddress(cfg.Address),
+		pki.WithACMEAddress(cfg.ACMEAddress),
+		pki.WithACMEPublicURL(cfg.ACMEPublicURL),
 		pki.WithDNSNames([]string{cfg.DNS}),
 		pki.WithProvisioner("admin"),
 	}

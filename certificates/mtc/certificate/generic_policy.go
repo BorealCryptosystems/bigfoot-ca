@@ -1,0 +1,221 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package certificate
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+)
+
+// PolicyCosigner is independently approved trust input for one MTC proof
+// signer. Required signers must all verify in addition to the minimum quorum.
+// The only implemented algorithm is ML-DSA-44; other values fail closed.
+type PolicyCosigner struct {
+	ID        []byte
+	Role      string
+	Algorithm string
+	Public    *mldsa.PublicKey
+	Required  bool
+}
+
+// GenericTrust is a per-authority, per-log standalone verification policy.
+// The caller must obtain it from an authenticated out-of-band policy bound to
+// AuthorityID and PolicyVersion. It is not constructed from a certificate or
+// ACME response. Relative proofs need a separate authenticated landmark
+// adapter and are deliberately absent from this API.
+type GenericTrust struct {
+	AuthorityID   string
+	PolicyVersion uint64
+	ExpiresAt     time.Time
+	Certificate   Trust
+	Cosigners     []PolicyCosigner
+	MinimumValid  int
+}
+
+// Validate rejects incomplete or ambiguous policies before proof parsing.
+func (policy GenericTrust) Validate() error {
+	base := policy.Certificate
+	if !validGenericAuthorityID(policy.AuthorityID) ||
+		policy.PolicyVersion == 0 || policy.ExpiresAt.IsZero() ||
+		!base.Now.Before(policy.ExpiresAt) ||
+		base.MirrorPublic != nil || len(base.MirrorID) != 0 ||
+		base.Revocation != RevocationCRLRequired ||
+		len(policy.Cosigners) == 0 ||
+		len(policy.Cosigners) > base.Limits.MaxCosignatures ||
+		policy.MinimumValid < 1 ||
+		policy.MinimumValid > len(policy.Cosigners) {
+		return ErrCertificate
+	}
+	if err := base.validateBase(); err != nil {
+		return err
+	}
+	issuer, err := IssuerName(base.CAID)
+	if err != nil || validDirectCRLPolicy(issuer, base) == nil {
+		return ErrCertificate
+	}
+	required := 0
+	caRequired := false
+	for i, signer := range policy.Cosigners {
+		if _, err := Name(signer.ID); err != nil ||
+			!validGenericRole(signer.Role) ||
+			signer.Algorithm != "ML-DSA-44" || signer.Public == nil ||
+			signer.Public.Parameters().String() != "ML-DSA-44" {
+			return ErrCertificate
+		}
+		if signer.Required {
+			required++
+		}
+		if bytes.Equal(signer.ID, base.CAID) {
+			if !signer.Required ||
+				!bytes.Equal(signer.Public.Bytes(), base.CAPublic.Bytes()) {
+				return ErrCertificate
+			}
+			caRequired = true
+		}
+		for _, earlier := range policy.Cosigners[:i] {
+			if bytes.Equal(signer.ID, earlier.ID) ||
+				bytes.Equal(signer.Public.Bytes(), earlier.Public.Bytes()) {
+				return ErrCertificate
+			}
+		}
+	}
+	if !caRequired || required > policy.MinimumValid {
+		return ErrCertificate
+	}
+	return nil
+}
+
+// GenericTrustStateIdentity binds the durable policy store to one CA and log.
+// A change of CA key requires a new trust state; cosigner policy changes are
+// versioned by the independent high-water store.
+func GenericTrustStateIdentity(policy GenericTrust) (string, error) {
+	if err := policy.Validate(); err != nil {
+		return "", err
+	}
+	origin, err := LogOrigin(policy.Certificate.CAID,
+		policy.Certificate.LogNumber)
+	if err != nil {
+		return "", err
+	}
+	material := appendLengthAndBytes(nil, []byte("MTC generic trust state v1"))
+	material = appendLengthAndBytes(material, []byte(policy.AuthorityID))
+	material = appendLengthAndBytes(material, policy.Certificate.CAID)
+	var logNumber [2]byte
+	binary.BigEndian.PutUint16(logNumber[:], policy.Certificate.LogNumber)
+	material = appendLengthAndBytes(material, logNumber[:])
+	material = appendLengthAndBytes(material,
+		policy.Certificate.CAPublic.Bytes())
+	digest := sha256.Sum256(material)
+	return origin + "/" + hex.EncodeToString(digest[:]), nil
+}
+
+func validGenericAuthorityID(value string) bool {
+	if len(value) == 0 || len(value) > 255 {
+		return false
+	}
+	for _, b := range []byte(value) {
+		if b < '!' || b > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func validGenericRole(value string) bool {
+	if len(value) == 0 || len(value) > 32 {
+		return false
+	}
+	for _, b := range []byte(value) {
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
+			b >= '0' && b <= '9' || b == '-' || b == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// VerifyStandaloneWithPolicy validates a standalone MTC certificate under a
+// separately authenticated authority policy. It performs no network access.
+func VerifyStandaloneWithPolicy(der []byte, policy GenericTrust) (
+	*x509.Certificate, error,
+) {
+	return verifyStandaloneWithPolicy(der, policy, false)
+}
+
+// VerifyStandaloneForLifecycleWithPolicy defers only the leaf-expiry check.
+func VerifyStandaloneForLifecycleWithPolicy(der []byte, policy GenericTrust) (
+	*x509.Certificate, error,
+) {
+	return verifyStandaloneWithPolicy(der, policy, true)
+}
+
+func verifyStandaloneWithPolicy(der []byte, policy GenericTrust,
+	allowExpiredLeaf bool,
+) (*x509.Certificate, error) {
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+	trust := policy.Certificate
+	parsed, err := parse(der, trust.Limits)
+	if err != nil || parsed.LogNumber != trust.LogNumber {
+		return nil, ErrCertificate
+	}
+	if err := verifyCertificateBasics(parsed, trust, allowExpiredLeaf); err != nil {
+		return nil, err
+	}
+	origin, err := LogOrigin(trust.CAID, parsed.LogNumber)
+	if err != nil {
+		return nil, ErrCertificate
+	}
+	subtree, err := merkle.EvaluateInclusion(parsed.Proof.Subtree.Start,
+		parsed.Proof.Subtree.End, parsed.Index,
+		merkle.LeafHash(parsed.Entry), parsed.Proof.Inclusion)
+	if err != nil {
+		return nil, ErrCertificate
+	}
+	verified := make(map[string]bool, len(policy.Cosigners))
+	for _, signature := range parsed.Proof.Signatures {
+		var approved *PolicyCosigner
+		for i := range policy.Cosigners {
+			if bytes.Equal(signature.ID, policy.Cosigners[i].ID) {
+				approved = &policy.Cosigners[i]
+				break
+			}
+		}
+		// The proof may contain GREASE or other cosigners outside this
+		// authenticated policy. They neither satisfy nor defeat its quorum.
+		if approved == nil {
+			continue
+		}
+		if verified[string(signature.ID)] {
+			return nil, ErrCertificate
+		}
+		name, err := Name(approved.ID)
+		if err != nil || cosign.Verify(approved.Public, cosign.Signature{
+			Name: name, Timestamp: 0, Bytes: signature.Signature,
+		}, origin, parsed.Proof.Subtree.Start,
+			parsed.Proof.Subtree.End, subtree) != nil {
+			return nil, ErrCertificate
+		}
+		verified[string(signature.ID)] = true
+	}
+	if len(verified) < policy.MinimumValid {
+		return nil, ErrCertificate
+	}
+	for _, signer := range policy.Cosigners {
+		if signer.Required && !verified[string(signer.ID)] {
+			return nil, ErrCertificate
+		}
+	}
+	return parsed.Certificate, nil
+}

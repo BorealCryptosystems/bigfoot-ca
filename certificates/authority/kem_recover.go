@@ -23,10 +23,12 @@ func (a *Authority) KEMPoPRecoveryAvailable() bool {
 	if a == nil {
 		return false
 	}
-	if _, ok := a.db.(*db.DB); !ok {
+	store, ok := a.db.(*db.DB)
+	if !ok || store == nil {
 		return false
 	}
-	if _, ok := a.x509CAService.(*softcas.SoftCAS); !ok {
+	service, ok := a.x509CAService.(*softcas.SoftCAS)
+	if !ok || service == nil {
 		return false
 	}
 	if _, ok := a.adminDB.(interface {
@@ -77,7 +79,10 @@ func (a *Authority) ConfirmKEMPoPStored(ctx context.Context,
 	}); err != nil {
 		return errors.New("ML-KEM PoP recovery chain is not trusted")
 	}
-	store := a.db.(*db.DB)
+	store, ok := a.db.(*db.DB)
+	if !ok || store == nil || !a.KEMPoPRecoveryAvailable() {
+		return errors.New("ML-KEM PoP local authority store changed")
+	}
 	serial := chain[0].SerialNumber.String()
 	existing, err := store.GetCertificate(serial)
 	if err == nil {

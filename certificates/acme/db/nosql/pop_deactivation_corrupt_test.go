@@ -24,7 +24,7 @@ func TestCorruptPoPAccountDeactivationBlocksReservedFinalization(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,7 +107,7 @@ func TestCorruptPoPAccountDeactivationBlocksReservedFinalization(t *testing.T) {
 			if err != nil || len(challenge.PoPVerifier) != sha256.Size {
 				t.Fatalf("corrupt proof was unexpectedly modified: %v", err)
 			}
-			reopened, err := New(store)
+			reopened, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -147,7 +147,7 @@ func TestMalformedPoPAccountIndexDoesNotBlockDeactivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

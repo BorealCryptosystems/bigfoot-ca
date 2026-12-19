@@ -89,29 +89,35 @@ var (
 
 // Config represents the CA configuration and it's mapped to a JSON object.
 type Config struct {
-	Root             multiString          `json:"root"`
-	FederatedRoots   []string             `json:"federatedRoots"`
-	IntermediateCert string               `json:"crt"`
-	IntermediateKey  string               `json:"key"`
-	Address          string               `json:"address"`
-	InsecureAddress  string               `json:"insecureAddress"`
-	DNSNames         []string             `json:"dnsNames"`
-	KMS              *kms.Options         `json:"kms,omitempty"`
-	SSH              *SSHConfig           `json:"ssh,omitempty"`
-	Logger           json.RawMessage      `json:"logger,omitempty"`
-	DB               *db.Config           `json:"db,omitempty"`
-	Monitoring       json.RawMessage      `json:"monitoring,omitempty"`
-	AuthorityConfig  *AuthConfig          `json:"authority,omitempty"`
-	TLS              *TLSOptions          `json:"tls,omitempty"`
-	ServiceTLS       *ServiceTLSConfig    `json:"serviceTLS,omitempty"`
-	MTC              *MTCConfig           `json:"mtc,omitempty"`
-	ACMEPoP          *ACMEPoPConfig       `json:"acmePoP,omitempty"`
-	Password         string               `json:"password,omitempty"`
-	Templates        *templates.Templates `json:"templates,omitempty"`
-	CommonName       string               `json:"commonName,omitempty"`
-	CRL              *CRLConfig           `json:"crl,omitempty"`
-	MetricsAddress   string               `json:"metricsAddress,omitempty"`
-	SkipValidation   bool                 `json:"-"`
+	Root                     multiString            `json:"root"`
+	FederatedRoots           []string               `json:"federatedRoots"`
+	IntermediateCert         string                 `json:"crt"`
+	IntermediateKey          string                 `json:"key"`
+	Address                  string                 `json:"address"`
+	ACMEAddress              string                 `json:"acmeAddress"`
+	ACMEPublicURL            string                 `json:"acmePublicURL"`
+	InsecureAddress          string                 `json:"insecureAddress"`
+	DNSNames                 []string               `json:"dnsNames"`
+	CAAResolver              string                 `json:"caaResolver,omitempty"`
+	KMS                      *kms.Options           `json:"kms,omitempty"`
+	SSH                      *SSHConfig             `json:"ssh,omitempty"`
+	Logger                   json.RawMessage        `json:"logger,omitempty"`
+	DB                       *db.Config             `json:"db,omitempty"`
+	Monitoring               json.RawMessage        `json:"monitoring,omitempty"`
+	AuthorityConfig          *AuthConfig            `json:"authority,omitempty"`
+	TLS                      *TLSOptions            `json:"tls,omitempty"`
+	RequireClientCertificate bool                   `json:"requireClientCertificate,omitempty"`
+	PQClientTLSProfile       bool                   `json:"pqClientTLSProfile,omitempty"`
+	ServiceTLS               *ServiceTLSConfig      `json:"serviceTLS,omitempty"`
+	MTC                      *MTCConfig             `json:"mtc,omitempty"`
+	ACMEPoP                  *ACMEPoPConfig         `json:"acmePoP,omitempty"`
+	ACMEOrderLimits          *ACMEOrderLimitsConfig `json:"acmeOrderLimits,omitempty"`
+	Password                 string                 `json:"password,omitempty"`
+	Templates                *templates.Templates   `json:"templates,omitempty"`
+	CommonName               string                 `json:"commonName,omitempty"`
+	CRL                      *CRLConfig             `json:"crl,omitempty"`
+	MetricsAddress           string                 `json:"metricsAddress,omitempty"`
+	SkipValidation           bool                   `json:"-"`
 
 	// Keeps record of the filename the Config is read from
 	loadedFromFilepath string
@@ -390,10 +396,23 @@ func (c *Config) Validate() error {
 		return nil
 	case c.Address == "":
 		return errors.New("address cannot be empty")
+	case c.ACMEAddress == "":
+		return errors.New("acmeAddress cannot be empty")
+	case c.ACMEPublicURL == "":
+		return errors.New("acmePublicURL cannot be empty")
 	case len(c.DNSNames) == 0:
 		return errors.New("dnsNames cannot be empty")
 	case c.AuthorityConfig == nil:
 		return errors.New("authority cannot be nil")
+	}
+	if err := c.ValidateListenerAddresses(); err != nil {
+		return err
+	}
+	if err := c.validateCAAResolver(); err != nil {
+		return err
+	}
+	if err := c.ACMEOrderLimits.Validate(); err != nil {
+		return err
 	}
 
 	// Options holds the RA/CAS configuration.
@@ -479,8 +498,13 @@ func (c *Config) ValidateX509Profile() error {
 	if c.ACMEPoP != nil && c.DB == nil {
 		return errors.New("acmePoP requires a database")
 	}
-	if err := c.MTC.Validate(c.Address); err != nil {
+	if err := c.MTC.ValidateForDatabase(c.Address, c.DB); err != nil {
 		return err
+	}
+	if c.MTC != nil && c.DB != nil {
+		if err := ValidateMTCDatabaseType(c.DB.Type); err != nil {
+			return err
+		}
 	}
 	if err := c.ValidateSLHProofOptions(); err != nil {
 		return err

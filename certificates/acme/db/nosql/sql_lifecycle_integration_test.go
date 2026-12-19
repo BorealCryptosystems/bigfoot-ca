@@ -76,8 +76,16 @@ func runSQLACMELifecycle(t *testing.T, writer, reader *DB) {
 		ProvisionerID:   provisionerID,
 		ProvisionerName: "acme",
 	}
-	if err := writer.CreateAccount(ctx, account); err != nil {
-		t.Fatalf("create account: %v", err)
+	ref, err := randID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eak, err := writer.CreateExternalAccountKey(ctx, provisionerID, ref)
+	if err != nil {
+		t.Fatalf("create external account key: %v", err)
+	}
+	if err := writer.CreateAccountWithEAB(ctx, account, eak); err != nil {
+		t.Fatalf("create bound account: %v", err)
 	}
 	storedAccount, err := reader.GetAccount(ctx, account.ID)
 	if err != nil || storedAccount.ID != account.ID {
@@ -124,14 +132,6 @@ func runSQLACMELifecycle(t *testing.T, writer, reader *DB) {
 		t.Fatalf("read Wire OIDC token: %v", err)
 	}
 
-	ref, err := randID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	eak, err := writer.CreateExternalAccountKey(ctx, provisionerID, ref)
-	if err != nil {
-		t.Fatalf("create external account key: %v", err)
-	}
 	gotEAK, err := reader.GetExternalAccountKeyByReference(ctx, provisionerID, ref)
 	if err != nil || gotEAK.ID != eak.ID {
 		t.Fatalf("resolve EAB reference: %v", err)
@@ -148,9 +148,9 @@ func runSQLACMELifecycle(t *testing.T, writer, reader *DB) {
 	if err != nil || len(keys) != 1 || keys[0].ID != eak.ID {
 		t.Fatalf("list EAB keys: %v", err)
 	}
-	eak.AccountID = account.ID
-	if err := reader.UpdateExternalAccountKey(ctx, provisionerID, eak); err != nil {
-		t.Fatalf("bind EAB key: %v", err)
+	bound, err := reader.GetExternalAccountKeyByAccountID(ctx, provisionerID, account.ID)
+	if err != nil || bound.ID != eak.ID {
+		t.Fatalf("resolve bound EAB key: %v", err)
 	}
 	if err := writer.DeleteExternalAccountKey(ctx, provisionerID, eak.ID); err != nil {
 		t.Fatalf("delete EAB key: %v", err)

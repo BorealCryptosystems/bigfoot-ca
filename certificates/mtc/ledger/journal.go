@@ -16,6 +16,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -33,7 +34,6 @@ var completedCertificateBucket = []byte("completed-certificates")
 var completedSerialBucket = []byte("completed-serials")
 var acmeOrdersBucket = []byte("acme-orders")
 var landmarksBucket = []byte("landmarks")
-var sqlContinuityBucket = []byte("sql-continuity")
 var landmarkSizesBucket = []byte("landmark-sizes")
 var originKey = []byte("origin")
 var sizeKey = []byte("size")
@@ -41,6 +41,7 @@ var rootKey = []byte("root")
 var frontierKey = []byte("frontier")
 var publishedKey = []byte("published")
 var pendingKey = []byte("pending-checkpoint")
+var fencedCheckpointKey = []byte("fenced-checkpoints-v2")
 
 const frontierLevels = 48
 const frontierBytes = frontierLevels * 32
@@ -48,17 +49,61 @@ const frontierBytes = frontierLevels * 32
 // Journal is one bbolt file. bbolt's file lock excludes a second active
 // opener; callers must keep the journal open for the CA lifetime.
 type Journal struct {
-	db            *bbolt.DB
-	origin        string
-	maxEntries    uint64
-	workerBound   atomic.Bool
-	landmarkBound atomic.Bool
+	db                    *bbolt.DB
+	origin                string
+	maxEntries            uint64
+	workerBound           atomic.Bool
+	landmarkBound         atomic.Bool
+	checkpointFenced      atomic.Bool
+	checkpointFencedReady atomic.Bool
 }
 
 // BindWorker prevents two checkpoint coordinators from using the same open
 // journal. The binding lasts for the journal's lifetime.
 func (j *Journal) BindWorker() bool {
 	return j != nil && j.db != nil && j.workerBound.CompareAndSwap(false, true)
+}
+
+// EnableFencedCheckpoints is called during SQL owner startup before any
+// checkpoint worker is started. Existing local checkpoint history cannot be
+// relabeled as claimed SQL history from configuration alone.
+func (j *Journal) EnableFencedCheckpoints() error {
+	if j == nil || j.db == nil || j.workerBound.Load() {
+		return ErrCorrupt
+	}
+	j.checkpointFenced.Store(true)
+	err := j.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(metaBucket)
+		if meta == nil {
+			return ErrCorrupt
+		}
+		if marker := meta.Get(fencedCheckpointKey); marker != nil {
+			if !bytes.Equal(marker, []byte("v2")) {
+				return ErrCorrupt
+			}
+			return nil
+		}
+		published, err := decodePublished(meta)
+		if err != nil || published.Size != 0 || meta.Get(pendingKey) != nil {
+			return ErrConflict
+		}
+		state, err := readState(meta)
+		if err != nil || state.Size != 0 ||
+			state.Root != merkle.EmptyHash() ||
+			published.Root != merkle.EmptyHash() {
+			return ErrConflict
+		}
+		return meta.Put(fencedCheckpointKey, []byte("v2"))
+	})
+	if err == nil {
+		j.checkpointFencedReady.Store(true)
+	}
+	return err
+}
+
+// FencedCheckpointsReady reports that the v2 marker was read or persisted.
+func (j *Journal) FencedCheckpointsReady() bool {
+	return j != nil && j.checkpointFencedReady.Load()
 }
 
 // BindLandmarkManager allows one supervised landmark loop per open log.
@@ -115,9 +160,6 @@ func Open(path, origin string, maxEntries uint64) (*Journal, error) {
 		if _, err = tx.CreateBucketIfNotExists(landmarksBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(sqlContinuityBucket); err != nil {
-			return err
-		}
 		if _, err = tx.CreateBucketIfNotExists(landmarkSizesBucket); err != nil {
 			return err
 		}
@@ -150,6 +192,13 @@ func Open(path, origin string, maxEntries uint64) (*Journal, error) {
 		if len(meta.Get(publishedKey)) != 8+32 {
 			return ErrCorrupt
 		}
+		if marker := meta.Get(fencedCheckpointKey); marker != nil {
+			if !bytes.Equal(marker, []byte("v2")) {
+				return ErrCorrupt
+			}
+			j.checkpointFenced.Store(true)
+			j.checkpointFencedReady.Store(true)
+		}
 		return nil
 	}); err != nil {
 		_ = db.Close()
@@ -172,9 +221,18 @@ func indexKey(index uint64) [8]byte {
 }
 
 func readState(meta *bbolt.Bucket) (checkpoint.State, error) {
-	sizeData := meta.Get(sizeKey)
-	rootData := meta.Get(rootKey)
-	frontier := meta.Get(frontierKey)
+	if meta == nil {
+		return checkpoint.State{}, ErrCorrupt
+	}
+	return decodeState(string(meta.Get(originKey)), meta.Get(sizeKey),
+		meta.Get(rootKey), meta.Get(frontierKey))
+}
+
+// decodeState validates the complete Merkle frontier independently of its
+// storage driver. Callers must read these fields from one consistent revision.
+func decodeState(origin string, sizeData, rootData, frontier []byte) (
+	checkpoint.State, error,
+) {
 	if len(sizeData) != 8 || len(rootData) != 32 || len(frontier) != frontierBytes {
 		return checkpoint.State{}, ErrCorrupt
 	}
@@ -187,7 +245,11 @@ func readState(meta *bbolt.Bucket) (checkpoint.State, error) {
 	if root != rootFromFrontier(size, frontier) {
 		return checkpoint.State{}, ErrCorrupt
 	}
-	return checkpoint.State{Origin: string(meta.Get(originKey)), Size: size, Root: root}, nil
+	state := checkpoint.State{Origin: origin, Size: size, Root: root}
+	if state.Validate() != nil {
+		return checkpoint.State{}, ErrCorrupt
+	}
+	return state, nil
 }
 
 func rootFromFrontier(size uint64, frontier []byte) merkle.Hash {
@@ -299,7 +361,7 @@ func (j *Journal) AppendWithIndex(requestID [32]byte,
 func (j *Journal) AppendIssuance(requestID [32]byte,
 	build func(index uint64) (entry, payload []byte, err error),
 ) (uint64, error) {
-	return j.appendIssuance(requestID, build, nil)
+	return j.appendIssuance(requestID, build, nil, false)
 }
 
 // AppendAuthorizedIssuance reuses a durable entry for an authority-bound
@@ -315,19 +377,71 @@ func (j *Journal) AppendAuthorizedIssuance(requestID [32]byte,
 	if validateRetry == nil {
 		return 0, checkpoint.ErrInvalid
 	}
-	return j.appendIssuance(requestID, build, validateRetry)
+	return j.appendIssuance(requestID, build, validateRetry, false)
+}
+
+// AppendFencedIssuance accepts only an exact SQL claim already reserved for
+// this request, index, entry and payload. Completion of that claim remains the
+// issuer's responsibility after it reads back the local append. effects is
+// the runtime-owned SQL claimer: Result must reject an absent or conflicting
+// claim, and its Claim operation must have used the pinned owner lease.
+func (j *Journal) AppendFencedIssuance(effects effect.Claimer,
+	claim effect.Claim, requestID [32]byte, index uint64,
+	entry, payload []byte,
+) (uint64, error) {
+	if j == nil || !j.checkpointFencedReady.Load() ||
+		effects == nil || effects.Generation() == 0 ||
+		claim.Generation != effects.Generation() {
+		return 0, ErrConflict
+	}
+	expected, err := AppendEffectClaim(effects.Generation(),
+		requestID, index, entry, payload)
+	if err != nil || claim != expected {
+		return 0, ErrConflict
+	}
+	_, complete, err := effects.Result(claim)
+	if err != nil {
+		return 0, err
+	}
+	if complete {
+		return 0, ErrConflict
+	}
+	return j.appendIssuance(requestID,
+		func(actual uint64) ([]byte, []byte, error) {
+			if actual != index {
+				return nil, nil, ErrConflict
+			}
+			return entry, payload, nil
+		},
+		func(uint64, []byte) error {
+			return ErrConflict
+		}, true)
 }
 
 func (j *Journal) appendIssuance(requestID [32]byte,
 	build func(index uint64) (entry, payload []byte, err error),
 	validateRetry func(index uint64, priorPayload []byte) error,
+	allowFenced bool,
 ) (uint64, error) {
-	if j == nil || j.db == nil || requestID == [32]byte{} || build == nil {
+	if j == nil || j.db == nil || requestID == [32]byte{} ||
+		build == nil || (j.checkpointFenced.Load() && !allowFenced) ||
+		(allowFenced && !j.checkpointFencedReady.Load()) {
 		return 0, checkpoint.ErrInvalid
 	}
 	var index uint64
 	err := j.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
+		if meta == nil {
+			return ErrCorrupt
+		}
+		marker := meta.Get(fencedCheckpointKey)
+		if allowFenced {
+			if !bytes.Equal(marker, []byte("v2")) {
+				return ErrConflict
+			}
+		} else if marker != nil {
+			return ErrConflict
+		}
 		entries := tx.Bucket(entriesBucket)
 		intents := tx.Bucket(intentsBucket)
 		payloads := tx.Bucket(issuancePayloadBucket)
@@ -422,6 +536,7 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 // No entry is committed if the resulting root differs from candidate.Root.
 func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) error {
 	if j == nil || j.db == nil || candidate.Origin != j.origin ||
+		j.checkpointFenced.Load() ||
 		candidate.Validate() != nil || len(records) == 0 ||
 		uint64(len(records)) != candidate.Size-candidate.PreviousSize {
 		return checkpoint.ErrInvalid
@@ -441,6 +556,12 @@ func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) 
 	}
 	return j.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
+		if meta == nil {
+			return ErrCorrupt
+		}
+		if meta.Get(fencedCheckpointKey) != nil {
+			return ErrConflict
+		}
 		entries := tx.Bucket(entriesBucket)
 		intents := tx.Bucket(intentsBucket)
 		nodes := tx.Bucket(nodesBucket)

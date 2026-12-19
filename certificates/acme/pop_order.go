@@ -48,6 +48,8 @@ type PoPOrderStore interface {
 	EndPoPFinalizer(orderID, token string)
 	ReservePoPOrder(ctx context.Context, accountID, provisionerID,
 		orderID, token string) (*Order, error)
+	ClaimPoPSigning(ctx context.Context, accountID, provisionerID,
+		orderID, token string) error
 	StageSignedPoPOrder(ctx context.Context, accountID, provisionerID,
 		orderID, token string, chain []*x509.Certificate) error
 	StageStoredPoPOrder(ctx context.Context, accountID, provisionerID,

@@ -1118,9 +1118,14 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context,
+						authorizationID, challengeID, accountID, provisionerID string,
+					) (string, error) {
+						assert.Equal(t, "azID", authorizationID)
+						assert.Equal(t, "chID", challengeID)
 						assert.Equal(t, "accID", accountID)
-						return []string{"orderID"}, nil
+						assert.NotEmpty(t, provisionerID)
+						return "orderID", nil
 					},
 					MockCreateOidcToken: func(ctx context.Context, orderID string, idToken map[string]any) error {
 						assert.Equal(t, "orderID", orderID)
@@ -1363,9 +1368,14 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 							return nil
 						},
 					},
-					MockGetAllOrdersByAccountID: func(ctx context.Context, accountID string) ([]string, error) {
+					MockResolveOrderByAuthorization: func(ctx context.Context,
+						authorizationID, challengeID, accountID, provisionerID string,
+					) (string, error) {
+						assert.Equal(t, "azID", authorizationID)
+						assert.Equal(t, "chID", challengeID)
 						assert.Equal(t, "accID", accountID)
-						return []string{"orderID"}, nil
+						assert.NotEmpty(t, provisionerID)
+						return "orderID", nil
 					},
 					MockCreateDpopToken: func(ctx context.Context, orderID string, dpop map[string]any) error {
 						assert.Equal(t, "orderID", orderID)

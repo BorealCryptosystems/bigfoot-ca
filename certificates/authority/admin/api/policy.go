@@ -32,6 +32,10 @@ type PolicyAdminResponder interface {
 	DeleteACMEAccountPolicy(w http.ResponseWriter, r *http.Request)
 }
 
+// EAB policy input may contain JSON whitespace; the persisted EAB row has a
+// separate, stricter 65,535-byte limit checked after serialization.
+const maxEABPolicyRequestBytes = 1 << 20
+
 // policyAdminResponder implements PolicyAdminResponder.
 type policyAdminResponder struct{}
 
@@ -362,7 +366,7 @@ func (par *policyAdminResponder) CreateACMEAccountPolicy(w http.ResponseWriter, 
 	}
 
 	var newPolicy = new(linkedca.Policy)
-	if err := read.ProtoJSON(r.Body, newPolicy); err != nil {
+	if err := read.ProtoJSON(http.MaxBytesReader(w, r.Body, maxEABPolicyRequestBytes), newPolicy); err != nil {
 		render.Error(w, r, err)
 		return
 	}
@@ -402,7 +406,7 @@ func (par *policyAdminResponder) UpdateACMEAccountPolicy(w http.ResponseWriter, 
 	}
 
 	var newPolicy = new(linkedca.Policy)
-	if err := read.ProtoJSON(r.Body, newPolicy); err != nil {
+	if err := read.ProtoJSON(http.MaxBytesReader(w, r.Body, maxEABPolicyRequestBytes), newPolicy); err != nil {
 		render.Error(w, r, err)
 		return
 	}

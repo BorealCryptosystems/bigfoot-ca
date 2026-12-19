@@ -78,6 +78,8 @@ inject:
         crt: /home/bigfoot/certs/intermediate_ca.crt
         key: /home/bigfoot/secrets/intermediate_ca_key
         address: 0.0.0.0:9000
+        acmeAddress: 0.0.0.0:9001
+        acmePublicURL: https://ca.example.com:8443
         dnsNames:
           - ca.example.com
           - mybigfootrelease-bigfoot-ca.default.svc.cluster.local
@@ -222,6 +224,8 @@ service:
   type: ClusterIP
   port: 443
   targetPort: 9000
+  acmePort: 8443
+  acmeTargetPort: 9001
   nodePort: ""
   annotations: {}
   externalIPs: []
@@ -242,12 +246,24 @@ linkedca:
 ca:
   # The authority role selected by ca.json: classic or mtc.
   role: classic
+  # Set strictClientAuth for an external ca.json with requireClientCertificate.
+  # Supply exec probes that use a mounted client certificate for HTTPS health.
+  probes:
+    strictClientAuth: false
+    liveness: null
+    readiness: null
+    # Existing Secret with tls.crt and tls.key for the Helm connection test.
+    testClientIdentitySecret: null
   # name is new public key infrastructure (PKI) names.
   name: Bigfoot CA
   # address is the HTTP listener address of bigfoot-ca.
   address: :9000
-  # dns is the comma separated dns names to use. Leave it empty to use the format:
-  # {include "bigfoot-ca.fullname" .}.{ .Release.Namespace}.svc.cluster.local,127.0.0.1
+  # Separate ACME listener and its externally published HTTPS origin.
+  acmeAddress: :9001
+  acmePublicURL: https://ca.example.com:8443
+  # dns is the comma separated CA DNS/IP names. Bootstrap also adds the
+  # acmePublicURL host to the generated service certificate when absent.
+  # Empty uses {include "bigfoot-ca.fullname" .}.{ .Release.Namespace}.svc.cluster.local,127.0.0.1
   dns:
   # url is the http url where bigfoot-ca will listen at. Leave it empty to use the format
   # https://{{ include "bigfoot-ca.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local

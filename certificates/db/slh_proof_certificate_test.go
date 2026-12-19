@@ -193,9 +193,9 @@ func TestSLHProofCertificateIndexBackendTransactionRollback(t *testing.T) {
 	tx.Set(certsTable, []byte("85"), leaf)
 	tx.Set(certsDataTable, []byte("85"), []byte("{}"))
 	tx.Set(slhProofCertificateTable, thumbprint[:], []byte("record"))
-	// The nosql drivers do not support this operation. It forces a failure
-	// after all three writes have been staged in the same real transaction.
-	tx.Cmp(certsTable, []byte("85"), leaf)
+	// Compare against a different value after staging all three writes. The
+	// transaction must roll back each staged record when this check fails.
+	tx.Cmp(certsTable, []byte("85"), []byte("wrong leaf"))
 	if err := store.Update(tx); err == nil {
 		t.Fatalf("transaction failure not observed: %v", err)
 	}

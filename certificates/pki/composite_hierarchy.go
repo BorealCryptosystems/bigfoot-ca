@@ -50,6 +50,10 @@ func (p *PKI) GenerateCompositeHierarchy(name, organization string,
 	if err != nil {
 		return err
 	}
+	if p.options.kmsURI != "" {
+		return p.generatePKCS11CompositeHierarchy(name, organization,
+			password, imported, profile)
+	}
 	if err := capability.CheckX509Profile(p.options.x509Profile, "softkms"); err != nil {
 		return err
 	}

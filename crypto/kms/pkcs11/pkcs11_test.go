@@ -142,8 +142,14 @@ func TestNew(t *testing.T) {
 				t.Errorf("New() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("New() = %v, want %v", got, tt.want)
+			if got == nil || tt.want == nil {
+				if got != tt.want {
+					t.Errorf("New() = %v, want %v", got, tt.want)
+				}
+				return
+			}
+			if got.p11 != tt.want.p11 || got.pq == nil {
+				t.Errorf("New() did not initialize the expected key manager backends")
 			}
 		})
 	}

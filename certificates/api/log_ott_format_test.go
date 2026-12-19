@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,8 @@ import (
 
 func TestLogOTTRespectsAuditFormat(t *testing.T) {
 	const token = "test-only-ott-marker"
+	digest := sha256.Sum256([]byte(token))
+	encoded := hex.EncodeToString(digest[:])
 	for _, tt := range []struct {
 		format string
 		audit  bool
@@ -38,8 +42,11 @@ func TestLogOTTRespectsAuditFormat(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 			}))
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/sign", http.NoBody))
-			if got := strings.Contains(output.String(), token); got != tt.audit {
-				t.Errorf("OTT in HTTP log = %t, want %t", got, tt.audit)
+			if strings.Contains(output.String(), token) {
+				t.Error("raw OTT in HTTP log")
+			}
+			if got := strings.Contains(output.String(), encoded); got != tt.audit {
+				t.Errorf("OTT digest in HTTP log = %t, want %t", got, tt.audit)
 			}
 		})
 	}

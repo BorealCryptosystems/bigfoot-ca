@@ -24,6 +24,11 @@ func (j *Journal) CompletedCertificate(requestID [32]byte,
 	}
 	var der []byte
 	err := j.db.View(func(tx *bbolt.Tx) error {
+		if tx.Bucket(intentsBucket) == nil ||
+			tx.Bucket(completedCertificateBucket) == nil ||
+			tx.Bucket(completedSerialBucket) == nil {
+			return ErrCorrupt
+		}
 		if err := checkIssuanceIntent(tx, requestID); err != nil {
 			return err
 		}
@@ -52,12 +57,29 @@ func (j *Journal) CompletedCertificate(requestID [32]byte,
 func (j *Journal) SaveCompletedCertificate(requestID [32]byte,
 	serial uint64, der []byte, maxBytes int,
 ) ([]byte, error) {
+	if j != nil && j.checkpointFenced.Load() {
+		return nil, ErrConflict
+	}
+	return j.saveCompletedCertificate(false, requestID, serial, der, maxBytes)
+}
+
+func (j *Journal) saveCompletedCertificate(fenced bool, requestID [32]byte,
+	serial uint64, der []byte, maxBytes int,
+) ([]byte, error) {
 	if j == nil || j.db == nil || requestID == [32]byte{} ||
 		serial == 0 || len(der) == 0 || maxBytes <= 0 || len(der) > maxBytes {
 		return nil, ErrLimit
 	}
 	var stored []byte
 	err := j.db.Update(func(tx *bbolt.Tx) error {
+		if err := requireCheckpointMode(tx, fenced); err != nil {
+			return err
+		}
+		if tx.Bucket(intentsBucket) == nil ||
+			tx.Bucket(completedCertificateBucket) == nil ||
+			tx.Bucket(completedSerialBucket) == nil {
+			return ErrCorrupt
+		}
 		if err := checkIssuanceIntent(tx, requestID); err != nil {
 			return err
 		}
@@ -122,6 +144,12 @@ func (j *Journal) completedSerialMatches(serial uint64,
 	}
 	var found bool
 	err := j.db.View(func(tx *bbolt.Tx) error {
+		if tx.Bucket(completedSerialBucket) == nil ||
+			tx.Bucket(completedCertificateBucket) == nil ||
+			tx.Bucket(intentsBucket) == nil ||
+			tx.Bucket(issuancePayloadBucket) == nil {
+			return ErrCorrupt
+		}
 		key := indexKey(serial)
 		id := tx.Bucket(completedSerialBucket).Get(key[:])
 		if id == nil {

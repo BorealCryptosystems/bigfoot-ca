@@ -667,6 +667,15 @@ retry:
 		}
 		return nil, readAdminError(resp.Body)
 	}
+	if reference != "" {
+		key := new(linkedca.EABKey)
+		if err := readProtoJSON(resp.Body, key); err != nil {
+			return nil, errors.Wrapf(err, "error reading %s", u)
+		}
+		return &adminAPI.GetExternalAccountKeysResponse{
+			EAKs: []*linkedca.EABKey{key},
+		}, nil
+	}
 	var body = new(adminAPI.GetExternalAccountKeysResponse)
 	if err := readJSON(resp.Body, body); err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", u)

@@ -6,6 +6,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
 // validateAccountKeySeparation enforces RFC 8555 section 11.1 before issuance.
@@ -24,6 +25,14 @@ func validateAccountKeySeparation(acc *acme.Account, csr *x509.CertificateReques
 		}
 		// ACME accounts use a classical or ML-DSA JWK, never a composite
 		// key. The two complete public key types cannot be the same key.
+		return nil
+	}
+	if key, ok := csr.PublicKey.(*slhdsa.PublicKey); ok {
+		if key == nil {
+			return acme.NewError(acme.ErrorBadCSRType, "CSR key is missing")
+		}
+		// ACME account JWKs cannot carry an SLH-DSA key. The subject key
+		// therefore cannot be the account signing key.
 		return nil
 	}
 	csrID, err := acme.KeyToID(&jose.JSONWebKey{Key: csr.PublicKey})

@@ -331,6 +331,9 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 			opts...,
 		)
 	}
+	if err := validateMLDSAIssuanceTemplate(profile, csr, leaf); err != nil {
+		return nil, prov, errs.ForbiddenErr(err, "invalid certificate template")
+	}
 	if issuer != nil {
 		chain, err := issuer(leaf, prov, pInfo)
 		return chain, prov, err
@@ -348,6 +351,9 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 	})
 	if err != nil {
 		return nil, prov, errs.Wrap(http.StatusInternalServerError, err, "authority.Sign; error creating certificate", opts...)
+	}
+	if err := a.validateMLDSAIssuanceResponse(profile, csr, resp); err != nil {
+		return nil, prov, errs.InternalServerErr(err, errs.WithMessage("invalid CA certificate response"))
 	}
 
 	chain := append([]*x509.Certificate{resp.Certificate}, resp.CertificateChain...)
@@ -647,20 +653,28 @@ func (a *Authority) Revoke(ctx context.Context, revokeOpts *RevokeOptions) error
 func (a *Authority) revokeWithCRL(ctx context.Context, revokeOpts *RevokeOptions,
 	generateCRL func() error,
 ) error {
-	if a.config != nil && a.config.AuthorityConfig != nil &&
-		capability.IsMLDSA(a.config.AuthorityConfig.X509Profile) &&
-		revokeOpts != nil && revokeOpts.MTLS {
+	if revokeOpts != nil && revokeOpts.MTLS {
 		if revokeOpts.Crt == nil || revokeOpts.Crt.SerialNumber == nil ||
 			revokeOpts.Serial != revokeOpts.Crt.SerialNumber.String() ||
 			len(revokeOpts.VerifiedChains) == 0 ||
 			len(revokeOpts.VerifiedChains[0]) == 0 ||
 			revokeOpts.VerifiedChains[0][0] == nil ||
-			!bytes.Equal(revokeOpts.VerifiedChains[0][0].Raw, revokeOpts.Crt.Raw) {
-			return &capability.Error{
-				Code:   capability.InvalidProfileCode,
-				Reason: "revocation certificate does not match requested serial",
-			}
+			!bytes.Equal(revokeOpts.VerifiedChains[0][0].Raw,
+				revokeOpts.Crt.Raw) {
+			return errs.Forbidden("client certificate was not verified for self-revocation")
 		}
+		store, ok := a.db.(*db.DB)
+		if !ok {
+			return errs.Forbidden("local certificate issuance register is unavailable")
+		}
+		matched, err := store.HasExactIssuedClientCertificate(revokeOpts.Crt)
+		if err != nil || !matched {
+			return errs.Forbidden("client certificate is not recorded by this authority")
+		}
+	}
+	if a.config != nil && a.config.AuthorityConfig != nil &&
+		capability.IsMLDSA(a.config.AuthorityConfig.X509Profile) &&
+		revokeOpts != nil && revokeOpts.MTLS {
 		if err := a.validateMLDSARegisteredCertificate(
 			a.config.AuthorityConfig.X509Profile, revokeOpts.Crt); err != nil {
 			return err
@@ -812,6 +826,16 @@ func (a *Authority) revokeWithCRL(ctx context.Context, revokeOpts *RevokeOptions
 			}
 		}
 
+		if a.mtcRole {
+			if store, ok := a.db.(*db.DB); ok && store.SQLSchemaValidationOnly() {
+				serverNow, err := store.ServerNow(ctx)
+				if err != nil || serverNow.IsZero() {
+					return failRevoke(errors.New("MTC SQL revocation clock is unavailable"))
+				}
+				rci.RevokedAt = serverNow.UTC()
+			}
+		}
+
 		// Save as revoked in the Db.
 		if err := a.revoke(revokedCert, rci); err != nil {
 			return failRevoke(err)
@@ -830,6 +854,9 @@ func (a *Authority) revokeWithCRL(ctx context.Context, revokeOpts *RevokeOptions
 }
 
 func (a *Authority) revoke(crt *x509.Certificate, rci *db.RevokedCertificateInfo) error {
+	if a.mtcRole {
+		return a.db.Revoke(rci)
+	}
 	if lca, ok := a.adminDB.(interface {
 		Revoke(*x509.Certificate, *db.RevokedCertificateInfo) error
 	}); ok {
@@ -875,8 +902,12 @@ func (a *Authority) GetCertificateRevocationList() (*CertificateRevocationListIn
 		}
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "authority.GetCertificateRevocationList")
 	}
+	sqlMTC := false
+	if store, ok := crlDB.(*db.DB); ok {
+		sqlMTC = a.mtcRole && store.SQLSchemaValidationOnly()
+	}
 	if a.mtcRole && (crlInfo == nil || crlInfo.ExpiresAt.IsZero() ||
-		!time.Now().Before(crlInfo.ExpiresAt)) {
+		!sqlMTC && !time.Now().Before(crlInfo.ExpiresAt)) {
 		return nil, errs.Errorf(http.StatusServiceUnavailable,
 			"MTC CRL is unavailable or expired")
 	}

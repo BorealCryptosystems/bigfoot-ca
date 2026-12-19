@@ -33,6 +33,10 @@ func TestMLKEMNameRevocationAuthorizationRealStores(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := store.Set([]byte("acme_account_order_meta_v1"),
+				[]byte("complete"), []byte("v1")); err != nil {
+				t.Fatal(err)
+			}
 			ctx := context.Background()
 			order := &acme.Order{
 				AccountID: "issuer", ProvisionerID: "provisioner",

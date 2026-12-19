@@ -1,6 +1,7 @@
 {{- if .Values.ingress.enabled -}}
 {{- $fullName := include "bigfoot-ca.fullname" . -}}
 {{- $svcPort := .Values.service.port -}}
+{{- $acmePort := .Values.service.acmePort -}}
 {{- $apiVersion := .Capabilities.KubeVersion.GitVersion }}
 {{- if semverCompare ">=1.19-0" $apiVersion -}}
 apiVersion: networking.k8s.io/v1
@@ -39,6 +40,14 @@ spec:
       http:
         paths:
           {{- range .paths }}
+            {{- $pathValue := . }}
+            {{- if ne (typeOf .) "string" }}
+              {{- $pathValue = .path }}
+            {{- end }}
+            {{- $targetPort := $svcPort }}
+            {{- if or (hasPrefix "/acme" $pathValue) (hasPrefix "/2.0/acme" $pathValue) }}
+              {{- $targetPort = $acmePort }}
+            {{- end }}
             {{- if eq (typeOf .) "string" }}
           - path: {{ . }}
             pathType: ImplementationSpecific
@@ -51,10 +60,10 @@ spec:
               service:
                 name: {{ $fullName }}
                 port:
-                  number: {{ $svcPort }}
+                  number: {{ $targetPort }}
             {{- else }}
               serviceName: {{ $fullName }}
-              servicePort: {{ $svcPort }}
+              servicePort: {{ $targetPort }}
             {{- end }}
           {{- end }}
     {{- end }}

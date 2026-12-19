@@ -11,30 +11,43 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
-// hashRange reads the stored complete nodes needed for RFC 9162 MTH on an
-// arbitrary interval. It never scans the log's entries.
-func hashRange(nodes *bbolt.Bucket, start, end uint64) (merkle.Hash, error) {
-	if start == end {
-		return merkle.EmptyHash(), nil
-	}
-	length := end - start
-	if bits.OnesCount64(length) == 1 && start%length == 0 {
-		level := uint8(bits.TrailingZeros64(length))
-		key := nodeKey(level, start/length)
-		value := nodes.Get(key[:])
-		if len(value) != 32 {
+// nodeReader returns one exact immutable Merkle node. Storage adapters must
+// reject absent, oversized, or malformed values before returning a hash.
+type nodeReader func(level uint8, index uint64) (merkle.Hash, error)
+
+func boltNodeReader(bucket *bbolt.Bucket) nodeReader {
+	return func(level uint8, index uint64) (merkle.Hash, error) {
+		if bucket == nil {
+			return merkle.Hash{}, ErrCorrupt
+		}
+		key := nodeKey(level, index)
+		value := bucket.Get(key[:])
+		if len(value) != len(merkle.Hash{}) {
 			return merkle.Hash{}, ErrCorrupt
 		}
 		var result merkle.Hash
 		copy(result[:], value)
 		return result, nil
 	}
+}
+
+// hashRange reads the stored complete nodes needed for RFC 9162 MTH on an
+// arbitrary interval. It never scans the log's entries.
+func hashRange(readNode nodeReader, start, end uint64) (merkle.Hash, error) {
+	if start == end {
+		return merkle.EmptyHash(), nil
+	}
+	length := end - start
+	if bits.OnesCount64(length) == 1 && start%length == 0 {
+		level := uint8(bits.TrailingZeros64(length))
+		return readNode(level, start/length)
+	}
 	split := uint64(1) << (bits.Len64(length-1) - 1)
-	left, err := hashRange(nodes, start, start+split)
+	left, err := hashRange(readNode, start, start+split)
 	if err != nil {
 		return merkle.Hash{}, err
 	}
-	right, err := hashRange(nodes, start+split, end)
+	right, err := hashRange(readNode, start+split, end)
 	if err != nil {
 		return merkle.Hash{}, err
 	}
@@ -49,6 +62,9 @@ func (j *Journal) RootAt(size uint64) (merkle.Hash, error) {
 	}
 	var root merkle.Hash
 	err := j.db.View(func(tx *bbolt.Tx) error {
+		if tx.Bucket(metaBucket) == nil || tx.Bucket(nodesBucket) == nil {
+			return ErrCorrupt
+		}
 		state, err := readState(tx.Bucket(metaBucket))
 		if err != nil {
 			return err
@@ -56,7 +72,7 @@ func (j *Journal) RootAt(size uint64) (merkle.Hash, error) {
 		if size > state.Size {
 			return merkle.ErrRange
 		}
-		root, err = hashRange(tx.Bucket(nodesBucket), 0, size)
+		root, err = hashRange(boltNodeReader(tx.Bucket(nodesBucket)), 0, size)
 		return err
 	})
 	return root, err
@@ -74,20 +90,20 @@ func (j *Journal) RangeHash(start, end uint64) (merkle.Hash, error) {
 		if err != nil || end > state.Size {
 			return merkle.ErrRange
 		}
-		result, err = hashRange(tx.Bucket(nodesBucket), start, end)
+		result, err = hashRange(boltNodeReader(tx.Bucket(nodesBucket)), start, end)
 		return err
 	})
 	return result, err
 }
 
-func consistencyPath(nodes *bbolt.Bucket, base, size, start, end uint64,
+func consistencyPath(readNode nodeReader, base, size, start, end uint64,
 	omitRoot bool,
 ) ([]merkle.Hash, error) {
 	if start == 0 && end == size {
 		if omitRoot {
 			return nil, nil
 		}
-		root, err := hashRange(nodes, base, base+size)
+		root, err := hashRange(readNode, base, base+size)
 		if err != nil {
 			return nil, err
 		}
@@ -98,25 +114,25 @@ func consistencyPath(nodes *bbolt.Bucket, base, size, start, end uint64,
 	var sibling merkle.Hash
 	var err error
 	if end <= split {
-		path, err = consistencyPath(nodes, base, split, start, end, omitRoot)
+		path, err = consistencyPath(readNode, base, split, start, end, omitRoot)
 		if err != nil {
 			return nil, err
 		}
-		sibling, err = hashRange(nodes, base+split, base+size)
+		sibling, err = hashRange(readNode, base+split, base+size)
 	} else if start >= split {
-		path, err = consistencyPath(nodes, base+split, size-split,
+		path, err = consistencyPath(readNode, base+split, size-split,
 			start-split, end-split, omitRoot)
 		if err != nil {
 			return nil, err
 		}
-		sibling, err = hashRange(nodes, base, base+split)
+		sibling, err = hashRange(readNode, base, base+split)
 	} else {
-		path, err = consistencyPath(nodes, base+split, size-split,
+		path, err = consistencyPath(readNode, base+split, size-split,
 			0, end-split, false)
 		if err != nil {
 			return nil, err
 		}
-		sibling, err = hashRange(nodes, base, base+split)
+		sibling, err = hashRange(readNode, base, base+split)
 	}
 	if err != nil {
 		return nil, err
@@ -148,35 +164,35 @@ func (j *Journal) SubtreeConsistencyProof(start, end, size uint64) ([]merkle.Has
 		if start == end || start == 0 && end == size {
 			return nil
 		}
-		proof, err = consistencyPath(tx.Bucket(nodesBucket), 0, size,
+		proof, err = consistencyPath(boltNodeReader(tx.Bucket(nodesBucket)), 0, size,
 			start, end, true)
 		return err
 	})
 	return proof, err
 }
 
-func inclusionPath(nodes *bbolt.Bucket, start, end, index uint64) ([]merkle.Hash, error) {
+func inclusionPath(readNode nodeReader, start, end, index uint64) ([]merkle.Hash, error) {
 	if end-start == 1 {
 		return nil, nil
 	}
 	split := uint64(1) << (bits.Len64(end-start-1) - 1)
 	mid := start + split
 	if index < mid {
-		path, err := inclusionPath(nodes, start, mid, index)
+		path, err := inclusionPath(readNode, start, mid, index)
 		if err != nil {
 			return nil, err
 		}
-		sibling, err := hashRange(nodes, mid, end)
+		sibling, err := hashRange(readNode, mid, end)
 		if err != nil {
 			return nil, err
 		}
 		return append(path, sibling), nil
 	}
-	path, err := inclusionPath(nodes, mid, end, index)
+	path, err := inclusionPath(readNode, mid, end, index)
 	if err != nil {
 		return nil, err
 	}
-	sibling, err := hashRange(nodes, start, mid)
+	sibling, err := hashRange(readNode, start, mid)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +213,7 @@ func (j *Journal) InclusionProof(start, end, index uint64) ([]merkle.Hash, error
 		if err != nil || end > state.Size {
 			return merkle.ErrRange
 		}
-		proof, err = inclusionPath(tx.Bucket(nodesBucket), start, end, index)
+		proof, err = inclusionPath(boltNodeReader(tx.Bucket(nodesBucket)), start, end, index)
 		return err
 	})
 	return proof, err

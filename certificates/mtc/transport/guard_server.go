@@ -40,6 +40,11 @@ func NewGuardHandler(store *guard.Store, roles RoleFingerprints,
 	if store == nil || !roles.valid() {
 		return nil, errInput
 	}
+	if fenced, err := store.FencedProtocol(); err != nil {
+		return nil, err
+	} else if fenced {
+		return nil, errInput
+	}
 	a, err := newAdmission(roles.Guard, limits)
 	if err != nil {
 		return nil, err

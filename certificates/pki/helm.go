@@ -5,25 +5,36 @@ import (
 	"io"
 	"text/template"
 
-	"github.com/pkg/errors"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	authconfig "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/templates"
+	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
 )
 
 type helmVariables struct {
 	*linkedca.Configuration
-	Defaults     *linkedca.Defaults
-	EnableSSH    bool
-	EnableAdmin  bool
-	TLS          authconfig.TLSOptions
-	Provisioners []provisioner.Interface
+	ACMEAddress   string
+	ACMEPublicURL string
+	Defaults      *linkedca.Defaults
+	EnableSSH     bool
+	EnableAdmin   bool
+	TLS           authconfig.TLSOptions
+	Provisioners  []provisioner.Interface
 }
 
 // WriteHelmTemplate writes values for the bundled charts/bigfoot-ca chart.
 func (p *PKI) WriteHelmTemplate(w io.Writer) error {
+	if !p.options.pkiOnly {
+		if err := (&authconfig.Config{
+			Address:       p.Address,
+			ACMEAddress:   p.ACMEAddress,
+			ACMEPublicURL: p.ACMEPublicURL,
+		}).ValidateListenerAddresses(); err != nil {
+			return err
+		}
+	}
 	tmpl, err := template.New("helm").Funcs(templates.StepFuncMap()).Parse(helmTemplate)
 	if err != nil {
 		return errors.Wrap(err, "error writing helm template")
@@ -92,6 +103,8 @@ func (p *PKI) WriteHelmTemplate(w io.Writer) error {
 
 	if err := tmpl.Execute(w, helmVariables{
 		Configuration: &p.Configuration,
+		ACMEAddress:   p.ACMEAddress,
+		ACMEPublicURL: p.ACMEPublicURL,
 		Defaults:      &p.Defaults,
 		EnableSSH:     p.options.enableSSH,
 		EnableAdmin:   p.options.enableAdmin,
@@ -126,7 +139,9 @@ const helmTemplate = `# Values for the bundled charts/bigfoot-ca chart.
           hostKey: {{ .Ssh.HostKey }}
           userKey: {{ .Ssh.UserKey }}
         {{- end }}
-        address: {{ .Address }}
+        address: {{ .Address | toJson }}
+        acmeAddress: {{ .ACMEAddress | toJson }}
+        acmePublicURL: {{ .ACMEPublicURL | toJson }}
         dnsNames:
         {{- range .DnsNames }}
           - {{ . }}
@@ -157,13 +172,13 @@ const helmTemplate = `# Values for the bundled charts/bigfoot-ca chart.
         fingerprint: {{ .Defaults.Fingerprint }}
         root: {{ .Defaults.Root }}
 
-  # Certificates contains the root and intermediate certificate and 
+  # Certificates contains the root and intermediate certificate and
   # optionally the SSH host and user public keys
   certificates:
     # intermediate_ca contains the text of the intermediate CA Certificate
     intermediate_ca: |
       {{- index .Files .Intermediate | toString | nindent 6 }}
-      
+
     # root_ca contains the text of the root CA Certificate
     root_ca: |
       {{- first .Root | index .Files | toString | nindent 6 }}

@@ -35,6 +35,7 @@ func (f *transactionMidwayFailure) Update(tx *database.Tx) error {
 	operations = append(operations, &database.TxEntry{
 		Bucket: accountTable,
 		Key:    []byte("rollback-check"),
+		Value:  []byte("expected-present-value"),
 		Cmd:    database.CmpOrRollback,
 	})
 	operations = append(operations, tx.Operations[1:]...)

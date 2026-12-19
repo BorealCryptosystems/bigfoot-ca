@@ -62,11 +62,11 @@ func run(ctx context.Context, args []string) error {
 	distributionTimeout := flags.Duration("distribution-timeout", 0, "bounded public distribution operation")
 	maxCheckpointAge := flags.Duration("max-checkpoint-age", 0, "maximum checkpoint signature age")
 	maxFutureSkew := flags.Duration("max-future-skew", -1, "maximum future checkpoint skew")
-	maxCheckpointBytes := flags.Int64("max-checkpoint-bytes", 0, "maximum checkpoint bytes")
-	maxLandmarkBytes := flags.Int64("max-landmark-bytes", 0, "maximum landmark bytes")
+	maxCheckpointBytes := flags.Int64("max-checkpoint-bytes", 0, "maximum decoded checkpoint bytes")
+	maxLandmarkBytes := flags.Int64("max-landmark-bytes", 0, "maximum decoded landmark bytes")
 	maxActiveLandmarks := flags.Int("max-active-landmarks", 0, "maximum active landmarks")
 	maxTileRequests := flags.Int("max-tile-requests", 0, "maximum tile requests")
-	maxEntryBundleBytes := flags.Int64("max-entry-bundle-bytes", 256*(65535+2), "maximum C2SP entry bundle bytes")
+	maxEntryBundleBytes := flags.Int64("max-entry-bundle-bytes", 256*(65535+2), "maximum decoded C2SP entry bundle bytes")
 	htmlPath := flags.String("html", "", "static HTML page")
 	if err := flags.Parse(args); err != nil {
 		return err

@@ -92,7 +92,11 @@ without it the CLI prompts. Use **--webroot** or **--standalone** for HTTP-01.
 The account URL and key are read from the encrypted account file and no new
 account is registered. Provide **--out** at an unused path: this flow does
 not overwrite the previous ML-KEM certificate. Daemon and external KMS modes
-do not apply.
+do not apply. When the ACME directory advertises ARI, the command displays
+the suggested renewal window and sends the previous certificate's ARI
+identifier in the new order. The window is advisory for this manual action.
+If ARI is unavailable, the command warns and continues with the verified
+replacement identifier. A changed identifier in an order response stops it.
 
 ## POSITIONAL ARGUMENTS
 
@@ -133,8 +137,8 @@ $ bigfoot ca renew yubikey.crt 'yubikey:slot-id=9a?pin-value=123456'
 Renew a certificate which key is in a KMS, using the <--kms> flag:
 '''
 $ bigfoot ca renew \
-  --kms 'pkcs11:module-path=/usr/local/lib/softhsm/libsofthsm2.so;token=bigfoot?pin-value=password' \
-  pkcs11.crt 'pkcs11:id=4001'
+  --kms 'pkcs11:module-path=/usr/local/lib/softhsm/libsofthsm2.so;module-sha256=<SHA-256-DU-MODULE>;token=bigfoot;sign-timeout=30s?pin-source=/run/secrets/pkcs11-pin' \
+  pkcs11.crt 'pkcs11:id=4001;object=certificate-key'
 '''
 
 Renew a certificate providing the <--ca-url> and <--root> flags:

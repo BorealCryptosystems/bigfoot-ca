@@ -5,7 +5,6 @@ package nosql
 
 import (
 	"context"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 )
@@ -35,7 +34,7 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 		return err
 	}
 	defer db.clearPoPSQLGeneration()
-	old, err := db.getDBChallenge(ctx, result.ID)
+	old, err := db.getPoPDBChallenge(ctx, result.ID)
 	if err != nil {
 		return err
 	}
@@ -44,11 +43,11 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"identifier challenge does not belong to this PoP order")
 	}
-	authorization, err := db.getDBAuthz(ctx, old.PoPAuthzID)
+	authorization, err := db.getPoPDBAuthz(ctx, old.PoPAuthzID)
 	if err != nil {
 		return err
 	}
-	order, err := db.getDBOrder(ctx, old.PoPOrderID)
+	order, err := db.getPoPDBOrder(ctx, old.PoPOrderID)
 	if err != nil {
 		return err
 	}
@@ -60,10 +59,15 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 		order.PoP == nil || !order.PoP.Valid() {
 		return acme.NewErrorISE("PoP identifier state linkage is corrupt")
 	}
-	if !time.Now().Before(order.ExpiresAt) {
+	now, err := db.orderNow(ctx)
+	if err != nil {
+		return err
+	}
+	if !now.Before(order.ExpiresAt) {
 		return acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP order has expired")
 	}
+	guard := &poPTimeGuard{deadline: order.ExpiresAt, before: true}
 	if old.Status != acme.StatusPending ||
 		authorization.Status != acme.StatusPending ||
 		order.Status != acme.StatusPending {
@@ -83,7 +87,8 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 	nextChallenge.Error = result.Error
 	nextChallenge.ValidatedAt = result.ValidatedAt
 	if result.Status != acme.StatusValid && result.Status != acme.StatusInvalid {
-		return db.commitPoPTransition(0, nextChallenge, nil, nil, false)
+		return db.commitPoPTransitionWithGuard(0, nextChallenge,
+			nil, nil, nil, false, "", guard)
 	}
 	nextAuthorization := authorization.clone()
 	nextOrder := order.clone()
@@ -104,7 +109,7 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 			if id == old.ID {
 				continue
 			}
-			other, err := db.getDBChallenge(ctx, id)
+			other, err := db.getPoPDBChallenge(ctx, id)
 			if err != nil {
 				return err
 			}
@@ -130,11 +135,11 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 			return err
 		}
 		popChallenge.PoPVerifier = nil
-		return db.commitPoPTransitionWithExtra(slot, nextChallenge,
-			nextAuthorization, nextOrder, popChallenge, true, "")
+		return db.commitPoPTransitionWithGuard(slot, nextChallenge,
+			nextAuthorization, nextOrder, popChallenge, true, "", guard)
 	}
-	return db.commitPoPTransition(0, nextChallenge,
-		nextAuthorization, nextOrder, false)
+	return db.commitPoPTransitionWithGuard(0, nextChallenge,
+		nextAuthorization, nextOrder, nil, false, "", guard)
 }
 
 func (db *DB) activePoPChallenge(ctx context.Context,
@@ -147,7 +152,7 @@ func (db *DB) activePoPChallengeAtCapacity(ctx context.Context,
 	order *dbOrder, capacity int,
 ) (*dbChallenge, int, error) {
 	for _, id := range order.AuthorizationIDs {
-		authorization, err := db.getDBAuthz(ctx, id)
+		authorization, err := db.getPoPDBAuthz(ctx, id)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -157,7 +162,7 @@ func (db *DB) activePoPChallengeAtCapacity(ctx context.Context,
 		if len(authorization.ChallengeIDs) != 1 {
 			return nil, 0, acme.NewErrorISE("PoP challenge binding is corrupt")
 		}
-		challenge, err := db.getDBChallenge(ctx,
+		challenge, err := db.getPoPDBChallenge(ctx,
 			authorization.ChallengeIDs[0])
 		if err != nil {
 			return nil, 0, err

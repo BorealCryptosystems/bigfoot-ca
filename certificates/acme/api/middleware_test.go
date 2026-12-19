@@ -1549,6 +1549,56 @@ func TestHandler_validateJWS(t *testing.T) {
 	}
 }
 
+func TestValidateJWSOrdersQueryIsSigned(t *testing.T) {
+	const ordersURL = "https://ca.smallstep.com/acme/prov/account/1234/orders"
+	tests := []struct {
+		name       string
+		requestURL string
+		signedURL  string
+		orders     bool
+		accepted   bool
+	}{
+		{"orders-query-signed", ordersURL + "?cursor=abc", ordersURL + "?cursor=abc", true, true},
+		{"orders-query-not-signed", ordersURL + "?cursor=abc", ordersURL, true, false},
+		{"orders-query-differs", ordersURL + "?cursor=abc", ordersURL + "?cursor=def", true, false},
+		{"orders-no-query", ordersURL, ordersURL, true, true},
+		{"other-route-query-refused", ordersURL + "?cursor=abc", ordersURL + "?cursor=abc", false, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			jws := &jose.JSONWebSignature{Signatures: []jose.Signature{{
+				Protected: jose.Header{
+					Algorithm: jose.ES256,
+					KeyID:     "account-key",
+					ExtraHeaders: map[jose.HeaderKey]any{
+						"url": test.signedURL,
+					},
+				},
+			}}}
+			store := &acme.MockDB{MockDeleteNonce: func(context.Context, acme.Nonce) error {
+				return nil
+			}}
+			ctx := context.WithValue(context.Background(), jwsContextKey, jws)
+			ctx = newBaseContext(ctx, store)
+			request := httptest.NewRequest(http.MethodPost, test.requestURL, http.NoBody)
+			response := httptest.NewRecorder()
+			called := false
+			next := func(http.ResponseWriter, *http.Request) { called = true }
+			if test.orders {
+				validateJWSForOrders(next)(response, request.WithContext(ctx))
+			} else {
+				validateJWS(next)(response, request.WithContext(ctx))
+			}
+			assert.Equals(t, called, test.accepted)
+			if test.accepted {
+				assert.Equals(t, response.Code, http.StatusOK)
+			} else {
+				assert.Equals(t, response.Code, http.StatusBadRequest)
+			}
+		})
+	}
+}
+
 func Test_canExtractJWKFrom(t *testing.T) {
 	jwk, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
 	assert.FatalError(t, err)

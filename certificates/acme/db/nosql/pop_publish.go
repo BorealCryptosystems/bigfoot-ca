@@ -10,12 +10,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
+	"go.step.sm/crypto/clock"
 )
 
 // PublishPoPCertificate writes the PoP certificate, serial index, order and
@@ -84,17 +85,19 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 			"PoP finalizer is no longer authorized")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || account.Status != acme.StatusValid {
+	if err != nil ||
+		(account.Status != acme.StatusValid &&
+			account.Status != acme.StatusDeactivated) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive")
 	}
-	order, err := db.getDBOrder(ctx, orderID)
+	order, err := db.getPoPDBOrder(ctx, orderID)
 	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
 		order.AccountID != accountID ||
 		order.ProvisionerID != provisionerID ||
-		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
+		account.Status == acme.StatusValid &&
+			!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
 		order.Status != acme.StatusProcessing ||
-		!time.Now().Before(order.ExpiresAt) ||
 		!bytes.Equal(cert.Leaf.RawSubjectPublicKeyInfo,
 			order.PoP.SubjectSPKI) || cert.Leaf.IsCA ||
 		cert.Leaf.KeyUsage != 0 &&
@@ -109,8 +112,8 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		return nil, acme.NewErrorISE("PoP certificate subject key changed")
 	}
 	trace, err := db.readPoPTrace(orderID)
-	if err != nil || trace.Phase != popTraceStored &&
-		!(recovery && trace.Phase == popTraceSigned) ||
+	if err != nil || trace.Phase != popTraceStored ||
+		!trace.Engaged || trace.StoredAt.IsZero() ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		(!recovery && trace.FinalizerID != token) ||
@@ -118,7 +121,8 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		trace.DERHash != sha256.Sum256(encodedDER) {
 		return nil, acme.NewErrorISE("PoP signed trace does not match certificate")
 	}
-	storedDER, err := db.db.Get(popTraceDERTable, []byte(orderID))
+	storedDER, err := db.getPoPBounded(popTraceDERTable, []byte(orderID),
+		2*composite.MaxTransportChainDERBytes)
 	if err != nil || !bytes.Equal(storedDER, encodedDER) {
 		return nil, acme.NewErrorISE("PoP signed DER is unavailable or changed")
 	}
@@ -128,15 +132,15 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		len(challenge.PoPVerifier) != 0 {
 		return nil, acme.NewErrorISE("PoP proof state is inconsistent")
 	}
-	if _, err := db.db.Get(certBySerialTable,
-		[]byte(trace.Serial)); !nosql.IsErrNotFound(err) {
+	if _, err := db.getPoPBounded(certBySerialTable,
+		[]byte(trace.Serial), 1); !nosql.IsErrNotFound(err) {
 		if err == nil {
 			return nil, acme.NewErrorISE("PoP certificate serial already exists")
 		}
 		return nil, err
 	}
 	cert.ID = "pop-" + orderID
-	if _, err := db.db.Get(certTable, []byte(cert.ID)); !nosql.IsErrNotFound(err) {
+	if _, err := db.getPoPBounded(certTable, []byte(cert.ID), 1); !nosql.IsErrNotFound(err) {
 		if err == nil {
 			return nil, acme.NewErrorISE("PoP certificate ID already exists")
 		}
@@ -157,7 +161,7 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	next.CertificateID = cert.ID
 	certificateRecord := dbCert{
 		ID: cert.ID, AccountID: accountID, OrderID: orderID,
-		CreatedAt: time.Now().UTC(),
+		CreatedAt: clock.Now().UTC(),
 		Leaf: pem.EncodeToMemory(&pem.Block{
 			Type: "CERTIFICATE", Bytes: cert.Leaf.Raw,
 		}),
@@ -176,7 +180,6 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		{certBySerialTable, trace.Serial, dbSerial{
 			Serial: trace.Serial, CertificateID: cert.ID,
 		}},
-		{orderTable, orderID, next},
 		{popAccountActiveTable, accountID, accountSlots},
 	} {
 		encoded, err := json.Marshal(record.value)
@@ -185,11 +188,15 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		}
 		tx.Set(record.table, []byte(record.key), encoded)
 	}
+	if err := db.putPoPOrderTransitionTxWithContext(ctx, tx,
+		next, cert); err != nil {
+		return nil, err
+	}
 	tx.Del(popActiveTable, popSlotKey(slot))
 	tx.Del(popTraceTable, []byte(orderID))
 	tx.Del(popTraceDERTable, []byte(orderID))
 	if err := db.updatePoPAtomic(tx); err != nil {
 		return nil, err
 	}
-	return db.GetOrder(ctx, orderID)
+	return db.getPoPOrder(ctx, orderID)
 }

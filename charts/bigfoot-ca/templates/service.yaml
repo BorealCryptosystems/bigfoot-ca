@@ -23,6 +23,10 @@ spec:
       {{- if eq .Values.service.type "NodePort" }}
       nodePort: {{ .Values.service.nodePort }}
       {{- end }}
+    - port: {{ .Values.service.acmePort }}
+      targetPort: {{ .Values.service.acmeTargetPort }}
+      protocol: TCP
+      name: acme-https
   selector:
     app.kubernetes.io/name: {{ include "bigfoot-ca.name" . }}
     app.kubernetes.io/instance: {{ .Release.Name }}

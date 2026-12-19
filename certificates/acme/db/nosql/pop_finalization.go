@@ -6,7 +6,6 @@ package nosql
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
@@ -36,7 +35,7 @@ func (db *DB) refreshPoPOrderOnce(ctx context.Context, accountID,
 		return nil, err
 	}
 	defer db.clearPoPSQLGeneration()
-	order, err := db.getDBOrder(ctx, orderID)
+	order, err := db.getPoPDBOrder(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +47,7 @@ func (db *DB) refreshPoPOrderOnce(ctx context.Context, accountID,
 	}
 	if order.Status == acme.StatusValid ||
 		order.Status == acme.StatusInvalid {
-		return db.GetOrder(ctx, orderID)
+		return db.getPoPOrder(ctx, orderID)
 	}
 	if !db.popReady {
 		return nil, acme.NewError(acme.ErrorNotImplementedType,
@@ -61,14 +60,18 @@ func (db *DB) refreshPoPOrderOnce(ctx context.Context, accountID,
 		if err != nil || challenge == nil {
 			return nil, acme.NewErrorISE("active PoP order has no challenge slot")
 		}
-		if !time.Now().Before(order.ExpiresAt) {
+		now, err := db.orderNow(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !now.Before(order.ExpiresAt) {
 			if err := db.reconcilePoPSlot(ctx, slot,
-				time.Now(), false); err != nil {
+				now, false); err != nil {
 				return nil, err
 			}
 		}
 	}
-	return db.GetOrder(ctx, orderID)
+	return db.getPoPOrder(ctx, orderID)
 }
 
 // ReservePoPOrder makes certificate creation single-flight for this order.
@@ -104,7 +107,7 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 		return nil, acme.NewError(acme.ErrorNotImplementedType,
 			"ACME PoP reconciliation is required")
 	}
-	order, err := db.getDBOrder(ctx, orderID)
+	order, err := db.getPoPDBOrder(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -114,9 +117,13 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order ownership or key binding is invalid")
 	}
+	now, err := db.orderNow(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if order.Status != acme.StatusReady ||
 		order.CertificateID != "" ||
-		!time.Now().Before(order.ExpiresAt) {
+		!now.Before(order.ExpiresAt) {
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP order is not ready for issuance")
 	}
@@ -139,20 +146,16 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 	}
 	next := order.clone()
 	next.Status = acme.StatusProcessing
-	if _, err := db.db.Get(popTraceTable, []byte(orderID)); !nosql.IsErrNotFound(err) {
+	if _, err := db.getPoPBounded(popTraceTable, []byte(orderID), 1); !nosql.IsErrNotFound(err) {
 		if err == nil {
 			return nil, acme.NewErrorISE("PoP order already has a durable trace")
 		}
 		return nil, err
 	}
-	encodedOrder, err := json.Marshal(next)
-	if err != nil {
-		return nil, err
-	}
 	encodedTrace, err := json.Marshal(popTrace{
-		Version: 2, Phase: popTraceReserved, OrderID: orderID,
+		Version: 3, Phase: popTraceReserved, OrderID: orderID,
 		AccountID: accountID, ProvisionerID: provisionerID,
-		FinalizerID: token, Slot: slot, UpdatedAt: time.Now().UTC(),
+		FinalizerID: token, Slot: slot, UpdatedAt: now.UTC(),
 	})
 	if err != nil {
 		return nil, err
@@ -161,10 +164,15 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 	if db.sqlShared {
 		tx.Cmp(accountTable, []byte(accountID), accountRaw)
 	}
-	tx.Set(orderTable, []byte(orderID), encodedOrder)
+	if err := db.putPoPOrderTransitionTx(tx, next, nil); err != nil {
+		return nil, err
+	}
 	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
+	if db.sqlShared {
+		tx.AssertBeforeServerTime(order.ExpiresAt)
+	}
 	if err := db.updatePoPAtomic(tx); err != nil {
 		return nil, err
 	}
-	return db.GetOrder(ctx, orderID)
+	return db.getPoPOrder(ctx, orderID)
 }

@@ -7,13 +7,17 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/asn1"
+	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
-var mtcCAExtensionOID = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 38}
 var mldsa44AlgorithmOID = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17}
 
 // ValidateRevocationIssuer checks that a configured CA certificate delegates
@@ -27,7 +31,8 @@ func ValidateRevocationIssuer(der, caID []byte,
 	}
 	ca, err := x509.ParseCertificate(der)
 	if err != nil || !ca.IsCA || !ca.BasicConstraintsValid ||
-		ca.KeyUsage&x509.KeyUsageCRLSign == 0 {
+		ca.KeyUsage&x509.KeyUsageCRLSign == 0 ||
+		ca.KeyUsage&x509.KeyUsageCertSign == 0 {
 		return nil, ErrCertificate
 	}
 	name, err := IssuerName(caID)
@@ -40,7 +45,7 @@ func ValidateRevocationIssuer(der, caID []byte,
 	}
 	count := 0
 	for _, extension := range ca.Extensions {
-		if extension.Id.Equal(mtcCAExtensionOID) {
+		if extension.Id.Equal(mtc.CertificationAuthoritySHA256OID()) {
 			count++
 			if !extension.Critical || !validMTCACapability(extension.Value, nil) {
 				return nil, ErrCertificate
@@ -51,11 +56,109 @@ func ValidateRevocationIssuer(der, caID []byte,
 		return nil, ErrCertificate
 	}
 	for _, oid := range ca.UnhandledCriticalExtensions {
-		if !oid.Equal(mtcCAExtensionOID) {
+		if !oid.Equal(mtc.CertificationAuthoritySHA256OID()) {
 			return nil, ErrCertificate
 		}
 	}
 	return ca, nil
+}
+
+// EncodeMTCACapability encodes the draft-09 id-pe 38 extension for exactly
+// one log's configured serial capacity. The caller marks it critical.
+func EncodeMTCACapability(logNumber uint16, maxEntries uint64) ([]byte, error) {
+	if logNumber == 0 || maxEntries == 0 || maxEntries > merkle.MaxTreeSize {
+		return nil, ErrCertificate
+	}
+	minimum := new(big.Int).Lsh(new(big.Int).SetUint64(uint64(logNumber)), 48)
+	maximum := new(big.Int).Add(new(big.Int).Set(minimum),
+		new(big.Int).SetUint64(maxEntries-1))
+	value, err := asn1.Marshal(struct {
+		Algorithm struct{ OID asn1.ObjectIdentifier }
+		Minimum   *big.Int
+		Maximum   *big.Int
+	}{
+		Algorithm: struct{ OID asn1.ObjectIdentifier }{mldsa44AlgorithmOID},
+		Minimum:   minimum,
+		Maximum:   maximum,
+	})
+	if err != nil || !validMTCACapability(value, nil) {
+		return nil, ErrCertificate
+	}
+	return value, nil
+}
+
+// ValidateConfiguredMTCIssuer binds an MTC intermediate to its configured
+// identity, cosigner, exact log capacity, and trusted PKIX root at startup.
+// It recognizes only the validated MTC critical extension during path checks.
+func ValidateConfiguredMTCIssuer(der, caID []byte, public *mldsa.PublicKey,
+	logNumber uint16, maxEntries uint64, roots *x509.CertPool,
+	now time.Time,
+) (*x509.Certificate, error) {
+	if roots == nil || now.IsZero() {
+		return nil, ErrCertificate
+	}
+	expected, err := EncodeMTCACapability(logNumber, maxEntries)
+	if err != nil {
+		return nil, err
+	}
+	issuer, err := ValidateRevocationIssuer(der, caID, public)
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, extension := range issuer.Extensions {
+		if extension.Id.Equal(mtc.CertificationAuthoritySHA256OID()) {
+			if found || !bytes.Equal(extension.Value, expected) {
+				return nil, ErrCertificate
+			}
+			found = true
+		}
+	}
+	if !found {
+		return nil, ErrCertificate
+	}
+	validated := *issuer
+	validated.UnhandledCriticalExtensions = nil
+	for _, oid := range issuer.UnhandledCriticalExtensions {
+		if !oid.Equal(mtc.CertificationAuthoritySHA256OID()) {
+			validated.UnhandledCriticalExtensions = append(
+				validated.UnhandledCriticalExtensions, oid)
+		}
+	}
+	chains, err := validated.Verify(x509.VerifyOptions{
+		Roots:       roots,
+		CurrentTime: now,
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	if err != nil {
+		return nil, ErrCertificate
+	}
+	for _, chain := range chains {
+		if mtcPathSignerKeysDistinct(chain, public) {
+			return issuer, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: MTC cosigner key used in X.509 certificate path",
+		ErrCertificate)
+}
+
+// No certificate in the PKIX path may sign a TBSCertificate with the MTC
+// checkpoint cosigner key. The first certificate is included only when the
+// path contains a self-signed MTC CA certificate.
+func mtcPathSignerKeysDistinct(chain []*x509.Certificate, public *mldsa.PublicKey) bool {
+	if len(chain) == 0 || public == nil {
+		return false
+	}
+	signers := chain
+	if len(chain) > 1 {
+		signers = chain[1:]
+	}
+	for _, signer := range signers {
+		if signer == nil || keyutil.Equal(signer.PublicKey, public) {
+			return false
+		}
+	}
+	return true
 }
 
 func validCAChain(leaf *x509.Certificate, trust Trust,
@@ -81,7 +184,7 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 	}
 	extensionCount := 0
 	for _, extension := range ca.Extensions {
-		if !extension.Id.Equal(mtcCAExtensionOID) {
+		if !extension.Id.Equal(mtc.CertificationAuthoritySHA256OID()) {
 			continue
 		}
 		extensionCount++
@@ -99,7 +202,7 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 	validatedCA := *ca
 	validatedCA.UnhandledCriticalExtensions = nil
 	for _, oid := range ca.UnhandledCriticalExtensions {
-		if !oid.Equal(mtcCAExtensionOID) {
+		if !oid.Equal(mtc.CertificationAuthoritySHA256OID()) {
 			validatedCA.UnhandledCriticalExtensions = append(
 				validatedCA.UnhandledCriticalExtensions, oid)
 		}
@@ -131,6 +234,9 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 		MaxPolicyWork: trust.MaxPolicyWork,
 	}
 	for _, chain := range chains {
+		if !mtcPathSignerKeysDistinct(chain, trust.CAPublic) {
+			continue
+		}
 		if len(chain)+1 > trust.MaxChainCertificates {
 			continue
 		}

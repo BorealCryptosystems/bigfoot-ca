@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acmeorigin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -16,6 +17,9 @@ import (
 
 // LinkType captures the link type.
 type LinkType int
+
+// MTCOptionalAlternateRelation is the link relation in MTC -09, section 9.1.
+const MTCOptionalAlternateRelation = "acme-optional-alternate"
 
 const (
 	// NewNonceLinkType new-nonce
@@ -48,6 +52,8 @@ const (
 	KeyChangeLinkType
 	// MTCLandmarkCertificateLinkType is the optional alternate of one MTC order.
 	MTCLandmarkCertificateLinkType
+	// RenewalInfoLinkType is the public RFC 9773 renewal-information resource.
+	RenewalInfoLinkType
 )
 
 func (l LinkType) String() string {
@@ -72,6 +78,8 @@ func (l LinkType) String() string {
 		return "certificate"
 	case MTCLandmarkCertificateLinkType:
 		return "certificate"
+	case RenewalInfoLinkType:
+		return "renewal-info"
 	case DirectoryLinkType:
 		return "directory"
 	case RevokeCertLinkType:
@@ -91,6 +99,11 @@ func GetUnescapedPathSuffix(typ LinkType, provisionerName string, inputs ...stri
 		return fmt.Sprintf("/%s/%s/%s", provisionerName, typ, inputs[0])
 	case MTCLandmarkCertificateLinkType:
 		return fmt.Sprintf("/%s/certificate/%s/landmark", provisionerName, inputs[0])
+	case RenewalInfoLinkType:
+		if len(inputs) == 0 {
+			return fmt.Sprintf("/%s/%s", provisionerName, typ)
+		}
+		return fmt.Sprintf("/%s/%s/%s", provisionerName, typ, inputs[0])
 	case ChallengeLinkType:
 		return fmt.Sprintf("/%s/%s/%s/%s", provisionerName, typ, inputs[0], inputs[1]) //nolint:gosec // operating on internally defined inputs
 	case OrdersByAccountLinkType:
@@ -119,6 +132,16 @@ func NewLinker(dns, prefix string) Linker {
 		}
 	}
 	return &linker{prefix: prefix, dns: dns}
+}
+
+// NewCanonicalLinker always emits ACME links on the configured public HTTPS
+// origin. The request Host header cannot replace this origin.
+func NewCanonicalLinker(origin, prefix string) (Linker, error) {
+	u, err := acmeorigin.Parse(origin)
+	if err != nil {
+		return nil, fmt.Errorf("invalid canonical ACME origin: %w", err)
+	}
+	return &linker{prefix: prefix, dns: u.Host, canonical: true}, nil
 }
 
 // Linker interface for generating links for ACME resources.
@@ -177,8 +200,9 @@ func baseURLFromContext(ctx context.Context) *url.URL {
 
 // linker generates ACME links.
 type linker struct {
-	prefix string
-	dns    string
+	prefix    string
+	dns       string
+	canonical bool
 }
 
 // Middleware gets the provisioner and current url from the request and sets
@@ -186,7 +210,10 @@ type linker struct {
 func (l *linker) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Add base url to the context.
-		ctx := newBaseURLContext(r.Context(), r)
+		ctx := r.Context()
+		if !l.canonical {
+			ctx = newBaseURLContext(ctx, r)
+		}
 
 		// Add provisioner to the context.
 		nameEscaped := chi.URLParam(r, "provisionerID")
@@ -227,8 +254,10 @@ func (l *linker) GetLink(ctx context.Context, typ LinkType, inputs ...string) st
 	}
 
 	var u url.URL
-	if baseURL := baseURLFromContext(ctx); baseURL != nil {
-		u = *baseURL
+	if !l.canonical {
+		if baseURL := baseURLFromContext(ctx); baseURL != nil {
+			u = *baseURL
+		}
 	}
 	if u.Scheme == "" {
 		u.Scheme = "https"

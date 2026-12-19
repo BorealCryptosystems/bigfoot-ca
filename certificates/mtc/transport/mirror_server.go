@@ -52,6 +52,11 @@ func NewMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 	if replica == nil || !roles.valid() {
 		return nil, errInput
 	}
+	if fenced, err := replica.FencedProtocol(); err != nil {
+		return nil, err
+	} else if fenced {
+		return nil, errInput
+	}
 	a, err := newAdmission(roles.Mirror, limits)
 	if err != nil {
 		return nil, err

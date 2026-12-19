@@ -32,6 +32,22 @@ func (signer *Signer) CreateCertificateFromIssuer(
 	return composite.CreateCertificateFromIssuer(template, parent, subject, signer.key, limits)
 }
 
+// CreateCertificateFromIssuerWithPreSign invokes beforeSign after DER
+// preflight and before the software composite key signs either component.
+func (signer *Signer) CreateCertificateFromIssuerWithPreSign(
+	template *x509.Certificate,
+	parent *composite.Certificate,
+	subject *composite.PublicKey,
+	limits composite.DERLimits,
+	beforeSign func(leafDERUpperBound int) error,
+) ([]byte, error) {
+	if signer == nil || signer.key == nil || beforeSign == nil {
+		return nil, composite.ErrKey
+	}
+	return composite.CreateCertificateFromIssuerWithPreSign(template, parent,
+		subject, signer.key, limits, beforeSign)
+}
+
 // CreateCertificateRequest signs a CSR with this local key.
 func (signer *Signer) CreateCertificateRequest(
 	template *x509.CertificateRequest,

@@ -2,6 +2,7 @@ package kms
 
 import (
 	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/pkcs11"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
@@ -18,24 +20,48 @@ import (
 // public key matches expected before returning it. The caller owns manager and
 // remains responsible for closing it. Neither the request nor the signer is
 // retained by this function. An absent argument or a mismatch is refused
-// without including key material in the error. ML-DSA keys require softkms and
-// a verified challenge signature. Errors from manager are passed through and
+// without including key material in the error. ML-DSA keys require softkms or
+// PKCS #11 with an exact signature profile and a verified challenge signature.
+// Errors from manager are passed through and
 // can retain its existing diagnostic behavior.
 func CreateSignerForPublicKey(manager KeyManager, request *apiv1.CreateSignerRequest, expected crypto.PublicKey) (crypto.Signer, error) {
 	if missingKMSValue(manager) || request == nil || missingKMSValue(expected) {
 		return nil, errors.New("key manager, signer request and expected public key are required")
 	}
 	mlDSAPublic, isMLDSA := expected.(*mldsa.PublicKey)
+	_, isPKCS11 := manager.(*pkcs11.PKCS11)
+	boundRequest := *request
 	if isMLDSA {
 		if !mldsa.Supported {
 			return nil, capability.ToolchainUnavailable()
 		}
-		if _, ok := manager.(*softkms.SoftKMS); !ok {
+		if _, ok := manager.(*softkms.SoftKMS); !ok && !isPKCS11 {
 			return nil, &capability.Error{Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason}
+		}
+		if isPKCS11 {
+			profile := mlDSAPublic.Parameters().String()
+			if boundRequest.SignatureProfile != "" && boundRequest.SignatureProfile != profile {
+				return nil, errors.New("signing key profile does not match expected public key")
+			}
+			boundRequest.SignatureProfile = profile
 		}
 	}
 	slhPublic, isSLH := expected.(*slhdsa.PublicKey)
-	signer, err := manager.CreateSigner(request)
+	if isSLH && isPKCS11 {
+		profile := slhPublic.Profile().String()
+		if boundRequest.SignatureProfile != "" && boundRequest.SignatureProfile != profile {
+			return nil, errors.New("signing key profile does not match expected public key")
+		}
+		boundRequest.SignatureProfile = profile
+	}
+	if edPublic, isEd25519 := expected.(ed25519.PublicKey); isEd25519 && isPKCS11 {
+		if len(edPublic) != ed25519.PublicKeySize ||
+			boundRequest.SignatureProfile != "" && boundRequest.SignatureProfile != "Ed25519" {
+			return nil, errors.New("signing key profile does not match expected public key")
+		}
+		boundRequest.SignatureProfile = "Ed25519"
+	}
+	signer, err := manager.CreateSigner(&boundRequest)
 	if err != nil {
 		return nil, err
 	}

@@ -66,6 +66,10 @@ func SSHRekey(w http.ResponseWriter, r *http.Request) {
 	ctx = provisioner.NewContextWithToken(ctx, body.OTT)
 
 	a := mustAuthority(ctx)
+	if err := requireOptionalLocalIdentityPeer(a, r); err != nil {
+		render.Error(w, r, errs.ForbiddenErr(err))
+		return
+	}
 	signOpts, err := a.Authorize(ctx, body.OTT)
 	if err != nil {
 		render.Error(w, r, errs.UnauthorizedErr(err))
@@ -76,7 +80,6 @@ func SSHRekey(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, errs.InternalServerErr(err))
 		return
 	}
-
 	newCert, err := a.RekeySSH(ctx, oldCert, publicKey, signOpts...)
 	if err != nil {
 		render.Error(w, r, errs.ForbiddenErr(err, "error rekeying ssh certificate"))

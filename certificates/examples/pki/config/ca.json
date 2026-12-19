@@ -4,6 +4,8 @@
 	"crt": "examples/pki/secrets/intermediate_ca.crt",
 	"key": "examples/pki/secrets/intermediate_ca_key",
 	"address": ":9000",
+    "acmeAddress": ":9001",
+    "acmePublicURL": "https://localhost:9001",
 	"dnsNames": [
 		"localhost"
 	],

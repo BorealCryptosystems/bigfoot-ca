@@ -44,6 +44,12 @@ func Renew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a := mustAuthority(ctx)
+	if token == "" {
+		if err := requireLocalIssuedTLSPeer(a, cert); err != nil {
+			render.Error(w, r, errs.ForbiddenErr(err))
+			return
+		}
+	}
 	certChain, err := a.RenewContext(ctx, cert, nil)
 	if err != nil {
 		render.Error(w, r, errs.Wrap(http.StatusInternalServerError, err, "cahandler.Renew"))
@@ -66,7 +72,11 @@ func Renew(w http.ResponseWriter, r *http.Request) {
 
 func getPeerCertificate(r *http.Request) (*x509.Certificate, string, error) {
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-		return r.TLS.PeerCertificates[0], "", nil
+		peer, err := verifiedTLSPeer(r)
+		if err != nil {
+			return nil, "", errs.ForbiddenErr(err)
+		}
+		return peer, "", nil
 	}
 	if s := r.Header.Get(authorizationHeader); s != "" {
 		if parts := strings.SplitN(s, bearerScheme+" ", 2); len(parts) == 2 {

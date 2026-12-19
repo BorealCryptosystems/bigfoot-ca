@@ -21,10 +21,21 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 
-	"github.com/smallstep/assert"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/smallstep/assert"
 )
+
+type accountOrdersPageDB struct {
+	*acme.MockDB
+	page func(context.Context, string, []byte, int) ([]string, []byte, error)
+}
+
+func (db *accountOrdersPageDB) GetAccountOrderPage(ctx context.Context,
+	accountID string, after []byte, limit int,
+) ([]string, []byte, error) {
+	return db.page(ctx, accountID, after, limit)
+}
 
 var (
 	defaultDisableRenewal             = false
@@ -263,6 +274,16 @@ func TestUpdateAccountRequest_Validate(t *testing.T) {
 					"status to foo, only deactivated"),
 			}
 		},
+		"fail/empty-contact-and-status": func(t *testing.T) test {
+			return test{
+				uar: &UpdateAccountRequest{
+					Contact: []string{},
+					Status:  acme.StatusDeactivated,
+				},
+				err: acme.NewError(acme.ErrorMalformedType, "incompatible input; "+
+					"contact and status updates are mutually exclusive"),
+			}
+		},
 		"ok/contact": func(t *testing.T) test {
 			return test{
 				uar: &UpdateAccountRequest{
@@ -355,13 +376,16 @@ func TestHandler_GetOrdersByAccountID(t *testing.T) {
 				err:        acme.NewError(acme.ErrorUnauthorizedType, "account ID does not match url param"),
 			}
 		},
-		"fail/db.GetOrdersByAccountID-error": func(t *testing.T) test {
+		"fail/db.GetAccountOrderPage-error": func(t *testing.T) test {
 			acc := &acme.Account{ID: accID}
 			ctx := context.WithValue(context.Background(), accContextKey, acc)
 			ctx = context.WithValue(ctx, chi.RouteCtxKey, chiCtx)
 			return test{
-				db: &acme.MockDB{
-					MockError: acme.NewErrorISE("force"),
+				db: &accountOrdersPageDB{
+					MockDB: &acme.MockDB{},
+					page: func(context.Context, string, []byte, int) ([]string, []byte, error) {
+						return nil, nil, acme.NewErrorISE("force")
+					},
 				},
 				ctx:        ctx,
 				statusCode: 500,
@@ -374,10 +398,13 @@ func TestHandler_GetOrdersByAccountID(t *testing.T) {
 			ctx = acme.NewProvisionerContext(ctx, prov)
 			ctx = context.WithValue(ctx, accContextKey, acc)
 			return test{
-				db: &acme.MockDB{
-					MockGetOrdersByAccountID: func(ctx context.Context, id string) ([]string, error) {
+				db: &accountOrdersPageDB{
+					MockDB: &acme.MockDB{},
+					page: func(ctx context.Context, id string, after []byte, limit int) ([]string, []byte, error) {
 						assert.Equals(t, id, acc.ID)
-						return oids, nil
+						assert.Equals(t, after, []byte(nil))
+						assert.Equals(t, limit, accountOrderPageSize)
+						return oids, nil, nil
 					},
 				},
 				ctx:        ctx,
@@ -410,13 +437,37 @@ func TestHandler_GetOrdersByAccountID(t *testing.T) {
 				assert.Equals(t, ae.Subproblems, tc.err.Subproblems)
 				assert.Equals(t, res.Header["Content-Type"], []string{"application/problem+json"})
 			} else {
-				expB, err := json.Marshal(oidURLs)
+				expB, err := json.Marshal(OrdersListResponse{Orders: oidURLs})
 				assert.FatalError(t, err)
 				assert.Equals(t, bytes.TrimSpace(body), expB)
 				assert.Equals(t, res.Header["Content-Type"], []string{"application/json"})
 			}
 		})
 	}
+}
+
+func TestHandler_GetOrdersByAccountIDEmptyRFCObject(t *testing.T) {
+	account := &acme.Account{ID: "account-id"}
+	provisioner := newProv()
+	route := chi.NewRouteContext()
+	route.URLParams.Add("accID", account.ID)
+	ctx := context.WithValue(context.Background(), chi.RouteCtxKey, route)
+	ctx = context.WithValue(ctx, accContextKey, account)
+	ctx = acme.NewProvisionerContext(ctx, provisioner)
+	db := &accountOrdersPageDB{
+		MockDB: &acme.MockDB{},
+		page: func(_ context.Context, id string, after []byte, limit int) ([]string, []byte, error) {
+			assert.Equals(t, id, account.ID)
+			return nil, nil, nil
+		},
+	}
+	ctx = acme.NewContext(ctx, db, nil, acme.NewLinker("ca.example.test", "acme"), nil)
+	request := httptest.NewRequest(http.MethodPost,
+		"https://ca.example.test/acme/provisioner/account/account-id/orders", http.NoBody)
+	response := httptest.NewRecorder()
+	GetOrdersByAccountID(response, request.WithContext(ctx))
+	assert.Equals(t, response.Code, http.StatusOK)
+	assert.Equals(t, bytes.TrimSpace(response.Body.Bytes()), []byte(`{"orders":[]}`))
 }
 
 func TestHandler_NewAccount(t *testing.T) {
@@ -590,7 +641,7 @@ func TestHandler_NewAccount(t *testing.T) {
 				err:        acme.NewError(acme.ErrorServerInternalType, "provisioner in context is not an ACME provisioner"),
 			}
 		},
-		"fail/db.UpdateExternalAccountKey-error": func(t *testing.T) test {
+		"fail/db.CreateAccountWithEAB-error": func(t *testing.T) test {
 			jwk, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
 			assert.FatalError(t, err)
 			url := fmt.Sprintf("%s/acme/%s/account/new-account", baseURL.String(), escProvName)
@@ -635,17 +686,15 @@ func TestHandler_NewAccount(t *testing.T) {
 			}
 			return test{
 				db: &acme.MockDB{
-					MockCreateAccount: func(ctx context.Context, acc *acme.Account) error {
+					MockCreateAccountWithEAB: func(ctx context.Context, acc *acme.Account, key *acme.ExternalAccountKey) error {
 						acc.ID = "accountID"
 						assert.Equals(t, acc.Contact, nar.Contact)
 						assert.Equals(t, acc.Key, jwk)
-						return nil
+						assert.Equals(t, key.ID, eak.ID)
+						return errors.New("force")
 					},
 					MockGetExternalAccountKey: func(ctx context.Context, provisionerName, keyID string) (*acme.ExternalAccountKey, error) {
 						return eak, nil
-					},
-					MockUpdateExternalAccountKey: func(ctx context.Context, provisionerName string, eak *acme.ExternalAccountKey) error {
-						return errors.New("force")
 					},
 				},
 				acc: &acme.Account{
@@ -658,7 +707,7 @@ func TestHandler_NewAccount(t *testing.T) {
 				},
 				ctx:        ctx,
 				statusCode: 500,
-				err:        acme.NewError(acme.ErrorServerInternalType, "error updating external account binding key"),
+				err:        acme.NewError(acme.ErrorServerInternalType, "error creating account"),
 			}
 		},
 		"ok/new-account": func(t *testing.T) test {
@@ -794,10 +843,11 @@ func TestHandler_NewAccount(t *testing.T) {
 			ctx = context.WithValue(ctx, jwsContextKey, parsedJWS)
 			return test{
 				db: &acme.MockDB{
-					MockCreateAccount: func(ctx context.Context, acc *acme.Account) error {
+					MockCreateAccountWithEAB: func(ctx context.Context, acc *acme.Account, key *acme.ExternalAccountKey) error {
 						acc.ID = "accountID"
 						assert.Equals(t, acc.Contact, nar.Contact)
 						assert.Equals(t, acc.Key, jwk)
+						assert.Equals(t, key.ID, "eakID")
 						return nil
 					},
 					MockGetExternalAccountKey: func(ctx context.Context, provisionerName, keyID string) (*acme.ExternalAccountKey, error) {
@@ -808,9 +858,6 @@ func TestHandler_NewAccount(t *testing.T) {
 							HmacKey:       hmacKey,
 							CreatedAt:     time.Now(),
 						}, nil
-					},
-					MockUpdateExternalAccountKey: func(ctx context.Context, provisionerName string, eak *acme.ExternalAccountKey) error {
-						return nil
 					},
 				},
 				acc: &acme.Account{
@@ -924,15 +971,11 @@ func TestHandler_GetOrUpdateAccount(t *testing.T) {
 				db:         &acme.MockDB{},
 				ctx:        ctx,
 				statusCode: 400,
-				err:        acme.NewError(acme.ErrorMalformedType, "failed to unmarshal new-account request payload: unexpected end of JSON input"),
+			err:        acme.NewError(acme.ErrorMalformedType, "failed to decode account update request: ACME account update size is invalid"),
 			}
 		},
 		"fail/malformed-payload-error": func(t *testing.T) test {
-			uar := &UpdateAccountRequest{
-				Contact: []string{"foo", ""},
-			}
-			b, err := json.Marshal(uar)
-			assert.FatalError(t, err)
+			b := []byte(`{"contact":["foo",""]}`)
 			ctx := context.WithValue(context.Background(), accContextKey, &acc)
 			ctx = context.WithValue(ctx, payloadContextKey, &payloadInfo{value: b})
 			return test{
@@ -943,11 +986,7 @@ func TestHandler_GetOrUpdateAccount(t *testing.T) {
 			}
 		},
 		"fail/db.UpdateAccount-error": func(t *testing.T) test {
-			uar := &UpdateAccountRequest{
-				Status: "deactivated",
-			}
-			b, err := json.Marshal(uar)
-			assert.FatalError(t, err)
+			b := []byte(`{"status":"deactivated"}`)
 			ctx := context.WithValue(context.Background(), accContextKey, &acc)
 			ctx = context.WithValue(ctx, payloadContextKey, &payloadInfo{value: b})
 			return test{
@@ -964,11 +1003,7 @@ func TestHandler_GetOrUpdateAccount(t *testing.T) {
 			}
 		},
 		"ok/deactivate": func(t *testing.T) test {
-			uar := &UpdateAccountRequest{
-				Status: "deactivated",
-			}
-			b, err := json.Marshal(uar)
-			assert.FatalError(t, err)
+			b := []byte(`{"status":"deactivated"}`)
 			ctx := acme.NewProvisionerContext(context.Background(), prov)
 			ctx = context.WithValue(ctx, accContextKey, &acc)
 			ctx = context.WithValue(ctx, payloadContextKey, &payloadInfo{value: b})
@@ -985,9 +1020,7 @@ func TestHandler_GetOrUpdateAccount(t *testing.T) {
 			}
 		},
 		"ok/update-empty": func(t *testing.T) test {
-			uar := &UpdateAccountRequest{}
-			b, err := json.Marshal(uar)
-			assert.FatalError(t, err)
+			b := []byte(`{}`)
 			ctx := acme.NewProvisionerContext(context.Background(), prov)
 			ctx = context.WithValue(ctx, accContextKey, &acc)
 			ctx = context.WithValue(ctx, payloadContextKey, &payloadInfo{value: b})
@@ -1001,7 +1034,7 @@ func TestHandler_GetOrUpdateAccount(t *testing.T) {
 			uar := &UpdateAccountRequest{
 				Contact: []string{"foo", "bar"},
 			}
-			b, err := json.Marshal(uar)
+			b, err := json.Marshal(map[string][]string{"contact": uar.Contact})
 			assert.FatalError(t, err)
 			ctx := acme.NewProvisionerContext(context.Background(), prov)
 			ctx = context.WithValue(ctx, accContextKey, &acc)
@@ -1011,6 +1044,24 @@ func TestHandler_GetOrUpdateAccount(t *testing.T) {
 					MockUpdateAccount: func(ctx context.Context, upd *acme.Account) error {
 						assert.Equals(t, upd.Contact, uar.Contact)
 						assert.Equals(t, upd.ID, acc.ID)
+						return nil
+					},
+				},
+				ctx:        ctx,
+				statusCode: 200,
+			}
+		},
+		"ok/clear-contacts": func(t *testing.T) test {
+			payload := []byte(`{"contact":[]}`)
+			ctx := acme.NewProvisionerContext(context.Background(), prov)
+			ctx = context.WithValue(ctx, accContextKey, &acc)
+			ctx = context.WithValue(ctx, payloadContextKey, &payloadInfo{value: payload})
+			return test{
+				db: &acme.MockDB{
+					MockUpdateAccount: func(ctx context.Context, updated *acme.Account) error {
+						if updated.Contact == nil || len(updated.Contact) != 0 {
+							t.Errorf("cleared contacts = %#v", updated.Contact)
+						}
 						return nil
 					},
 				},

@@ -55,6 +55,9 @@ func TestMTCConfigValidation(t *testing.T) {
 		"remote guard in lab":   func(c *MTCConfig) { c.GuardURL = "https://example.test" },
 		"missing interval":      func(c *MTCConfig) { c.CheckpointInterval = nil },
 		"missing request bound": func(c *MTCConfig) { c.TransportMaxRequestBytes = 0 },
+		"log capacity exceeds serial space": func(c *MTCConfig) {
+			c.MaxEntries = 1 << 48
+		},
 	}
 	for name, mutate := range checks {
 		t.Run(name, func(t *testing.T) {

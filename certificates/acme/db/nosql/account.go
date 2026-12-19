@@ -31,7 +31,7 @@ func (dba *dbAccount) clone() *dbAccount {
 }
 
 func (db *DB) getAccountIDByKeyID(_ context.Context, kid string) (string, error) {
-	id, err := db.db.Get(accountByKeyIDTable, []byte(kid))
+	id, err := db.getPoPBounded(accountByKeyIDTable, []byte(kid), 255)
 	if err != nil {
 		if nosqlDB.IsErrNotFound(err) {
 			return "", acme.ErrNotFound
@@ -46,7 +46,8 @@ func (db *DB) getAccountIDByKeyID(_ context.Context, kid string) (string, error)
 
 // getDBAccount retrieves and unmarshals dbAccount.
 func (db *DB) getDBAccount(_ context.Context, id string) (*dbAccount, error) {
-	data, err := db.db.Get(accountTable, []byte(id))
+	data, err := db.getPoPBounded(accountTable, []byte(id),
+		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		if nosqlDB.IsErrNotFound(err) {
 			return nil, acme.ErrNotFound
@@ -57,6 +58,9 @@ func (db *DB) getDBAccount(_ context.Context, id string) (*dbAccount, error) {
 	dbacc := new(dbAccount)
 	if err = json.Unmarshal(data, dbacc); err != nil {
 		return nil, errors.Wrapf(err, "error unmarshaling account %s into dbAccount", id)
+	}
+	if dbacc.ID != id {
+		return nil, acme.NewErrorISE("stored account identity is invalid")
 	}
 	return dbacc, nil
 }
@@ -146,7 +150,7 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 	}
 	// A present but empty index is occupied, not a free key. Older stores can
 	// contain this state, and overwriting it would hide a migration defect.
-	_, err = db.db.Get(accountByKeyIDTable, []byte(newID))
+	_, err = db.getPoPBounded(accountByKeyIDTable, []byte(newID), 255)
 	switch {
 	case err == nil:
 		existing, lookupErr := db.GetAccountByKeyID(ctx, newID)
@@ -161,14 +165,17 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 		return errors.Wrap(err, "error checking new account key")
 	}
 
-	if db.sqlShared {
-		return db.rotateSQLAccount(ctx, accountID, newKey, oldID, newID)
-	}
 	nu := old.clone()
 	nu.Key = newKey
 	encoded, err := json.Marshal(nu)
 	if err != nil {
 		return errors.Wrap(err, "error marshaling account for key change")
+	}
+	if len(encoded) > maxClassicSQLAccountRecordBytes {
+		return acme.NewErrorISE("account exceeds stored size limit")
+	}
+	if db.sqlShared {
+		return db.rotateSQLAccount(ctx, accountID, newKey, oldID, newID)
 	}
 	tx := &database.Tx{}
 	tx.Set(accountTable, []byte(accountID), encoded)
@@ -182,6 +189,10 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 
 // CreateAccount implements the AcmeDB.CreateAccount interface.
 func (db *DB) CreateAccount(ctx context.Context, acc *acme.Account) error {
+	if acc == nil || acc.Key == nil || !acc.Key.Valid() ||
+		!acc.Key.IsPublic() || acc.Status != acme.StatusValid {
+		return acme.NewErrorISE("invalid account")
+	}
 	db.accountMu.Lock()
 	defer db.accountMu.Unlock()
 
@@ -201,18 +212,24 @@ func (db *DB) CreateAccount(ctx context.Context, acc *acme.Account) error {
 		ProvisionerID:   acc.ProvisionerID,
 		ProvisionerName: acc.ProvisionerName,
 	}
-
 	kid, err := acme.KeyToID(dba.Key)
 	if err != nil {
 		return err
+	}
+	encoded, err := json.Marshal(dba)
+	if err != nil {
+		return errors.Wrap(err, "error marshaling account")
+	}
+	if len(encoded) > maxClassicSQLAccountRecordBytes {
+		return acme.NewErrorISE("account exceeds stored size limit")
 	}
 	kidB := []byte(kid)
 	if db.sqlShared {
 		return db.createSQLAccount(ctx, acc, dba, kidB)
 	}
-	// A legacy index with an empty value is occupied. CmpAndSwap compares
-	// empty and nil as equal on the supported stores, so check presence first.
-	_, err = db.db.Get(accountByKeyIDTable, kidB)
+	// An index with an empty value is occupied. Store comparisons treat
+	// empty and nil as equal, so check presence before the transaction.
+	_, err = db.getPoPBounded(accountByKeyIDTable, kidB, 255)
 	switch {
 	case err == nil:
 		return errors.New("key-id to account-id index already exists")
@@ -220,40 +237,37 @@ func (db *DB) CreateAccount(ctx context.Context, acc *acme.Account) error {
 		return errors.Wrap(err, "error checking keyID to accountID index")
 	}
 
-	// Set the jwkID -> acme account ID index
-	_, swapped, err := db.db.CmpAndSwap(accountByKeyIDTable, kidB, nil, []byte(acc.ID))
-	switch {
-	case err != nil:
-		return errors.Wrap(err, "error storing keyID to accountID index")
-	case !swapped:
-		return errors.Errorf("key-id to account-id index already exists")
-	default:
-		if err = db.save(ctx, acc.ID, dba, nil, "account", accountTable); err != nil {
-			db.db.Del(accountByKeyIDTable, kidB)
-			return err
-		}
-		return nil
+	tx := new(database.Tx)
+	tx.Cmp(accountByKeyIDTable, kidB, nil)
+	tx.Cmp(accountTable, []byte(acc.ID), nil)
+	tx.Set(accountByKeyIDTable, kidB, []byte(acc.ID))
+	tx.Set(accountTable, []byte(acc.ID), encoded)
+	if err := db.db.Update(tx); err != nil {
+		return errors.Wrap(err, "account creation transaction failed")
 	}
+	return nil
 }
 
 // UpdateAccount implements the AcmeDB.UpdateAccount interface.
 func (db *DB) UpdateAccount(ctx context.Context, acc *acme.Account) error {
-	return retryPoPSQLConflictError(ctx, db, func() error {
+	if db == nil {
+		return errors.New("ACME account store is absent")
+	}
+	if db.sqlShared {
+		return retryPoPSQLConflictError(ctx, db, func() error {
+			return db.updateAccountOnce(ctx, acc)
+		})
+	}
+	err := db.updateAccountOnce(ctx, acc)
+	if errors.Is(err, database.ErrCompareFailed) {
 		return db.updateAccountOnce(ctx, acc)
-	})
+	}
+	return err
 }
 
 func (db *DB) updateAccountOnce(ctx context.Context, acc *acme.Account) error {
 	if acc == nil {
 		return acme.NewErrorISE("invalid account")
-	}
-	var snapshot *popAccountSnapshot
-	var snapshotErr error
-	if acc.Status == acme.StatusDeactivated && db.popSupported {
-		snapshot, snapshotErr = db.snapshotPoPAccount(ctx, acc.ID)
-		if ctx == nil || ctx.Err() != nil {
-			return errors.New("ACME account deactivation was cancelled")
-		}
 	}
 	db.accountMu.Lock()
 	defer db.accountMu.Unlock()
@@ -261,6 +275,15 @@ func (db *DB) updateAccountOnce(ctx context.Context, acc *acme.Account) error {
 	old, err := db.getDBAccount(ctx, acc.ID)
 	if err != nil {
 		return err
+	}
+	if old.Status != acme.StatusValid {
+		return acme.NewError(acme.ErrorUnauthorizedType,
+			"ACME account is inactive")
+	}
+	if acc.Status != acme.StatusValid &&
+		acc.Status != acme.StatusDeactivated {
+		return acme.NewError(acme.ErrorMalformedType,
+			"invalid ACME account status transition")
 	}
 
 	nu := old.clone()
@@ -270,11 +293,19 @@ func (db *DB) updateAccountOnce(ctx context.Context, acc *acme.Account) error {
 	// If the status has changed to 'deactivated', then set deactivatedAt timestamp.
 	if acc.Status == acme.StatusDeactivated && old.Status != acme.StatusDeactivated {
 		nu.DeactivatedAt = clock.Now()
-		if !db.popSupported || snapshot == nil && snapshotErr == nil {
+	}
+	encoded, err := json.Marshal(nu)
+	if err != nil {
+		return errors.Wrap(err, "error marshaling account update")
+	}
+	if len(encoded) > maxClassicSQLAccountRecordBytes {
+		return acme.NewErrorISE("account exceeds stored size limit")
+	}
+	if acc.Status == acme.StatusDeactivated && old.Status != acme.StatusDeactivated {
+		if !db.popSupported {
 			return db.save(ctx, old.ID, nu, old, "account", accountTable)
 		}
-		return db.deactivatePoPAccount(ctx, old, nu,
-			snapshot, snapshotErr)
+		return db.deactivatePoPAccount(old, nu)
 	}
 
 	return db.save(ctx, old.ID, nu, old, "account", accountTable)

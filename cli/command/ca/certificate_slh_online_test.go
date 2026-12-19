@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
@@ -43,6 +45,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/go-chi/chi/v5"
 	gojose "github.com/go-jose/go-jose/v4"
+	"github.com/smallstep/nosql"
 	"github.com/urfave/cli"
 	"golang.org/x/crypto/ssh"
 )
@@ -158,6 +161,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	cfg := &config.Config{
 		Root: []string{issuerPath}, IntermediateCert: issuerPath,
 		IntermediateKey: issuerKeyPath, Address: "127.0.0.1:0",
+		ACMEAddress: "127.0.0.1:9001", ACMEPublicURL: "https://ca.example.invalid:9001",
 		DNSNames: []string{"ca.example.invalid", "127.0.0.1"},
 		AuthorityConfig: &config.AuthConfig{
 			EnableAdmin: true,
@@ -219,11 +223,20 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	backend, ok := a.GetDatabase().(nosql.DB)
+	if !ok {
+		t.Fatal("SLH test authority has no ACME-compatible database")
+	}
+	acmeStore, err := acmeNoSQL.New(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := authority.NewContext(r.Context(), a)
 			ctx = admin.NewContext(ctx, a.GetAdminDatabase())
+			ctx = acme.NewDatabaseContext(ctx, acmeStore)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	})

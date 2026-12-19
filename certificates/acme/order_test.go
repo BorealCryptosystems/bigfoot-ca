@@ -333,6 +333,12 @@ func TestOrder_Finalize(t *testing.T) {
 		prov Provisioner
 	}
 	tests := map[string]func(t *testing.T) test{
+		"fail/missing-csr": func(t *testing.T) test {
+			return test{
+				o:   &Order{ID: "oid", Status: StatusValid},
+				err: NewError(ErrorBadCSRType, "certificate request is absent"),
+			}
+		},
 		"fail/invalid": func(t *testing.T) test {
 			o := &Order{
 				ID:     "oid",
@@ -340,6 +346,7 @@ func TestOrder_Finalize(t *testing.T) {
 			}
 			return test{
 				o:   o,
+				csr: &x509.CertificateRequest{},
 				err: NewError(ErrorOrderNotReadyType, "order %s has been abandoned", o.ID),
 			}
 		},
@@ -363,7 +370,8 @@ func TestOrder_Finalize(t *testing.T) {
 			}
 
 			return test{
-				o: o,
+				o:   o,
+				csr: &x509.CertificateRequest{},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
 						switch id {
@@ -386,7 +394,8 @@ func TestOrder_Finalize(t *testing.T) {
 				Status: StatusValid,
 			}
 			return test{
-				o: o,
+				o:   o,
+				csr: &x509.CertificateRequest{},
 			}
 		},
 		"fail/error-unexpected-status": func(t *testing.T) test {
@@ -401,6 +410,7 @@ func TestOrder_Finalize(t *testing.T) {
 
 			return test{
 				o:   o,
+				csr: &x509.CertificateRequest{},
 				err: NewErrorISE("unrecognized order status: %s", o.Status),
 			}
 		},

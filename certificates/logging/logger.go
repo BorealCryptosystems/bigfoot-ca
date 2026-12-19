@@ -58,9 +58,7 @@ func New(name string, raw json.RawMessage) (*Logger, error) {
 	default:
 		return nil, errors.Errorf("unsupported logger.format '%s'", config.Format)
 	}
-	if !auditOTT && strings.ToLower(config.Format) != "common" {
-		formatter = withoutOTTFormatter{formatter}
-	}
+	formatter = withoutOTTFormatter{formatter}
 
 	logger := &Logger{
 		Logger:      logrus.New(),

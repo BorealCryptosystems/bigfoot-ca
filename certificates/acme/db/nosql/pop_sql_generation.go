@@ -17,8 +17,8 @@ import (
 const popSQLPoisonKey = "poisoned"
 
 // retryPoPSQLConflict reruns the complete read, decision, and transaction
-// after a confirmed comparison rollback. A driver error with an uncertain
-// commit result is never retried here.
+// after a confirmed comparison or SQL time-condition rollback. A driver
+// error with an uncertain commit result is never retried here.
 func retryPoPSQLConflict[T any](ctx context.Context, db *DB,
 	apply func() (T, error),
 ) (T, error) {
@@ -31,7 +31,9 @@ func retryPoPSQLConflict[T any](ctx context.Context, db *DB,
 			return zero, ctx.Err()
 		}
 		result, err := apply()
-		if !db.sqlShared || !errors.Is(err, database.ErrCompareFailed) {
+		if !db.sqlShared ||
+			(!errors.Is(err, database.ErrCompareFailed) &&
+				!errors.Is(err, database.ErrTimeConditionFailed)) {
 			return result, err
 		}
 		if attempt == db.popSQLConflictRetries {
@@ -62,10 +64,10 @@ func (db *DB) capturePoPSQLGeneration() error {
 		return nil
 	}
 	db.popSQLObservedGeneration = nil
-	if _, err := db.db.Get(popMetadataTable, []byte(popSQLPoisonKey)); !nosql.IsErrNotFound(err) {
+	if _, err := db.getPoPBounded(popMetadataTable, []byte(popSQLPoisonKey), 32); !nosql.IsErrNotFound(err) {
 		return errors.New("ACME PoP SQL requires repair after account deactivation")
 	}
-	raw, err := db.db.Get(popMetadataTable, []byte("generation"))
+	raw, err := db.getPoPBounded(popMetadataTable, []byte("generation"), 20)
 	if err != nil {
 		return err
 	}
@@ -94,13 +96,14 @@ func (db *DB) readPoPAccountForMutation(ctx context.Context,
 	accountID string,
 ) (*dbAccount, []byte, error) {
 	if !db.sqlShared {
-		account, err := db.getDBAccount(ctx, accountID)
+		account, err := db.getPoPDBAccount(ctx, accountID)
 		return account, nil, err
 	}
 	if ctx == nil || ctx.Err() != nil {
 		return nil, nil, errors.New("ACME PoP account read was cancelled")
 	}
-	raw, err := db.db.Get(accountTable, []byte(accountID))
+	raw, err := db.getPoPBounded(accountTable, []byte(accountID),
+		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		return nil, nil, err
 	}

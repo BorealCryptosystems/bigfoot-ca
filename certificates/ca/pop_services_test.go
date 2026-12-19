@@ -32,6 +32,10 @@ func TestPoPStartupRecoveryFailureClosesAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Set([]byte("acme_account_order_meta_v1"),
+		[]byte("complete"), []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
 	options := &config.ACMEPoPConfig{
 		MaxActiveOrders: 1, MaxActivePerAccount: 1,
 		MaxStoredOrderBytes: 32 << 10,
@@ -58,6 +62,9 @@ func TestPoPStartupRecoveryFailureClosesAdmission(t *testing.T) {
 	worker, err = startPoPServices(context.Background(), database, options, nil)
 	if err != nil {
 		t.Fatalf("failed startup kept the PoP lease: %v", err)
+	}
+	if err := database.SetPoPSQLConflictRetries(1); err == nil {
+		t.Fatal("changed PoP retry budget while admission was active")
 	}
 	token, err := database.BeginPoPFinalizer(context.Background(), "order")
 	if err != nil {
@@ -132,6 +139,10 @@ func testPoPWorkerExpiresOrderWithoutClientAccess(t *testing.T,
 	t.Cleanup(func() { _ = store.Close() })
 	database, err := acmeNoSQL.New(store)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set([]byte("acme_account_order_meta_v1"),
+		[]byte("complete"), []byte("v1")); err != nil {
 		t.Fatal(err)
 	}
 	worker, err := startPoPServices(context.Background(), database,

@@ -21,6 +21,8 @@ Bigfoot CA changes the PostgreSQL and MySQL drivers and adds scoped storage oper
 - An `Update(Tx)` commit error is returned as an uncertain outcome without a misleading rollback attempt after `Commit`. The caller must reconcile the durable state before repeating a business operation.
 - MySQL database and table identifiers are quoted with escaped backticks before entering SQL text. Values continue to use bound parameters.
 
-The public `nosql.DB` interface and the behavior of bbolt and Badger are unchanged. A failed or uncertain SQL commit remains an error. This patch does not make a sequence of separate ACME operations atomic across CA instances; callers must enforce their own transaction invariants.
+The public `nosql.DB` interface is unchanged. Bigfoot adds `CmpOrRollback` to the inherited bbolt and Badger v1/v2 `Update(Tx)` implementations. Each comparison reads in the backend's native write transaction. A missing key matches a nil expected value; a present key, including one with an empty value, does not. A mismatched comparison returns `database.ErrCompareFailed` and rolls back all earlier writes in that transaction. Tables must exist before these data transactions; Badger table creation and deletion are not part of this atomicity guarantee. The existing `CmpAndSwap` behavior is unchanged. Local tests exercise matching, missing and empty values, rollback after a prior write, and concurrent insertion on all three drivers.
+
+A failed or uncertain SQL commit remains an error. This patch does not make a sequence of separate ACME operations atomic across CA instances; callers must enforce their own transaction invariants.
 
 The upstream `v0.8.0` release and checksum identify the imported baseline. Keep the upstream copyright and license notices in their original files when updating the copy. Report vulnerabilities affecting this included code through the [Bigfoot CA security policy](../../SECURITY.md).

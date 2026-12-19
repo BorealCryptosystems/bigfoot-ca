@@ -17,6 +17,9 @@ var (
 	// ErrCompareFailed means a transaction precondition was not satisfied and
 	// none of its writes were committed.
 	ErrCompareFailed = errors.New("transaction comparison failed")
+	// ErrTimeConditionFailed means the SQL server clock did not satisfy a
+	// transaction's strict time precondition. No writes were committed.
+	ErrTimeConditionFailed = errors.New("transaction time condition failed")
 )
 
 // IsErrNotFound returns true if the cause of the given error is ErrNotFound.
@@ -148,6 +151,12 @@ const (
 	// compare the values will the ones passed, and if they don't match the
 	// transaction will fail
 	CmpOrRollback
+	// BeforeServerTime checks the SQL server clock within a transaction,
+	// after preceding row comparisons have acquired their locks.
+	BeforeServerTime
+	// AtOrAfterServerTime checks the SQL server clock within a transaction,
+	// after preceding row comparisons have acquired their locks.
+	AtOrAfterServerTime
 )
 
 // String implements the fmt.Stringer interface on TxCmd.
@@ -167,6 +176,10 @@ func (o TxCmd) String() string {
 		return "compare-and-swap"
 	case CmpOrRollback:
 		return "compare-and-rollback"
+	case BeforeServerTime:
+		return "before-server-time"
+	case AtOrAfterServerTime:
+		return "at-or-after-server-time"
 	default:
 		return fmt.Sprintf("unknown(%d)", o)
 	}
@@ -242,13 +255,34 @@ func (tx *Tx) Cmp(bucket, key, value []byte) {
 	})
 }
 
+// AssertBeforeServerTime requires the SQL server clock to be strictly before
+// deadline. It must follow all comparisons that protect the decision and
+// precede the first write. Local drivers reject this SQL-only operation.
+func (tx *Tx) AssertBeforeServerTime(deadline time.Time) {
+	tx.Operations = append(tx.Operations, &TxEntry{
+		Cmd:          BeforeServerTime,
+		TimeBoundary: deadline,
+	})
+}
+
+// AssertAtOrAfterServerTime requires the SQL server clock to be at or after
+// deadline. It must follow all comparisons protecting the decision and
+// precede the first write. Local drivers reject this SQL-only operation.
+func (tx *Tx) AssertAtOrAfterServerTime(deadline time.Time) {
+	tx.Operations = append(tx.Operations, &TxEntry{
+		Cmd:          AtOrAfterServerTime,
+		TimeBoundary: deadline,
+	})
+}
+
 // TxEntry is the base elements for the transactions, a TxEntry is a read or
 // write operation on the database.
 type TxEntry struct {
-	Bucket   []byte
-	Key      []byte
-	Value    []byte
-	CmpValue []byte
+	Bucket       []byte
+	Key          []byte
+	Value        []byte
+	CmpValue     []byte
+	TimeBoundary time.Time
 	// Where the result of Get or CmpAndSwap txns is stored.
 	Result  []byte
 	Cmd     TxCmd

@@ -22,6 +22,9 @@ func (c *SoftCAS) CreateSLHCertificate(req *apiv1.CreateSLHCertificateRequest) (
 	if c == nil || req == nil || req.Template == nil || req.Lifetime == 0 {
 		return nil, errors.New("invalid SLH certificate request")
 	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
+	}
 	subject, err := slhRequestSubjectKey(req.CSR)
 	if err != nil {
 		return nil, err
@@ -40,6 +43,9 @@ func (c *SoftCAS) CreateSLHCertificate(req *apiv1.CreateSLHCertificateRequest) (
 func (c *SoftCAS) signSLHSubjectWithClassicIssuer(templateInput *x509.Certificate,
 	subject *slhdsa.PublicKey, lifetime, backdate time.Duration,
 ) (*apiv1.CreateSLHCertificateResponse, error) {
+	if err := rejectReservedNativeSerial(templateInput); err != nil {
+		return nil, err
+	}
 	if subject == nil {
 		return nil, errors.New("SLH subject key is invalid")
 	}
@@ -95,6 +101,9 @@ func (c *SoftCAS) signSLHSubjectWithClassicIssuer(templateInput *x509.Certificat
 func (c *SoftCAS) RenewSLHCertificate(req *apiv1.RenewSLHCertificateRequest) (*apiv1.RenewSLHCertificateResponse, error) {
 	if c == nil || req == nil || req.Template == nil || req.Lifetime == 0 {
 		return nil, errors.New("invalid SLH renewal request")
+	}
+	if err := rejectReservedNativeSerial(req.Template); err != nil {
+		return nil, err
 	}
 	if c.SLHSigner == nil && len(c.SLHCertificateChain) == 0 {
 		return c.renewSLHSubjectWithClassicIssuer(req)
@@ -217,6 +226,9 @@ func (c *SoftCAS) CreateSLHCRL(req *apiv1.CreateCRLRequest) (*apiv1.CreateCRLRes
 func (c *SoftCAS) signSLHCertificate(templateInput *x509.Certificate,
 	subject crypto.PublicKey, lifetime, backdate time.Duration,
 ) (*apiv1.CreateSLHCertificateResponse, error) {
+	if err := rejectReservedNativeSerial(templateInput); err != nil {
+		return nil, err
+	}
 	if err := c.requireSLHIssuer(); err != nil {
 		return nil, err
 	}

@@ -1222,6 +1222,31 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				err: acme.NewErrorISE("error retrieving external account binding key: force"),
 			}
 		},
+		"fail/required-EAB-not-bound": func(t *testing.T) test {
+			acmeProv := newACMEProv(t)
+			acmeProv.RequireEAB = true
+			acc := &acme.Account{ID: "accID"}
+			request := &NewOrderRequest{
+				Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "zap.internal"}},
+			}
+			payload, err := json.Marshal(request)
+			assert.FatalError(t, err)
+			ctx := acme.NewProvisionerContext(context.Background(), acmeProv)
+			ctx = context.WithValue(ctx, accContextKey, acc)
+			ctx = context.WithValue(ctx, payloadContextKey, &payloadInfo{value: payload})
+			return test{
+				ctx:        ctx,
+				statusCode: http.StatusUnauthorized,
+				ca:         &mockCA{},
+				db: &acme.MockDB{
+					MockGetExternalAccountKeyByAccountID: func(context.Context, string, string) (*acme.ExternalAccountKey, error) {
+						return nil, nil
+					},
+				},
+				err: acme.NewError(acme.ErrorUnauthorizedType,
+					"account has no verified external account binding"),
+			}
+		},
 		"fail/newACMEPolicyEngine-error": func(t *testing.T) test {
 			acmeProv := newACMEProv(t)
 			acmeProv.RequireEAB = true
@@ -2311,7 +2336,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 					MockGetExternalAccountKeyByAccountID: func(ctx context.Context, provisionerID, accountID string) (*acme.ExternalAccountKey, error) {
 						assert.Equals(t, prov.GetID(), provisionerID)
 						assert.Equals(t, "accID", accountID)
-						return nil, nil
+						return &acme.ExternalAccountKey{}, nil
 					},
 				},
 				vr: func(t *testing.T, o *acme.Order) {

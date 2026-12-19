@@ -6,9 +6,11 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +35,7 @@ type NewOrderRequest struct {
 	Identifiers  []acme.Identifier `json:"identifiers"`
 	NotBefore    time.Time         `json:"notBefore,omitzero"`
 	NotAfter     time.Time         `json:"notAfter,omitzero"`
+	Replaces     *string           `json:"replaces,omitempty"`
 	PopKey       string            `json:"popKey,omitempty"`
 	popPublicKey *mlkem.PublicKey
 	popSPKI      []byte
@@ -40,12 +43,17 @@ type NewOrderRequest struct {
 
 // Validate validates a new-order request body.
 func (n *NewOrderRequest) Validate() error {
+	if n.Replaces != nil {
+		if _, _, err := acme.ParseARIIdentifier(*n.Replaces); err != nil {
+			return acme.NewError(acme.ErrorMalformedType, "invalid replaces identifier")
+		}
+	}
 	if len(n.Identifiers) == 0 {
 		return acme.NewError(acme.ErrorMalformedType, "identifiers list cannot be empty")
 	}
-	if n.PopKey != "" && len(n.Identifiers) > acme.MaxPoPIdentifiers {
+	if len(n.Identifiers) > acme.MaxOrderIdentifiers {
 		return acme.NewError(acme.ErrorMalformedType,
-			"ML-KEM PoP order has too many identifiers")
+			"ACME order has too many identifiers (maximum 128)")
 	}
 	popCount := 0
 	for _, id := range n.Identifiers {
@@ -179,6 +187,7 @@ type FinalizeRequest struct {
 	MTCLifecycle     json.RawMessage `json:"mtcLifecycle,omitempty"`
 	csr              *x509.CertificateRequest
 	compositeRequest casapi.X509Request
+	slhRequest       casapi.X509Request
 }
 
 // Validate validates a finalize request body.
@@ -299,6 +308,11 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, acme.WrapErrorISE(err, "error retrieving external account binding key"))
 			return
 		}
+		if eak == nil {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+				"account has no verified external account binding"))
+			return
+		}
 	}
 
 	acmePolicy, err := newACMEPolicyEngine(eak)
@@ -328,6 +342,20 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var replacesID string
+	if nor.Replaces != nil {
+		replacesID, err = validateReplacement(ctx, db, acc, prov,
+			nor.Identifiers, *nor.Replaces)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
+		if _, ok := db.(acme.ReplacementOrderStore); !ok {
+			render.Error(w, r, acme.NewError(acme.ErrorNotImplementedType,
+				"ACME replacement order storage is unavailable"))
+			return
+		}
+	}
 
 	now := clock.Now()
 	// New order.
@@ -340,9 +368,11 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		AuthorizationIDs: make([]string, len(nor.Identifiers)),
 		NotBefore:        nor.NotBefore,
 		NotAfter:         nor.NotAfter,
+		Replaces:         replacesID,
 	}
 
 	poPAuthorizations := make([]*acme.Authorization, 0, len(o.Identifiers))
+	replacementAuthorizations := make([]*acme.Authorization, 0, len(o.Identifiers))
 	var poPVerifier [sha256.Size]byte
 	var poPCiphertext []byte
 	if nor.popPublicKey != nil {
@@ -381,7 +411,8 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 				}}
 			}
 		} else {
-			err = buildAuthorization(ctx, az, nor.popPublicKey == nil)
+			err = buildAuthorization(ctx, az,
+				nor.popPublicKey == nil && nor.Replaces == nil)
 		}
 		if err != nil {
 			render.Error(w, r, err)
@@ -389,6 +420,8 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		if nor.popPublicKey != nil {
 			poPAuthorizations = append(poPAuthorizations, az)
+		} else if nor.Replaces != nil {
+			replacementAuthorizations = append(replacementAuthorizations, az)
 		} else {
 			o.AuthorizationIDs[i] = az.ID
 		}
@@ -411,7 +444,16 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		o.NotBefore = o.NotBefore.Add(-backdate)
 	}
 
-	if nor.popPublicKey != nil {
+	if nor.Replaces != nil {
+		store := db.(acme.ReplacementOrderStore)
+		if nor.popPublicKey != nil {
+			err = store.CreatePoPOrderReplacing(ctx, o, poPAuthorizations,
+				poPVerifier, replacesID)
+		} else {
+			err = store.CreateOrderReplacing(ctx, o,
+				replacementAuthorizations, replacesID)
+		}
+	} else if nor.popPublicKey != nil {
 		store, ok := db.(acme.PoPOrderStore)
 		if !ok {
 			render.Error(w, r, acme.NewError(acme.ErrorNotImplementedType,
@@ -423,7 +465,23 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		err = db.CreateOrder(ctx, o)
 	}
 	if err != nil {
-		render.Error(w, r, acme.WrapErrorISE(err, "error creating order"))
+		var retryAfter interface{ RetryAfter() time.Duration }
+		if errors.As(err, &retryAfter) {
+			delay := retryAfter.RetryAfter()
+			if delay > 0 {
+				seconds := int64(delay / time.Second)
+				if delay%time.Second != 0 {
+					seconds++
+				}
+				w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			}
+		}
+		var acmeErr *acme.Error
+		if errors.As(err, &acmeErr) {
+			render.Error(w, r, acmeErr)
+		} else {
+			render.Error(w, r, acme.WrapErrorISE(err, "error creating order"))
+		}
 		return
 	}
 
@@ -626,6 +684,8 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	compositeAuthority, compositeCapable := ca.(acme.CompositeCertificateAuthority)
 	compositeSelected := false
+	slhAuthority, slhCapable := ca.(acme.SLHCertificateAuthority)
+	slhSelected := false
 	var o *acme.Order
 	if mtcSelected {
 		o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
@@ -634,7 +694,19 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if compositeCapable && !mtcSelected {
+	if slhCapable && !mtcSelected {
+		name, selected := slhAuthority.SLHX509Profile()
+		if selected {
+			slhSelected = true
+			o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
+			if err != nil {
+				render.Error(w, r, err)
+				return
+			}
+			err = fr.ValidateSLH(name)
+		}
+	}
+	if compositeCapable && !mtcSelected && !slhSelected {
 		name, selected := compositeAuthority.CompositeX509Profile()
 		if selected {
 			profile, profileErr := composite.ProfileFromName(name)
@@ -651,7 +723,7 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			err = fr.ValidateComposite(profile)
 		}
 	}
-	if !compositeSelected {
+	if !compositeSelected && !slhSelected {
 		err = fr.Validate()
 	}
 	if err != nil {
@@ -659,7 +731,7 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !compositeSelected && !mtcSelected {
+	if !compositeSelected && !slhSelected && !mtcSelected {
 		o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
 		if err != nil {
 			render.Error(w, r, err)
@@ -696,6 +768,8 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 		err = o.FinalizeMTC(ctx, db, fr.csr, ca, mtcIssuer, prov)
 	} else if compositeSelected {
 		err = o.FinalizeComposite(ctx, db, fr.csr, fr.compositeRequest, compositeAuthority, prov)
+	} else if slhSelected {
+		err = o.FinalizeSLH(ctx, db, fr.csr, fr.slhRequest, slhAuthority, prov)
 	} else {
 		err = o.Finalize(ctx, db, fr.csr, ca, prov)
 	}

@@ -81,6 +81,12 @@ func parseSignedDER(der []byte, limits DERLimits) (*signedDER, error) {
 }
 
 func signTBS(tbs []byte, signer compositeSigner, limits DERLimits) ([]byte, error) {
+	return signTBSWithPreSign(tbs, signer, limits, nil)
+}
+
+func signTBSWithPreSign(tbs []byte, signer compositeSigner, limits DERLimits,
+	beforeSign func(leafDERUpperBound int) error,
+) ([]byte, error) {
 	if !mldsa.Supported {
 		return nil, capability.ToolchainUnavailable()
 	}
@@ -105,19 +111,23 @@ func signTBS(tbs []byte, signer compositeSigner, limits DERLimits) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	traditionalMin := 64
+	traditionalMax := 64
 	if signer.Profile() != MLDSA44Ed25519 {
-		// ECDSA INTEGER values can vary in length. A valid pair of 1s
-		// occupies eight DER bytes; the actual length is checked below.
-		traditionalMin = 8
+		// ECDSA INTEGER values vary in length. Reserve the maximum DER
+		// encoding of two positive scalars before invoking the signer.
+		traditionalMax = 2*spec.curveBytes + 8
 	}
-	// Reject an output that cannot fit even with the shortest valid
-	// signature. For ECDSA, the exact output size is known only after signing.
-	bitStringSize := derTLVSize(1 + spec.sigSize + traditionalMin)
+	bitStringSize := derTLVSize(1 + spec.sigSize + traditionalMax)
 	if bitStringSize > limits.MaxBytes || len(algorithm) > limits.MaxBytes-bitStringSize ||
 		len(tbs) > limits.MaxBytes-bitStringSize-len(algorithm) ||
 		derTLVSize(len(tbs)+len(algorithm)+bitStringSize) > limits.MaxBytes {
 		return nil, ErrDER
+	}
+	if beforeSign != nil {
+		upperDER := derTLVSize(len(tbs) + len(algorithm) + bitStringSize)
+		if err := beforeSign(upperDER); err != nil {
+			return nil, err
+		}
 	}
 	signature, err := signer.Sign(tbs, nil)
 	if err != nil {
@@ -368,6 +378,12 @@ func MarshalCertificate(tbs []byte, issuer *PrivateKey, limits DERLimits) ([]byt
 }
 
 func marshalCertificate(tbs []byte, issuer compositeSigner, limits DERLimits) ([]byte, error) {
+	return marshalCertificateWithPreSign(tbs, issuer, limits, nil)
+}
+
+func marshalCertificateWithPreSign(tbs []byte, issuer compositeSigner,
+	limits DERLimits, beforeSign func(leafDERUpperBound int) error,
+) ([]byte, error) {
 	if !mldsa.Supported {
 		return nil, capability.ToolchainUnavailable()
 	}
@@ -378,7 +394,7 @@ func marshalCertificate(tbs []byte, issuer compositeSigner, limits DERLimits) ([
 	if err != nil || profile != issuer.Profile() {
 		return nil, ErrDER
 	}
-	der, err := signTBS(tbs, issuer, limits)
+	der, err := signTBSWithPreSign(tbs, issuer, limits, beforeSign)
 	if err != nil {
 		return nil, err
 	}

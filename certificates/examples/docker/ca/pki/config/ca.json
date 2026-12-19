@@ -4,6 +4,8 @@
     "key": "/run/secrets/intermediate_ca_key",
     "password": "password",
     "address": ":443",
+    "acmeAddress": ":8443",
+    "acmePublicURL": "https://ca:8443",
     "dnsNames": [
         "ca"
     ],

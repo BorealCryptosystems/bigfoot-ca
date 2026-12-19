@@ -20,6 +20,8 @@ type popTransactionValue struct {
 	exists bool
 }
 
+const maxPoPTransactionReadbackBytes = 32 << 20
+
 // updatePoPAtomic compares the complete write set with its old and proposed
 // values if Update reports an error. A mixed or unreadable result closes the
 // PoP gate; no compensating write is inferred from an ambiguous return.
@@ -28,10 +30,33 @@ func (db *DB) updatePoPAtomic(tx *database.Tx) error {
 	return db.updatePoPAtomicWithGeneration(tx, true)
 }
 
-// Quarantined account deactivation is the sole PoP mutation allowed when the
-// generation record itself is corrupt. Its account write must still persist.
+// Account deactivation and exact post-effect trace preservation may proceed
+// without the damaged PoP generation/index. They do not admit new issuance.
 func (db *DB) updatePoPAtomicNoGeneration(tx *database.Tx) error {
 	return db.updatePoPAtomicWithGeneration(tx, false)
+}
+
+// A signer that already holds a durable claim may preserve its exact result
+// after another SQL instance quarantines PoP. This path never admits or
+// claims a new signing operation.
+func (db *DB) poPTracePreservationQuarantined() (bool, error) {
+	if db.popPoisoned {
+		return true, nil
+	}
+	if !db.sqlShared {
+		return false, nil
+	}
+	_, err := db.getPoPBounded(popMetadataTable,
+		[]byte(popSQLPoisonKey), 32)
+	if nosql.IsErrNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	db.popReady = false
+	db.popPoisoned = true
+	return true, nil
 }
 
 func (db *DB) updatePoPAtomicWithGeneration(tx *database.Tx,
@@ -43,8 +68,8 @@ func (db *DB) updatePoPAtomicWithGeneration(tx *database.Tx,
 	if advanceGeneration && db.popCapacity > 0 {
 		if err := db.extendPoPCapacityIndex(tx); err != nil {
 			if db.sqlShared && len(db.popSQLObservedGeneration) != 0 {
-				current, readErr := db.db.Get(popMetadataTable,
-					[]byte("generation"))
+				current, readErr := db.getPoPBounded(popMetadataTable,
+					[]byte("generation"), 20)
 				if readErr == nil &&
 					!bytes.Equal(current, db.popSQLObservedGeneration) {
 					return database.ErrCompareFailed
@@ -72,18 +97,34 @@ func (db *DB) updatePoPAtomicWithGeneration(tx *database.Tx,
 			[]byte(strconv.FormatUint(generation+1, 10)))
 	}
 	old := make([]popTransactionValue, 0, len(tx.Operations))
+	readbackBytes := 0
 	for _, entry := range tx.Operations {
-		if entry != nil && entry.Cmd == database.CmpOrRollback {
+		if entry != nil && (entry.Cmd == database.CmpOrRollback ||
+			entry.Cmd == database.BeforeServerTime ||
+			entry.Cmd == database.AtOrAfterServerTime) {
 			continue
 		}
 		if entry == nil || entry.Cmd != database.Set &&
 			entry.Cmd != database.Delete {
 			return errors.New("ACME PoP transaction has an unsupported operation")
 		}
+		valueLimit, limitErr := db.poPRecordValueLimit(entry.Bucket)
+		if limitErr != nil {
+			valueLimit = database.MaxBoundedGetValueBytes
+		}
+		if len(entry.Value) > valueLimit ||
+			len(entry.Value) > maxPoPTransactionReadbackBytes-readbackBytes {
+			return errors.New("ACME PoP transaction read-back budget is exceeded")
+		}
+		readbackBytes += len(entry.Value)
 		value, exists, err := db.readPoPTransactionValue(entry)
 		if err != nil {
 			return err
 		}
+		if len(value) > maxPoPTransactionReadbackBytes-readbackBytes {
+			return errors.New("ACME PoP transaction read-back budget is exceeded")
+		}
+		readbackBytes += len(value)
 		old = append(old, popTransactionValue{
 			entry: entry, value: value, exists: exists,
 		})
@@ -96,10 +137,16 @@ func (db *DB) updatePoPAtomicWithGeneration(tx *database.Tx,
 		fenced.Operations = append(fenced.Operations, tx.Operations...)
 		tx = fenced
 	}
+	if db.sqlShared {
+		if err := normalizePoPTimeGuardTx(tx); err != nil {
+			return err
+		}
+	}
 	if err := db.db.Update(tx); err == nil {
 		return nil
 	} else {
-		if db.sqlShared && errors.Is(err, database.ErrCompareFailed) {
+		if db.sqlShared && (errors.Is(err, database.ErrCompareFailed) ||
+			errors.Is(err, database.ErrTimeConditionFailed)) {
 			return err
 		}
 		unchanged, committed := true, true
@@ -133,8 +180,46 @@ func (db *DB) updatePoPAtomicWithGeneration(tx *database.Tx,
 	}
 }
 
+// A temporal decision is checked only after every comparison has acquired
+// its SQL lock. Keep the original order within each operation class.
+func normalizePoPTimeGuardTx(tx *database.Tx) error {
+	if tx == nil {
+		return errors.New("ACME PoP SQL transaction is unavailable")
+	}
+	operations := tx.Operations
+	for _, entry := range operations {
+		if entry == nil {
+			return errors.New("ACME PoP SQL transaction has a nil operation")
+		}
+		switch entry.Cmd {
+		case database.CmpOrRollback, database.BeforeServerTime,
+			database.AtOrAfterServerTime, database.Set, database.Delete:
+		default:
+			return errors.New("ACME PoP SQL transaction has an unsupported operation")
+		}
+	}
+	tx.Operations = nil
+	for _, entry := range operations {
+		if entry.Cmd == database.CmpOrRollback {
+			tx.Operations = append(tx.Operations, entry)
+		}
+	}
+	for _, entry := range operations {
+		if entry.Cmd == database.BeforeServerTime ||
+			entry.Cmd == database.AtOrAfterServerTime {
+			tx.Operations = append(tx.Operations, entry)
+		}
+	}
+	for _, entry := range operations {
+		if entry.Cmd == database.Set || entry.Cmd == database.Delete {
+			tx.Operations = append(tx.Operations, entry)
+		}
+	}
+	return nil
+}
+
 func (db *DB) readPoPGeneration() (uint64, error) {
-	data, err := db.db.Get(popMetadataTable, []byte("generation"))
+	data, err := db.getPoPBounded(popMetadataTable, []byte("generation"), 20)
 	if err != nil {
 		return 0, err
 	}
@@ -151,12 +236,17 @@ func (db *DB) readPoPGeneration() (uint64, error) {
 func (db *DB) readPoPTransactionValue(entry *database.TxEntry) (
 	[]byte, bool, error,
 ) {
-	value, err := db.db.Get(entry.Bucket, entry.Key)
+	valueLimit, limitErr := db.poPRecordValueLimit(entry.Bucket)
+	if limitErr != nil {
+		valueLimit = database.MaxBoundedGetValueBytes
+	}
+	value, err := db.getPoPBounded(entry.Bucket, entry.Key,
+		valueLimit)
 	if nosql.IsErrNotFound(err) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	return append([]byte(nil), value...), true, nil
+	return value, true, nil
 }

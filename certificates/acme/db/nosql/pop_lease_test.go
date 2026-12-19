@@ -16,11 +16,11 @@ func TestPoPLeaseRejectsSecondAdapterOnSameHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	first, err := New(store)
+	first, err := newMigratedACMEStore(t, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := New(store)
+	second, err := newMigratedACMEStore(t, store)
 	if err != nil {
 		t.Fatal(err)
 	}

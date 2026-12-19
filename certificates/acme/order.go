@@ -16,14 +16,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/wire"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
 )
 
 type IdentifierType string
@@ -66,6 +64,7 @@ type Order struct {
 	FinalizeURL       string       `json:"finalize"`
 	CertificateID     string       `json:"-"`
 	CertificateURL    string       `json:"certificate,omitempty"`
+	Replaces          string       `json:"replaces,omitempty"`
 	// MTC binds a deferred issuance to this order. It is never sent to ACME clients.
 	MTC *MTCOrderBinding `json:"-"`
 	// MTCLifecycle binds a proved renew or rekey to the canonical prior log
@@ -83,6 +82,10 @@ type MTCOrderBinding struct {
 	RequestID [32]byte `json:"requestID"`
 	CSRHash   [32]byte `json:"csrHash"`
 }
+
+// MaxOrderIdentifiers is the product limit for one ACME newOrder request.
+// It is a resource bound, not a limit imposed by RFC 8555.
+const MaxOrderIdentifiers = 128
 
 // Valid reports whether both hashes identify a concrete request and CSR.
 func (b *MTCOrderBinding) Valid() bool {
@@ -112,17 +115,48 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 			return err
 		}
 		*o = *fresh
-		return nil
+		return releaseInvalidReplacement(ctx, db, o)
 	}
-	now := clock.Now()
+	var now time.Time
+	if o.Status == StatusPending || o.Status == StatusReady {
+		var err error
+		now, err = acmeDecisionNow(ctx, db)
+		if err != nil {
+			return err
+		}
+	}
+	expired := false
+	becameReady := false
 
 	switch o.Status {
 	case StatusInvalid:
-		return nil
+		return releaseInvalidReplacement(ctx, db, o)
 	case StatusValid:
 		return nil
 	case StatusProcessing:
 		if o.MTC == nil {
+			if slhStore, ok := db.(SLHFinalizationStore); ok {
+				err := slhStore.CheckSLHFinalization(ctx, o.ID,
+					o.AccountID, [32]byte{})
+				if err == nil {
+					return nil
+				}
+				if err != ErrNotFound {
+					return err
+				}
+			}
+			if classicStore, ok := db.(interface {
+				CheckClassicProcessingV3(context.Context, string, string) error
+			}); ok {
+				err := classicStore.CheckClassicProcessingV3(ctx,
+					o.ID, o.AccountID)
+				if err == nil {
+					return nil
+				}
+				if !errors.Is(err, ErrNotFound) {
+					return err
+				}
+			}
 			store, ok := db.(SQLFinalizationStore)
 			if !ok || !store.SQLSharedFinalization() {
 				return NewErrorISE("invalid processing order %s", o.ID)
@@ -133,32 +167,51 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 		if !o.MTC.Valid() || o.CertificateID != "" {
 			return NewErrorISE("invalid processing order %s", o.ID)
 		}
-		if now.After(o.ExpiresAt) {
-			o.Status = StatusInvalid
-			o.Error = NewError(ErrorMalformedType, "order has expired")
-			break
-		}
+		// The reserved request may already have reached the journal. Expiry
+		// stops new issuance but cannot erase an uncertain external effect.
 		return nil
 	case StatusReady:
-		// Check expiry
-		if now.After(o.ExpiresAt) {
+		if !now.Before(o.ExpiresAt) {
 			o.Status = StatusInvalid
 			o.Error = NewError(ErrorMalformedType, "order has expired")
+			expired = true
+			break
+		}
+		for _, azID := range o.AuthorizationIDs {
+			az, err := db.GetAuthorization(ctx, azID)
+			if err != nil {
+				return WrapErrorISE(err,
+					"error getting authorization ID %s", azID)
+			}
+			if err := az.UpdateStatus(ctx, db); err != nil {
+				return WrapErrorISE(err,
+					"error updating authorization ID %s", azID)
+			}
+			if az.Status != StatusValid {
+				o.Status = StatusInvalid
+				o.Error = NewError(ErrorUnauthorizedType,
+					"order authorization is no longer valid")
+				break
+			}
+		}
+		if o.Status == StatusInvalid {
 			break
 		}
 		return nil
 	case StatusPending:
 		// Check expiry
-		if now.After(o.ExpiresAt) {
+		if !now.Before(o.ExpiresAt) {
 			o.Status = StatusInvalid
 			o.Error = NewError(ErrorMalformedType, "order has expired")
+			expired = true
 			break
 		}
 
 		var count = map[Status]int{
-			StatusValid:   0,
-			StatusInvalid: 0,
-			StatusPending: 0,
+			StatusValid:       0,
+			StatusInvalid:     0,
+			StatusDeactivated: 0,
+			StatusPending:     0,
 		}
 		for _, azID := range o.AuthorizationIDs {
 			az, err := db.GetAuthorization(ctx, azID)
@@ -172,7 +225,7 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 			count[st]++
 		}
 		switch {
-		case count[StatusInvalid] > 0:
+		case count[StatusInvalid] > 0 || count[StatusDeactivated] > 0:
 			o.Status = StatusInvalid
 
 		// No change in the order status, so just return the order as is -
@@ -182,6 +235,7 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 
 		case count[StatusValid] == len(o.AuthorizationIDs):
 			o.Status = StatusReady
+			becameReady = true
 
 		default:
 			return NewErrorISE("unexpected authz status")
@@ -190,11 +244,35 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 		return NewErrorISE("unrecognized order status: %s", o.Status)
 	}
 
-	if err := db.UpdateOrder(ctx, o); err != nil {
+	var err error
+	if expired {
+		if updater, ok := db.(interface {
+			UpdateExpiredOrder(context.Context, *Order) error
+		}); ok {
+			err = updater.UpdateExpiredOrder(ctx, o)
+		} else if acmeSharedSQL(db) {
+			err = NewErrorISE("ACME SQL expiry transition is unavailable")
+		} else {
+			err = db.UpdateOrder(ctx, o)
+		}
+	} else if becameReady {
+		if updater, ok := db.(interface {
+			UpdateReadyOrder(context.Context, *Order) error
+		}); ok {
+			err = updater.UpdateReadyOrder(ctx, o)
+		} else if acmeSharedSQL(db) {
+			err = NewErrorISE("ACME SQL ready transition is unavailable")
+		} else {
+			err = db.UpdateOrder(ctx, o)
+		}
+	} else {
+		err = db.UpdateOrder(ctx, o)
+	}
+	if err != nil {
 		return WrapErrorISE(err, "error updating order")
 	}
 
-	return nil
+	return releaseInvalidReplacement(ctx, db, o)
 }
 
 // getAuthorizationFingerprint returns a fingerprint from the list of authorizations. This
@@ -226,7 +304,7 @@ func (o *Order) getAuthorizationFingerprint(ctx context.Context, db DB) (string,
 // a validation service we can get the list of SANs to set in the final
 // certificate.
 func (o *Order) Finalize(ctx context.Context, db DB, csr *x509.CertificateRequest, auth CertificateAuthority, p Provisioner) error {
-	return o.finalize(ctx, db, csr, auth, nil, nil, nil,
+	return o.finalize(ctx, db, csr, auth, nil, nil, nil, nil,
 		casapi.X509Request{}, p)
 }
 
@@ -235,12 +313,12 @@ func (o *Order) Finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 func (o *Order) FinalizeComposite(ctx context.Context, db DB, csr *x509.CertificateRequest,
 	request casapi.X509Request, auth CompositeCertificateAuthority, p Provisioner,
 ) error {
-	return o.finalize(ctx, db, csr, auth, auth, nil, nil, request, p)
+	return o.finalize(ctx, db, csr, auth, auth, nil, nil, nil, request, p)
 }
 
 // FinalizeMTC reuses ACME's authorization and template checks before
-// submitting one deferred MTC issuance. The returned order remains ready
-// until the journal append succeeds, then becomes processing.
+// submitting one deferred MTC issuance. A durable processing reservation
+// precedes the journal append so an uncertain append is never retried blind.
 func (o *Order) FinalizeMTC(ctx context.Context, db DB,
 	csr *x509.CertificateRequest, auth CertificateAuthority,
 	issuer MTCOrderIssuer, p Provisioner,
@@ -253,7 +331,7 @@ func (o *Order) FinalizeMTC(ctx context.Context, db DB,
 		return NewError(ErrorOrderNotReadyType,
 			"MTC lifecycle order requires its signed proof")
 	}
-	return o.finalize(ctx, db, csr, auth, nil, issuer, nil,
+	return o.finalize(ctx, db, csr, auth, nil, nil, issuer, nil,
 		casapi.X509Request{}, p)
 }
 
@@ -292,13 +370,14 @@ func (o *Order) FinalizeMTCLifecycle(ctx context.Context, db DB,
 		jti == "" || expiresAt.IsZero() {
 		return NewError(ErrorMalformedType, "invalid MTC lifecycle proof context")
 	}
-	return o.finalize(ctx, db, csr, auth, nil, issuer,
+	return o.finalize(ctx, db, csr, auth, nil, nil, issuer,
 		&mtcLifecycleIntent{binding, jti, expiresAt},
 		casapi.X509Request{}, p)
 }
 
 func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateRequest,
 	auth CertificateAuthority, compositeAuth CompositeCertificateAuthority,
+	slhAuth SLHCertificateAuthority,
 	mtcIssuer MTCOrderIssuer, lifecycle *mtcLifecycleIntent,
 	request casapi.X509Request, p Provisioner,
 ) error {
@@ -326,6 +405,15 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	case StatusPending:
 		return NewError(ErrorOrderNotReadyType, "order %s is not ready", o.ID)
 	case StatusProcessing:
+		if slhAuth != nil {
+			store, ok := db.(SLHFinalizationStore)
+			if !ok || store.CheckSLHFinalization(ctx, o.ID,
+				o.AccountID, csrHash) != nil {
+				return NewError(ErrorOrderNotReadyType,
+					"order %s is processing another issuance", o.ID)
+			}
+			return nil
+		}
 		if mtcIssuer == nil {
 			store, ok := db.(SQLFinalizationStore)
 			if !ok || !store.SQLSharedFinalization() || csr == nil {
@@ -334,6 +422,10 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 			}
 			if err := store.CheckClassicFinalization(ctx, o.ID,
 				o.AccountID, csrHash); err != nil {
+				if errors.Is(err, ErrClassicFinalizationUncertain) {
+					return NewError(ErrorOrderNotReadyType,
+						"classic signing outcome is uncertain; operator reconciliation is required")
+				}
 				return NewError(ErrorBadCSRType,
 					"order %s is processing another CSR", o.ID)
 			}
@@ -480,9 +572,18 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	signOps = append(signOps, extraOptions...)
 
 	// Sign a new certificate.
+	if err := checkOrderCAA(ctx, o.Identifiers, p); err != nil {
+		return err
+	}
 	signOptions := provisioner.SignOptions{
 		NotBefore: provisioner.NewTimeDuration(o.NotBefore),
 		NotAfter:  provisioner.NewTimeDuration(o.NotAfter),
+	}
+	account, err := db.GetAccount(ctx, o.AccountID)
+	if err != nil || account == nil || account.Status != StatusValid ||
+		account.ProvisionerID != o.ProvisionerID {
+		return NewError(ErrorUnauthorizedType,
+			"ACME account is not active for this order")
 	}
 	if mtcIssuer != nil {
 		store, ok := db.(MTCOrderStore)
@@ -531,84 +632,29 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 		*o = *processing
 		return nil
 	}
-	var sqlFinalization SQLFinalizationStore
-	if store, ok := db.(SQLFinalizationStore); ok &&
-		store.SQLSharedFinalization() {
-		reserved, first, err := store.ReserveClassicFinalization(ctx,
-			o.ID, o.AccountID, csrHash)
-		if err != nil {
+	if slhAuth != nil {
+		return o.finalizeSLHPrepared(ctx, db, request, slhAuth,
+			csrHash, signOptions, signOps)
+	}
+	if mtcIssuer == nil {
+		handled, err := o.finalizeClassicExternalV3(ctx, db, csr,
+			auth, compositeAuth, signOptions, signOps)
+		if handled {
 			return err
 		}
-		*o = *reserved
-		if !first {
-			return nil
+		handled, err = o.finalizeClassicSQLV3(ctx, db, csr, request,
+			auth, compositeAuth, signOptions, signOps)
+		if handled {
+			return err
 		}
-		sqlFinalization = store
-	}
-	var certChain []*x509.Certificate
-	if compositeAuth == nil {
-		certChain, err = auth.SignWithContext(ctx, csr, signOptions, signOps...)
-	} else {
-		var typedChain []casapi.X509Certificate
-		typedChain, err = compositeAuth.SignCompositeWithContext(ctx, request, signOptions, signOps...)
-		if err == nil {
-			if len(typedChain) == 0 {
-				return NewErrorISE("empty composite certificate chain for order %s", o.ID)
-			}
-			for _, item := range typedChain {
-				certificate, parseErr := x509.ParseCertificate(item.RawDER())
-				if parseErr != nil {
-					return WrapErrorISE(parseErr, "invalid composite certificate for order %s", o.ID)
-				}
-				certChain = append(certChain, certificate)
-			}
+		handled, err = o.finalizeClassicLocalV3(ctx, db, csr, request,
+			auth, compositeAuth, signOptions, signOps)
+		if handled {
+			return err
 		}
+		return NewErrorISE("ACME order v3 finalization is unavailable")
 	}
-	if err != nil {
-		var profileError *capability.Error
-		if errors.As(err, &profileError) && profileError.Code == capability.InvalidProfileCode {
-			return WrapError(ErrorBadCSRType, err, "certificate request does not match the issuer profile")
-		}
-		// Add subproblem for webhook errors, others can be added later.
-		if webhookErr, ok := errors.AsType[*webhook.Error](err); ok {
-			acmeError := NewDetailedError(ErrorUnauthorizedType, "%s", webhookErr.Error())
-			acmeError.AddSubproblems(Subproblem{
-				Type:   fmt.Sprintf("urn:smallstep:acme:error:%s", webhookErr.Code),
-				Detail: webhookErr.Message,
-			})
-			return acmeError
-		}
-
-		return WrapErrorISE(err, "error signing certificate for order %s", o.ID)
-	}
-
-	cert := &Certificate{
-		AccountID:     o.AccountID,
-		OrderID:       o.ID,
-		Leaf:          certChain[0],
-		Intermediates: certChain[1:],
-	}
-	if sqlFinalization != nil {
-		completed, err := sqlFinalization.CompleteClassicFinalization(ctx,
-			o.ID, o.AccountID, csrHash, cert)
-		if err != nil {
-			return WrapErrorISE(err, "error publishing certificate for order %s", o.ID)
-		}
-		*o = *completed
-		return nil
-	}
-	if err := db.CreateCertificate(ctx, cert); err != nil {
-		return WrapErrorISE(err, "error creating certificate for order %s", o.ID)
-	}
-
-	o.CertificateID = cert.ID
-	o.Status = StatusValid
-
-	if err = db.UpdateOrder(ctx, o); err != nil {
-		return WrapErrorISE(err, "error updating order %s", o.ID)
-	}
-
-	return nil
+	return NewErrorISE("ACME order has no supported finalization strategy")
 }
 
 // containsWireIdentifiers checks if [Order] contains ACME

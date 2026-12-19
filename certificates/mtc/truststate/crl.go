@@ -3,15 +3,6 @@
 
 package truststate
 
-import (
-	"encoding/binary"
-	"math"
-
-	"go.etcd.io/bbolt"
-)
-
-var crlKey = []byte("public_crl_high_water_v1")
-
 // CRLHighWater binds an accepted CRL number and exact DER hash to the
 // authenticated public trust policy. Private v1 trust never writes this state.
 type CRLHighWater struct {
@@ -19,49 +10,6 @@ type CRLHighWater struct {
 	PolicyDigest  [32]byte
 	Number        int64
 	DERHash       [32]byte
-}
-
-func readCRLHighWater(db *bbolt.DB) (CRLHighWater, bool, error) {
-	var state CRLHighWater
-	var found bool
-	err := db.View(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(stateBucket)
-		if bucket == nil {
-			return ErrState
-		}
-		value := bucket.Get(crlKey)
-		if value == nil {
-			return nil
-		}
-		if len(value) != 80 || binary.BigEndian.Uint64(value[40:48]) > math.MaxInt64 {
-			return ErrState
-		}
-		state.PolicyVersion = binary.BigEndian.Uint64(value[:8])
-		copy(state.PolicyDigest[:], value[8:40])
-		state.Number = int64(binary.BigEndian.Uint64(value[40:48]))
-		copy(state.DERHash[:], value[48:80])
-		if state.PolicyVersion == 0 {
-			return ErrState
-		}
-		found = true
-		return nil
-	})
-	return state, found, err
-}
-
-func writeCRLHighWater(db *bbolt.DB, state CRLHighWater) error {
-	var value [80]byte
-	binary.BigEndian.PutUint64(value[:8], state.PolicyVersion)
-	copy(value[8:40], state.PolicyDigest[:])
-	binary.BigEndian.PutUint64(value[40:48], uint64(state.Number))
-	copy(value[48:80], state.DERHash[:])
-	return db.Update(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(stateBucket)
-		if bucket == nil {
-			return ErrState
-		}
-		return bucket.Put(crlKey, value[:])
-	})
 }
 
 // AdvancePublicCRL records only a CRL already verified by the public reader.
@@ -102,14 +50,15 @@ func (s *Store) AdvancePublicCRL(next CRLHighWater) error {
 		return ErrRollback
 	}
 	if !highFound || high != next {
-		if err := writeCRLHighWater(s.anchor, next); err != nil {
+		if err := writeCRLHighWaterExpected(s.anchor, high, highFound,
+			next); err != nil {
 			return err
 		}
 	}
 	if lowFound && low == next {
 		return nil
 	}
-	return writeCRLHighWater(s.config, next)
+	return writeCRLHighWaterExpected(s.config, low, lowFound, next)
 }
 
 // PublicSnapshot returns one complete, synchronized public policy, CRL high

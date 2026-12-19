@@ -10,6 +10,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -54,6 +55,7 @@ func decodeLandmark(number uint64, data []byte) (Landmark, error) {
 			return Landmark{}, ErrCorrupt
 		}
 	} else if value.Size == 0 || value.Size > merkle.MaxTreeSize ||
+		number > value.Size ||
 		value.Expires <= 0 || value.AllocatedAt <= 0 ||
 		value.Expires < value.AllocatedAt {
 		return Landmark{}, ErrCorrupt
@@ -62,6 +64,9 @@ func decodeLandmark(number uint64, data []byte) (Landmark, error) {
 }
 
 func latestLandmark(bucket *bbolt.Bucket) (Landmark, error) {
+	if bucket == nil {
+		return Landmark{}, ErrCorrupt
+	}
 	key, data := bucket.Cursor().Last()
 	if key == nil {
 		return Landmark{}, nil
@@ -72,6 +77,101 @@ func latestLandmark(bucket *bbolt.Bucket) (Landmark, error) {
 	return decodeLandmark(binary.BigEndian.Uint64(key), data)
 }
 
+type landmarkProposal struct {
+	Previous  Landmark
+	Published checkpoint.State
+	Next      Landmark
+}
+
+// proposeLandmark reads one exact interval without changing the journal.
+// maxScanEntries=0 retains the local store's historical unbounded contract;
+// fenced callers must supply a positive configured bound.
+func proposeLandmark(tx *bbolt.Tx, now time.Time, cadence,
+	maxLifetime time.Duration, maxScanEntries uint64,
+	expiry EntryExpiry,
+) (landmarkProposal, error) {
+	if tx.Bucket(landmarksBucket) == nil || tx.Bucket(metaBucket) == nil ||
+		tx.Bucket(entriesBucket) == nil {
+		return landmarkProposal{}, ErrCorrupt
+	}
+	previous, err := latestLandmark(tx.Bucket(landmarksBucket))
+	if err != nil {
+		return landmarkProposal{}, err
+	}
+	published, err := decodePublished(tx.Bucket(metaBucket))
+	if err != nil || published.Size <= previous.Size ||
+		published.Size > merkle.MaxTreeSize {
+		return landmarkProposal{}, ErrLandmarkPending
+	}
+	if maxScanEntries != 0 && published.Size-previous.Size > maxScanEntries {
+		return landmarkProposal{}, ErrLimit
+	}
+	if previous.Number > 0 &&
+		now.Unix()-previous.AllocatedAt < int64(cadence/time.Second) {
+		return landmarkProposal{}, ErrLandmarkPending
+	}
+	if previous.Number >= merkle.MaxTreeSize {
+		return landmarkProposal{}, ErrLimit
+	}
+	maxExpiry := now.Add(maxLifetime).Unix()
+	if maxExpiry <= now.Unix() {
+		return landmarkProposal{}, ErrCorrupt
+	}
+	if previous.Expires > maxExpiry {
+		maxExpiry = previous.Expires
+	}
+	entries := tx.Bucket(entriesBucket)
+	for index := previous.Size; index < published.Size; index++ {
+		key := indexKey(index)
+		entry := entries.Get(key[:])
+		if len(entry) == 0 {
+			return landmarkProposal{}, ErrCorrupt
+		}
+		end, err := expiry(entry)
+		if err != nil || end < 0 {
+			return landmarkProposal{}, ErrCorrupt
+		}
+		if end > maxExpiry {
+			maxExpiry = end
+		}
+	}
+	return landmarkProposal{
+		Previous:  previous,
+		Published: published,
+		Next: Landmark{
+			Number:      previous.Number + 1,
+			Size:        published.Size,
+			Expires:     maxExpiry,
+			AllocatedAt: now.Unix(),
+		},
+	}, nil
+}
+
+func writeLandmark(tx *bbolt.Tx, proposal landmarkProposal) error {
+	landmarks := tx.Bucket(landmarksBucket)
+	sizes := tx.Bucket(landmarkSizesBucket)
+	if landmarks == nil || sizes == nil {
+		return ErrCorrupt
+	}
+	zeroKey := indexKey(0)
+	if landmarks.Get(zeroKey[:]) == nil {
+		zero := encodeLandmark(Landmark{})
+		if err := landmarks.Put(zeroKey[:], zero[:]); err != nil {
+			return err
+		}
+	}
+	key := indexKey(proposal.Next.Number)
+	sizeKey := indexKey(proposal.Next.Size)
+	if landmarks.Get(key[:]) != nil || sizes.Get(sizeKey[:]) != nil {
+		return ErrCorrupt
+	}
+	encoded := encodeLandmark(proposal.Next)
+	if err := landmarks.Put(key[:], encoded[:]); err != nil {
+		return err
+	}
+	return sizes.Put(sizeKey[:], key[:])
+}
+
 // AllocateLandmark records one landmark for the published tree. The expiry
 // parser runs under the same bbolt write transaction, so concurrent appends or
 // checkpoint publication cannot change the selected interval. A cadence
@@ -80,74 +180,22 @@ func (j *Journal) AllocateLandmark(now time.Time, cadence, maxLifetime time.Dura
 	expiry EntryExpiry,
 ) (Landmark, error) {
 	if j == nil || j.db == nil || now.IsZero() || now.Unix() <= 0 ||
-		cadence < time.Second || maxLifetime < time.Second || expiry == nil {
+		cadence < time.Second || maxLifetime < time.Second || expiry == nil ||
+		j.checkpointFenced.Load() {
 		return Landmark{}, ErrCorrupt
 	}
 	var result Landmark
 	err := j.db.Update(func(tx *bbolt.Tx) error {
-		landmarks := tx.Bucket(landmarksBucket)
-		sizes := tx.Bucket(landmarkSizesBucket)
-		previous, err := latestLandmark(landmarks)
+		if err := requireCheckpointMode(tx, false); err != nil {
+			return err
+		}
+		proposal, err := proposeLandmark(tx, now, cadence,
+			maxLifetime, 0, expiry)
 		if err != nil {
 			return err
 		}
-		zeroKey := indexKey(0)
-		if landmarks.Get(zeroKey[:]) == nil {
-			// Landmark zero is created with the first allocation, including for
-			// journals opened before the landmark schema was introduced.
-			zero := encodeLandmark(Landmark{})
-			if err := landmarks.Put(zeroKey[:], zero[:]); err != nil {
-				return err
-			}
-		}
-		published, err := decodePublished(tx.Bucket(metaBucket))
-		if err != nil || published.Size <= previous.Size ||
-			published.Size > merkle.MaxTreeSize {
-			return ErrLandmarkPending
-		}
-		if previous.Number > 0 &&
-			now.Unix()-previous.AllocatedAt < int64(cadence/time.Second) {
-			return ErrLandmarkPending
-		}
-		if previous.Number >= merkle.MaxTreeSize {
-			return ErrLimit
-		}
-		maxExpiry := now.Add(maxLifetime).Unix()
-		if maxExpiry <= now.Unix() {
-			return ErrCorrupt
-		}
-		if previous.Expires > maxExpiry {
-			maxExpiry = previous.Expires
-		}
-		entries := tx.Bucket(entriesBucket)
-		for index := previous.Size; index < published.Size; index++ {
-			key := indexKey(index)
-			entry := entries.Get(key[:])
-			if len(entry) == 0 {
-				return ErrCorrupt
-			}
-			end, err := expiry(entry)
-			if err != nil || end < 0 {
-				return ErrCorrupt
-			}
-			if end > maxExpiry {
-				maxExpiry = end
-			}
-		}
-		result = Landmark{
-			Number: previous.Number + 1, Size: published.Size,
-			Expires: maxExpiry, AllocatedAt: now.Unix(),
-		}
-		key := indexKey(result.Number)
-		sizeKey := indexKey(result.Size)
-		if landmarks.Get(key[:]) != nil || sizes.Get(sizeKey[:]) != nil {
-			return ErrCorrupt
-		}
-		encoded := encodeLandmark(result)
-		if err := landmarks.Put(key[:], encoded[:]); err != nil {
-			return err
-		}
-		return sizes.Put(sizeKey[:], key[:])
+		result = proposal.Next
+		return writeLandmark(tx, proposal)
 	})
 	return result, err
 }

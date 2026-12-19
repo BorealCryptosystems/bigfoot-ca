@@ -35,7 +35,14 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 	}
 	a.crlMutex.Lock()
 	defer a.crlMutex.Unlock()
-	previous, err := store.GetCRL()
+	if store.SQLSchemaValidationOnly() {
+		var err error
+		now, err = store.ServerNow(ctx)
+		if err != nil || now.IsZero() {
+			return errors.New("MTC SQL CRL server clock is unavailable")
+		}
+	}
+	previous, err := store.ReadMTCCRLForGeneration()
 	if err != nil && !database.IsErrNotFound(err) {
 		return err
 	}
@@ -63,17 +70,17 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 	if duration <= 0 || now.Add(duration).Before(now) {
 		return errors.New("MTC CRL duration is invalid")
 	}
-	revoked, err := store.GetRevokedCertificates()
-	if err != nil || revoked == nil {
-		return errors.New("MTC revocation records unavailable")
-	}
 	_, maxEntries := engine.CRLBounds()
 	if maxEntries <= 0 {
 		return errors.New("MTC CRL entry bound is unavailable")
 	}
-	entries := make([]x509.RevocationListEntry, 0,
-		min(len(*revoked), maxEntries))
-	for _, record := range *revoked {
+	revocationSnapshot, sqlFenced, err :=
+		store.MTCCRLRevocationSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	entries := make([]x509.RevocationListEntry, 0, min(maxEntries, 1024))
+	if err := store.ForEachMTCRevocation(ctx, func(record db.RevokedCertificateInfo) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -87,7 +94,7 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 		}
 		if !belongs || !record.ExpiresAt.IsZero() &&
 			record.ExpiresAt.Before(now.Add(-config.DefaultCRLExpiredDuration)) {
-			continue
+			return nil
 		}
 		if len(entries) == maxEntries {
 			return errors.New("MTC CRL entry bound exceeded")
@@ -96,6 +103,9 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 			SerialNumber: serial, RevocationTime: record.RevokedAt,
 			ReasonCode: record.ReasonCode,
 		})
+		return nil
+	}); err != nil {
+		return err
 	}
 	list := &x509.RevocationList{
 		Number: big.NewInt(number), ThisUpdate: now,
@@ -108,8 +118,19 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 		}
 		return ctx.Err()
 	}
-	return store.StoreMTCCRL(&db.CertificateRevocationListInfo{
-		Number: number, ExpiresAt: list.NextUpdate,
+	parsed, err := x509.ParseRevocationList(der)
+	if err != nil || parsed.Number == nil || !parsed.Number.IsInt64() ||
+		parsed.Number.Int64() != number ||
+		!parsed.NextUpdate.After(parsed.ThisUpdate) {
+		return errors.New("MTC CRL DER differs from requested metadata")
+	}
+	info := &db.CertificateRevocationListInfo{
+		Number: number, ExpiresAt: parsed.NextUpdate,
 		Duration: duration, DER: der,
-	}, engine.Origin())
+	}
+	if sqlFenced {
+		return store.StoreMTCCRLWithSnapshot(ctx, info, engine.Origin(),
+			revocationSnapshot)
+	}
+	return store.StoreMTCCRL(info, engine.Origin())
 }

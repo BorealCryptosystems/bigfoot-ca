@@ -8,7 +8,9 @@ package issuer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -33,10 +36,12 @@ type Mirror interface {
 }
 
 type Issuer struct {
-	journal *ledger.Journal
-	view    *cosign.View
-	mirror  Mirror
-	trust   certificate.Trust
+	journal          Log
+	view             SigningView
+	mirror           Mirror
+	trust            certificate.Trust
+	effects          effect.Claimer
+	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error)
 }
 
 // Origin identifies the exact CA log to which an authority binds requests.
@@ -92,8 +97,20 @@ func (issuer *Issuer) ACMEOrdersAfter(after [32]byte, limit int) ([]ledger.ACMEO
 	return issuer.journal.ACMEOrdersAfter(after, limit)
 }
 
+// ACMEOrderByRequestID locates one durable binding. The ACME database must
+// still verify its account, order and authorization state before a new claim.
+func (issuer *Issuer) ACMEOrderByRequestID(requestID [32]byte) (
+	ledger.ACMEOrderRef, bool, error,
+) {
+	if issuer == nil {
+		return ledger.ACMEOrderRef{}, false, ErrInvalid
+	}
+	return issuer.journal.ACMEOrderByRequestID(requestID)
+}
+
 // ACMEOrderSubmitted reports whether the exact authorized entry and payload
-// were committed; a ready reservation without append remains client-retryable.
+// were committed. A processing reservation without append stays in
+// reconciliation; it does not authorize a second submission.
 func (issuer *Issuer) ACMEOrderSubmitted(requestID [32]byte) (bool, error) {
 	if issuer == nil {
 		return false, ErrInvalid
@@ -142,10 +159,10 @@ func (issuer *Issuer) ACMECertificateChain() ([]*x509.Certificate, error) {
 	return chain, nil
 }
 
-func New(journal *ledger.Journal, view *cosign.View, mirror Mirror,
+func New(journal Log, view SigningView, mirror Mirror,
 	trust certificate.Trust,
 ) (*Issuer, error) {
-	if journal == nil || view == nil || mirror == nil ||
+	if nilStore(journal) || nilStore(view) || nilStore(mirror) ||
 		trust.LogNumber == 0 || trust.CAPublic == nil ||
 		trust.MirrorPublic == nil || trust.Revocation !=
 		certificate.RevocationByPolicyNotRequired {
@@ -213,6 +230,9 @@ func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
 	if issuer == nil || template == nil || len(subjectSPKI) == 0 {
 		return 0, ErrInvalid
 	}
+	if issuer.effects != nil {
+		return issuer.submitFenced(requestID, template, subjectSPKI)
+	}
 	return issuer.journal.AppendAuthorizedIssuance(requestID,
 		func(index uint64) ([]byte, []byte, error) {
 			entry, tbs, err := certificate.BuildEntry(template, subjectSPKI,
@@ -246,6 +266,21 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
 		return nil, ErrInvalid
 	}
+	var completionEffects CompletionEffectClaimer
+	if issuer.effects != nil {
+		if issuer.completionClaims == nil {
+			return nil, ErrInvalid
+		}
+		var err error
+		completionEffects, err = issuer.completionClaims(ctx, requestID)
+		if err != nil {
+			return nil, err
+		}
+		if completionEffects == nil || completionEffects.Generation() == 0 ||
+			completionEffects.Generation() != issuer.effects.Generation() {
+			return nil, ErrInvalid
+		}
+	}
 	index, tbs, err := issuer.journal.IssuancePayload(requestID)
 	if err != nil {
 		return nil, err
@@ -267,6 +302,20 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 		return nil, err
 	}
 	if found {
+		if completionEffects != nil {
+			if err := issuer.validateHistoricalCompleted(completed,
+				tbs, index, now); err != nil {
+				return nil, err
+			}
+			serial := uint64(issuer.trust.LogNumber)<<48 | index
+			completed, _, err = issuer.journal.SaveCompletedCertificateFenced(
+				completionEffects, requestID, serial, completed,
+				issuer.trust.Limits.MaxCertificateBytes)
+			if err != nil {
+				return nil, err
+			}
+			return completed, nil
+		}
 		return issuer.validateCompleted(completed, tbs, index, now)
 	}
 	start, end, err := issuer.journal.PublicationInterval(index)
@@ -310,12 +359,27 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 		selected.Start, selected.End, caProof, hash, viewState.Root) {
 		return nil, ErrInvalid
 	}
-	caSignature, err := issuer.view.SignSubtree(ctx, selected.Start,
-		selected.End, hash, caProof)
+	var caSignature cosign.Signature
+	var caClaim effect.Claim
+	if completionEffects != nil {
+		caSignature, caClaim, err = issuer.view.SignSubtreeFenced(ctx,
+			completionEffects, selected.Start, selected.End, hash, caProof)
+	} else {
+		caSignature, err = issuer.view.SignSubtree(ctx, selected.Start,
+			selected.End, hash, caProof)
+	}
 	if err != nil {
 		return nil, err
 	}
-	mirrorState, mirrorCheckpoint, found, err := issuer.mirror.LatestSignature(ctx)
+	var mirrorState checkpoint.State
+	var mirrorCheckpoint cosign.Signature
+	if completionEffects != nil {
+		mirrorState, mirrorCheckpoint, found, err =
+			issuer.mirror.(fencedMirror).LatestSignatureFenced(ctx)
+	} else {
+		mirrorState, mirrorCheckpoint, found, err =
+			issuer.mirror.LatestSignature(ctx)
+	}
 	if err != nil || !found || mirrorState.Size < end {
 		return nil, ErrPending
 	}
@@ -329,8 +393,20 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 		selected.Start, selected.End, mirrorProof, hash, mirrorState.Root) {
 		return nil, ErrInvalid
 	}
-	mirrorSignature, err := issuer.mirror.SignSubtree(ctx, mirrorState,
-		mirrorCheckpoint, selected.Start, selected.End, hash, mirrorProof)
+	var mirrorSignature cosign.Signature
+	var mirrorClaim effect.Claim
+	var mirrorResultHash [32]byte
+	if completionEffects != nil {
+		mirrorSignature, mirrorClaim, mirrorResultHash, err =
+			issuer.signMirrorSubtreeFenced(ctx,
+				completionEffects,
+				mirrorState, mirrorCheckpoint, selected.Start,
+				selected.End, hash, mirrorProof)
+	} else {
+		mirrorSignature, err = issuer.mirror.SignSubtree(ctx, mirrorState,
+			mirrorCheckpoint, selected.Start, selected.End,
+			hash, mirrorProof)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -355,8 +431,36 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 		return nil, err
 	}
 	serial := uint64(issuer.trust.LogNumber)<<48 | index
-	completed, err = issuer.journal.SaveCompletedCertificate(requestID, serial, der,
-		issuer.trust.Limits.MaxCertificateBytes)
+	if completionEffects != nil {
+		caResult, err := json.Marshal(caSignature)
+		if err != nil {
+			return nil, err
+		}
+		certificateClaim, err := ledger.CompletedCertificateClaim(
+			completionEffects.Generation(), requestID, serial,
+			sha256.Sum256(der))
+		if err != nil {
+			return nil, err
+		}
+		if err := completionEffects.PrepareCertificatePersistence(
+			CompletionEvidence{
+				RequestID:        requestID,
+				Certificate:      certificateClaim,
+				CA:               caClaim,
+				Mirror:           mirrorClaim,
+				CAResultHash:     sha256.Sum256(caResult),
+				MirrorResultHash: mirrorResultHash,
+			}); err != nil {
+			return nil, err
+		}
+		completed, _, err = issuer.journal.SaveCompletedCertificateFenced(
+			completionEffects, requestID, serial, der,
+			issuer.trust.Limits.MaxCertificateBytes)
+	} else {
+		completed, err = issuer.journal.SaveCompletedCertificate(
+			requestID, serial, der,
+			issuer.trust.Limits.MaxCertificateBytes)
+	}
 	if err != nil {
 		return nil, err
 	}

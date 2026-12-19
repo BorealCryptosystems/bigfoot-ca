@@ -35,7 +35,7 @@ type SLHProofHandleRecord struct {
 	Expires       int64             `json:"expires"`
 }
 
-type slhProofPostgreSQLHandleStore interface {
+type slhProofSQLHandleStore interface {
 	createHandle(context.Context, [sha256.Size]byte, []byte, time.Time) (bool, error)
 	lookupHandle(context.Context, [sha256.Size]byte, int64) ([]byte, error)
 	consumeHandle(context.Context, [sha256.Size]byte, []byte) (bool, error)
@@ -50,14 +50,15 @@ func (db *DB) EnableSLHProofHandles() error {
 	if db.slhProofHandlesEnabled.Load() {
 		return errors.New("SLH proof handle backend is already enabled")
 	}
-	if db.slhProofPostgreSQL == nil {
+	sqlIndex := db.activeSLHProofSQLIndex()
+	if sqlIndex == nil {
 		switch db.DB.(type) {
 		case *bolt.DB, *badgerV2.DB:
 		default:
 			return errors.New("SLH proof handle backend is not qualified")
 		}
-	} else if _, ok := db.slhProofPostgreSQL.(slhProofPostgreSQLHandleStore); !ok {
-		return errors.New("SLH proof PostgreSQL handle backend is not qualified")
+	} else if _, ok := sqlIndex.(slhProofSQLHandleStore); !ok {
+		return errors.New("SLH proof SQL handle backend is not qualified")
 	}
 	if err := db.CreateTable(slhProofHandleTable); err != nil {
 		return errors.New("SLH proof handle table is unavailable")
@@ -93,11 +94,11 @@ func (db *DB) CreateSLHProofHandle(ctx context.Context,
 	defer clear(secret)
 	key := sha256.Sum256(secret)
 	encoded, err := json.Marshal(record)
-	if err != nil {
+	if err != nil || len(encoded) > maxSLHProofStoredValueBytes {
 		return "", errors.New("SLH proof handle encoding failed")
 	}
 	var created bool
-	if store, ok := db.slhProofPostgreSQL.(slhProofPostgreSQLHandleStore); ok {
+	if store, ok := db.activeSLHProofSQLIndex().(slhProofSQLHandleStore); ok {
 		created, err = store.createHandle(ctx, key, encoded,
 			time.Unix(record.Expires, 0))
 	} else {
@@ -136,10 +137,11 @@ func (db *DB) LookupSLHProofHandle(ctx context.Context,
 		return record, errors.New("SLH proof handle is invalid")
 	}
 	var encoded []byte
-	if store, ok := db.slhProofPostgreSQL.(slhProofPostgreSQLHandleStore); ok {
+	if store, ok := db.activeSLHProofSQLIndex().(slhProofSQLHandleStore); ok {
 		encoded, err = store.lookupHandle(ctx, key, maxBytes)
 	} else {
-		encoded, err = db.Get(slhProofHandleTable, key[:])
+		encoded, err = db.GetBounded(slhProofHandleTable, key[:],
+			maxSLHProofStoredValueBytes)
 	}
 	if err != nil || int64(len(encoded)) > maxBytes ||
 		json.Unmarshal(encoded, &record) != nil ||
@@ -164,8 +166,15 @@ func (db *DB) ConsumeSLHProofHandle(ctx context.Context, handle string,
 	if err != nil {
 		return false, errors.New("SLH proof handle encoding failed")
 	}
-	if store, ok := db.slhProofPostgreSQL.(slhProofPostgreSQLHandleStore); ok {
-		return store.consumeHandle(ctx, key, encoded)
+	if store, ok := db.activeSLHProofSQLIndex().(slhProofSQLHandleStore); ok {
+		consumed, err := store.consumeHandle(ctx, key, encoded)
+		if err != nil || !consumed {
+			return consumed, err
+		}
+		if time.Now().Unix() >= record.Expires {
+			return false, errors.New("SLH proof handle expired during consumption")
+		}
+		return true, nil
 	}
 	// A qualified local backend has one active CA instance. Serializing
 	// contenders on this DB prevents Badger's transaction conflict from
@@ -176,6 +185,9 @@ func (db *DB) ConsumeSLHProofHandle(ctx context.Context, handle string,
 		encoded, []byte{1})
 	if err != nil {
 		return false, errors.New("SLH proof handle store is unavailable")
+	}
+	if consumed && time.Now().Unix() >= record.Expires {
+		return false, errors.New("SLH proof handle expired during consumption")
 	}
 	return consumed, nil
 }

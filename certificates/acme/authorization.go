@@ -32,17 +32,31 @@ func (az *Authorization) ToLog() (any, error) {
 // UpdateStatus updates the ACME Authorization Status if necessary.
 // Changes to the Authorization are saved using the database interface.
 func (az *Authorization) UpdateStatus(ctx context.Context, db DB) error {
-	now := clock.Now()
+	var now time.Time
+	if az.Status == StatusPending || az.Status == StatusValid {
+		var err error
+		now, err = acmeDecisionNow(ctx, db)
+		if err != nil {
+			return err
+		}
+	}
+	expired := false
+	becameValid := false
 
 	switch az.Status {
-	case StatusInvalid:
+	case StatusInvalid, StatusDeactivated, StatusRevoked:
 		return nil
 	case StatusValid:
-		return nil
+		if now.Before(az.ExpiresAt) {
+			return nil
+		}
+		az.Status = StatusInvalid
+		expired = true
 	case StatusPending:
 		// check expiry
-		if now.After(az.ExpiresAt) {
+		if !now.Before(az.ExpiresAt) {
 			az.Status = StatusInvalid
+			expired = true
 			break
 		}
 
@@ -59,11 +73,36 @@ func (az *Authorization) UpdateStatus(ctx context.Context, db DB) error {
 		}
 		az.Status = StatusValid
 		az.Error = nil
+		becameValid = true
 	default:
 		return NewErrorISE("unrecognized authorization status: %s", az.Status)
 	}
 
-	if err := db.UpdateAuthorization(ctx, az); err != nil {
+	var err error
+	if expired {
+		if updater, ok := db.(interface {
+			UpdateExpiredAuthorization(context.Context, *Authorization) error
+		}); ok {
+			err = updater.UpdateExpiredAuthorization(ctx, az)
+		} else if acmeSharedSQL(db) {
+			err = NewErrorISE("ACME SQL authorization expiry transition is unavailable")
+		} else {
+			err = db.UpdateAuthorization(ctx, az)
+		}
+	} else if becameValid {
+		if updater, ok := db.(interface {
+			UpdateValidatedAuthorization(context.Context, *Authorization) error
+		}); ok {
+			err = updater.UpdateValidatedAuthorization(ctx, az)
+		} else if acmeSharedSQL(db) {
+			err = NewErrorISE("ACME SQL authorization validation is unavailable")
+		} else {
+			err = db.UpdateAuthorization(ctx, az)
+		}
+	} else {
+		err = db.UpdateAuthorization(ctx, az)
+	}
+	if err != nil {
 		return WrapErrorISE(err, "error updating authorization")
 	}
 	return nil

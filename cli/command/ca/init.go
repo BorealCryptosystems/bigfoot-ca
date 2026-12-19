@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/pkg/errors"
 	"github.com/urfave/cli"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acmeorigin"
+	authconfig "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
@@ -24,6 +27,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
 	_ "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/azurekms" // enable azurekms
+	_ "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/pkcs11"   // enable pkcs11
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/uri"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
@@ -39,15 +44,57 @@ func initCommand() cli.Command {
 		UsageText: `**bigfoot ca init**
 [**--root**=<file>] [**--key**=<file>] [**--key-password-file**=<file>] [**--pki**] [**--ssh**]
 [**--helm**] [**--deployment-type**=<name>] [**--name**=<name>]
-[**--dns**=<dns>] [**--address**=<address>] [**--provisioner**=<name>]
+[**--dns**=<dns>] [**--address**=<address>] [**--acme-address**=<address>]
+[**--acme-public-url**=<https-origin>] [**--provisioner**=<name>]
 [**--admin-subject**=<string>] [**--provisioner-password-file**=<file>]
 [**--password-file**=<file>] [**--ra**=<type>] [**--kms**=<type>]
+[**--kms-uri**=<uri>] [**--kms-root**=<uri>] [**--kms-intermediate**=<uri>]
+[**--kms-root-traditional**=<uri>] [**--kms-intermediate-traditional**=<uri>]
 [**--with-ca-url**=<url>] [**--no-db**] [**--remote-management**]
 [**--acme**] [**--x509-profile**=<name>] [**--context**=<name>]
-[**--profile**=<name>] [**--authority**=<name>]`,
+[**--profile**=<name>] [**--authority**=<name>]
+
+**bigfoot ca init** **--mtc-ca-certificate**=<file> **--root**=<file>
+**--key**=<file> [**--key-password-file**=<file>]
+**--mtc-ca-public**=<file> **--mtc-ca-id**=<base64>
+**--mtc-log-number**=<N> **--mtc-max-entries**=<count>
+**--mtc-prefix-url**=<url> **--mtc-not-before**=<RFC3339>
+**--mtc-not-after**=<RFC3339>`,
 		Description: `**bigfoot ca init** command initializes a public key infrastructure (PKI) to be
  used by the Certificate Authority.`,
 		Flags: []cli.Flag{
+			cli.StringFlag{
+				Name:  "mtc-ca-certificate",
+				Usage: "Create only the public MTC CA intermediate certificate at this new path.",
+			},
+			cli.StringFlag{
+				Name:  "mtc-ca-public",
+				Usage: "PEM ML-DSA-44 public key of the configured MTC cosigner.",
+			},
+			cli.StringFlag{
+				Name:  "mtc-ca-id",
+				Usage: "Base64 DER RELATIVE-OID contents used as the MTC CA ID.",
+			},
+			cli.StringFlag{
+				Name:  "mtc-log-number",
+				Usage: "Configured MTC log number (1 through 65535).",
+			},
+			cli.StringFlag{
+				Name:  "mtc-max-entries",
+				Usage: "Configured MTC journal capacity (1 through 2^48-1).",
+			},
+			cli.StringSliceFlag{
+				Name:  "mtc-prefix-url",
+				Usage: "Canonical HTTPS C2SP CA prefix (repeatable).",
+			},
+			cli.StringFlag{
+				Name:  "mtc-not-before",
+				Usage: "MTC intermediate validity start in RFC3339 UTC.",
+			},
+			cli.StringFlag{
+				Name:  "mtc-not-after",
+				Usage: "MTC intermediate validity end in RFC3339 UTC.",
+			},
 			cli.StringFlag{
 				Name:   "root",
 				Usage:  "The path of an existing PEM <file> to be used as the root certificate authority.",
@@ -104,8 +151,10 @@ func initCommand() cli.Command {
 ML-DSA-65, ML-DSA-87, one of the three RFC 10073 composite profiles,
 or one of the 24 RFC 9909 SLH-DSA profiles. Omission retains the classical
 default. ML-DSA and composite require Go 1.27; SLH-DSA works with the
-supported Go toolchains. These profiles use standalone softkms, a local
-database and a JWK provisioner. Composite and SLH-DSA init create a
+supported Go toolchains. These profiles use standalone softkms by default,
+a local database and a JWK provisioner. ML-DSA, SLH-DSA and composite
+profile may use PKCS #11 with --kms, --kms-uri and explicit component key URIs.
+Composite and SLH-DSA init create a
 separate classical service TLS identity. This is distinct from --profile,
 which names a CLI context.`,
 			},
@@ -117,6 +166,14 @@ Use the '--dns' flag multiple times to configure multiple DNS names.`,
 			cli.StringFlag{
 				Name:  "address",
 				Usage: "The <address> that the new CA will listen at.",
+			},
+			cli.StringFlag{
+				Name:  "acme-address",
+				Usage: "The distinct <address> of the ACME HTTPS listener.",
+			},
+			cli.StringFlag{
+				Name:  "acme-public-url",
+				Usage: "The public HTTPS <origin> used in ACME links; its host is added to the CA DNS/IP names.",
 			},
 			cli.StringFlag{
 				Name:  "provisioner",
@@ -143,7 +200,16 @@ Use the '--dns' flag multiple times to configure multiple DNS names.`,
 				Usage: `The key manager service <type> to use to manage keys. Options are:
 	**azurekms**
     :  Use Azure Key Vault to manage X.509 and SSH keys. The key URIs have
-	the following format <azurekms:name=key-name;vault=vault-name>.`,
+the following format <azurekms:name=key-name;vault=vault-name>.
+	**pkcs11**
+    :  Use a pinned PKCS #11 v3.2 module for a supported PQ X.509 CA. Requires
+--kms-uri, --kms-root and --kms-intermediate.`,
+			},
+			cli.StringFlag{
+				Name: "kms-uri",
+				Usage: `PKCS #11 module and token URI with absolute module-path,
+module-sha256 and absolute pin-source. The URI is stored in ca.json;
+pin-value is forbidden. A positive sign-timeout is required for PQ calls.`,
 			},
 			cli.StringFlag{
 				Name: "kms-root",
@@ -156,6 +222,14 @@ Use the '--dns' flag multiple times to configure multiple DNS names.`,
 				Usage: `The kms <URI> used to generate the intermediate certificate key. Examples are:
 	**azurekms**
 	:  azurekms:name=my-intermediate-key;vault=my-vault`,
+			},
+			cli.StringFlag{
+				Name:  "kms-root-traditional",
+				Usage: "PKCS #11 URI of the root composite Ed25519 or ECDSA component.",
+			},
+			cli.StringFlag{
+				Name:  "kms-intermediate-traditional",
+				Usage: "PKCS #11 URI of the intermediate composite Ed25519 or ECDSA component.",
 			},
 			cli.StringFlag{
 				Name: "kms-ssh-host",
@@ -231,6 +305,16 @@ func initAction(ctx *cli.Context) (err error) {
 	if err := assertCryptoRand(); err != nil {
 		return err
 	}
+	if ctx.IsSet("mtc-ca-certificate") {
+		return initMTCCACertificate(ctx)
+	}
+	for _, name := range []string{"mtc-ca-public", "mtc-ca-id",
+		"mtc-log-number", "mtc-max-entries", "mtc-prefix-url",
+		"mtc-not-before", "mtc-not-after"} {
+		if ctx.IsSet(name) {
+			return fmt.Errorf("--%s requires --mtc-ca-certificate", name)
+		}
+	}
 	x509Profile, err := initX509Profile(ctx)
 	if err != nil {
 		return err
@@ -246,12 +330,16 @@ func initAction(ctx *cli.Context) (err error) {
 	key := ctx.String("key")
 	ra := strings.ToLower(ctx.String("ra"))
 	kmsName := strings.ToLower(ctx.String("kms"))
+	kmsURI := ctx.String("kms-uri")
 	pkiOnly := ctx.Bool("pki")
 	noDB := ctx.Bool("no-db")
 	helm := ctx.Bool("helm")
 	enableRemoteManagement := ctx.Bool("remote-management")
 	addDefaultACMEProvisioner := ctx.Bool("acme")
 	firstSuperAdminSubject := ctx.String("admin-subject")
+	if kmsName == "pkcs11" && (root != "" || key != "") {
+		return errors.New("PKCS #11 CA initialization requires token-backed root and intermediate keys")
+	}
 
 	switch {
 	case root != "" && key == "":
@@ -294,8 +382,28 @@ func initAction(ctx *cli.Context) (err error) {
 		}
 	case ra != "" && ra != apiv1.CloudCAS && ra != apiv1.StepCAS:
 		return errs.InvalidFlagValue(ctx, "ra", ctx.String("ra"), "StepCAS or CloudCAS")
-	case kmsName != "" && kmsName != "azurekms":
-		return errs.InvalidFlagValue(ctx, "kms", ctx.String("kms"), "azurekms")
+	case kmsName != "" && kmsName != "azurekms" && kmsName != "pkcs11":
+		return errs.InvalidFlagValue(ctx, "kms", ctx.String("kms"), "azurekms or pkcs11")
+	case kmsURI != "" && kmsName != "pkcs11":
+		return errs.IncompatibleFlagWithFlag(ctx, "kms-uri", "kms")
+	case kmsName == "pkcs11" && kmsURI == "":
+		return errs.RequiredWithFlag(ctx, "kms", "kms-uri")
+	case kmsName == "pkcs11" &&
+		!capability.IsMLDSA(x509Profile) && !capability.IsSLH(x509Profile) &&
+		!capability.IsComposite(x509Profile):
+		return errors.New("PKCS #11 CA initialization requires a supported PQ X.509 profile")
+	case kmsName == "pkcs11" &&
+		(ctx.String("kms-root") == "" || ctx.String("kms-intermediate") == ""):
+		return errors.New("PKCS #11 CA initialization requires root and intermediate key URIs")
+	case kmsName == "pkcs11" && capability.IsComposite(x509Profile) &&
+		(ctx.String("kms-root-traditional") == "" || ctx.String("kms-intermediate-traditional") == ""):
+		return errors.New("composite PKCS #11 CA requires both traditional component URIs")
+	case !capability.IsComposite(x509Profile) &&
+		(ctx.IsSet("kms-root-traditional") || ctx.IsSet("kms-intermediate-traditional")):
+		return errors.New("traditional component URIs require a composite X.509 profile")
+	case kmsName != "pkcs11" &&
+		(ctx.IsSet("kms-root-traditional") || ctx.IsSet("kms-intermediate-traditional")):
+		return errors.New("traditional component URIs require PKCS #11")
 	case kmsName != "" && ra != "":
 		return errs.IncompatibleFlagWithFlag(ctx, "kms", "ra")
 	case pkiOnly && noDB:
@@ -315,6 +423,34 @@ func initAction(ctx *cli.Context) (err error) {
 		// providing the first super admin subject only works with DB-backed provisioners,
 		// thus remote management should be enabled.
 		return errors.New("flag '--admin-subject' is only supported when '--remote-management' is enabled")
+	}
+	if kmsName == "pkcs11" {
+		if err := pki.ValidatePKCS11KeyURI(ctx.String("kms-root")); err != nil {
+			return err
+		}
+		if err := pki.ValidatePKCS11KeyURI(ctx.String("kms-intermediate")); err != nil {
+			return err
+		}
+		if capability.IsComposite(x509Profile) {
+			for _, value := range []string{
+				ctx.String("kms-root-traditional"),
+				ctx.String("kms-intermediate-traditional"),
+			} {
+				if err := pki.ValidatePKCS11KeyURI(value); err != nil {
+					return err
+				}
+			}
+		}
+		parsed, parseErr := uri.ParseWithScheme("pkcs11", kmsURI)
+		if parseErr != nil || parsed.Has("pin-value") ||
+			!filepath.IsAbs(parsed.Get("module-path")) ||
+			parsed.Get("module-sha256") == "" ||
+			!filepath.IsAbs(parsed.Get("pin-source")) {
+			return errors.New("PKCS #11 KMS URI requires a pinned absolute module and absolute PIN source; pin-value is forbidden")
+		}
+		if timeout, timeoutErr := time.ParseDuration(parsed.Get("sign-timeout")); timeoutErr != nil || timeout <= 0 {
+			return errors.New("PKCS #11 KMS URI requires a positive sign-timeout")
+		}
 	}
 	if rootCrt != nil {
 		if err := validateInitMLDSARoot(x509Profile, rootCrt, rootKey); err != nil {
@@ -506,20 +642,26 @@ func initAction(ctx *cli.Context) (err error) {
 		}
 
 		// Get names for key managers keys.
-		// Currently only azure is supported.
+		// Azure KMS and PKCS #11 use explicit key names.
 		var keyManager kms.KeyManager
 		if kmsName != "" {
 			var rootURI, intermediateURI, sshHostURI, sshUserURI string
 			keyManager, err = kms.New(context.Background(), kms.Options{
 				Type: kms.Type(kmsName),
+				URI:  kmsURI,
 			})
 			if err != nil {
 				return err
+			}
+			if kmsName == "pkcs11" {
+				defer func() { err = stderrors.Join(err, keyManager.Close()) }()
 			}
 
 			var validateFunc func(s string) error
 			if v, ok := keyManager.(interface{ ValidateName(s string) error }); ok {
 				validateFunc = v.ValidateName
+			} else if kmsName == "pkcs11" {
+				validateFunc = pki.ValidatePKCS11KeyURI
 			} else {
 				validateFunc = func(_ string) error {
 					return nil
@@ -559,8 +701,18 @@ func initAction(ctx *cli.Context) (err error) {
 			}
 
 			// Add uris to the pki options. Empty URIs will be ignored.
-			pkiOpts = append(pkiOpts, pki.WithKMS(kmsName),
+			if kmsName == "pkcs11" {
+				pkiOpts = append(pkiOpts, pki.WithKMSURI(kmsURI))
+			} else {
+				pkiOpts = append(pkiOpts, pki.WithKMS(kmsName))
+			}
+			pkiOpts = append(pkiOpts,
 				pki.WithKeyURIs(rootURI, intermediateURI, sshHostURI, sshUserURI))
+			if kmsName == "pkcs11" && capability.IsComposite(x509Profile) {
+				pkiOpts = append(pkiOpts, pki.WithCompositeTokenKeys(
+					ctx.String("kms-root-traditional"),
+					ctx.String("kms-intermediate-traditional")))
+			}
 		}
 
 		// set org and resource to pki name
@@ -626,6 +778,29 @@ func initAction(ctx *cli.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		ui.Println("What IP and port will the separate ACME HTTPS listener bind to?", ui.WithValue(ctx.String("acme-address")))
+		acmeAddress, err := ui.Prompt("(e.g. :8443)",
+			ui.WithValidateFunc(ui.Address()), ui.WithValue(ctx.String("acme-address")))
+		if err != nil {
+			return err
+		}
+		ui.Println("What public HTTPS origin will ACME clients use?", ui.WithValue(ctx.String("acme-public-url")))
+		acmePublicURL, err := ui.Prompt("(e.g. https://ca.example.com:8443)",
+			ui.WithValidateNotEmpty(), ui.WithValue(ctx.String("acme-public-url")))
+		if err != nil {
+			return err
+		}
+		if err := (&authconfig.Config{
+			Address:       address,
+			ACMEAddress:   acmeAddress,
+			ACMEPublicURL: acmePublicURL,
+		}).ValidateListenerAddresses(); err != nil {
+			return err
+		}
+		dnsNames, err = withACMEPublicHost(dnsNames, acmePublicURL)
+		if err != nil {
+			return err
+		}
 
 		// Only standalone deployments will create an initial provisioner.
 		// Linked or hosted deployments will use an OIDC token as the first
@@ -642,6 +817,8 @@ func initAction(ctx *cli.Context) (err error) {
 
 		pkiOpts = append(pkiOpts,
 			pki.WithAddress(address),
+			pki.WithACMEAddress(acmeAddress),
+			pki.WithACMEPublicURL(acmePublicURL),
 			pki.WithCaURL(caURL),
 			pki.WithDNSNames(dnsNames),
 			pki.WithDeploymentType(deploymentType),
@@ -908,6 +1085,30 @@ func processDNSValue(dnsValue string) ([]string, error) {
 		dnsNames = append(dnsNames, normalize(strings.TrimSpace(name)))
 	}
 	return dnsNames, nil
+}
+
+// withACMEPublicHost ensures the initial server certificate can authenticate
+// the exact published ACME origin. Preserve the first configured name because
+// it also determines the default CA URL and local context name.
+func withACMEPublicHost(dnsNames []string, rawOrigin string) ([]string, error) {
+	origin, err := acmeorigin.Parse(rawOrigin)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ACME public origin: %w", err)
+	}
+	host := origin.Hostname()
+	ip := net.ParseIP(host)
+	for _, name := range dnsNames {
+		if ip != nil {
+			if existing := net.ParseIP(name); existing != nil && existing.Equal(ip) {
+				return dnsNames, nil
+			}
+			continue
+		}
+		if strings.EqualFold(name, host) {
+			return dnsNames, nil
+		}
+	}
+	return append(dnsNames, host), nil
 }
 
 // normalize ensures an IPv6 hostname (i.e. [::1]) representation is

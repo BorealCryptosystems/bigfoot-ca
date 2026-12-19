@@ -125,8 +125,9 @@ func (l *LoggerHandler) writeEntry(w ResponseLogger, r *http.Request, t time.Tim
 	}
 
 	maps.Copy(fields, w.Fields())
+	delete(fields, "ott")
 	if !l.auditOTT {
-		delete(fields, "ott")
+		delete(fields, "ott_sha256")
 	}
 
 	switch {

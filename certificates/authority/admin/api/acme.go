@@ -70,17 +70,17 @@ func NewACMEAdminResponder() ACMEAdminResponder {
 
 // GetExternalAccountKeys writes the response for the EAB keys GET endpoint
 func (h *acmeAdminResponder) GetExternalAccountKeys(w http.ResponseWriter, r *http.Request) {
-	render.Error(w, r, admin.NewError(admin.ErrorNotImplementedType, "this functionality is not available in Bigfoot CA"))
+	h.getExternalAccountKeys(w, r)
 }
 
 // CreateExternalAccountKey writes the response for the EAB key POST endpoint
 func (h *acmeAdminResponder) CreateExternalAccountKey(w http.ResponseWriter, r *http.Request) {
-	render.Error(w, r, admin.NewError(admin.ErrorNotImplementedType, "this functionality is not available in Bigfoot CA"))
+	h.createExternalAccountKey(w, r)
 }
 
 // DeleteExternalAccountKey writes the response for the EAB key DELETE endpoint
 func (h *acmeAdminResponder) DeleteExternalAccountKey(w http.ResponseWriter, r *http.Request) {
-	render.Error(w, r, admin.NewError(admin.ErrorNotImplementedType, "this functionality is not available in Bigfoot CA"))
+	h.deleteExternalAccountKey(w, r)
 }
 
 func eakToLinked(k *acme.ExternalAccountKey) *linkedca.EABKey {
@@ -94,8 +94,12 @@ func eakToLinked(k *acme.ExternalAccountKey) *linkedca.EABKey {
 		Provisioner: k.ProvisionerID,
 		Reference:   k.Reference,
 		Account:     k.AccountID,
-		CreatedAt:   timestamppb.New(k.CreatedAt),
-		BoundAt:     timestamppb.New(k.BoundAt),
+	}
+	if !k.CreatedAt.IsZero() {
+		eak.CreatedAt = timestamppb.New(k.CreatedAt)
+	}
+	if !k.BoundAt.IsZero() {
+		eak.BoundAt = timestamppb.New(k.BoundAt)
 	}
 
 	if k.Policy != nil {
@@ -126,8 +130,12 @@ func linkedEAKToCertificates(k *linkedca.EABKey) *acme.ExternalAccountKey {
 		Reference:     k.Reference,
 		AccountID:     k.Account,
 		HmacKey:       k.HmacKey,
-		CreatedAt:     k.CreatedAt.AsTime(),
-		BoundAt:       k.BoundAt.AsTime(),
+	}
+	if k.CreatedAt != nil {
+		eak.CreatedAt = k.CreatedAt.AsTime()
+	}
+	if k.BoundAt != nil {
+		eak.BoundAt = k.BoundAt.AsTime()
 	}
 
 	if policy := k.GetPolicy(); policy != nil {

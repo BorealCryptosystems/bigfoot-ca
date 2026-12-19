@@ -44,6 +44,27 @@ type CompositeCertificateAuthority interface {
 	) ([]casapi.X509Certificate, error)
 }
 
+// SLHCertificateAuthority signs a verified RFC 9909 request through the
+// selected issuer while retaining the exact signed DER for ACME publication.
+type SLHCertificateAuthority interface {
+	CertificateAuthority
+	SLHX509Profile() (string, bool)
+	SignSLHWithContext(ctx context.Context, request casapi.X509Request,
+		opts provisioner.SignOptions,
+		signOpts ...provisioner.SignOption) ([]casapi.X509Certificate, error)
+}
+
+// SLHClaimCertificateAuthority invokes the durable ACME signing claim after
+// policy checks and immediately before the issuer receives the request.
+type SLHClaimCertificateAuthority interface {
+	SLHCertificateAuthority
+	SignSLHWithContextClaim(ctx context.Context,
+		request casapi.X509Request, opts provisioner.SignOptions,
+		claim func(context.Context, []byte) error,
+		stage func(context.Context, []casapi.X509Certificate) error,
+		signOpts ...provisioner.SignOption) ([]casapi.X509Certificate, error)
+}
+
 // KEMCertificateAuthority signs a proved ML-KEM subject only after the
 // storage callback has atomically reserved its authorized ACME order.
 type KEMCertificateAuthority interface {

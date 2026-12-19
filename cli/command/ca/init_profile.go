@@ -23,7 +23,11 @@ func initX509Profile(ctx *cli.Context) (string, error) {
 	if profile == "" {
 		return "", errors.New("x509-profile cannot be empty")
 	}
-	if err := capability.CheckX509Profile(profile, "softkms"); err != nil {
+	provider := "softkms"
+	if strings.EqualFold(ctx.String("kms"), "pkcs11") {
+		provider = "pkcs11"
+	}
+	if err := capability.CheckX509Profile(profile, provider); err != nil {
 		return "", err
 	}
 	if !capability.IsMLDSA(profile) && !capability.IsComposite(profile) &&
@@ -36,12 +40,15 @@ func initX509Profile(ctx *cli.Context) (string, error) {
 	} else if capability.IsSLH(profile) {
 		algorithm = "SLH-DSA"
 	}
-	if ctx.String("ra") != "" || ctx.String("kms") != "" {
-		return "", errors.New(algorithm + " CA initialization requires standalone softkms")
+	if ctx.String("ra") != "" ||
+		(ctx.String("kms") != "" &&
+			!((capability.IsMLDSA(profile) || capability.IsSLH(profile) ||
+				capability.IsComposite(profile)) && provider == "pkcs11")) {
+		return "", errors.New(algorithm + " CA initialization requires a supported standalone key manager")
 	}
 	if deployment := ctx.String("deployment-type"); deployment != "" &&
 		!strings.EqualFold(deployment, "standalone") {
-		return "", errors.New(algorithm + " CA initialization requires standalone softkms")
+		return "", errors.New(algorithm + " CA initialization requires standalone deployment")
 	}
 	if ctx.Bool("no-db") || ctx.Bool("ssh") ||
 		ctx.Bool("remote-management") || ctx.Bool("helm") {

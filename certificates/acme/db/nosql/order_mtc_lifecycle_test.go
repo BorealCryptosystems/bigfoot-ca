@@ -40,16 +40,16 @@ func mtcLifecycleTestBinding() (acme.MTCOrderBinding,
 ) {
 	csrHash := sha256.Sum256([]byte("CSR DER"))
 	return acme.MTCOrderBinding{
-		RequestID: sha256.Sum256([]byte("one order request")),
-		CSRHash:   csrHash,
-	}, acme.MTCLifecycleBinding{
-		Version:        1,
-		Operation:      "renew",
-		CAIdentity:     "oid/1.3.6.1.4.1.32473.1",
-		PreviousOrigin: "oid/1.3.6.1.4.1.32473.1.0.1",
-		PreviousIndex:  0,
-		CSRHash:        csrHash,
-	}
+			RequestID: sha256.Sum256([]byte("one order request")),
+			CSRHash:   csrHash,
+		}, acme.MTCLifecycleBinding{
+			Version:        1,
+			Operation:      "renew",
+			CAIdentity:     "oid/1.3.6.1.4.1.32473.1",
+			PreviousOrigin: "oid/1.3.6.1.4.1.32473.1.0.1",
+			PreviousIndex:  0,
+			CSRHash:        csrHash,
+		}
 }
 
 func mtcLifecycleTestJTI(seed byte) string {
@@ -60,7 +60,7 @@ func mtcLifecycleTestJTI(seed byte) string {
 	return base64.RawURLEncoding.EncodeToString(bytes)
 }
 
-func TestCreateOrderUpdatesPendingIndexWithoutOrderLockCycle(t *testing.T) {
+func TestCreateOrderPreservesPendingWithoutOrderLockCycle(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			store, err := nosql.New(driver,
@@ -69,7 +69,7 @@ func TestCreateOrderUpdatesPendingIndexWithoutOrderLockCycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,8 +85,12 @@ func TestCreateOrderUpdatesPendingIndexWithoutOrderLockCycle(t *testing.T) {
 				t.Fatal("different orders received the same ID")
 			}
 			updated, err := db.GetOrder(context.Background(), first.ID)
-			if err != nil || updated.Status != acme.StatusReady {
-				t.Fatalf("pending order was not advanced: %v, %v", updated, err)
+			if err != nil || updated.Status != acme.StatusPending {
+				t.Fatalf("account order listing mutated persisted status: %v, %v", updated, err)
+			}
+			ids, err := db.GetOrdersByAccountID(context.Background(), first.AccountID)
+			if err != nil || len(ids) != 1 || ids[0] != first.ID {
+				t.Fatalf("pending order was not indexed: %v, %v", ids, err)
 			}
 		})
 	}
@@ -101,7 +105,7 @@ func TestGetOrderRejectsCorruptLifecycleBinding(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +139,7 @@ func TestReserveMTCLifecycleOrderAtomicAndPersistent(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -203,7 +207,7 @@ func TestReserveMTCLifecycleOrderAtomicAndPersistent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			db, err = New(store)
+			db, err = newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -234,7 +238,7 @@ func TestMTCLifecycleReplayCapacityPrunesExpiredRows(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -321,7 +325,7 @@ func TestMTCLifecycleReplayLimitReconcilesExpiredRowsAfterRestart(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -345,7 +349,7 @@ func TestMTCLifecycleReplayLimitReconcilesExpiredRowsAfterRestart(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err = New(store)
+			db, err = newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -388,7 +392,7 @@ func TestReserveMTCLifecycleOrderConcurrent(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -431,7 +435,7 @@ func TestReserveMTCLifecycleOrderTransactionFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := New(store)
+			db, err := newMigratedACMEStore(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}

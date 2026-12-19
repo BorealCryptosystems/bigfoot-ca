@@ -30,17 +30,25 @@ import (
 
 const maxPageBytes = 1 << 20
 
-// HandshakeMetric contains wall-clock duration and socket byte counts observed
-// during one server TLS handshake. CertificateDERBytes is the selected leaf
-// size, not the full wire certificate message. No client identifier is stored.
+// HandshakeMetric contains the selected certificate representation and the
+// measurements observed after one server TLS handshake. CertificateDERBytes
+// is the selected leaf size. CertificateMessageBytes includes the serialized
+// TLS 1.3 Certificate handshake message, not record framing or encryption.
+// A failed handshake may have sent CertificateMessageBytes, but its size must
+// not be attributed to a successful connection. No client identifier is stored.
 type HandshakeMetric struct {
-	Connection          uint64
-	Representation      string
-	Duration            time.Duration
-	BytesRead           int64
-	BytesWritten        int64
-	CertificateDERBytes int
-	Success             bool
+	Connection              uint64
+	Representation          string
+	Duration                time.Duration
+	BytesRead               int64
+	BytesWritten            int64
+	CertificateDERBytes     int
+	CertificateMessageBytes int
+	HandshakeComplete       bool
+	DidResume               bool
+	TLSVersion              uint16
+	HelloRetryRequest       bool
+	Success                 bool
 }
 
 // Server owns the static HTTP handler and TLS configuration. The caller owns
@@ -385,14 +393,20 @@ func (c *measuredConn) handshake() error {
 		c.err = c.Conn.Handshake()
 		name, certBytes := c.tracked.selected()
 		if c.onMetric != nil {
+			state := c.Conn.ConnectionState()
 			c.onMetric(HandshakeMetric{
-				Connection:          c.id,
-				Representation:      name,
-				Duration:            time.Since(start),
-				BytesRead:           c.tracked.readBytes.Load(),
-				BytesWritten:        c.tracked.writtenBytes.Load(),
-				CertificateDERBytes: certBytes,
-				Success:             c.err == nil,
+				Connection:              c.id,
+				Representation:          name,
+				Duration:                time.Since(start),
+				BytesRead:               c.tracked.readBytes.Load(),
+				BytesWritten:            c.tracked.writtenBytes.Load(),
+				CertificateDERBytes:     certBytes,
+				CertificateMessageBytes: state.LocalCertificateMessageBytes,
+				HandshakeComplete:       state.HandshakeComplete,
+				DidResume:               state.DidResume,
+				TLSVersion:              state.Version,
+				HelloRetryRequest:       state.HelloRetryRequest,
+				Success:                 c.err == nil,
 			})
 		}
 	})

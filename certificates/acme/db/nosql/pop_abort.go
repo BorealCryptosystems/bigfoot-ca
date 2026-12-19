@@ -39,7 +39,7 @@ func (db *DB) abortPoPOrderOnce(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP finalizer does not own this order")
 	}
-	order, err := db.getDBOrder(ctx, orderID)
+	order, err := db.getPoPDBOrder(ctx, orderID)
 	if err != nil {
 		return err
 	}

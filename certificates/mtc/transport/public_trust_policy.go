@@ -6,12 +6,12 @@ package transport
 import (
 	"bytes"
 	"crypto/x509"
-	"encoding/asn1"
 	"encoding/json"
 	"io"
 	"math/big"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,43 +92,29 @@ func canonicalPublicURL(value string, prefix bool) bool {
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
 		parsed.Opaque != "" || parsed.RawPath != "" ||
-		parsed.String() != value || parsed.Path == "" ||
-		path.Clean(parsed.Path) != parsed.Path || strings.HasSuffix(parsed.Path, "/") {
+		parsed.String() != value ||
+		parsed.Path != "" && (path.Clean(parsed.Path) != parsed.Path ||
+			strings.HasSuffix(parsed.Path, "/")) {
 		return false
 	}
-	return !prefix || parsed.Path != "/"
+	host := parsed.Hostname()
+	if host != strings.ToLower(host) || strings.HasSuffix(host, ".") ||
+		strings.HasSuffix(parsed.Host, ":") {
+		return false
+	}
+	if port := parsed.Port(); port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number <= 0 || number > 65535 ||
+			number == 443 || strconv.Itoa(number) != port {
+			return false
+		}
+	}
+	return prefix || parsed.Path != ""
 }
 
 func publicCAAdvertisesPrefix(der []byte, prefix string) bool {
 	issuer, err := x509.ParseCertificate(der)
-	if err != nil || !issuer.IsCA {
-		return false
-	}
-	for _, extension := range issuer.Extensions {
-		if extension.Id.String() != C2SPPrefixURLOID || extension.Critical {
-			continue
-		}
-		var sequence asn1.RawValue
-		rest, err := asn1.Unmarshal(extension.Value, &sequence)
-		if err != nil || len(rest) != 0 || sequence.Class != 0 ||
-			sequence.Tag != asn1.TagSequence || !sequence.IsCompound {
-			return false
-		}
-		found := false
-		for len(sequence.Bytes) > 0 {
-			var item asn1.RawValue
-			sequence.Bytes, err = asn1.Unmarshal(sequence.Bytes, &item)
-			if err != nil || item.Class != 0 || item.Tag != asn1.TagIA5String ||
-				item.IsCompound || !canonicalPublicURL(string(item.Bytes), true) {
-				return false
-			}
-			if string(item.Bytes) == prefix {
-				found = true
-			}
-		}
-		return found
-	}
-	return false
+	return err == nil && HasC2SPPrefixURL(issuer, prefix)
 }
 
 // DecodePublicTrustPolicyV2 validates the bounded canonical document and its

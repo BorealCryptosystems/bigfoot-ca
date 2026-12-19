@@ -12,6 +12,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/serialpolicy"
 )
 
 // CreateCertificate builds the final composite TBSCertificate directly. The
@@ -36,17 +37,36 @@ func createCertificate(template, parent *x509.Certificate, subject *PublicKey, i
 		}
 		parentSKI = parent.SubjectKeyId
 	}
-	return createCertificateWithIssuer(template, issuerName, parentSKI, subject, issuer, limits)
+	return createCertificateWithIssuer(template, issuerName, parentSKI,
+		subject, issuer, limits, nil)
 }
 
 // CreateCertificateFromIssuer accepts a parsed fork certificate as parent.
 // This path remains available when Go X.509 cannot represent a valid OID in
 // the parent certificate.
 func CreateCertificateFromIssuer(template *x509.Certificate, parent *Certificate, subject *PublicKey, issuer *PrivateKey, limits DERLimits) ([]byte, error) {
-	return createCertificateFromIssuer(template, parent, subject, privateSigner(issuer), limits)
+	return createCertificateFromIssuer(template, parent, subject,
+		privateSigner(issuer), limits, nil)
 }
 
-func createCertificateFromIssuer(template *x509.Certificate, parent *Certificate, subject *PublicKey, issuer compositeSigner, limits DERLimits) ([]byte, error) {
+// CreateCertificateFromIssuerWithPreSign gives the caller the conservative
+// complete leaf DER bound after TBS construction and before either component
+// signs. An error from beforeSign prevents the private key from being used.
+func CreateCertificateFromIssuerWithPreSign(template *x509.Certificate,
+	parent *Certificate, subject *PublicKey, issuer *PrivateKey, limits DERLimits,
+	beforeSign func(leafDERUpperBound int) error,
+) ([]byte, error) {
+	if beforeSign == nil {
+		return nil, ErrKey
+	}
+	return createCertificateFromIssuer(template, parent, subject,
+		privateSigner(issuer), limits, beforeSign)
+}
+
+func createCertificateFromIssuer(template *x509.Certificate, parent *Certificate,
+	subject *PublicKey, issuer compositeSigner, limits DERLimits,
+	beforeSign func(leafDERUpperBound int) error,
+) ([]byte, error) {
 	if !mldsa.Supported {
 		return nil, capability.ToolchainUnavailable()
 	}
@@ -65,10 +85,14 @@ func createCertificateFromIssuer(template *x509.Certificate, parent *Certificate
 	if err != nil {
 		return nil, err
 	}
-	return createCertificateWithIssuer(template, parent.SubjectDER(), parentSKI, subject, issuer, limits)
+	return createCertificateWithIssuer(template, parent.SubjectDER(), parentSKI,
+		subject, issuer, limits, beforeSign)
 }
 
-func createCertificateWithIssuer(template *x509.Certificate, issuerName, parentSKI []byte, subject *PublicKey, issuer compositeSigner, limits DERLimits) ([]byte, error) {
+func createCertificateWithIssuer(template *x509.Certificate, issuerName, parentSKI []byte,
+	subject *PublicKey, issuer compositeSigner, limits DERLimits,
+	beforeSign func(leafDERUpperBound int) error,
+) ([]byte, error) {
 	if !mldsa.Supported {
 		return nil, capability.ToolchainUnavailable()
 	}
@@ -150,19 +174,33 @@ func createCertificateWithIssuer(template *x509.Certificate, issuerName, parentS
 	if err != nil {
 		return nil, err
 	}
-	return marshalCertificate(tbs, issuer, limits)
+	return marshalCertificateWithPreSign(tbs, issuer, limits, beforeSign)
 }
 
 func certificateSerial(number *big.Int, limits DERLimits) ([]byte, error) {
+	return certificateSerialWithReader(number, limits, rand.Reader)
+}
+
+func certificateSerialWithReader(number *big.Int, limits DERLimits, reader io.Reader) ([]byte, error) {
 	if number == nil {
-		var random [20]byte
-		if _, err := io.ReadFull(rand.Reader, random[:]); err != nil {
-			return nil, err
+		// A bounded retry excludes the SQL finalization interval even if a
+		// faulty entropy source keeps returning values from that interval.
+		for attempt := 0; attempt < 16; attempt++ {
+			var random [20]byte
+			if _, err := io.ReadFull(reader, random[:]); err != nil {
+				return nil, err
+			}
+			random[0] &= 0x7f
+			number = new(big.Int).SetBytes(random[:])
+			if number.Sign() == 0 {
+				number.SetInt64(1)
+			}
+			if !serialpolicy.ReservedClassicSQL(number) {
+				break
+			}
 		}
-		random[0] &= 0x7f
-		number = new(big.Int).SetBytes(random[:])
-		if number.Sign() == 0 {
-			number.SetInt64(1)
+		if serialpolicy.ReservedClassicSQL(number) {
+			return nil, ErrDER
 		}
 	}
 	if number.Sign() <= 0 || number.BitLen() > 159 ||

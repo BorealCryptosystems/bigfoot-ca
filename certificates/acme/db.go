@@ -15,6 +15,14 @@ import (
 // account.
 var ErrNotFound = errors.New("not found")
 
+// ErrEABReferenceExists is a definite refusal to allocate a second key for
+// the same provisioner and reference. It is safe to report as a conflict.
+var ErrEABReferenceExists = errors.New("external account key reference already exists")
+
+// ErrClassicFinalizationUncertain leaves a processing order and its exclusive
+// signing intent in place until the exact issuance outcome is reconciled.
+var ErrClassicFinalizationUncertain = errors.New("classic signing outcome is uncertain; operator reconciliation is required")
+
 // Account key rollover can fail before or after the stored key changes.
 // These errors identify definite refusals; other storage errors may leave
 // the client uncertain and require reconciliation with both keys.
@@ -77,17 +85,76 @@ type DB interface {
 	UpdateOrder(ctx context.Context, o *Order) error
 }
 
-// SQLFinalizationStore persists a classic ACME signing intent before calling
-// the CA signer. A processing order with an uncertain result cannot be signed
-// again by another instance until its exact outcome has been reconciled.
+// BoundAccountStore creates an account and consumes its verified external
+// account key in one conditional storage transaction. A provisioner requiring
+// EAB must not use separate account and key writes.
+type BoundAccountStore interface {
+	CreateAccountWithEAB(ctx context.Context, account *Account,
+		key *ExternalAccountKey) error
+}
+
+// AccountOrderPager reads a bounded page of orders for one authenticated
+// account. The cursor is an exclusive storage key, never an account URL.
+// Stores without a complete account-order index must return an error.
+type AccountOrderPager interface {
+	GetAccountOrderPage(ctx context.Context, accountID string, after []byte,
+		limit int) (orderIDs []string, next []byte, err error)
+}
+
+// SQLFinalizationStore checks the durable classic ACME signing intent when a
+// processing order is read or finalized. An uncertain result cannot authorize
+// a second signing attempt.
 type SQLFinalizationStore interface {
 	SQLSharedFinalization() bool
-	ReserveClassicFinalization(ctx context.Context, orderID, accountID string,
-		csrHash [32]byte) (*Order, bool, error)
 	CheckClassicFinalization(ctx context.Context, orderID, accountID string,
 		csrHash [32]byte) error
-	CompleteClassicFinalization(ctx context.Context, orderID, accountID string,
-		csrHash [32]byte, cert *Certificate) (*Order, error)
+}
+
+// ClassicSQLV3FinalizationStore binds a one-use native signing claim to the
+// account, order, issuer and serial in SQL before any external effect.
+type ClassicSQLV3FinalizationStore interface {
+	ClassicSQLV3Active() (bool, error)
+	ClassicSQLRuntimeOwner() (ClassicSQLFinalizerOwner, error)
+	ReserveClassicSQLFinalizationV2(context.Context,
+		ClassicSQLFinalizationIntent) (*Order, [32]byte, error)
+	BeginClassicSQLSigning(context.Context,
+		ClassicSQLFinalizationIntent, [32]byte) error
+	AbortClassicSQLBeforeSigning(context.Context,
+		ClassicSQLFinalizationIntent, [32]byte) (*Order, bool, error)
+	RecordClassicSignedResult(context.Context, ClassicSQLSignedResult) error
+	PublishClassicSQLSignedResult(context.Context, string) (*Order, error)
+}
+
+// ClassicLocalV3FinalizationStore uses the same one-use native signer hook
+// with a separate embedded-store intent and terminal transaction.
+type ClassicLocalV3FinalizationStore interface {
+	ClassicLocalV3Active() (bool, error)
+	ReserveClassicLocalFinalization(context.Context,
+		ClassicLocalFinalizationIntent) (*Order, [32]byte, error)
+	BeginClassicLocalSigning(context.Context,
+		ClassicLocalFinalizationIntent, [32]byte) error
+	AbortClassicLocalBeforeSigning(context.Context, string) (*Order, error)
+	RecordClassicLocalSignedResult(context.Context, ClassicLocalSignedResult) error
+	PublishClassicLocalSignedResult(context.Context, string) (*Order, error)
+}
+
+// SLHFinalizationStore persists one local ACME signing intent before invoking
+// the SLH signer. A processing order does not acquire a second signing claim.
+type SLHFinalizationStore interface {
+	ReserveSLHFinalization(ctx context.Context,
+		intent SLHFinalizationIntent) (*Order, error)
+	BeginSLHSigning(ctx context.Context, intent SLHFinalizationIntent,
+		certificateDataJSON []byte) error
+	AbortSLHBeforeSigning(ctx context.Context,
+		intent SLHFinalizationIntent) (*Order, error)
+	RecordSLHSignedResult(ctx context.Context,
+		intent SLHFinalizationIntent, cert *Certificate) error
+	CompleteSLHFinalization(ctx context.Context,
+		intent SLHFinalizationIntent, cert *Certificate) (*Order, error)
+	GetSLHFinalizationIntent(ctx context.Context,
+		orderID string) (SLHFinalizationIntent, error)
+	CheckSLHFinalization(ctx context.Context,
+		orderID, accountID string, csrHash [32]byte) error
 }
 
 // MTCOrderStore is implemented by stores that can reserve one deferred MTC
@@ -130,6 +197,21 @@ type WireDB interface {
 	GetOidcToken(ctx context.Context, orderID string) (map[string]any, error)
 }
 
+// WireAuthorizationOrderResolver binds a Wire challenge to its exact order.
+// A Wire store without this capability cannot safely attach challenge tokens.
+type WireAuthorizationOrderResolver interface {
+	ResolveOrderByAuthorization(ctx context.Context, authorizationID,
+		challengeID, accountID, provisionerID string) (string, error)
+}
+
+// WireChallengeCompleter commits a verified Wire token and its challenge
+// transition together. A Wire store without this operation cannot mark a
+// challenge valid, because the token is needed during finalization.
+type WireChallengeCompleter interface {
+	CompleteWireChallenge(ctx context.Context, challenge *Challenge,
+		provisionerID, orderID string, claims map[string]any) error
+}
+
 type dbKey struct{}
 
 // NewDatabaseContext adds the given acme database to the context.
@@ -159,10 +241,11 @@ func MustDatabaseFromContext(ctx context.Context) DB {
 // MockDB is an implementation of the DB interface that should only be used as
 // a mock in tests.
 type MockDB struct {
-	MockCreateAccount     func(ctx context.Context, acc *Account) error
-	MockGetAccount        func(ctx context.Context, id string) (*Account, error)
-	MockGetAccountByKeyID func(ctx context.Context, kid string) (*Account, error)
-	MockUpdateAccount     func(ctx context.Context, acc *Account) error
+	MockCreateAccount        func(ctx context.Context, acc *Account) error
+	MockCreateAccountWithEAB func(ctx context.Context, acc *Account, key *ExternalAccountKey) error
+	MockGetAccount           func(ctx context.Context, id string) (*Account, error)
+	MockGetAccountByKeyID    func(ctx context.Context, kid string) (*Account, error)
+	MockUpdateAccount        func(ctx context.Context, acc *Account) error
 
 	MockCreateExternalAccountKey         func(ctx context.Context, provisionerID, reference string) (*ExternalAccountKey, error)
 	MockGetExternalAccountKey            func(ctx context.Context, provisionerID, keyID string) (*ExternalAccountKey, error)
@@ -197,11 +280,23 @@ type MockDB struct {
 	MockError error
 }
 
+// CreateAccountWithEAB mock.
+func (m *MockDB) CreateAccountWithEAB(ctx context.Context, acc *Account,
+	key *ExternalAccountKey,
+) error {
+	if m.MockCreateAccountWithEAB != nil {
+		return m.MockCreateAccountWithEAB(ctx, acc, key)
+	}
+	return errors.New("atomic external account binding is unavailable")
+}
+
 // MockWireDB is an implementation of the WireDB interface that should only be used as
 // a mock in tests. It embeds the MockDB, as it is an extension of the existing database
 // methods.
 type MockWireDB struct {
 	MockDB
+	MockResolveOrderByAuthorization func(ctx context.Context, authorizationID,
+		challengeID, accountID, provisionerID string) (string, error)
 	MockGetAllOrdersByAccountID func(ctx context.Context, accountID string) ([]string, error)
 	MockGetDpopToken            func(ctx context.Context, orderID string) (map[string]any, error)
 	MockCreateDpopToken         func(ctx context.Context, orderID string, dpop map[string]any) error
@@ -487,6 +582,18 @@ func (m *MockWireDB) GetAllOrdersByAccountID(ctx context.Context, accountID stri
 		return nil, m.MockError
 	}
 	return m.MockRet1.([]string), m.MockError
+}
+
+// ResolveOrderByAuthorization lets Wire unit fixtures provide their exact
+// challenge-to-order binding. Production stores verify it persistently.
+func (m *MockWireDB) ResolveOrderByAuthorization(ctx context.Context,
+	authorizationID, challengeID, accountID, provisionerID string,
+) (string, error) {
+	if m.MockResolveOrderByAuthorization != nil {
+		return m.MockResolveOrderByAuthorization(ctx, authorizationID,
+			challengeID, accountID, provisionerID)
+	}
+	return "", errors.New("Wire authorization order fixture is unavailable")
 }
 
 // GetDpop retrieves a DPoP from the database.

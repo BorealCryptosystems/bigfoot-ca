@@ -14,8 +14,11 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 // OfflinePoPDiagnosis is a bounded summary of one order under exclusive
@@ -56,11 +59,11 @@ func (db *DB) DiagnoseOfflinePoP(ctx context.Context, authority *authoritydb.DB,
 func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 	authority *authoritydb.DB, orderID string, now time.Time,
 ) (*OfflinePoPDiagnosis, error) {
-	order, err := db.getDBOrder(ctx, orderID)
+	order, err := db.getPoPDBOrder(ctx, orderID)
 	if err != nil || order.PoP == nil || !order.PoP.Valid() {
 		return nil, errors.New("offline PoP order is absent or invalid")
 	}
-	account, err := db.getDBAccount(ctx, order.AccountID)
+	account, err := db.getPoPDBAccount(ctx, order.AccountID)
 	if err != nil {
 		return nil, errors.New("offline PoP account is unavailable")
 	}
@@ -68,12 +71,55 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 		OrderID: orderID, OrderStatus: order.Status,
 		AccountStatus: account.Status, Action: "conserve",
 	}
+	if len(order.stateRaw) == 0 {
+		return nil, errors.New("offline PoP order lacks v3 state")
+	}
 	h := sha256.New()
+	indexKey, err := accountOrderIndexKey(order)
+	if err != nil {
+		return nil, err
+	}
 	for _, record := range []struct {
 		table []byte
 		key   string
 	}{
-		{orderTable, orderID},
+		{orderCoreV3Table, orderID},
+		{orderStateV3Table, orderID},
+		{accountOrderPageV3Table, string(indexKey)},
+	} {
+		if _, _, err := db.hashOfflineRecord(h, record.table,
+			record.key); err != nil {
+			return nil, err
+		}
+	}
+	var state orderStateV3
+	if err := canonicalOrderJSON(order.stateRaw, &state,
+		maxOrderV3StateBytes); err != nil {
+		return nil, err
+	}
+	for _, detail := range []struct {
+		table  []byte
+		digest *[sha256.Size]byte
+	}{
+		{orderLifecycleV3Table, state.LifecycleHash},
+		{orderProblemV3Table, state.ProblemHash},
+	} {
+		if detail.digest == nil {
+			continue
+		}
+		key, err := orderV3DetailKey(orderID, *detail.digest)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err := db.hashOfflineRecord(h, detail.table,
+			string(key)); err != nil {
+			return nil, err
+		}
+	}
+	for _, record := range []struct {
+		table []byte
+		key   string
+	}{
 		{accountTable, order.AccountID},
 		{popMetadataTable, "slotCapacity"},
 		{popMetadataTable, "generation"},
@@ -90,7 +136,7 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 		if _, _, err := db.hashOfflineRecord(h, authzTable, id); err != nil {
 			return nil, err
 		}
-		authorization, err := db.getDBAuthz(ctx, id)
+		authorization, err := db.getPoPDBAuthz(ctx, id)
 		if err != nil {
 			return nil, errors.New("offline PoP authorization is unavailable")
 		}
@@ -145,12 +191,16 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 		}
 		if present {
 			var serial dbSerial
+			var published dbCert
 			if err := json.Unmarshal(serialRecord, &serial); err != nil ||
 				serial.Serial != trace.Serial ||
-				serial.CertificateID != certificateID || len(directRecord) == 0 {
+				serial.CertificateID != certificateID ||
+				json.Unmarshal(directRecord, &published) != nil ||
+				published.ID != certificateID ||
+				published.CreatedAt.IsZero() {
 				return nil, errors.New("offline PoP serial index is inconsistent")
 			}
-			certificate, err := db.GetCertificate(ctx, serial.CertificateID)
+			certificate, err := db.getPoPCertificate(ctx, serial.CertificateID)
 			if err != nil || certificate.Leaf == nil ||
 				certificate.AccountID != order.AccountID ||
 				certificate.OrderID != orderID ||
@@ -208,9 +258,15 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 				result.Action = "recover-signed"
 			}
 		case popTraceIncident:
-			if result.AuthorityStored && result.ACMEPublished &&
+			if order.Status == acme.StatusProcessing &&
+				trace.Engaged &&
+				(account.Status == acme.StatusDeactivated ||
+					account.Status == acme.StatusValid &&
+						accountMatchesPoPProvisioner(account,
+							order.ProvisionerID, order.PoP)) &&
+				result.AuthorityStored &&
 				!result.AuthorityRevoked {
-				result.Action = "release-published-incident"
+				result.Action = "publish-historical-incident"
 			}
 		}
 	}
@@ -221,7 +277,11 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 func (db *DB) hashOfflineRecord(h hash.Hash, table []byte,
 	key string,
 ) ([]byte, bool, error) {
-	value, err := db.db.Get(table, []byte(key))
+	limit, err := db.poPRecordValueLimit(table)
+	if err != nil {
+		return nil, false, err
+	}
+	value, err := db.getPoPBounded(table, []byte(key), limit)
 	hashOfflineBytes(h, []byte("table"), table)
 	hashOfflineBytes(h, []byte("key"), []byte(key))
 	if nosql.IsErrNotFound(err) {
@@ -233,6 +293,52 @@ func (db *DB) hashOfflineRecord(h hash.Hash, table []byte,
 	}
 	hashOfflineBytes(h, []byte("record"), append([]byte{1}, value...))
 	return value, true, nil
+}
+
+func (db *DB) poPRecordValueLimit(table []byte) (int, error) {
+	switch {
+	case bytes.Equal(table, orderCoreV3Table):
+		return maxOrderV3CoreBytes, nil
+	case bytes.Equal(table, orderStateV3Table):
+		return maxOrderV3StateBytes, nil
+	case bytes.Equal(table, accountOrderPageV3Table):
+		return maxOrderV3IndexBytes, nil
+	case bytes.Equal(table, orderLifecycleV3Table),
+		bytes.Equal(table, orderProblemV3Table):
+		return maxOrderV3DetailBytes, nil
+	case bytes.Equal(table, accountTable):
+		return maxClassicSQLAccountRecordBytes, nil
+	case bytes.Equal(table, authzTable):
+		return maxClassicSQLAuthorizationRecordBytes, nil
+	case bytes.Equal(table, certTable):
+		return maxClassicSQLCertificateRecordBytes, nil
+	case bytes.Equal(table, challengeTable):
+		return database.MaxBoundedGetValueBytes, nil
+	case bytes.Equal(table, popMetadataTable):
+		return popCapacityIndexByteLimit(config.MaxPoPActiveOrders), nil
+	case bytes.Equal(table, popTraceTable):
+		return 2048, nil
+	case bytes.Equal(table, popTraceDERTable):
+		return 2 * composite.MaxTransportChainDERBytes, nil
+	case bytes.Equal(table, popActiveTable):
+		return 512, nil
+	case bytes.Equal(table, popAccountActiveTable):
+		capacity := db.popAccountCapacity
+		if capacity <= 0 {
+			capacity = config.MaxPoPAccountOrders
+		}
+		if capacity > config.MaxPoPActiveOrders {
+			return 0, errors.New("PoP account capacity is out of range")
+		}
+		return capacity * (2*idLen + 80), nil
+	case bytes.Equal(table, certBySerialTable):
+		return 512, nil
+	case bytes.Equal(table, popAuthzNameIndexTable),
+		bytes.Equal(table, orderReplacementTable):
+		return 128, nil
+	default:
+		return 0, errors.New("offline PoP record bucket is not recognized")
+	}
 }
 
 func hashOfflineBytes(h hash.Hash, key, value []byte) {

@@ -22,53 +22,49 @@ func (db *DB) createSQLOrder(ctx context.Context, order *dbOrder) error {
 		order.AccountID == "" || order.ID == "" {
 		return errors.New("ACME order creation was cancelled or invalid")
 	}
-	encodedOrder, err := json.Marshal(order)
-	if err != nil {
+	if _, err := db.orderV3Active(); err != nil {
 		return err
 	}
 	accountKey := []byte(order.AccountID)
+	getter, ok := db.db.(boundedPointGetter)
+	if !ok {
+		return errors.New("bounded ACME order reads are unavailable")
+	}
 	for attempt := 0; attempt < 16; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		accountRaw, err := db.db.Get(accountTable, accountKey)
+		accountRaw, err := getter.GetBounded(accountTable, accountKey,
+			maxClassicSQLAccountRecordBytes)
 		if err != nil {
 			return fmt.Errorf("read ACME account for order: %w", err)
 		}
 		var account dbAccount
 		if err := json.Unmarshal(accountRaw, &account); err != nil ||
-			account.ID != order.AccountID || account.Status != acme.StatusValid {
+			account.ID != order.AccountID ||
+			account.ProvisionerID != order.ProvisionerID ||
+			account.Status != acme.StatusValid {
 			return acme.ErrAccountKeyInactive
-		}
-		indexRaw, err := db.db.Get(ordersByAccountIDTable, accountKey)
-		if err != nil && !nosql.IsErrNotFound(err) {
-			return fmt.Errorf("read ACME account order index: %w", err)
-		}
-		if nosql.IsErrNotFound(err) {
-			indexRaw = nil
-		}
-		var ids []string
-		if indexRaw != nil {
-			if err := json.Unmarshal(indexRaw, &ids); err != nil {
-				return errors.New("ACME account order index is corrupt")
-			}
-		}
-		indexNext, err := json.Marshal(append(ids, order.ID))
-		if err != nil {
-			return err
 		}
 		tx := new(database.Tx)
 		tx.Cmp(accountTable, accountKey, accountRaw)
-		tx.Cmp(ordersByAccountIDTable, accountKey, indexRaw)
-		tx.Cmp(orderTable, []byte(order.ID), nil)
-		tx.Set(orderTable, []byte(order.ID), encodedOrder)
-		tx.Set(ordersByAccountIDTable, accountKey, indexNext)
+		if err := db.createOrderV3Tx(tx, order); err != nil {
+			return err
+		}
 		if err := db.db.Update(tx); err == nil {
 			return nil
+		} else if errors.Is(err, database.ErrTimeConditionFailed) {
+			// The SQL clock assertion ran before data writes and before COMMIT.
+			// Rebuild the same order transaction for the current window.
+			if attempt == 15 {
+				return fmt.Errorf("ACME order rate window kept changing: %w", err)
+			}
+			continue
 		} else if !errors.Is(err, database.ErrCompareFailed) {
 			return fmt.Errorf("ACME order creation outcome is uncertain: %w", err)
 		}
-		if _, err := db.db.Get(orderTable, []byte(order.ID)); err == nil {
+		if _, err := getter.GetBounded(orderCoreV3Table,
+			[]byte(order.ID), maxOrderV3CoreBytes); err == nil {
 			return errors.New("ACME order identifier is already occupied")
 		} else if !nosql.IsErrNotFound(err) {
 			return fmt.Errorf("inspect ACME order identifier: %w", err)

@@ -9,15 +9,19 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/pkcs11"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
 // caSignatureAlgorithm validates an explicit CA profile before any key is
-// created. The software CA is the only ML-DSA key provider qualified here.
+// created. A PKCS #11 request must name a token-backed key for both issuers.
 func (p *PKI) caSignatureAlgorithm() (kmsapi.SignatureAlgorithm, error) {
 	profile := p.options.x509Profile
 	if profile == "" || profile == "classic" {
+		if p.options.kmsURI != "" {
+			return 0, errors.New("PKCS #11 KMS URI requires a supported PQ X.509 profile")
+		}
 		return kmsapi.UnspecifiedSignAlgorithm, nil
 	}
 
@@ -35,25 +39,61 @@ func (p *PKI) caSignatureAlgorithm() (kmsapi.SignatureAlgorithm, error) {
 		}
 	}
 
-	if err := capability.CheckKeyGeneration(profile, "softkms"); err != nil {
-		return 0, err
-	}
 	if !p.casOptions.Is(apiv1.SoftCAS) {
 		return 0, &capability.Error{
 			Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason,
 		}
 	}
+	provider := "softkms"
 	if p.casOptions.KeyManager != nil {
-		manager, ok := p.casOptions.KeyManager.(*softkms.SoftKMS)
-		if !ok || manager == nil {
+		switch manager := p.casOptions.KeyManager.(type) {
+		case *softkms.SoftKMS:
+			if manager == nil {
+				return 0, &capability.Error{
+					Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason,
+				}
+			}
+		case *pkcs11.PKCS11:
+			if manager == nil {
+				return 0, &capability.Error{
+					Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason,
+				}
+			}
+			provider = "pkcs11"
+		default:
 			return 0, &capability.Error{
 				Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason,
 			}
 		}
 	}
-	if p.Kms != nil && !strings.EqualFold(p.Kms.Type.String(), "softkms") {
+	if p.options.kmsURI != "" && provider != "pkcs11" {
+		return 0, errors.New("PKCS #11 KMS URI requires a PKCS #11 key manager")
+	}
+	if p.Kms != nil && !strings.EqualFold(p.Kms.Type.String(), provider) {
 		return 0, &capability.Error{
 			Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason,
+		}
+	}
+	if err := capability.CheckKeyGeneration(profile, provider); err != nil {
+		return 0, err
+	}
+	if provider == "pkcs11" &&
+		(!strings.HasPrefix(p.options.rootKeyURI, "pkcs11:") ||
+			!strings.HasPrefix(p.options.intermediateKeyURI, "pkcs11:")) {
+		return 0, errors.New("PKCS#11 root and intermediate key URIs are required")
+	}
+	if provider == "pkcs11" {
+		if p.options.kmsURI == "" {
+			return 0, errors.New("PKCS #11 CA requires a pinned KMS URI for reopening")
+		}
+		if p.options.rootKeyURI == p.options.intermediateKeyURI {
+			return 0, errors.New("PKCS #11 root and intermediate require distinct key URIs")
+		}
+		if err := ValidatePKCS11KeyURI(p.options.rootKeyURI); err != nil {
+			return 0, err
+		}
+		if err := ValidatePKCS11KeyURI(p.options.intermediateKeyURI); err != nil {
+			return 0, err
 		}
 	}
 	return algorithm, nil
