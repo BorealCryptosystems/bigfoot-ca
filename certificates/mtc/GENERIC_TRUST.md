@@ -4,7 +4,7 @@ Bigfoot's existing `certificate.Trust` and public C2SP policy remain the strict
 CA plus mirror profile. Both cosignatures use ML-DSA-44. That profile has its
 own checkpoint, landmark and CRL distribution reader.
 
-`certificate.GenericTrust` is a separate standalone verification input for an
+`certificate.GenericTrust` is a separate verification input for an
 authority and one log. It names an authority ID, a positive policy version, a
 policy expiry, the CA ID and public key, a bounded set of cosigners with roles,
 algorithms and required flags, and a minimum number of distinct valid
@@ -24,12 +24,15 @@ the quorum.
 `transport.EncodeGenericTrustPolicyV1` produces its validated canonical bytes
 and CA/log state identity for independent operator approval.
 It requires an explicit current direct CRL in the policy; absence, expiry,
-invalid signature or revocation causes refusal. The policy format records the
-landmark distribution mode as `none`. This means the generic policy can verify
-standalone certificates only. A landmark-relative certificate requires a
-separate authenticated distribution adapter and is currently refused by this
-profile. The policy is not fetched automatically from an ACME directory or a
-certificate.
+invalid signature or revocation causes refusal. The distribution mode `none`
+verifies standalone certificates only. The mode `policy` additionally carries
+active landmark metadata and exact trusted subtree hashes in the versioned
+policy. Before publishing that policy, the trusted publisher must establish
+that every subtree is consistent with checkpoints meeting the configured
+cosigner requirements, as required by MTC -09 section 7.4. The verifier checks
+the earliest eligible landmark, its exact subtree interval and inclusion root,
+the certificate body, issuer chain and current CRL. It does not fetch the
+policy from an ACME directory or infer subtree trust from certificate data.
 
 Bootstrap the policy through `truststate.Store` using an independently approved
 SHA-256 digest and the identity returned by
@@ -38,16 +41,18 @@ SHA-256 digest and the identity returned by
 each authenticated update. Each update increases the version; the store's
 independent high-water file detects rollback. Keep the two files in distinct
 restoration domains. `transport.OpenGenericTrust` compares the durable version
-and identity, and its `VerifyStandalone` method rechecks the state before and
-after verifying a certificate. Reopen the handle after a policy or CRL update.
+and identity. Its `VerifyStandalone` and `VerifyRelative` methods recheck the
+state before and after verifying a certificate. Reopen the handle after a
+policy, landmark or CRL update.
 
 The caller must explicitly supply the authority ID, expected identity,
 version and approved initial digest from a trusted channel. The policy expiry
 and CRL freshness are checked on every verification; a stale policy or CRL
 cannot be treated as current. This code does not establish interoperation with
-any third-party CA or provide a third-party landmark distribution protocol.
+any third-party CA or provide a third-party checkpoint distribution protocol.
 The MTC ACME CLI selects this profile when explicitly configured; it accepts
-standalone certificates under this policy and refuses landmark-relative
-certificates until a qualified distribution adapter exists. Testing and
+standalone certificates and, with `Distribution: policy`, landmark-relative
+certificates under the same pinned policy. Expired landmark data cannot block
+standalone validation while the policy and CRL remain current. Testing and
 qualification with real MTC -09 implementations are still required before
 advertising third-party interoperability.

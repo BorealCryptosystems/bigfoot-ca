@@ -15,10 +15,10 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
-// GenericTrustPolicyV1 is an out-of-band, per-authority standalone policy.
-// Its CRL is updated through authenticated policy versions. Distribution is
-// explicit: only "none" is supported here, so no relative proof is accepted
-// without a separately implemented and authenticated landmark adapter.
+// GenericTrustPolicyV1 is an out-of-band, per-authority MTC policy. Its CRL
+// and trusted landmark subtrees are updated through authenticated versions.
+// Distribution "policy" means the policy publisher has authenticated the
+// landmark subtrees against the configured cosigner requirements before update.
 type GenericTrustPolicyV1 struct {
 	FormatVersion        uint8
 	PolicyVersion        uint64
@@ -31,6 +31,7 @@ type GenericTrustPolicyV1 struct {
 	CAPublic             []byte
 	Cosigners            []GenericPolicyCosigner
 	MinimumValid         int
+	Landmarks            []certificate.GenericLandmark `json:",omitempty"`
 	Revocation           string
 	CRLDER               []byte
 	MaxCRLBytes          int
@@ -96,7 +97,9 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 	if err != nil || !bytes.Equal(data, canonical) ||
 		document.FormatVersion != 1 || document.PolicyVersion == 0 ||
 		document.ExpiresAt <= now.Unix() ||
-		document.Distribution != "none" ||
+		(document.Distribution != "none" && document.Distribution != "policy") ||
+		(document.Distribution == "none" && len(document.Landmarks) != 0) ||
+		(document.Distribution == "policy" && len(document.Landmarks) == 0) ||
 		document.Revocation != "crl" ||
 		len(document.Cosigners) == 0 ||
 		len(document.Cosigners) > document.Limits.MaxCosignatures {
@@ -156,6 +159,7 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 			Limits:               document.Limits,
 		},
 		Cosigners: cosigners, MinimumValid: document.MinimumValid,
+		Landmarks: document.Landmarks,
 	}
 	if trust.Validate() != nil {
 		return GenericTrustPolicyV1{}, certificate.GenericTrust{}, errInput
@@ -182,9 +186,8 @@ func ValidateGenericTrustPolicyForIdentity(identity string,
 	}
 }
 
-// VerifiedGenericTrust binds a standalone verification to one durable policy
-// snapshot. It refuses a policy update during verification rather than using
-// a stale trust configuration. It cannot verify landmark-relative proofs.
+// VerifiedGenericTrust binds standalone and relative verification to one
+// durable policy snapshot. Updates during verification cause refusal.
 type VerifiedGenericTrust struct {
 	state    *truststate.Store
 	snapshot truststate.Snapshot
@@ -242,4 +245,37 @@ func (verified VerifiedGenericTrust) VerifyStandalone(der []byte) (
 		return nil, ErrRemote
 	}
 	return cert, nil
+}
+
+// Landmark returns the earliest trusted landmark for an issuance index.
+func (verified VerifiedGenericTrust) Landmark(index uint64) (
+	certificate.GenericLandmarkSelection, error,
+) {
+	if !verified.current() {
+		return certificate.GenericLandmarkSelection{}, ErrRemote
+	}
+	trust := verified.trust
+	trust.Certificate.Now = time.Now().UTC()
+	selected, err := trust.SelectLandmark(index)
+	if err != nil || !verified.current() {
+		return certificate.GenericLandmarkSelection{}, ErrRemote
+	}
+	return selected, nil
+}
+
+// VerifyRelative checks the proof, CA path and current CRL under the same
+// policy snapshot used to approve the landmark subtree.
+func (verified VerifiedGenericTrust) VerifyRelative(der []byte) (
+	*x509.Certificate, certificate.GenericLandmarkSelection, error,
+) {
+	if !verified.current() {
+		return nil, certificate.GenericLandmarkSelection{}, ErrRemote
+	}
+	trust := verified.trust
+	trust.Certificate.Now = time.Now().UTC()
+	cert, selected, err := certificate.VerifyLandmarkRelativeWithPolicy(der, trust)
+	if err != nil || !verified.current() {
+		return nil, certificate.GenericLandmarkSelection{}, ErrRemote
+	}
+	return cert, selected, nil
 }

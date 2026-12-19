@@ -27,11 +27,10 @@ type PolicyCosigner struct {
 	Required  bool
 }
 
-// GenericTrust is a per-authority, per-log standalone verification policy.
+// GenericTrust is a per-authority, per-log verification policy.
 // The caller must obtain it from an authenticated out-of-band policy bound to
 // AuthorityID and PolicyVersion. It is not constructed from a certificate or
-// ACME response. Relative proofs need a separate authenticated landmark
-// adapter and are deliberately absent from this API.
+// ACME response. Landmark subtrees are approved in that same policy.
 type GenericTrust struct {
 	AuthorityID   string
 	PolicyVersion uint64
@@ -39,6 +38,7 @@ type GenericTrust struct {
 	Certificate   Trust
 	Cosigners     []PolicyCosigner
 	MinimumValid  int
+	Landmarks     []GenericLandmark
 }
 
 // Validate rejects incomplete or ambiguous policies before proof parsing.
@@ -91,7 +91,7 @@ func (policy GenericTrust) Validate() error {
 	if !caRequired || required > policy.MinimumValid {
 		return ErrCertificate
 	}
-	return nil
+	return policy.validateLandmarks()
 }
 
 // GenericTrustStateIdentity binds the durable policy store to one CA and log.
