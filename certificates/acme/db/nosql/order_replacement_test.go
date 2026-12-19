@@ -68,7 +68,7 @@ func TestReplacementOrderCreationAndRelease(t *testing.T) {
 		t.Fatalf("duplicate predecessor returned wrong problem: %v", err)
 	}
 	if second.ID != "" {
-		if _, err := db.db.Get(orderTable, []byte(second.ID)); !nosql.IsErrNotFound(err) {
+		if _, err := db.db.Get(orderCoreV3Table, []byte(second.ID)); !nosql.IsErrNotFound(err) {
 			t.Fatalf("refused replacement order state is uncertain: %v", err)
 		}
 	}
@@ -137,7 +137,7 @@ func TestReplacementOrderConcurrentReservation(t *testing.T) {
 			table []byte
 			id    string
 		}{
-			{orderTable, orders[i].ID},
+			{orderCoreV3Table, orders[i].ID},
 			{authzTable, authzs[i][0].ID},
 			{challengeTable, authzs[i][0].Challenges[0].ID},
 		} {
