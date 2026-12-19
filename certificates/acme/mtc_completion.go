@@ -166,12 +166,22 @@ func (s *MTCCompletionService) reconcile(ctx context.Context,
 			return s.forgetReconciled(ctx, ref)
 		}
 	}
-	// Completion can sign a new subtree. Once the order has expired, retain
-	// the intent for reconciliation rather than starting another effect.
 	now, err := acmeDecisionNow(ctx, s.db)
 	if err != nil {
 		return err
 	}
+	if !acmeSharedSQL(s.db) {
+		der, found, err := s.authority.RegisterVerifiedStoredMTC(ctx,
+			s.issuer, ref.RequestID, ref.ProvisionerID, now)
+		if err != nil {
+			return err
+		}
+		if found {
+			return s.finishEmbeddedMTC(ctx, ref, binding, der)
+		}
+	}
+	// A new completion can sign a subtree. An expired order waits for a
+	// previously completed certificate instead of authorizing another effect.
 	if !now.Before(order.ExpiresAt) {
 		return nil
 	}
@@ -207,6 +217,12 @@ func (s *MTCCompletionService) reconcile(ctx context.Context,
 		}
 		return s.forgetReconciled(ctx, ref)
 	}
+	return s.finishEmbeddedMTC(ctx, ref, binding, der)
+}
+
+func (s *MTCCompletionService) finishEmbeddedMTC(ctx context.Context,
+	ref ledger.ACMEOrderRef, binding MTCOrderBinding, der []byte,
+) error {
 	leaf, err := x509.ParseCertificate(der)
 	if err != nil {
 		return err

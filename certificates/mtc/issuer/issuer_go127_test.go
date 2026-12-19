@@ -349,6 +349,14 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 	if firstDER == nil {
 		t.Fatal("no concurrent completion returned")
 	}
+	if recovered, found, err := issuer.VerifiedStoredACMECertificate(
+		context.Background(), ids[0], now.Add(2*time.Hour)); err != nil || !found || !bytes.Equal(recovered, firstDER) {
+		t.Fatalf("historical completed DER: found=%v err=%v", found, err)
+	}
+	if _, found, err := issuer.VerifiedStoredACMECertificate(
+		context.Background(), ids[1], now); err != nil || found {
+		t.Fatalf("uncompleted DER was recovered: found=%v err=%v", found, err)
+	}
 	for i := range ids {
 		der, err := issuer.Complete(context.Background(), ids[i], now)
 		if err != nil {

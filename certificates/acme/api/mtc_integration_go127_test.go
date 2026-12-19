@@ -36,7 +36,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
@@ -46,58 +45,9 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 	"github.com/smallstep/nosql"
 )
-
-type completionGuard struct{ store *guard.Store }
-
-// The issuer still selects the MTC role, but exposes no revocation capability.
-type orderOnlyMTCIssuer struct{ acme.MTCOrderIssuer }
-
-func (g completionGuard) Reserve(_ context.Context, id [32]byte,
-	candidate checkpoint.Candidate, proof []merkle.Hash,
-) (guard.Reservation, error) {
-	return g.store.Reserve(id, candidate, proof)
-}
-
-func (g completionGuard) Lookup(_ context.Context, id [32]byte) (guard.Reservation, bool, error) {
-	return g.store.Lookup(id)
-}
-
-func (g completionGuard) Latest(context.Context) (guard.Reservation, bool, error) {
-	return g.store.Latest()
-}
-
-func (g completionGuard) Confirm(_ context.Context, id [32]byte) error {
-	return g.store.Confirm(id)
-}
-
-type completionMirror struct{ replica *mirror.Replica }
-
-func (m completionMirror) State(context.Context) (checkpoint.State, error) {
-	return m.replica.State()
-}
-
-func (m completionMirror) Apply(_ context.Context, candidate checkpoint.Candidate,
-	records []ledger.Record, proof []merkle.Hash, signature cosign.Signature,
-) (cosign.Signature, error) {
-	return m.replica.Apply(candidate, records, proof, signature)
-}
-
-func (m completionMirror) LatestSignature(context.Context) (checkpoint.State,
-	cosign.Signature, bool, error,
-) {
-	return m.replica.LatestSignature()
-}
-
-func (m completionMirror) SignSubtree(_ context.Context, state checkpoint.State,
-	signature cosign.Signature, start, end uint64, hash merkle.Hash,
-	proof []merkle.Hash,
-) (cosign.Signature, error) {
-	return m.replica.SignSubtree(state, signature, start, end, hash, proof)
-}
 
 func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	dir := t.TempDir()
@@ -361,6 +311,8 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		issued.OrderID != order.ID {
 		t.Fatalf("persisted MTC certificate: %v, %v", issued, err)
 	}
+	exerciseStoredMTCRecovery(t, ctx, db, a, engine, checkpointWorker,
+		csr, provider.GetID(), options, createReadyOrder)
 	adapter, err := authority.NewACMEMTCIssuer(a, engine,
 		provider.GetID(), 2, nil, time.Second)
 	if err != nil {
@@ -486,41 +438,8 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		issued.Leaf.RawTBSCertificate) {
 		t.Fatalf("landmark alternate changed issuance content: %v", err)
 	}
-	expired := createReadyOrder(time.Now().Add(time.Second))
-	expiredBinding := acme.MTCOrderBinding{
-		RequestID: sha256.Sum256([]byte("expired reservation")),
-		CSRHash:   sha256.Sum256(csr.Raw),
-	}
-	if _, err := db.ReserveMTCOrder(ctx, expired.ID,
-		account.ID, provider.GetID(), expiredBinding); err != nil {
-		t.Fatal(err)
-	}
-	expiredRef := ledger.ACMEOrderRef{
-		RequestID: expiredBinding.RequestID,
-		CSRHash:   expiredBinding.CSRHash, OrderID: expired.ID,
-		AccountID: expired.AccountID, ProvisionerID: expired.ProvisionerID,
-	}
-	if err := engine.BindACMEOrder(expiredRef, 2); err != nil {
-		t.Fatal(err)
-	}
-	// ACME's clock has one-second resolution.
-	time.Sleep(2 * time.Second)
-	expiredService, err := acme.NewMTCCompletionService(db, a, engine, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if examined, err := expiredService.Step(ctx); err != nil || examined != 1 {
-		t.Fatalf("reconcile expired reservation: %d, %v", examined, err)
-	}
-	expiredOrder, err := db.GetOrder(ctx, expired.ID)
-	if err != nil || expiredOrder.Status != acme.StatusProcessing ||
-		expiredOrder.CertificateID != "" {
-		t.Fatalf("expired order state: %v, %v", expiredOrder, err)
-	}
-	refs, err := engine.ACMEOrdersAfter([32]byte{}, 2)
-	if err != nil || len(refs) != 1 || refs[0].OrderID != expired.ID {
-		t.Fatalf("uncertain expired reference was not retained: %v, %v", refs, err)
-	}
+	exerciseExpiredMTCReservation(t, ctx, db, a, engine,
+		account.ID, provider.GetID(), csr, createReadyOrder)
 	foreign := ref
 	foreign.RequestID = sha256.Sum256([]byte("other request"))
 	foreign.AccountID = "other account"

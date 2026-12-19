@@ -4,12 +4,10 @@
 package authority
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -17,7 +15,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
-	"github.com/smallstep/nosql/database"
 )
 
 type mtcRequestBinding struct {
@@ -173,35 +170,8 @@ func (a *Authority) CompleteMTCWithContext(ctx context.Context,
 	if err != nil || provider == nil {
 		return nil, errs.Forbidden("MTC certificate provisioner is unavailable")
 	}
-	// Unlike the inherited signing path, MTC cannot declare an issuance
-	// complete when the AuthDB cannot retain the leaf for revocation.
-	_, localStore := a.db.(db.CertificateStorer)
-	if !localStore {
-		return nil, db.ErrNotImplemented
-	}
-	prior, err := a.db.GetCertificate(cert.SerialNumber.String())
-	if err == nil {
-		if prior == nil || !bytes.Equal(prior.Raw, der) {
-			return nil, errors.New("MTC serial is registered with different DER")
-		}
-		return der, nil
-	}
-	if !database.IsErrNotFound(err) {
+	if err := a.registerMTCEmbeddedCertificate(provider, cert, der); err != nil {
 		return nil, err
-	}
-	if store, ok := a.db.(interface {
-		StoreCertificateChain(provisioner.Interface, ...*x509.Certificate) error
-	}); ok {
-		err = store.StoreCertificateChain(provider, cert)
-	} else {
-		err = a.db.(db.CertificateStorer).StoreCertificate(cert)
-	}
-	if err != nil {
-		return nil, err
-	}
-	registered, err := a.db.GetCertificate(cert.SerialNumber.String())
-	if err != nil || registered == nil || !bytes.Equal(registered.Raw, der) {
-		return nil, errors.New("MTC certificate registration could not be verified")
 	}
 	return der, nil
 }
