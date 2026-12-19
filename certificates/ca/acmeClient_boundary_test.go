@@ -73,6 +73,7 @@ func TestGetAccountOrdersRejectsUntrustedOriginBeforeSigning(t *testing.T) {
 	var requests atomic.Int32
 	client := &ACMEClient{
 		dirLoc: "https://ca.example/acme/mtc/directory",
+		strictResources: true,
 		acc: &acme.Account{
 			OrdersURL: "https://other.example/acme/mtc/account/1/orders",
 		},
@@ -92,7 +93,6 @@ func TestGetAccountOrdersRejectsUntrustedOriginBeforeSigning(t *testing.T) {
 	for _, candidate := range []string{
 		"https://ca.example.evil/acme/mtc/account/1/orders",
 		"https://user@ca.example/acme/mtc/account/1/orders",
-		"https://ca.example/acme/mtc/account/1/orders?redirect=1",
 		"http://ca.example/acme/mtc/account/1/orders",
 	} {
 		if validACMEAccountOrdersURL(candidate) && client.validateResourceURL(candidate) == nil {
@@ -101,6 +101,9 @@ func TestGetAccountOrdersRejectsUntrustedOriginBeforeSigning(t *testing.T) {
 	}
 	if client.validateResourceURL("https://ca.example/acme/mtc/account/1/orders") != nil {
 		t.Fatal("same-origin account orders URL rejected")
+	}
+	if client.validateResourceURL("https://ca.example/acme/mtc/account/1/orders?cursor=YQ") != nil {
+		t.Fatal("same-origin opaque pagination query rejected")
 	}
 }
 

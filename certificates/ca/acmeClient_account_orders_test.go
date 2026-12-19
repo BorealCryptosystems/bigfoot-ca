@@ -85,19 +85,26 @@ func TestGetAccountOrdersFollowsSignedRFCObjectPages(t *testing.T) {
 	}
 }
 
-func TestNextAccountOrdersURLRejectsUnsafeOrAmbiguousLinks(t *testing.T) {
+func TestNextAccountOrdersURLRejectsMalformedOrAmbiguousLinks(t *testing.T) {
 	base := "https://ca.example/account/1/orders"
 	for _, value := range []string{
-		`<https://other.example/account/1/orders?cursor=YQ>; rel="next"`,
-		`<https://ca.example/account/2/orders?cursor=YQ>; rel="next"`,
-		`<https://ca.example/account/1/orders?cursor=YQ&cursor=Yg>; rel="next"`,
-		`<https://ca.example/account/1/orders?cursor=%59Q>; rel="next"`,
-		`<https://ca.example/account/1/orders?cursor=YQ>; rel="next", <https://ca.example/other>; rel="alternate"`,
-		`<https://ca.example/account/1/orders?cursor=>; rel="next"`,
+		`<https://user@ca.example/account/1/orders>; rel="next"`,
+		`<https://ca.example/account/1/orders#fragment>; rel="next"`,
+		`<https://ca.example/account/1/orders>; rel="next"; anchor="https://ca.example/other"`,
+		`<https://ca.example/account/1/orders?cursor=YQ>; rel="next", <https://ca.example/other>; rel="next"`,
 	} {
 		if next, err := nextAccountOrdersURL(http.Header{"Link": {value}}, base); err == nil {
 			t.Fatalf("unsafe Link %q accepted as %q", value, next)
 		}
+	}
+	foreign := `https://other.example/account/1/orders?cursor=YQ`
+	next, err := nextAccountOrdersURL(http.Header{"Link": {`<` + foreign + `>; rel="next"`}}, base)
+	if err != nil || next != foreign {
+		t.Fatalf("absolute next link was not parsed: %q, %v", next, err)
+	}
+	client := &ACMEClient{dirLoc: "https://ca.example/directory", strictResources: true}
+	if client.validateResourceURL(next) == nil {
+		t.Fatal("foreign next link was approved for signing")
 	}
 }
 
