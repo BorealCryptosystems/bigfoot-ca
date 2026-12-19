@@ -188,7 +188,7 @@ func parseURIs(data []byte, maxURIs, maxBytes int) ([]string, error) {
 	return values, nil
 }
 
-// BuildExtension creates the noncritical qualification extension. The OID,
+// BuildExtension creates the noncritical experimental LDP extension. The OID,
 // URI count and byte budget must be supplied by configuration.
 func BuildExtension(oidText string, uris []string, maxURIs,
 	maxBytes int,

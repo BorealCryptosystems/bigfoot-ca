@@ -28,6 +28,7 @@ contains the exact allowed base URIs, the allowed destination CIDRs, the
 experimental OID, optional DER TLS roots and explicit limits for the URI,
 response, proofs, signatures, landmarks, time and freshness. Empty CIDR or
 URI lists are invalid. Empty TLS roots select the host's system trust pool.
+The timeout bounds the complete retrieval across all allowed endpoints.
 Only HTTPS is accepted; credentials, query and fragment in a base URI are
 rejected. DNS is resolved before dialing, every attempted address is checked
 against the configured CIDRs, environment proxies are ignored, and redirects

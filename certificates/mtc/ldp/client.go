@@ -285,6 +285,9 @@ func (client *Client) Retrieve(ctx context.Context,
 		policy.Certificate.LogNumber {
 		return Landmark{}, ErrRetrieval
 	}
+	ctx, cancel := context.WithTimeout(ctx,
+		time.Duration(client.policy.TimeoutSeconds)*time.Second)
+	defer cancel()
 	value, err := ParseExtension(source.Leaf,
 		client.policy.ExperimentalOID,
 		len(client.policy.AllowedBaseURIs), client.policy.MaxURIBytes)
