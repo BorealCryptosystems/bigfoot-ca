@@ -37,8 +37,9 @@ are refused. The URI and LDP server never provide MTC trust keys.
 The verifier checks the certificate path, name, usage, current CRL, MTC proof
 structure and locally reconstructed source root before retrieval. It then
 checks the active-landmark list, the configured cosigner quorum, each
-signature's timestamp, each consistency link and the final signed root. The
-C2SP list supplies landmark numbering and expiry; the signed checkpoint and
+signature's timestamp, each consistency link and the final signed root. It
+rechecks certificate and policy validity at acceptance, including CRL freshness.
+The C2SP list supplies landmark numbering and expiry; the signed checkpoint and
 proofs establish the certificate subtree's cryptographic authority. A failed
 fetch or verification refuses that relative representation. A separately
 verified standalone representation can still be used.

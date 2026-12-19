@@ -121,13 +121,21 @@ func AuthenticateResponse(response Response,
 	now time.Time, freshness Freshness, maxLandmarkBytes,
 	maxActiveLandmarks int,
 ) (Landmark, error) {
-	if source.Leaf == nil || source.LogNumber !=
-		policy.Certificate.LogNumber || policy.Validate() != nil ||
-		now.IsZero() || maxLandmarkBytes <= 0 ||
+	if source.Leaf == nil || len(source.Leaf.Raw) == 0 ||
+		source.LogNumber != policy.Certificate.LogNumber ||
+		now.IsZero() || !now.Before(policy.ExpiresAt) ||
+		maxLandmarkBytes <= 0 ||
 		maxActiveLandmarks <= 0 {
 		return Landmark{}, ErrEncoding
 	}
-	if err := VerifyChain(response, source.Interval, source.Root); err != nil {
+	policy.Certificate.Now = now
+	checked, err := certificate.ParseGenericSource(source.Leaf.Raw, policy)
+	if err != nil || checked.LogNumber != source.LogNumber ||
+		checked.Index != source.Index || checked.Interval != source.Interval ||
+		checked.Root != source.Root {
+		return Landmark{}, ErrEncoding
+	}
+	if err := VerifyChain(response, checked.Interval, checked.Root); err != nil {
 		return Landmark{}, err
 	}
 	if err := verifyCheckpoint(response.Checkpoint, policy,
@@ -144,5 +152,5 @@ func AuthenticateResponse(response Response,
 			return Landmark{}, ErrEncoding
 		}
 	}
-	return activeLandmark(items, now, source)
+	return activeLandmark(items, now, checked)
 }
