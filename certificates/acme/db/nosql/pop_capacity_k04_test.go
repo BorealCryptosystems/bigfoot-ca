@@ -43,8 +43,9 @@ func TestK04PoPCapacityMaximaOnRealStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				publicKey := key.Public()
 				account := &acme.Account{
-					Key: key, Status: acme.StatusValid,
+					Key: &publicKey, Status: acme.StatusValid,
 					ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 				}
 				if err := db.CreateAccount(context.Background(), account); err != nil {
@@ -69,7 +70,7 @@ func TestK04PoPCapacityMaximaOnRealStores(t *testing.T) {
 						firstOrder = order
 					}
 					lastOrder = order
-					stored, err := store.Get(orderTable, []byte(order.ID))
+					stored, err := store.Get(orderCoreV3Table, []byte(order.ID))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -117,6 +118,7 @@ func TestK04PoPCapacityMaximaOnRealStores(t *testing.T) {
 			classic := &acme.Order{
 				AccountID: accounts[2].ID, ProvisionerID: "provisioner",
 				Status: acme.StatusPending, ExpiresAt: expires,
+				Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "classic.example.test"}},
 			}
 			if err := db.CreateOrder(context.Background(), classic); err != nil {
 				t.Fatalf("PoP maximum blocked classic ACME: %v", err)
@@ -127,6 +129,13 @@ func TestK04PoPCapacityMaximaOnRealStores(t *testing.T) {
 				t.Fatalf("128-order deactivation exceeded write budget: %v", err)
 			}
 			deactivationElapsed := time.Since(deactivationStarted)
+			inactive, err := db.GetAccount(context.Background(), accounts[0].ID)
+			if err != nil || inactive.Status != acme.StatusDeactivated {
+				t.Fatalf("account deactivation was not immediately durable: %v", err)
+			}
+			if err := db.ReconcilePoP(context.Background(), time.Now()); err != nil {
+				t.Fatalf("deactivated account cleanup failed: %v", err)
+			}
 			index, err = db.readPoPCapacityIndex()
 			if err != nil || len(index.Members) != 128 ||
 				index.AccountCounts[accounts[0].ID] != 0 ||
