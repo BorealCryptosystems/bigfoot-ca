@@ -103,8 +103,25 @@ func TestLocalCmpOrRollback(t *testing.T) {
 				if err := db.Update(tx); !errors.Is(err, database.ErrCompareFailed) {
 					t.Fatalf("missing key treated as empty: %v", err)
 				}
-				if _, swapped, err := db.CmpAndSwap(bucket, empty, []byte{}, []byte("updated")); err != nil || !swapped {
-					t.Fatalf("empty CAS rejected present empty value: swapped=%v err=%v", swapped, err)
+				for _, check := range []struct {
+					key      []byte
+					expected []byte
+					wantSwap bool
+				}{
+					{key: empty, expected: nil},
+					{key: missing, expected: []byte{}},
+					{key: empty, expected: []byte{}, wantSwap: true},
+				} {
+					entry := &database.TxEntry{
+						Bucket: bucket, Key: check.key, Cmd: database.CmpAndSwap,
+						CmpValue: check.expected, Value: []byte("transaction-updated"),
+					}
+					if err := db.Update(&database.Tx{Operations: []*database.TxEntry{entry}}); err != nil || entry.Swapped != check.wantSwap {
+						t.Fatalf("transaction CAS on %q: swapped=%v err=%v", check.key, entry.Swapped, err)
+					}
+				}
+				if _, swapped, err := db.CmpAndSwap(bucket, empty, []byte("transaction-updated"), []byte("updated")); err != nil || !swapped {
+					t.Fatalf("matching CAS rejected present value: swapped=%v err=%v", swapped, err)
 				}
 				if got, err := db.Get(bucket, empty); err != nil || !bytes.Equal(got, []byte("updated")) {
 					t.Fatalf("empty key changed unexpectedly: value=%q err=%v", got, err)

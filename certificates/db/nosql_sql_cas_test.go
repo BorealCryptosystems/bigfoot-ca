@@ -233,8 +233,25 @@ func TestBigfootSQLCASAbsentConcurrent(t *testing.T) {
 					t.Fatalf("SQL comparison accepted mismatched presence: %v", err)
 				}
 			}
-			if _, swapped, err := second.CmpAndSwap(table, key, []byte{}, []byte("updated")); err != nil || !swapped {
-				t.Fatalf("empty CAS rejected present empty value: swapped=%v err=%v", swapped, err)
+			for _, check := range []struct {
+				key      []byte
+				expected []byte
+				wantSwap bool
+			}{
+				{key: key, expected: nil},
+				{key: missing, expected: []byte{}},
+				{key: key, expected: []byte{}, wantSwap: true},
+			} {
+				entry := &database.TxEntry{
+					Bucket: table, Key: check.key, Cmd: database.CmpAndSwap,
+					CmpValue: check.expected, Value: []byte("transaction-updated"),
+				}
+				if err := second.Update(&database.Tx{Operations: []*database.TxEntry{entry}}); err != nil || entry.Swapped != check.wantSwap {
+					t.Fatalf("SQL transaction CAS on %q: swapped=%v err=%v", check.key, entry.Swapped, err)
+				}
+			}
+			if _, swapped, err := second.CmpAndSwap(table, key, []byte("transaction-updated"), []byte("updated")); err != nil || !swapped {
+				t.Fatalf("matching CAS rejected present value: swapped=%v err=%v", swapped, err)
 			}
 			if _, swapped, err := second.CmpAndSwap(table, key, []byte("incorrect"), []byte("lost")); err != nil || swapped {
 				t.Fatalf("incorrect old value changed SQL key: swapped=%v err=%v", swapped, err)
