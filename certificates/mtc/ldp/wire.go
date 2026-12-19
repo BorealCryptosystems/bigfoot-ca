@@ -1,9 +1,10 @@
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-// Package ldp encodes the Landmark Distribution Response defined by the
-// MTC LDP draft. Parsing establishes syntax only; callers must authenticate
-// checkpoint signatures and verify every subtree consistency proof.
+// Package ldp encodes an explicitly marked amendment candidate to the MTC
+// LDP draft. Each checkpoint cosignature carries its actual signing time.
+// Parsing establishes syntax only; callers must authenticate every signature
+// and verify every subtree consistency proof.
 package ldp
 
 import (
@@ -19,6 +20,9 @@ var ErrLimit = errors.New("mtc ldp: response exceeds configured limit")
 
 const maxVector24 = (1 << 24) - 1
 const maxUint48 = (1 << 48) - 1
+
+// FormatMarker prevents an amended response from being mistaken for LDP -00.
+const FormatMarker = "LDPA0001"
 
 // Limits bounds each untrusted vector before allocation. The caller chooses
 // limits appropriate to its configured authority and network boundary.
@@ -44,13 +48,19 @@ func (limits Limits) valid() bool {
 		limits.MaxHashesPerProof <= 2047
 }
 
-// Checkpoint is a complete-tree root with a shared, nonzero signature time.
+// TimedCosignature binds one signature to its actual production second.
+type TimedCosignature struct {
+	ID        []byte
+	Timestamp uint64
+	Signature []byte
+}
+
+// Checkpoint is a complete-tree root with independently timed signatures.
 // Log origin is supplied by the trust policy, not by this wire structure.
 type Checkpoint struct {
 	Size       uint64
 	Root       merkle.Hash
-	Timestamp  uint64
-	Signatures []merkle.Cosignature
+	Signatures []TimedCosignature
 }
 
 // SubtreeProof links a source subtree to a larger complete tree.
@@ -126,12 +136,16 @@ func cosignerLess(left, right []byte) bool {
 	return bytes.Compare(left, right) < 0
 }
 
-func parseSignatures(data []byte, maximum int) ([]merkle.Cosignature, error) {
+func parseSignatures(data []byte, maximum int) ([]TimedCosignature, error) {
 	d := decoder{data: data}
-	var signatures []merkle.Cosignature
+	var signatures []TimedCosignature
 	for d.pos < len(data) {
 		if len(signatures) >= maximum {
 			return nil, ErrLimit
+		}
+		timestamp, err := d.number(8)
+		if err != nil || timestamp == 0 {
+			return nil, ErrEncoding
 		}
 		id, err := d.vector(1, 255)
 		if err != nil || len(id) == 0 {
@@ -145,8 +159,9 @@ func parseSignatures(data []byte, maximum int) ([]merkle.Cosignature, error) {
 		if err != nil || len(value) == 0 {
 			return nil, ErrEncoding
 		}
-		signatures = append(signatures, merkle.Cosignature{
+		signatures = append(signatures, TimedCosignature{
 			ID:        append([]byte(nil), id...),
+			Timestamp: timestamp,
 			Signature: append([]byte(nil), value...),
 		})
 	}
@@ -156,7 +171,7 @@ func parseSignatures(data []byte, maximum int) ([]merkle.Cosignature, error) {
 	return signatures, nil
 }
 
-func marshalSignatures(signatures []merkle.Cosignature,
+func marshalSignatures(signatures []TimedCosignature,
 	maximum int,
 ) ([]byte, error) {
 	if len(signatures) == 0 || len(signatures) > maximum {
@@ -164,14 +179,16 @@ func marshalSignatures(signatures []merkle.Cosignature,
 	}
 	var data []byte
 	for index, signature := range signatures {
-		if len(signature.ID) == 0 || len(signature.ID) > 255 ||
+		if signature.Timestamp == 0 ||
+			len(signature.ID) == 0 || len(signature.ID) > 255 ||
 			len(signature.Signature) == 0 || len(signature.Signature) > 65535 ||
 			index > 0 && !cosignerLess(signatures[index-1].ID, signature.ID) {
 			return nil, ErrEncoding
 		}
-		if len(data)+3+len(signature.ID)+len(signature.Signature) > maxVector24 {
+		if len(data)+11+len(signature.ID)+len(signature.Signature) > maxVector24 {
 			return nil, ErrLimit
 		}
+		data = binary.BigEndian.AppendUint64(data, signature.Timestamp)
 		data = appendVector(data, signature.ID, 1)
 		data = appendVector(data, signature.Signature, 2)
 	}
@@ -188,10 +205,6 @@ func parseCheckpoint(data []byte, limits Limits) (Checkpoint, error) {
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	timestamp, err := d.number(8)
-	if err != nil || timestamp == 0 {
-		return Checkpoint{}, ErrEncoding
-	}
 	signaturesWire, err := d.vector(3, limits.MaxCheckpointBytes)
 	if err != nil || d.pos != len(data) {
 		return Checkpoint{}, ErrEncoding
@@ -203,14 +216,13 @@ func parseCheckpoint(data []byte, limits Limits) (Checkpoint, error) {
 	var hash merkle.Hash
 	copy(hash[:], root)
 	return Checkpoint{
-		Size: size, Root: hash, Timestamp: timestamp,
+		Size: size, Root: hash,
 		Signatures: signatures,
 	}, nil
 }
 
 func marshalCheckpoint(value Checkpoint, limits Limits) ([]byte, error) {
-	if value.Size == 0 || value.Size > maxUint48 ||
-		value.Timestamp == 0 {
+	if value.Size == 0 || value.Size > maxUint48 {
 		return nil, ErrEncoding
 	}
 	signatures, err := marshalSignatures(value.Signatures,
@@ -220,7 +232,6 @@ func marshalCheckpoint(value Checkpoint, limits Limits) ([]byte, error) {
 	}
 	data := appendNumber(nil, value.Size, 6)
 	data = append(data, value.Root[:]...)
-	data = binary.BigEndian.AppendUint64(data, value.Timestamp)
 	data = appendVector(data, signatures, 3)
 	if len(data) > limits.MaxCheckpointBytes {
 		return nil, ErrLimit
@@ -315,6 +326,10 @@ func ParseResponse(data []byte, limits Limits) (Response, error) {
 		return Response{}, ErrLimit
 	}
 	d := decoder{data: data}
+	marker, err := d.take(len(FormatMarker))
+	if err != nil || string(marker) != FormatMarker {
+		return Response{}, ErrEncoding
+	}
 	landmarks, err := d.vector(3, limits.MaxLandmarkBytes)
 	if err != nil || len(landmarks) == 0 {
 		return Response{}, ErrEncoding
@@ -356,7 +371,8 @@ func MarshalResponse(value Response, limits Limits) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data := appendVector(nil, value.Landmarks, 3)
+	data := append([]byte(nil), FormatMarker...)
+	data = appendVector(data, value.Landmarks, 3)
 	data = appendVector(data, checkpointWire, 3)
 	data = appendVector(data, proofsWire, 2)
 	if len(data) > limits.MaxResponseBytes {
