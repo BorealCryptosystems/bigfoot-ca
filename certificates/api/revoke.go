@@ -98,7 +98,7 @@ func Revoke(w http.ResponseWriter, r *http.Request) {
 		}
 		peer, err := verifiedTLSPeer(r)
 		if err != nil {
-			render.Error(w, r, errs.ForbiddenErr(err))
+			render.Error(w, r, errs.ForbiddenErr(err, "client certificate is not authorized"))
 			return
 		}
 		opts.Crt = peer

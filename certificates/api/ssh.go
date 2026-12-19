@@ -476,11 +476,11 @@ func SSHGetHosts(w http.ResponseWriter, r *http.Request) {
 		var err error
 		cert, err = verifiedTLSPeer(r)
 		if err != nil {
-			render.Error(w, r, errs.ForbiddenErr(err))
+			render.Error(w, r, errs.ForbiddenErr(err, "client certificate is not authorized"))
 			return
 		}
 		if err := requireLocalIssuedTLSPeer(mustAuthority(r.Context()), cert); err != nil {
-			render.Error(w, r, errs.ForbiddenErr(err))
+			render.Error(w, r, errs.ForbiddenErr(err, "client certificate is not authorized"))
 			return
 		}
 	}

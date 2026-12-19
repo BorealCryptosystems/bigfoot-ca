@@ -16,7 +16,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
-	"go.step.sm/crypto/clock"
 )
 
 // PublishPoPCertificate writes the PoP certificate, serial index, order and

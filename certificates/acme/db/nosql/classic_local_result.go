@@ -16,7 +16,21 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-type classicLocalResultRecord classicSQLResultRecord
+// Local results retain the expiry decision made when the one-use signing
+// effect completed. SQL claim results have a separate wire format and version.
+type classicLocalResultRecord struct {
+	Version               int      `json:"version"`
+	OrderID               string   `json:"orderId"`
+	AccountID             string   `json:"accountId"`
+	ProvisionerID         string   `json:"provisionerId"`
+	CSRHash               [32]byte `json:"csrHash"`
+	IssuerFingerprint     [32]byte `json:"issuerFingerprint"`
+	Serial                string   `json:"serial"`
+	IntentDigest          [32]byte `json:"intentDigest"`
+	ChainDER              [][]byte `json:"chainDer"`
+	CertificateDataJSON   []byte   `json:"certificateDataJson"`
+	CompletedBeforeExpiry bool     `json:"completedBeforeExpiry"`
+}
 
 func classicLocalRecoveredView(intent classicLocalIntentRecord,
 	result classicLocalResultRecord,

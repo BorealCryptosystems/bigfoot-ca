@@ -42,6 +42,8 @@ type SigningView interface {
 	LatestSignature() (checkpoint.State, cosign.Signature, bool, error)
 	FencedSignature([32]byte, checkpoint.Candidate) (cosign.Signature, error)
 	FencedPublicKeyBytes() []byte
+	CheckpointSignClaim(uint64, [32]byte, checkpoint.Candidate,
+		[]merkle.Hash, uint64) (effect.Claim, error)
 	SignCheckpoint(context.Context, [32]byte, checkpoint.Candidate,
 		[]merkle.Hash, uint64) (cosign.Signature, error)
 	SignCheckpointFenced(context.Context, effect.Claimer, [32]byte,

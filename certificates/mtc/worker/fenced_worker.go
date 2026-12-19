@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
@@ -339,7 +338,7 @@ func (w *Worker) stepFenced(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	records, err := w.journal.MirrorRecordsBounded(
-		candidate.PreviousSize, candidate.Size, w.maxBatch, f.maxPayload)
+		candidate.PreviousSize, candidate.Size, w.maxBatch, int64(f.maxPayload))
 	if err != nil {
 		return false, err
 	}

@@ -67,7 +67,7 @@ func SSHRekey(w http.ResponseWriter, r *http.Request) {
 
 	a := mustAuthority(ctx)
 	if err := requireOptionalLocalIdentityPeer(a, r); err != nil {
-		render.Error(w, r, errs.ForbiddenErr(err))
+		render.Error(w, r, errs.ForbiddenErr(err, "client certificate is not authorized"))
 		return
 	}
 	signOpts, err := a.Authorize(ctx, body.OTT)

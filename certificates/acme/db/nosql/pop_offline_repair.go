@@ -17,7 +17,6 @@ import (
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
-	"go.step.sm/crypto/clock"
 )
 
 // RepairOfflinePoP applies exactly the diagnosis approved in this process.

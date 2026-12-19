@@ -480,6 +480,7 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 			return rollback(errors.New("MTC SQL CRL write exceeds limit"))
 		}
 		// create or delete buckets
+		var err error
 		switch q.Cmd {
 		case database.CreateTable:
 			if db.schemaValidationOnly {
@@ -507,7 +508,7 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 			}
 			var val []byte
 			// Keep the row locked through later writes in this transaction.
-			val, err := db.readForUpdate(ctx, sqlTx, q.Bucket, q.Key)
+			val, err = db.readForUpdate(ctx, sqlTx, q.Bucket, q.Key)
 			switch {
 			case err == sql.ErrNoRows:
 				return rollback(errors.Wrapf(database.ErrNotFound, "%s/%s not found", q.Bucket, q.Key))

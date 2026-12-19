@@ -46,7 +46,7 @@ func Renew(w http.ResponseWriter, r *http.Request) {
 	a := mustAuthority(ctx)
 	if token == "" {
 		if err := requireLocalIssuedTLSPeer(a, cert); err != nil {
-			render.Error(w, r, errs.ForbiddenErr(err))
+			render.Error(w, r, errs.ForbiddenErr(err, "client certificate is not authorized"))
 			return
 		}
 	}
@@ -74,7 +74,7 @@ func getPeerCertificate(r *http.Request) (*x509.Certificate, string, error) {
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		peer, err := verifiedTLSPeer(r)
 		if err != nil {
-			return nil, "", errs.ForbiddenErr(err)
+			return nil, "", errs.ForbiddenErr(err, "client certificate is not authorized")
 		}
 		return peer, "", nil
 	}

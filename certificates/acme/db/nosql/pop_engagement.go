@@ -9,7 +9,6 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql/database"
-	"go.step.sm/crypto/clock"
 )
 
 // ClaimPoPSigning records the one authorized signing invocation immediately

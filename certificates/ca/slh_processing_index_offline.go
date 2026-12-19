@@ -29,6 +29,10 @@ type V3IndexSQLMaintenance struct {
 	WriterPrincipals []string
 }
 
+type sqlSchemaInspector interface {
+	TableExists([]byte) (bool, error)
+}
+
 // SLHIndexSQLMaintenance is retained as the public name used by the SLH
 // processing-result index tool.
 type SLHIndexSQLMaintenance = V3IndexSQLMaintenance

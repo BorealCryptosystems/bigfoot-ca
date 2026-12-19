@@ -43,7 +43,7 @@ func Rekey(w http.ResponseWriter, r *http.Request) {
 	}
 	peer, err := verifiedTLSPeer(r)
 	if err != nil {
-		render.Error(w, r, errs.ForbiddenErr(err))
+		render.Error(w, r, errs.ForbiddenErr(err, "client certificate is not authorized"))
 		return
 	}
 
@@ -60,7 +60,7 @@ func Rekey(w http.ResponseWriter, r *http.Request) {
 
 	a := mustAuthority(r.Context())
 	if err := requireLocalIssuedTLSPeer(a, peer); err != nil {
-		render.Error(w, r, errs.ForbiddenErr(err))
+		render.Error(w, r, errs.ForbiddenErr(err, "client certificate is not authorized"))
 		return
 	}
 	certChain, err := a.RenewContext(r.Context(), peer,
