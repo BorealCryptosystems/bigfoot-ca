@@ -55,7 +55,7 @@ type Options struct {
 	LDP             *LDPIssuanceOptions
 }
 
-// LDPIssuanceOptions selects one explicitly marked qualification endpoint.
+// LDPIssuanceOptions selects one configured LDP endpoint.
 // The extension is fixed before any journal entry is appended.
 type LDPIssuanceOptions struct {
 	ExperimentalOID   string
