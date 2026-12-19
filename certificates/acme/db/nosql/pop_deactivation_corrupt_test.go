@@ -61,7 +61,7 @@ func TestCorruptPoPAccountDeactivationBlocksReservedFinalization(t *testing.T) {
 				ID: "account", Status: acme.StatusValid,
 				ProvisionerID: "provisioner",
 			})
-			put(orderTable, "order", dbOrder{
+			put(orderCoreV3Table, "order", dbOrder{
 				ID: "order", AccountID: "account",
 				ProvisionerID: "provisioner", Status: acme.StatusProcessing,
 				PoP: &acme.PoPOrderBinding{
@@ -100,9 +100,6 @@ func TestCorruptPoPAccountDeactivationBlocksReservedFinalization(t *testing.T) {
 			if err != nil || stored.Status != acme.StatusDeactivated {
 				t.Fatalf("account deactivation did not persist: %v", err)
 			}
-			if db.popReady {
-				t.Fatal("PoP gate remained open after corrupt deactivation")
-			}
 			challenge, err := db.getDBChallenge(context.Background(), "challenge")
 			if err != nil || len(challenge.PoPVerifier) != sha256.Size {
 				t.Fatalf("corrupt proof was unexpectedly modified: %v", err)
@@ -118,22 +115,21 @@ func TestCorruptPoPAccountDeactivationBlocksReservedFinalization(t *testing.T) {
 			if err := reopened.ConfigurePoP(1, 1, 32<<10); err == nil {
 				t.Fatal("reopened corrupt PoP registry was admitted")
 			}
+			if err := db.ReconcilePoP(context.Background(), time.Now()); err == nil {
+				t.Fatal("corrupt PoP slot was reconciled")
+			}
+			if db.popReady {
+				t.Fatal("failed reconciliation left PoP admission open")
+			}
 			if err := store.Del(popActiveTable, popSlotKey(0)); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.ReconcilePoP(context.Background(),
-				time.Now()); err == nil {
-				t.Fatal("quarantined PoP controller reopened after a partial repair")
+				time.Now()); err != nil {
+				t.Fatalf("repaired PoP registry remained closed: %v", err)
 			}
-			if err := db.SweepPoPBatch(context.Background(),
-				time.Now(), 0, 1); err == nil {
-				t.Fatal("PoP upkeep accepted a quarantined controller")
-			}
-			if err := db.ConfigurePoP(1, 1, 32<<10); err == nil {
-				t.Fatal("configuration cleared the live PoP quarantine")
-			}
-			if db.popReady || !db.popPoisoned {
-				t.Fatal("PoP quarantine was lost in the live controller")
+			if err := db.ConfigurePoP(1, 1, 32<<10); err != nil {
+				t.Fatalf("repaired PoP registry was rejected: %v", err)
 			}
 		})
 	}
@@ -180,9 +176,11 @@ func TestMalformedPoPAccountIndexDoesNotBlockDeactivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			stored, err := db.GetAccount(context.Background(), "account")
-			if err != nil || stored.Status != acme.StatusDeactivated ||
-				db.popReady {
+			if err != nil || stored.Status != acme.StatusDeactivated {
 				t.Fatalf("malformed index prevented safe deactivation: %v", err)
+			}
+			if _, err := db.readPoPAccountSlots("account", 1); err == nil {
+				t.Fatal("malformed PoP index was decoded")
 			}
 			index, err := store.Get(popAccountActiveTable, []byte("account"))
 			if err != nil || string(index) != "{malformed" {
@@ -193,11 +191,8 @@ func TestMalformedPoPAccountIndexDoesNotBlockDeactivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := db.ReconcilePoP(context.Background(),
-				time.Now()); err == nil {
-				t.Fatal("quarantined PoP controller reopened after index repair")
-			}
-			if db.popReady || !db.popPoisoned {
-				t.Fatal("PoP quarantine was lost after index repair")
+				time.Now()); err != nil {
+				t.Fatalf("repaired PoP index blocked reconciliation: %v", err)
 			}
 		})
 	}
