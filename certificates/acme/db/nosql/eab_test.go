@@ -272,7 +272,7 @@ func TestDB_GetExternalAccountKeyByReference(t *testing.T) {
 					MGet: func(bucket, key []byte) ([]byte, error) {
 						switch string(bucket) {
 						case string(externalAccountKeyIDsByReferenceTable):
-							assert.Equals(t, string(key), provID+"."+ref)
+							assert.Equals(t, string(key), referenceKey(provID, ref))
 							return dbrefBytes, nil
 						case string(externalAccountKeyTable):
 							assert.Equals(t, string(key), keyID)
@@ -307,8 +307,7 @@ func TestDB_GetExternalAccountKeyByReference(t *testing.T) {
 				db: &certdb.MockNoSQLDB{
 					MGet: func(bucket, key []byte) ([]byte, error) {
 						assert.Equals(t, string(bucket), string(externalAccountKeyIDsByReferenceTable))
-						if string(key) != legacyReferenceKey(provID, ref) &&
-							string(key) != referenceKey(provID, ref) {
+						if string(key) != referenceKey(provID, ref) {
 							t.Fatalf("unexpected reference key %q", key)
 						}
 						return nil, nosqldb.ErrNotFound
@@ -323,7 +322,7 @@ func TestDB_GetExternalAccountKeyByReference(t *testing.T) {
 				db: &certdb.MockNoSQLDB{
 					MGet: func(bucket, key []byte) ([]byte, error) {
 						assert.Equals(t, string(bucket), string(externalAccountKeyIDsByReferenceTable))
-						assert.Equals(t, string(key), provID+"."+ref)
+						assert.Equals(t, string(key), referenceKey(provID, ref))
 						return nil, errors.New("force")
 					},
 				},
@@ -336,7 +335,7 @@ func TestDB_GetExternalAccountKeyByReference(t *testing.T) {
 				db: &certdb.MockNoSQLDB{
 					MGet: func(bucket, key []byte) ([]byte, error) {
 						assert.Equals(t, string(bucket), string(externalAccountKeyIDsByReferenceTable))
-						assert.Equals(t, string(key), provID+"."+ref)
+						assert.Equals(t, string(key), referenceKey(provID, ref))
 						return []byte{0}, nil
 					},
 				},
@@ -356,7 +355,7 @@ func TestDB_GetExternalAccountKeyByReference(t *testing.T) {
 					MGet: func(bucket, key []byte) ([]byte, error) {
 						switch string(bucket) {
 						case string(externalAccountKeyIDsByReferenceTable):
-							assert.Equals(t, string(key), provID+"."+ref)
+							assert.Equals(t, string(key), referenceKey(provID, ref))
 							return dbrefBytes, nil
 						case string(externalAccountKeyTable):
 							assert.Equals(t, string(key), keyID)
@@ -406,7 +405,6 @@ func TestDB_GetExternalAccountKeyByReference(t *testing.T) {
 func TestDB_GetExternalAccountKeys(t *testing.T) {
 	keyID1 := "keyID1"
 	keyID2 := "keyID2"
-	keyID3 := "keyID3"
 	provID := "provID"
 	ref := "ref"
 	type test struct {
@@ -438,22 +436,12 @@ func TestDB_GetExternalAccountKeys(t *testing.T) {
 			}
 			b2, err := json.Marshal(dbeak2)
 			assert.FatalError(t, err)
-			dbeak3 := &dbExternalAccountKey{
-				ID:            keyID3,
-				ProvisionerID: "aDifferentProvID",
-				Reference:     ref,
-				AccountID:     "",
-				HmacKey:       []byte{1, 3, 3, 7},
-				CreatedAt:     now,
-			}
-			b3, err := json.Marshal(dbeak3)
-			assert.FatalError(t, err)
 			return test{
 				db: &certdb.MockNoSQLDB{
 					MGet: func(bucket, key []byte) ([]byte, error) {
 						switch string(bucket) {
 						case string(externalAccountKeyIDsByProvisionerIDTable):
-							keys := []string{"", keyID1, keyID2} // includes an empty keyID
+							keys := []string{keyID1, keyID2}
 							b, err := json.Marshal(keys)
 							assert.FatalError(t, err)
 							return b, nil
@@ -467,43 +455,6 @@ func TestDB_GetExternalAccountKeys(t *testing.T) {
 								assert.FatalError(t, errors.Errorf("unexpected key %s", string(key)))
 								return nil, errors.New("force default")
 							}
-						default:
-							assert.FatalError(t, errors.Errorf("unexpected bucket %s", string(bucket)))
-							return nil, errors.New("force default")
-						}
-					},
-					// TODO: remove the MList
-					MList: func(bucket []byte) ([]*nosqldb.Entry, error) {
-						switch string(bucket) {
-						case string(externalAccountKeyTable):
-							return []*nosqldb.Entry{
-								{
-									Bucket: bucket,
-									Key:    []byte(keyID1),
-									Value:  b1,
-								},
-								{
-									Bucket: bucket,
-									Key:    []byte(keyID2),
-									Value:  b2,
-								},
-								{
-									Bucket: bucket,
-									Key:    []byte(keyID3),
-									Value:  b3,
-								},
-							}, nil
-						case string(externalAccountKeyIDsByProvisionerIDTable):
-							keys := []string{keyID1, keyID2}
-							b, err := json.Marshal(keys)
-							assert.FatalError(t, err)
-							return []*nosqldb.Entry{
-								{
-									Bucket: bucket,
-									Key:    []byte(provID),
-									Value:  b,
-								},
-							}, nil
 						default:
 							assert.FatalError(t, errors.Errorf("unexpected bucket %s", string(bucket)))
 							return nil, errors.New("force default")
@@ -538,7 +489,7 @@ func TestDB_GetExternalAccountKeys(t *testing.T) {
 						return nil, errors.New("force")
 					},
 				},
-				err: errors.New("error loading ACME EAB Key IDs for provisioner provID: force"),
+				err: errors.New("read EAB provisioner index: force"),
 			}
 		},
 		"fail/db.Get-externalAccountKeysByProvisionerIDTable-unmarshal": func(t *testing.T) test {
@@ -550,7 +501,7 @@ func TestDB_GetExternalAccountKeys(t *testing.T) {
 						return b, nil
 					},
 				},
-				err: errors.New("error unmarshaling ACME EAB Key IDs for provisioner provID: json: cannot unmarshal number into Go value of type []string"),
+				err: errors.New("EAB provisioner index is invalid"),
 			}
 		},
 		"fail/db.getDBExternalAccountKey": func(t *testing.T) test {
@@ -571,7 +522,7 @@ func TestDB_GetExternalAccountKeys(t *testing.T) {
 						}
 					},
 				},
-				err: errors.New("error retrieving ACME EAB Key for provisioner provID and keyID keyID1: error loading external account key keyID1: force"),
+				err: errors.New("read EAB list row: force"),
 			}
 		},
 	}
@@ -579,7 +530,7 @@ func TestDB_GetExternalAccountKeys(t *testing.T) {
 		tc := run(t)
 		t.Run(name, func(t *testing.T) {
 			d := DB{db: tc.db}
-			cursor, limit := "", 0
+			cursor, limit := "", 16
 			if eaks, nextCursor, err := d.GetExternalAccountKeys(context.Background(), provID, cursor, limit); err != nil {
 				assert.Equals(t, "", nextCursor)
 				var ae *acme.Error

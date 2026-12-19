@@ -53,48 +53,36 @@ func TestExternalAccountKeyAPIAtomicOnBbolt(t *testing.T) {
 	}
 }
 
-func TestEABReferenceEncodingAndLegacyLookupOnBbolt(t *testing.T) {
+func TestEABReferenceEncodingOnBbolt(t *testing.T) {
 	ctx := context.Background()
 	db := newEABAccountTestDB(t)
-	legacy, err := db.CreateExternalAccountKey(ctx, "acme/tenant.a", "b")
+	first, err := db.CreateExternalAccountKey(ctx, "acme/tenant.a", "b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	modernKey := []byte(referenceKey(legacy.ProvisionerID, legacy.Reference))
-	legacyWire, err := db.db.Get(externalAccountKeyIDsByReferenceTable, modernKey)
+	if _, err := db.CreateExternalAccountKey(ctx, first.ProvisionerID,
+		first.Reference); !errors.Is(err, acme.ErrEABReferenceExists) {
+		t.Fatalf("duplicate reference accepted: %v", err)
+	}
+	second, err := db.CreateExternalAccountKey(ctx, "acme/tenant", "a.b")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("distinct reference pair collided: %v", err)
 	}
-	if err := db.db.Set(externalAccountKeyIDsByReferenceTable,
-		[]byte(legacyReferenceKey(legacy.ProvisionerID, legacy.Reference)), legacyWire); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.db.Del(externalAccountKeyIDsByReferenceTable, modernKey); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.CreateExternalAccountKey(ctx, legacy.ProvisionerID,
-		legacy.Reference); !errors.Is(err, acme.ErrEABReferenceExists) {
-		t.Fatalf("legacy duplicate accepted: %v", err)
-	}
-	modern, err := db.CreateExternalAccountKey(ctx, "acme/tenant", "a.b")
-	if err != nil {
-		t.Fatalf("distinct reference pair collided with legacy index: %v", err)
-	}
-	for _, key := range []*acme.ExternalAccountKey{legacy, modern} {
+	for _, key := range []*acme.ExternalAccountKey{first, second} {
 		got, err := db.GetExternalAccountKeyByReference(ctx,
 			key.ProvisionerID, key.Reference)
 		if err != nil || got.ID != key.ID {
 			t.Fatalf("reference lookup differs for %q: %v", key.ProvisionerID, err)
 		}
 	}
-	if err := db.DeleteExternalAccountKey(ctx, legacy.ProvisionerID,
-		legacy.ID); err != nil {
-		t.Fatalf("legacy reference could not be deleted: %v", err)
+	if err := db.DeleteExternalAccountKey(ctx, first.ProvisionerID,
+		first.ID); err != nil {
+		t.Fatalf("first reference could not be deleted: %v", err)
 	}
 	got, err := db.GetExternalAccountKeyByReference(ctx,
-		modern.ProvisionerID, modern.Reference)
-	if err != nil || got.ID != modern.ID {
-		t.Fatalf("modern key lost after legacy deletion: %v", err)
+		second.ProvisionerID, second.Reference)
+	if err != nil || got.ID != second.ID {
+		t.Fatalf("second key lost after first deletion: %v", err)
 	}
 }
 
@@ -239,42 +227,6 @@ func TestAtomicEABCreationRefusesBlobCapacityBeforeMutation(t *testing.T) {
 		[]byte("provisioner"))
 	if err != nil || string(actual) != string(previous) {
 		t.Fatalf("capacity refusal changed the index: %v", err)
-	}
-}
-
-func TestLegacyLargeEABIndexCanShrinkWithoutNewCreation(t *testing.T) {
-	db := newEABAccountTestDB(t)
-	ids := make([]string, 257)
-	for index := range ids {
-		ids[index] = fmt.Sprintf("%03d%s", index, strings.Repeat("x", 252))
-	}
-	previous, err := json.Marshal(ids)
-	if err != nil || len(previous) <= maxEABProvisionerIndexBytes ||
-		len(previous) > maxLegacyEABProvisionerIndexReadBytes {
-		t.Fatalf("invalid legacy index fixture: %d, %v", len(previous), err)
-	}
-	if err := db.db.Set(externalAccountKeyIDsByProvisionerIDTable,
-		[]byte("provisioner"), previous); err != nil {
-		t.Fatal(err)
-	}
-	key := &dbExternalAccountKey{
-		ID: ids[0], ProvisionerID: "provisioner",
-		HmacKey: []byte("temporary-secret"), CreatedAt: time.Now().UTC(),
-	}
-	encoded, err := json.Marshal(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.db.Set(externalAccountKeyTable, []byte(key.ID), encoded); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.deleteSQLExternalAccountKey(context.Background(), key); err != nil {
-		t.Fatalf("legacy large index cannot shrink: %v", err)
-	}
-	current, err := db.db.Get(externalAccountKeyIDsByProvisionerIDTable,
-		[]byte("provisioner"))
-	if err != nil || len(current) >= len(previous) {
-		t.Fatalf("legacy index did not shrink: %d, %v", len(current), err)
 	}
 }
 
