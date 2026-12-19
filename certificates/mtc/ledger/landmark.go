@@ -215,8 +215,11 @@ func (j *Journal) FirstLandmarkAfter(index uint64) (Landmark, error) {
 	err := j.db.View(func(tx *bbolt.Tx) error {
 		key := indexKey(index + 1)
 		size, number := tx.Bucket(landmarkSizesBucket).Cursor().Seek(key[:])
-		if len(size) != 8 || len(number) != 8 {
+		if size == nil {
 			return ErrLandmarkPending
+		}
+		if len(size) != 8 || len(number) != 8 {
+			return ErrCorrupt
 		}
 		value := tx.Bucket(landmarksBucket).Get(number)
 		var err error
