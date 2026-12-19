@@ -5,6 +5,7 @@ package ledger
 
 import (
 	"errors"
+	"math"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -90,10 +91,19 @@ func (j *NoSQLJournal) MirrorRecordsBounded(start, end uint64,
 	return records, nil
 }
 
-// MirrorRecords belongs to the unfenced local worker. The SQL owner must
-// supply an explicit aggregate byte limit through MirrorRecordsBounded.
-func (j *NoSQLJournal) MirrorRecords(uint64, uint64, int) (
+// MirrorRecords belongs to the unfenced local worker. The configured entry
+// ceiling bounds the aggregate batch; SQL supplies its separate explicit
+// byte budget through MirrorRecordsBounded after an effect claim.
+func (j *NoSQLJournal) MirrorRecords(start, end uint64, maxRecords int) (
 	[]Record, error,
 ) {
-	return nil, ErrConflict
+	if j == nil || j.db == nil || j.fenced {
+		return nil, ErrConflict
+	}
+	if maxRecords <= 0 || j.maxEntryBytes <= 0 ||
+		int64(maxRecords) > math.MaxInt64/int64(j.maxEntryBytes) {
+		return nil, checkpoint.ErrInvalid
+	}
+	return j.MirrorRecordsBounded(start, end, maxRecords,
+		int64(maxRecords)*int64(j.maxEntryBytes))
 }

@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
 	"errors"
 	"math/big"
@@ -45,6 +46,7 @@ type Issuer struct {
 	effects          effect.Claimer
 	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error)
 	ldpExtension     *pkix.Extension
+	authorityKeyID   []byte
 }
 
 // Origin identifies the exact CA log to which an authority binds requests.
@@ -196,6 +198,16 @@ func newIssuer(journal Log, view SigningView, mirror Mirror,
 		return nil, err
 	}
 	trust.Now = time.Time{}
+	authorityKeyID := bytes.Clone(trust.CAID)
+	if len(trust.CACertificateDER) != 0 {
+		caCertificate, err := x509.ParseCertificate(trust.CACertificateDER)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		if len(caCertificate.SubjectKeyId) != 0 {
+			authorityKeyID = bytes.Clone(caCertificate.SubjectKeyId)
+		}
+	}
 	origin, err := certificate.LogOrigin(trust.CAID, trust.LogNumber)
 	if err != nil {
 		return nil, err
@@ -242,7 +254,7 @@ func newIssuer(journal Log, view SigningView, mirror Mirror,
 	}
 	return &Issuer{
 		journal: journal, view: view, mirror: mirror, trust: trust,
-		ldpExtension: ldpExtension,
+		ldpExtension: ldpExtension, authorityKeyID: authorityKeyID,
 	}, nil
 }
 
@@ -256,6 +268,25 @@ func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
 	if issuer == nil || template == nil || len(subjectSPKI) == 0 {
 		return 0, ErrInvalid
 	}
+	if len(issuer.authorityKeyID) == 0 ||
+		len(template.AuthorityKeyId) != 0 &&
+			!bytes.Equal(template.AuthorityKeyId, issuer.authorityKeyID) {
+		return 0, ErrInvalid
+	}
+	authorityKeyOID := asn1.ObjectIdentifier{2, 5, 29, 35}
+	for _, extension := range template.Extensions {
+		if extension.Id.Equal(authorityKeyOID) {
+			return 0, ErrInvalid
+		}
+	}
+	for _, extension := range template.ExtraExtensions {
+		if extension.Id.Equal(authorityKeyOID) {
+			return 0, ErrInvalid
+		}
+	}
+	copyTemplate := *template
+	copyTemplate.AuthorityKeyId = bytes.Clone(issuer.authorityKeyID)
+	template = &copyTemplate
 	if issuer.ldpExtension != nil {
 		for _, extension := range template.Extensions {
 			if extension.Id.Equal(issuer.ldpExtension.Id) {

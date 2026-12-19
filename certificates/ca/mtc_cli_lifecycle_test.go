@@ -78,6 +78,72 @@ func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
 		t.Fatal(err)
 	}
 	acmeDB := acme.MustDatabaseFromContext(ca.srv.BaseContext(nil))
+	initialCSR, err := x509.CreateCertificateRequest(rand.Reader,
+		&x509.CertificateRequest{
+			Subject:     pkix.Name{CommonName: "127.0.0.1"},
+			IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		}, previousKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialCSRPath := filepath.Join(cliDir, "initial.csr")
+	initialReceiptPath := filepath.Join(cliDir, "initial.json")
+	if err := os.WriteFile(initialCSRPath, initialCSR, 0600); err != nil {
+		t.Fatal(err)
+	}
+	initialArgs := []string{"certificate", "issue-mtc",
+		client.dirLoc, filepath.Join(cliDir, "account.json"),
+		initialCSRPath, initialReceiptPath,
+		"--root", rootPath,
+		"--http-listen", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+	}
+	initialCommand := exec.Command(cliPath, initialArgs...)
+	initialCommand.Env = append(os.Environ(),
+		"BIGFOOTPATH="+filepath.Join(cliDir, "profile-initial"))
+	if output, err := initialCommand.CombinedOutput(); err != nil {
+		t.Fatalf("real initial MTC ACME CLI issue: %v: %s", err, output)
+	}
+	initialReceipt, err := os.ReadFile(initialReceiptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first struct {
+		OrderURL string `json:"orderURL"`
+	}
+	if err := json.Unmarshal(initialReceipt, &first); err != nil ||
+		first.OrderURL == "" {
+		t.Fatalf("invalid initial MTC CLI receipt: %v", err)
+	}
+	initialDeadline := time.Now().Add(10 * time.Second)
+	initialValid := false
+	for time.Now().Before(initialDeadline) {
+		order, err := acmeDB.GetOrder(context.Background(), path.Base(first.OrderURL))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if order.Status == acme.StatusValid {
+			issued, err := acmeDB.GetCertificate(context.Background(), order.CertificateID)
+			if err != nil || issued.Leaf == nil ||
+				issued.Leaf.SerialNumber.Cmp(oldLeaf.SerialNumber) == 0 {
+				t.Fatalf("initial MTC CLI certificate is unavailable: %v", err)
+			}
+			previousDER = issued.Leaf.Raw
+			oldLeaf = issued.Leaf
+			initialValid = true
+			break
+		}
+		if order.Status == acme.StatusInvalid {
+			t.Fatalf("initial MTC CLI order became invalid: %+v", order)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !initialValid {
+		t.Fatal("initial MTC CLI order did not become valid")
+	}
+	if err := os.WriteFile(filepath.Join(cliDir, "previous.der"),
+		previousDER, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, operation := range []string{"renew", "rekey"} {
 		t.Run("CLI-"+operation, func(t *testing.T) {
 			signer := previousKey
@@ -89,8 +155,11 @@ func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
 			}
 			csrDER, err := x509.CreateCertificateRequest(rand.Reader,
 				&x509.CertificateRequest{
-					Subject:     pkix.Name{CommonName: "127.0.0.1"},
-					IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+					Subject:        oldLeaf.Subject,
+					IPAddresses:    oldLeaf.IPAddresses,
+					DNSNames:       oldLeaf.DNSNames,
+					EmailAddresses: oldLeaf.EmailAddresses,
+					URIs:           oldLeaf.URIs,
 				}, signer)
 			if err != nil {
 				t.Fatal(err)
@@ -155,6 +224,12 @@ func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
 			if _, err := ca.mtc.gate.VerifyMTCLifecyclePrevious(
 				context.Background(), issued.Leaf.Raw); err != nil {
 				t.Fatalf("MTC %s CLI result is not trusted: %v", operation, err)
+			}
+			previousDER = issued.Leaf.Raw
+			oldLeaf = issued.Leaf
+			if err := os.WriteFile(filepath.Join(cliDir, "previous.der"),
+				previousDER, 0600); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

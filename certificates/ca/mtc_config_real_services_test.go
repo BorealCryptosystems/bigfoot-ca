@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -15,6 +16,7 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -28,7 +30,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	mtcissuer "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc"
@@ -174,9 +180,11 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 		CAPublic:     internal.Runtime.Trust.CAPublic.Bytes(),
 		MirrorPublic: internal.Runtime.Trust.MirrorPublic.Bytes(),
 		SigningKey:   signingKey,
-		JournalPath:  internal.Runtime.JournalPath,
-		ViewPath:     internal.Runtime.ViewPath,
-		GuardURL:     guardURL, MirrorURL: mirrorURL,
+		ViewStore: &db.Config{
+			Type:       "bbolt",
+			DataSource: filepath.Join(dir, "ca-view.db"),
+		},
+		GuardURL: guardURL, MirrorURL: mirrorURL,
 		TransportRoot:   rootPath,
 		GuardClientCert: guardCert, GuardClientKey: guardKey,
 		MirrorClientCert: mirrorCert, MirrorClientKey: mirrorKey,
@@ -200,8 +208,14 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 		},
 		Lifecycle: &config.MTCLifecycleConfig{
 			ClientCert: guardCert, ClientKey: guardKey,
-			StatePath:    filepath.Join(dir, "reader-state.db"),
-			AnchorPath:   filepath.Join(dir, "reader-anchor.db"),
+			StateStore: &db.Config{
+				Type:       "bbolt",
+				DataSource: filepath.Join(dir, "reader-state.db"),
+			},
+			AnchorStore: &db.Config{
+				Type:       "bbolt",
+				DataSource: filepath.Join(dir, "reader-anchor.db"),
+			},
 			PolicyDigest: policyDigest[:], MaxPolicyBytes: 64 << 10,
 			MaxCheckpointBytes: 64 << 10, MaxLandmarkBytes: 64 << 10,
 			MaxActiveLandmarks: 8, MaxTileRequests: 32,
@@ -445,6 +459,20 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 		t.Run(check.name, func(t *testing.T) {
 			invalid := *cfg
 			invalidMTC := *cfg.MTC
+			invalidMTC.ViewStore = &db.Config{
+				Type:       "bbolt",
+				DataSource: filepath.Join(dir, check.name+"-view.db"),
+			}
+			invalidLifecycle := *cfg.MTC.Lifecycle
+			invalidLifecycle.StateStore = &db.Config{
+				Type:       "bbolt",
+				DataSource: filepath.Join(dir, check.name+"-state.db"),
+			}
+			invalidLifecycle.AnchorStore = &db.Config{
+				Type:       "bbolt",
+				DataSource: filepath.Join(dir, check.name+"-anchor.db"),
+			}
+			invalidMTC.Lifecycle = &invalidLifecycle
 			invalid.MTC = &invalidMTC
 			invalidDB := *cfg.DB
 			invalidDB.DataSource = filepath.Join(dir, check.name+".db")
@@ -486,6 +514,16 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 	}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	localJournal, ok := ca.mtc.runtime.Journal.(*ledger.NoSQLJournal)
+	if !ok {
+		t.Fatal("configured local journal does not use the selected NoSQL driver")
+	}
+	for _, maxRecords := range []int{0, -1, math.MaxInt} {
+		if _, err := localJournal.MirrorRecords(0, 1, maxRecords); !errors.Is(err,
+			checkpoint.ErrInvalid) {
+			t.Fatalf("invalid local mirror batch %d accepted: %v", maxRecords, err)
+		}
 	}
 	issuer, ok := acme.MTCOrderIssuerFromContext(ca.srv.BaseContext(nil))
 	if !ok || issuer.ProvisionerID() != internal.ProvisionerID {
@@ -554,6 +592,23 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 	now := time.Now().UTC()
 	var issuanceID [32]byte
 	issuanceID[0] = 1
+	conflictingAKI := &x509.Certificate{
+		AuthorityKeyId: []byte{0xff},
+	}
+	var refusedID [32]byte
+	refusedID[0] = 2
+	if _, err := ca.mtc.runtime.Issuer.Submit(refusedID,
+		conflictingAKI, spki); !errors.Is(err, mtcissuer.ErrInvalid) {
+		t.Fatalf("MTC issuer accepted conflicting authority key ID: %v", err)
+	}
+	conflictingAKI.AuthorityKeyId = nil
+	conflictingAKI.ExtraExtensions = []pkix.Extension{{
+		Id: asn1.ObjectIdentifier{2, 5, 29, 35}, Value: []byte{0x30, 0},
+	}}
+	if _, err := ca.mtc.runtime.Issuer.Submit(refusedID,
+		conflictingAKI, spki); !errors.Is(err, mtcissuer.ErrInvalid) {
+		t.Fatalf("MTC issuer accepted overriding AKI extension: %v", err)
+	}
 	if _, err := ca.mtc.runtime.Issuer.Submit(issuanceID,
 		&x509.Certificate{
 			Subject:     pkix.Name{CommonName: "127.0.0.1"},
@@ -628,6 +683,10 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Equal(previousLeaf.AuthorityKeyId,
+		configuredMTCCA.SubjectKeyId) {
+		t.Fatal("issued MTC leaf lacks the configured CA key identifier")
+	}
 	serials := map[string]string{}
 	for _, operation := range []string{"renew", "rekey"} {
 		t.Run(operation, func(t *testing.T) {
@@ -666,6 +725,16 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 				NotBefore: created.Add(-time.Minute),
 				NotAfter:  created.Add(time.Hour),
 			}
+			authorization := &acme.Authorization{
+				AccountID:  accountID,
+				Identifier: order.Identifiers[0],
+				Status:     acme.StatusValid,
+				ExpiresAt:  order.ExpiresAt,
+			}
+			if err := acmeDB.CreateAuthorization(context.Background(), authorization); err != nil {
+				t.Fatal(err)
+			}
+			order.AuthorizationIDs = []string{authorization.ID}
 			if err := acmeDB.CreateOrder(context.Background(), order); err != nil {
 				t.Fatal(err)
 			}
@@ -800,7 +869,8 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 	}
 	if _, err := New(wrongSigner, WithTLSConfig(&tls.Config{
 		Certificates: []tls.Certificate{serverIdentity},
-	})); err == nil || !strings.Contains(err.Error(), "MTC CA signer") {
+	})); err == nil || !strings.Contains(err.Error(),
+		"configured authority role or MTC identity differs from durable role") {
 		t.Fatalf("discordant MTC signer was not refused: %v", err)
 	}
 	cfg.MTC.CAPublic = internal.Runtime.Trust.CAPublic.Bytes()
