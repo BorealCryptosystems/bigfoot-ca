@@ -30,8 +30,8 @@ func MarshalActiveLandmarks(latest uint64, items []Landmark, now time.Time) ([]b
 			item.Expires > items[i-1].Expires) {
 			return nil, ErrCorrupt
 		}
-		if i < len(items)-1 && item.Expires < now.Unix() ||
-			i == len(items)-1 && item.Expires >= now.Unix() {
+		if i < len(items)-1 && !item.ActiveAt(now) ||
+			i == len(items)-1 && item.ActiveAt(now) {
 			return nil, ErrCorrupt
 		}
 		if item.Number == 0 && (item.Size != 0 || item.Expires != 0) ||

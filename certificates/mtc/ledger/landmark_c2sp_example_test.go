@@ -41,3 +41,22 @@ func TestC2SPActiveLandmarksExample(t *testing.T) {
 		t.Fatal("example without the final newline accepted")
 	}
 }
+
+func TestLandmarkExpirationInstant(t *testing.T) {
+	landmark := Landmark{Number: 1, Size: 1, Expires: 100}
+	previous := Landmark{Number: 0}
+	before := time.Unix(100, 0).Add(-time.Nanosecond)
+	atExpiry := time.Unix(100, 0)
+	if !landmark.ActiveAt(before) || landmark.ActiveAt(atExpiry) ||
+		landmark.ActiveAt(atExpiry.Add(time.Nanosecond)) {
+		t.Fatal("landmark expiration boundary is not exact")
+	}
+	if _, err := MarshalActiveLandmarks(1,
+		[]Landmark{landmark, previous}, before); err != nil {
+		t.Fatalf("active landmark rejected before expiration: %v", err)
+	}
+	if _, err := MarshalActiveLandmarks(1,
+		[]Landmark{landmark, previous}, atExpiry); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("expired landmark accepted as active: %v", err)
+	}
+}

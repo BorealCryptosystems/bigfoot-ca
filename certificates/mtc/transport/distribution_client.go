@@ -543,7 +543,7 @@ func (client DistributionClient) fetchTrustedSubtreeWithNote(ctx context.Context
 			break
 		}
 	}
-	if selected < 0 || active[selected].Expires < trust.Now.Unix() ||
+	if selected < 0 || !active[selected].ActiveAt(trust.Now) ||
 		active[selected].Size > checkpoint.Size {
 		return certificate.TrustedSubtree{}, 0, ErrRemote
 	}

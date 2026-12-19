@@ -62,7 +62,7 @@ func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 	if err != nil {
 		return nil, ErrPending
 	}
-	if landmark.Expires < now.Unix() {
+	if !landmark.ActiveAt(now) {
 		return nil, ErrPending
 	}
 	previous, current, err := issuer.journal.LandmarkPair(landmark.Number)

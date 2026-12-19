@@ -91,7 +91,7 @@ func activeLandmark(items []ledger.Landmark, now time.Time,
 	for index := len(items) - 2; index >= 0; index-- {
 		current := items[index]
 		previous := items[index+1]
-		if current.Size <= source.Index || current.Expires < now.Unix() {
+		if current.Size <= source.Index || !current.ActiveAt(now) {
 			continue
 		}
 		if source.Index < previous.Size ||

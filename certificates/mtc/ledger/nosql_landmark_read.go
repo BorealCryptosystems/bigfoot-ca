@@ -104,7 +104,7 @@ func (j *NoSQLJournal) ActiveLandmarks(now time.Time,
 			return 0, nil, errors.Join(err, ErrCorrupt)
 		}
 		items = append(items, item)
-		if item.Expires < now.Unix() {
+		if !item.ActiveAt(now) {
 			return latest.Number, items, nil
 		}
 		if len(items) > maxActive || number == 0 {

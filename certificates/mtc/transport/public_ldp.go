@@ -24,7 +24,7 @@ func activeLDPSubtree(items []ledger.Landmark, now time.Time,
 	for index := 0; index+1 < len(items); index++ {
 		current := items[index]
 		previous := items[index+1]
-		if current.Expires < now.Unix() || current.Size <= previous.Size {
+		if !current.ActiveAt(now) || current.Size <= previous.Size {
 			continue
 		}
 		left, right, err := merkle.Cover(previous.Size, current.Size)

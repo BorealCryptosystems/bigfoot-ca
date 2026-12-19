@@ -23,6 +23,11 @@ type Landmark struct {
 	AllocatedAt int64
 }
 
+// ActiveAt reports whether the landmark has not reached its expiration instant.
+func (landmark Landmark) ActiveAt(now time.Time) bool {
+	return !now.IsZero() && time.Unix(landmark.Expires, 0).After(now)
+}
+
 // EntryExpiry returns the notAfter Unix second for a certificate log entry.
 // The caller supplies the format-specific parser; the journal owns the atomic
 // landmark transition and never trusts an unparsed expiry.
@@ -277,7 +282,7 @@ func (j *Journal) ActiveLandmarks(now time.Time, maxActive int) (uint64, []Landm
 				return ErrCorrupt
 			}
 			result = append(result, item)
-			if item.Expires < now.Unix() {
+			if !item.ActiveAt(now) {
 				return nil
 			}
 			if len(result) > maxActive {
