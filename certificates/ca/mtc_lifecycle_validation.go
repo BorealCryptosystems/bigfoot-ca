@@ -290,38 +290,33 @@ func (v *mtcLifecycleValidator) VerifyPrevious(ctx context.Context,
 	}
 	trust := v.trust
 	trust.Now = time.Now().UTC()
-	form, err := certificate.ParseRepresentation(der, trust.Limits)
+	if _, err := certificate.ParseRepresentation(der, trust.Limits); err != nil {
+		return nil, err
+	}
+	if verified, err := certificate.VerifyStandaloneForLifecycle(der, trust); err == nil {
+		return verified, nil
+	}
+	if v.distribution.State == nil {
+		return nil, errMTCUnavailable
+	}
+	identity, err := certificate.TrustStateIdentity(trust)
+	if err != nil || v.distribution.State.Identity() != identity {
+		return nil, errMTCUnavailable
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil || parsed.SerialNumber == nil ||
+		parsed.SerialNumber.Sign() < 0 ||
+		parsed.SerialNumber.BitLen() > 64 {
+		return nil, errMTCUnavailable
+	}
+	serial := parsed.SerialNumber.Uint64()
+	if uint16(serial>>48) != trust.LogNumber {
+		return nil, errMTCUnavailable
+	}
+	verified, err := v.distribution.FetchTrustedSubtree(ctx,
+		serial&(1<<48-1))
 	if err != nil {
 		return nil, err
 	}
-	switch form {
-	case certificate.RepresentationStandalone:
-		return certificate.VerifyStandaloneForLifecycle(der, trust)
-	case certificate.RepresentationLandmarkRelative:
-		if v.distribution.State == nil {
-			return nil, errMTCUnavailable
-		}
-		identity, err := certificate.TrustStateIdentity(trust)
-		if err != nil || v.distribution.State.Identity() != identity {
-			return nil, errMTCUnavailable
-		}
-		parsed, err := x509.ParseCertificate(der)
-		if err != nil || parsed.SerialNumber == nil ||
-			parsed.SerialNumber.Sign() < 0 ||
-			parsed.SerialNumber.BitLen() > 64 {
-			return nil, errMTCUnavailable
-		}
-		serial := parsed.SerialNumber.Uint64()
-		if uint16(serial>>48) != trust.LogNumber {
-			return nil, errMTCUnavailable
-		}
-		verified, err := v.distribution.FetchTrustedSubtree(ctx,
-			serial&(1<<48-1))
-		if err != nil {
-			return nil, err
-		}
-		return verified.VerifyForLifecycle(der)
-	default:
-		return nil, errMTCUnavailable
-	}
+	return verified.VerifyForLifecycle(der)
 }

@@ -198,7 +198,8 @@ func checkIdentity(domain string, cert mtctls.Certificate,
 		return mtctls.Certificate{}, errors.New("standalone certificate has the wrong anchor")
 	}
 	form, err := certificate.ParseRepresentation(cert.Certificate[0], trust.Limits)
-	if err != nil || form != expectedForm {
+	if err != nil || expectedForm == certificate.RepresentationStandalone &&
+		form != certificate.RepresentationStandalone {
 		return mtctls.Certificate{}, errors.New("MTC certificate has the wrong representation")
 	}
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])

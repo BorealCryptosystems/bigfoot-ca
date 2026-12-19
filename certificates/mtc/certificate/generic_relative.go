@@ -131,8 +131,7 @@ func VerifyLandmarkRelativeWithPolicy(der []byte, policy GenericTrust) (
 		return nil, GenericLandmarkSelection{}, err
 	}
 	parsed, err := parse(der, policy.Certificate.Limits)
-	if err != nil || parsed.LogNumber != policy.Certificate.LogNumber ||
-		len(parsed.Proof.Signatures) != 0 {
+	if err != nil || parsed.LogNumber != policy.Certificate.LogNumber {
 		return nil, GenericLandmarkSelection{}, ErrCertificate
 	}
 	selected, err := policy.SelectLandmark(parsed.Index)
