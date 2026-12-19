@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -68,6 +70,31 @@ func NewFenced(journal Log, view SigningView, mirror Mirror,
 	trust certificate.Trust, effects effect.Claimer,
 	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error),
 ) (*Issuer, error) {
+	return newFencedIssuer(journal, view, mirror, trust, effects,
+		completionClaims, nil)
+}
+
+// NewFencedWithLDP includes the configured LDP extension before any fenced
+// append or completion effect can be reserved.
+func NewFencedWithLDP(journal Log, view SigningView, mirror Mirror,
+	trust certificate.Trust, effects effect.Claimer,
+	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error),
+	experimentalOID, baseURI string, maxExtensionBytes int,
+) (*Issuer, error) {
+	extension, err := ldp.BuildExtension(experimentalOID,
+		[]string{baseURI}, 1, maxExtensionBytes)
+	if err != nil {
+		return nil, err
+	}
+	return newFencedIssuer(journal, view, mirror, trust, effects,
+		completionClaims, &extension)
+}
+
+func newFencedIssuer(journal Log, view SigningView, mirror Mirror,
+	trust certificate.Trust, effects effect.Claimer,
+	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error),
+	ldpExtension *pkix.Extension,
+) (*Issuer, error) {
 	if effects == nil || effects.Generation() == 0 ||
 		completionClaims == nil {
 		return nil, ErrInvalid
@@ -75,7 +102,7 @@ func NewFenced(journal Log, view SigningView, mirror Mirror,
 	if _, ok := mirror.(fencedMirror); !ok {
 		return nil, ErrInvalid
 	}
-	issuer, err := New(journal, view, mirror, trust)
+	issuer, err := newIssuer(journal, view, mirror, trust, ldpExtension)
 	if err != nil {
 		return nil, err
 	}

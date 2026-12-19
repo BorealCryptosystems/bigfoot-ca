@@ -126,8 +126,16 @@ func openFencedComponents(ctx context.Context, options Options,
 	if err != nil || isNilService(checkpoints) {
 		return nil, errors.Join(err, ErrConfiguration)
 	}
-	engine, err := issuer.NewFenced(journal, view, identity.mirror,
-		options.Trust, fenced.Effects, fenced.CompletionClaims)
+	var engine *issuer.Issuer
+	if options.LDP == nil {
+		engine, err = issuer.NewFenced(journal, view, identity.mirror,
+			options.Trust, fenced.Effects, fenced.CompletionClaims)
+	} else {
+		engine, err = issuer.NewFencedWithLDP(journal, view,
+			identity.mirror, options.Trust, fenced.Effects,
+			fenced.CompletionClaims, options.LDP.ExperimentalOID,
+			options.LDP.BaseURI, options.LDP.MaxExtensionBytes)
+	}
 	if err != nil {
 		return nil, err
 	}
