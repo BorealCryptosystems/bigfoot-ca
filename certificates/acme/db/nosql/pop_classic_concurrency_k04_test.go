@@ -39,8 +39,9 @@ func TestK04ClassicOrderAndPoPContention(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			publicKey := key.Public()
 			account := &acme.Account{
-				Key: key, Status: acme.StatusValid,
+				Key: &publicKey, Status: acme.StatusValid,
 				ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 			}
 			if err := database.CreateAccount(context.Background(), account); err != nil {
@@ -71,8 +72,9 @@ func TestK04ClassicOrderAndPoPContention(t *testing.T) {
 					<-started
 					order := &acme.Order{
 						AccountID: account.ID, ProvisionerID: "provisioner",
-						Status:    acme.StatusPending,
-						ExpiresAt: time.Now().Add(time.Hour),
+						Status:      acme.StatusPending,
+						ExpiresAt:   time.Now().Add(time.Hour),
+						Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 					}
 					begin := time.Now()
 					classicErrors[index] = database.CreateOrder(context.Background(), order)
@@ -120,6 +122,7 @@ func TestK04ClassicOrderAndPoPContention(t *testing.T) {
 			order := &acme.Order{
 				AccountID: account.ID, ProvisionerID: "provisioner",
 				Status: acme.StatusPending, ExpiresAt: time.Now().Add(time.Hour),
+				Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 			}
 			if err := database.CreateOrder(context.Background(), order); err != nil {
 				t.Fatalf("PoP saturation blocked classic order: %v", err)
