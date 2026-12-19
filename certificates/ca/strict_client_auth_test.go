@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -88,9 +89,15 @@ func TestStrictClientAuthChecksEveryRequest(t *testing.T) {
 		served++
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	now := time.Now()
+	client := &x509.Certificate{
+		SerialNumber: big.NewInt(17),
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Minute),
+	}
 	connection := &tls.ConnectionState{
-		PeerCertificates: []*x509.Certificate{{SerialNumber: big.NewInt(17)}},
-		VerifiedChains:   [][]*x509.Certificate{{{SerialNumber: big.NewInt(17)}}},
+		PeerCertificates: []*x509.Certificate{client},
+		VerifiedChains:   [][]*x509.Certificate{{client}},
 	}
 	request := func(state *tls.ConnectionState) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
@@ -117,6 +124,10 @@ func TestStrictClientAuthChecksEveryRequest(t *testing.T) {
 	}
 	if got := request(nil).Code; got != http.StatusForbidden || checker.calls != 3 {
 		t.Fatal("request without verified TLS client reached revocation store")
+	}
+	client.NotAfter = now.Add(-time.Second)
+	if got := request(connection).Code; got != http.StatusForbidden || checker.calls != 3 {
+		t.Fatal("expired TLS client reached revocation store")
 	}
 }
 
