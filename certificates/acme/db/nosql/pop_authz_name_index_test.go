@@ -6,6 +6,7 @@ package nosql
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"path/filepath"
 	"sync"
@@ -15,6 +16,31 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
 )
+
+func TestPoPNameAuthorizationKeyHasFixedLength(t *testing.T) {
+	now := time.Now().UTC()
+	first := &dbAuthz{
+		ID: "a", AccountID: "account",
+		Identifier: acme.Identifier{Type: acme.DNS, Value: "example.test"},
+		ExpiresAt:  now,
+	}
+	second := *first
+	second.ID = "longer-authorization-id"
+	shortKey, err := popNameAuthorizationKey(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longKey, err := popNameAuthorizationKey(&second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shortKey) != len(longKey) ||
+		len(shortKey) != sha256.Size+12+1+popNameIndexIDBytes ||
+		bytes.Equal(shortKey, longKey) {
+		t.Fatalf("name index keys are not fixed and distinct: %d, %d",
+			len(shortKey), len(longKey))
+	}
+}
 
 func TestPoPNameAuthorizationIndexOnRealStores(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
@@ -44,7 +70,7 @@ func TestPoPNameAuthorizationIndexOnRealStores(t *testing.T) {
 				t.Fatalf("pending authorization was accepted: %v", err)
 			}
 			authorization.Status = acme.StatusValid
-			if err := db.UpdateAuthorization(ctx, authorization); err != nil {
+			if err := db.UpdateValidatedAuthorization(ctx, authorization); err != nil {
 				t.Fatal(err)
 			}
 			valid, err = db.HasValidPoPNameAuthorization(ctx,
@@ -72,6 +98,7 @@ func TestPoPNameAuthorizationIndexOnRealStores(t *testing.T) {
 			}
 			popName := &dbAuthz{
 				ID: "pop-name", AccountID: "pop-account",
+				ChallengeIDs: []string{},
 				Identifier: acme.Identifier{Type: acme.DNS,
 					Value: "pop.example.test"},
 				Status:    acme.StatusPending,
@@ -145,7 +172,10 @@ func TestPoPNameAuthorizationIndexOnRealStores(t *testing.T) {
 			}
 			corruptName := acme.Identifier{Type: acme.DNS,
 				Value: "corrupt.example.test"}
-			key, err := popNameKey("account", corruptName, false)
+			key, err := popNameAuthorizationKey(&dbAuthz{
+				ID: "corrupt-index", AccountID: "account",
+				Identifier: corruptName, ExpiresAt: time.Now().Add(time.Hour),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -179,7 +209,10 @@ func TestPoPNameAuthorizationIndexOnRealStores(t *testing.T) {
 			if err := db.CreateAuthorization(ctx, short); err != nil {
 				t.Fatal(err)
 			}
-			bestKey, err := popNameKey("account", long.Identifier, false)
+			bestKey, err := popNameAuthorizationKey(&dbAuthz{
+				ID: long.ID, AccountID: long.AccountID,
+				Identifier: long.Identifier, ExpiresAt: long.ExpiresAt,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,9 +232,18 @@ func TestPoPNameAuthorizationIndexOnRealStores(t *testing.T) {
 			if err := db.CreateAuthorization(ctx, replacement); err != nil {
 				t.Fatal(err)
 			}
-			bestID, err = store.Get(popAuthzNameIndexTable, bestKey)
-			if err != nil || string(bestID) != replacement.ID {
-				t.Fatalf("invalid indexed authorization was not replaced: %v", err)
+			if _, err := store.Get(popAuthzNameIndexTable, bestKey); !nosql.IsErrNotFound(err) {
+				t.Fatalf("invalid indexed authorization remained: %v", err)
+			}
+			prefix, err := popNamePrefix("account", long.Identifier, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lowerBound := make([]byte, len(prefix)+12+1+popNameIndexIDBytes)
+			copy(lowerBound, prefix)
+			page, err := db.db.(boundedStorePager).ListPage(popAuthzNameIndexTable, lowerBound, 1, 128)
+			if err != nil || len(page) != 1 || string(page[0].Value) != short.ID {
+				t.Fatalf("latest remaining authorization was not selected: %v, %v", page, err)
 			}
 		})
 	}
@@ -256,17 +298,19 @@ func TestPoPNameAuthorizationIndexConcurrent(t *testing.T) {
 					longestID = item.id
 				}
 			}
-			key, err := popNameKey("account", identifier, false)
+			key, err := popNamePrefix("account", identifier, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			id, err := store.Get(popAuthzNameIndexTable, key)
+			lowerBound := make([]byte, len(key)+12+1+popNameIndexIDBytes)
+			copy(lowerBound, key)
+			page, err := db.db.(boundedStorePager).ListPage(popAuthzNameIndexTable, lowerBound, 1, 128)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(id) != longestID {
-				t.Fatalf("concurrent writes selected %q, want longest authorization %q",
-					string(id), longestID)
+			if len(page) != 1 || string(page[0].Value) != longestID {
+				t.Fatalf("concurrent writes selected %v, want longest authorization %q",
+					page, longestID)
 			}
 		})
 	}

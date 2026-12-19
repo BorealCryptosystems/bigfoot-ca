@@ -24,6 +24,8 @@ type popNameIndexKey struct {
 	Wildcard  bool            `json:"wildcard"`
 }
 
+const popNameIndexIDBytes = 128
+
 func normalizedPoPName(identifier acme.Identifier, wildcard bool) (
 	acme.Identifier, error,
 ) {
@@ -62,7 +64,7 @@ func popNamePrefix(accountID string, identifier acme.Identifier,
 		return nil, err
 	}
 	encoded, err := json.Marshal(popNameIndexKey{
-		Domain: "bigfoot-pop-authz-name-v2", AccountID: accountID,
+		Domain: "bigfoot-pop-authz-name-v3", AccountID: accountID,
 		Type: normalized, Wildcard: wildcard,
 	})
 	if err != nil {
@@ -77,7 +79,7 @@ func popNamePrefix(accountID string, identifier acme.Identifier,
 // The ID is included to make each authorization independently removable.
 func popNameAuthorizationKey(authorization *dbAuthz) ([]byte, error) {
 	if authorization == nil || authorization.ID == "" ||
-		len(authorization.ID) > 128 || authorization.ExpiresAt.IsZero() {
+		len(authorization.ID) > popNameIndexIDBytes || authorization.ExpiresAt.IsZero() {
 		return nil, errors.New("name authorization identity or expiry is invalid")
 	}
 	prefix, err := popNamePrefix(authorization.AccountID,
@@ -85,7 +87,7 @@ func popNameAuthorizationKey(authorization *dbAuthz) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := make([]byte, 0, len(prefix)+12+len(authorization.ID))
+	key := make([]byte, 0, len(prefix)+12+1+popNameIndexIDBytes)
 	key = append(key, prefix...)
 	var ordered [12]byte
 	seconds := uint64(authorization.ExpiresAt.Unix()) ^ (uint64(1) << 63)
@@ -93,7 +95,10 @@ func popNameAuthorizationKey(authorization *dbAuthz) ([]byte, error) {
 	binary.BigEndian.PutUint32(ordered[8:],
 		^uint32(authorization.ExpiresAt.Nanosecond()))
 	key = append(key, ordered[:]...)
-	key = append(key, authorization.ID...)
+	key = append(key, byte(len(authorization.ID)))
+	paddedID := make([]byte, popNameIndexIDBytes)
+	copy(paddedID, authorization.ID)
+	key = append(key, paddedID...)
 	return key, nil
 }
 
@@ -149,7 +154,11 @@ func (db *DB) HasValidPoPNameAuthorization(ctx context.Context,
 	if !ok {
 		return false, errors.New("bounded name authorization paging is unavailable")
 	}
-	page, err := pager.ListPage(popAuthzNameIndexTable, prefix, 1, 128)
+	// Badger orders its encoded keys by key length before their contents.
+	// The exclusive lower bound must have the same length as every index key.
+	lowerBound := make([]byte, len(prefix)+12+1+popNameIndexIDBytes)
+	copy(lowerBound, prefix)
+	page, err := pager.ListPage(popAuthzNameIndexTable, lowerBound, 1, 128)
 	if err != nil {
 		return false, err
 	}
@@ -166,9 +175,11 @@ func (db *DB) HasValidPoPNameAuthorization(ctx context.Context,
 	if !bytes.HasPrefix(entry.Key, prefix) {
 		return false, nil
 	}
-	if len(entry.Key) <= len(prefix)+12 || len(entry.Key) > len(prefix)+12+128 ||
-		len(entry.Value) == 0 || len(entry.Value) > 128 ||
-		!bytes.Equal(entry.Key[len(prefix)+12:], entry.Value) {
+	if len(entry.Key) != len(prefix)+12+1+popNameIndexIDBytes ||
+		len(entry.Value) == 0 || len(entry.Value) > popNameIndexIDBytes ||
+		int(entry.Key[len(prefix)+12]) != len(entry.Value) ||
+		!bytes.Equal(entry.Key[len(prefix)+13:len(prefix)+13+len(entry.Value)],
+			entry.Value) {
 		return false, errors.New("name authorization index is corrupt")
 	}
 	authorization, err := db.getPoPDBAuthz(ctx, string(entry.Value))
