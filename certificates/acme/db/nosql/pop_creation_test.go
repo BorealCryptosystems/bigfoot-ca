@@ -135,8 +135,9 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 				db.popMu.Unlock()
 				classic := &acme.Order{
 					AccountID: "account", ProvisionerID: "provisioner",
-					Status:    acme.StatusPending,
-					ExpiresAt: time.Now().Add(time.Hour),
+					Status:      acme.StatusPending,
+					ExpiresAt:   time.Now().Add(time.Hour),
+					Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "classic.example.test"}},
 				}
 				if err := db.CreateOrder(context.Background(), classic); err != nil {
 					t.Fatalf("closed PoP gate blocked classic order: %v", err)
@@ -148,7 +149,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 				db.popMu.Lock()
 				db.popReady = true
 				db.popMu.Unlock()
-				storedOrderBytes, err := store.Get(orderTable, []byte(order.ID))
+				storedOrderBytes, err := store.Get(orderCoreV3Table, []byte(order.ID))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -317,8 +318,21 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 				if err := db.UpdateAccount(context.Background(), publicAccount); err != nil {
 					t.Fatal(err)
 				}
+				inactive, err := db.GetAccount(context.Background(), "account")
+				if err != nil || inactive.Status != acme.StatusDeactivated {
+					t.Fatalf("account deactivation depended on corrupt PoP slot: %v", err)
+				}
+				if err := db.ReconcilePoP(context.Background(), time.Now()); err == nil {
+					t.Fatal("reconciliation accepted a corrupt foreign slot")
+				}
 				if db.popReady {
-					t.Fatal("corrupt foreign slot did not close PoP admission")
+					t.Fatal("failed reconciliation left PoP admission open")
+				}
+				if err := store.Del(popActiveTable, popSlotKey(1)); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.ReconcilePoP(context.Background(), time.Now()); err != nil {
+					t.Fatalf("reconciliation after slot repair: %v", err)
 				}
 				if _, err := db.readPoPSlot(0); err == nil {
 					t.Fatal("deactivation retained an active PoP slot")
@@ -335,9 +349,6 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 				loaded, err = db.GetOrder(context.Background(), order.ID)
 				if err != nil || loaded.Status != acme.StatusInvalid {
 					t.Fatalf("deactivation left the order active: %v", err)
-				}
-				if err := store.Del(popActiveTable, popSlotKey(1)); err != nil {
-					t.Fatal(err)
 				}
 				if err := reopened.ConfigurePoP(2, 1, 32<<10); err != nil {
 					t.Fatal(err)
