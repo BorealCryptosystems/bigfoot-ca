@@ -82,6 +82,7 @@ func CertificatePropertiesPEM(anchorID []byte, groups [][]byte) ([]byte, error) 
 // client. Unknown numerically ordered property types are ignored as required
 // by the extensible format. An absent trust anchor ID is returned as nil;
 // callers that need one must enforce it against their own trust policy.
+// A zero-length group pattern is syntactically valid but matches no ID.
 func DecodeCertificateProperties(data []byte) ([]byte, [][]byte, error) {
 	if len(data) < 2 || len(data) > maxPropertyListBytes+2 ||
 		int(binary.BigEndian.Uint16(data[:2])) != len(data)-2 {
@@ -117,8 +118,9 @@ func DecodeCertificateProperties(data []byte) ([]byte, [][]byte, error) {
 			for groupOffset := 2; groupOffset < len(value); {
 				groupLength := int(value[groupOffset])
 				groupOffset++
-				if groupLength == 0 || groupLength > len(value)-groupOffset ||
-					!validGroupPattern(value[groupOffset:groupOffset+groupLength]) {
+				if groupLength > len(value)-groupOffset ||
+					groupLength != 0 &&
+						!validGroupPattern(value[groupOffset:groupOffset+groupLength]) {
 					return nil, nil, errInput
 				}
 				groups = append(groups,
