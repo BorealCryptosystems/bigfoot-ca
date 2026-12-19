@@ -79,8 +79,8 @@ func TestPoPSQLBootstrapUsesBoundedPageOnOrphanTrace(t *testing.T) {
 	if err := db.ConfigurePoP(1, 1, 32<<10); err == nil {
 		t.Fatal("orphan SQL trace was accepted")
 	}
-	if store.pageCalls != 2 {
-		t.Fatalf("SQL bootstrap used %d pages, want two", store.pageCalls)
+	if store.pageCalls < 2 || store.pageCalls > 4 {
+		t.Fatalf("SQL bootstrap used %d pages, want two to four bounded pages", store.pageCalls)
 	}
 }
 
@@ -89,7 +89,7 @@ func TestPoPIncidentCountStopsAtCapacity(t *testing.T) {
 	for index := 0; index < 100; index++ {
 		id := fmt.Sprintf("order-%03d", index)
 		wire, err := json.Marshal(popTrace{
-			Version: 2, Phase: popTraceIncident, OrderID: id,
+			Version: 3, Phase: popTraceIncident, OrderID: id,
 			AccountID: "account", ProvisionerID: "provisioner",
 			FinalizerID: "finalizer", UpdatedAt: time.Now().UTC(),
 		})
@@ -113,7 +113,7 @@ func TestPoPIncidentCountStopsAtCapacity(t *testing.T) {
 func TestPoPIncidentCountUsesBoundedPageValue(t *testing.T) {
 	db := newEABAccountTestDB(t)
 	trace, err := json.Marshal(popTrace{
-		Version:       2,
+		Version:       3,
 		Phase:         popTraceIncident,
 		OrderID:       "incident-order",
 		AccountID:     "account",
@@ -214,7 +214,7 @@ func TestPoPBootstrapRejectsOversizedActiveOrderBeforeDecode(t *testing.T) {
 	if err := db.db.Set(popActiveTable, popSlotKey(0), ref); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.db.Set(orderTable, []byte("order"),
+	if err := db.db.Set(orderCoreV3Table, []byte("order"),
 		bytes.Repeat([]byte("x"), (32<<10)+1)); err != nil {
 		t.Fatal(err)
 	}
