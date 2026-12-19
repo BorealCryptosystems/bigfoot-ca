@@ -297,9 +297,11 @@ func (client *Client) Retrieve(ctx context.Context,
 	ctx, cancel := context.WithTimeout(ctx,
 		time.Duration(client.policy.TimeoutSeconds)*time.Second)
 	defer cancel()
+	// The encoded byte limit bounds the presented URI count. The smaller
+	// allowlist governs network access, not the certificate's list length.
 	value, err := ParseExtension(source.Leaf,
 		client.policy.ExperimentalOID,
-		len(client.policy.AllowedBaseURIs), client.policy.MaxURIBytes)
+		client.policy.MaxURIBytes, client.policy.MaxURIBytes)
 	if err != nil {
 		return Landmark{}, ErrRetrieval
 	}
