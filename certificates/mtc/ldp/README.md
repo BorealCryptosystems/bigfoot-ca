@@ -29,6 +29,11 @@ experimental OID, optional DER TLS roots and explicit limits for the URI,
 response, proofs, signatures, landmarks, time and freshness. Empty CIDR or
 URI lists are invalid. Empty TLS roots select the host's system trust pool.
 The timeout bounds the complete retrieval across all allowed endpoints.
+The certificate may advertise more URIs than the policy allows. The client
+parses the complete extension within `MaxURIBytes` (at most 4096 bytes), skips
+every URI absent from `AllowedBaseURIs`, and fails retrieval if none of the
+advertised URIs is approved. The policy list controls network access, not the
+number of URIs an issuer may advertise.
 Only HTTPS is accepted; credentials, query and fragment in a base URI are
 rejected. DNS is resolved before dialing, every attempted address is checked
 against the configured CIDRs, environment proxies are ignored, and redirects
