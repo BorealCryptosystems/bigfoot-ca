@@ -18,6 +18,7 @@ var ErrEncoding = errors.New("mtc ldp: invalid response encoding")
 var ErrLimit = errors.New("mtc ldp: response exceeds configured limit")
 
 const maxVector24 = (1 << 24) - 1
+const maxUint48 = (1 << 48) - 1
 
 // Limits bounds each untrusted vector before allocation. The caller chooses
 // limits appropriate to its configured authority and network boundary.
@@ -208,7 +209,7 @@ func parseCheckpoint(data []byte, limits Limits) (Checkpoint, error) {
 }
 
 func marshalCheckpoint(value Checkpoint, limits Limits) ([]byte, error) {
-	if value.Size == 0 || value.Size > merkle.MaxTreeSize ||
+	if value.Size == 0 || value.Size > maxUint48 ||
 		value.Timestamp == 0 {
 		return nil, ErrEncoding
 	}
@@ -284,8 +285,9 @@ func marshalProofs(proofs []SubtreeProof, limits Limits) ([]byte, error) {
 	for _, proof := range proofs {
 		if proof.Source.Start == proof.Source.End ||
 			!merkle.ValidSubtree(proof.Source.Start, proof.Source.End) ||
+			proof.Source.End > maxUint48 ||
 			proof.TargetSize < proof.Source.End ||
-			proof.TargetSize > merkle.MaxTreeSize ||
+			proof.TargetSize > maxUint48 ||
 			len(proof.Consistency) > limits.MaxHashesPerProof {
 			return nil, ErrEncoding
 		}
