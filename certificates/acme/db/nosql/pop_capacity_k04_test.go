@@ -30,6 +30,10 @@ func TestK04PoPCapacityMaximaOnRealStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := db.ConfigurePoP(config.MaxPoPActiveOrders,
+				config.MaxPoPActiveOrders, 32<<10); err == nil {
+				t.Fatal("per-account capacity above the product limit was accepted")
+			}
+			if err := db.ConfigurePoP(config.MaxPoPActiveOrders,
 				config.MaxPoPAccountOrders, 32<<10); err != nil {
 				t.Fatal(err)
 			}
