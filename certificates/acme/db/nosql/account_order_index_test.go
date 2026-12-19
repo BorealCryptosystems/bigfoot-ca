@@ -127,7 +127,22 @@ func putIndexedOrder(t *testing.T, db *DB, order *dbOrder) {
 	tx.Set(orderCoreV3Table, []byte(order.ID), records.core)
 	tx.Set(orderStateV3Table, []byte(order.ID), records.state)
 	tx.Set(accountOrderPageV3Table, key, index)
-	if _, err := db.reserveOrderV3ProofTx(tx, order); err != nil {
+	storedBytes := len(records.core) + len(records.state) + len(index) +
+		2*len(order.ID) + len(key)
+	for _, authorizationID := range order.AuthorizationIDs {
+		tx.Set(authorizationOrderV3Table, []byte(authorizationID), []byte(order.ID))
+		storedBytes += len(authorizationID) + len(order.ID)
+	}
+	proofCharge, err := db.reserveOrderV3ProofTx(tx, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := int64(1)
+	if order.Status == acme.StatusValid || order.Status == acme.StatusInvalid {
+		active = 0
+	}
+	if err := db.updateOrderV3QuotaTx(tx, order, active,
+		int64(storedBytes)+proofCharge, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.db.Update(tx); err != nil {

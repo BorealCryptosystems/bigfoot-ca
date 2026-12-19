@@ -65,11 +65,14 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 					ID: "account", Status: acme.StatusValid,
 					ProvisionerID: "provisioner",
 				})
-				put(orderTable, "order", dbOrder{
+				putIndexedOrder(t, initial, &dbOrder{
 					ID: "order", AccountID: "account",
 					ProvisionerID:    "provisioner",
 					AuthorizationIDs: []string{"authz"},
-					Status:           acme.StatusProcessing, ExpiresAt: expires,
+					Identifiers:      []acme.Identifier{{Type: acme.PoP}},
+					Status:           acme.StatusProcessing,
+					CreatedAt:        expires.Add(-time.Hour),
+					ExpiresAt:        expires,
 					PoP: &acme.PoPOrderBinding{
 						SubjectSPKI: spki, Profile: mlkem.MLKEM512,
 						ProvisionerName: "provisioner",
@@ -95,7 +98,7 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 					Slot: 0, OrderID: "order", ChallengeID: "challenge",
 				}})
 				put(popTraceTable, "order", popTrace{
-					Version: 2, Phase: popTraceReserved,
+					Version: 3, Phase: popTraceReserved,
 					OrderID: "order", AccountID: "account",
 					ProvisionerID: "provisioner", FinalizerID: "token",
 					Slot: 0, UpdatedAt: time.Now().UTC(),
@@ -104,10 +107,10 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 					mode == "signed-sweep" ||
 					mode == "deactivate-signed" {
 					put(popTraceTable, "order", popTrace{
-						Version: 2, Phase: popTraceSigned,
+						Version: 3, Phase: popTraceSigned,
 						OrderID: "order", AccountID: "account",
 						ProvisionerID: "provisioner", FinalizerID: "token",
-						Slot: 0, Serial: "1",
+						Slot: 0, Serial: "1", Engaged: true,
 						DERHash:   sha256.Sum256([]byte("missing DER")),
 						UpdatedAt: time.Now().UTC(),
 					})
@@ -146,6 +149,9 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 					}
 					account.Status = acme.StatusDeactivated
 					if err := initial.UpdateAccount(context.Background(), account); err != nil {
+						t.Fatal(err)
+					}
+					if err := initial.ReconcilePoP(context.Background(), time.Now()); err != nil {
 						t.Fatal(err)
 					}
 					trace, err := initial.readPoPTrace("order")
@@ -234,8 +240,8 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 				}
 				order, err := db.getDBOrder(context.Background(), "order")
 				if mode == "signed-expired" {
-					if err != nil || order.Status != acme.StatusInvalid {
-						t.Fatalf("expired signed order was not invalidated: %v", err)
+					if err != nil || order.Status != acme.StatusProcessing {
+						t.Fatalf("expired signed order left reconciliation: %v", err)
 					}
 					trace, err := db.readPoPTrace("order")
 					if err != nil || trace.Phase != popTraceIncident {
