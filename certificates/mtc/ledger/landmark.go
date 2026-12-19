@@ -215,15 +215,20 @@ func (j *Journal) FirstLandmarkAfter(index uint64) (Landmark, error) {
 	}
 	var result Landmark
 	err := j.db.View(func(tx *bbolt.Tx) error {
+		sizes := tx.Bucket(landmarkSizesBucket)
+		landmarks := tx.Bucket(landmarksBucket)
+		if sizes == nil || landmarks == nil {
+			return ErrCorrupt
+		}
 		key := indexKey(index + 1)
-		size, number := tx.Bucket(landmarkSizesBucket).Cursor().Seek(key[:])
+		size, number := sizes.Cursor().Seek(key[:])
 		if size == nil {
 			return ErrLandmarkPending
 		}
 		if len(size) != 8 || len(number) != 8 {
 			return ErrCorrupt
 		}
-		value := tx.Bucket(landmarksBucket).Get(number)
+		value := landmarks.Get(number)
 		var err error
 		result, err = decodeLandmark(binary.BigEndian.Uint64(number), value)
 		if err != nil || result.Size != binary.BigEndian.Uint64(size) {
@@ -242,6 +247,9 @@ func (j *Journal) LandmarkPair(number uint64) (Landmark, Landmark, error) {
 	var previous, current Landmark
 	err := j.db.View(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket(landmarksBucket)
+		if bucket == nil {
+			return ErrCorrupt
+		}
 		priorKey := indexKey(number - 1)
 		currentKey := indexKey(number)
 		var err error
@@ -270,10 +278,16 @@ func (j *Journal) ActiveLandmarks(now time.Time, maxActive int) (uint64, []Landm
 	var result []Landmark
 	err := j.db.View(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket(landmarksBucket)
+		if bucket == nil {
+			return ErrCorrupt
+		}
 		cursor := bucket.Cursor()
 		key, value := cursor.Last()
-		if len(key) != 8 {
+		if key == nil {
 			return ErrLandmarkPending
+		}
+		if len(key) != 8 {
+			return ErrCorrupt
 		}
 		latest = binary.BigEndian.Uint64(key)
 		priorSize := uint64(merkle.MaxTreeSize + 1)
