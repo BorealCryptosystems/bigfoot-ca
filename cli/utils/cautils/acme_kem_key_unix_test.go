@@ -17,9 +17,9 @@ func TestOpenEncryptedKEMKeyRejectsFIFO(t *testing.T) {
 	if err := unix.Mkfifo(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	file, err := openEncryptedKEMKey(path, true)
+	file, err := openEncryptedKEMKey(path)
 	if err == nil {
 		_ = file.Close()
-		t.Fatal("--force accepted a FIFO as a key file")
+		t.Fatal("FIFO was accepted as a key file")
 	}
 }

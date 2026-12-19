@@ -160,7 +160,7 @@ func TestMTCLaboratoryServiceConfigRefusals(t *testing.T) {
 	}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mtcLabMirrorSigner(plainPath, []byte("password"),
+	if _, _, err := mtcLabMirrorSigner(plainPath, []byte("password"),
 		"oid/1.3.6.1.4.1.32473.2", mustMTCKey(t).Public()); err == nil {
 		t.Fatal("plaintext mirror signing key accepted")
 	}

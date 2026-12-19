@@ -5,26 +5,28 @@ package main
 
 import "testing"
 
-func TestParseInitOptionsRequiresOfflineConfirmation(t *testing.T) {
+func TestParseInitOptionsSeparatesInspectionAndInitialization(t *testing.T) {
 	if _, err := parseInitOptions([]string{"--config", "ca.json"}); err == nil {
 		t.Fatal("SQL initialization accepted an active-service request")
 	}
 	parsed, err := parseInitOptions([]string{
-		"--config", "ca.json", "--offline-confirmed",
+		"--config", "ca.json", "--init-db-config", "init.json",
+		"--inspect-target",
 	})
 	if err != nil || parsed.configPath != "ca.json" ||
-		!parsed.offlineConfirmed {
-		t.Fatalf("valid SQL initialization options: %+v, %v", parsed, err)
+		parsed.initDBPath != "init.json" || !parsed.inspectTarget {
+		t.Fatalf("valid SQL target inspection options: %+v, %v", parsed, err)
 	}
 	if _, err := parseInitOptions([]string{
-		"--config", "ca.json", "--repair",
+		"--config", "ca.json", "--init-db-config", "init.json",
+		"--repair", "--offline-confirmed",
 	}); err == nil {
-		t.Fatal("SQL repair accepted an active-service request")
+		t.Fatal("unsupported SQL repair option was accepted")
 	}
-	parsed, err = parseInitOptions([]string{
-		"--config", "ca.json", "--offline-confirmed", "--repair",
-	})
-	if err != nil || !parsed.repair {
-		t.Fatalf("valid SQL repair options: %+v, %v", parsed, err)
+	if _, err := parseInitOptions([]string{
+		"--config", "ca.json", "--init-db-config", "init.json",
+		"--offline-confirmed",
+	}); err == nil {
+		t.Fatal("SQL initialization accepted missing principal and target binding")
 	}
 }

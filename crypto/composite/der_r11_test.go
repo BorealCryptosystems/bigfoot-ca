@@ -42,12 +42,12 @@ func TestFirstOverflowingOIDAndRefusalOrder(t *testing.T) {
 	}
 	badKey := *key
 	badKey.pq = nil
-	if _, err := createCertificateWithIssuer(good, issuer.SubjectDER(), nil, public, &badKey, testDERLimits); !errors.Is(err, ErrKey) {
+	if _, err := createCertificateWithIssuer(good, issuer.SubjectDER(), nil, public, &badKey, testDERLimits, nil); !errors.Is(err, ErrKey) {
 		t.Fatalf("valid certificate did not reach key use: %v", err)
 	}
 	badOID := *good
 	badOID.PolicyIdentifiers = []asn1.ObjectIdentifier{oid}
-	if _, err := createCertificateWithIssuer(&badOID, issuer.SubjectDER(), nil, public, &badKey, testDERLimits); !errors.Is(err, ErrDER) {
+	if _, err := createCertificateWithIssuer(&badOID, issuer.SubjectDER(), nil, public, &badKey, testDERLimits, nil); !errors.Is(err, ErrDER) {
 		t.Fatalf("OID not refused before key use: %v", err)
 	}
 	for name, change := range map[string]func(*x509.Certificate){
@@ -64,14 +64,14 @@ func TestFirstOverflowingOIDAndRefusalOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cert := *good
 			change(&cert)
-			if _, err := createCertificateWithIssuer(&cert, issuer.SubjectDER(), nil, public, &badKey, testDERLimits); !errors.Is(err, ErrDER) {
+			if _, err := createCertificateWithIssuer(&cert, issuer.SubjectDER(), nil, public, &badKey, testDERLimits, nil); !errors.Is(err, ErrDER) {
 				t.Fatalf("OID not refused before key use: %v", err)
 			}
 		})
 	}
 	badDate := *good
 	badDate.NotAfter = badDate.NotBefore.Add(-time.Second)
-	if _, err := createCertificateWithIssuer(&badDate, issuer.SubjectDER(), nil, public, &badKey, testDERLimits); !errors.Is(err, ErrDER) {
+	if _, err := createCertificateWithIssuer(&badDate, issuer.SubjectDER(), nil, public, &badKey, testDERLimits, nil); !errors.Is(err, ErrDER) {
 		t.Fatalf("date not refused before key use: %v", err)
 	}
 	ski, err := certificateSubjectKeyID(issuer, testDERLimits)

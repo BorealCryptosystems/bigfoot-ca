@@ -201,7 +201,7 @@ func TestSecondCommitFailureStopsBothListeners(t *testing.T) {
 	defer closePreparedCAListeners(prepared)
 	// Simulate an invalid second replacement after both listeners were prepared.
 	next.acmeSrv.RequireTLS = true
-	if err := instance.commitPreparedListeners(prepared); err == nil {
+	if err := instance.commitPreparedListeners(context.Background(), prepared); err == nil {
 		t.Fatal("invalid second commit reported success")
 	}
 	for _, address := range []string{apiListener.Addr().String(), acmeListener.Addr().String()} {
