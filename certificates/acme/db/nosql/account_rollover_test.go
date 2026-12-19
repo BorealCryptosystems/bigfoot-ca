@@ -25,6 +25,22 @@ type transactionMidwayFailure struct {
 	nosqlDB.DB
 }
 
+func (f *transactionBeforeCommitFailure) GetBounded(bucket, key []byte, limit int) ([]byte, error) {
+	return f.DB.(boundedPointGetter).GetBounded(bucket, key, limit)
+}
+
+func (f *transactionReportedAfterCommit) GetBounded(bucket, key []byte, limit int) ([]byte, error) {
+	return f.DB.(boundedPointGetter).GetBounded(bucket, key, limit)
+}
+
+func (f *transactionBeforeCommitFailure) ListPage(bucket, after []byte, limit, valueLimit int) ([]*database.Entry, error) {
+	return f.DB.(boundedStorePager).ListPage(bucket, after, limit, valueLimit)
+}
+
+func (f *transactionReportedAfterCommit) ListPage(bucket, after []byte, limit, valueLimit int) ([]*database.Entry, error) {
+	return f.DB.(boundedStorePager).ListPage(bucket, after, limit, valueLimit)
+}
+
 func (f *transactionBeforeCommitFailure) Update(_ *database.Tx) error {
 	return errors.New("injected failure before transaction commit")
 }

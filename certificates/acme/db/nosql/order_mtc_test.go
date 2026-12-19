@@ -21,7 +21,51 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
+
+func newMTCOrderTestDB(t *testing.T, store nosql.DB) (*DB, error) {
+	t.Helper()
+	db, err := newMigratedACMEStore(t, store)
+	if err != nil {
+		return nil, err
+	}
+	account, err := json.Marshal(dbAccount{
+		ID: "account", ProvisionerID: "provisioner", Status: acme.StatusValid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := db.db.Set(accountTable, []byte("account"), account); err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+func prepareMTCOrder(t testing.TB, db *DB, status acme.Status) *acme.Order {
+	t.Helper()
+	authorizationID, err := randID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	authorization, err := json.Marshal(dbAuthz{
+		ID: authorizationID, AccountID: "account", Status: acme.StatusValid,
+		ExpiresAt: expires,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.db.Set(authzTable, []byte(authorizationID), authorization); err != nil {
+		t.Fatal(err)
+	}
+	return &acme.Order{
+		AccountID: "account", ProvisionerID: "provisioner",
+		Status: status, ExpiresAt: expires,
+		Identifiers:      []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
+		AuthorizationIDs: []string{authorizationID},
+	}
+}
 
 func TestReserveMTCOrderRealStore(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
@@ -35,18 +79,13 @@ func TestReserveMTCOrderRealStore(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
 			newOrder := func() *acme.Order {
-				o := &acme.Order{
-					AccountID:     "account",
-					ProvisionerID: "provisioner",
-					Status:        acme.StatusReady,
-					ExpiresAt:     time.Now().Add(time.Hour),
-				}
+				o := prepareMTCOrder(t, db, acme.StatusReady)
 				if err := db.CreateOrder(ctx, o); err != nil {
 					t.Fatal(err)
 				}
@@ -70,7 +109,7 @@ func TestReserveMTCOrderRealStore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if reserved.Status != acme.StatusReady || reserved.MTC == nil || *reserved.MTC != binding {
+			if reserved.Status != acme.StatusProcessing || reserved.MTC == nil || *reserved.MTC != binding {
 				t.Fatalf("incorrect reservation: status=%q binding=%v", reserved.Status, reserved.MTC)
 			}
 			if _, err := db.MarkMTCOrderProcessing(ctx, order.ID, "wrong", "provisioner", binding); err == nil {
@@ -104,8 +143,8 @@ func TestReserveMTCOrderRealStore(t *testing.T) {
 			if _, err := db.ReserveMTCOrder(ctx, readyRetry.ID, "account", "provisioner", binding); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.ReserveMTCOrder(ctx, readyRetry.ID, "account", "provisioner", binding); err != nil {
-				t.Fatalf("same ready reservation was not idempotent: %v", err)
+			if _, err := db.ReserveMTCOrder(ctx, readyRetry.ID, "account", "provisioner", binding); err == nil {
+				t.Fatal("processing order acquired a second reservation")
 			}
 			different := binding
 			different.CSRHash = sha256.Sum256([]byte("other csr"))
@@ -168,7 +207,7 @@ func TestReserveMTCOrderRealStore(t *testing.T) {
 	}
 }
 
-func TestProcessingMTCOrderExpiresInRealStore(t *testing.T) {
+func TestExpiredProcessingMTCOrderPreservesReconciliation(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			store, err := nosql.New(driver, filepath.Join(t.TempDir(), "order.db"))
@@ -176,15 +215,12 @@ func TestProcessingMTCOrderExpiresInRealStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			order := &acme.Order{
-				AccountID: "account", ProvisionerID: "provisioner",
-				Status: acme.StatusReady, ExpiresAt: time.Now().Add(time.Hour),
-			}
+			order := prepareMTCOrder(t, db, acme.StatusReady)
 			if err := db.CreateOrder(ctx, order); err != nil {
 				t.Fatal(err)
 			}
@@ -204,29 +240,53 @@ func TestProcessingMTCOrderExpiresInRealStore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			expired := old.clone()
-			expired.ExpiresAt = time.Now().Add(-time.Minute)
-			if err := db.save(ctx, order.ID, expired, old, "order", orderTable); err != nil {
+			var oldState orderStateV3
+			if err := json.Unmarshal(old.stateRaw, &oldState); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.CompleteMTCOrder(ctx, order.ID, "account",
-				"provisioner", binding, &acme.Certificate{
-					AccountID: "account", OrderID: order.ID,
-					Leaf: &x509.Certificate{Raw: []byte{1},
-						SerialNumber: big.NewInt(5)},
-				}); err == nil {
-				t.Fatal("expired order accepted an MTC certificate")
+			expired := old.clone()
+			expired.CreatedAt = time.Now().Add(-2 * time.Hour)
+			expired.ExpiresAt = time.Now().Add(-time.Minute)
+			records, err := encodeOrderV3(expired, oldState.Revision,
+				old.terminalAt, old.retainUntil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldIndexKey, err := accountOrderIndexKey(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newIndexKey, err := accountOrderIndexKey(expired)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index, err := encodeOrderIndexV3(orderIndexV3FromRecords(
+				orderV3Core(expired), records.stateData))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx := new(database.Tx)
+			tx.Set(orderCoreV3Table, []byte(order.ID), records.core)
+			tx.Set(orderStateV3Table, []byte(order.ID), records.state)
+			tx.Del(accountOrderPageV3Table, oldIndexKey)
+			tx.Set(accountOrderPageV3Table, newIndexKey, index)
+			if err := db.db.Update(tx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ReserveMTCOrder(ctx, order.ID,
+				"account", "provisioner", binding); err == nil {
+				t.Fatal("expired processing order acquired another intent")
 			}
 			got, err := db.GetOrder(ctx, order.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := got.UpdateStatus(ctx, db); err != nil ||
-				got.Status != acme.StatusInvalid {
+				got.Status != acme.StatusProcessing {
 				t.Fatalf("expired processing order: %v, %v", got, err)
 			}
 			stored, err := db.GetOrder(ctx, order.ID)
-			if err != nil || stored.Status != acme.StatusInvalid ||
+			if err != nil || stored.Status != acme.StatusProcessing ||
 				stored.MTC == nil || *stored.MTC != binding || stored.CertificateID != "" {
 				t.Fatalf("persisted expiry: %v, %v", stored, err)
 			}
@@ -242,18 +302,13 @@ func TestReserveMTCOrderSurvivesReopen(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				store.Close()
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			order := &acme.Order{
-				AccountID:     "account",
-				ProvisionerID: "provisioner",
-				Status:        acme.StatusReady,
-				ExpiresAt:     time.Now().Add(time.Hour),
-			}
+			order := prepareMTCOrder(t, db, acme.StatusReady)
 			binding := acme.MTCOrderBinding{
 				RequestID: sha256.Sum256([]byte("request")),
 				CSRHash:   sha256.Sum256([]byte("csr")),
@@ -278,7 +333,7 @@ func TestReserveMTCOrderSurvivesReopen(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			db, err = newMigratedACMEStore(t, store)
+			db, err = newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -286,7 +341,7 @@ func TestReserveMTCOrderSurvivesReopen(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Status != acme.StatusReady || got.MTC == nil || *got.MTC != binding {
+			if got.Status != acme.StatusProcessing || got.MTC == nil || *got.MTC != binding {
 				t.Fatalf("reservation changed after reopen: status=%q binding=%v", got.Status, got.MTC)
 			}
 			got, err = db.MarkMTCOrderProcessing(ctx, order.ID, "account", "provisioner", binding)
@@ -314,15 +369,12 @@ func TestCompleteMTCOrderRealStore(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			order := &acme.Order{
-				AccountID: "account", ProvisionerID: "provisioner",
-				Status: acme.StatusReady, ExpiresAt: time.Now().Add(time.Hour),
-			}
+			order := prepareMTCOrder(t, db, acme.StatusReady)
 			if err := db.CreateOrder(ctx, order); err != nil {
 				t.Fatal(err)
 			}
@@ -382,10 +434,7 @@ func TestCompleteMTCOrderRealStore(t *testing.T) {
 				&acme.Certificate{AccountID: "account", OrderID: order.ID, Leaf: &changed}); err == nil {
 				t.Fatal("same order accepted different DER")
 			}
-			secondOrder := &acme.Order{
-				AccountID: "account", ProvisionerID: "provisioner",
-				Status: acme.StatusReady, ExpiresAt: time.Now().Add(time.Hour),
-			}
+			secondOrder := prepareMTCOrder(t, db, acme.StatusReady)
 			if err := db.CreateOrder(ctx, secondOrder); err != nil {
 				t.Fatal(err)
 			}

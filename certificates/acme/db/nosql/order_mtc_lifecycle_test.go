@@ -25,10 +25,7 @@ func mtcLifecycleTestOrder(t testing.TB, db *DB) *acme.Order {
 			t.Fatal(err)
 		}
 	}
-	order := &acme.Order{
-		AccountID: "account", ProvisionerID: "provisioner",
-		Status: acme.StatusReady, ExpiresAt: time.Now().Add(time.Hour),
-	}
+	order := prepareMTCOrder(t, db, acme.StatusReady)
 	if err := db.CreateOrder(context.Background(), order); err != nil {
 		t.Fatal(err)
 	}
@@ -40,16 +37,16 @@ func mtcLifecycleTestBinding() (acme.MTCOrderBinding,
 ) {
 	csrHash := sha256.Sum256([]byte("CSR DER"))
 	return acme.MTCOrderBinding{
-			RequestID: sha256.Sum256([]byte("one order request")),
-			CSRHash:   csrHash,
-		}, acme.MTCLifecycleBinding{
-			Version:        1,
-			Operation:      "renew",
-			CAIdentity:     "oid/1.3.6.1.4.1.32473.1",
-			PreviousOrigin: "oid/1.3.6.1.4.1.32473.1.0.1",
-			PreviousIndex:  0,
-			CSRHash:        csrHash,
-		}
+		RequestID: sha256.Sum256([]byte("one order request")),
+		CSRHash:   csrHash,
+	}, acme.MTCLifecycleBinding{
+		Version:        1,
+		Operation:      "renew",
+		CAIdentity:     "oid/1.3.6.1.4.1.32473.1",
+		PreviousOrigin: "oid/1.3.6.1.4.1.32473.1.0.1",
+		PreviousIndex:  0,
+		CSRHash:        csrHash,
+	}
 }
 
 func mtcLifecycleTestJTI(seed byte) string {
@@ -69,14 +66,11 @@ func TestCreateOrderPreservesPendingWithoutOrderLockCycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
-			first := &acme.Order{
-				AccountID: "account", ProvisionerID: "provisioner",
-				Status: acme.StatusPending, ExpiresAt: time.Now().Add(time.Hour),
-			}
+			first := prepareMTCOrder(t, db, acme.StatusPending)
 			if err := db.CreateOrder(context.Background(), first); err != nil {
 				t.Fatal(err)
 			}
@@ -105,22 +99,26 @@ func TestGetOrderRejectsCorruptLifecycleBinding(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
 			order := mtcLifecycleTestOrder(t, db)
-			persisted, err := db.getDBOrder(context.Background(), order.ID)
+			stateRaw, err := store.Get(orderStateV3Table, []byte(order.ID))
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, lifecycle := mtcLifecycleTestBinding()
-			persisted.MTCLifecycle = &lifecycle
-			encoded, err := json.Marshal(persisted)
+			var state orderStateV3
+			if err := json.Unmarshal(stateRaw, &state); err != nil {
+				t.Fatal(err)
+			}
+			unexpected := sha256.Sum256([]byte("unbound lifecycle"))
+			state.LifecycleHash = &unexpected
+			encoded, err := json.Marshal(state)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Set(orderTable, []byte(order.ID), encoded); err != nil {
+			if err := store.Set(orderStateV3Table, []byte(order.ID), encoded); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := db.GetOrder(context.Background(), order.ID); err == nil {
@@ -139,7 +137,7 @@ func TestReserveMTCLifecycleOrderAtomicAndPersistent(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,11 +172,11 @@ func TestReserveMTCLifecycleOrderAtomicAndPersistent(t *testing.T) {
 				*reserved.MTCLifecycle != lifecycle {
 				t.Fatalf("atomic lifecycle reservation: %v, %v", reserved, err)
 			}
-			if _, err := reserve(mtcLifecycleTestJTI(1), lifecycle); err != nil {
-				t.Fatalf("same proof cannot retry: %v", err)
+			if _, err := reserve(mtcLifecycleTestJTI(1), lifecycle); err == nil {
+				t.Fatal("reserved proof authorized a second effect")
 			}
-			if _, err := reserve(mtcLifecycleTestJTI(2), lifecycle); err != nil {
-				t.Fatalf("new proof cannot retry same intent: %v", err)
+			if _, err := reserve(mtcLifecycleTestJTI(2), lifecycle); err == nil {
+				t.Fatal("new proof authorized a second effect")
 			}
 			changed := lifecycle
 			changed.Operation = "rekey"
@@ -207,7 +205,7 @@ func TestReserveMTCLifecycleOrderAtomicAndPersistent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			db, err = newMigratedACMEStore(t, store)
+			db, err = newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,8 +220,8 @@ func TestReserveMTCLifecycleOrderAtomicAndPersistent(t *testing.T) {
 			}
 			if _, err := db.ReserveMTCLifecycleOrder(ctx, order.ID,
 				"account", "provisioner", binding, lifecycle,
-				mtcLifecycleTestJTI(1), expires); err != nil {
-				t.Fatalf("durable proof identifier lost: %v", err)
+				mtcLifecycleTestJTI(1), expires); err == nil {
+				t.Fatal("restart authorized a second effect")
 			}
 		})
 	}
@@ -238,7 +236,7 @@ func TestMTCLifecycleReplayCapacityPrunesExpiredRows(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,8 +276,8 @@ func TestMTCLifecycleReplayCapacityPrunesExpiredRows(t *testing.T) {
 			}
 			if _, err := db.ReserveMTCLifecycleOrder(ctx, first.ID,
 				"account", "provisioner", binding, lifecycle,
-				mtcLifecycleTestJTI(1), expiry); err != nil {
-				t.Fatalf("same proof was not idempotent at capacity: %v", err)
+				mtcLifecycleTestJTI(1), expiry); err == nil {
+				t.Fatal("reserved proof authorized a second effect at capacity")
 			}
 			rows, err := store.List(mtcLifecycleReplayTable)
 			if err != nil || len(rows) != 1 {
@@ -325,7 +323,7 @@ func TestMTCLifecycleReplayLimitReconcilesExpiredRowsAfterRestart(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -349,7 +347,7 @@ func TestMTCLifecycleReplayLimitReconcilesExpiredRowsAfterRestart(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err = newMigratedACMEStore(t, store)
+			db, err = newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -392,7 +390,7 @@ func TestReserveMTCLifecycleOrderConcurrent(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -413,13 +411,17 @@ func TestReserveMTCLifecycleOrderConcurrent(t *testing.T) {
 			}
 			wg.Wait()
 			close(outcomes)
+			successes := 0
 			for err := range outcomes {
-				if err != nil {
-					t.Fatal(err)
+				if err == nil {
+					successes++
 				}
 			}
+			if successes != 1 {
+				t.Fatalf("one order acquired %d lifecycle intents", successes)
+			}
 			entries, err := store.List(mtcLifecycleReplayTable)
-			if err != nil || len(entries) != 16 {
+			if err != nil || len(entries) != 1 {
 				t.Fatalf("concurrent replay rows: %d, %v", len(entries), err)
 			}
 		})
@@ -435,7 +437,7 @@ func TestReserveMTCLifecycleOrderTransactionFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			db, err := newMigratedACMEStore(t, store)
+			db, err := newMTCOrderTestDB(t, store)
 			if err != nil {
 				t.Fatal(err)
 			}
