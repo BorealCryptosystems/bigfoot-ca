@@ -3,7 +3,7 @@
 
 //go:build go1.27
 
-package transport
+package transport_test
 
 import (
 	"bufio"
@@ -28,6 +28,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
+	. "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -198,7 +199,7 @@ func TestWorkerAcrossIndependentProcessesAndMirrorRestart(t *testing.T) {
 	dir := t.TempDir()
 	origin := "oid/1.3.6.1.4.1.32473.1.0.0"
 	caName := "oid/1.3.6.1.4.1.32473.1"
-	pool, serverCert, guardCert, mirrorCert := testTLS(t)
+	pool, serverCert, guardCert, mirrorCert := TLSFixture(t)
 	serverKey, err := x509.MarshalPKCS8PrivateKey(serverCert.PrivateKey)
 	if err != nil {
 		t.Fatal(err)

@@ -3,7 +3,7 @@
 
 //go:build go1.27
 
-package transport
+package transport_test
 
 import (
 	"context"
@@ -28,6 +28,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
+	. "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -40,7 +41,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	dir := t.TempDir()
 	origin := "oid/1.3.6.1.4.1.32473.1.0.1"
 	caName := "oid/1.3.6.1.4.1.32473.1"
-	pool, serverCert, guardCert, mirrorCert := testTLS(t)
+	pool, serverCert, guardCert, mirrorCert := TLSFixture(t)
 	guardStore, err := guard.Open(filepath.Join(dir, "guard.db"), origin, 4)
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +312,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	}
 	badMirror := mirrorClient
 	badMirror.RPC = newRPC(guardCert)
-	if _, _, err := (PrivateDistribution{
+	if err := SignedCheckpointFixture(context.Background(), PrivateDistribution{
 		Journal: journal, View: view, Mirror: badMirror,
 		CAID: caID, MirrorID: []byte{0x81, 0xfd, 0x59, 2},
 		LogNumber: 1, CAPublic: caSigner.Public(),
@@ -320,7 +321,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 			MaxResponseBytes: 64 << 10, MaxConcurrent: 2,
 			MaxActiveLandmarks: 8,
 		},
-	}).signedCheckpoint(context.Background()); err == nil {
+	}); err == nil {
 		t.Fatal("CA-owned distribution accepted an unauthorized mirror response")
 	}
 	rpc, err := NewClient(readServer.URL, &tls.Config{
@@ -389,12 +390,12 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 			landmarkNumber, landmarkExpiry, err)
 	}
 	wrongNumber := trusted
-	wrongNumber.landmarkNumber++
+	wrongNumber = MismatchedLandmarkFixture(wrongNumber)
 	if _, _, err := wrongNumber.Landmark(); err == nil {
 		t.Fatal("landmark metadata disagreed with verified subtree")
 	}
 	expiredPolicy := trusted
-	expiredPolicy.policyExpiry = time.Now().Add(-time.Second).Unix()
+	expiredPolicy = ExpiredPolicyFixture(expiredPolicy, time.Now().Add(-time.Second))
 	if _, _, err := expiredPolicy.Landmark(); err == nil {
 		t.Fatal("landmark metadata escaped expired policy")
 	}
@@ -413,7 +414,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 			t.Fatalf("past landmark fixture: %v", err)
 		}
 		expiredLandmark := trusted
-		expiredLandmark.tree = expiredTree
+		expiredLandmark = ReplacedTreeFixture(expiredLandmark, expiredTree)
 		if _, _, err := expiredLandmark.Landmark(); err == nil {
 			t.Fatalf("landmark at expiry %d was accepted", expiry)
 		}
@@ -515,7 +516,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	expired.Now = time.Unix(firstLandmark.Expires+1, 0)
 	expiryCheck := distributed
 	expiryCheck.MaxCheckpointAge = 24 * time.Hour
-	if _, _, err := expiryCheck.fetchTrustedSubtree(context.Background(),
+	if err := FetchTrustedSubtreeFixture(context.Background(), expiryCheck,
 		expired, 0); err == nil {
 		t.Fatal("expired first landmark replaced by a later landmark")
 	}
@@ -583,7 +584,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := revokedSubtree.Verify(secondDER); err == nil {
 		t.Fatal("revoked certificate accepted under updated policy")
 	}
-	rootDER, root, rootPrivate := testPKIXRoot(t, now)
+	rootDER, root, rootPrivate := PKIXRootFixture(t, now)
 	issuerName, err := certificate.IssuerName(caID)
 	if err != nil {
 		t.Fatal(err)
@@ -644,7 +645,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := pkixSubtree.Verify(secondDER); err != nil {
 		t.Fatalf("valid PKIX-distributed certificate: %v", err)
 	}
-	wrongRootDER, wrongRoot, _ := testPKIXRoot(t, now)
+	wrongRootDER, wrongRoot, _ := PKIXRootFixture(t, now)
 	wrongRootPolicy := pkixPolicy
 	wrongRootPolicy.Roots = x509.NewCertPool()
 	wrongRootPolicy.Roots.AddCert(wrongRoot)
@@ -664,30 +665,4 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := wrongRootSubtree.Verify(secondDER); err == nil {
 		t.Fatal("certificate accepted through unrelated PKIX root")
 	}
-}
-
-func testPKIXRoot(t *testing.T, now time.Time) ([]byte,
-	*x509.Certificate, ed25519.PrivateKey,
-) {
-	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(100),
-		NotBefore:    now.Add(-time.Hour), NotAfter: now.Add(2 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true, IsCA: true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template,
-		template, public, private)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return der, cert, private
 }
