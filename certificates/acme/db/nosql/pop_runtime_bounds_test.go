@@ -55,7 +55,7 @@ func TestPoPRuntimeReadsRejectOversizedRecords(t *testing.T) {
 func TestPoPRuntimeReadsAvoidUnboundedGet(t *testing.T) {
 	db := newEABAccountTestDB(t)
 	trace, err := json.Marshal(popTrace{
-		Version: 2, Phase: popTraceReserved, OrderID: "order",
+		Version: 3, Phase: popTraceReserved, OrderID: "order",
 		AccountID: "account", ProvisionerID: "provisioner",
 		FinalizerID: "finalizer", UpdatedAt: time.Now().UTC(),
 	})
@@ -89,7 +89,7 @@ func TestPoPRuntimeResourceReadersRejectOversizedRecords(t *testing.T) {
 		size  int
 		read  func() error
 	}{
-		{orderTable, 33, func() error {
+		{orderCoreV3Table, 33, func() error {
 			_, err := db.getPoPDBOrder(nil, "record")
 			return err
 		}},
@@ -132,18 +132,18 @@ func TestSQLProcessingPoPOrderSkipsClassicIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	order := dbOrder{
-		ID: "pop-order", AccountID: "account", Status: acme.StatusProcessing,
+		ID: "pop-order", AccountID: "account", ProvisionerID: "provisioner",
+		Status: acme.StatusProcessing, CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
 		PoP: &acme.PoPOrderBinding{
 			SubjectSPKI: spki, Profile: mlkem.MLKEM512,
 			ProvisionerName: "provisioner",
 			OrderPayload:    sha256.Sum256([]byte("payload")),
 		},
 	}
-	encoded, err := json.Marshal(order)
+	putIndexedOrder(t, db, &order)
+	encoded, err := db.db.Get(orderCoreV3Table, []byte(order.ID))
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.db.Set(orderTable, []byte(order.ID), encoded); err != nil {
 		t.Fatal(err)
 	}
 	db.sqlShared = true
@@ -161,15 +161,11 @@ func TestSQLProcessingPoPOrderSkipsClassicIntent(t *testing.T) {
 		t.Fatalf("PoP order at size bound: %v", err)
 	}
 	classic := dbOrder{
-		ID: "classic-order", AccountID: "account", Status: acme.StatusProcessing,
+		ID: "classic-order", AccountID: "account", ProvisionerID: "provisioner",
+		Status: acme.StatusProcessing, CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
 	}
-	encoded, err = json.Marshal(classic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.db.Set(orderTable, []byte(classic.ID), encoded); err != nil {
-		t.Fatal(err)
-	}
+	putIndexedOrder(t, db, &classic)
 	if _, err := db.GetOrder(context.Background(), classic.ID); err == nil {
 		t.Fatal("classic processing order bypassed intent check")
 	}
@@ -200,7 +196,7 @@ func TestPoPRuntimeReadersRejectExcessiveLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.db.Set(orderTable, []byte(order.ID), encoded); err != nil {
+	if err := db.db.Set(orderCoreV3Table, []byte(order.ID), encoded); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.getPoPDBOrder(nil, order.ID); err == nil {
@@ -228,7 +224,7 @@ func TestPoPRuntimeReadersRejectForeignRecordIdentity(t *testing.T) {
 		value any
 		read  func() error
 	}{
-		{orderTable, dbOrder{ID: "foreign"}, func() error {
+		{orderCoreV3Table, dbOrder{ID: "foreign"}, func() error {
 			_, err := db.getPoPDBOrder(nil, "record")
 			return err
 		}},
