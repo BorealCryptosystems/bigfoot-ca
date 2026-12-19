@@ -44,8 +44,9 @@ func TestK04PoPMaintenanceAndClassicAtCapacity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			publicKey := accountKey.Public()
 			account := &acme.Account{
-				Key: accountKey, Status: acme.StatusValid,
+				Key: &publicKey, Status: acme.StatusValid,
 				ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 			}
 			if err := db.CreateAccount(context.Background(), account); err != nil {
@@ -77,8 +78,9 @@ func TestK04PoPMaintenanceAndClassicAtCapacity(t *testing.T) {
 				firstChallenge.ID, verifier)
 			classic := &acme.Order{
 				AccountID: account.ID, ProvisionerID: "provisioner",
-				Status:    acme.StatusPending,
-				ExpiresAt: now.Add(time.Hour),
+				Status:      acme.StatusPending,
+				ExpiresAt:   now.Add(time.Hour),
+				Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 			}
 			if err := db.CreateOrder(context.Background(), classic); err != nil {
 				t.Fatalf("PoP saturation blocked a classic order: %v", err)
@@ -175,8 +177,9 @@ func TestK04PoPMaintenanceAndClassicAtCapacity(t *testing.T) {
 			}
 			classicAfter := &acme.Order{
 				AccountID: account.ID, ProvisionerID: "provisioner",
-				Status:    acme.StatusPending,
-				ExpiresAt: now.Add(time.Hour),
+				Status:      acme.StatusPending,
+				ExpiresAt:   now.Add(time.Hour),
+				Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 			}
 			if err := db.CreateOrder(context.Background(), classicAfter); err != nil {
 				t.Fatalf("corrupt PoP state blocked classic order: %v", err)
@@ -209,8 +212,9 @@ func TestK04PoPSweepBatchWrapsWithoutEviction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			publicKey := accountKey.Public()
 			account := &acme.Account{
-				Key: accountKey, Status: acme.StatusValid,
+				Key: &publicKey, Status: acme.StatusValid,
 				ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 			}
 			if err := database.CreateAccount(context.Background(), account); err != nil {

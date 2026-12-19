@@ -43,8 +43,9 @@ func TestK04PoPExpiryAndIdentifierResultConcurrent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			publicKey := accountKey.Public()
 			account := &acme.Account{
-				Key: accountKey, Status: acme.StatusValid,
+				Key: &publicKey, Status: acme.StatusValid,
 				ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 			}
 			if err := db.CreateAccount(context.Background(), account); err != nil {
