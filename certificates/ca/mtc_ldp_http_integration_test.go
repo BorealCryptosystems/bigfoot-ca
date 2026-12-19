@@ -5,6 +5,9 @@ package ca
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,8 +19,10 @@ import (
 )
 
 // The calling integration test has a real published journal, guard, mirror,
-// checkpoint view and landmark. The handler is exercised without a test server.
-func exerciseRealMTCLDP(t *testing.T, ca *CA) {
+// checkpoint view and landmark. HTTPS uses its existing test CA identity.
+func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
+	serverIdentity tls.Certificate,
+) {
 	t.Helper()
 	if ca == nil || ca.mtc == nil || ca.mtc.runtime == nil {
 		t.Fatal("MTC runtime is unavailable")
@@ -50,17 +55,36 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA) {
 	if err := public.Promote(context.Background()); err != nil {
 		t.Fatalf("promote real MTC checkpoint for LDP: %v", err)
 	}
-	handler := public.Handler()
-	request := httptest.NewRequest(http.MethodGet,
-		"https://ca.example.test/1/ldp?st=0&ed=1", nil)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK ||
-		response.Header().Get("Content-Type") != "application/octet-stream" {
-		t.Fatalf("real LDP response: %d, %s", response.Code,
-			response.Body.String())
+	server := httptest.NewUnstartedServer(public.Handler())
+	server.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{serverIdentity},
 	}
-	parsed, err := ldp.ParseResponse(response.Body.Bytes(), ldp.Limits{
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(tlsRoot)
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS13,
+			RootCAs:    roots,
+		}},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	response, err := client.Get(server.URL + "/1/ldp?st=0&ed=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, readErr := io.ReadAll(io.LimitReader(response.Body, 64<<10+1))
+	closeErr := response.Body.Close()
+	if readErr != nil || closeErr != nil || len(encoded) > 64<<10 ||
+		response.StatusCode != http.StatusOK ||
+		response.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("real HTTPS LDP response: status=%d, size=%d, read=%v, close=%v",
+			response.StatusCode, len(encoded), readErr, closeErr)
+	}
+	parsed, err := ldp.ParseResponse(encoded, ldp.Limits{
 		MaxResponseBytes:   64 << 10,
 		MaxLandmarkBytes:   64 << 10,
 		MaxCheckpointBytes: 64 << 10,
@@ -84,13 +108,16 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA) {
 		"st=0&st=0&ed=1", "st=00&ed=1", "st=1&ed=0",
 		"st=0&ed=1&other=1",
 	} {
-		request := httptest.NewRequest(http.MethodGet,
-			"https://ca.example.test/1/ldp?"+query, nil)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusBadRequest {
+		response, err := client.Get(server.URL + "/1/ldp?" + query)
+		if err != nil {
+			t.Fatalf("invalid LDP query %q could not reach HTTPS server: %v", query, err)
+		}
+		if err := response.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusBadRequest {
 			t.Fatalf("invalid LDP query %q returned %d", query,
-				response.Code)
+				response.StatusCode)
 		}
 	}
 }

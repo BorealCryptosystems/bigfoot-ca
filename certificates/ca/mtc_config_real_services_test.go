@@ -649,7 +649,7 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 		relative); err != nil {
 		t.Fatalf("distributed relative lifecycle trust: %v", err)
 	}
-	exerciseRealMTCLDP(t, ca)
+	exerciseRealMTCLDP(t, ca, root, serverIdentity)
 	workerResult := make(chan error, 1)
 	go func() { workerResult <- ca.mtc.run(context.Background()) }()
 	mainResult := make(chan error, 1)
