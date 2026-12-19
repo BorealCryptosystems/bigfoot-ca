@@ -31,7 +31,7 @@ func (store *slhAfterWriteFailure) Update(tx *database.Tx) error {
 		operations = append(operations, operation)
 		if operation.Cmd == database.Set {
 			operations = append(operations, &database.TxEntry{
-				Bucket: orderTable,
+				Bucket: orderCoreV3Table,
 				Key:    []byte("absent-rollback-check"),
 				Value:  []byte("must-exist"),
 				Cmd:    database.CmpOrRollback,
@@ -84,12 +84,14 @@ func TestReserveSLHFinalizationRealStore(t *testing.T) {
 				authorizationID := "authz-" + strconv.Itoa(nextAuthorization)
 				seed(authzTable, authorizationID, dbAuthz{
 					ID: authorizationID, AccountID: "account",
+					Identifier: acme.Identifier{Type: acme.DNS, Value: "example.test"},
 					Status: acme.StatusValid, ExpiresAt: time.Now().Add(time.Hour),
 				})
 				order := &acme.Order{
 					AccountID: "account", ProvisionerID: "provisioner",
 					Status:           acme.StatusReady,
 					ExpiresAt:        time.Now().Add(time.Hour),
+					Identifiers:      []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 					AuthorizationIDs: []string{authorizationID},
 				}
 				if err := db.CreateOrder(ctx, order); err != nil {
