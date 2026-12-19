@@ -12,13 +12,34 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/smallstep/nosql/database"
 )
 
-func TestConfiguredMTCAuthorityRoleWire(t *testing.T) {
+func configuredMTCRoleTestConfig(t *testing.T) *config.Config {
+	t.Helper()
+	caKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := staticMTCRoleConfig()
 	cfg.MTC.CAID = []byte{1}
+	cfg.MTC.MirrorID = []byte{2}
 	cfg.MTC.LogNumber = 1
+	cfg.MTC.CAPublic = caKey.Public().(*mldsa.PublicKey).Bytes()
+	cfg.MTC.MirrorPublic = mirrorKey.Public().(*mldsa.PublicKey).Bytes()
+	cfg.MTC.ViewStore = &db.Config{
+		Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "view.db"),
+	}
+	return cfg
+}
+
+func TestConfiguredMTCAuthorityRoleWire(t *testing.T) {
+	cfg := configuredMTCRoleTestConfig(t)
 	record, err := configuredAuthorityRole(cfg, &options{})
 	if err != nil {
 		t.Fatal(err)
@@ -32,10 +53,8 @@ func TestConfiguredMTCAuthorityRoleWire(t *testing.T) {
 	}
 }
 
-func TestMTCLeaseIdentityStableAcrossRoleMigration(t *testing.T) {
-	cfg := staticMTCRoleConfig()
-	cfg.MTC.CAID = []byte{1}
-	cfg.MTC.LogNumber = 1
+func TestMTCLeaseIdentityBindsCurrentRole(t *testing.T) {
+	cfg := configuredMTCRoleTestConfig(t)
 	role, err := configuredAuthorityRole(cfg, &options{})
 	if err != nil {
 		t.Fatal(err)
@@ -44,10 +63,10 @@ func TestMTCLeaseIdentityStableAcrossRoleMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	role.Version = 1
-	oldLease, err := json.Marshal(role)
-	if err != nil || !bytes.Equal(newLease, oldLease) {
-		t.Fatalf("MTC SQL lease identity changed with schema version: %v", err)
+	role.Version = 3
+	wantLease, err := json.Marshal(role)
+	if err != nil || !bytes.Equal(newLease, wantLease) {
+		t.Fatalf("MTC SQL lease identity differs from current role: %v", err)
 	}
 }
 
@@ -68,21 +87,19 @@ func TestNewLocalAuthorityRole(t *testing.T) {
 	}
 	value, err := store.Get(authorityRoleTable, authorityRoleKey)
 	if err != nil || !bytes.Contains(value, []byte(`"role":"classic"`)) ||
-		!bytes.Contains(value, []byte(`"version":2`)) {
+		!bytes.Contains(value, []byte(`"version":3`)) {
 		t.Fatalf("new classic role not recorded: %v", err)
 	}
-	marker, err := store.Get([]byte("acme_account_order_meta_v1"),
+	marker, err := store.Get([]byte("acme_order_schema_v3"),
 		[]byte("complete"))
-	if err != nil || string(marker) != "v1" {
+	if err != nil || string(marker) != "v3" {
 		t.Fatalf("new authority has no account order marker: %q, %v", marker, err)
 	}
 	if err := ensureAuthorityRole(store, configuration, &options{}); err != nil {
 		t.Fatalf("same role rejected: %v", err)
 	}
-	mtc := staticMTCRoleConfig()
+	mtc := configuredMTCRoleTestConfig(t)
 	mtc.DB = configuration.DB
-	mtc.MTC.CAID = []byte{1}
-	mtc.MTC.LogNumber = 1
 	if err := ensureAuthorityRole(store, mtc, &options{}); err == nil ||
 		!strings.Contains(err.Error(), "durable role") {
 		t.Fatalf("role inversion accepted: %v", err)
@@ -98,9 +115,7 @@ func TestLegacyRoleRefusesNewRuntimeForBothRoles(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			var cfg *config.Config
 			if role == "mtc" {
-				cfg = staticMTCRoleConfig()
-				cfg.MTC.CAID = []byte{1}
-				cfg.MTC.LogNumber = 1
+				cfg = configuredMTCRoleTestConfig(t)
 			} else {
 				cfg = &config.Config{}
 			}
@@ -153,7 +168,7 @@ func TestUnmarkedOccupiedLocalAuthorityRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := ensureAuthorityRole(store, configuration, &options{}); err == nil ||
-		!strings.Contains(err.Error(), "unmarked authority store") {
+		!strings.Contains(err.Error(), "local store contains unexpected data or tables") {
 		t.Fatalf("occupied unmarked authority accepted: %v", err)
 	}
 	_, err = store.Get(authorityRoleTable, authorityRoleKey)

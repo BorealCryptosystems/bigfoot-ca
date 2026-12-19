@@ -216,8 +216,13 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Set([]byte("acme_account_order_meta_v1"),
-		[]byte("complete"), []byte("v1")); err != nil {
+	roleTable := []byte("test_authority_role")
+	if err := store.CreateTable(roleTable); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InitializeEmptyOrdersV3(context.Background(),
+		acmeNoSQL.OrderV3Limits{}, roleTable, []byte("role"),
+		[]byte("mtc")); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetMTCLifecycleReplayLimit(64); err != nil {
@@ -250,13 +255,31 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	order := &acme.Order{
-		AccountID: account.ID, ProvisionerID: provider.GetID(),
-		Status: acme.StatusReady, ExpiresAt: time.Now().Add(time.Hour),
+	createValidAuthorization := func(expiresAt time.Time) string {
+		identifier := acme.Identifier{Type: acme.DNS, Value: "example.test"}
+		authorization := &acme.Authorization{
+			AccountID: account.ID, Identifier: identifier,
+			Status: acme.StatusValid, ExpiresAt: expiresAt,
+		}
+		if err := db.CreateAuthorization(ctx, authorization); err != nil {
+			t.Fatal(err)
+		}
+		return authorization.ID
 	}
-	if err := db.CreateOrder(ctx, order); err != nil {
-		t.Fatal(err)
+	createReadyOrder := func(expiresAt time.Time) *acme.Order {
+		identifier := acme.Identifier{Type: acme.DNS, Value: "example.test"}
+		order := &acme.Order{
+			AccountID: account.ID, ProvisionerID: provider.GetID(),
+			Status: acme.StatusReady, ExpiresAt: expiresAt,
+			Identifiers:      []acme.Identifier{identifier},
+			AuthorizationIDs: []string{createValidAuthorization(expiresAt)},
+		}
+		if err := db.CreateOrder(ctx, order); err != nil {
+			t.Fatal(err)
+		}
+		return order
 	}
+	order := createReadyOrder(time.Now().Add(time.Hour))
 	binding := acme.MTCOrderBinding{
 		RequestID: sha256.Sum256([]byte("request")),
 		CSRHash:   sha256.Sum256(csr.Raw),
@@ -282,7 +305,8 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		t.Fatalf("unsubmitted reservation: %d, %v", examined, err)
 	}
 	ready, err := db.GetOrder(ctx, order.ID)
-	if err != nil || ready.Status != acme.StatusReady {
+	if err != nil || ready.Status != acme.StatusProcessing ||
+		ready.CertificateID != "" {
 		t.Fatalf("unsubmitted order changed: %v, %v", ready, err)
 	}
 	options, err := provider.AuthorizeSign(ctx, "")
@@ -342,13 +366,7 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifecycleOrder := &acme.Order{
-		AccountID: account.ID, ProvisionerID: provider.GetID(),
-		Status: acme.StatusReady, ExpiresAt: time.Now().Add(time.Hour),
-	}
-	if err := db.CreateOrder(ctx, lifecycleOrder); err != nil {
-		t.Fatal(err)
-	}
+	lifecycleOrder := createReadyOrder(time.Now().Add(time.Hour))
 	csrHash := sha256.Sum256(csr.Raw)
 	lifecycleBinding := acme.MTCOrderBinding{
 		RequestID: sha256.Sum256([]byte("lifecycle bypass check")),
@@ -468,13 +486,7 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		issued.Leaf.RawTBSCertificate) {
 		t.Fatalf("landmark alternate changed issuance content: %v", err)
 	}
-	expired := &acme.Order{
-		AccountID: account.ID, ProvisionerID: provider.GetID(),
-		Status: acme.StatusReady, ExpiresAt: time.Now().Add(time.Second),
-	}
-	if err := db.CreateOrder(ctx, expired); err != nil {
-		t.Fatal(err)
-	}
+	expired := createReadyOrder(time.Now().Add(time.Second))
 	expiredBinding := acme.MTCOrderBinding{
 		RequestID: sha256.Sum256([]byte("expired reservation")),
 		CSRHash:   sha256.Sum256(csr.Raw),
@@ -498,15 +510,16 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if examined, err := expiredService.Step(ctx); err != nil || examined != 1 {
-		t.Fatalf("expire unsubmitted reservation: %d, %v", examined, err)
+		t.Fatalf("reconcile expired reservation: %d, %v", examined, err)
 	}
 	expiredOrder, err := db.GetOrder(ctx, expired.ID)
-	if err != nil || expiredOrder.Status != acme.StatusInvalid {
+	if err != nil || expiredOrder.Status != acme.StatusProcessing ||
+		expiredOrder.CertificateID != "" {
 		t.Fatalf("expired order state: %v, %v", expiredOrder, err)
 	}
 	refs, err := engine.ACMEOrdersAfter([32]byte{}, 2)
-	if err != nil || len(refs) != 0 {
-		t.Fatalf("expired reference still consumes capacity: %v, %v", refs, err)
+	if err != nil || len(refs) != 1 || refs[0].OrderID != expired.ID {
+		t.Fatalf("uncertain expired reference was not retained: %v, %v", refs, err)
 	}
 	foreign := ref
 	foreign.RequestID = sha256.Sum256([]byte("other request"))
@@ -693,8 +706,9 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		AccountID: account.ID, ProvisionerID: provider.GetID(),
 		Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 		Status:      acme.StatusReady, ExpiresAt: time.Now().Add(time.Hour),
-		NotBefore: time.Now().Add(-time.Minute),
-		NotAfter:  time.Now().Add(time.Hour),
+		NotBefore:        time.Now().Add(-time.Minute),
+		NotAfter:         time.Now().Add(time.Hour),
+		AuthorizationIDs: []string{createValidAuthorization(time.Now().Add(time.Hour))},
 	}
 	if err := db.CreateOrder(ctx, networkOrder); err != nil {
 		t.Fatal(err)
@@ -979,8 +993,9 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		AccountID: account.ID, ProvisionerID: provider.GetID(),
 		Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 		Status:      acme.StatusReady, ExpiresAt: cycleNow.Add(time.Hour),
-		NotBefore: cycleNow.Add(-time.Minute),
-		NotAfter:  cycleNow.Add(time.Hour),
+		NotBefore:        cycleNow.Add(-time.Minute),
+		NotAfter:         cycleNow.Add(time.Hour),
+		AuthorizationIDs: []string{createValidAuthorization(cycleNow.Add(time.Hour))},
 	}
 	if err := db.CreateOrder(ctx, cycleOrder); err != nil {
 		t.Fatal(err)
