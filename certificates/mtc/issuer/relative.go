@@ -84,6 +84,10 @@ func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	expiry, err := certificate.EntryExpiry(entry)
+	if err != nil || expiry > landmark.Expires {
+		return nil, ErrInvalid
+	}
 	expected, err := certificate.EntryFromTBS(tbs, nil)
 	if err != nil || !bytes.Equal(expected, entry) {
 		return nil, ErrInvalid

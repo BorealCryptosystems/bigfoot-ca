@@ -140,7 +140,8 @@ func verifyLandmarkRelative(der []byte, trust Trust,
 	}
 	parsed, err := parse(der, trust.Limits)
 	if err != nil || parsed.LogNumber != trust.LogNumber ||
-		parsed.Proof.Subtree != subtree.interval {
+		parsed.Proof.Subtree != subtree.interval ||
+		parsed.Certificate.NotAfter.After(time.Unix(subtree.expires, 0)) {
 		return nil, ErrCertificate
 	}
 	if err := verifyCertificateBasics(parsed, trust, allowExpiredLeaf); err != nil {
