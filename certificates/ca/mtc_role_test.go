@@ -236,15 +236,17 @@ func TestClassicReloadRefusesMTCConfiguration(t *testing.T) {
 	}
 	second := &provisioner.Duration{Duration: time.Second}
 	cfg.MTC = &config.MTCConfig{
-		ProvisionerID:    "acme/mtc-test",
-		CAID:             []byte{1},
-		MirrorID:         []byte{2},
-		LogNumber:        1,
-		CAPublic:         caSigner.Public().(*mldsa.PublicKey).Bytes(),
-		MirrorPublic:     mirrorSigner.Public().(*mldsa.PublicKey).Bytes(),
-		SigningKey:       filepath.Join(dir, "unused-signing-key"),
-		JournalPath:      filepath.Join(dir, "unused-journal"),
-		ViewPath:         filepath.Join(dir, "unused-view"),
+		ProvisionerID: "acme/mtc-test",
+		CAID:          []byte{1},
+		MirrorID:      []byte{2},
+		LogNumber:     1,
+		CAPublic:      caSigner.Public().(*mldsa.PublicKey).Bytes(),
+		MirrorPublic:  mirrorSigner.Public().(*mldsa.PublicKey).Bytes(),
+		SigningKey:    filepath.Join(dir, "unused-signing-key"),
+		ViewStore: &db.Config{
+			Type:       "bbolt",
+			DataSource: filepath.Join(dir, "unused-view.db"),
+		},
 		GuardURL:         "https://localhost:1",
 		MirrorURL:        "https://localhost:2",
 		TransportRoot:    filepath.Join(dir, "unused-transport-root"),
