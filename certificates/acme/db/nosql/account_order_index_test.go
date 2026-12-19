@@ -4,8 +4,10 @@
 package nosql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 func TestCreateOrderPublishesIndexesAtomically(t *testing.T) {
@@ -21,6 +24,7 @@ func TestCreateOrderPublishesIndexesAtomically(t *testing.T) {
 	first := &acme.Order{
 		AccountID: "account", ProvisionerID: "acme/test",
 		Status: acme.StatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		Identifiers:      []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 		AuthorizationIDs: []string{"shared-authz"},
 	}
 	if err := db.CreateOrder(ctx, first); err != nil {
@@ -33,12 +37,13 @@ func TestCreateOrderPublishesIndexesAtomically(t *testing.T) {
 	second := &acme.Order{
 		AccountID: "account", ProvisionerID: "acme/test",
 		Status: acme.StatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		Identifiers:      []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 		AuthorizationIDs: []string{"shared-authz"},
 	}
 	if err := db.CreateOrder(ctx, second); err == nil {
 		t.Fatal("duplicate authorization was accepted")
 	}
-	if _, err := db.db.Get(orderTable, []byte(second.ID)); !nosql.IsErrNotFound(err) {
+	if _, err := db.db.Get(orderCoreV3Table, []byte(second.ID)); !nosql.IsErrNotFound(err) {
 		t.Fatalf("failed order was persisted: %v", err)
 	}
 }
@@ -50,12 +55,17 @@ func newAccountOrderIndexTestDB(t *testing.T) *DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	db, err := New(store)
+	db, err := newMigratedACMEStore(t, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Set(accountOrderPageMetaTable,
-		accountOrderPageCompleteKey, accountOrderPageCompleteValue); err != nil {
+	account, err := json.Marshal(dbAccount{
+		ID: "account", ProvisionerID: "acme/test", Status: acme.StatusValid,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(accountTable, []byte("account"), account); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -67,8 +77,22 @@ func newMigratedACMEStore(t testing.TB, store nosql.DB) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := store.Set(accountOrderPageMetaTable,
-		accountOrderPageCompleteKey, accountOrderPageCompleteValue); err != nil {
+	marker, err := store.Get(orderV3MetaTable, orderV3CompleteKey)
+	if err == nil {
+		if !bytes.Equal(marker, orderV3CompleteValue) {
+			return nil, errors.New("invalid ACME order v3 test marker")
+		}
+		return db, nil
+	}
+	if !nosql.IsErrNotFound(err) {
+		return nil, err
+	}
+	roleTable := []byte("test_acme_authority_role")
+	if err := store.CreateTable(roleTable); err != nil {
+		return nil, err
+	}
+	if err := db.InitializeEmptyOrdersV3(context.Background(),
+		OrderV3Limits{}, roleTable, []byte("role"), []byte("test")); err != nil {
 		return nil, err
 	}
 	return db, nil
@@ -76,7 +100,17 @@ func newMigratedACMEStore(t testing.TB, store nosql.DB) (*DB, error) {
 
 func putIndexedOrder(t *testing.T, db *DB, order *dbOrder) {
 	t.Helper()
-	wire, err := json.Marshal(order)
+	if len(order.Identifiers) == 0 {
+		order.Identifiers = []acme.Identifier{{Type: acme.DNS, Value: "example.test"}}
+	}
+	var terminalAt, retainUntil *time.Time
+	if order.Status == acme.StatusValid {
+		order.CertificateID = "cert-" + order.ID
+		terminal := order.CreatedAt.Add(time.Minute)
+		retained := order.ExpiresAt.Add(defaultOrderV3Retention)
+		terminalAt, retainUntil = &terminal, &retained
+	}
+	records, err := encodeOrderV3(order, 1, terminalAt, retainUntil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,10 +118,19 @@ func putIndexedOrder(t *testing.T, db *DB, order *dbOrder) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.db.Set(orderTable, []byte(order.ID), wire); err != nil {
+	index, err := encodeOrderIndexV3(orderIndexV3FromRecords(
+		orderV3Core(order), records.stateData))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.db.Set(accountOrderPageTable, key, accountOrderIndexValue); err != nil {
+	tx := new(database.Tx)
+	tx.Set(orderCoreV3Table, []byte(order.ID), records.core)
+	tx.Set(orderStateV3Table, []byte(order.ID), records.state)
+	tx.Set(accountOrderPageV3Table, key, index)
+	if _, err := db.reserveOrderV3ProofTx(tx, order); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.db.Update(tx); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -109,12 +152,17 @@ func TestAccountOrderPageBoundsAndStates(t *testing.T) {
 		putIndexedOrder(t, db, order)
 	}
 	first, next, err := db.GetAccountOrderPage(context.Background(), "account", nil, 1)
-	if err != nil || len(first) != 0 || len(next) == 0 {
+	if err != nil || len(first) != 1 || first[0] != "new-valid" || len(next) == 0 {
 		t.Fatalf("first page = %v, %x, %v", first, next, err)
 	}
 	second, end, err := db.GetAccountOrderPage(context.Background(), "account", next, 1)
-	if err != nil || len(second) != 1 || second[0] != "old-pending" || len(end) != 0 {
+	if err != nil || len(second) != 1 || second[0] != "old-pending" || len(end) == 0 {
 		t.Fatalf("second page = %v, %x, %v", second, end, err)
+	}
+	last, finalCursor, err := db.GetAccountOrderPage(context.Background(),
+		"account", end, 1)
+	if err != nil || len(last) != 0 || len(finalCursor) != 0 {
+		t.Fatalf("terminal page = %v, %x, %v", last, finalCursor, err)
 	}
 	if _, _, err := db.GetAccountOrderPage(context.Background(), "account", nil, 17); err == nil {
 		t.Fatal("oversized page was accepted")
@@ -122,7 +170,7 @@ func TestAccountOrderPageBoundsAndStates(t *testing.T) {
 	if _, _, err := db.GetAccountOrderPage(context.Background(), "otherxx", next, 1); err == nil {
 		t.Fatal("cross-account cursor was accepted")
 	}
-	if err := db.db.Del(accountOrderPageMetaTable, accountOrderPageCompleteKey); err != nil {
+	if err := db.db.Del(orderV3MetaTable, orderV3CompleteKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.GetAccountOrderPage(context.Background(), "account", nil, 1); err == nil {
@@ -130,7 +178,7 @@ func TestAccountOrderPageBoundsAndStates(t *testing.T) {
 	}
 }
 
-func TestAccountOrderPageReadsPreviouslyAcceptedLargePoPOrder(t *testing.T) {
+func TestAccountOrderPageDoesNotReadLargeCore(t *testing.T) {
 	db := newAccountOrderIndexTestDB(t)
 	now := time.Now().UTC()
 	order := &dbOrder{
@@ -162,13 +210,13 @@ func TestResolveOrderByAuthorizationDoesNotSelectAnotherOrder(t *testing.T) {
 			CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 			AuthorizationIDs: []string{item.authzID}}
 		putIndexedOrder(t, db, order)
-		ref, err := json.Marshal(authorizationOrderRef{Version: 1,
+		ref, err := json.Marshal(authorizationOrderRef{Version: 3,
 			OrderID: order.ID, AccountID: order.AccountID,
 			ProvisionerID: order.ProvisionerID})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.db.Set(authorizationOrderTable, []byte(item.authzID), ref); err != nil {
+		if err := db.db.Set(authorizationOrderV3Table, []byte(item.authzID), ref); err != nil {
 			t.Fatal(err)
 		}
 		authorization, err := json.Marshal(dbAuthz{ID: item.authzID,
