@@ -63,7 +63,8 @@ func emptyInitName(name []byte) (string, error) {
 		return "", errors.New("invalid PostgreSQL initialization table name")
 	}
 	for i, c := range name {
-		if c >= 'a' && c <= 'z' || c == '_' || i > 0 && c >= '0' && c <= '9' {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+			c == '_' || i > 0 && c >= '0' && c <= '9' {
 			continue
 		}
 		return "", errors.New("invalid PostgreSQL initialization table name")

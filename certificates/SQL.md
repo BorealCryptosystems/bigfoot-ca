@@ -102,10 +102,12 @@ confirmation arguments. If `mtc.lifecycle` is configured, also provide
 `--lifecycle-state-target-sha256` and
 `--lifecycle-anchor-target-sha256`. The initializer requires distinct target
 digests, an empty schema, runtime principal exclusion, the
-`bigfoot_mtc_ca_view_v1` table and its exact empty head. Runtime compares
+`bigfoot_mtc_ca_view_v1` table, the separate
+`bigfoot_mtc_domain_id_v1` table and the exact empty view head. Runtime compares
 the live physical targets again and refuses overlap. Prepare and restore
 this view separately from the authority database. The final publication
-transaction writes a random 256-bit `domain-id-v1` beside the view genesis.
+transaction writes a random 256-bit `domain-id-v1` in the dedicated identity
+table alongside the view genesis. The initialization marker table remains empty.
 Read it with `--store view --inspect-domain-id` using the view's initialization
 DB configuration. This read does not change the store.
 
@@ -115,9 +117,10 @@ principal separation with `--store lifecycle-state` and then
 `--store lifecycle-anchor`; each invocation needs its own initialization DB
 configuration and target digest. The target's SQL driver and logical database
 must match the corresponding `stateStore` or `anchorStore` in `ca.json`.
-The initializer creates `bigfoot_mtc_trust_v1` and the initialization marker
-table in each trust database. Its final transaction removes the pending marker
-and writes a random 256-bit `domain-id-v1`. Read each ID with
+The initializer creates `bigfoot_mtc_trust_v1`, `bigfoot_mtc_domain_id_v1`
+and the initialization marker table in each trust database. Its final
+transaction removes the pending marker and writes a random 256-bit
+`domain-id-v1` in the dedicated identity table. Read each ID with
 `--store lifecycle-state --inspect-domain-id` or
 `--store lifecycle-anchor --inspect-domain-id`, using the corresponding
 initialization DB configuration. It does not write the lifecycle identity

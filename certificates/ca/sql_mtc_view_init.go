@@ -147,6 +147,9 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 	if err := session.CreateTable(ctx, table); err != nil {
 		return fmt.Errorf("create MTC SQL signing view: %w", err)
 	}
+	if err := session.CreateTable(ctx, mtcSQLDomainIDTable); err != nil {
+		return fmt.Errorf("create MTC SQL signing view identity table: %w", err)
+	}
 	if err := checkEmptySQLSession(ctx, session, target,
 		initPrincipal, servicePrincipal); err != nil {
 		return err
@@ -155,7 +158,8 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 		database.MaxBoundedGetValueBytes); err != nil {
 		return fmt.Errorf("MTC SQL signing view capacity: %w", err)
 	}
-	if err := session.VerifyExpectedTables(ctx, [][]byte{table},
+	if err := session.VerifyExpectedTables(ctx,
+		[][]byte{table, mtcSQLDomainIDTable},
 		emptySQLInitTable, emptySQLInitKey, marker[:]); err != nil {
 		return err
 	}
@@ -166,8 +170,8 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 	publication := new(database.Tx)
 	publication.Cmp(emptySQLInitTable, emptySQLInitKey, marker[:])
 	publication.Del(emptySQLInitTable, emptySQLInitKey)
-	publication.Cmp(emptySQLInitTable, mtcSQLDomainIDKey, nil)
-	publication.Set(emptySQLInitTable, mtcSQLDomainIDKey, domainID[:])
+	publication.Cmp(mtcSQLDomainIDTable, mtcSQLDomainIDKey, nil)
+	publication.Set(mtcSQLDomainIDTable, mtcSQLDomainIDKey, domainID[:])
 	if err := cosign.AddInitialNoSQLViewState(publication, origin); err != nil {
 		return err
 	}
@@ -178,7 +182,7 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 		emptySQLInitKey, sha256.Size); !database.IsErrNotFound(err) {
 		return errors.New("MTC SQL view pending marker remains or is unavailable")
 	}
-	storedDomainID, err := session.GetBounded(ctx, emptySQLInitTable,
+	storedDomainID, err := session.GetBounded(ctx, mtcSQLDomainIDTable,
 		mtcSQLDomainIDKey, sha256.Size)
 	if err != nil || !bytes.Equal(storedDomainID, domainID[:]) {
 		return errors.New("MTC SQL view domain ID was not published")

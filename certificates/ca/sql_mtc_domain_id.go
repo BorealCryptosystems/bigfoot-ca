@@ -15,6 +15,7 @@ import (
 )
 
 var mtcSQLDomainIDKey = []byte("domain-id-v1")
+var mtcSQLDomainIDTable = []byte("bigfoot_mtc_domain_id_v1")
 
 // MTCSQLDomainIDs bind an MTC authority to the independently restorable SQL
 // domains prepared before authority initialization. They are public identities,
@@ -59,7 +60,11 @@ func readMTCSQLDomainID(store *db.DB) ([sha256.Size]byte, error) {
 	if store == nil {
 		return id, errors.New("MTC SQL domain store is unavailable")
 	}
-	entries, err := store.ListPage(emptySQLInitTable, nil, 2, sha256.Size)
+	markers, err := store.ListPage(emptySQLInitTable, nil, 1, sha256.Size)
+	if err != nil || len(markers) != 0 {
+		return id, errors.New("MTC SQL domain initialization marker is present or unavailable")
+	}
+	entries, err := store.ListPage(mtcSQLDomainIDTable, nil, 2, sha256.Size)
 	if err != nil || len(entries) != 1 || entries[0] == nil ||
 		!bytes.Equal(entries[0].Key, mtcSQLDomainIDKey) ||
 		len(entries[0].Value) != sha256.Size {

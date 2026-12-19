@@ -144,6 +144,9 @@ func InitializeEmptyMTCLifecycleSQLStore(ctx context.Context,
 	if err := session.CreateTable(ctx, table); err != nil {
 		return fmt.Errorf("create MTC lifecycle trust table: %w", err)
 	}
+	if err := session.CreateTable(ctx, mtcSQLDomainIDTable); err != nil {
+		return fmt.Errorf("create MTC lifecycle SQL identity table: %w", err)
+	}
 	if err := checkEmptySQLSession(ctx, session, target,
 		initPrincipal, servicePrincipal); err != nil {
 		return err
@@ -151,7 +154,8 @@ func InitializeEmptyMTCLifecycleSQLStore(ctx context.Context,
 	if err := session.EnsureValueCapacity(ctx, table, valueBytes); err != nil {
 		return fmt.Errorf("MTC lifecycle SQL value capacity: %w", err)
 	}
-	if err := session.VerifyExpectedTables(ctx, [][]byte{table},
+	if err := session.VerifyExpectedTables(ctx,
+		[][]byte{table, mtcSQLDomainIDTable},
 		emptySQLInitTable, emptySQLInitKey, marker[:]); err != nil {
 		return err
 	}
@@ -162,8 +166,8 @@ func InitializeEmptyMTCLifecycleSQLStore(ctx context.Context,
 	publication := new(database.Tx)
 	publication.Cmp(emptySQLInitTable, emptySQLInitKey, marker[:])
 	publication.Del(emptySQLInitTable, emptySQLInitKey)
-	publication.Cmp(emptySQLInitTable, mtcSQLDomainIDKey, nil)
-	publication.Set(emptySQLInitTable, mtcSQLDomainIDKey, domainID[:])
+	publication.Cmp(mtcSQLDomainIDTable, mtcSQLDomainIDKey, nil)
+	publication.Set(mtcSQLDomainIDTable, mtcSQLDomainIDKey, domainID[:])
 	if err := session.Update(ctx, publication); err != nil {
 		return errors.New("MTC lifecycle SQL publication is uncertain; inspect durable state offline")
 	}
@@ -171,7 +175,7 @@ func InitializeEmptyMTCLifecycleSQLStore(ctx context.Context,
 		emptySQLInitKey, sha256.Size); !database.IsErrNotFound(err) {
 		return errors.New("MTC lifecycle SQL pending marker remains or is unavailable")
 	}
-	storedDomainID, err := session.GetBounded(ctx, emptySQLInitTable,
+	storedDomainID, err := session.GetBounded(ctx, mtcSQLDomainIDTable,
 		mtcSQLDomainIDKey, sha256.Size)
 	if err != nil || !bytes.Equal(storedDomainID, domainID[:]) {
 		return errors.New("MTC lifecycle SQL domain ID was not published")
