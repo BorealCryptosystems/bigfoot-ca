@@ -73,7 +73,7 @@ func ParseBaseURI(value string, maxBytes int) (*url.URL, error) {
 		parsed.EscapedPath() != parsed.Path ||
 		strings.Contains(parsed.Path, "\\") ||
 		strings.Contains(parsed.Path, "//") ||
-		path.Clean(parsed.Path) != parsed.Path {
+		(parsed.Path != "" && path.Clean(parsed.Path) != parsed.Path) {
 		return nil, ErrEncoding
 	}
 	if parsed.String() != value || strings.HasSuffix(parsed.Hostname(), ".") {
