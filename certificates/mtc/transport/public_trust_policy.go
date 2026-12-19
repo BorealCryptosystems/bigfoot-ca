@@ -136,7 +136,7 @@ func DecodePublicTrustPolicyV2(data []byte, now time.Time,
 	canonical, err := json.Marshal(policy)
 	if err != nil || !bytes.Equal(data, canonical) ||
 		policy.FormatVersion != 2 || policy.PolicyVersion == 0 ||
-		policy.ExpiresAt <= now.Unix() ||
+		!trustPolicyActiveAt(policy.ExpiresAt, now) ||
 		!canonicalPublicURL(policy.CAPrefixURL, true) ||
 		!canonicalPublicURL(policy.MirrorPrefixURL, true) ||
 		!canonicalPublicURL(policy.CRLURL, false) ||

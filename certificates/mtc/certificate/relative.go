@@ -66,7 +66,8 @@ func AuthenticateLandmarkSubtree(note []byte, trust Trust,
 		return TrustedSubtree{}, err
 	}
 	if maxNoteBytes <= 0 || len(note) == 0 || len(note) > maxNoteBytes ||
-		window.PreviousSize >= window.Size || window.Expires <= trust.Now.Unix() ||
+		window.PreviousSize >= window.Size ||
+		!trust.Now.Before(time.Unix(window.Expires, 0)) ||
 		window.Size > merkle.MaxTreeSize ||
 		!merkle.ValidSubtree(interval.Start, interval.End) ||
 		interval.Start == interval.End || len(consistency) > 96 {
@@ -135,7 +136,7 @@ func verifyLandmarkRelative(der []byte, trust Trust,
 		!bytes.Equal(subtree.mirrorID, trust.MirrorID) ||
 		subtree.caKeyHash != sha256.Sum256(trust.CAPublic.Bytes()) ||
 		subtree.mirrorKeyHash != sha256.Sum256(trust.MirrorPublic.Bytes()) ||
-		trust.Now.Unix() >= subtree.expires {
+		!trust.Now.Before(time.Unix(subtree.expires, 0)) {
 		return nil, ErrCertificate
 	}
 	parsed, err := parse(der, trust.Limits)

@@ -454,6 +454,23 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 		defaultTrust, subtree); err != nil {
 		t.Fatalf("relative validation: %v", err)
 	}
+	boundaryTrust := defaultTrust
+	boundaryTrust.Now = time.Unix(landmark.Expires, 0).Add(-time.Nanosecond)
+	if _, err := certificate.VerifyLandmarkRelativeForLifecycle(relativeDER,
+		boundaryTrust, subtree); err != nil {
+		t.Fatalf("landmark rejected before expiration: %v", err)
+	}
+	boundaryTrust.Now = time.Unix(landmark.Expires, 0)
+	if _, err := certificate.AuthenticateLandmarkSubtree(note, boundaryTrust,
+		certificate.LandmarkWindow{
+			Number: landmark.Number, PreviousSize: 0, Size: landmark.Size, Expires: landmark.Expires,
+		}, selected, hash, consistency, 64<<10); err == nil {
+		t.Fatal("landmark authenticated at its expiration")
+	}
+	if _, err := certificate.VerifyLandmarkRelativeForLifecycle(relativeDER,
+		boundaryTrust, subtree); err == nil {
+		t.Fatal("landmark-relative certificate accepted at landmark expiration")
+	}
 	parsedRelative, err := x509.ParseCertificate(relativeDER)
 	if err != nil {
 		t.Fatal(err)

@@ -58,6 +58,10 @@ type GenericPolicyCosigner struct {
 	Required  bool
 }
 
+func trustPolicyActiveAt(expiresAt int64, now time.Time) bool {
+	return now.Before(time.Unix(expiresAt, 0))
+}
+
 // EncodeGenericTrustPolicyV1 returns the exact canonical bytes to pin during
 // out-of-band bootstrap. It validates the full policy before returning them.
 func EncodeGenericTrustPolicyV1(policy GenericTrustPolicyV1, now time.Time,
@@ -98,7 +102,7 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 	canonical, err := json.Marshal(document)
 	if err != nil || !bytes.Equal(data, canonical) ||
 		document.FormatVersion != 1 || document.PolicyVersion == 0 ||
-		document.ExpiresAt <= now.Unix() ||
+		!trustPolicyActiveAt(document.ExpiresAt, now) ||
 		(document.Distribution != "none" && document.Distribution != "policy" &&
 			document.Distribution != "ldp-amendment-v1") ||
 		(document.Distribution == "none" && len(document.Landmarks) != 0) ||

@@ -107,6 +107,10 @@ func TestPublicTrustPolicyV2IsSeparateFromPrivateCRL(t *testing.T) {
 	if err != nil || decoded.PolicyVersion != 1 || len(trust.CRLDER) != 0 {
 		t.Fatalf("public policy decoding: %v", err)
 	}
+	if _, _, err := DecodePublicTrustPolicyV2(encoded,
+		time.Unix(policy.ExpiresAt, 0), 1<<20); err == nil {
+		t.Fatal("public policy accepted at its expiration")
+	}
 	rootMirror := policy
 	rootMirror.MirrorPrefixURL = "https://mirror.example.test"
 	if _, err := EncodePublicTrustPolicyV2(rootMirror, now, 1<<20); err != nil {
@@ -185,5 +189,21 @@ func TestPublicTrustPolicyV2IsSeparateFromPrivateCRL(t *testing.T) {
 	if _, _, err := DecodePublicTrustPolicyV2(malformed, now,
 		1<<20); err == nil {
 		t.Fatal("private embedded CRL field accepted by public decoder")
+	}
+}
+
+func TestTrustPolicyExpiryUsesExactInstant(t *testing.T) {
+	expiresAt := int64(1_800_000_000)
+	if !trustPolicyActiveAt(expiresAt,
+		time.Unix(expiresAt, 0).Add(-time.Nanosecond)) {
+		t.Fatal("trust policy rejected before expiration")
+	}
+	for _, now := range []time.Time{
+		time.Unix(expiresAt, 0),
+		time.Unix(expiresAt, 0).Add(time.Nanosecond),
+	} {
+		if trustPolicyActiveAt(expiresAt, now) {
+			t.Fatal("expired trust policy accepted")
+		}
 	}
 }
