@@ -125,6 +125,8 @@ MTCs are part of the initial release scope of Bigfoot CA. They introduce a disti
 
 The MTC implementation follows the pinned MTC-09 Internet-Draft. Its planned scope includes standalone and landmark-relative certificates, a SHA-256 Merkle engine, inclusion and consistency proofs, checkpoint and cosignature management, proof distribution, revocation and validation independent of the issuer's issuance path.
 
+An optional [landmark distribution endpoint](certificates/mtc/ldp/README.md) serves direct consistency proofs from a published checkpoint. It uses an explicitly configured experimental extension OID and a marked proposal to amend the separate LDP -00 wire format; it does not change MTC -09.
+
 The validator checks Merkle proofs, required cosignatures, applicable landmarks and its configured trust policy. Revoked index ranges complement certificate-level revocation. The reference design uses an independent mirror to support journal consistency and entry availability for authorized monitors; the actual guarantees depend on the qualified deployment and trust policy.
 
 Journal continuity across interruptions, restarts and restores is a security requirement. The log, cosigner state and independent continuity mechanisms must be operated within their documented trust and restoration boundaries. No unconditional rollback-detection or availability guarantee is claimed.
