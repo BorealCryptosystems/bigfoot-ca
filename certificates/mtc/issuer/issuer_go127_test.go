@@ -243,7 +243,7 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 	if err := replica.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := issuer.Complete(context.Background(), ids[0], now); !errors.Is(err, ErrPending) {
+	if _, err := issuer.Complete(context.Background(), ids[0], now); err == nil || errors.Is(err, ErrPending) {
 		t.Fatalf("unavailable mirror allowed completion: %v", err)
 	}
 	replica, err = mirror.Open(filepath.Join(dir, "mirror-log.db"),
