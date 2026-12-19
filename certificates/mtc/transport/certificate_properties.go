@@ -80,7 +80,8 @@ func CertificatePropertiesPEM(anchorID []byte, groups [][]byte) ([]byte, error) 
 
 // DecodeCertificateProperties validates the path metadata for a relying
 // client. Unknown numerically ordered property types are ignored as required
-// by the extensible format; a missing or duplicate trust anchor ID is refused.
+// by the extensible format. An absent trust anchor ID is returned as nil;
+// callers that need one must enforce it against their own trust policy.
 func DecodeCertificateProperties(data []byte) ([]byte, [][]byte, error) {
 	if len(data) < 2 || len(data) > maxPropertyListBytes+2 ||
 		int(binary.BigEndian.Uint16(data[:2])) != len(data)-2 {
@@ -125,9 +126,6 @@ func DecodeCertificateProperties(data []byte) ([]byte, [][]byte, error) {
 				groupOffset += groupLength
 			}
 		}
-	}
-	if len(anchorID) == 0 {
-		return nil, nil, errInput
 	}
 	return anchorID, groups, nil
 }
