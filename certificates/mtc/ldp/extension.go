@@ -65,14 +65,21 @@ func ParseBaseURI(value string, maxBytes int) (*url.URL, error) {
 		}
 	}
 	parsed, err := url.Parse(value)
-	if err != nil || parsed == nil || parsed.Scheme != "https" ||
+	if err != nil || parsed == nil {
+		return nil, ErrEncoding
+	}
+	cleanPath := path.Clean(parsed.Path)
+	canonicalPath := parsed.Path == "" || cleanPath == parsed.Path ||
+		strings.HasSuffix(parsed.EscapedPath(), "/") &&
+			cleanPath+"/" == parsed.Path
+	if parsed.Scheme != "https" ||
 		parsed.Opaque != "" || parsed.User != nil ||
 		parsed.RawQuery != "" || parsed.ForceQuery ||
 		parsed.Fragment != "" || parsed.RawFragment != "" ||
 		parsed.Host == "" || parsed.Hostname() == "" ||
 		strings.Contains(parsed.Path, "\\") ||
 		strings.Contains(parsed.Path, "//") ||
-		(parsed.Path != "" && path.Clean(parsed.Path) != parsed.Path) {
+		!canonicalPath {
 		return nil, ErrEncoding
 	}
 	if parsed.String() != value || strings.HasSuffix(parsed.Hostname(), ".") {
