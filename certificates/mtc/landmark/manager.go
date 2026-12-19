@@ -104,7 +104,7 @@ func (m *Manager) Step(now time.Time) (bool, error) {
 			m.maxLifetime, certificate.EntryExpiry)
 		allocated = err == nil
 	}
-	if errors.Is(err, ledger.ErrLandmarkPending) {
+	if err == ledger.ErrLandmarkPending {
 		return false, nil
 	}
 	return allocated, err

@@ -53,8 +53,11 @@ func (j *NoSQLJournal) proposeNoSQLLandmark(now time.Time,
 			return landmarkProposal{}, ErrConflict
 		}
 		confirmed, found, err := authority.LatestConfirmedCheckpoint()
-		if err != nil || !found || confirmed != published {
-			return landmarkProposal{}, errors.Join(err, ErrLandmarkPending)
+		if err != nil {
+			return landmarkProposal{}, err
+		}
+		if !found || confirmed != published {
+			return landmarkProposal{}, ErrLandmarkPending
 		}
 	}
 	if previous.Number > 0 &&

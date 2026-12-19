@@ -104,8 +104,10 @@ func proposeLandmark(tx *bbolt.Tx, now time.Time, cadence,
 		return landmarkProposal{}, err
 	}
 	published, err := decodePublished(tx.Bucket(metaBucket))
-	if err != nil || published.Size <= previous.Size ||
-		published.Size > merkle.MaxTreeSize {
+	if err != nil || published.Size > merkle.MaxTreeSize {
+		return landmarkProposal{}, ErrCorrupt
+	}
+	if published.Size <= previous.Size {
 		return landmarkProposal{}, ErrLandmarkPending
 	}
 	if maxScanEntries != 0 && published.Size-previous.Size > maxScanEntries {
