@@ -52,6 +52,15 @@ type Options struct {
 	MaxBatch        int
 	LandmarkCadence time.Duration
 	MaxLifetime     time.Duration
+	LDP             *LDPIssuanceOptions
+}
+
+// LDPIssuanceOptions selects one explicitly marked qualification endpoint.
+// The extension is fixed before any journal entry is appended.
+type LDPIssuanceOptions struct {
+	ExperimentalOID   string
+	BaseURI           string
+	MaxExtensionBytes int
 }
 
 // Journal is the storage contract shared by issuance, checkpoint coordination,
@@ -145,7 +154,16 @@ func Open(ctx context.Context, options Options) (_ *Runtime, err error) {
 func openLocalComponents(ctx context.Context, options Options,
 	journal Journal, view View,
 ) (*Runtime, error) {
-	engine, err := issuer.New(journal, view, options.Mirror, options.Trust)
+	var engine *issuer.Issuer
+	var err error
+	if options.LDP == nil {
+		engine, err = issuer.New(journal, view, options.Mirror,
+			options.Trust)
+	} else {
+		engine, err = issuer.NewWithLDP(journal, view, options.Mirror,
+			options.Trust, options.LDP.ExperimentalOID,
+			options.LDP.BaseURI, options.LDP.MaxExtensionBytes)
+	}
 	if err != nil {
 		return nil, err
 	}

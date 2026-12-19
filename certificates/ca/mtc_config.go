@@ -168,6 +168,14 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 			return mtcOptions{}, fmt.Errorf("MTC lifecycle validator: %w", err)
 		}
 	}
+	var ldpOptions *mtcruntime.LDPIssuanceOptions
+	if source.LDP != nil {
+		ldpOptions = &mtcruntime.LDPIssuanceOptions{
+			ExperimentalOID:   source.LDP.ExperimentalOID,
+			BaseURI:           source.LDPBaseURI(),
+			MaxExtensionBytes: source.LDP.MaxExtensionBytes,
+		}
+	}
 	return mtcOptions{
 		Runtime: mtcruntime.Options{
 			JournalPath: source.JournalPath,
@@ -193,6 +201,7 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 			MaxBatch:        source.MaxBatch,
 			LandmarkCadence: source.LandmarkCadence.Duration,
 			MaxLifetime:     source.MaxLifetime.Duration,
+			LDP:             ldpOptions,
 		},
 		ProvisionerID:      source.ProvisionerID,
 		MaxOutstanding:     source.MaxOutstanding,

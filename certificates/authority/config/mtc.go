@@ -10,12 +10,14 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 	"github.com/smallstep/nosql"
@@ -63,7 +65,24 @@ type MTCConfig struct {
 	TransportMaxResponseBytes int64                        `json:"transportMaxResponseBytes"`
 	Distribution              *MTCDistributionConfig       `json:"distribution,omitempty"`
 	Public                    *MTCPublicDistributionConfig `json:"public,omitempty"`
+	LDP                       *MTCLDPConfig                `json:"ldp,omitempty"`
 	Lifecycle                 *MTCLifecycleConfig          `json:"lifecycle,omitempty"`
+}
+
+// MTCLDPConfig enables one public endpoint derived from the distribution
+// prefix. Its OID is experimental until assigned by IANA.
+type MTCLDPConfig struct {
+	ExperimentalOID   string `json:"experimentalOid"`
+	MaxExtensionBytes int    `json:"maxExtensionBytes"`
+}
+
+// LDPBaseURI names this CA log's public endpoint; it is not a trust anchor.
+func (m *MTCConfig) LDPBaseURI() string {
+	if m == nil || m.LDP == nil || m.Public == nil {
+		return ""
+	}
+	return m.Public.PrefixURL + "/" +
+		strconv.FormatUint(uint64(m.LogNumber), 10) + "/ldp"
 }
 
 // ValidateMTCDatabaseType accepts the nosql drivers whose conditional
@@ -286,6 +305,17 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 		if p.PromotionInterval.Duration >= p.MaxCheckpointAge.Duration ||
 			p.ReadTimeout.Duration < p.ReadHeaderTimeout.Duration {
 			return errors.New("mtc: inconsistent public distribution durations")
+		}
+	}
+	if m.LDP != nil {
+		if m.Public == nil || m.LDP.MaxExtensionBytes <= 0 ||
+			m.LDP.MaxExtensionBytes > certificate.DefaultLimits().MaxExtensionBytes {
+			return errors.New("mtc: invalid LDP extension configuration")
+		}
+		if _, err := ldp.BuildExtension(m.LDP.ExperimentalOID,
+			[]string{m.LDPBaseURI()}, 1,
+			m.LDP.MaxExtensionBytes); err != nil {
+			return errors.New("mtc: invalid LDP endpoint or OID")
 		}
 	}
 	if m.Lifecycle != nil {

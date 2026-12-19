@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"math/big"
@@ -19,6 +20,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -42,6 +44,7 @@ type Issuer struct {
 	trust            certificate.Trust
 	effects          effect.Claimer
 	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error)
+	ldpExtension     *pkix.Extension
 }
 
 // Origin identifies the exact CA log to which an authority binds requests.
@@ -162,6 +165,26 @@ func (issuer *Issuer) ACMECertificateChain() ([]*x509.Certificate, error) {
 func New(journal Log, view SigningView, mirror Mirror,
 	trust certificate.Trust,
 ) (*Issuer, error) {
+	return newIssuer(journal, view, mirror, trust, nil)
+}
+
+// NewWithLDP includes one noncritical, explicitly configured experimental
+// LDP extension in each issued TBSCertificate before journal append.
+func NewWithLDP(journal Log, view SigningView, mirror Mirror,
+	trust certificate.Trust, experimentalOID, baseURI string,
+	maxExtensionBytes int,
+) (*Issuer, error) {
+	extension, err := ldp.BuildExtension(experimentalOID,
+		[]string{baseURI}, 1, maxExtensionBytes)
+	if err != nil {
+		return nil, err
+	}
+	return newIssuer(journal, view, mirror, trust, &extension)
+}
+
+func newIssuer(journal Log, view SigningView, mirror Mirror,
+	trust certificate.Trust, ldpExtension *pkix.Extension,
+) (*Issuer, error) {
 	if nilStore(journal) || nilStore(view) || nilStore(mirror) ||
 		trust.LogNumber == 0 || trust.CAPublic == nil ||
 		trust.MirrorPublic == nil || trust.Revocation !=
@@ -217,7 +240,10 @@ func New(journal Log, view SigningView, mirror Mirror,
 		}
 		trust.RevokedRanges = ranges
 	}
-	return &Issuer{journal: journal, view: view, mirror: mirror, trust: trust}, nil
+	return &Issuer{
+		journal: journal, view: view, mirror: mirror, trust: trust,
+		ldpExtension: ldpExtension,
+	}, nil
 }
 
 // Submit appends the exact certificate entry and unsigned TBS atomically.
@@ -229,6 +255,23 @@ func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
 ) (uint64, error) {
 	if issuer == nil || template == nil || len(subjectSPKI) == 0 {
 		return 0, ErrInvalid
+	}
+	if issuer.ldpExtension != nil {
+		for _, extension := range template.Extensions {
+			if extension.Id.Equal(issuer.ldpExtension.Id) {
+				return 0, ErrInvalid
+			}
+		}
+		for _, extension := range template.ExtraExtensions {
+			if extension.Id.Equal(issuer.ldpExtension.Id) {
+				return 0, ErrInvalid
+			}
+		}
+		copyTemplate := *template
+		copyTemplate.ExtraExtensions = append(
+			append([]pkix.Extension(nil), template.ExtraExtensions...),
+			*issuer.ldpExtension)
+		template = &copyTemplate
 	}
 	if issuer.effects != nil {
 		return issuer.submitFenced(requestID, template, subjectSPKI)
