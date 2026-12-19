@@ -433,7 +433,7 @@ func (db *DB) cmpAndSwap(ctx context.Context, sqlTx *sql.Tx, bucket, key, oldVal
 		return nil, false, err
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		if !bytes.Equal(nil, oldValue) {
+		if oldValue != nil {
 			return nil, false, nil
 		}
 		result, err := sqlTx.ExecContext(ctx, insertIfAbsentQry(bucket), key, newValue)

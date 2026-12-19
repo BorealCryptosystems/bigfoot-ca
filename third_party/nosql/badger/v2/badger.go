@@ -369,7 +369,8 @@ func cmpAndSwapV2(badgerTxn *badger.Txn, bk, oldValue, newValue []byte) ([]byte,
 	if err != nil && !database.IsErrNotFound(err) {
 		return nil, false, err
 	}
-	if !bytes.Equal(current, oldValue) {
+	if database.IsErrNotFound(err) != (oldValue == nil) ||
+		!bytes.Equal(current, oldValue) {
 		return current, false, nil
 	}
 

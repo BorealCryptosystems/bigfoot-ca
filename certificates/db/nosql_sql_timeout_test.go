@@ -36,7 +36,7 @@ func TestBigfootSQLOperationTimeoutConfiguration(t *testing.T) {
 func TestBigfootSQLOperationTimeoutConfigurationOpensSQL(t *testing.T) {
 	for _, backend := range sqlCASBackends(t) {
 		t.Run(backend.name, func(t *testing.T) {
-			opened, err := New(&Config{
+			opened, err := OpenForRole(&Config{
 				Type:                backend.name,
 				DataSource:          backend.dsn,
 				MaxOpenConns:        2,
@@ -50,11 +50,7 @@ func TestBigfootSQLOperationTimeoutConfigurationOpensSQL(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			wrapped, ok := opened.(*DB)
-			if !ok {
-				t.Fatalf("unexpected SQL authority store %T", opened)
-			}
-			pool, ok := wrapped.DB.(interface{ MaxOpenConns() int })
+			pool, ok := opened.DB.(interface{ MaxOpenConns() int })
 			if !ok || pool.MaxOpenConns() != 2 {
 				t.Fatal("SQL pool limit was not applied")
 			}

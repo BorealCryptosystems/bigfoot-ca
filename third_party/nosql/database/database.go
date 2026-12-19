@@ -104,8 +104,9 @@ type DB interface {
 	// Set sets the given value in the given table/bucket and key.
 	Set(bucket, key, value []byte) error
 	// CmpAndSwap swaps the value at the given bucket and key if the current
-	// value is equivalent to the oldValue input. Returns 'true' if the
-	// swap was successful and 'false' otherwise.
+	// value matches oldValue. A nil oldValue requires an absent key; an empty
+	// non-nil oldValue requires a present key with an empty value. Returns
+	// 'true' if the swap was successful and 'false' otherwise.
 	CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, error)
 	// Del deletes the data in the given table/bucket and key.
 	Del(bucket, key []byte) error
@@ -147,9 +148,9 @@ const (
 	// the database. It will compare the value read and change it if it's
 	// different. The TxEntry will contain the value read.
 	CmpAndSwap
-	// CmpOrRollback on a TxEntry will represent a read transaction that will
-	// compare the values will the ones passed, and if they don't match the
-	// transaction will fail
+	// CmpOrRollback compares the stored value with the expected value and
+	// fails the transaction on mismatch. Nil expects an absent key; an empty
+	// non-nil value expects a present key with an empty value.
 	CmpOrRollback
 	// BeforeServerTime checks the SQL server clock within a transaction,
 	// after preceding row comparisons have acquired their locks.

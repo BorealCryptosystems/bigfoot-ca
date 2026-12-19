@@ -86,10 +86,28 @@ func TestLocalCmpOrRollback(t *testing.T) {
 				if err := db.Set(bucket, empty, []byte{}); err != nil {
 					t.Fatal(err)
 				}
+				if _, swapped, err := db.CmpAndSwap(bucket, empty, nil, []byte("incorrect")); err != nil || swapped {
+					t.Fatalf("absent CAS accepted present empty value: swapped=%v err=%v", swapped, err)
+				}
 				tx := new(database.Tx)
 				tx.Cmp(bucket, empty, nil)
 				if err := db.Update(tx); !errors.Is(err, database.ErrCompareFailed) {
 					t.Fatalf("empty value treated as absent: %v", err)
+				}
+				missing := []byte("missing-empty")
+				if _, swapped, err := db.CmpAndSwap(bucket, missing, []byte{}, []byte("incorrect")); err != nil || swapped {
+					t.Fatalf("empty CAS accepted missing key: swapped=%v err=%v", swapped, err)
+				}
+				tx = new(database.Tx)
+				tx.Cmp(bucket, missing, []byte{})
+				if err := db.Update(tx); !errors.Is(err, database.ErrCompareFailed) {
+					t.Fatalf("missing key treated as empty: %v", err)
+				}
+				if _, swapped, err := db.CmpAndSwap(bucket, empty, []byte{}, []byte("updated")); err != nil || !swapped {
+					t.Fatalf("empty CAS rejected present empty value: swapped=%v err=%v", swapped, err)
+				}
+				if got, err := db.Get(bucket, empty); err != nil || !bytes.Equal(got, []byte("updated")) {
+					t.Fatalf("empty key changed unexpectedly: value=%q err=%v", got, err)
 				}
 			})
 

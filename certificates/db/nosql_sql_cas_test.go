@@ -213,8 +213,28 @@ func TestBigfootSQLCASAbsentConcurrent(t *testing.T) {
 			if err := first.Set(table, key, []byte{}); err != nil {
 				t.Fatal(err)
 			}
-			if _, swapped, err := second.CmpAndSwap(table, key, nil, []byte("updated")); err != nil || !swapped {
-				t.Fatalf("legacy nil/empty comparison changed: swapped=%v err=%v", swapped, err)
+			if _, swapped, err := second.CmpAndSwap(table, key, nil, []byte("incorrect")); err != nil || swapped {
+				t.Fatalf("absent CAS accepted present empty value: swapped=%v err=%v", swapped, err)
+			}
+			missing := []byte("missing-empty")
+			if _, swapped, err := second.CmpAndSwap(table, missing, []byte{}, []byte("incorrect")); err != nil || swapped {
+				t.Fatalf("empty CAS accepted missing key: swapped=%v err=%v", swapped, err)
+			}
+			for _, check := range []struct {
+				key   []byte
+				value []byte
+			}{
+				{key: key, value: nil},
+				{key: missing, value: []byte{}},
+			} {
+				tx := new(database.Tx)
+				tx.Cmp(table, check.key, check.value)
+				if err := second.Update(tx); !errors.Is(err, database.ErrCompareFailed) {
+					t.Fatalf("SQL comparison accepted mismatched presence: %v", err)
+				}
+			}
+			if _, swapped, err := second.CmpAndSwap(table, key, []byte{}, []byte("updated")); err != nil || !swapped {
+				t.Fatalf("empty CAS rejected present empty value: swapped=%v err=%v", swapped, err)
 			}
 			if _, swapped, err := second.CmpAndSwap(table, key, []byte("incorrect"), []byte("lost")); err != nil || swapped {
 				t.Fatalf("incorrect old value changed SQL key: swapped=%v err=%v", swapped, err)
@@ -228,7 +248,7 @@ func TestBigfootSQLCASAbsentConcurrent(t *testing.T) {
 			if backend.name == "postgresql" {
 				aborted := new(database.Tx)
 				aborted.Get(table, key)
-				aborted.Cmp(table, key, []byte("current"))
+				aborted.Cmp(table, key, []byte("incorrect"))
 				if err := first.Update(aborted); err == nil || aborted.Operations[0].Result != nil {
 					t.Fatalf("aborted transaction exposed a read result: %v", err)
 				}
@@ -557,7 +577,7 @@ func TestBigfootMySQLRejectsClientFoundRows(t *testing.T) {
 	}
 }
 
-func TestBigfootSQLUnsupportedTransactionRollsBack(t *testing.T) {
+func TestBigfootSQLTransactionReadAfterWriteAndRollback(t *testing.T) {
 	for _, backend := range sqlCASBackends(t) {
 		t.Run(backend.name, func(t *testing.T) {
 			store, err := nosql.New(backend.name, backend.dsn)
@@ -582,14 +602,14 @@ func TestBigfootSQLUnsupportedTransactionRollsBack(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			unsupported := new(database.Tx)
-			unsupported.Set(table, []byte("unsupported"), []byte("uncommitted"))
-			unsupported.Cmp(table, []byte("unsupported"), []byte("uncommitted"))
-			if err := store.Update(unsupported); !nosql.IsErrOpNotSupported(err) {
-				t.Fatalf("unsupported SQL transaction returned %v", err)
+			committed := new(database.Tx)
+			committed.Set(table, []byte("committed"), []byte("value"))
+			committed.Cmp(table, []byte("committed"), []byte("value"))
+			if err := store.Update(committed); err != nil {
+				t.Fatalf("SQL read-after-write transaction failed: %v", err)
 			}
-			if _, err := store.Get(table, []byte("unsupported")); !nosql.IsErrNotFound(err) {
-				t.Fatalf("unsupported SQL transaction retained a write: %v", err)
+			if value, err := store.Get(table, []byte("committed")); err != nil || !bytes.Equal(value, []byte("value")) {
+				t.Fatalf("SQL read-after-write result was not durable: %q, %v", value, err)
 			}
 			missingKey := []byte("bigfoot_missing_" + hex.EncodeToString(suffix[:]))
 			missing := new(database.Tx)
@@ -706,7 +726,7 @@ func TestBigfootSQLPoolLimit(t *testing.T) {
 	}
 	for _, backend := range sqlCASBackends(t) {
 		t.Run(backend.name, func(t *testing.T) {
-			store, err := New(&Config{
+			store, err := OpenForRole(&Config{
 				Type:         backend.name,
 				DataSource:   backend.dsn,
 				MaxOpenConns: 2,
@@ -719,8 +739,7 @@ func TestBigfootSQLPoolLimit(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			wrapped := store.(*DB)
-			pool, ok := wrapped.DB.(interface{ MaxOpenConns() int })
+			pool, ok := store.DB.(interface{ MaxOpenConns() int })
 			if !ok || pool.MaxOpenConns() != 2 {
 				t.Fatal("SQL pool did not apply the configured connection limit")
 			}

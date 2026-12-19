@@ -245,7 +245,7 @@ func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, 
 
 func cmpAndSwap(boltBucket *bolt.Bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
 	current := boltBucket.Get(key)
-	if !bytes.Equal(current, oldValue) {
+	if (current == nil) != (oldValue == nil) || !bytes.Equal(current, oldValue) {
 		return cloneBytes(current), false, nil
 	}
 
