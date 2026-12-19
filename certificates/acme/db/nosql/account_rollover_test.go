@@ -33,6 +33,10 @@ func (f *transactionReportedAfterCommit) GetBounded(bucket, key []byte, limit in
 	return f.DB.(boundedPointGetter).GetBounded(bucket, key, limit)
 }
 
+func (f *transactionMidwayFailure) GetBounded(bucket, key []byte, limit int) ([]byte, error) {
+	return f.DB.(boundedPointGetter).GetBounded(bucket, key, limit)
+}
+
 func (f *transactionBeforeCommitFailure) ListPage(bucket, after []byte, limit, valueLimit int) ([]*database.Entry, error) {
 	return f.DB.(boundedStorePager).ListPage(bucket, after, limit, valueLimit)
 }

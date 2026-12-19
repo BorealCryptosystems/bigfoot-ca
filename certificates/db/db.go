@@ -900,6 +900,24 @@ func (m *MockNoSQLDB) Get(bucket, key []byte) ([]byte, error) {
 	return m.Ret1.([]byte), m.Err
 }
 
+// GetBounded applies the same input and value-size limits as a real driver
+// while preserving the mock's explicit Get result, including ErrNotFound.
+func (m *MockNoSQLDB) GetBounded(bucket, key []byte,
+	maxValueBytes int,
+) ([]byte, error) {
+	if err := database.ValidateBoundedGet(key, maxValueBytes); err != nil {
+		return nil, err
+	}
+	value, err := m.Get(bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(value) > maxValueBytes {
+		return nil, stderrors.New("bounded value exceeds limit")
+	}
+	return value, nil
+}
+
 // Set mock
 func (m *MockNoSQLDB) Set(bucket, key, value []byte) error {
 	if m.MSet != nil {
