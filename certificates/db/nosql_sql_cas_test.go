@@ -213,6 +213,18 @@ func TestBigfootSQLCASAbsentConcurrent(t *testing.T) {
 			if err := first.Set(table, key, []byte{}); err != nil {
 				t.Fatal(err)
 			}
+			bounded, ok := second.(interface {
+				GetBounded([]byte, []byte, int) ([]byte, error)
+			})
+			if !ok {
+				t.Fatal("SQL store has no bounded point read")
+			}
+			if value, err := bounded.GetBounded(table, key, 1); err != nil || len(value) != 0 {
+				t.Fatalf("present empty SQL value was not readable: length=%d err=%v", len(value), err)
+			}
+			if _, err := bounded.GetBounded(table, []byte("missing-empty"), 1); !nosql.IsErrNotFound(err) {
+				t.Fatalf("missing SQL key did not return not found: %v", err)
+			}
 			if _, swapped, err := second.CmpAndSwap(table, key, nil, []byte("incorrect")); err != nil || swapped {
 				t.Fatalf("absent CAS accepted present empty value: swapped=%v err=%v", swapped, err)
 			}

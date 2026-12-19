@@ -4,7 +4,6 @@
 package nosql
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -50,7 +49,7 @@ func TestBigfootSQLACMELifecycleAcrossConnections(t *testing.T) {
 						t.Errorf("close SQL handle %d: %v", i, err)
 					}
 				})
-				clients[i], err = New(stores[i])
+				clients[i], err = newMigratedACMEStore(t, stores[i])
 				if err != nil {
 					t.Fatalf("open ACME adapter %d: %v", i, err)
 				}
@@ -191,7 +190,7 @@ func runSQLACMELifecycle(t *testing.T, writer, reader *DB) {
 		t.Fatalf("read updated challenge: %v", err)
 	}
 	authz.Status = acme.StatusValid
-	if err := writer.UpdateAuthorization(ctx, authz); err != nil {
+	if err := writer.UpdateValidatedAuthorization(ctx, authz); err != nil {
 		t.Fatalf("update authorization: %v", err)
 	}
 	authzs, err := reader.GetAuthorizationsByAccountID(ctx, account.ID)
@@ -244,29 +243,24 @@ func runSQLACMELifecycle(t *testing.T, writer, reader *DB) {
 		t.Fatalf("parse generated certificate: %v", err)
 	}
 	certificate := &acme.Certificate{AccountID: account.ID, OrderID: order.ID, Leaf: leaf}
-	if err := writer.CreateCertificate(ctx, certificate); err != nil {
-		t.Fatalf("create certificate: %v", err)
+	if err := writer.CreateCertificate(ctx, certificate); err == nil {
+		t.Fatal("direct certificate storage bypassed v3 finalization")
 	}
-	gotCertificate, err := reader.GetCertificateBySerial(ctx, leaf.SerialNumber.String())
-	if err != nil || gotCertificate.ID != certificate.ID || !bytes.Equal(gotCertificate.Leaf.Raw, leaf.Raw) {
-		t.Fatalf("read certificate by serial: %v", err)
-	}
-	gotCertificate, err = reader.GetCertificate(ctx, certificate.ID)
-	if err != nil || gotCertificate.ID != certificate.ID || !bytes.Equal(gotCertificate.Leaf.Raw, leaf.Raw) {
-		t.Fatalf("read certificate by ID: %v", err)
+	if _, err := reader.GetCertificateBySerial(ctx, leaf.SerialNumber.String()); err == nil {
+		t.Fatal("rejected direct certificate was indexed")
 	}
 	order.Status = acme.StatusValid
-	order.CertificateID = certificate.ID
-	if err := writer.UpdateOrder(ctx, order); err != nil {
-		t.Fatalf("complete order: %v", err)
+	order.CertificateID = "unpublished-certificate"
+	if err := writer.UpdateOrder(ctx, order); err == nil {
+		t.Fatal("direct order update bypassed v3 finalization")
 	}
 	gotOrder, err = reader.GetOrder(ctx, order.ID)
-	if err != nil || gotOrder.CertificateID != certificate.ID || gotOrder.Status != acme.StatusValid {
-		t.Fatalf("read completed order: %v", err)
+	if err != nil || gotOrder.CertificateID != "" || gotOrder.Status != acme.StatusPending {
+		t.Fatalf("rejected order update changed durable order: %v", err)
 	}
 	orders, err = reader.GetOrdersByAccountID(ctx, account.ID)
-	if err != nil || len(orders) != 0 {
-		t.Fatalf("completed order remains in pending list: %v", err)
+	if err != nil || len(orders) != 1 || orders[0] != order.ID {
+		t.Fatalf("pending order was lost from account list: %v", err)
 	}
 	account.Status = acme.StatusDeactivated
 	if err := writer.UpdateAccount(ctx, account); err != nil {
