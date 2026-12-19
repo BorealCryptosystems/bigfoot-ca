@@ -279,12 +279,21 @@ func (client *Client) fetch(ctx context.Context, baseURI string,
 func (client *Client) Retrieve(ctx context.Context,
 	source certificate.GenericSource, policy certificate.GenericTrust,
 ) (Landmark, error) {
+	now := time.Now().UTC()
+	policy.Certificate.Now = now
 	if client == nil || ctx == nil || ctx.Err() != nil ||
 		source.Leaf == nil || len(source.Leaf.Raw) == 0 ||
 		policy.Validate() != nil || source.LogNumber !=
 		policy.Certificate.LogNumber {
 		return Landmark{}, ErrRetrieval
 	}
+	checked, err := certificate.ParseGenericSource(source.Leaf.Raw, policy)
+	if err != nil || checked.LogNumber != source.LogNumber ||
+		checked.Index != source.Index || checked.Interval != source.Interval ||
+		checked.Root != source.Root {
+		return Landmark{}, ErrRetrieval
+	}
+	source = checked
 	ctx, cancel := context.WithTimeout(ctx,
 		time.Duration(client.policy.TimeoutSeconds)*time.Second)
 	defer cancel()
