@@ -23,6 +23,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/landmark"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
@@ -158,7 +159,10 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 			MaxASN1Elements:     10000,
 		},
 	}
-	issuer, err := New(journal, view, mirrorClient, trust)
+	const ldpOID = "1.3.6.1.4.1.68084.1.2"
+	const ldpBaseURI = "https://ldp.example.test/1/ldp"
+	issuer, err := NewWithLDP(journal, view, mirrorClient, trust,
+		ldpOID, ldpBaseURI, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,6 +362,10 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 		cert, err := certificate.VerifyStandalone(der, trust)
 		if err != nil || cert.SerialNumber.Uint64() != 1<<48|uint64(i) {
 			t.Fatalf("independent validation %d: %v", i, err)
+		}
+		uris, err := ldp.ParseExtension(cert, ldpOID, 1, 512)
+		if err != nil || len(uris) != 1 || uris[0] != ldpBaseURI {
+			t.Fatalf("issued LDP extension %d: %v, %v", i, uris, err)
 		}
 		t.Logf("certificate %d: DER=%d bytes, MTC proof=%d bytes", i,
 			len(der), len(cert.Signature))
