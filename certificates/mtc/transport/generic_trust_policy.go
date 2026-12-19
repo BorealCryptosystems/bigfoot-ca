@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
@@ -32,6 +33,7 @@ type GenericTrustPolicyV1 struct {
 	Cosigners            []GenericPolicyCosigner
 	MinimumValid         int
 	Landmarks            []certificate.GenericLandmark `json:",omitempty"`
+	LDP                  *ldp.RetrievalPolicy          `json:",omitempty"`
 	Revocation           string
 	CRLDER               []byte
 	MaxCRLBytes          int
@@ -97,9 +99,16 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 	if err != nil || !bytes.Equal(data, canonical) ||
 		document.FormatVersion != 1 || document.PolicyVersion == 0 ||
 		document.ExpiresAt <= now.Unix() ||
-		(document.Distribution != "none" && document.Distribution != "policy") ||
+		(document.Distribution != "none" && document.Distribution != "policy" &&
+			document.Distribution != "ldp-amendment-v1") ||
 		(document.Distribution == "none" && len(document.Landmarks) != 0) ||
 		(document.Distribution == "policy" && len(document.Landmarks) == 0) ||
+		(document.Distribution == "ldp-amendment-v1" &&
+			len(document.Landmarks) != 0) ||
+		(document.Distribution == "ldp-amendment-v1" &&
+			(document.LDP == nil || document.LDP.Validate() != nil)) ||
+		(document.Distribution != "ldp-amendment-v1" &&
+			document.LDP != nil) ||
 		document.Revocation != "crl" ||
 		len(document.Cosigners) == 0 ||
 		len(document.Cosigners) > document.Limits.MaxCosignatures {

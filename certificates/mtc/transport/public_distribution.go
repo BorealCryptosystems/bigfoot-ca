@@ -31,6 +31,7 @@ type publicSnapshot struct {
 type PublicDistribution struct {
 	Source           PrivateDistribution
 	MaxCheckpointAge time.Duration
+	LDPEnabled       bool
 	snapshot         atomic.Pointer[publicSnapshot]
 	promoteMu        sync.Mutex
 	semaphore        chan struct{}
@@ -137,7 +138,7 @@ func (public *PublicDistribution) Handler() http.Handler {
 			data = snapshot.note
 			contentType = "text/plain; charset=utf-8"
 			cacheControl = "no-cache"
-		case resource == "ldp":
+		case resource == "ldp" && public.LDPEnabled:
 			interval, parseErr := ldp.ParseRequestRange(r.URL.RawQuery)
 			if parseErr != nil {
 				http.Error(w, "invalid LDP range", http.StatusBadRequest)

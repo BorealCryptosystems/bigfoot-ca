@@ -1,0 +1,49 @@
+# MTC landmark distribution
+
+This package implements the URI, request and proof structure from
+`draft-ietf-plants-mtc-ldp-00` for Merkle Tree Certificates using the pinned
+MTC -09 format. The LDP draft's extension OID remains unassigned. An issuer
+enables LDP with `mtc.ldp.experimentalOid`, an explicitly chosen private
+enterprise OID, and `mtc.ldp.maxExtensionBytes`. The public endpoint is the
+configured `mtc.public.prefixUrl` followed by `/<logNumber>/ldp`. The issuer
+places this noncritical extension in the certificate body before appending it
+to the MTC log. No OID is assumed or substituted automatically.
+
+The response starts with `LDPA0001`. This marks a proposed amendment to
+LDP -00: each CA or mirror cosignature carries its own nonzero production
+timestamp. All signatures authenticate the same log size and root, and each
+is checked separately against the configured freshness limits. An unmarked
+LDP -00 response is not interchangeable with this format. The `landmarks`
+vector uses the C2SP MTC-TLOG active-landmark text profile. Neither MTC -09
+nor LDP -00 assigns a universal encoding to that list.
+
+The server returns a direct subtree consistency proof from the certificate's
+`st`/`ed` interval to an already published, cosigned checkpoint. A request
+does not trigger signing or mirror communication. The URI query must contain
+one shortest-decimal `st` and one `ed`; malformed or unsupported intervals
+are refused. Existing tile and checkpoint resources retain their paths.
+
+For a client, `RetrievalPolicy` is authenticated separately for each CA and
+contains the exact allowed base URIs, the allowed destination CIDRs, the
+experimental OID, optional DER TLS roots and explicit limits for the URI,
+response, proofs, signatures, landmarks, time and freshness. Empty CIDR or
+URI lists are invalid. Empty TLS roots select the host's system trust pool.
+Only HTTPS is accepted; credentials, query and fragment in a base URI are
+rejected. DNS is resolved before dialing, every attempted address is checked
+against the configured CIDRs, environment proxies are ignored, and redirects
+are refused. The URI and LDP server never provide MTC trust keys.
+
+The verifier checks the certificate path, name, usage, current CRL, MTC proof
+structure and locally reconstructed source root before retrieval. It then
+checks the active-landmark list, the configured cosigner quorum, each
+signature's timestamp, each consistency link and the final signed root. The
+C2SP list supplies landmark numbering and expiry; the signed checkpoint and
+proofs establish the certificate subtree's cryptographic authority. A failed
+fetch or verification refuses that relative representation. A separately
+verified standalone representation can still be used.
+
+LDP retrieval reveals the requested `st`/`ed` interval to the configured
+endpoint. The limits in `RetrievalPolicy` are mandatory and have no implicit
+fallback. This implementation does not claim wire interoperability with
+unmodified LDP -00 implementations until its OID and timestamp format are
+resolved in the draft.

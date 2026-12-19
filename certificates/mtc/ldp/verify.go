@@ -76,9 +76,9 @@ func verifyCheckpoint(value Checkpoint, policy certificate.GenericTrust,
 	return nil
 }
 
-// Landmark identifies the earliest active landmark covering a certificate.
-// It becomes trusted only after AuthenticateResponse has verified the signed
-// checkpoint and every consistency proof.
+// Landmark identifies the earliest active landmark claimed by the C2SP list.
+// The list supplies numbering and expiry; the certificate subtree gains its
+// cryptographic authority from the signed checkpoint and consistency proofs.
 type Landmark struct {
 	Number    uint64
 	ExpiresAt time.Time

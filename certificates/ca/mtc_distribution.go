@@ -132,6 +132,7 @@ func newMTCPublicDistributionServerWithPolicy(opened *runtime.Runtime,
 	if err != nil {
 		return nil, nil, err
 	}
+	distribution.LDPEnabled = options.LDP != nil
 	resources := distribution.Handler()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !readAfterOwnerLoss && len(health) != 0 &&
