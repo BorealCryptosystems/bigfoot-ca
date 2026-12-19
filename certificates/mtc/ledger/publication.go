@@ -5,9 +5,15 @@ package ledger
 
 import (
 	"encoding/binary"
+	"errors"
 
 	"go.etcd.io/bbolt"
 )
+
+// ErrPublicationPending means the requested entry has not reached a
+// published checkpoint. A malformed or unreadable published interval is an
+// error, not normal publication lag.
+var ErrPublicationPending = errors.New("mtc ledger: checkpoint interval not published")
 
 // IssuancePayload returns the exact public payload committed atomically with
 // the entry for this request. An ordinary mirrored entry has no payload.
@@ -41,8 +47,11 @@ func (j *Journal) PublicationInterval(index uint64) (uint64, uint64, error) {
 	var start, end uint64
 	err := j.db.View(func(tx *bbolt.Tx) error {
 		published, err := decodePublished(tx.Bucket(metaBucket))
-		if err != nil || index >= published.Size {
+		if err != nil {
 			return ErrCorrupt
+		}
+		if index >= published.Size {
+			return ErrPublicationPending
 		}
 		key := indexKey(index + 1)
 		cursor := tx.Bucket(publishedIntervalsBucket).Cursor()

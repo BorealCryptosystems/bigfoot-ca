@@ -33,8 +33,11 @@ func (j *NoSQLJournal) PublicationInterval(index uint64) (
 		return 0, 0, ErrCorrupt
 	}
 	published, err := j.Published()
-	if err != nil || index >= published.Size {
-		return 0, 0, ErrCorrupt
+	if err != nil {
+		return 0, 0, err
+	}
+	if index >= published.Size {
+		return 0, 0, ErrPublicationPending
 	}
 	rows, err := j.db.ListPage(noSQLJournalTable,
 		noSQLIndexKey('v', index), 1, 8)

@@ -362,15 +362,11 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 		return issuer.validateCompleted(completed, tbs, index, now)
 	}
 	start, end, err := issuer.journal.PublicationInterval(index)
+	if err == ledger.ErrPublicationPending {
+		return nil, ErrPending
+	}
 	if err != nil {
-		published, stateErr := issuer.journal.Published()
-		if stateErr != nil {
-			return nil, stateErr
-		}
-		if index >= published.Size {
-			return nil, ErrPending
-		}
-		return nil, ErrInvalid
+		return nil, err
 	}
 	left, right, err := merkle.Cover(start, end)
 	if err != nil {
@@ -393,7 +389,10 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 		return nil, ErrInvalid
 	}
 	viewState, _, err := issuer.view.State()
-	if err != nil || viewState.Size < end {
+	if err != nil {
+		return nil, err
+	}
+	if viewState.Size < end {
 		return nil, ErrPending
 	}
 	caProof, err := issuer.journal.SubtreeConsistencyProof(selected.Start,
@@ -423,7 +422,10 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 		mirrorState, mirrorCheckpoint, found, err =
 			issuer.mirror.LatestSignature(ctx)
 	}
-	if err != nil || !found || mirrorState.Size < end {
+	if err != nil {
+		return nil, err
+	}
+	if !found || mirrorState.Size < end {
 		return nil, ErrPending
 	}
 	actualMirrorRoot, err := issuer.journal.RootAt(mirrorState.Size)
