@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 )
 
@@ -109,7 +110,7 @@ func (public *PublicDistribution) Handler() http.Handler {
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.RawQuery != "" ||
+		if r.Method != http.MethodGet ||
 			r.URL.EscapedPath() != r.URL.Path ||
 			path.Clean(r.URL.Path) != r.URL.Path ||
 			!strings.HasPrefix(r.URL.Path, public.prefix) {
@@ -124,6 +125,10 @@ func (public *PublicDistribution) Handler() http.Handler {
 			return
 		}
 		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
+		if resource != "ldp" && r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
 		var data []byte
 		var contentType, cacheControl string
 		var err error
@@ -132,6 +137,15 @@ func (public *PublicDistribution) Handler() http.Handler {
 			data = snapshot.note
 			contentType = "text/plain; charset=utf-8"
 			cacheControl = "no-cache"
+		case resource == "ldp":
+			interval, parseErr := ldp.ParseRequestRange(r.URL.RawQuery)
+			if parseErr != nil {
+				http.Error(w, "invalid LDP range", http.StatusBadRequest)
+				return
+			}
+			data, err = public.ldpResponse(r.Context(), snapshot, interval)
+			contentType = "application/octet-stream"
+			cacheControl = "no-store"
 		case resource == "landmarks":
 			var latest uint64
 			var active []ledger.Landmark

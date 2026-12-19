@@ -23,6 +23,7 @@ type DistributionLog interface {
 	Published() (checkpoint.State, error)
 	RootAt(uint64) (merkle.Hash, error)
 	RangeHash(uint64, uint64) (merkle.Hash, error)
+	SubtreeConsistencyProof(uint64, uint64, uint64) ([]merkle.Hash, error)
 	Entry(uint64) ([]byte, error)
 	PublicationInterval(uint64) (uint64, uint64, error)
 	ActiveLandmarks(time.Time, int) (uint64, []ledger.Landmark, error)
