@@ -70,6 +70,12 @@ func TestGetBoundedRefusesOversizedValue(t *testing.T) {
 	if _, err := store.GetBounded(bucket, []byte("missing"), 5); !errors.Is(err, database.ErrNotFound) {
 		t.Fatalf("missing key: %v", err)
 	}
+	if err := store.Set(bucket, []byte("empty"), []byte{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.GetBounded(bucket, []byte("empty"), 5); err != nil || len(got) != 0 {
+		t.Fatalf("present empty value: %q, %v", got, err)
+	}
 	if _, err := store.GetBounded(bucket, key, 0); err == nil {
 		t.Fatal("zero size bound accepted")
 	}
