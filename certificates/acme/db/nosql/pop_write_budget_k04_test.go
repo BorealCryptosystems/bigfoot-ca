@@ -52,8 +52,9 @@ func TestK04PoPWriteBudgetNearMaximum(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			accountPublic := accountKey.Public()
 			account := &acme.Account{
-				Key: accountKey, Status: acme.StatusValid,
+				Key: &accountPublic, Status: acme.StatusValid,
 				ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 			}
 			if err := database.CreateAccount(context.Background(), account); err != nil {
@@ -73,7 +74,7 @@ func TestK04PoPWriteBudgetNearMaximum(t *testing.T) {
 				if firstID == "" {
 					firstID = order.ID
 				}
-				encoded, err := store.Get(orderTable, []byte(order.ID))
+				encoded, err := store.Get(orderCoreV3Table, []byte(order.ID))
 				if err != nil || len(encoded) < 28<<10 ||
 					len(encoded) > storedOrderLimit {
 					t.Fatalf("order %d is outside near-budget range: %d, %v",
@@ -91,6 +92,13 @@ func TestK04PoPWriteBudgetNearMaximum(t *testing.T) {
 				t.Fatalf("near-budget deactivation failed: %v", err)
 			}
 			deactivationDuration := time.Since(deactivationStarted)
+			inactive, err := database.GetAccount(context.Background(), account.ID)
+			if err != nil || inactive.Status != acme.StatusDeactivated {
+				t.Fatalf("near-budget deactivation was not durable: %v", err)
+			}
+			if err := database.ReconcilePoP(context.Background(), time.Now()); err != nil {
+				t.Fatalf("near-budget cleanup failed: %v", err)
+			}
 			index, err = database.readPoPCapacityIndex()
 			if err != nil || index.AccountCounts[account.ID] != 0 ||
 				len(index.Members) != 0 {
@@ -108,8 +116,9 @@ func TestK04PoPWriteBudgetNearMaximum(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				otherPublic := otherKey.Public()
 				other := &acme.Account{
-					Key: otherKey, Status: acme.StatusValid,
+					Key: &otherPublic, Status: acme.StatusValid,
 					ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 				}
 				if err := database.CreateAccount(context.Background(), other); err != nil {
@@ -121,7 +130,7 @@ func TestK04PoPWriteBudgetNearMaximum(t *testing.T) {
 					authorizations, verifier); err != nil {
 					t.Fatalf("profile %s near-limit order: %v", profile, err)
 				}
-				encoded, err := store.Get(orderTable, []byte(large.ID))
+				encoded, err := store.Get(orderCoreV3Table, []byte(large.ID))
 				if err != nil || len(encoded) < 28<<10 {
 					t.Fatalf("profile %s order size: %d, %v",
 						profile, len(encoded), err)
