@@ -70,7 +70,6 @@ func ParseBaseURI(value string, maxBytes int) (*url.URL, error) {
 		parsed.RawQuery != "" || parsed.ForceQuery ||
 		parsed.Fragment != "" || parsed.RawFragment != "" ||
 		parsed.Host == "" || parsed.Hostname() == "" ||
-		parsed.EscapedPath() != parsed.Path ||
 		strings.Contains(parsed.Path, "\\") ||
 		strings.Contains(parsed.Path, "//") ||
 		(parsed.Path != "" && path.Clean(parsed.Path) != parsed.Path) {

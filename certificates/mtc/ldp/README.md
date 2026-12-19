@@ -32,7 +32,9 @@ The timeout bounds the complete retrieval across all allowed endpoints.
 Only HTTPS is accepted; credentials, query and fragment in a base URI are
 rejected. DNS is resolved before dialing, every attempted address is checked
 against the configured CIDRs, environment proxies are ignored, and redirects
-are refused. The URI and LDP server never provide MTC trust keys.
+are refused. A percent-encoded path remains part of the exact pinned URI;
+decoded traversal, repeated separators and backslashes are refused. The URI
+and LDP server never provide MTC trust keys.
 
 The verifier checks the certificate path, name, usage, current CRL, MTC proof
 structure and locally reconstructed source root before retrieval. It then
