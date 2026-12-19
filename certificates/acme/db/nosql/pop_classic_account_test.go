@@ -18,7 +18,13 @@ type classicOnlyPoPBackend struct{ nosql.DB }
 
 func (*classicOnlyPoPBackend) ACMEPoPSupported() bool { return false }
 
-func TestClassicDeactivationWithoutPoPKeepsLegacyAccountWrite(t *testing.T) {
+func (store *classicOnlyPoPBackend) GetBounded(table, key []byte,
+	limit int,
+) ([]byte, error) {
+	return store.DB.(boundedPointGetter).GetBounded(table, key, limit)
+}
+
+func TestClassicDeactivationWithoutPoPKeepsAccountWrite(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2", "unsupported"} {
 		t.Run(driver, func(t *testing.T) {
 			storeDriver := driver
@@ -117,8 +123,11 @@ func TestPoPGlobalCorruptionPreservesClassicDeactivation(t *testing.T) {
 			if err != nil || persisted.Status != acme.StatusDeactivated {
 				t.Fatalf("deactivation was not durable: %v", err)
 			}
+			if err := db.ReconcilePoP(context.Background(), time.Now()); err == nil {
+				t.Fatal("corrupt PoP slot was reconciled")
+			}
 			if db.popReady {
-				t.Fatal("corrupt PoP index did not close PoP admission")
+				t.Fatal("failed reconciliation left PoP admission open")
 			}
 			reopened, err := newMigratedACMEStore(t, store)
 			if err != nil {
