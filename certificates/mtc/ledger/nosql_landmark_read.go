@@ -45,8 +45,13 @@ func (j *NoSQLJournal) FirstLandmarkAfter(index uint64) (
 	if err != nil {
 		return Landmark{}, err
 	}
-	if len(rows) == 0 || rows[0] == nil ||
-		len(rows[0].Key) == 0 || rows[0].Key[0] != 'x' {
+	if len(rows) == 0 {
+		return Landmark{}, ErrLandmarkPending
+	}
+	if rows[0] == nil || len(rows[0].Key) == 0 {
+		return Landmark{}, ErrCorrupt
+	}
+	if rows[0].Key[0] != 'x' {
 		return Landmark{}, ErrLandmarkPending
 	}
 	row := rows[0]
