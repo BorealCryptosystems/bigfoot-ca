@@ -6,6 +6,7 @@ package issuer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
@@ -59,8 +60,11 @@ func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 		return nil, err
 	}
 	landmark, err := issuer.journal.FirstLandmarkAfter(index)
-	if err != nil {
+	if errors.Is(err, ledger.ErrLandmarkPending) {
 		return nil, ErrPending
+	}
+	if err != nil {
+		return nil, err
 	}
 	if !landmark.ActiveAt(now) {
 		return nil, ErrPending
@@ -119,8 +123,11 @@ func (issuer *Issuer) LandmarkNumberForRequest(requestID [32]byte) (uint64, erro
 		return 0, err
 	}
 	landmark, err := issuer.journal.FirstLandmarkAfter(index)
-	if err != nil {
+	if errors.Is(err, ledger.ErrLandmarkPending) {
 		return 0, ErrPending
+	}
+	if err != nil {
+		return 0, err
 	}
 	return landmark.Number, nil
 }
