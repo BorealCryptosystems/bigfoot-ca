@@ -52,7 +52,7 @@ func (config PrivateDistribution) Handler() (http.Handler, error) {
 		limits.MaxActiveLandmarks <= 0 {
 		return nil, errInput
 	}
-	if _, sql := config.Journal.(*ledger.NoSQLJournal); sql &&
+	if config.Journal.FencedCheckpointsReady() &&
 		config.ConfirmedCheckpoint == nil {
 		return nil, errInput
 	}
@@ -176,7 +176,7 @@ func (config PrivateDistribution) signedCheckpoint(ctx context.Context) (
 		if confirmErr != nil || !found || confirmed != published {
 			return checkpoint.State{}, nil, ErrRemote
 		}
-	} else if _, sql := config.Journal.(*ledger.NoSQLJournal); sql {
+	} else if config.Journal.FencedCheckpointsReady() {
 		return checkpoint.State{}, nil, ErrRemote
 	}
 	root, err := config.Journal.RootAt(published.Size)
