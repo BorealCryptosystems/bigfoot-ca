@@ -487,6 +487,25 @@ func (db *DB) ReadMTCSQLEffectStatus(bucket []byte,
 	}, true, nil
 }
 
+// A later claim may become active immediately after this result is committed.
+// The completed row is immutable and sufficient for exact readback, provided
+// the active marker is absent or belongs to a different valid claim.
+func completedMTCSQLEffectReadback(claim effect.Claim,
+	activeWire, effectWire, completedWire []byte,
+) (bool, error) {
+	if !bytes.Equal(effectWire, completedWire) {
+		return false, nil
+	}
+	if activeWire == nil {
+		return true, nil
+	}
+	active, err := parseMTCSQLActive(activeWire)
+	if err != nil || active.Claim.ID == claim.ID {
+		return false, ErrMTCSQLEffectConflict
+	}
+	return true, nil
+}
+
 // RecordMTCSQLEffectResult records an already verified effect result. It does
 // not create an effect or call a signer. The active row CAS permits this
 // reconciliation after loss of the pinned lease while preventing handoff.
@@ -521,9 +540,14 @@ func (db *DB) RecordMTCSQLEffectResult(bucket []byte,
 	currentActive, activeErr := readMTCSQLEffectRow(db, bucket, activeKey)
 	currentEffect, effectErr := readMTCSQLEffectRow(db, bucket, key)
 	if activeErr != nil || effectErr != nil {
-		return ErrMTCSQLEffectUncertain
+		return errors.Join(activeErr, effectErr, ErrMTCSQLEffectUncertain)
 	}
-	if currentActive == nil && bytes.Equal(currentEffect, completedWire) {
+	completed, err := completedMTCSQLEffectReadback(claim,
+		currentActive, currentEffect, completedWire)
+	if err != nil {
+		return err
+	}
+	if completed {
 		return nil
 	}
 	if !bytes.Equal(currentActive, activeWire) ||
@@ -539,9 +563,15 @@ func (db *DB) RecordMTCSQLEffectResult(bucket []byte,
 	currentActive, activeErr = readMTCSQLEffectRow(db, bucket, activeKey)
 	currentEffect, effectErr = readMTCSQLEffectRow(db, bucket, key)
 	if activeErr != nil || effectErr != nil {
-		return errors.Join(updateErr, ErrMTCSQLEffectUncertain)
+		return errors.Join(updateErr, activeErr, effectErr,
+			ErrMTCSQLEffectUncertain)
 	}
-	if currentActive == nil && bytes.Equal(currentEffect, completedWire) {
+	completed, err = completedMTCSQLEffectReadback(claim,
+		currentActive, currentEffect, completedWire)
+	if err != nil {
+		return err
+	}
+	if completed {
 		return nil
 	}
 	if updateErr != nil && bytes.Equal(currentActive, activeWire) &&
