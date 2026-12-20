@@ -13,11 +13,13 @@ import (
 	"time"
 
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -91,19 +93,110 @@ func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
 				Type: backend.name, DataSource: readRequired("VIEW_DSN"),
 				Database: viewDatabase, SQLOperationTimeout: "15s",
 			}
+			stateInitConfig := &db.Config{
+				Type: backend.name, DataSource: readRequired("STATE_DSN"),
+				Database:            readRequired("STATE_DATABASE"),
+				SQLOperationTimeout: "15s",
+			}
+			anchorInitConfig := &db.Config{
+				Type: backend.name, DataSource: readRequired("ANCHOR_DSN"),
+				Database:            readRequired("ANCHOR_DATABASE"),
+				SQLOperationTimeout: "15s",
+			}
+			cfg.MTC.Distribution = &config.MTCDistributionConfig{
+				Address: "127.0.0.1:9003", ServerName: "localhost",
+				ServerCert: "test-server-cert", ServerKey: "test-server-key",
+				ClientRoot: "test-client-root", ReaderCerts: []string{"test-reader"},
+				MaxResponseBytes: 64 << 10, MaxConcurrent: 2,
+				MaxActiveLandmarks: 8,
+				ReadHeaderTimeout:  oneSecond, ReadTimeout: oneSecond,
+				WriteTimeout: oneSecond, IdleTimeout: oneSecond,
+			}
+			cfg.MTC.Lifecycle = &config.MTCLifecycleConfig{
+				ClientCert: "test-client-cert", ClientKey: "test-client-key",
+				StateStore: &db.Config{
+					Type: backend.name, DataSource: readRequired("STATE_RUNTIME_DSN"),
+					Database: stateInitConfig.Database, SQLOperationTimeout: "15s",
+				},
+				AnchorStore: &db.Config{
+					Type: backend.name, DataSource: readRequired("ANCHOR_RUNTIME_DSN"),
+					Database: anchorInitConfig.Database, SQLOperationTimeout: "15s",
+				},
+				PolicyDigest: make([]byte, sha256.Size), MaxPolicyBytes: 64 << 10,
+				MaxCheckpointBytes: 64 << 10, MaxLandmarkBytes: 64 << 10,
+				MaxActiveLandmarks: 8, MaxTileRequests: 32,
+				MaxProofBytes: 64 << 10, MaxProofHeaderBytes: 16 << 10,
+				MaxReplayRecords: 8,
+				MaxCheckpointAge: &provisioner.Duration{Duration: time.Hour},
+				MaxFutureSkew:    &provisioner.Duration{},
+				MaxProofLifetime: oneSecond,
+				ProofClockSkew:   &provisioner.Duration{},
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			target, err := SQLAuthorityTargetDigest(ctx, initConfig)
 			if err != nil {
 				t.Fatalf("inspect empty SQL authority target: %v", err)
 			}
+			stateTarget, err := MTCLifecycleSQLTargetDigest(ctx, cfg,
+				MTCLifecycleSQLState, stateInitConfig)
+			if err != nil {
+				t.Fatalf("inspect MTC SQL lifecycle state: %v", err)
+			}
+			anchorTarget, err := MTCLifecycleSQLTargetDigest(ctx, cfg,
+				MTCLifecycleSQLAnchor, anchorInitConfig)
+			if err != nil {
+				t.Fatalf("inspect MTC SQL lifecycle anchor: %v", err)
+			}
 			viewTarget, err := MTCSQLViewTargetDigest(ctx, cfg, viewInitConfig)
 			if err != nil {
 				t.Fatalf("inspect empty SQL signing view target: %v", err)
 			}
+			if err := InitializeEmptyMTCLifecycleSQLStore(ctx, cfg,
+				MTCLifecycleSQLState, stateInitConfig,
+				readRequired("INIT_PRINCIPAL"), readRequired("SERVICE_PRINCIPAL"),
+				stateTarget); err != nil {
+				t.Fatalf("initialize MTC SQL lifecycle state: %v", err)
+			}
+			if err := InitializeEmptyMTCLifecycleSQLStore(ctx, cfg,
+				MTCLifecycleSQLAnchor, anchorInitConfig,
+				readRequired("INIT_PRINCIPAL"), readRequired("SERVICE_PRINCIPAL"),
+				anchorTarget); err != nil {
+				t.Fatalf("initialize MTC SQL lifecycle anchor: %v", err)
+			}
+			stateID, err := MTCSQLDomainID(ctx, cfg,
+				string(MTCLifecycleSQLState), stateInitConfig)
+			if err != nil {
+				t.Fatalf("read MTC SQL lifecycle state identity: %v", err)
+			}
+			anchorID, err := MTCSQLDomainID(ctx, cfg,
+				string(MTCLifecycleSQLAnchor), anchorInitConfig)
+			if err != nil {
+				t.Fatalf("read MTC SQL lifecycle anchor identity: %v", err)
+			}
+			trustTable, _, err := truststate.ValueRequirement(
+				cfg.MTC.Lifecycle.MaxPolicyBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, trustConfig := range []*db.Config{
+				stateInitConfig, anchorInitConfig,
+			} {
+				trustStore, err := db.OpenForRole(trustConfig)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries, readErr := trustStore.ListPage(trustTable, nil, 1, 1)
+				closeErr := trustStore.Shutdown()
+				if readErr != nil || closeErr != nil || len(entries) != 0 {
+					t.Fatalf("MTC SQL lifecycle trust table is not empty: %v %v",
+						readErr, closeErr)
+				}
+			}
 			if err := InitializeEmptyMTCSQLView(ctx, cfg, viewInitConfig,
 				readRequired("INIT_PRINCIPAL"), readRequired("SERVICE_PRINCIPAL"),
-				viewTarget, [][sha256.Size]byte{target}); err != nil {
+				viewTarget, [][sha256.Size]byte{target, stateTarget,
+					anchorTarget}); err != nil {
 				t.Fatalf("initialize MTC SQL signing view: %v", err)
 			}
 			viewID, err := MTCSQLDomainID(ctx, cfg, "view", viewInitConfig)
@@ -159,7 +252,9 @@ func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
 			}
 			if err := InitializeEmptySQLAuthority(ctx, cfg, initConfig,
 				readRequired("INIT_PRINCIPAL"), readRequired("SERVICE_PRINCIPAL"),
-				target, MTCSQLDomainIDs{View: viewID}); err != nil {
+				target, MTCSQLDomainIDs{
+					View: viewID, State: stateID, Anchor: anchorID,
+				}); err != nil {
 				t.Fatalf("initialize MTC SQL authority: %v", err)
 			}
 			store, err := db.OpenForRole(initConfig)
@@ -182,7 +277,9 @@ func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
 			var role authorityRoleRecord
 			if err := json.Unmarshal(roleWire, &role); err != nil ||
 				role.Version != 3 || role.Role != string(mtcAuthorityRole) ||
-				!bytes.Equal(role.ViewDomainID, viewID[:]) {
+				!bytes.Equal(role.ViewDomainID, viewID[:]) ||
+				!bytes.Equal(role.LifecycleStateDomainID, stateID[:]) ||
+				!bytes.Equal(role.LifecycleAnchorDomainID, anchorID[:]) {
 				t.Fatalf("MTC SQL authority role was not published: %v", err)
 			}
 			genesis, err := ledger.InitialNoSQLJournalState(origin)
