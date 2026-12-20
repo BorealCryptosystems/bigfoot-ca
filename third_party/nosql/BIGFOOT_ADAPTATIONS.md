@@ -5,7 +5,8 @@
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 
 This local copy requires Go 1.27.5 and resolves `github.com/jackc/pgx/v5`
-at v5.13.0 and `golang.org/x/net` at v0.64.0 when built on its own. pgx
+at v5.13.0, `golang.org/x/net` at v0.64.0, and
+`github.com/klauspost/compress` at v1.20.2 when built on its own. pgx
 reloads file-backed PostgreSQL client certificates for new TLS handshakes;
 deployments using `sslcert` and `sslkey` must keep those files readable for
 the lifetime of the database connection pool. The PostgreSQL adapter keeps
