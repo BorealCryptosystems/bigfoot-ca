@@ -241,9 +241,10 @@ func testMTCApplicationSelection(t *testing.T, standaloneDER, relativeDER []byte
 	relativeVerify := func(state mtctls.ConnectionState) error {
 		return certificate.VerifyTLSLandmarkRelativePeer(state, trust, subtree)
 	}
-	caIDWire := []byte{0x81, 0xfd, 0x59, 0x01}
-	landmarkIDWire := []byte{0x81, 0xfd, 0x59, 0x01, 0x01, 0x01, 0x01}
-	groupIDWire := []byte{0x81, 0xfd, 0x59, 0x01, 0x02, 0x01, 0x01}
+	// Compare the ClientHello against independent wire vectors for boreal-mtc-09.
+	caIDWire := []byte{0x84, 0x93, 0x74, 1, 2, 1, 1, 1}
+	landmarkIDWire := []byte{0x84, 0x93, 0x74, 1, 2, 1, 1, 1, 1, 1, 1}
+	groupIDWire := []byte{0x84, 0x93, 0x74, 1, 2, 1, 1, 1, 2, 1, 1}
 	if !bytes.Equal(trust.CAID, caIDWire) ||
 		!bytes.Equal(landmarkID, landmarkIDWire) ||
 		!bytes.Equal(groupID, groupIDWire) {
@@ -297,7 +298,8 @@ func testMTCApplicationSelection(t *testing.T, standaloneDER, relativeDER []byte
 		t.Fatal("landmark group reused the previous TLS connection")
 	}
 
-	wrongID := []byte{0x81, 0xfd, 0x59, 0x00}
+	// The mirror cosigns the log but cannot identify the standalone issuer.
+	wrongID := []byte{0x84, 0x93, 0x74, 1, 2, 1, 2, 1}
 	_, err = request([][]byte{wrongID}, domain, standaloneVerify, nil)
 	if !remoteRefusal(err) {
 		t.Fatalf("unknown trust anchor did not cause a remote refusal: %v", err)

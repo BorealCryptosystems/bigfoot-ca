@@ -84,8 +84,8 @@ func (m testMirror) SignSubtree(_ context.Context, reference checkpoint.State,
 
 func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 	dir := t.TempDir()
-	caID := []byte{0x81, 0xfd, 0x59, 1}
-	mirrorID := []byte{0x81, 0xfd, 0x59, 2}
+	caID := []byte{0x84, 0x93, 0x74, 1, 2, 1, 1, 1}
+	mirrorID := []byte{0x84, 0x93, 0x74, 1, 2, 1, 2, 1}
 	origin, _ := certificate.LogOrigin(caID, 1)
 	caName, _ := certificate.Name(caID)
 	mirrorName, _ := certificate.Name(mirrorID)
@@ -159,7 +159,7 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 			MaxASN1Elements:     10000,
 		},
 	}
-	const ldpOID = "1.3.6.1.4.1.68084.1.2"
+	const ldpOID = "1.3.6.1.4.1.68084.1.2.2.1.1"
 	const ldpBaseURI = "https://ldp.example.test/1/ldp"
 	issuer, err := NewWithLDP(journal, view, mirrorClient, trust,
 		ldpOID, ldpBaseURI, 512)

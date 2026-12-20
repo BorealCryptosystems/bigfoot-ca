@@ -5,6 +5,7 @@ package certificate
 
 import (
 	"bytes"
+	"encoding/base64"
 	"testing"
 )
 
@@ -44,12 +45,43 @@ func TestTrustAnchorIDDraft09Vectors(t *testing.T) {
 		t.Fatalf("landmark group not decoded: %d, %d, %t",
 			logNumber, landmarkNumber, ok)
 	}
+}
 
-	// The selected deployment PEN 68084 is encoded in three base-128 octets.
-	bigfootID := []byte{0x84, 0x93, 0x74, 0x01}
-	if name, err := Name(bigfootID); err != nil ||
-		name != "oid/1.3.6.1.4.1.68084.1" {
-		t.Fatalf("Bigfoot CA ID: %q, %v", name, err)
+func TestBigfootDemoTrustAnchorIDs(t *testing.T) {
+	// Trust Anchor IDs contain only the RELATIVE-OID contents after the PEN prefix.
+	caID := []byte{0x84, 0x93, 0x74, 1, 2, 1, 1, 1}
+	mirrorID := []byte{0x84, 0x93, 0x74, 1, 2, 1, 2, 1}
+	if origin, err := LogOrigin(caID, 1); err != nil ||
+		origin != "oid/1.3.6.1.4.1.68084.1.2.1.1.1.0.1" {
+		t.Fatalf("demo log origin: %q, %v", origin, err)
+	}
+	landmark, err := LandmarkTrustAnchorID(caID, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := LandmarkGroupID(caID, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id       []byte
+		relative string
+		encoded  string
+	}{
+		{caID, "68084.1.2.1.1.1", "hJN0AQIBAQE="},
+		{mirrorID, "68084.1.2.1.2.1", "hJN0AQIBAgE="},
+		{landmark, "68084.1.2.1.1.1.1.1.1", "hJN0AQIBAQEBAQE="},
+		{group, "68084.1.2.1.1.1.2.1.1", "hJN0AQIBAQECAQE="},
+	} {
+		if name, err := Name(tc.id); err != nil || name != "oid/1.3.6.1.4.1."+tc.relative {
+			t.Fatalf("name for %s: %q, %v", tc.relative, name, err)
+		}
+		if got := base64.StdEncoding.EncodeToString(tc.id); got != tc.encoded {
+			t.Fatalf("encoding for %s: got %q, want %q", tc.relative, got, tc.encoded)
+		}
+	}
+	if _, _, ok := ParseLandmarkGroupID(mirrorID, group); ok {
+		t.Fatal("accepted the CA landmark group under the mirror ID")
 	}
 }
 

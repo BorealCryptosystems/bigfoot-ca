@@ -104,7 +104,7 @@ func TestValidateConfiguredMTCIssuer(t *testing.T) {
 		t.Fatal(err)
 	}
 	public := caKey.Public().(*mldsa.PublicKey)
-	caID := []byte{0x84, 0x93, 0x74}
+	caID := []byte{0x84, 0x93, 0x74, 1, 2, 1, 1, 1}
 	name, err := IssuerName(caID)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func TestValidateConfiguredMTCIssuer(t *testing.T) {
 		entries uint64
 		roots   *x509.CertPool
 	}{
-		{"wrong ID", der, []byte{0x84, 0x93, 0x75}, public, 1, 8, roots},
+		{"wrong ID", der, []byte{0x84, 0x93, 0x74, 1, 2, 1, 2, 1}, public, 1, 8, roots},
 		{"wrong key", der, caID, otherKey.Public().(*mldsa.PublicKey), 1, 8, roots},
 		{"wrong log", der, caID, public, 2, 8, roots},
 		{"wrong capacity", der, caID, public, 1, 9, roots},

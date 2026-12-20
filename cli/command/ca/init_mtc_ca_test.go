@@ -78,7 +78,7 @@ func TestInitMTCCACertificate(t *testing.T) {
 	keyPath := writePEM("root-key.pem", "PRIVATE KEY", rootKeyDER)
 	publicPath := writePEM("mtc-public.pem", "PUBLIC KEY", publicDER)
 	output := filepath.Join(directory, "mtc-ca.pem")
-	caID := []byte{0x84, 0x93, 0x74}
+	caID := []byte{0x84, 0x93, 0x74, 1, 2, 1, 1, 1}
 	prefix := "https://ca.example.test/mtc"
 	args := []string{
 		"--mtc-ca-certificate", output,

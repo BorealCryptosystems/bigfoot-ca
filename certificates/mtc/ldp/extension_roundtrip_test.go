@@ -11,7 +11,7 @@ import (
 )
 
 func TestExperimentalLDPExtensionPreservesApprovedURIs(t *testing.T) {
-	const oid = "1.3.6.1.4.1.68084.1.2"
+	const oid = "1.3.6.1.4.1.68084.1.2.2.1.1"
 	uris := []string{
 		"https://ldp.example.test/1/ldp",
 		"https://backup.example.test/mtc%2Dproof/",
@@ -21,6 +21,13 @@ func TestExperimentalLDPExtensionPreservesApprovedURIs(t *testing.T) {
 		t.Fatalf("build noncritical LDP extension: %v", err)
 	}
 	certificate := &x509.Certificate{Extensions: []pkix.Extension{extension}}
+	if extension.Id.String() != oid {
+		t.Fatalf("unexpected LDP extension identifier: %s", extension.Id)
+	}
+	const bigfootRoot = "1.3.6.1.4.1.68084.1.2"
+	if _, err := ParseExtension(certificate, bigfootRoot, 8, 512); err == nil {
+		t.Fatal("accepted the Bigfoot namespace as an alias for the LDP extension")
+	}
 	got, err := ParseExtension(certificate, oid, 8, 512)
 	if err != nil || !slices.Equal(got, uris) {
 		t.Fatalf("LDP URI round trip = %v, %v", got, err)
