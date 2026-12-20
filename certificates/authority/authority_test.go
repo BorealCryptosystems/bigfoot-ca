@@ -96,6 +96,8 @@ func testAuthority(t *testing.T, opts ...Option) *Authority {
 	}
 	c := &Config{
 		Address:          "127.0.0.1:443",
+		ACMEAddress:      "127.0.0.1:8443",
+		ACMEPublicURL:    "https://acme.example.com:8443",
 		Root:             []string{"testdata/certs/root_ca.crt"},
 		IntermediateCert: "testdata/certs/intermediate_ca.crt",
 		IntermediateKey:  "testdata/secrets/intermediate_ca_key",
