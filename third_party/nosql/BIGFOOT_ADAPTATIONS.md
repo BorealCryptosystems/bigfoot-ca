@@ -4,6 +4,14 @@
 
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 
+This local copy requires Go 1.27.5 and resolves `github.com/jackc/pgx/v5`
+at v5.13.0 and `golang.org/x/net` at v0.64.0 when built on its own. pgx
+reloads file-backed PostgreSQL client certificates for new TLS handshakes;
+deployments using `sslcert` and `sslkey` must keep those files readable for
+the lifetime of the database connection pool. The PostgreSQL adapter keeps
+the parsed configuration through `pgx.ConnConfig.Copy` when it creates a
+database and does not override its TLS client certificate settings.
+
 Bigfoot CA changes the PostgreSQL and MySQL drivers and adds scoped storage operations used by the CA. The behavior relevant to SQL deployment includes:
 
 - An insertion through `CmpAndSwap` on a missing key is conditional when the new value is nonempty. The two SQL drivers reject a pre-existing table without the required primary key. Both drivers preserve the inherited equality of absent and empty old values for an already visible row. On MySQL, a concurrent insertion of an empty value can also be followed by another successful comparison against that value; PostgreSQL's conditional insert reports the competing insertion as a lost swap. Callers that reserve an index must use a nonempty stored value.
