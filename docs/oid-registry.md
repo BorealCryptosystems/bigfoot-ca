@@ -1,6 +1,8 @@
 # Bigfoot object identifier registry
 
-Boreal Cryptosystems uses private enterprise number (PEN) `68084`.
+This registry is the normative reference for OID assignments made by
+Boreal Cryptosystems under the Bigfoot subtree of private enterprise
+number (PEN) `68084`. The cited specifications govern protocol identifiers.
 The Bigfoot root is **`B = 1.3.6.1.4.1.68084.1.2`**.
 The root and intermediate branches are namespaces. Use only assigned
 identifiers for a CA, cosigner or extension.
@@ -77,28 +79,32 @@ uses unpadded Base64url for the same ID bytes in diagnostic trust exports.
 
 For standalone TLS, advertise the CA ID. When a current authenticated
 landmark is available, Boreal can advertise its group alongside the CA ID.
-The group includes the standalone ID and all individual landmarks of
-the same log through `L`. When landmark data is stale, advertise only
-the CA ID. See [MTC -09 §8.2.1](https://www.ietf.org/archive/id/draft-ietf-plants-merkle-tree-certs-09.html#section-8.2.1).
+The group selects standalone certificates and landmark-relative certificates
+for all active individual landmarks of the same log through `L`. When
+landmark data is stale, advertise only the CA ID. See [MTC -09 §8.2.1](https://www.ietf.org/archive/id/draft-ietf-plants-merkle-tree-certs-09.html#section-8.2.1).
 
 ## Protocol identifiers and lifecycle
 
 [LDP -00 §4](https://www.ietf.org/archive/id/draft-ietf-plants-mtc-ldp-00.html#section-4)
 leaves the PKIX assignment for `id-pe-ldpBaseURIs` open. This demo uses
 `1.3.6.1.4.1.68084.1.2.2.1.1` explicitly for that noncritical extension.
-The `LDPA0001` format identifies the proposed amendment with independent
-CA and mirror timestamps on the same log view. It uses the C2SP landmark
-profile and allocates no additional OID.
 
-The protocol identifiers remain unchanged across deployments.
+`LDPA0001` identifies an experimental amendment proposed by Boreal
+Cryptosystems. LDP -00 does not define this wire format. The proposal
+allows the CA and mirror to timestamp their signatures independently
+over the same log view. It uses the [C2SP MTC-TLOG v0.2.0](https://c2sp.org/mtc-tlog@v0.2.0)
+landmark profile and allocates no additional OID.
+
+For the supported protocol revisions, these protocol identifiers remain unchanged across deployments.
 
 | Protocol identifier | OID |
 | --- | --- |
 | `id-alg-mtcProof` | `1.3.6.1.5.5.7.6.67` |
 | `id-pe-mtcCertificationAuthority-SHA256` | `1.3.6.1.5.5.7.1.38` |
 | `id-rdna-trustAnchorID` | `1.3.6.1.5.5.7.25.3` |
+| `id-mtcTlogPrefixURLs` ([C2SP](https://c2sp.org/mtc-tlog@v0.2.0)) | `1.3.6.1.4.1.64829.2.2` |
 
-These private assignments apply to the demo. Other authorities configure
+The demo CA and mirror IDs apply to `boreal-mtc-09`. Other authorities configure
 their own IDs and trust policy. For a changed CA ID, initialize a fresh
 issuer and log, issue new certificates and distribute authenticated trust
 material including the current CRL. Preserve old signed objects under their

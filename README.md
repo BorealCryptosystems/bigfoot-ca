@@ -9,7 +9,9 @@ Originally forked from Smallstep, Bigfoot CA retains its conventional CA, certif
 The project follows the evolution of IETF and NIST specifications, implementing published standards alongside emerging specifications and progressively qualifying individual capabilities as standardization, interoperability and security assurance mature. Its scope includes fully post-quantum X.509 hierarchies, post-quantum JOSE, composite X.509 and SSH certificates, ML-KEM certificate issuance and Merkle Tree Certificates (MTCs).
 
 The [executable naming guide](BINARY_NAMES.md) lists the build targets and
-command migration for this fork.
+command migration for this fork. The [Bigfoot OID registry](docs/oid-registry.md)
+is the normative reference for Boreal Cryptosystems assignments under the
+Bigfoot subtree.
 
 ## Project status and maturity
 

@@ -7,7 +7,7 @@ and authorize a request before the issuer appends its entry.
 Bigfoot CA requires Go 1.27 or newer for standalone certificate issuance and
 validation.
 
-See the [Bigfoot OID registry](OID_REGISTRY.md) for the demo CA, mirror,
+See the [Bigfoot OID registry](../../docs/oid-registry.md) for the demo CA, mirror,
 TLS Trust Anchor IDs and experimental LDP extension.
 
 ## Components and data ownership
