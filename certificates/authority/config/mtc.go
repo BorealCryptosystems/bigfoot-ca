@@ -28,6 +28,12 @@ import (
 // base64 in JSON. The CA signer is a reference to an existing KMS key; the
 // MTC configuration stores no private key or credential.
 type MTCConfig struct {
+	// ServiceTLSUntilIssuerExpiry fixes the API and ACME TLS deadline to
+	// that of the local HTTPS issuer. It does not affect subscriber terms.
+	ServiceTLSUntilIssuerExpiry bool `json:"serviceTLSUntilIssuerExpiry,omitempty"`
+	// CertificateValidityMonths sets a calendar term for ACME orders.
+	// Zero preserves the provisioner's duration-based defaults.
+	CertificateValidityMonths int                          `json:"certificateValidityMonths,omitempty"`
 	Laboratory                bool                         `json:"laboratory"`
 	ProvisionerID             string                       `json:"provisionerId"`
 	CAID                      []byte                       `json:"caId"`
@@ -183,6 +189,8 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 	if err != nil || host == "" || port == "" ||
 		m.Laboratory && !mtcLoopbackHost(host) ||
 		m.ProvisionerID == "" || m.SigningKey == "" ||
+		m.CertificateValidityMonths < 0 || m.CertificateValidityMonths > 12 ||
+		(m.CertificateValidityMonths != 0 && m.CACertificatePath == "") ||
 		m.TransportRoot == "" || m.GuardClientCert == "" ||
 		m.GuardClientKey == "" || m.MirrorClientCert == "" ||
 		m.MirrorClientKey == "" || m.MaxEntries == 0 ||

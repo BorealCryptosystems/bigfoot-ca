@@ -30,6 +30,7 @@ const (
 
 // TLSRenewer automatically renews a tls certificate using a RenewFunc.
 type TLSRenewer struct {
+	fixedExpiry      bool
 	renewMutex       sync.RWMutex
 	RenewCertificate RenewFunc
 	cert             *tls.Certificate
@@ -109,6 +110,9 @@ func (r *TLSRenewer) Run() {
 		return
 	}
 	r.state = tlsRenewerRunning
+	if r.fixedExpiry {
+		return
+	}
 	next := r.nextRenewDuration(r.cert.Leaf.NotAfter)
 	r.timer = time.AfterFunc(next, r.renewCertificate)
 }
@@ -159,7 +163,7 @@ func (r *TLSRenewer) Resume() bool {
 		return r.state == tlsRenewerRunning
 	}
 	r.state = tlsRenewerRunning
-	if !r.renewing {
+	if !r.fixedExpiry && !r.renewing {
 		next := r.nextRenewDuration(r.cert.Leaf.NotAfter)
 		if r.timer == nil {
 			r.timer = time.AfterFunc(next, r.renewCertificate)
@@ -266,7 +270,7 @@ func (r *TLSRenewer) getCertificateForCA() *tls.Certificate {
 	r.renewMutex.RLock()
 	// Force certificate renewal if the timer didn't run.
 	// This is an special case that can happen after a computer sleep.
-	if r.state == tlsRenewerRunning && time.Now().After(r.certNotAfter) {
+	if !r.fixedExpiry && r.state == tlsRenewerRunning && time.Now().After(r.certNotAfter) {
 		r.renewMutex.RUnlock()
 		r.renewCertificate()
 		r.renewMutex.RLock()

@@ -1136,6 +1136,13 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 	certTpl := template.GetCertificate()
 	certTpl.NotBefore = now.Add(-1 * time.Minute)
 	certTpl.NotAfter = now.Add(24 * time.Hour)
+	fixedExpiry := a.config.MTC != nil && a.config.MTC.ServiceTLSUntilIssuerExpiry
+	if fixedExpiry {
+		certTpl.NotAfter, err = a.serviceTLSIssuerExpiry(now)
+		if err != nil {
+			return fatal(err)
+		}
+	}
 
 	// Policy and constraints require this fields to be set. At this moment they
 	// are only present in the extra extension.
@@ -1149,13 +1156,10 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 		return fatal(err)
 	}
 
-	// Set the cert lifetime as follows:
-	//   i) If the CA is not a StepCAS RA use 24h, else
-	//  ii) if the CA is a StepCAS RA, leave the lifetime empty and
-	//      let the provisioner of the CA decide the lifetime of the RA cert.
+	// StepCAS chooses its own lifetime. A local issuer uses the template term.
 	var lifetime time.Duration
 	if casapi.TypeOf(a.x509CAService) != casapi.StepCAS {
-		lifetime = 24 * time.Hour
+		lifetime = certTpl.NotAfter.Sub(now)
 	}
 
 	resp, err := a.x509CAService.CreateCertificate(&casapi.CreateCertificateRequest{
@@ -1170,6 +1174,10 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 	}
 	if err := a.validateTLSCertificateProfile(profile, resp, signer); err != nil {
 		return fatal(err)
+	}
+
+	if fixedExpiry && !resp.Certificate.NotAfter.Equal(a.GetIntermediateCertificate().NotAfter) {
+		return fatal(errors.New("unexpected HTTPS certificate expiration"))
 	}
 
 	// Generate PEM blocks to create tls.Certificate
@@ -1297,4 +1305,13 @@ func (a *Authority) callAuthorizingWebhooksX509(ctx context.Context, prov provis
 	}
 
 	return
+}
+
+func (a *Authority) serviceTLSIssuerExpiry(now time.Time) (time.Time, error) {
+	issuer := a.GetIntermediateCertificate()
+	if casapi.TypeOf(a.x509CAService) != casapi.SoftCAS || issuer == nil ||
+		now.Before(issuer.NotBefore) || !now.Before(issuer.NotAfter) {
+		return time.Time{}, errors.New("a valid local HTTPS issuer is required for fixed expiry")
+	}
+	return issuer.NotAfter, nil
 }

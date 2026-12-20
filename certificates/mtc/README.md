@@ -402,3 +402,28 @@ A log using direct-key trust internally may store only the issued leaf.
 The download handler then supplies the issuer validated at service startup.
 An inconsistent issuer name or a different stored issuer fails the download.
 This does not change the issued record or install trust in clients.
+
+### Public ACME deployments and lifetime controls
+
+Set `publicDNSOnly` on an ACME provisioner with an explicit list of
+`http-01` and/or `dns-01` challenges. When enabled, only registrable
+ASCII DNS names under recognized ICANN TLDs are eligible. HTTP validation
+checks each destination, including redirects, dials resolved public
+addresses directly on ports 80 or 443, verifies HTTPS normally, and limits
+the response body to 4096 bytes. DNS challenges use absolute TXT lookups.
+Private deployments retain their existing behavior by default. Configure
+`caaIdentities` and a resolver separately for CAA enforcement.
+
+The optional `mtc.certificateValidityMonths` (1–12, zero disables) uses
+calendar months from the effective UTC start, including backdating. If the
+target month is shorter the last day is used. Requests for a different end
+date or a term exceeding the MTC issuer lifetime fail. The ACME provisioner
+must permit the longest term in its signing claims, e.g. 2208 hours for
+three months. Renew the CA before a full term can no longer be issued.
+This setting is independent of the landmark lifetime floor.
+
+With `mtc.serviceTLSUntilIssuerExpiry` enabled, the locally issued API and
+ACME service certificate expires with the HTTPS issuing intermediate.
+The listener does not periodically re-sign it. Use a local SoftCAS issuer
+and replace the chain before expiry. The option is off by default. Mirror,
+distribution and coordination identities are provisioned separately.

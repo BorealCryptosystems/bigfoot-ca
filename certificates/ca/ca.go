@@ -1224,6 +1224,9 @@ func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config,
 	if err != nil {
 		return nil, nil, err
 	}
+	// A new signature cannot extend a certificate beyond its issuer.
+	// Keep the validity checks used during listener transitions.
+	ca.renewer.fixedExpiry = ca.config.MTC != nil && ca.config.MTC.ServiceTLSUntilIssuerExpiry
 	if ca.opts.deferTLSRenewer {
 		if err := ca.renewer.startPaused(); err != nil {
 			return nil, nil, err

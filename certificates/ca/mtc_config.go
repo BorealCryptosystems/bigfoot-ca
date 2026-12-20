@@ -114,6 +114,7 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 		return mtcOptions{}, err
 	}
 	var caDER []byte
+	var issuerExpiry time.Time
 	if source.CACertificatePath != "" {
 		encoded, err := readMTCFile(source.CACertificatePath,
 			certificate.DefaultLimits().MaxCertificateBytes*2)
@@ -130,11 +131,13 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 		for _, root := range ca.auth.GetRootCertificates() {
 			issuers.AddCert(root)
 		}
-		if _, err := certificate.ValidateConfiguredMTCIssuer(caDER,
+		issuerCert, err := certificate.ValidateConfiguredMTCIssuer(caDER,
 			source.CAID, caPublic, source.LogNumber, source.MaxEntries,
-			issuers, time.Now()); err != nil {
+			issuers, time.Now())
+		if err != nil {
 			return mtcOptions{}, fmt.Errorf("MTC CA certificate does not match its configured root and log: %w", err)
 		}
+		issuerExpiry = issuerCert.NotAfter
 	}
 	var distribution *mtcDistributionOptions
 	if source.Distribution != nil {
@@ -203,20 +206,22 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 			MaxLifetime:     source.MaxLifetime.Duration,
 			LDP:             ldpOptions,
 		},
-		ProvisionerID:      source.ProvisionerID,
-		MaxOutstanding:     source.MaxOutstanding,
-		CompletionPageSize: source.CompletionPageSize,
-		GroupPatterns:      source.GroupPatterns,
-		CACertificateDER:   caDER,
-		LandmarkRetry:      source.LandmarkCadence.Duration,
-		WorkerInterval:     source.CheckpointInterval.Duration,
-		LandmarkInterval:   source.LandmarkInterval.Duration,
-		CompletionInterval: source.CompletionInterval.Duration,
-		MaxRetries:         source.MaxRetries,
-		MaxPayloadBytes:    int(source.TransportMaxRequestBytes),
-		Distribution:       distribution,
-		Public:             public,
-		Lifecycle:          lifecycle,
+		ProvisionerID:             source.ProvisionerID,
+		MaxOutstanding:            source.MaxOutstanding,
+		CompletionPageSize:        source.CompletionPageSize,
+		GroupPatterns:             source.GroupPatterns,
+		CACertificateDER:          caDER,
+		CertificateValidityMonths: source.CertificateValidityMonths,
+		IssuerExpiry:              issuerExpiry,
+		LandmarkRetry:             source.LandmarkCadence.Duration,
+		WorkerInterval:            source.CheckpointInterval.Duration,
+		LandmarkInterval:          source.LandmarkInterval.Duration,
+		CompletionInterval:        source.CompletionInterval.Duration,
+		MaxRetries:                source.MaxRetries,
+		MaxPayloadBytes:           int(source.TransportMaxRequestBytes),
+		Distribution:              distribution,
+		Public:                    public,
+		Lifecycle:                 lifecycle,
 	}, nil
 }
 

@@ -93,6 +93,8 @@ func (f ACMEAttestationFormat) Validate() error {
 // ACME is the acme provisioner type, an entity that can authorize the ACME
 // provisioning flow.
 type ACME struct {
+	// PublicDNSOnly confines orders and challenge validation to public DNS names.
+	PublicDNSOnly bool `json:"publicDNSOnly,omitempty"`
 	*base
 	ID      string `json:"-"`
 	Type    string `json:"type"`
@@ -212,6 +214,16 @@ func (p *ACME) Init(config Config) (err error) {
 		return errors.New("provisioner name cannot be empty")
 	}
 
+	if p.PublicDNSOnly {
+		if len(p.Challenges) == 0 {
+			return errors.New("public DNS validation requires explicit challenges")
+		}
+		for _, c := range p.Challenges {
+			if c != HTTP_01 && c != DNS_01 {
+				return errors.New("public DNS validation requires http-01 or dns-01")
+			}
+		}
+	}
 	for _, c := range p.Challenges {
 		if err := c.Validate(); err != nil {
 			return err

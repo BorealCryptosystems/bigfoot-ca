@@ -466,6 +466,16 @@ func GetChallenge(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, err)
 			return
 		}
+		if prov, ok := acme.ProvisionerFromContext(ctx); ok {
+			if ap, ok := prov.(*provisioner.ACME); ok && ap.PublicDNSOnly {
+				if !ap.IsChallengeEnabled(ctx, provisioner.ACMEChallenge(ch.Type)) ||
+					!acme.PublicDNSName(strings.TrimPrefix(ch.Value, "*.")) {
+					render.Error(w, r, acme.NewError(acme.ErrorRejectedIdentifierType, "public DNS challenge required"))
+					return
+				}
+				ctx = acme.NewClientContext(ctx, acme.NewPublicValidationClient(ctx))
+			}
+		}
 		if err = ch.Validate(ctx, db, jwk, payload.value); err != nil {
 			render.Error(w, r, acme.WrapErrorISE(err, "error validating challenge"))
 			return

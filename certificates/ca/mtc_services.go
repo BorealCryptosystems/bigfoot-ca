@@ -34,21 +34,23 @@ var errMTCUnavailable = errors.New("mtc services: issuance is unavailable")
 // The caller supplies the already configured signer and authenticated guard
 // and mirror clients; no key or external service is created implicitly.
 type mtcOptions struct {
-	Runtime            mtcruntime.Options
-	ProvisionerID      string
-	MaxOutstanding     int
-	CompletionPageSize int
-	GroupPatterns      [][]byte
-	CACertificateDER   []byte
-	LandmarkRetry      time.Duration
-	WorkerInterval     time.Duration
-	LandmarkInterval   time.Duration
-	CompletionInterval time.Duration
-	MaxRetries         int
-	MaxPayloadBytes    int
-	Distribution       *mtcDistributionOptions
-	Public             *mtcPublicDistributionOptions
-	Lifecycle          *mtcLifecycleOptions
+	Runtime                   mtcruntime.Options
+	ProvisionerID             string
+	MaxOutstanding            int
+	CompletionPageSize        int
+	GroupPatterns             [][]byte
+	CACertificateDER          []byte
+	CertificateValidityMonths int
+	IssuerExpiry              time.Time
+	LandmarkRetry             time.Duration
+	WorkerInterval            time.Duration
+	LandmarkInterval          time.Duration
+	CompletionInterval        time.Duration
+	MaxRetries                int
+	MaxPayloadBytes           int
+	Distribution              *mtcDistributionOptions
+	Public                    *mtcPublicDistributionOptions
+	Lifecycle                 *mtcLifecycleOptions
 }
 
 func withMTC(configuration mtcOptions) Option {
@@ -265,7 +267,9 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 		completion: completion, options: options,
 		gate: &mtcIssuerGate{
 			issuer: adapter, validator: validator, health: health,
-			issuerDER: bytes.Clone(options.CACertificateDER),
+			issuerDER:      bytes.Clone(options.CACertificateDER),
+			validityMonths: options.CertificateValidityMonths,
+			issuerExpiry:   options.IssuerExpiry,
 		},
 		validationState:    validationState,
 		publicDistribution: publicDistribution,
@@ -297,12 +301,14 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 // checkpoint, landmark or completion service has stopped. It is opened only
 // while the CA supervises all three services.
 type mtcIssuerGate struct {
-	issuer    *authority.ACMEMTCIssuer
-	issuerDER []byte
-	validator *mtcLifecycleValidator
-	health    func() error
-	active    atomic.Bool
-	service   atomic.Pointer[mtcGateContext]
+	issuer         *authority.ACMEMTCIssuer
+	issuerDER      []byte
+	validityMonths int
+	issuerExpiry   time.Time
+	validator      *mtcLifecycleValidator
+	health         func() error
+	active         atomic.Bool
+	service        atomic.Pointer[mtcGateContext]
 }
 
 type mtcGateContext struct {
@@ -354,6 +360,11 @@ func (g *mtcIssuerGate) VerifyMTCLifecyclePrevious(ctx context.Context,
 		return nil, errMTCUnavailable
 	}
 	return g.validator.VerifyPrevious(ctx, der)
+}
+
+// MTCCalendarValidity exposes the configured term and the validated issuer limit.
+func (g *mtcIssuerGate) MTCCalendarValidity() (int, time.Time) {
+	return g.validityMonths, g.issuerExpiry
 }
 
 // MTCIssuerDER returns only the configured certificate validated against

@@ -6,6 +6,8 @@ package config
 import (
 	"bytes"
 	"testing"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -28,8 +30,8 @@ func validMTCConfig(t *testing.T) *MTCConfig {
 		CAID: []byte{1}, MirrorID: []byte{2}, LogNumber: 1,
 		CAPublic:     caKey.Public().(*mldsa.PublicKey).Bytes(),
 		MirrorPublic: mirrorKey.Public().(*mldsa.PublicKey).Bytes(),
-		SigningKey:   "mtc-key.pem", JournalPath: "journal.db",
-		ViewPath: "view.db", GuardURL: "https://127.0.0.1:8443",
+		SigningKey:   "mtc-key.pem",
+		ViewStore:    &db.Config{Type: "bbolt", DataSource: "view.db"}, GuardURL: "https://127.0.0.1:8443",
 		MirrorURL: "https://localhost:8444", TransportRoot: "root.pem",
 		GuardClientCert: "guard-client.crt", GuardClientKey: "guard-client.key",
 		MirrorClientCert: "mirror-client.crt", MirrorClientKey: "mirror-client.key",
@@ -44,10 +46,12 @@ func validMTCConfig(t *testing.T) *MTCConfig {
 
 func TestMTCConfigValidation(t *testing.T) {
 	base := validMTCConfig(t)
-	if err := base.Validate("127.0.0.1:9000"); err != nil {
+	if err := base.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("complete local MTC configuration rejected: %v", err)
 	}
 	checks := map[string]func(*MTCConfig){
+		"months without issuer": func(c *MTCConfig) { c.CertificateValidityMonths = 3 },
+		"negative months":       func(c *MTCConfig) { c.CertificateValidityMonths = -1 },
 		"missing signer":        func(c *MTCConfig) { c.SigningKey = "" },
 		"same identity":         func(c *MTCConfig) { c.MirrorID = c.CAID },
 		"invalid public key":    func(c *MTCConfig) { c.MirrorPublic = []byte{1} },
@@ -63,23 +67,23 @@ func TestMTCConfigValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			candidate := *base
 			mutate(&candidate)
-			if err := candidate.Validate("127.0.0.1:9000"); err == nil {
+			if err := candidate.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err == nil {
 				t.Fatal("unsafe MTC configuration accepted")
 			}
 		})
 	}
-	if err := base.Validate("0.0.0.0:9000"); err == nil {
+	if err := base.ValidateForDatabase("0.0.0.0:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err == nil {
 		t.Fatal("laboratory CA accepted a public listener")
 	}
 	remote := *base
 	remote.Laboratory = false
 	remote.GuardURL = "https://guard.example.test:8443"
 	remote.MirrorURL = "https://mirror.example.test:8444"
-	if err := remote.Validate("0.0.0.0:9000"); err != nil {
+	if err := remote.ValidateForDatabase("0.0.0.0:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("nonlocal MTC CA configuration rejected: %v", err)
 	}
 	remote.GuardURL = "http://guard.example.test:8443"
-	if err := remote.Validate("0.0.0.0:9000"); err == nil {
+	if err := remote.ValidateForDatabase("0.0.0.0:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err == nil {
 		t.Fatal("nonlocal guard without TLS accepted")
 	}
 }
@@ -96,7 +100,7 @@ func TestMTCDistributionConfigValidation(t *testing.T) {
 		WriteTimeout:      &provisioner.Duration{Duration: 2 * time.Second},
 		IdleTimeout:       &provisioner.Duration{Duration: 2 * time.Second},
 	}
-	if err := base.Validate("127.0.0.1:9000"); err != nil {
+	if err := base.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("private distribution configuration rejected: %v", err)
 	}
 	checks := map[string]func(*MTCDistributionConfig){
@@ -117,7 +121,7 @@ func TestMTCDistributionConfigValidation(t *testing.T) {
 			copy := *base.Distribution
 			candidate.Distribution = &copy
 			mutate(&copy)
-			if err := candidate.Validate("127.0.0.1:9000"); err == nil {
+			if err := candidate.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err == nil {
 				t.Fatal("unsafe private distribution configuration accepted")
 			}
 		})
@@ -128,11 +132,11 @@ func TestMTCDistributionConfigValidation(t *testing.T) {
 	remote.Distribution = &copy
 	copy.Address = "0.0.0.0:9001"
 	copy.ServerName = "distribution.example.test"
-	if err := remote.Validate("0.0.0.0:9000"); err != nil {
+	if err := remote.ValidateForDatabase("0.0.0.0:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("nonlocal private distribution rejected: %v", err)
 	}
 	copy.ServerName = ""
-	if err := remote.Validate("0.0.0.0:9000"); err == nil {
+	if err := remote.ValidateForDatabase("0.0.0.0:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err == nil {
 		t.Fatal("wildcard distribution without server name accepted")
 	}
 }
@@ -155,7 +159,7 @@ func TestMTCPublicDistributionConfigValidation(t *testing.T) {
 		WriteTimeout:       &provisioner.Duration{Duration: 2 * time.Second},
 		IdleTimeout:        &provisioner.Duration{Duration: 2 * time.Second},
 	}
-	if err := base.Validate("127.0.0.1:9000"); err != nil {
+	if err := base.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("public distribution configuration rejected: %v", err)
 	}
 	for name, mutate := range map[string]func(*MTCPublicDistributionConfig){
@@ -174,7 +178,7 @@ func TestMTCPublicDistributionConfigValidation(t *testing.T) {
 			public := *base.Public
 			candidate.Public = &public
 			mutate(&public)
-			if err := candidate.Validate("127.0.0.1:9000"); err == nil {
+			if err := candidate.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err == nil {
 				t.Fatal("invalid public distribution configuration accepted")
 			}
 		})
@@ -195,7 +199,8 @@ func TestMTCLifecycleConfigValidation(t *testing.T) {
 	}
 	base.Lifecycle = &MTCLifecycleConfig{
 		ClientCert: "reader.crt", ClientKey: "reader.key",
-		StatePath: "state.db", AnchorPath: "anchor.db",
+		StateStore:   &db.Config{Type: "bbolt", DataSource: "state.db"},
+		AnchorStore:  &db.Config{Type: "bbolt", DataSource: "anchor.db"},
 		PolicyDigest: make([]byte, 32), MaxPolicyBytes: 65536,
 		MaxCheckpointBytes: 65536, MaxLandmarkBytes: 65536,
 		MaxActiveLandmarks: 8, MaxTileRequests: 32,
@@ -206,12 +211,12 @@ func TestMTCLifecycleConfigValidation(t *testing.T) {
 		ProofClockSkew:   &provisioner.Duration{Duration: time.Second},
 		MaxReplayRecords: 8,
 	}
-	if err := base.Validate("127.0.0.1:9000"); err != nil {
+	if err := base.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("complete lifecycle configuration rejected: %v", err)
 	}
 	for name, mutate := range map[string]func(*MTCConfig){
 		"missing distribution": func(c *MTCConfig) { c.Distribution = nil },
-		"shared trust path":    func(c *MTCConfig) { c.Lifecycle.AnchorPath = c.Lifecycle.StatePath },
+		"shared trust path":    func(c *MTCConfig) { c.Lifecycle.AnchorStore = c.Lifecycle.StateStore },
 		"missing digest":       func(c *MTCConfig) { c.Lifecycle.PolicyDigest = nil },
 		"unbounded proof":      func(c *MTCConfig) { c.Lifecycle.MaxProofBytes = 0 },
 		"header exceeds proof": func(c *MTCConfig) { c.Lifecycle.MaxProofHeaderBytes = 65537 },
@@ -224,7 +229,7 @@ func TestMTCLifecycleConfigValidation(t *testing.T) {
 			copy := *base.Lifecycle
 			candidate.Lifecycle = &copy
 			mutate(&candidate)
-			if err := candidate.Validate("127.0.0.1:9000"); err == nil {
+			if err := candidate.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err == nil {
 				t.Fatal("invalid lifecycle validation configuration accepted")
 			}
 		})

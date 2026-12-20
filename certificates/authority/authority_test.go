@@ -471,6 +471,16 @@ func TestNewEmbedded_GetTLSCertificate(t *testing.T) {
 	assert.Equals(t, []string{"localhost"}, cert.Leaf.DNSNames)
 	assert.True(t, cert.Leaf.IPAddresses[0].Equal(net.ParseIP("127.0.0.1")))
 	assert.True(t, cert.Leaf.IPAddresses[1].Equal(net.ParseIP("::1")))
+	end, err := a.serviceTLSIssuerExpiry(crt.NotBefore)
+	assert.FatalError(t, err)
+	assert.True(t, end.Equal(crt.NotAfter))
+	if _, err := a.serviceTLSIssuerExpiry(crt.NotAfter); err == nil {
+		t.Fatal("expired service issuer accepted")
+	}
+	a.intermediateX509Certs = nil
+	if _, err := a.serviceTLSIssuerExpiry(crt.NotBefore); err == nil {
+		t.Fatal("missing service issuer accepted")
+	}
 }
 
 func TestAuthority_CloseForReload(t *testing.T) {

@@ -322,6 +322,11 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, identifier := range nor.Identifiers {
+		if acmeProv.PublicDNSOnly && (identifier.Type != acme.DNS ||
+			!acme.PublicDNSName(strings.TrimPrefix(identifier.Value, "*."))) {
+			render.Error(w, r, acme.NewError(acme.ErrorRejectedIdentifierType, "public DNS identifier required"))
+			return
+		}
 		if identifier.Type == acme.PoP {
 			continue
 		}
@@ -369,6 +374,35 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		NotBefore:        nor.NotBefore,
 		NotAfter:         nor.NotAfter,
 		Replaces:         replacesID,
+	}
+
+	if o.NotBefore.IsZero() {
+		o.NotBefore = now
+	}
+	if o.NotAfter.IsZero() {
+		o.NotAfter = o.NotBefore.Add(prov.DefaultTLSCertDuration())
+	}
+
+	// if request NotBefore was empty, then backdate the order.NotBefore (now)
+	// to avoid timing issues.
+	if nor.NotBefore.IsZero() {
+		backdate := defaultOrderBackdate
+		if bd := ca.GetBackdate(); bd != nil {
+			backdate = *bd
+		}
+		o.NotBefore = o.NotBefore.Add(-backdate)
+	}
+
+	if issuer, ok := acme.MTCOrderIssuerFromContext(ctx); ok && issuer.ProvisionerID() == prov.GetID() {
+		if policy, ok := issuer.(interface{ MTCCalendarValidity() (int, time.Time) }); ok {
+			months, expiry := policy.MTCCalendarValidity()
+			if months != 0 {
+				if err := setMTCCalendarValidity(o, nor.NotAfter, months, expiry); err != nil {
+					render.Error(w, r, err)
+					return
+				}
+			}
+		}
 	}
 
 	poPAuthorizations := make([]*acme.Authorization, 0, len(o.Identifiers))
@@ -425,23 +459,6 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		} else {
 			o.AuthorizationIDs[i] = az.ID
 		}
-	}
-
-	if o.NotBefore.IsZero() {
-		o.NotBefore = now
-	}
-	if o.NotAfter.IsZero() {
-		o.NotAfter = o.NotBefore.Add(prov.DefaultTLSCertDuration())
-	}
-
-	// if request NotBefore was empty, then backdate the order.NotBefore (now)
-	// to avoid timing issues.
-	if nor.NotBefore.IsZero() {
-		backdate := defaultOrderBackdate
-		if bd := ca.GetBackdate(); bd != nil {
-			backdate = *bd
-		}
-		o.NotBefore = o.NotBefore.Add(-backdate)
 	}
 
 	if nor.Replaces != nil {
