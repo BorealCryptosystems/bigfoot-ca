@@ -15,12 +15,13 @@ import (
 )
 
 type mtcSQLCheckpointStore struct {
-	store   *db.DB
-	config  *config.Config
-	journal worker.Log
-	view    worker.SigningView
-	guard   transport.GuardClient
-	mirror  transport.MirrorClient
+	store    *db.DB
+	config   *config.Config
+	journal  worker.Log
+	view     worker.SigningView
+	guard    transport.GuardClient
+	mirror   transport.MirrorClient
+	roleWire []byte
 }
 
 var _ worker.FencedCheckpointStore = (*mtcSQLCheckpointStore)(nil)
@@ -28,16 +29,19 @@ var _ worker.FencedCheckpointStore = (*mtcSQLCheckpointStore)(nil)
 func newMTCSQLCheckpointStore(store *db.DB, cfg *config.Config,
 	journal worker.Log, view worker.SigningView,
 	guard transport.GuardClient, mirror transport.MirrorClient,
+	expectedRoleWire []byte,
 ) (worker.FencedCheckpointStore, error) {
 	if store == nil || cfg == nil || cfg.MTC == nil ||
 		isNilService(journal) || isNilService(view) ||
 		guard.RPC == nil || mirror.RPC == nil ||
-		!journal.FencedCheckpointsReady() {
+		!journal.FencedCheckpointsReady() || len(expectedRoleWire) == 0 ||
+		len(expectedRoleWire) > 4096 {
 		return nil, errMTCSQLCheckpointProof
 	}
 	return &mtcSQLCheckpointStore{
 		store: store, config: cfg, journal: journal, view: view,
 		guard: guard, mirror: mirror,
+		roleWire: append([]byte(nil), expectedRoleWire...),
 	}, nil
 }
 
@@ -77,6 +81,6 @@ func (s *mtcSQLCheckpointStore) Confirm(ctx context.Context,
 		return errMTCSQLCheckpointProof
 	}
 	_, err := confirmMTCSQLCheckpoint(ctx, s.store, s.config,
-		s.journal, s.view, s.guard, s.mirror, prepared)
+		s.journal, s.view, s.guard, s.mirror, s.roleWire, prepared)
 	return err
 }

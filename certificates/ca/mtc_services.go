@@ -139,7 +139,7 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 			return nil, err
 		}
 		opened, viewStore, err = ca.openMTCSQLRuntime(ctx,
-			database, options, sqlStore, domains.View)
+			database, options, sqlStore, domains.View, roleWire)
 	} else {
 		opened, viewStore, err = ca.openMTCLocalRuntime(ctx,
 			database, options, localStore)

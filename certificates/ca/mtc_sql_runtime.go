@@ -26,7 +26,7 @@ import (
 // success and must close it after the runtime stops.
 func (ca *CA) openMTCSQLRuntime(ctx context.Context, database acme.DB,
 	options mtcOptions, sqlStore *authoritydb.DB,
-	expectedViewDomainID [32]byte,
+	expectedViewDomainID [32]byte, expectedRoleWire []byte,
 ) (opened *mtcruntime.Runtime, viewStore *authoritydb.DB, err error) {
 	if ca == nil || ca.auth == nil || ca.config == nil ||
 		ca.config.MTC == nil || ca.config.MTC.ViewStore == nil ||
@@ -132,7 +132,7 @@ func (ca *CA) openMTCSQLRuntime(ctx context.Context, database acme.DB,
 					return nil, errMTCServices
 				}
 				return newMTCSQLCheckpointStore(sqlStore, ca.config,
-					journal, view, guard, mirror)
+					journal, view, guard, mirror, expectedRoleWire)
 			},
 			MaxPayloadBytes:        options.MaxPayloadBytes,
 			MaxLandmarkScanEntries: options.Runtime.MaxEntries,

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -52,7 +54,27 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 		t.Fatal(err)
 	}
 	public.LDPEnabled = true
-	if err := public.Promote(context.Background()); err != nil {
+	var promoteErr error
+	if public.Source.Journal.FencedCheckpointsReady() {
+		store, ok := ca.auth.GetDatabase().(*db.DB)
+		if !ok {
+			t.Fatal("SQL MTC authority store is unavailable")
+		}
+		public.Source.ConfirmedCheckpoint = func() (checkpoint.State, bool, error) {
+			record, found, err := store.ReadMTCSQLConfirmedCheckpoint(
+				authorityRoleTable)
+			if err != nil || !found {
+				return checkpoint.State{}, found, err
+			}
+			return checkpoint.State{
+				Origin: record.Origin, Size: record.Size, Root: record.Root,
+			}, true, nil
+		}
+		promoteErr = promoteMTCSQLPublic(context.Background(), store, public)
+	} else {
+		promoteErr = public.Promote(context.Background())
+	}
+	if err := promoteErr; err != nil {
 		t.Fatalf("promote real MTC checkpoint for LDP: %v", err)
 	}
 	server := httptest.NewUnstartedServer(public.Handler())

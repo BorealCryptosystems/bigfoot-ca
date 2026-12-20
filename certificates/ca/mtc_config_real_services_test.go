@@ -42,6 +42,12 @@ import (
 )
 
 func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
+	runCAStartsMTCFromConfigurationWithRealServices(t, nil)
+}
+
+func runCAStartsMTCFromConfigurationWithRealServices(t *testing.T,
+	prepare func(*testing.T, *config.Config),
+) {
 	dir := t.TempDir()
 	internal := mtcCAOptions(t, dir)
 	root, rootKey := mtcTestRoot(t)
@@ -56,13 +62,29 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 		Mirror: sha256.Sum256(mirrorIdentity.Certificate[0]),
 	}
 	limits := transport.Limits{MaxBodyBytes: 256 << 10, MaxConcurrent: 2}
-	guardHandler, err := transport.NewGuardHandler(
-		internal.Runtime.Guard.(caTestGuard).store, roles, limits)
+	guardStore := internal.Runtime.Guard.(caTestGuard).store
+	mirrorReplica := internal.Runtime.Mirror.(caTestMirror).replica
+	var guardHandler, mirrorHandler http.Handler
+	var err error
+	if prepare == nil {
+		guardHandler, err = transport.NewGuardHandler(guardStore, roles, limits)
+	} else {
+		guardHandler, err = transport.NewFencedGuardHandler(guardStore, roles, limits)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	mirrorHandler, err := transport.NewMirrorHandler(
-		internal.Runtime.Mirror.(caTestMirror).replica, roles, limits)
+	if prepare == nil {
+		mirrorHandler, err = transport.NewMirrorHandler(mirrorReplica, roles, limits)
+	} else {
+		publicMirror, publicErr := transport.NewPublicMirrorDistribution(
+			mirrorReplica, 64<<10, 2, time.Hour, "")
+		if publicErr != nil {
+			t.Fatal(publicErr)
+		}
+		mirrorHandler, err = transport.NewFencedMirrorHandler(
+			mirrorReplica, roles, limits, publicMirror)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,6 +522,9 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 			}
 		})
 	}
+	if prepare != nil {
+		prepare(t, cfg)
+	}
 	configPath := filepath.Join(dir, "ca.json")
 	if err := cfg.Save(configPath); err != nil {
 		t.Fatal(err)
@@ -517,12 +542,14 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 	}
 	localJournal, ok := ca.mtc.runtime.Journal.(*ledger.NoSQLJournal)
 	if !ok {
-		t.Fatal("configured local journal does not use the selected NoSQL driver")
+		t.Fatal("configured journal does not use the selected NoSQL driver")
 	}
-	for _, maxRecords := range []int{0, -1, math.MaxInt} {
-		if _, err := localJournal.MirrorRecords(0, 1, maxRecords); !errors.Is(err,
-			checkpoint.ErrInvalid) {
-			t.Fatalf("invalid local mirror batch %d accepted: %v", maxRecords, err)
+	if prepare == nil {
+		for _, maxRecords := range []int{0, -1, math.MaxInt} {
+			if _, err := localJournal.MirrorRecords(0, 1, maxRecords); !errors.Is(err,
+				checkpoint.ErrInvalid) {
+				t.Fatalf("invalid local mirror batch %d accepted: %v", maxRecords, err)
+			}
 		}
 	}
 	issuer, ok := acme.MTCOrderIssuerFromContext(ca.srv.BaseContext(nil))
@@ -580,6 +607,12 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 	if response.StatusCode != http.StatusForbidden {
 		t.Fatalf("nonlocal distribution accepted an unlisted reader: %d",
 			response.StatusCode)
+	}
+	if prepare != nil {
+		exerciseRealMTCSQLACME(t, dir, ca, loaded, rootPath,
+			acmeAddress, mainListener, acmeListener, serveResult,
+			internal.Runtime.Trust, initialPolicy, root, serverIdentity)
+		return
 	}
 	publicKey, oldPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

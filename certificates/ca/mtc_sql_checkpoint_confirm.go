@@ -101,11 +101,13 @@ func verifyMTCSQLMirrorReceipt(ctx context.Context,
 
 func mtcSQLCheckpointTrust(store *db.DB, cfg *config.Config,
 	view worker.SigningView, mirrorClient transport.MirrorClient,
+	expectedRoleWire []byte,
 ) (authorityRoleRecord, []byte, *mldsa.PublicKey,
 	*mldsa.PublicKey, string, string, error) {
 	if store == nil || cfg == nil || cfg.MTC == nil ||
 		!isSQLAuthorityStore(cfg.DB) || isNilService(view) ||
-		mirrorClient.RPC == nil {
+		mirrorClient.RPC == nil || len(expectedRoleWire) == 0 ||
+		len(expectedRoleWire) > 4096 {
 		return authorityRoleRecord{}, nil, nil, nil, "", "",
 			errMTCSQLCheckpointProof
 	}
@@ -119,14 +121,26 @@ func mtcSQLCheckpointTrust(store *db.DB, cfg *config.Config,
 		return authorityRoleRecord{}, nil, nil, nil, "", "",
 			errMTCSQLCheckpointProof
 	}
+	domains, err := decodeMTCSQLDomainIDs(expectedRoleWire,
+		cfg.MTC.Lifecycle != nil)
+	if err != nil {
+		return authorityRoleRecord{}, nil, nil, nil, "", "",
+			errMTCSQLCheckpointProof
+	}
 	role.Version = 3
+	role.ViewDomainID = append([]byte(nil), domains.View[:]...)
+	if cfg.MTC.Lifecycle != nil {
+		role.LifecycleStateDomainID = append([]byte(nil), domains.State[:]...)
+		role.LifecycleAnchorDomainID = append([]byte(nil), domains.Anchor[:]...)
+	}
 	roleWire, err := json.Marshal(role)
 	if err != nil {
 		return authorityRoleRecord{}, nil, nil, nil, "", "", err
 	}
 	storedRole, err := store.GetBounded(authorityRoleTable,
 		authorityRoleKey, maxMTCSQLOwnerRowBytes)
-	if err != nil || !bytes.Equal(roleWire, storedRole) {
+	if err != nil || !bytes.Equal(roleWire, expectedRoleWire) ||
+		!bytes.Equal(expectedRoleWire, storedRole) {
 		return authorityRoleRecord{}, nil, nil, nil, "", "",
 			errMTCSQLCheckpointProof
 	}
@@ -172,7 +186,7 @@ func mtcSQLCheckpointTrust(store *db.DB, cfg *config.Config,
 func confirmMTCSQLCheckpoint(ctx context.Context, store *db.DB,
 	cfg *config.Config, journal worker.Log, view worker.SigningView,
 	guardClient transport.GuardClient, mirrorClient transport.MirrorClient,
-	prepared ledger.Prepared,
+	expectedRoleWire []byte, prepared ledger.Prepared,
 ) (db.MTCSQLConfirmedCheckpoint, error) {
 	if ctx == nil || ctx.Err() != nil || store == nil ||
 		isNilService(journal) || !journal.FencedCheckpointsReady() ||
@@ -182,7 +196,7 @@ func confirmMTCSQLCheckpoint(ctx context.Context, store *db.DB,
 	}
 	role, roleWire, caPublic, mirrorPublic,
 		caName, mirrorName, err := mtcSQLCheckpointTrust(store, cfg,
-		view, mirrorClient)
+		view, mirrorClient, expectedRoleWire)
 	if err != nil {
 		return db.MTCSQLConfirmedCheckpoint{}, err
 	}

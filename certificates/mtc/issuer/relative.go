@@ -43,7 +43,9 @@ func (issuer *Issuer) AllocateLandmarkFenced(now time.Time,
 
 // CompleteLandmarkRelative creates the optional compact form for the first
 // landmark covering this already authorized request. The standalone form is
-// completed and validated first; its durable TBS and log entry are reused.
+// validated first; its durable TBS and log entry are reused. A fenced SQL
+// read must not acquire a new signature claim after ACME has reconciled the
+// completed order and removed its temporary journal binding.
 // A missing landmark returns ErrPending without an implicit format change.
 func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 	requestID [32]byte, now time.Time,
@@ -51,12 +53,27 @@ func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
 		return nil, ErrInvalid
 	}
-	if _, err := issuer.Complete(ctx, requestID, now); err != nil {
-		return nil, err
-	}
 	index, tbs, err := issuer.journal.IssuancePayload(requestID)
 	if err != nil {
 		return nil, err
+	}
+	if issuer.effects == nil {
+		if _, err := issuer.Complete(ctx, requestID, now); err != nil {
+			return nil, err
+		}
+	} else {
+		completed, found, err := issuer.journal.CompletedCertificate(
+			requestID, issuer.trust.Limits.MaxCertificateBytes)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, ErrPending
+		}
+		if _, err := issuer.validateCompleted(completed, tbs, index,
+			now); err != nil {
+			return nil, err
+		}
 	}
 	landmark, err := issuer.journal.FirstLandmarkAfter(index)
 	if err == ledger.ErrLandmarkPending {

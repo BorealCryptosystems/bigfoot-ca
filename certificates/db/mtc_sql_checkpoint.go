@@ -5,6 +5,7 @@ package db
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 
@@ -29,18 +30,56 @@ var ErrMTCSQLCheckpointUncertain = errors.New("MTC SQL checkpoint commit is unce
 var mtcSQLAuthorityRoleKey = []byte("authority")
 
 type mtcSQLCheckpointRole struct {
-	Version          int    `json:"version"`
-	Role             string `json:"role"`
-	CAID             []byte `json:"caId,omitempty"`
-	MirrorID         []byte `json:"mirrorId,omitempty"`
-	CAPublicHash     []byte `json:"caPublicHash,omitempty"`
-	MirrorPublicHash []byte `json:"mirrorPublicHash,omitempty"`
-	LogNumber        uint16 `json:"logNumber,omitempty"`
-	Origin           string `json:"origin,omitempty"`
-	ProvisionerID    string `json:"provisionerId,omitempty"`
-	JournalPath      string `json:"journalPath,omitempty"`
-	ViewPath         string `json:"viewPath,omitempty"`
-	ViewDatabase     string `json:"viewDatabase,omitempty"`
+	Version                 int    `json:"version"`
+	Role                    string `json:"role"`
+	CAID                    []byte `json:"caId,omitempty"`
+	MirrorID                []byte `json:"mirrorId,omitempty"`
+	CAPublicHash            []byte `json:"caPublicHash,omitempty"`
+	MirrorPublicHash        []byte `json:"mirrorPublicHash,omitempty"`
+	LogNumber               uint16 `json:"logNumber,omitempty"`
+	Origin                  string `json:"origin,omitempty"`
+	ProvisionerID           string `json:"provisionerId,omitempty"`
+	JournalPath             string `json:"journalPath,omitempty"`
+	ViewPath                string `json:"viewPath,omitempty"`
+	ViewDatabase            string `json:"viewDatabase,omitempty"`
+	ViewDomainID            []byte `json:"viewDomainId,omitempty"`
+	LifecycleStateDomainID  []byte `json:"lifecycleStateDomainId,omitempty"`
+	LifecycleAnchorDomainID []byte `json:"lifecycleAnchorDomainId,omitempty"`
+}
+
+func validMTCSQLCheckpointRole(wire []byte, origin string) bool {
+	if len(wire) == 0 || len(wire) > 4096 || origin == "" {
+		return false
+	}
+	var role mtcSQLCheckpointRole
+	if json.Unmarshal(wire, &role) != nil || role.Version != 3 ||
+		role.Role != "mtc" || len(role.CAID) == 0 ||
+		len(role.MirrorID) == 0 || bytes.Equal(role.CAID, role.MirrorID) ||
+		role.ViewDatabase == "" || len(role.ViewDomainID) != sha256.Size ||
+		role.JournalPath != "" || role.ViewPath != "" ||
+		role.LogNumber == 0 || role.Origin != origin ||
+		len(role.CAPublicHash) != sha256.Size ||
+		len(role.MirrorPublicHash) != sha256.Size ||
+		bytes.Equal(role.CAPublicHash, role.MirrorPublicHash) {
+		return false
+	}
+	if len(role.LifecycleStateDomainID) != 0 ||
+		len(role.LifecycleAnchorDomainID) != 0 {
+		if len(role.LifecycleStateDomainID) != sha256.Size ||
+			len(role.LifecycleAnchorDomainID) != sha256.Size ||
+			bytes.Equal(role.ViewDomainID, role.LifecycleStateDomainID) ||
+			bytes.Equal(role.ViewDomainID, role.LifecycleAnchorDomainID) ||
+			bytes.Equal(role.LifecycleStateDomainID,
+				role.LifecycleAnchorDomainID) {
+			return false
+		}
+	}
+	canonical, err := json.Marshal(role)
+	if err != nil || !bytes.Equal(canonical, wire) {
+		return false
+	}
+	configuredOrigin, err := certificate.LogOrigin(role.CAID, role.LogNumber)
+	return err == nil && configuredOrigin == origin
 }
 
 // MTCSQLConfirmedCheckpoint is a CAS-controlled fact about a cosigned tree.
@@ -146,24 +185,7 @@ func (db *DB) ConfirmMTCSQLCheckpointCAS(bucket, roleWire []byte,
 		!record.valid() {
 		return effect.ErrInvalid
 	}
-	var role mtcSQLCheckpointRole
-	if json.Unmarshal(roleWire, &role) != nil || role.Version != 3 ||
-		role.Role != "mtc" || len(role.CAID) == 0 ||
-		len(role.MirrorID) == 0 || bytes.Equal(role.CAID, role.MirrorID) ||
-		role.ViewDatabase == "" || role.JournalPath != "" ||
-		role.ViewPath != "" ||
-		role.LogNumber == 0 || role.Origin != record.Origin ||
-		len(role.CAPublicHash) != 32 ||
-		len(role.MirrorPublicHash) != 32 ||
-		bytes.Equal(role.CAPublicHash, role.MirrorPublicHash) {
-		return ErrMTCSQLCheckpointConflict
-	}
-	canonicalRole, err := json.Marshal(role)
-	if err != nil || !bytes.Equal(canonicalRole, roleWire) {
-		return ErrMTCSQLCheckpointConflict
-	}
-	origin, err := certificate.LogOrigin(role.CAID, role.LogNumber)
-	if err != nil || origin != record.Origin {
+	if !validMTCSQLCheckpointRole(roleWire, record.Origin) {
 		return ErrMTCSQLCheckpointConflict
 	}
 	fence := db.authorityFence.Load()

@@ -187,7 +187,16 @@ func (config PrivateDistribution) signedCheckpoint(ctx context.Context) (
 	if err != nil || !caFound || caState != published {
 		return checkpoint.State{}, nil, ErrRemote
 	}
-	remoteState, mirrorSignature, mirrorFound, err := config.Mirror.LatestSignature(ctx)
+	var remoteState checkpoint.State
+	var mirrorSignature cosign.Signature
+	var mirrorFound bool
+	if config.Journal.FencedCheckpointsReady() {
+		remoteState, mirrorSignature, mirrorFound, err =
+			config.Mirror.LatestSignatureFenced(ctx)
+	} else {
+		remoteState, mirrorSignature, mirrorFound, err =
+			config.Mirror.LatestSignature(ctx)
+	}
 	if err != nil || !mirrorFound || remoteState != published {
 		return checkpoint.State{}, nil, ErrRemote
 	}
