@@ -75,6 +75,7 @@ func slhProofV1ClientFixture(t *testing.T, profile slhdsa.Profile,
 func TestSLHProofV1ClientToParserAllProfiles(t *testing.T) {
 	for _, profile := range slhdsa.Profiles() {
 		t.Run(profile.String(), func(t *testing.T) {
+			t.Parallel()
 			input := slhProofV1ClientFixture(t, profile, false)
 			t.Run("presented", func(t *testing.T) {
 				verifySLHProofV1ClientToParser(t, input)

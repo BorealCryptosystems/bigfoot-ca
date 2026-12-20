@@ -10,7 +10,7 @@ func TestRequireForkModules(t *testing.T) {
 	certificateMetadata := strings.Join([]string{
 		"mod\t" + prefix + "certificates\t(devel)\t",
 		"dep\t" + prefix + "cli-utils\tv0.0.0-j0.2\th1:test",
-		"dep\t" + prefix + "crypto\tv0.0.0-j0.2\th1:test",
+		"dep\t" + prefix + "crypto\tv0.0.0-p07.1\th1:test",
 	}, "\n")
 	if err := requireForkModules(certificateMetadata, "certificates"); err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func TestRequireForkModules(t *testing.T) {
 	if err := requireForkModules(badMain, "certificates"); err == nil {
 		t.Fatal("accepted a versioned main module")
 	}
-	badDependency := strings.Replace(certificateMetadata, "crypto\tv0.0.0-j0.2",
+	badDependency := strings.Replace(certificateMetadata, "crypto\tv0.0.0-p07.1",
 		"crypto\tv0.0.0-other", 1)
 	if err := requireForkModules(badDependency, "certificates"); err == nil {
 		t.Fatal("accepted an unexpected dependency version")
@@ -35,6 +35,32 @@ func TestRequireForkModules(t *testing.T) {
 	unknownModule := certificateMetadata + "\ndep\t" + prefix + "unexpected\tv0.0.0-j0.2"
 	if err := requireForkModules(unknownModule, "certificates"); err == nil {
 		t.Fatal("accepted an unexpected fork module")
+	}
+}
+
+func TestRequireForkModulesForCLI(t *testing.T) {
+	const prefix = "github.com/BorealCryptosystems/bigfoot-ca/"
+	metadata := strings.Join([]string{
+		"mod\t" + prefix + "cli\t(devel)",
+		"dep\t" + prefix + "certificates\tv0.0.0-p07.2",
+		"dep\t" + prefix + "cli-utils\tv0.0.0-j0.2",
+		"dep\t" + prefix + "crypto\tv0.0.0-p07.1",
+	}, "\n")
+	if err := requireForkModules(metadata, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	for name, invalid := range map[string]string{
+		"stale crypto":       strings.Replace(metadata, "v0.0.0-p07.1", "v0.0.0-j0.2", 1),
+		"wrong certificates": strings.Replace(metadata, "v0.0.0-p07.2", "v0.0.0-p07.1", 1),
+		"wrong cli-utils":    strings.Replace(metadata, "v0.0.0-j0.2", "v0.0.0-p07.1", 1),
+		"missing crypto":     metadata[:strings.LastIndex(metadata, "\n")],
+		"wrong kind":         strings.Replace(metadata, "dep\t", "mod\t", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := requireForkModules(invalid, "cli"); err == nil {
+				t.Fatal("accepted inconsistent CLI metadata")
+			}
+		})
 	}
 }
 

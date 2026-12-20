@@ -973,9 +973,8 @@ func Test_Sign(t *testing.T) {
 }
 
 func Test_Renew(t *testing.T) {
-	cs := &tls.ConnectionState{
-		PeerCertificates: []*x509.Certificate{parseCertificate(certPEM)},
-	}
+	cs := verifiedClientState(t)
+	unverified := &tls.ConnectionState{PeerCertificates: cs.PeerCertificates}
 
 	// Prepare root and leaf for renew after expiry test.
 	now := time.Now()
@@ -1045,6 +1044,7 @@ func Test_Renew(t *testing.T) {
 				NotBefore: jose.NewNumericDate(now), Expiry: jose.NewNumericDate(now.Add(5 * time.Minute)),
 			})},
 		}, expiredLeaf, root, nil, http.StatusCreated},
+		{"unverified peer", unverified, nil, nil, nil, nil, http.StatusForbidden},
 		{"no tls", nil, nil, nil, nil, nil, http.StatusBadRequest},
 		{"no peer certificates", &tls.ConnectionState{}, nil, nil, nil, nil, http.StatusBadRequest},
 		{"renew error", cs, nil, nil, nil, errs.Forbidden("an error"), http.StatusForbidden},
@@ -1062,7 +1062,7 @@ func Test_Renew(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockMustAuthority(t, &mockAuthority{
+			mockMustAuthority(t, withIssuedClient(t, &mockAuthority{
 				ret1: tt.cert, ret2: tt.root, err: tt.err,
 				authorizeRenewToken: func(ctx context.Context, ott string) (*x509.Certificate, error) {
 					jwt, chain, err := jose.ParseX5cInsecure(ott, []*x509.Certificate{tt.root})
@@ -1083,7 +1083,7 @@ func Test_Renew(t *testing.T) {
 				getTLSOptions: func() *authority.TLSOptions {
 					return nil
 				},
-			})
+			}, cs.PeerCertificates[0]))
 			req := httptest.NewRequest("POST", "http://example.com/renew", http.NoBody)
 			req.TLS = tt.tls
 			req.Header = tt.header
@@ -1118,9 +1118,8 @@ func Test_Renew(t *testing.T) {
 }
 
 func Test_Rekey(t *testing.T) {
-	cs := &tls.ConnectionState{
-		PeerCertificates: []*x509.Certificate{parseCertificate(certPEM)},
-	}
+	cs := verifiedClientState(t)
+	unverified := &tls.ConnectionState{PeerCertificates: cs.PeerCertificates}
 	csr := parseCertificateRequest(csrPEM)
 	valid, err := json.Marshal(RekeyRequest{
 		CsrPEM: CertificateRequest{csr},
@@ -1138,6 +1137,7 @@ func Test_Rekey(t *testing.T) {
 		statusCode int
 	}{
 		{"ok", string(valid), cs, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusCreated},
+		{"unverified peer", string(valid), unverified, nil, nil, nil, http.StatusForbidden},
 		{"no tls", string(valid), nil, nil, nil, nil, http.StatusBadRequest},
 		{"no peer certificates", string(valid), &tls.ConnectionState{}, nil, nil, nil, http.StatusBadRequest},
 		{"rekey error", string(valid), cs, nil, nil, errs.Forbidden("an error"), http.StatusForbidden},
@@ -1148,12 +1148,12 @@ func Test_Rekey(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockMustAuthority(t, &mockAuthority{
+			mockMustAuthority(t, withIssuedClient(t, &mockAuthority{
 				ret1: tt.cert, ret2: tt.root, err: tt.err,
 				getTLSOptions: func() *authority.TLSOptions {
 					return nil
 				},
-			})
+			}, cs.PeerCertificates[0]))
 			req := httptest.NewRequest("POST", "http://example.com/rekey", strings.NewReader(tt.input))
 			req.TLS = tt.tls
 			w := httptest.NewRecorder()

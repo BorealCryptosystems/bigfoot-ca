@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
@@ -584,9 +586,17 @@ func TestCARenew(t *testing.T) {
 	config, err := authority.LoadConfiguration("testdata/ca.json")
 	assert.FatalError(t, err)
 	config.AuthorityConfig.Template = asn1dn
+	config.DB = &db.Config{
+		Type:       "bbolt",
+		DataSource: filepath.Join(t.TempDir(), "renew.db"),
+	}
 	ca, err := New(config)
 	assert.FatalError(t, err)
-	assert.FatalError(t, err)
+	t.Cleanup(func() {
+		if err := ca.Stop(); err != nil {
+			t.Errorf("stop CA: %v", err)
+		}
+	})
 
 	intermediateCert, err := pemutil.ReadCertificate("testdata/secrets/intermediate_ca.crt")
 	assert.FatalError(t, err)
@@ -629,10 +639,29 @@ func TestCARenew(t *testing.T) {
 			crt.NotAfter = leafExpiry
 			crt, err = x509util.CreateCertificate(crt, intermediateCert, pub, intermediateKey.(crypto.Signer))
 			assert.FatalError(t, err)
+
+			root, err := pemutil.ReadCertificate("testdata/secrets/root_ca.crt")
+			assert.FatalError(t, err)
+			roots := x509.NewCertPool()
+			roots.AddCert(root)
+			issuers := x509.NewCertPool()
+			issuers.AddCert(intermediateCert)
+			chains, err := crt.Verify(x509.VerifyOptions{
+				Roots:         roots,
+				Intermediates: issuers,
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			})
+			assert.FatalError(t, err)
+			store, ok := ca.auth.GetDatabase().(db.CertificateStorer)
+			if !ok {
+				t.Fatal("missing issuance register")
+			}
+			assert.FatalError(t, store.StoreCertificate(crt))
 			return &renewTest{
 				ca: ca,
 				tlsConnState: &tls.ConnectionState{
 					PeerCertificates: []*x509.Certificate{crt},
+					VerifiedChains:   chains,
 				},
 				status: http.StatusCreated,
 			}

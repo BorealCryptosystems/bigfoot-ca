@@ -140,11 +140,10 @@ func Test_caHandler_Revoke(t *testing.T) {
 			}
 		},
 		"200/no ott": func(t *testing.T) test {
-			cs := &tls.ConnectionState{
-				PeerCertificates: []*x509.Certificate{parseCertificate(certPEM)},
-			}
+			cs := verifiedClientState(t)
+			serial := cs.PeerCertificates[0].SerialNumber.String()
 			input, err := json.Marshal(RevokeRequest{
-				Serial:     "1404354960355712309",
+				Serial:     serial,
 				ReasonCode: 4,
 				Reason:     "foo",
 				Passive:    true,
@@ -162,7 +161,7 @@ func Test_caHandler_Revoke(t *testing.T) {
 					revoke: func(ctx context.Context, ri *authority.RevokeOptions) error {
 						assert.True(t, ri.PassiveOnly)
 						assert.True(t, ri.MTLS)
-						assert.Equals(t, ri.Serial, "1404354960355712309")
+						assert.Equals(t, ri.Serial, serial)
 						assert.Equals(t, ri.ReasonCode, 4)
 						assert.Equals(t, ri.Reason, "foo")
 						return nil

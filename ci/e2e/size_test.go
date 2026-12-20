@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -38,18 +37,13 @@ func TestRealCASizeBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	address, acmeAddress := testListenerAddresses(t)
 	env := append(os.Environ(), "BIGFOOTPATH="+stepPath, "TEMP="+dir, "TMP="+dir)
 	run(t, env, stepBin, "ca init for size boundary",
 		"ca", "init", "--deployment-type=standalone", "--name=bigfoot-size-boundary",
-		"--dns=127.0.0.1", "--address="+address, "--provisioner=boundary",
+		"--dns=127.0.0.1", "--address="+address,
+		"--acme-address="+acmeAddress,
+		"--acme-public-url=https://"+acmeAddress, "--provisioner=boundary",
 		"--password-file="+passwordFile,
 		"--provisioner-password-file="+passwordFile)
 

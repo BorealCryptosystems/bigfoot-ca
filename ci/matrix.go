@@ -239,11 +239,12 @@ func main() {
 			_, err = run(&r, *out, module+"-test", dir, env, "go",
 				withModfile(modFile, "test", "-mod=readonly", "-count=1", "./...")...)
 		case "certificates":
+			// Full SLH-DSA issuance and renewal across all profiles can exceed the default ten-minute test timeout.
 			_, err = run(&r, *out, module+"-api-test", dir, env, "go",
-				withModfile(modFile, "test", "-mod=readonly", "-count=1", "./api")...)
+				withModfile(modFile, "test", "-mod=readonly", "-count=1", "-timeout=45m", "-parallel=4", "./api")...)
 			if err == nil {
 				configTests := strings.Join([]string{
-					"TestLoadConfigurationRefusesUnavailableProfile",
+					"TestLoadConfigurationProfileAdmissionAndRefusal",
 					"TestCapabilityCheckPrecedesSkipValidation",
 					"TestLoadConfigurationPreservesClassicDefault",
 					"TestLoadConfigurationRejectsNonTextProfile",
@@ -261,7 +262,7 @@ func main() {
 			}
 			if err == nil {
 				_, err = run(&r, *out, "authority-constructor-capability-test", dir, env, "go",
-					withModfile(modFile, "test", "-mod=readonly", "-count=1", "-run", "TestConstructorsRefuseUnavailableProfileAfterOptions", "./authority")...)
+					withModfile(modFile, "test", "-mod=readonly", "-count=1", "-run", "TestConstructorsCheckProfileAfterOptions", "./authority")...)
 			}
 			if err == nil {
 				_, err = run(&r, *out, "api-capability-error-test", dir, env, "go",
@@ -388,35 +389,31 @@ func requireForkModules(metadata, module string) error {
 		}
 		found[fields[1]] = record{kind: fields[0], version: fields[2]}
 	}
-	want := []string{"crypto", "cli-utils", "certificates"}
-	if module == "cli" {
-		want = append(want, "cli")
+	// Pin the linked modules independently of the build graph under inspection.
+	want := map[string]record{
+		prefix + "cli-utils": {kind: "dep", version: "v0.0.0-j0.2"},
+		prefix + "crypto":    {kind: "dep", version: "v0.0.0-p07.1"},
 	}
-	for _, name := range want {
-		path := prefix + name
+	switch module {
+	case "certificates":
+	case "cli":
+		want[prefix+"certificates"] = record{kind: "dep", version: "v0.0.0-p07.2"}
+	default:
+		return fmt.Errorf("unexpected executable module: %s", module)
+	}
+	want[prefix+module] = record{kind: "mod", version: "(devel)"}
+	for path, expected := range want {
 		entry, ok := found[path]
 		if !ok {
 			return fmt.Errorf("binary does not link %s", path)
 		}
-		kind := "dep"
-		version := "v0.0.0-j0.2"
-		if name == module {
-			kind = "mod"
-			version = "(devel)"
-		}
-		if entry.kind != kind || entry.version != version {
-			return fmt.Errorf("binary links unexpected version of %s", path)
+		if entry != expected {
+			return fmt.Errorf("binary links unexpected module %s: got %q %q, want %q %q",
+				path, entry.kind, entry.version, expected.kind, expected.version)
 		}
 	}
 	for path := range found {
-		known := false
-		for _, name := range modules {
-			if path == prefix+name {
-				known = true
-				break
-			}
-		}
-		if !known {
+		if _, ok := want[path]; !ok {
 			return fmt.Errorf("binary links unexpected fork module: %s", path)
 		}
 	}

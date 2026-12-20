@@ -22,6 +22,30 @@ import (
 	"time"
 )
 
+// Keep both listeners open until the OS has allocated distinct loopback ports.
+func testListenerAddresses(t *testing.T) (string, string) {
+	t.Helper()
+	api, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := api.Close(); err != nil {
+			t.Errorf("close API listener: %v", err)
+		}
+	}()
+	acme, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := acme.Close(); err != nil {
+			t.Errorf("close ACME listener: %v", err)
+		}
+	}()
+	return api.Addr().String(), acme.Addr().String()
+}
+
 func TestClassicCAAndCLI(t *testing.T) {
 	stepBin := os.Getenv("BIGFOOT_CLI_BIN")
 	caBin := os.Getenv("BIGFOOT_CA_BIN")
@@ -41,14 +65,7 @@ func TestClassicCAAndCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	address, acmeAddress := testListenerAddresses(t)
 	caURL := "https://" + address
 	env := append(os.Environ(), "BIGFOOTPATH="+stepPath, "TEMP="+dir, "TMP="+dir)
 
@@ -58,6 +75,8 @@ func TestClassicCAAndCLI(t *testing.T) {
 		"--name=bigfoot-classic",
 		"--dns=127.0.0.1",
 		"--address="+address,
+		"--acme-address="+acmeAddress,
+		"--acme-public-url=https://"+acmeAddress,
 		"--provisioner=baseline",
 		"--password-file="+passwordFile,
 		"--provisioner-password-file="+passwordFile,

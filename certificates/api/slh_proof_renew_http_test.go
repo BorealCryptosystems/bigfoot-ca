@@ -45,6 +45,7 @@ func TestSLHProofV1HTTPRenewPresented(t *testing.T) {
 func TestSLHProofV1HTTPRenewAllProfiles(t *testing.T) {
 	for _, profile := range slhdsa.Profiles() {
 		t.Run(profile.String(), func(t *testing.T) {
+			t.Parallel()
 			testSLHHTTPSignAndRequestBound(t, profile, false, false)
 		})
 	}
