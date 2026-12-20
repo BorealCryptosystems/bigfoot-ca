@@ -84,22 +84,31 @@ func classicSQLLeaf(t *testing.T, serial string, publicKey any,
 	return der
 }
 
-func TestClassicSQLSignedResultBindsCSRAndIssuer(t *testing.T) {
-	ctx := context.Background()
-	db := newClassicBarrierTestDB(t)
-	owner, err := db.RegisterClassicSQLFinalizer(ctx, "ca-a")
+func startClassicTestSigning(t *testing.T, db *DB, input acme.ClassicSQLFinalizationIntent) [32]byte {
+	t.Helper()
+	_, digest, err := db.ReserveClassicSQLFinalizationV2(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedClassicSQLReadyOrder(t, db, "order")
+	if err := db.BeginClassicSQLSigning(t.Context(), input, digest); err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func TestClassicSQLSignedResultBindsCSRAndIssuer(t *testing.T) {
+	runClassicSQLFinalization(t, testClassicSQLSignedResultBindsCSRAndIssuer)
+}
+
+func testClassicSQLSignedResultBindsCSRAndIssuer(t *testing.T, db *DB) {
+	ctx := context.Background()
+	owner := registerClassicTestOwner(t, db, "ca-a")
+	orderID := seedClassicSQLReadyOrder(t, db)
 	csrDER, csrKey, issuerDER, issuer, issuerKey := classicSQLSignedFixture(t)
-	input := classicSQLTestIntent(t, owner, "order")
+	input := classicSQLTestIntent(t, owner, orderID)
 	input.CSR = acme.ClassicX509CSR{DER: csrDER}
 	input.IssuerFingerprint = sha256.Sum256(issuerDER)
-	_, digest, err := db.ReserveClassicSQLFinalizationV2(ctx, input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	digest := startClassicTestSigning(t, db, input)
 	leafDER := classicSQLLeaf(t, input.Serial,
 		csrKey.Public(), issuer, issuerKey)
 	result := acme.ClassicSQLSignedResult{
@@ -120,7 +129,7 @@ func TestClassicSQLSignedResultBindsCSRAndIssuer(t *testing.T) {
 	if err := db.RecordClassicSignedResult(ctx, result); err != nil {
 		t.Fatalf("same signed result was not idempotent: %v", err)
 	}
-	recovered, err := db.GetClassicSignedResult(ctx, "order")
+	recovered, err := db.GetClassicSignedResult(ctx, orderID)
 	if err != nil || recovered.Serial != input.Serial ||
 		recovered.CSRHash != result.CSRHash ||
 		!bytes.Equal(recovered.CertificateDataJSON, result.CertificateDataJSON) ||
@@ -130,7 +139,7 @@ func TestClassicSQLSignedResultBindsCSRAndIssuer(t *testing.T) {
 	recovered.ChainDER[0][0] ^= 0xff
 	recovered.CSR.RawDER()[0] ^= 0xff
 	recovered.CertificateDataJSON[0] ^= 0xff
-	again, err := db.GetClassicSignedResult(ctx, "order")
+	again, err := db.GetClassicSignedResult(ctx, orderID)
 	if err != nil || again.ChainDER[0][0] != leafDER[0] ||
 		again.CSR.RawDER()[0] != csrDER[0] ||
 		!bytes.Equal(again.CertificateDataJSON, result.CertificateDataJSON) {
@@ -179,21 +188,18 @@ func TestClassicSQLSignedResultBindsCSRAndIssuer(t *testing.T) {
 }
 
 func TestClassicSQLSignedResultLostCommitIsReconciled(t *testing.T) {
+	runClassicSQLFinalization(t, testClassicSQLSignedResultLostCommitIsReconciled)
+}
+
+func testClassicSQLSignedResultLostCommitIsReconciled(t *testing.T, db *DB) {
 	ctx := context.Background()
-	db := newClassicBarrierTestDB(t)
-	owner, err := db.RegisterClassicSQLFinalizer(ctx, "ca-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedClassicSQLReadyOrder(t, db, "order")
+	owner := registerClassicTestOwner(t, db, "ca-a")
+	orderID := seedClassicSQLReadyOrder(t, db)
 	csrDER, csrKey, issuerDER, issuer, issuerKey := classicSQLSignedFixture(t)
-	input := classicSQLTestIntent(t, owner, "order")
+	input := classicSQLTestIntent(t, owner, orderID)
 	input.CSR = acme.ClassicX509CSR{DER: csrDER}
 	input.IssuerFingerprint = sha256.Sum256(issuerDER)
-	_, digest, err := db.ReserveClassicSQLFinalizationV2(ctx, input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	digest := startClassicTestSigning(t, db, input)
 	result := acme.ClassicSQLSignedResult{
 		OrderID:           input.OrderID,
 		AccountID:         input.AccountID,
@@ -216,7 +222,7 @@ func TestClassicSQLSignedResultLostCommitIsReconciled(t *testing.T) {
 		t.Fatalf("exact committed result was not reconciled: %v", err)
 	}
 	db.db = underlying
-	if _, _, err := db.readClassicSQLResult("order"); err != nil {
+	if _, _, err := db.readClassicSQLResult(orderID); err != nil {
 		t.Fatalf("signed result was not durable: %v", err)
 	}
 }

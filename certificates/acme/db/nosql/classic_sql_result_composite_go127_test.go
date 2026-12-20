@@ -19,13 +19,13 @@ import (
 )
 
 func TestClassicSQLSignedCompositeResult(t *testing.T) {
+	runClassicSQLFinalization(t, testClassicSQLSignedCompositeResult)
+}
+
+func testClassicSQLSignedCompositeResult(t *testing.T, db *DB) {
 	ctx := context.Background()
-	db := newClassicBarrierTestDB(t)
-	owner, err := db.RegisterClassicSQLFinalizer(ctx, "ca-composite")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedClassicSQLReadyOrder(t, db, "order")
+	owner := registerClassicTestOwner(t, db, "ca-composite")
+	orderID := seedClassicSQLReadyOrder(t, db)
 	profile := composite.MLDSA44Ed25519
 	limits := composite.DERLimits{
 		MaxBytes: composite.MaxTransportChainDERBytes,
@@ -72,13 +72,10 @@ func TestClassicSQLSignedCompositeResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := classicSQLTestIntent(t, owner, "order")
+	input := classicSQLTestIntent(t, owner, orderID)
 	input.CSR = acme.ClassicCompositeCSR{DER: csrDER, Profile: profile}
 	input.IssuerFingerprint = sha256.Sum256(rootDER)
-	_, digest, err := db.ReserveClassicSQLFinalizationV2(ctx, input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	digest := startClassicTestSigning(t, db, input)
 	serial, ok := new(big.Int).SetString(input.Serial, 10)
 	if !ok {
 		t.Fatal("invalid fixture serial")
@@ -104,7 +101,7 @@ func TestClassicSQLSignedCompositeResult(t *testing.T) {
 	if err := db.RecordClassicSignedResult(ctx, result); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.GetClassicSignedResult(ctx, "order"); err != nil {
+	if _, err := db.GetClassicSignedResult(ctx, orderID); err != nil {
 		t.Fatalf("exact composite result was not recovered: %v", err)
 	}
 	result.ChainDER[0] = append([]byte(nil), leafDER...)

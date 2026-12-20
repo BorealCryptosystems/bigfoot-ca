@@ -427,3 +427,23 @@ repair; they are not truncated.
 PoP account, authorization and certificate reads use the shared SQL record
 limits of 2 MiB, 1 MiB and 2 MiB respectively. Challenge reads retain their
 separate 4 MiB transport bound.
+
+## Testing classic ACME finalization
+
+Use an empty, disposable database for each engine. The tests create tables,
+initialize the order schema and leave synthetic records behind. Never point
+them at a deployed CA. Supply connection strings through
+`BIGFOOT_SQL_TEST_POSTGRES_DSN` and `BIGFOOT_SQL_TEST_MYSQL_DSN` using
+credentials scoped to those databases. Keep the connection strings out of
+shell history and logs.
+
+From the `certificates` directory, run
+
+```sh
+go test -count=1 -v -run '^(TestClassicSQL.*|TestClassicSigning.*)$' ./acme/db/nosql
+```
+
+The transaction tests use the database server clock. They run once per
+configured engine and skip when neither connection string is set. Check for
+both `postgresql` and `mysql` subtests before claiming coverage of both engines.
+Discard the test databases after the run.

@@ -13,11 +13,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/smallstep/nosql"
 )
 
 func classicSQLTestCSR(t *testing.T) []byte {
@@ -36,26 +38,88 @@ func classicSQLTestCSR(t *testing.T) []byte {
 	return der
 }
 
-func seedClassicSQLReadyOrder(t *testing.T, db *DB, id string) {
+// Reservation and signing compare deadlines against the SQL server clock
+// inside the transaction. An embedded store cannot exercise those guards.
+func runClassicSQLFinalization(t *testing.T, test func(*testing.T, *DB)) {
 	t.Helper()
+	configureSQLTestMySQLTLS(t)
+	configured := false
+	for _, backend := range []struct {
+		name string
+		env  string
+	}{
+		{name: "postgresql", env: "BIGFOOT_SQL_TEST_POSTGRES_DSN"},
+		{name: "mysql", env: "BIGFOOT_SQL_TEST_MYSQL_DSN"},
+	} {
+		dsn := os.Getenv(backend.env)
+		if dsn == "" {
+			continue
+		}
+		configured = true
+		t.Run(backend.name, func(t *testing.T) {
+			store, err := nosql.New(backend.name, dsn)
+			if err != nil {
+				t.Fatal("cannot open isolated SQL test database")
+			}
+			t.Cleanup(func() {
+				if err := store.Close(); err != nil {
+					t.Errorf("close SQL test database: %v", err)
+				}
+			})
+			db, err := newMigratedACMEStore(t, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.Get(classicFinalizationBarrierTable, classicFinalizationBarrierKey)
+			if nosql.IsErrNotFound(err) {
+				err = db.InitializeClassicSQLBarrier(t.Context())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			test(t, db)
+		})
+	}
+	if !configured {
+		t.Skip("no isolated SQL integration database configured")
+	}
+}
+
+func registerClassicTestOwner(t *testing.T, db *DB, label string) ClassicSQLFinalizerOwner {
+	t.Helper()
+	owner, err := db.RegisterClassicSQLFinalizer(t.Context(), label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.UnregisterClassicSQLFinalizer(context.Background(), owner); err != nil {
+			t.Errorf("retire test finalizer: %v", err)
+		}
+	})
+	return owner
+}
+
+func seedClassicSQLReadyOrder(t *testing.T, db *DB) string {
+	t.Helper()
+	id, err := randID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountID := "account-" + id
 	now := time.Now().UTC()
+	authorizationID := "authorization-" + id
 	for _, entry := range []struct {
 		table []byte
 		key   string
 		value any
 	}{
-		{accountTable, "account", dbAccount{
-			ID: "account", ProvisionerID: "provisioner",
+		{accountTable, accountID, dbAccount{
+			ID: accountID, ProvisionerID: "provisioner",
 			Status: acme.StatusValid,
 		}},
-		{authzTable, "authorization", dbAuthz{
-			ID: "authorization", AccountID: "account",
+		{authzTable, authorizationID, dbAuthz{
+			ID: authorizationID, AccountID: accountID,
 			Status: acme.StatusValid, ExpiresAt: now.Add(time.Hour),
-		}},
-		{orderTable, id, dbOrder{
-			ID: id, AccountID: "account", ProvisionerID: "provisioner",
-			Status: acme.StatusReady, ExpiresAt: now.Add(time.Hour),
-			AuthorizationIDs: []string{"authorization"},
 		}},
 	} {
 		wire, err := json.Marshal(entry.value)
@@ -66,6 +130,12 @@ func seedClassicSQLReadyOrder(t *testing.T, db *DB, id string) {
 			t.Fatal(err)
 		}
 	}
+	putIndexedOrder(t, db, &dbOrder{
+		ID: id, AccountID: accountID, ProvisionerID: "provisioner",
+		Status: acme.StatusReady, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		AuthorizationIDs: []string{authorizationID},
+	})
+	return id
 }
 
 func classicSQLTestIntent(t *testing.T, owner ClassicSQLFinalizerOwner,
@@ -78,7 +148,7 @@ func classicSQLTestIntent(t *testing.T, owner ClassicSQLFinalizerOwner,
 	}
 	return acme.ClassicSQLFinalizationIntent{
 		OrderID:           orderID,
-		AccountID:         "account",
+		AccountID:         "account-" + orderID,
 		ProvisionerID:     "provisioner",
 		CSR:               acme.ClassicX509CSR{DER: classicSQLTestCSR(t)},
 		IssuerFingerprint: sha256.Sum256([]byte("issuer")),
@@ -88,20 +158,20 @@ func classicSQLTestIntent(t *testing.T, owner ClassicSQLFinalizerOwner,
 }
 
 func TestClassicSQLFinalizationReservationBindsOrderAndSerial(t *testing.T) {
+	runClassicSQLFinalization(t, testClassicSQLFinalizationReservationBindsOrderAndSerial)
+}
+
+func testClassicSQLFinalizationReservationBindsOrderAndSerial(t *testing.T, db *DB) {
 	ctx := context.Background()
-	db := newClassicBarrierTestDB(t)
-	owner, err := db.RegisterClassicSQLFinalizer(ctx, "ca-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedClassicSQLReadyOrder(t, db, "order-a")
-	input := classicSQLTestIntent(t, owner, "order-a")
+	owner := registerClassicTestOwner(t, db, "ca-a")
+	orderID := seedClassicSQLReadyOrder(t, db)
+	input := classicSQLTestIntent(t, owner, orderID)
 	order, digest, err := db.ReserveClassicSQLFinalizationV2(ctx, input)
-	if err != nil || order.Status != acme.StatusProcessing ||
+	if err != nil || order == nil || order.Status != acme.StatusProcessing ||
 		digest == [32]byte{} {
-		t.Fatalf("reserve: status=%v digest=%x err=%v", order.Status, digest, err)
+		t.Fatalf("reserve: order=%v digest=%x err=%v", order, digest, err)
 	}
-	intentRaw, err := db.db.Get(classicFinalizationTable, []byte("order-a"))
+	intentRaw, err := db.db.Get(classicFinalizationTable, []byte(orderID))
 	if err != nil || sha256.Sum256(intentRaw) != digest {
 		t.Fatalf("durable intent differs from digest: %v", err)
 	}
@@ -117,27 +187,24 @@ func TestClassicSQLFinalizationReservationBindsOrderAndSerial(t *testing.T) {
 	if _, _, err := db.ReserveClassicSQLFinalizationV2(ctx, input); err == nil {
 		t.Fatal("second signer claimed a processing order")
 	}
-	seedClassicSQLReadyOrder(t, db, "order-b")
-	other := classicSQLTestIntent(t, owner, "order-b")
+	otherID := seedClassicSQLReadyOrder(t, db)
+	other := classicSQLTestIntent(t, owner, otherID)
 	other.Serial = input.Serial
 	if _, _, err := db.ReserveClassicSQLFinalizationV2(ctx, other); err == nil {
 		t.Fatal("same serial was reserved for another order")
 	}
-	current, err := db.getDBOrder(ctx, "order-b")
-	if err != nil || current.Status != acme.StatusReady {
-		t.Fatalf("refused serial mutated order: %v, %v", current.Status, err)
+	current, err := db.getDBOrder(ctx, otherID)
+	if err != nil || current == nil || current.Status != acme.StatusReady {
+		t.Fatalf("refused serial mutated order: %v, %v", current, err)
 	}
 }
 
 func TestClassicSQLFinalizationReservationRefusesInvalidInputs(t *testing.T) {
 	ctx := context.Background()
 	db := newClassicBarrierTestDB(t)
-	owner, err := db.RegisterClassicSQLFinalizer(ctx, "ca-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedClassicSQLReadyOrder(t, db, "order")
-	valid := classicSQLTestIntent(t, owner, "order")
+	owner := registerClassicTestOwner(t, db, "ca-a")
+	orderID := seedClassicSQLReadyOrder(t, db)
+	valid := classicSQLTestIntent(t, owner, orderID)
 	for name, change := range map[string]func(*acme.ClassicSQLFinalizationIntent){
 		"unsigned CSR": func(input *acme.ClassicSQLFinalizationIntent) {
 			input.CSR = acme.ClassicX509CSR{DER: []byte("bad")}
@@ -169,29 +236,26 @@ func TestClassicSQLFinalizationReservationRefusesInvalidInputs(t *testing.T) {
 			if _, _, err := db.ReserveClassicSQLFinalizationV2(ctx, input); err == nil {
 				t.Fatal("invalid intent was reserved")
 			}
-			order, err := db.getDBOrder(ctx, "order")
-			if err != nil || order.Status != acme.StatusReady {
-				t.Fatalf("invalid intent mutated order: %v, %v", order.Status, err)
+			order, err := db.getDBOrder(ctx, orderID)
+			if err != nil || order == nil || order.Status != acme.StatusReady {
+				t.Fatalf("invalid intent mutated order: %v, %v", order, err)
 			}
 		})
 	}
 }
 
 func TestClassicSQLFinalizationReservationConcurrentOwners(t *testing.T) {
+	runClassicSQLFinalization(t, testClassicSQLFinalizationReservationConcurrentOwners)
+}
+
+func testClassicSQLFinalizationReservationConcurrentOwners(t *testing.T, db *DB) {
 	ctx := context.Background()
-	db := newClassicBarrierTestDB(t)
-	first, err := db.RegisterClassicSQLFinalizer(ctx, "ca-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := db.RegisterClassicSQLFinalizer(ctx, "ca-b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedClassicSQLReadyOrder(t, db, "order")
+	first := registerClassicTestOwner(t, db, "ca-a")
+	second := registerClassicTestOwner(t, db, "ca-b")
+	orderID := seedClassicSQLReadyOrder(t, db)
 	inputs := []acme.ClassicSQLFinalizationIntent{
-		classicSQLTestIntent(t, first, "order"),
-		classicSQLTestIntent(t, second, "order"),
+		classicSQLTestIntent(t, first, orderID),
+		classicSQLTestIntent(t, second, orderID),
 	}
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -208,19 +272,21 @@ func TestClassicSQLFinalizationReservationConcurrentOwners(t *testing.T) {
 	close(start)
 	wg.Wait()
 	winners := 0
-	for _, err := range results {
+	var winningSerial string
+	for index, err := range results {
 		if err == nil {
 			winners++
+			winningSerial = inputs[index].Serial
 		}
 	}
 	if winners != 1 {
 		t.Fatalf("two owners produced %d signing claims: %v", winners, results)
 	}
-	intent, _, err := db.readClassicSQLIntent("order")
+	intent, _, err := db.readClassicSQLIntent(orderID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if intent.Serial != inputs[0].Serial && intent.Serial != inputs[1].Serial {
-		t.Fatal("winning serial differs from both contenders")
+	if intent.Serial != winningSerial {
+		t.Fatal("stored serial differs from the winning reservation")
 	}
 }
