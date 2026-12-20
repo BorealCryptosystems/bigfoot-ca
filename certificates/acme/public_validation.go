@@ -74,12 +74,27 @@ func publicAddress(ip netip.Addr) bool {
 	return true
 }
 
+// HTTP-01 may supply a rooted host in strict FQDN mode. Strip at most one
+// root label for validation and always use an absolute name for DNS lookups.
+// Order identifiers still use PublicDNSName without this transport conversion.
+func publicHTTP01FQDN(host string) (string, bool) {
+	name := strings.TrimSuffix(host, ".")
+	if !PublicDNSName(name) {
+		return "", false
+	}
+	return name + ".", true
+}
+
 func dialPublicValidation(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || !PublicDNSName(host) || (port != "80" && port != "443") {
+	if err != nil || (port != "80" && port != "443") {
 		return nil, errPublicValidation
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host+".")
+	fqdn, ok := publicHTTP01FQDN(host)
+	if !ok {
+		return nil, errPublicValidation
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", fqdn)
 	if err != nil || len(ips) == 0 || len(ips) > 64 {
 		return nil, errPublicValidation
 	}
@@ -105,7 +120,10 @@ type publicValidationClient struct{ ctx context.Context }
 func NewPublicValidationClient(ctx context.Context) Client { return publicValidationClient{ctx} }
 
 func allowedChallengeURL(u *url.URL) bool {
-	if u == nil || u.User != nil || u.Opaque != "" || u.Fragment != "" || !PublicDNSName(u.Hostname()) {
+	if u == nil || u.User != nil || u.Opaque != "" || u.Fragment != "" {
+		return false
+	}
+	if _, ok := publicHTTP01FQDN(u.Hostname()); !ok {
 		return false
 	}
 	return u.Scheme == "http" && (u.Port() == "" || u.Port() == "80") ||

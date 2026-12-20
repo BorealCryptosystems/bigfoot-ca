@@ -743,6 +743,24 @@ func TestHandler_GetChallenge(t *testing.T) {
 			}
 		},
 	}
+	for name, missing := range map[string]acme.Provisioner{
+		"fail/missing-provisioner":   nil,
+		"fail/typed-nil-provisioner": (*provisioner.ACME)(nil),
+	} {
+		tests[name] = func(t *testing.T) test {
+			candidate := tests["ok"](t)
+			candidate.ctx = acme.NewProvisionerContext(candidate.ctx, missing)
+			candidate.vc = &mockClient{
+				get: func(string) (*http.Response, error) {
+					t.Error("challenge validation ran without an ACME provisioner")
+					return nil, errors.New("unexpected HTTP-01 validation")
+				},
+			}
+			candidate.statusCode = http.StatusInternalServerError
+			candidate.err = acme.NewErrorISE("missing ACME provisioner")
+			return candidate
+		}
+	}
 	tests["fail/nil-challenge"] = func(t *testing.T) test {
 		candidate := tests["fail/no-jwk"](t)
 		candidate.db.(*acme.MockDB).MockGetChallenge = func(context.Context,
@@ -776,7 +794,7 @@ func TestHandler_GetChallenge(t *testing.T) {
 					}, nil
 				}
 			}
-			ctx := acme.NewContext(tc.ctx, tc.db, nil, acme.NewLinker("test.ca.smallstep.com", "acme"), nil)
+			ctx := acme.NewContext(tc.ctx, tc.db, tc.vc, acme.NewLinker("test.ca.smallstep.com", "acme"), nil)
 			req := httptest.NewRequest("GET", u, http.NoBody)
 			req = req.WithContext(ctx)
 			w := httptest.NewRecorder()

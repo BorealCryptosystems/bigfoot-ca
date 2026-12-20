@@ -39,3 +39,37 @@ func TestPublicDNSValidation(t *testing.T) {
 		t.Fatal("public HTTPS destination rejected")
 	}
 }
+
+func TestPublicHTTP01StrictFQDN(t *testing.T) {
+	previous := StrictFQDN
+	t.Cleanup(func() { StrictFQDN = previous })
+	StrictFQDN = true
+	host := http01ChallengeHost("www.example.com")
+	for _, input := range []string{"www.example.com", host} {
+		if fqdn, ok := publicHTTP01FQDN(input); !ok || fqdn != "www.example.com." {
+			t.Errorf("lookup name for %q = %q, valid = %t", input, fqdn, ok)
+		}
+	}
+	if host != "www.example.com." || !allowedChallengeURL(&url.URL{Scheme: "http", Host: host}) {
+		t.Fatal("strict HTTP-01 challenge host rejected")
+	}
+	for _, raw := range []string{
+		"https://example.com.:443/path",
+		"http://example.com.:80/path",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil || !allowedChallengeURL(u) {
+			t.Errorf("valid rooted destination rejected: %q", raw)
+		}
+	}
+	for _, raw := range []string{
+		"http://example.com../", "http://example..com./", "http://localhost./",
+		"http://127.0.0.1./", "http://co.uk./", "http://name@example.com./",
+		"http://example.com.:443/", "https://example.com.:80/",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil || allowedChallengeURL(u) {
+			t.Errorf("invalid rooted destination: %q", raw)
+		}
+	}
+}

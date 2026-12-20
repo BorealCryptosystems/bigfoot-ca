@@ -712,7 +712,7 @@ func acmeProvisionerFromContext(ctx context.Context) (*provisioner.ACME, error) 
 		return nil, err
 	}
 	ap, ok := p.(*provisioner.ACME)
-	if !ok {
+	if !ok || ap == nil {
 		return nil, acme.NewErrorISE("provisioner in context is not an ACME provisioner")
 	}
 
