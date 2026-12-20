@@ -136,6 +136,44 @@ PKCS#10 request and one encrypted private key file. `bigfoot certificate
 inspect` reports the subject key and signature algorithms separately;
 inspection alone is not chain validation.
 
+## Issue an SLH-DSA certificate over ACME
+
+Use an ACME provisioner on a Bigfoot CA with the **same** SLH-DSA profile
+as the subject, including Pure or Hash mode. ACME and the authority must
+share the same transactional store. A classical issuer that supports SLH
+on the direct signing route cannot finalize this ACME request.
+
+```sh
+bigfoot ca certificate --acme=https://ca.example.org/acme/production/directory \
+  --kty=SLH-DSA-SHA2-128f --root=service_tls.crt --ca-root=issuer-root.crt \
+  --password-file=key.pass --webroot=/srv/www \
+  www.example.org www.crt www.key
+```
+
+`--root` authenticates HTTPS. `--ca-root` anchors the issued chain.
+The CLI creates a separate ACME account key (ES256 by default). The
+SLH private key stays local and signs the CSR. This flow does not
+save account credentials or support external account binding, a KMS,
+a one-time token, custom templates or offline issuance.
+
+HTTP-01 requires a reachable DNS name or IP address. Each additional
+`--san` must also pass authorization. Use an existing trusted webroot or
+`--standalone` (the default, listening on port 80). Behind a proxy, set
+`--http-listen` to the local address that receives challenge requests.
+Wildcard identifiers are unsupported.
+
+The CLI checks the signed CSR, returned key, identifiers and server
+authentication path before writing files. It does not check revocation.
+The CSR limit is 1 MiB. The PEM response is bounded by the smaller of
+`--slh-max-bytes` and 16 MiB, with at most 33 certificates. Each ACME
+request has a ten-minute ceiling. A timeout after finalization does not
+prove that issuance failed. Check the order with the CA before retrying.
+
+Use two new paths in a protected directory, even with `--force`. The CLI
+writes the encrypted PKCS #8 key first, then the leaf-first PEM chain.
+The two writes are not atomic. After an I/O failure, preserve any key
+file and check both outputs before requesting another certificate.
+
 ## Verify and revoke
 
 `bigfoot certificate verify --roots=<signing-root.pem> <certificate.pem>`
@@ -303,6 +341,6 @@ KMS key, supply its provider URI and a signer that actually supports the
 certificate's subject algorithm. Rekey from a KMS key requires an
 existing new key through `--private-key`; the CLI does not create it.
 
-ACME accounts, SLH mTLS identities, and an external CLI KMS plugin are
+SLH-signed ACME accounts, SLH mTLS identities, and an external CLI KMS plugin are
 not qualified by these commands. Existing classical and composite
 commands retain their own verification and key handling paths.

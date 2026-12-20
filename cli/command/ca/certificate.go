@@ -190,7 +190,7 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			flags.Root,
 			cli.StringFlag{
 				Name:  "ca-root",
-				Usage: "Trusted composite CA root PEM for RFC 10073 certificate validation.",
+				Usage: "Trusted CA root PEM for composite or SLH-DSA certificate validation.",
 			},
 			flags.Token,
 			flags.Context,
@@ -247,6 +247,9 @@ func certificateAction(ctx *cli.Context) error {
 			return err
 		}
 	}
+	if capability.IsSLH(ctx.String("kty")) && ctx.IsSet("acme") {
+		return issueACMESLHCertificate(ctx, "")
+	}
 	if capability.IsSLH(ctx.String("kty")) && !ctx.Bool("offline") {
 		if err := selectSLHServiceRoot(ctx); err != nil {
 			return err
@@ -283,6 +286,9 @@ func certificateAction(ctx *cli.Context) error {
 		if tok, err = flow.GenerateToken(ctx, subject, sans); err != nil {
 			var acmeTokenErr *cautils.ACMETokenError
 			if errors.As(err, &acmeTokenErr) {
+				if capability.IsSLH(ctx.String("kty")) {
+					return issueACMESLHCertificate(ctx, acmeTokenErr.Name)
+				}
 				return cautils.ACMECreateCertFlow(ctx, acmeTokenErr.Name)
 			}
 			return err

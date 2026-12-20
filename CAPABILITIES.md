@@ -518,8 +518,12 @@ the local encrypted-key mode; it is not a claim about an external KMS.
 External KMS X.509 issuance rows are `not_verified`. A capable provider can
 still be selected through the existing signer interface when the CA binds
 its public key to the configured issuer certificate and verifies the
-signature; the matrix does not certify that provider. ACME accounts with
-SLH subject keys, SSH certificates with SLH subject keys and SLH service
+signature; the matrix does not certify that provider.
+
+For all 24 profiles, `acme.issue` is available for local, encrypted SLH
+subject keys when the Bigfoot issuer uses the exact same profile. The
+ACME account uses a separate key. SLH account signatures, SSH
+certificates with SLH subject keys and SLH service
 TLS identities are `unavailable` in this matrix. X5C authentication by
 an SLH key for the existing SSHSign route is a different operation.
 

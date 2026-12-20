@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 	"github.com/pkg/errors"
 	nosqlDB "github.com/smallstep/nosql"
@@ -177,6 +178,15 @@ func newWithExistingTables(db nosqlDB.DB) *DB {
 	if wrapped, ok := db.(interface{ ACMEMTCLifecycleSupported() bool }); ok {
 		lifecycleSupported = wrapped.ACMEMTCLifecycleSupported()
 	}
+	// SLH finalization requires the authority wrapper for identity checks.
+	// Recognize its embedded driver without replacing the transaction handle.
+	slhSupported := isBolt || isBadgerV1 || isBadgerV2 || sqlShared
+	if shared, ok := db.(*authoritydb.DB); ok && shared != nil {
+		switch shared.DB.(type) {
+		case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
+			slhSupported = true
+		}
+	}
 	popSupported := isBolt || isBadgerV1 || isBadgerV2 || sqlShared
 	if wrapped, ok := db.(interface{ ACMEPoPSupported() bool }); ok {
 		popSupported = wrapped.ACMEPoPSupported()
@@ -185,7 +195,7 @@ func newWithExistingTables(db nosqlDB.DB) *DB {
 		db:                       db,
 		accountKeyRollover:       rolloverSupported,
 		sqlShared:                sqlShared,
-		slhFinalizationSupported: isBolt || isBadgerV1 || isBadgerV2 || sqlShared,
+		slhFinalizationSupported: slhSupported,
 		mtcLifecycleSupported:    lifecycleSupported,
 		orderListSlots:           make(chan struct{}, defaultOrderListConcurrency),
 		popSupported:             popSupported,

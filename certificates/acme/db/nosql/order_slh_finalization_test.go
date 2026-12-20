@@ -85,7 +85,7 @@ func TestReserveSLHFinalizationRealStore(t *testing.T) {
 				seed(authzTable, authorizationID, dbAuthz{
 					ID: authorizationID, AccountID: "account",
 					Identifier: acme.Identifier{Type: acme.DNS, Value: "example.test"},
-					Status: acme.StatusValid, ExpiresAt: time.Now().Add(time.Hour),
+					Status:     acme.StatusValid, ExpiresAt: time.Now().Add(time.Hour),
 				})
 				order := &acme.Order{
 					AccountID: "account", ProvisionerID: "provisioner",
@@ -333,9 +333,16 @@ func TestReserveSLHFinalizationConcurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	identifier := acme.Identifier{Type: acme.DNS, Value: "example.test"}
 	for table, entries := range map[string]map[string]any{
 		string(accountTable): {"a": dbAccount{ID: "a", ProvisionerID: "p", Status: acme.StatusValid}},
-		string(authzTable):   {"z": dbAuthz{ID: "z", AccountID: "a", Status: acme.StatusValid, ExpiresAt: time.Now().Add(time.Hour)}},
+		string(authzTable): {"z": dbAuthz{
+			ID:         "z",
+			AccountID:  "a",
+			Identifier: identifier,
+			Status:     acme.StatusValid,
+			ExpiresAt:  time.Now().Add(time.Hour),
+		}},
 	} {
 		for key, value := range entries {
 			raw, err := json.Marshal(value)
@@ -350,6 +357,7 @@ func TestReserveSLHFinalizationConcurrent(t *testing.T) {
 	order := &acme.Order{
 		AccountID: "a", ProvisionerID: "p", Status: acme.StatusReady,
 		ExpiresAt: time.Now().Add(time.Hour), AuthorizationIDs: []string{"z"},
+		Identifiers: []acme.Identifier{identifier},
 	}
 	if err := db.CreateOrder(ctx, order); err != nil {
 		t.Fatal(err)

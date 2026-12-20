@@ -49,6 +49,15 @@ func selectSLHServiceRoot(ctx *cli.Context) error {
 	return ctx.Set("root", root)
 }
 
+func slhSubjectProfile(name string) (slhdsa.Profile, error) {
+	for _, profile := range slhdsa.Profiles() {
+		if profile.String() == name {
+			return profile, nil
+		}
+	}
+	return slhdsa.Profile{}, slhdsa.ErrProfile
+}
+
 func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	ott, subject string, sans []string, certPath, keyPath string,
 ) (retErr error) {
@@ -72,20 +81,13 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if !tokenMode && slhLifecyclePathsAlias(certPath, keyPath) {
 		return errors.New("SLH certificate and key paths must differ")
 	}
-	var profile slhdsa.Profile
-	for _, candidate := range slhdsa.Profiles() {
-		if candidate.String() == ctx.String("kty") {
-			profile = candidate
-			break
-		}
+	profile, err := slhSubjectProfile(ctx.String("kty"))
+	if err != nil {
+		return err
 	}
-	if profile.String() != ctx.String("kty") {
-		return slhdsa.ErrProfile
-	}
-	if ctx.IsSet("acme") ||
-		ctx.String("curve") != "" || ctx.IsSet("size") ||
+	if ctx.String("curve") != "" || ctx.IsSet("size") ||
 		ctx.Bool("no-password") || ctx.Bool("offline") {
-		return errors.New("SLH certificate requires online signing without ACME, curve, size or offline options")
+		return errors.New("SLH certificate requires online signing without curve, size or offline options")
 	}
 	passwordPath := ctx.String("password-file")
 	if !tokenMode && (passwordPath == "" || slhLifecyclePathsAlias(passwordPath, keyPath) ||

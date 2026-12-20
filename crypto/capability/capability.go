@@ -350,14 +350,18 @@ func Current() Matrix {
 			{"ssh.issue", "ssh"},
 			{"tls.identity", "tls"},
 		} {
+			status, reason := Unavailable, "SLH-DSA subject keys are not integrated for this protocol"
+			if operation.name == "acme.issue" {
+				status, reason = Available, ""
+			}
 			matrix.Entries = append(matrix.Entries, Entry{
 				Algorithm: algorithm,
 				Operation: operation.name,
 				Protocol:  operation.protocol,
 				Provider:  "softkms",
 				MinimumGo: "1.26",
-				Status:    Unavailable,
-				Reason:    "SLH-DSA subject keys are not integrated for this protocol",
+				Status:    status,
+				Reason:    reason,
 			})
 		}
 		for _, provider := range []string{

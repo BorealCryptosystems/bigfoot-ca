@@ -46,7 +46,12 @@ func TestSLHCapabilityMatrixDistinguishesLocalAndExternalProviders(t *testing.T)
 				t.Fatalf("local %s %s capability = %+v", name, operation, entry)
 			}
 		}
-		for _, operation := range []string{"acme.issue", "ssh.issue", "tls.identity"} {
+		issue, ok := entries[name+"/acme.issue/softkms"]
+		if !ok || issue.Status != Available || issue.Protocol != "acme" ||
+			issue.MinimumGo != "1.26" || issue.Reason != "" {
+			t.Fatalf("ACME subject capability for %s = %+v", name, issue)
+		}
+		for _, operation := range []string{"ssh.issue", "tls.identity"} {
 			entry, ok := entries[name+"/"+operation+"/softkms"]
 			if !ok || entry.Status != Unavailable {
 				t.Fatalf("unqualified %s %s capability = %+v", name, operation, entry)
