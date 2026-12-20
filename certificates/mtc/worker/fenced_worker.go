@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -284,11 +285,11 @@ func (w *Worker) stepFenced(ctx context.Context) (bool, error) {
 	f := w.fenced
 	state, err := w.readFenced(ctx)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("read fenced checkpoint state: %w", err)
 	}
 	if state.needsConfirm {
 		if err := f.store.Confirm(ctx, state.confirm); err != nil {
-			return false, err
+			return false, fmt.Errorf("reconcile authority checkpoint: %w", err)
 		}
 		confirmed, found, err := f.store.LatestConfirmed(ctx)
 		if err != nil || !found || confirmed != state.published {
@@ -304,8 +305,11 @@ func (w *Worker) stepFenced(ctx context.Context) (bool, error) {
 	}
 	prepared, found, _, err := w.journal.PrepareFenced(f.effects,
 		uint64(w.maxBatch))
-	if err != nil || !found {
-		return false, err
+	if err != nil {
+		return false, fmt.Errorf("prepare journal checkpoint: %w", err)
+	}
+	if !found {
+		return false, nil
 	}
 	candidate := prepared.Candidate
 	root, err := w.journal.RootAt(candidate.Size)
@@ -319,7 +323,7 @@ func (w *Worker) stepFenced(ctx context.Context) (bool, error) {
 	}
 	if _, _, err := f.remote.ReserveGuard(ctx, prepared.ID,
 		candidate, proof); err != nil {
-		return false, err
+		return false, fmt.Errorf("reserve Guard checkpoint: %w", err)
 	}
 	var timestamp uint64
 	if signature, err := w.view.FencedSignature(prepared.ID,
@@ -335,30 +339,30 @@ func (w *Worker) stepFenced(ctx context.Context) (bool, error) {
 	caSignature, _, err := w.view.SignCheckpointFenced(ctx,
 		f.effects, prepared.ID, candidate, proof, timestamp)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("sign CA checkpoint: %w", err)
 	}
 	records, err := w.journal.MirrorRecordsBounded(
 		candidate.PreviousSize, candidate.Size, w.maxBatch, int64(f.maxPayload))
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("read journal checkpoint records: %w", err)
 	}
 	mirrorSignature, _, err := f.remote.ApplyMirror(ctx, candidate,
 		records, proof, caSignature)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("apply Mirror checkpoint: %w", err)
 	}
 	reservation, _, err := f.remote.ConfirmGuard(ctx,
 		prepared.ID, candidate)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("confirm Guard checkpoint: %w", err)
 	}
 	if _, err := w.journal.PublishFenced(f.effects, prepared,
 		reservation, caSignature, mirrorSignature,
 		w.caPublic, w.mirrorPublic); err != nil {
-		return false, err
+		return false, fmt.Errorf("publish journal checkpoint: %w", err)
 	}
 	if err := f.store.Confirm(ctx, prepared); err != nil {
-		return false, err
+		return false, fmt.Errorf("confirm authority checkpoint: %w", err)
 	}
 	confirmed, exists, err := f.store.LatestConfirmed(ctx)
 	if err != nil || !exists || confirmed != candidate.State {
