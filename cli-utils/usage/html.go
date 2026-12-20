@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,15 +31,33 @@ func httpHelpAction(ctx *cli.Context) error {
 	return server.ListenAndServe()
 }
 
-func markdownHelpAction(ctx *cli.Context) error {
+func helpCommandPath(base, name string) (string, error) {
+	if name == "" || name == "." || name == ".." ||
+		strings.ContainsAny(name, "/\\:") || strings.ContainsRune(name, '\x00') ||
+		!filepath.IsLocal(name) {
+		return "", fmt.Errorf("invalid help command name %q", name)
+	}
+	return filepath.Join(base, name), nil
+}
+
+func markdownHelpAction(ctx *cli.Context) (retErr error) {
 	dir := path.Clean(ctx.String("markdown"))
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return errs.FileError(err, dir)
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return errs.FileError(err, dir)
+	}
+	defer func() {
+		if err := root.Close(); err != nil && retErr == nil {
+			retErr = errs.FileError(err, dir)
+		}
+	}()
 
 	// app index
-	index := path.Join(dir, "README.mdx")
-	w, err := os.Create(index)
+	index := filepath.Join(dir, "README.mdx")
+	w, err := root.Create("README.mdx")
 	if err != nil {
 		return errs.FileError(err, index)
 	}
@@ -49,24 +68,28 @@ func markdownHelpAction(ctx *cli.Context) error {
 
 	// Subcommands
 	for _, cmd := range ctx.App.Commands {
-		if err := markdownHelpCommand(ctx.App, cmd, cmd, path.Join(dir, cmd.Name)); err != nil {
+		base, err := helpCommandPath("", cmd.Name)
+		if err != nil {
+			return err
+		}
+		if err := markdownHelpCommand(ctx.App, cmd, cmd, root, base); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func markdownHelpCommand(app *cli.App, cmd, parent cli.Command, base string) error {
-	if err := os.MkdirAll(base, 0755); err != nil {
-		return errs.FileError(err, base)
+func markdownHelpCommand(app *cli.App, cmd, parent cli.Command, root *os.Root, base string) error {
+	if err := root.MkdirAll(base, 0755); err != nil {
+		return errs.FileError(err, filepath.Join(root.Name(), base))
 	}
 
 	fileName := "README.mdx"
 
-	index := path.Join(base, fileName)
-	w, err := os.Create(index)
+	index := filepath.Join(base, fileName)
+	w, err := root.Create(index)
 	if err != nil {
-		return errs.FileError(err, index)
+		return errs.FileError(err, filepath.Join(root.Name(), index))
 	}
 
 	parentName := parent.HelpName
@@ -76,19 +99,23 @@ func markdownHelpCommand(app *cli.App, cmd, parent cli.Command, base string) err
 
 	if len(cmd.Subcommands) == 0 {
 		markdownHelpPrinter(w, mdCommandHelpTemplate, parentName, cmd)
-		return errs.FileError(w.Close(), index)
+		return errs.FileError(w.Close(), filepath.Join(root.Name(), index))
 	}
 
 	ctx := cli.NewContext(app, nil, nil)
 	ctx.App = createCliApp(ctx, cmd)
 	markdownHelpPrinter(w, mdSubcommandHelpTemplate, parentName, ctx.App)
 	if err := w.Close(); err != nil {
-		return errs.FileError(err, index)
+		return errs.FileError(err, filepath.Join(root.Name(), index))
 	}
 
 	for _, sub := range cmd.Subcommands {
 		sub.HelpName = fmt.Sprintf("%s %s", cmd.HelpName, sub.Name)
-		if err := markdownHelpCommand(app, sub, cmd, path.Join(base, sub.Name)); err != nil {
+		subBase, err := helpCommandPath(base, sub.Name)
+		if err != nil {
+			return err
+		}
+		if err := markdownHelpCommand(app, sub, cmd, root, subBase); err != nil {
 			return err
 		}
 	}
@@ -96,16 +123,25 @@ func markdownHelpCommand(app *cli.App, cmd, parent cli.Command, base string) err
 	return nil
 }
 
-func htmlHelpAction(ctx *cli.Context) error {
+func htmlHelpAction(ctx *cli.Context) (retErr error) {
 	dir := path.Clean(ctx.String("html"))
 
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return errs.FileError(err, dir)
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return errs.FileError(err, dir)
+	}
+	defer func() {
+		if err := root.Close(); err != nil && retErr == nil {
+			retErr = errs.FileError(err, dir)
+		}
+	}()
 
 	// app index
-	index := path.Join(dir, "index.html")
-	w, err := os.Create(index)
+	index := filepath.Join(dir, "index.html")
+	w, err := root.Create("index.html")
 	if err != nil {
 		return errs.FileError(err, index)
 	}
@@ -121,48 +157,53 @@ func htmlHelpAction(ctx *cli.Context) error {
 	}
 
 	// css style
-	cssFile := path.Join(dir, "style.css")
+	cssFile := filepath.Join(dir, "style.css")
 	//nolint:gosec // not security sensitive
-	if err := os.WriteFile(cssFile, []byte(css), 0666); err != nil {
+	if err := root.WriteFile("style.css", []byte(css), 0666); err != nil {
 		return errs.FileError(err, cssFile)
 	}
 
 	// Subcommands
 	for _, cmd := range ctx.App.Commands {
-		if err := htmlHelpCommand(ctx.App, cmd, path.Join(dir, cmd.Name), report); err != nil {
+		base, err := helpCommandPath("", cmd.Name)
+		if err != nil {
+			return err
+		}
+		if err := htmlHelpCommand(ctx.App, cmd, root, base, report); err != nil {
 			return err
 		}
 	}
 
 	// report
 	if report != nil {
-		repjson := path.Join(dir, "report.json")
-		rjw, err := os.Create(repjson)
+		repjson := filepath.Join(dir, "report.json")
+		rjw, err := root.Create("report.json")
 		if err != nil {
 			return errs.FileError(err, repjson)
 		}
 
-		if err := report.Write(rjw); err != nil {
-			return err
+		writeErr := report.Write(rjw)
+		closeErr := rjw.Close()
+		if writeErr != nil {
+			return writeErr
 		}
-
-		if err := rjw.Close(); err != nil {
-			return errs.FileError(err, repjson)
+		if closeErr != nil {
+			return errs.FileError(closeErr, repjson)
 		}
 	}
 
 	return nil
 }
 
-func htmlHelpCommand(app *cli.App, cmd cli.Command, base string, report *Report) error {
-	if err := os.MkdirAll(base, 0755); err != nil {
-		return errs.FileError(err, base)
+func htmlHelpCommand(app *cli.App, cmd cli.Command, root *os.Root, base string, report *Report) error {
+	if err := root.MkdirAll(base, 0755); err != nil {
+		return errs.FileError(err, filepath.Join(root.Name(), base))
 	}
 
-	index := path.Join(base, "index.html")
-	w, err := os.Create(index)
+	index := filepath.Join(base, "index.html")
+	w, err := root.Create(index)
 	if err != nil {
-		return errs.FileError(err, index)
+		return errs.FileError(err, filepath.Join(root.Name(), index))
 	}
 
 	if len(cmd.Subcommands) == 0 {
@@ -172,7 +213,7 @@ func htmlHelpCommand(app *cli.App, cmd cli.Command, base string, report *Report)
 			report.Process(cmd.HelpName, cmdhelp)
 		}
 
-		return errs.FileError(w.Close(), index)
+		return errs.FileError(w.Close(), filepath.Join(root.Name(), index))
 	}
 
 	ctx := cli.NewContext(app, nil, nil)
@@ -184,12 +225,16 @@ func htmlHelpCommand(app *cli.App, cmd cli.Command, base string, report *Report)
 	}
 
 	if err := w.Close(); err != nil {
-		return errs.FileError(err, index)
+		return errs.FileError(err, filepath.Join(root.Name(), index))
 	}
 
 	for _, sub := range cmd.Subcommands {
 		sub.HelpName = fmt.Sprintf("%s %s", cmd.HelpName, sub.Name)
-		if err := htmlHelpCommand(app, sub, path.Join(base, sub.Name), report); err != nil {
+		subBase, err := helpCommandPath(base, sub.Name)
+		if err != nil {
+			return err
+		}
+		if err := htmlHelpCommand(app, sub, root, subBase, report); err != nil {
 			return err
 		}
 	}

@@ -12,6 +12,11 @@ cd cli-utils
 go build ./...
 ```
 
+HTML and Markdown help exports write beneath the output directory selected by
+the caller. Command and subcommand names must be single local path components;
+the exporter rejects traversal names and symbolic links that leave that
+directory. Existing generated files inside the directory may be replaced.
+
 See the [project overview](../README.md), [contribution guide](../CONTRIBUTING.md)
 and [security policy](../SECURITY.md). Its [Apache-2.0 license](LICENSE) and
 retained source notices preserve upstream attribution.

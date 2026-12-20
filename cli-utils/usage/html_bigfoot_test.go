@@ -16,7 +16,16 @@ func TestMarkdownHelpUsesApplicationNameAsParent(t *testing.T) {
 	app := &cli.App{Name: "bigfoot"}
 	cmd := cli.Command{Name: "ca", HelpName: "bigfoot ca", Usage: "manage a CA"}
 	path := filepath.Join(t.TempDir(), "ca")
-	if err := markdownHelpCommand(app, cmd, cmd, path); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := markdownHelpCommand(app, cmd, cmd, root, "ca"); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(filepath.Join(path, "README.mdx"))
