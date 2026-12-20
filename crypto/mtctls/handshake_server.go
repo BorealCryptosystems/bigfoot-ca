@@ -45,14 +45,20 @@ func (c *Conn) serverHandshake(ctx context.Context) error {
 		(c.config.ClientAuth < RequestClientCert || c.config.VerifyConnection == nil) {
 		return errors.New("tls: trust-anchor client authentication requires a certificate request and connection verifier")
 	}
+	initialConfig := c.config
 	clientHello, ech, err := c.readClientHello(ctx)
 	if err != nil {
 		return err
 	}
 	if clientHello.trustAnchorsPresent || c.config.RequestedClientTrustAnchorIDs != nil {
-		if c.quic != nil || len(c.config.EncryptedClientHelloKeys) > 0 ||
-			c.config.GetEncryptedClientHelloKeys != nil ||
-			len(clientHello.encryptedClientHello) > 0 {
+		// A parsed outer offer without ECH keys may be GREASE (RFC 9849,
+		// Section 6.2.1). No inner identity was selected in that case.
+		// Check both configurations because GetConfigForClient can swap them.
+		if c.quic != nil || ech != nil ||
+			len(initialConfig.EncryptedClientHelloKeys) > 0 ||
+			initialConfig.GetEncryptedClientHelloKeys != nil ||
+			len(c.config.EncryptedClientHelloKeys) > 0 ||
+			c.config.GetEncryptedClientHelloKeys != nil {
 			c.sendAlert(alertUnsupportedExtension)
 			return errors.New("tls: trust_anchors with QUIC or ECH is not supported")
 		}

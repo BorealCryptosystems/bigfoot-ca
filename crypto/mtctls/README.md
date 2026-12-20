@@ -35,8 +35,10 @@ available IDs. It selects only an ID present in `RecoveryTrustAnchorIDs` and
 not already requested. The application must still validate the certificate
 under its own trust policy on the retry. Generic trust anchor group
 interoperability and FIPS/BoringCrypto operation are not qualified. Trust
-anchor negotiation with
-ECH or QUIC is refused. Session tickets are suppressed
+anchor negotiation with QUIC or configured ECH is refused. A server without
+ECH keys or a key callback can process a parsed outer offer such as ECH
+GREASE (RFC 9849, Section 6.2.1). It uses only the outer ClientHello and
+does not accept an inner identity. Session tickets are suppressed
 when either side negotiates trust anchor IDs, so resumption cannot bypass full
 certificate validation. The package is experimental. It is for applications
 that negotiate and validate MTC certificates issued by Bigfoot CA. The CA and

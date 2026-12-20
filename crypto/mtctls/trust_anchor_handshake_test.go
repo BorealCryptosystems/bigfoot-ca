@@ -358,3 +358,60 @@ func TestTrustAnchorServerRequiresClientVerifier(t *testing.T) {
 		t.Fatalf("unverified trust-anchor client auth was accepted: %v", err)
 	}
 }
+
+// Check the server's first flight. The complete GREASE handshake is also
+// exercised by a browser, which generates the extension itself.
+func TestTrustAnchorServerECHOffer(t *testing.T) {
+	certs, roots := testTrustAnchorCertificates(t)
+	outer := []byte{byte(outerECHExt), 0, 1, 0, 1, 42, 0, 1, 1, 0, 1, 2}
+	for _, tc := range []struct {
+		name       string
+		offer      []byte
+		configured bool
+		want       byte
+	}{
+		{"ignored outer", outer, false, byte(recordTypeHandshake)},
+		{"inner", []byte{byte(innerECHExt)}, false, byte(recordTypeAlert)},
+		{"malformed", outer[:5], false, byte(recordTypeAlert)},
+		{"configured", outer, true, byte(recordTypeAlert)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			defer a.Close()
+			defer b.Close()
+			deadline := time.Now().Add(5 * time.Second)
+			a.SetDeadline(deadline)
+			b.SetDeadline(deadline)
+			cfg := &Config{Certificates: certs, MinVersion: VersionTLS13}
+			if tc.configured {
+				cfg.GetEncryptedClientHelloKeys = func(*ClientHelloInfo) ([]EncryptedClientHelloKey, error) {
+					return nil, nil
+				}
+			}
+			server := Server(a, cfg)
+			client := Client(b, &Config{
+				RootCAs:                 roots,
+				ServerName:              "localhost",
+				MinVersion:              VersionTLS13,
+				RequestedTrustAnchorIDs: [][]byte{{0x2a}},
+			})
+			hello, _, _, err := client.makeClientHello()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello.encryptedClientHello = tc.offer
+			done := make(chan error, 1)
+			go func() { done <- server.Handshake() }()
+			if _, err := client.writeHandshakeRecord(hello, nil); err != nil {
+				t.Fatal(err)
+			}
+			var first [1]byte
+			_, err = b.Read(first[:])
+			b.Close()
+			serverErr := <-done
+			if err != nil || first[0] != tc.want {
+				t.Fatalf("first record %d, want %d, read %v, server %v", first[0], tc.want, err, serverErr)
+			}
+		})
+	}
+}
