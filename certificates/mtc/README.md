@@ -393,3 +393,12 @@ The [MTC HTTPS demonstration server](../cmd/mtc-https-demo/README.md)
 preloads standalone and landmark-relative forms of one issuance and serves a
 static page over TLS 1.3 and HTTP/1.1. Its documentation covers Linux build,
 operator inputs, handshake measurements and the separate Chromium check.
+
+### ACME certificate chains
+
+When an MTC CA has a configured X.509 issuer, both standalone and
+landmark-relative downloads include that exact issuer after the leaf.
+A log using direct-key trust internally may store only the issued leaf.
+The download handler then supplies the issuer validated at service startup.
+An inconsistent issuer name or a different stored issuer fails the download.
+This does not change the issued record or install trust in clients.

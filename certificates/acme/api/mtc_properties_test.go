@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,9 +68,13 @@ func TestGetCertificateKeepsClassicResponseWithPropertiesAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert := &acme.Certificate{
-		AccountID: "account", OrderID: "legacy-order", Leaf: leaf,
+		ID: "classic-cert", AccountID: "account", OrderID: "legacy-order", Leaf: leaf,
 	}
-	if err := db.CreateCertificate(context.Background(), cert); err != nil {
+	// The handler reads a previously published certificate. The v3 writer
+	// requires a full finalization transaction, outside this read-only test.
+	record := fmt.Sprintf(`{"id":"%s","createdAt":"2026-01-01T00:00:00Z","accountID":"%s","orderID":"%s","leaf":"%s","intermediates":null}`,
+		cert.ID, cert.AccountID, cert.OrderID, base64.StdEncoding.EncodeToString(pem.EncodeToMemory(block)))
+	if err := store.Set([]byte("acme_certs"), []byte(cert.ID), []byte(record)); err != nil {
 		t.Fatal(err)
 	}
 	chiContext := chi.NewRouteContext()
@@ -94,5 +100,41 @@ func TestGetCertificateKeepsClassicResponseWithPropertiesAccept(t *testing.T) {
 	if returned == nil || returned.Type != "CERTIFICATE" ||
 		!bytes.Equal(returned.Bytes, leaf.Raw) || len(trailing) != 0 {
 		t.Fatal("classic response contains MTC properties or changed certificate bytes")
+	}
+}
+
+func TestConfiguredMTCChain(t *testing.T) {
+	encoded, err := os.ReadFile("../../authority/testdata/certs/intermediate_ca.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(encoded)
+	if block == nil {
+		t.Fatal("issuer fixture missing")
+	}
+	ca, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &acme.Certificate{Leaf: &x509.Certificate{RawIssuer: ca.RawSubject}}
+	chain, err := configuredMTCChain(cert, ca.Raw)
+	if err != nil || len(chain) != 1 || !bytes.Equal(chain[0].Raw, ca.Raw) || len(cert.Intermediates) != 0 {
+		t.Fatal("configured issuer missing or stored record changed")
+	}
+	cert.Intermediates = chain
+	if got, err := configuredMTCChain(cert, ca.Raw); err != nil || len(got) != 1 {
+		t.Fatal("stored issuer duplicated or rejected")
+	}
+	cert.Intermediates = []*x509.Certificate{{Raw: []byte{1}}}
+	if _, err := configuredMTCChain(cert, ca.Raw); err == nil {
+		t.Fatal("accepted a different stored issuer")
+	}
+	cert.Intermediates = nil
+	cert.Leaf.RawIssuer = nil
+	if _, err := configuredMTCChain(cert, ca.Raw); err == nil {
+		t.Fatal("accepted a different issuer name")
+	}
+	if got, err := configuredMTCChain(cert, nil); err != nil || len(got) != 0 {
+		t.Fatal("direct-key deployment acquired an issuer")
 	}
 }

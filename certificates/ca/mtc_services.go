@@ -263,7 +263,10 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	ca.mtc = &mtcServices{
 		runtime: opened, viewStore: viewStore,
 		completion: completion, options: options,
-		gate:               &mtcIssuerGate{issuer: adapter, validator: validator, health: health},
+		gate: &mtcIssuerGate{
+			issuer: adapter, validator: validator, health: health,
+			issuerDER: bytes.Clone(options.CACertificateDER),
+		},
 		validationState:    validationState,
 		publicDistribution: publicDistribution,
 		health:             health,
@@ -295,6 +298,7 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 // while the CA supervises all three services.
 type mtcIssuerGate struct {
 	issuer    *authority.ACMEMTCIssuer
+	issuerDER []byte
 	validator *mtcLifecycleValidator
 	health    func() error
 	active    atomic.Bool
@@ -350,6 +354,12 @@ func (g *mtcIssuerGate) VerifyMTCLifecyclePrevious(ctx context.Context,
 		return nil, errMTCUnavailable
 	}
 	return g.validator.VerifyPrevious(ctx, der)
+}
+
+// MTCIssuerDER returns only the configured certificate validated against
+// this log at startup. The runtime can use direct-key trust internally.
+func (g *mtcIssuerGate) MTCIssuerDER() []byte {
+	return bytes.Clone(g.issuerDER)
 }
 
 func (g *mtcIssuerGate) CertificatePropertiesPEM() []byte {

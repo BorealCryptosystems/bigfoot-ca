@@ -502,10 +502,16 @@ func GetCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	intermediates := cert.Intermediates
 	var certBytes []byte
 	contentType := "application/pem-certificate-chain"
 	if strings.HasPrefix(certID, "mtc-") {
 		_, mtcIssuer, err := ownedMTCOrder(ctx, db, acc, cert)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
+		intermediates, err = mtcResponseChain(cert, mtcIssuer)
 		if err != nil {
 			render.Error(w, r, err)
 			return
@@ -526,7 +532,7 @@ func GetCertificate(w http.ResponseWriter, r *http.Request) {
 			contentType = transport.CertificatePropertiesMediaType
 		}
 	}
-	for _, c := range append([]*x509.Certificate{cert.Leaf}, cert.Intermediates...) {
+	for _, c := range append([]*x509.Certificate{cert.Leaf}, intermediates...) {
 		certBytes = append(certBytes, pem.EncodeToMemory(&pem.Block{
 			Type:  "CERTIFICATE",
 			Bytes: c.Raw,
@@ -536,6 +542,34 @@ func GetCertificate(w http.ResponseWriter, r *http.Request) {
 	api.LogCertificate(w, cert.Leaf)
 	w.Header().Set("Content-Type", contentType)
 	w.Write(certBytes)
+}
+
+// A direct-key log can persist only the leaf even when the public CA has
+// an X.509 identity. Both ACME representations must carry the same path.
+// Never derive the issuer from a request or modify the stored issuance.
+func mtcResponseChain(cert *acme.Certificate, issuer acme.MTCOrderIssuer) ([]*x509.Certificate, error) {
+	source, ok := issuer.(interface{ MTCIssuerDER() []byte })
+	if !ok {
+		return cert.Intermediates, nil
+	}
+	return configuredMTCChain(cert, source.MTCIssuerDER())
+}
+
+func configuredMTCChain(cert *acme.Certificate, der []byte) ([]*x509.Certificate, error) {
+	if len(der) == 0 {
+		return cert.Intermediates, nil
+	}
+	ca, err := x509.ParseCertificate(der)
+	if err != nil || !ca.IsCA || cert.Leaf == nil || !bytes.Equal(cert.Leaf.RawIssuer, ca.RawSubject) {
+		return nil, acme.NewErrorISE("MTC issuer does not match the certificate")
+	}
+	if len(cert.Intermediates) == 0 {
+		return []*x509.Certificate{ca}, nil
+	}
+	if cert.Intermediates[0] == nil || !bytes.Equal(cert.Intermediates[0].Raw, der) {
+		return nil, acme.NewErrorISE("stored MTC issuer differs from configuration")
+	}
+	return cert.Intermediates, nil
 }
 
 func ownedMTCOrder(ctx context.Context, db acme.DB, acc *acme.Account,
@@ -625,7 +659,12 @@ func GetLandmarkCertificate(w http.ResponseWriter, r *http.Request) {
 		response = append(response, properties...)
 		contentType = transport.CertificatePropertiesMediaType
 	}
-	for _, item := range append([]*x509.Certificate{leaf}, cert.Intermediates...) {
+	intermediates, err := mtcResponseChain(cert, mtcIssuer)
+	if err != nil {
+		render.Error(w, r, err)
+		return
+	}
+	for _, item := range append([]*x509.Certificate{leaf}, intermediates...) {
 		response = append(response, pem.EncodeToMemory(&pem.Block{
 			Type: "CERTIFICATE", Bytes: item.Raw,
 		})...)
