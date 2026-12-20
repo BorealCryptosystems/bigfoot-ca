@@ -335,13 +335,22 @@ func (c MirrorClient) PromotePublicFenced(ctx context.Context,
 	if err != nil || !bytes.Equal(response.Result, expected) {
 		return ErrRemote
 	}
-	return effects.Complete(claim, response.Result)
+	if err := effects.Complete(claim, response.Result); err != nil {
+		return err
+	}
+	return c.RestorePublicFenced(ctx, proof, response.Result)
 }
 
 // RestorePublicFenced is read-only with respect to SQL. The caller supplies
 // an exact completed SQL result for the checkpoint already published locally.
 func (c MirrorClient) RestorePublicFenced(ctx context.Context,
 	proof effect.PublicCheckpointProof, sqlResult []byte,
+) error {
+	return c.restorePublicFenced(ctx, proof, sqlResult, nil)
+}
+
+func (c MirrorClient) restorePublicFenced(ctx context.Context, proof effect.PublicCheckpointProof,
+	sqlResult []byte, refresh *confirmedRefresh,
 ) error {
 	if ctx == nil || ctx.Err() != nil || c.RPC == nil ||
 		!proof.Valid() || proof.Candidate.Origin != c.Origin ||
@@ -355,6 +364,7 @@ func (c MirrorClient) RestorePublicFenced(ctx context.Context,
 			Version: fencedRPCVersion,
 			Proof:   proof,
 			Result:  sqlResult,
+			Refresh: refresh,
 		}, &response)
 	if err != nil {
 		return mirrorStatus(status, err)

@@ -148,17 +148,24 @@ func (public *PublicDistribution) signedCheckpointFenced(ctx context.Context) (
 			0, published.Size, published.Root) != nil {
 		return checkpoint.State{}, nil, ErrRemote
 	}
+	return checkpointNote(published, caSignature, mirrorSignature,
+		config.CAPublic, config.MirrorPublic)
+}
+
+func checkpointNote(published checkpoint.State, caSignature, mirrorSignature cosign.Signature,
+	caPublic, mirrorPublic *mldsa.PublicKey,
+) (checkpoint.State, []byte, error) {
 	noteText, err := cosign.NoteText(published.Origin,
 		published.Size, published.Root)
 	if err != nil {
 		return checkpoint.State{}, nil, err
 	}
-	caLine, err := cosign.NoteLine(caName, config.CAPublic.Bytes(),
+	caLine, err := cosign.NoteLine(caSignature.Name, caPublic.Bytes(),
 		caSignature.Timestamp, caSignature.Bytes)
 	if err != nil {
 		return checkpoint.State{}, nil, err
 	}
-	mirrorLine, err := cosign.NoteLine(mirrorName, config.MirrorPublic.Bytes(),
+	mirrorLine, err := cosign.NoteLine(mirrorSignature.Name, mirrorPublic.Bytes(),
 		mirrorSignature.Timestamp, mirrorSignature.Bytes)
 	if err != nil {
 		return checkpoint.State{}, nil, err
@@ -320,8 +327,7 @@ func (public *PublicDistribution) RestoreFenced(ctx context.Context,
 	defer public.promoteMu.Unlock()
 	stored, found, err := public.Source.Journal.PublicSnapshot()
 	if err != nil || !found || stored.Proof != proof ||
-		stored.Claim.Kind != effect.PublicCAPromotionKind ||
-		!publicSnapshotFresh(stored, public.MaxCheckpointAge) {
+		stored.Claim.Kind != effect.PublicCAPromotionKind {
 		return effect.ErrConflict
 	}
 	wire, err := stored.Marshal()
@@ -352,12 +358,7 @@ func (public *PublicDistribution) RestoreFenced(ctx context.Context,
 		public.Source.CAPublic, public.Source.MirrorPublic); err != nil {
 		return err
 	}
-	public.snapshot.Store(&publicSnapshot{
-		state:      proof.Candidate.State,
-		note:       bytes.Clone(stored.Note),
-		promotedAt: stored.PromotedAt,
-	})
-	return nil
+	return restoreBase(&public.snapshot, stored, public.MaxCheckpointAge)
 }
 
 // PromoteFenced applies an already committed CA claim received through the
@@ -434,11 +435,7 @@ func (public *PublicMirrorDistribution) PromoteFenced(ctx context.Context,
 	if err != nil {
 		return effect.PublicSnapshot{}, nil, err
 	}
-	public.snapshot.Store(&publicSnapshot{
-		state:      stored.Proof.Candidate.State,
-		note:       bytes.Clone(stored.Note),
-		promotedAt: stored.PromotedAt,
-	})
+	// The authenticated restore following SQL completion activates the snapshot.
 	return stored, result, nil
 }
 
@@ -446,6 +443,12 @@ func (public *PublicMirrorDistribution) PromoteFenced(ctx context.Context,
 // completed result and checkpoint from SQL and sent them over private mTLS.
 func (public *PublicMirrorDistribution) RestoreFenced(ctx context.Context,
 	proof effect.PublicCheckpointProof, sqlResult []byte,
+) error {
+	return public.restoreFenced(ctx, proof, sqlResult, nil)
+}
+
+func (public *PublicMirrorDistribution) restoreFenced(ctx context.Context,
+	proof effect.PublicCheckpointProof, sqlResult []byte, refresh *confirmedRefresh,
 ) error {
 	if public == nil || public.Replica == nil || ctx == nil ||
 		ctx.Err() != nil || !proof.Valid() ||
@@ -456,8 +459,7 @@ func (public *PublicMirrorDistribution) RestoreFenced(ctx context.Context,
 	defer public.promoteMu.Unlock()
 	stored, found, err := public.Replica.PublicSnapshot()
 	if err != nil || !found || stored.Proof != proof ||
-		stored.Claim.Kind != effect.PublicMirrorPromotionKind ||
-		!publicSnapshotFresh(stored, public.MaxCheckpointAge) {
+		stored.Claim.Kind != effect.PublicMirrorPromotionKind {
 		return effect.ErrConflict
 	}
 	wire, err := stored.Marshal()
@@ -481,10 +483,8 @@ func (public *PublicMirrorDistribution) RestoreFenced(ctx context.Context,
 		0, proof.Candidate.Size); err != nil {
 		return err
 	}
-	public.snapshot.Store(&publicSnapshot{
-		state:      proof.Candidate.State,
-		note:       bytes.Clone(stored.Note),
-		promotedAt: stored.PromotedAt,
-	})
-	return nil
+	if refresh != nil {
+		return public.installRefresh(proof, *refresh)
+	}
+	return restoreBase(&public.snapshot, stored, public.MaxCheckpointAge)
 }

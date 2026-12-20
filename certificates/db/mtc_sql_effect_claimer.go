@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/smallstep/nosql/database"
 )
@@ -89,6 +90,56 @@ func (c *mtcSQLEffectClaimer) Claim(claim effect.Claim) error {
 		return effect.ErrInvalid
 	}
 	return c.store.ClaimMTCSQLEffect(c.bucket, claim)
+}
+
+// ClaimRefresh pins the exact original confirmation in the same transaction
+// as the owner fence and the one-shot signature authorization.
+func (c *mtcSQLEffectClaimer) ClaimRefresh(refresh effect.PublicRefresh, claim effect.Claim) error {
+	if c == nil || c.store == nil {
+		return effect.ErrInvalid
+	}
+	expected, err := refresh.Claim(c.generation, claim.Kind)
+	if err != nil || expected != claim {
+		return effect.ErrInvalid
+	}
+	record, wire, found, err := readMTCSQLConfirmedCheckpoint(c.store, c.bucket)
+	if err != nil {
+		return err
+	}
+	proof := refresh.Proof
+	if !found || record.Version != proof.Version || record.CandidateID != proof.CandidateID ||
+		record.candidate() != proof.Candidate || record.EffectIDs != proof.EffectIDs ||
+		record.CASignatureDigest != proof.CASignatureDigest ||
+		record.MirrorSignatureDigest != proof.MirrorSignatureDigest {
+		return ErrMTCSQLCheckpointConflict
+	}
+	check := new(database.Tx)
+	check.Cmp(c.bucket, []byte(MTCSQLConfirmedCheckpointKey), wire)
+	if claim.Kind == effect.PublicMirrorRefreshKind {
+		ca := refresh
+		ca.CASignatureDigest = [32]byte{}
+		caClaim, err := ca.Claim(c.generation, effect.PublicCARefreshKind)
+		if err != nil {
+			return err
+		}
+		key := mtcSQLEffectKey(caClaim.ID)
+		raw, err := readMTCSQLEffectRow(c.store, c.bucket, key)
+		if err != nil {
+			return err
+		}
+		row, err := parseMTCSQLEffect(raw)
+		var sig cosign.Signature
+		if err != nil || row.Claim != caClaim || row.Phase != "complete" ||
+			json.Unmarshal(row.Result, &sig) != nil {
+			return ErrMTCSQLEffectConflict
+		}
+		digest, err := cosign.SignatureDigest(sig)
+		if err != nil || digest != refresh.CASignatureDigest {
+			return ErrMTCSQLEffectConflict
+		}
+		check.Cmp(c.bucket, key, raw)
+	}
+	return c.store.claimMTCSQLEffect(c.bucket, claim, nil, time.Time{}, check.Operations)
 }
 
 // ClaimWithGuard commits ACME authorization and a signature claim on the

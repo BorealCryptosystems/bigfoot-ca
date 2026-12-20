@@ -23,6 +23,7 @@ type publicSnapshot struct {
 	state      checkpoint.State
 	note       []byte
 	promotedAt time.Time
+	refresh    *confirmedRefresh
 }
 
 // PublicDistribution serves an explicitly promoted local checkpoint and its

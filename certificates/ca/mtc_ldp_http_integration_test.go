@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -15,8 +16,10 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -56,6 +59,7 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 	public.LDPEnabled = true
 	var promoteErr error
 	if public.Source.Journal.FencedCheckpointsReady() {
+		public.MaxCheckpointAge = 4 * time.Second
 		store, ok := ca.auth.GetDatabase().(*db.DB)
 		if !ok {
 			t.Fatal("SQL MTC authority store is unavailable")
@@ -70,7 +74,7 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 				Origin: record.Origin, Size: record.Size, Root: record.Root,
 			}, true, nil
 		}
-		promoteErr = promoteMTCSQLPublic(context.Background(), store, public)
+		promoteErr = promoteMTCSQLPublic(context.Background(), store, public, ca.mtc.runtime.Worker)
 	} else {
 		promoteErr = public.Promote(context.Background())
 	}
@@ -126,6 +130,10 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 	if err := ldp.VerifyChain(parsed, interval, root); err != nil {
 		t.Fatalf("real LDP chain is invalid: %v", err)
 	}
+	if public.Source.Journal.FencedCheckpointsReady() {
+		exerciseSQLCheckpointRefresh(t, ca.auth.GetDatabase().(*db.DB), public, ca.mtc.runtime.Worker,
+			client, server.URL+"/1/ldp?st=0&ed=1", parsed)
+	}
 	for _, query := range []string{
 		"st=0&st=0&ed=1", "st=00&ed=1", "st=1&ed=0",
 		"st=0&ed=1&other=1",
@@ -142,4 +150,84 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 				response.StatusCode)
 		}
 	}
+}
+
+func exerciseSQLCheckpointRefresh(t *testing.T, store *db.DB, public *transport.PublicDistribution,
+	owner *worker.Worker, client *http.Client, endpoint string, original ldp.Response,
+) {
+	t.Helper()
+	before, found, err := store.ReadMTCSQLConfirmedCheckpoint(authorityRoleTable)
+	if err != nil || !found {
+		t.Fatalf("missing original SQL confirmation: %v", err)
+	}
+	base, found, err := public.Source.Journal.PublicSnapshot()
+	if err != nil || !found {
+		t.Fatalf("missing original publication: %v", err)
+	}
+	claimer, err := store.NewMTCSQLEffectClaimer(authorityRoleTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := effect.PublicRefresh{
+		Proof:  base.Proof,
+		Period: time.Now().Unix(),
+	}
+	bad.Proof.MirrorSignatureDigest[0] ^= 1
+	claim, err := bad.Claim(claimer.Generation(), effect.PublicCARefreshKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claimer.(effect.RefreshClaimer).ClaimRefresh(bad, claim); err == nil {
+		t.Fatal("SQL authorized a refresh on a different confirmation")
+	}
+	// Wait for the configured freshness deadline of the promoted snapshot.
+	// A GET must not manufacture a new signature to make this request succeed.
+	time.Sleep(time.Until(base.PromotedAt.Add(public.MaxCheckpointAge)))
+	response, err := client.Get(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := response.Body.Close(); err != nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expired public snapshot returned %d: %v", response.StatusCode, err)
+	}
+	if err := promoteMTCSQLPublic(context.Background(), store, public, owner); err != nil {
+		t.Fatalf("refresh confirmed SQL checkpoint: %v", err)
+	}
+	response, err = client.Get(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := io.ReadAll(io.LimitReader(response.Body, 64<<10+1))
+	if closeErr := response.Body.Close(); err != nil || closeErr != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("refreshed public checkpoint returned %d: %v, %v", response.StatusCode, err, closeErr)
+	}
+	fresh, err := ldp.ParseResponse(wire, ldp.Limits{
+		MaxResponseBytes:   64 << 10,
+		MaxLandmarkBytes:   64 << 10,
+		MaxCheckpointBytes: 64 << 10,
+		MaxProofs:          1,
+		MaxHashesPerProof:  96,
+		MaxSignatures:      2,
+	})
+	if err != nil || fresh.Checkpoint.Size != original.Checkpoint.Size ||
+		fresh.Checkpoint.Root != original.Checkpoint.Root ||
+		len(fresh.Checkpoint.Signatures) != len(original.Checkpoint.Signatures) ||
+		ldp.VerifyChain(fresh, original.Proofs[0].Source, original.Proofs[0].SourceRoot) != nil {
+		t.Fatalf("refresh changed the confirmed tree or proof: %v", err)
+	}
+	for i, sig := range fresh.Checkpoint.Signatures {
+		old := original.Checkpoint.Signatures[i]
+		if !bytes.Equal(sig.ID, old.ID) || sig.Timestamp <= old.Timestamp || bytes.Equal(sig.Signature, old.Signature) {
+			t.Fatal("checkpoint did not refresh each cosignature")
+		}
+	}
+	after, found, err := store.ReadMTCSQLConfirmedCheckpoint(authorityRoleTable)
+	if err != nil || !found || after != before {
+		t.Fatalf("refresh changed the confirmed issuance checkpoint: %v", err)
+	}
+	stored, found, err := public.Source.Journal.PublicSnapshot()
+	if err != nil || !found || stored.Claim != base.Claim || !bytes.Equal(stored.Note, base.Note) {
+		t.Fatalf("refresh replaced the original publication receipt: %v", err)
+	}
+	t.Log("SQL idle checkpoint refreshed after expiry with two new signatures and unchanged issuance")
 }

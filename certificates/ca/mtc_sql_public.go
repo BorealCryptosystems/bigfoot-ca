@@ -12,6 +12,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
 )
 
 var errMTCSQLPublic = errors.New("MTC SQL public checkpoint is unavailable")
@@ -48,6 +49,14 @@ func mtcSQLPublicProof(record db.MTCSQLConfirmedCheckpoint) (
 // owner before CA or mirror publication. An uncertain claim or result leaves
 // the operation unresolved; this function never infers success by readback.
 func promoteMTCSQLPublic(ctx context.Context, store *db.DB,
+	public *transport.PublicDistribution, owner *worker.Worker,
+) error {
+	return owner.WithFencedPublication(ctx, func() error {
+		return promoteMTCSQLPublicLocked(ctx, store, public)
+	})
+}
+
+func promoteMTCSQLPublicLocked(ctx context.Context, store *db.DB,
 	public *transport.PublicDistribution,
 ) error {
 	if ctx == nil || ctx.Err() != nil || store == nil || public == nil ||
@@ -116,8 +125,7 @@ func promoteMTCSQLPublic(ctx context.Context, store *db.DB,
 			if err != nil || status.Claim != expected {
 				return errMTCSQLPublic
 			}
-			if err := public.Source.Mirror.RestorePublicFenced(ctx,
-				proof, status.Result); err != nil {
+			if err := public.RefreshFenced(ctx, effects, prior, status.Result); err != nil {
 				return err
 			}
 			return store.MTCSQLContinuityHealth()

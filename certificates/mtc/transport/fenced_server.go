@@ -93,6 +93,7 @@ type fencedPublicPromotionResponse struct {
 }
 
 type fencedPublicRestoreRequest struct {
+	Refresh *confirmedRefresh `json:",omitempty"`
 	Version int
 	Proof   effect.PublicCheckpointProof
 	Result  []byte
@@ -388,6 +389,27 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		})
 	})
 	if len(public) == 1 {
+		mux.HandleFunc("POST /internal/mtc/v2/mirror/public/refresh", func(w http.ResponseWriter, r *http.Request) {
+			if !a.enter(w, r) {
+				return
+			}
+			defer a.leave()
+			var request publicRefreshRequest
+			if !a.decode(w, r, &request) {
+				return
+			}
+			if request.Version != fencedRPCVersion {
+				http.Error(w, "unsupported version", http.StatusBadRequest)
+				return
+			}
+			response, err := replica.RefreshPublicCheckpoint(request.Refresh,
+				request.Claim, request.CA)
+			if err != nil {
+				writeFencedError(w, err)
+				return
+			}
+			writeFencedJSON(w, response)
+		})
 		mux.HandleFunc("GET /internal/mtc/v2/mirror/public/current", func(w http.ResponseWriter, r *http.Request) {
 			if !a.enter(w, r) {
 				return
@@ -454,8 +476,8 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 				http.Error(w, "unsupported version", http.StatusBadRequest)
 				return
 			}
-			if err := public[0].RestoreFenced(r.Context(),
-				request.Proof, request.Result); err != nil {
+			if err := public[0].restoreFenced(r.Context(),
+				request.Proof, request.Result, request.Refresh); err != nil {
 				writeFencedError(w, err)
 				return
 			}

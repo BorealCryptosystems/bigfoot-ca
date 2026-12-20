@@ -102,6 +102,22 @@ type fencedReadback struct {
 	needsConfirm bool
 }
 
+// WithFencedPublication serializes public signing and promotion with the
+// worker's quiescent checkpoint checks. The callback must not call Worker
+// methods. This process-local mutex neither grants SQL ownership nor keeps a
+// SQL transaction open while waiting for either signer.
+func (w *Worker) WithFencedPublication(ctx context.Context, publish func() error) error {
+	if w == nil || w.fenced == nil || ctx == nil || publish == nil {
+		return ErrDivergent
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return publish()
+}
+
 // ReconcileFenced reads all domains without creating an effect. It permits
 // only a single fully described, already published checkpoint to await its
 // SQL confirmation. The caller must resolve that state before opening

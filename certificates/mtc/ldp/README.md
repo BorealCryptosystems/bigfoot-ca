@@ -23,6 +23,32 @@ does not trigger signing or mirror communication. The URI query must contain
 one shortest-decimal `st` and one `ed`; malformed or unsupported intervals
 are refused. Existing tile and checkpoint resources retain their paths.
 
+### Refreshing an idle SQL log
+
+For a PostgreSQL or MySQL authority the existing promotion loop can refresh
+the checkpoint without issuing a certificate, advancing a landmark or
+appending an entry. Once the older signature reaches half of
+`mtc.public.maxCheckpointAge`, it reattests the exact confirmed origin, size
+and root. The CA and mirror use independent production times. The original
+issuance checkpoint and its publication receipts remain immutable.
+
+The private mTLS mirror service must support the v2
+`POST /internal/mtc/v2/mirror/public/refresh` operation and the refreshed
+signature pair in the v2 restore request. Upgrade the mirror before the CA.
+Both services must have compatible clocks and freshness limits. Set
+`promotionInterval` comfortably below half the checkpoint age to leave
+time for SQL, Guard, and mirror calls. A delayed promotion or an unavailable
+signer can leave a gap in distribution. A GET cannot renew the snapshot.
+
+The refresh uses one durable claim per signer and scheduling window under
+the active SQL owner. The window is half the configured maximum age rounded
+down to whole seconds, with a minimum of one second. These receipts consume
+storage even on an idle log. An unresolved claim blocks new effects and
+requires reconciliation. A new time window cannot release the claim.
+The serving snapshot is derived in memory from both confirmed results.
+Restarting a service revalidates the original publication and may require
+a new pair of signatures. Restoring a receipt never resets freshness.
+
 For a client, `RetrievalPolicy` is authenticated separately for each CA and
 contains the exact allowed base URIs, the allowed destination CIDRs, the
 experimental OID, optional DER TLS roots and explicit limits for the URI,

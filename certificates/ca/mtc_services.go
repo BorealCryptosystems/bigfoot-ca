@@ -274,7 +274,7 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 			return restoreMTCSQLPublic(ctx, sqlStore, publicDistribution)
 		}
 		ca.mtc.publicPromote = func(ctx context.Context) error {
-			return promoteMTCSQLPublic(ctx, sqlStore, publicDistribution)
+			return promoteMTCSQLPublic(ctx, sqlStore, publicDistribution, opened.Worker)
 		}
 	}
 	if options.Public != nil {

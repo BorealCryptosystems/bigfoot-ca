@@ -133,7 +133,9 @@ func parseMTCSQLEffect(wire []byte) (mtcSQLEffectRecord, error) {
 func (db *DB) ClaimMTCSQLEffect(bucket []byte,
 	claim effect.Claim,
 ) error {
-	if claim.Kind == cosign.SubtreeSignEffectKind ||
+	if claim.Kind == effect.PublicCARefreshKind ||
+		claim.Kind == effect.PublicMirrorRefreshKind ||
+		claim.Kind == cosign.SubtreeSignEffectKind ||
 		claim.Kind == mirror.SubtreeEffectKind ||
 		claim.Kind == ledger.SaveCompletedEffectKind {
 		return effect.ErrInvalid
