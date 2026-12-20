@@ -21,6 +21,10 @@ import (
 var orderV3CompleteKey = []byte("complete")
 var orderV3CompleteValue = []byte("v3")
 
+const maxOrderV3SnapshotAttempts = 3
+
+var errOrderV3SnapshotChanged = errors.New("ACME order changed during read")
+
 // CheckOrderV3Marker performs a read-only preflight before an offline tool
 // constructs the ACME store, whose constructor may create missing tables.
 // Authority-role verification remains the caller's separate responsibility.
@@ -78,6 +82,23 @@ func (db *DB) loadOrderV3(ctx context.Context, id string) (*dbOrder, error) {
 func (db *DB) loadOrderV3WithIndex(ctx context.Context, id string,
 	requireIndex bool,
 ) (*dbOrder, error) {
+	var lastErr error
+	for attempt := 0; attempt < maxOrderV3SnapshotAttempts; attempt++ {
+		order, err := db.readOrderV3Snapshot(ctx, id, requireIndex)
+		if !errors.Is(err, errOrderV3SnapshotChanged) {
+			return order, err
+		}
+		lastErr = err
+		if ctx == nil || ctx.Err() != nil {
+			return nil, lastErr
+		}
+	}
+	return nil, lastErr
+}
+
+func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
+	requireIndex bool,
+) (*dbOrder, error) {
 	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
 		!validAccountOrderID(id) {
 		return nil, errors.New("invalid ACME order read")
@@ -133,7 +154,8 @@ func (db *DB) loadOrderV3WithIndex(ctx context.Context, id string,
 			index.OrderID != id || index.Status != state.Status ||
 			!index.ExpiresAt.Equal(core.ExpiresAt) ||
 			index.Revision != state.Revision || index.CoreHash != state.CoreHash {
-			return nil, errors.New("ACME order index differs from state")
+			return nil, fmt.Errorf("%w: index differs from state",
+				errOrderV3SnapshotChanged)
 		}
 	}
 	order := &dbOrder{
@@ -194,7 +216,7 @@ func (db *DB) loadOrderV3WithIndex(ctx context.Context, id string,
 	confirmed, err := getter.GetBounded(orderStateV3Table,
 		[]byte(id), maxOrderV3StateBytes)
 	if err != nil || !bytes.Equal(stateRaw, confirmed) {
-		return nil, errors.New("ACME order changed during read")
+		return nil, errOrderV3SnapshotChanged
 	}
 	return order, nil
 }
