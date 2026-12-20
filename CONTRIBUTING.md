@@ -15,7 +15,7 @@ described in [SECURITY.md](SECURITY.md).
 
 ## Build and check a change
 
-Use Go 1.27.4, the toolchain named in `go.work`. The four modules and local
+Use Go 1.27.5, the toolchain named in `go.work`. The four modules and local
 forks are developed together from one checkout. Build each module from its own directory:
 
 ```sh

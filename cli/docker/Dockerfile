@@ -3,7 +3,7 @@ FROM --platform=$BUILDPLATFORM golang:alpine AS builder
 WORKDIR /src
 COPY . .
 RUN apk add --no-cache git make
-ENV GOTOOLCHAIN=go1.27.4
+ENV GOTOOLCHAIN=go1.27.5
 WORKDIR /src/cli
 
 ARG TARGETOS

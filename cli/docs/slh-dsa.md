@@ -2,7 +2,7 @@
 
 The CA and `bigfoot` support the 24 RFC 9909 certificate, CSR and CRL signing
 profiles below. Pure and Hash are distinct algorithms; the profile name is
-case sensitive. The integrated source tree requires Go 1.27; Go 1.27.4 is the
+case sensitive. The integrated source tree requires Go 1.27.5, the
 reference toolchain. Composite chains retain their separate,
 homogeneous RFC 10073 profile contract.
 

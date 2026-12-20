@@ -1,6 +1,6 @@
 module github.com/BorealCryptosystems/bigfoot-ca/certificates
 
-go 1.27.0
+go 1.27.5
 
 require (
 	cloud.google.com/go/longrunning v1.5.0
@@ -43,7 +43,7 @@ require (
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	google.golang.org/api v0.316.0
 	google.golang.org/grpc v1.85.0

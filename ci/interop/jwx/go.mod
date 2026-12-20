@@ -1,6 +1,6 @@
 module github.com/BorealCryptosystems/bigfoot-ca/ci/interop/jwx
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/BorealCryptosystems/bigfoot-ca/crypto v0.0.0
@@ -20,7 +20,7 @@ require (
 	github.com/lestrrat-go/option/v3 v3.0.0-alpha1 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.43.0 // indirect

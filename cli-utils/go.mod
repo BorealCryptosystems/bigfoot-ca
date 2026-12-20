@@ -1,6 +1,6 @@
 module github.com/BorealCryptosystems/bigfoot-ca/cli-utils
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/BorealCryptosystems/bigfoot-ca/crypto v0.0.0-j0.2
@@ -12,7 +12,7 @@ require (
 	github.com/smallstep/assert v0.0.0-20200723003110-82e2b9b3b262
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli v1.22.17
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 )
 

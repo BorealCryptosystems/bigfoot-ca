@@ -1,6 +1,6 @@
 # Composite X.509 commands
 
-The fork supports these RFC 10073 signing profiles with Go 1.27.4 or a newer
+The fork supports these RFC 10073 signing profiles with Go 1.27.5 or a newer
 qualified toolchain:
 
 | Profile | `--x509-profile` and `--kty` value |

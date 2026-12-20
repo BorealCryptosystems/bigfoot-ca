@@ -5,7 +5,7 @@ This module provides utilities shared by the `bigfoot` command and
 `github.com/BorealCryptosystems/bigfoot-ca/cli-utils`. It is developed as
 part of the four-module repository and is not independently released here.
 
-Build it with Go 1.27.4 from the module directory:
+Build it with Go 1.27.5 from the module directory:
 
 ```sh
 cd cli-utils

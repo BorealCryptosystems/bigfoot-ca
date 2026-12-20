@@ -1,6 +1,6 @@
 # Bigfoot CA command-line module
 
-This module builds the `bigfoot` command. Build it with Go 1.27.4 from the
+This module builds the `bigfoot` command. Build it with Go 1.27.5 from the
 module directory:
 
 ```sh

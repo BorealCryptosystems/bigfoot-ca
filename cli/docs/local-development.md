@@ -1,6 +1,6 @@
 # Local development
 
-Use Go 1.27.4 and the repository's `go.work` to build the four modules
+Use Go 1.27.5 and the repository's `go.work` to build the four modules
 together. From the repository root:
 
 ```sh

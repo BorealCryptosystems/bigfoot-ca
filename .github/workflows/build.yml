@@ -15,10 +15,10 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            go: '1.27.4'
+            go: '1.27.5'
             profile: pqc
           - os: windows-2025
-            go: '1.27.4'
+            go: '1.27.5'
             profile: pqc
     runs-on: ${{ matrix.os }}
     env:

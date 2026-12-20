@@ -2,7 +2,7 @@
 
 This module contains the `bigfoot-ca` server, its certificate authority,
 provisioners, ACME and SSH services, storage drivers and MTC services. Build
-the server with Go 1.27.4 from the module directory:
+the server with Go 1.27.5 from the module directory:
 
 ```sh
 cd certificates

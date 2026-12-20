@@ -213,7 +213,7 @@ $ bigfoot ssh certificate --ssh-algorithm ssh-mldsa87-p384 mariano@work id_compo
 			flags.Size,
 			cli.StringFlag{
 				Name:  "ssh-algorithm",
-				Usage: "Generate an SSH composite key with ssh-mldsa44-ed25519 or ssh-mldsa87-p384. Requires Go 1.27.4 and an encrypted private key.",
+				Usage: "Generate an SSH composite key with ssh-mldsa44-ed25519 or ssh-mldsa87-p384. Requires Go 1.27.5 and an encrypted private key.",
 			},
 			flags.Comment,
 			flags.KMSUri,

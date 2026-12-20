@@ -6,7 +6,7 @@ FROM golang:alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa3
 WORKDIR /src
 COPY . .
 RUN apk add --no-cache git make
-ENV GOTOOLCHAIN=go1.27.4
+ENV GOTOOLCHAIN=go1.27.5
 RUN cd cli && CGO_ENABLED=0 go build -o /out/bigfoot ./cmd/bigfoot
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f

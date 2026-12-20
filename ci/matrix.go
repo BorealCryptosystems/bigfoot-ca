@@ -66,7 +66,7 @@ func main() {
 		fail(errors.New("profile and exact Go version are required"))
 	}
 	if (*profile == "classic" && *wantGo != "1.26.5") ||
-		(*profile == "pqc" && *wantGo != "1.27.4") {
+		(*profile == "pqc" && *wantGo != "1.27.5") {
 		fail(errors.New("compiler profile and Go version disagree"))
 	}
 	if *out == "" || !filepath.IsAbs(*out) {

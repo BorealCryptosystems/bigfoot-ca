@@ -169,7 +169,7 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 The version 1.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
-Go 1.27 is the minimum toolchain for the four modules; Go 1.27.4 is the reference toolchain for the integrated build.
+Go 1.27.5 is the minimum toolchain for the four modules and the reference toolchain for the integrated build.
 
 The repository contains four Go modules:
 

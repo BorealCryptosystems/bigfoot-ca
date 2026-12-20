@@ -11,7 +11,7 @@ ACME, SSH, or TLS support.
 
 ## Composite SSH certificates
 
-With Go 1.27.4, the SSH CA can issue host and user certificates whose subject
+With Go 1.27.5, the SSH CA can issue host and user certificates whose subject
 key is `ssh-mldsa44-ed25519` or `ssh-mldsa87-p384`. The SSH CA signing key is
 configured separately and may use a different algorithm. Host certificates
 using either composite subject key can be renewed and rekeyed through the
@@ -450,7 +450,7 @@ error can occur after an earlier output was already replaced, so inspect both
 outputs even when the command fails. External KMS paths have not been
 qualified for these CLI workflows.
 
-To build this four-module fork, install Go 1.27.4 and resolve the local
+To build this four-module fork, install Go 1.27.5 and resolve the local
 module graph as described in the [contribution guide](CONTRIBUTING.md). Build the
 server from `certificates` and the client from `cli`. For tests, run
 `go test ./capability ./mldsa` from `crypto`, the configuration and authority
@@ -458,7 +458,7 @@ tests from `certificates`. The [CI workflow](.github/workflows/build.yml)
 builds both binaries and runs the real binary integration suite through:
 
 ```sh
-go run ./ci/matrix.go --mode modfile --profile pqc --go-version 1.27.4 --out /absolute/output-directory
+go run ./ci/matrix.go --mode modfile --profile pqc --go-version 1.27.5 --out /absolute/output-directory
 ```
 
 The output directory must be outside the candidate source tree. The workflow
@@ -513,7 +513,7 @@ be renewed by the implemented path.
 
 The capability matrix lists all 24 RFC 9909 Pure and Hash profiles. Local
 key generation, signing, verification and X.509 issue/renew/rekey/revoke
-are `available` with Go 1.27.4. `softkms` in these rows names
+are `available` with Go 1.27.5. `softkms` in these rows names
 the local encrypted-key mode; it is not a claim about an external KMS.
 External KMS X.509 issuance rows are `not_verified`. A capable provider can
 still be selected through the existing signer interface when the CA binds

@@ -3,7 +3,7 @@ FROM golang:alpine AS builder
 WORKDIR /src
 COPY . .
 RUN apk add --no-cache git make
-ENV GOTOOLCHAIN=go1.27.4
+ENV GOTOOLCHAIN=go1.27.5
 RUN cd certificates && CGO_ENABLED=0 go build -o bin/bigfoot-ca ./cmd/bigfoot-ca
 RUN cd cli && CGO_ENABLED=0 go build -o bin/bigfoot ./cmd/bigfoot
 

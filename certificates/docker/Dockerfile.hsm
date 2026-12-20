@@ -4,7 +4,7 @@ WORKDIR /src
 COPY . .
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc pkgconf libpcsclite-dev make
-ENV GOTOOLCHAIN=go1.27.4
+ENV GOTOOLCHAIN=go1.27.5
 RUN cd certificates && CGO_ENABLED=1 go build -o bin/bigfoot-ca ./cmd/bigfoot-ca
 RUN cd cli && CGO_ENABLED=0 go build -o bin/bigfoot ./cmd/bigfoot
 
