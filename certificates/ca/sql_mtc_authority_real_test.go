@@ -295,6 +295,24 @@ func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
 				emptySQLInitKey, sha256.Size); !database.IsErrNotFound(err) {
 				t.Fatalf("pending SQL initialization marker remains: %v", err)
 			}
+			// Exercise the SQL owner path with the isolated initializer handle;
+			// the excluded service principal remains locked in this test.
+			if err := activateSQLMTCOwner(store, cfg, &options{}); err != nil {
+				t.Fatalf("activate MTC SQL owner: %v", err)
+			}
+			if err := store.EnableSQLMTCContinuity(origin,
+				authorityRoleTable, authoritySQLContinuityKey); err != nil {
+				t.Fatalf("verify MTC SQL continuity: %v", err)
+			}
+			journal, err := ledger.OpenNoSQLJournal(store, origin,
+				cfg.MTC.MaxEntries, 4096, 4096)
+			if err != nil {
+				t.Fatalf("open MTC SQL journal: %v", err)
+			}
+			journalHead, err := journal.State()
+			if err != nil || journalHead.Size != 0 {
+				t.Fatalf("MTC SQL journal did not open at genesis: %v", err)
+			}
 		})
 	}
 }
