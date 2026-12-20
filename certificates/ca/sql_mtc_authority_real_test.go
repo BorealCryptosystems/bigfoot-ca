@@ -6,7 +6,10 @@ package ca
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -27,7 +30,7 @@ import (
 
 // Each configured target must be an empty, isolated database with the runtime
 // account excluded before this test starts. No SQL service is started by Go.
-func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
+func TestMTCSQLInitializationAndFencedAppendOnRealSQL(t *testing.T) {
 	for _, backend := range []struct {
 		name   string
 		prefix string
@@ -329,6 +332,78 @@ func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
 			journalHead, err := journal.State()
 			if err != nil || journalHead.Size != 0 {
 				t.Fatalf("MTC SQL journal did not open at genesis: %v", err)
+			}
+			subjectPublic, _, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			subjectSPKI, err := x509.MarshalPKIXPublicKey(subjectPublic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry, tbs, err := certificate.BuildEntry(&x509.Certificate{
+				NotBefore:   time.Now().Add(-time.Minute),
+				NotAfter:    time.Now().Add(time.Hour),
+				DNSNames:    []string{"sql-test.example"},
+				KeyUsage:    x509.KeyUsageDigitalSignature,
+				ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			}, subjectSPKI, cfg.MTC.CAID, cfg.MTC.LogNumber, 0,
+				certificate.DefaultLimits())
+			if err != nil {
+				t.Fatalf("build MTC SQL log entry: %v", err)
+			}
+			effects, err := serviceStore.NewMTCSQLEffectClaimer(authorityRoleTable)
+			if err != nil {
+				t.Fatalf("open MTC SQL effect claimer: %v", err)
+			}
+			requestID := sha256.Sum256([]byte("isolated SQL journal issuance"))
+			claim, err := ledger.AppendEffectClaim(effects.Generation(),
+				requestID, 0, entry, tbs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := effects.Claim(claim); err != nil {
+				t.Fatalf("reserve MTC SQL append: %v", err)
+			}
+			index, err := journal.AppendFencedIssuance(effects, claim,
+				requestID, 0, entry, tbs)
+			if err != nil || index != 0 {
+				t.Fatalf("append MTC SQL entry: index %d, error %v", index, err)
+			}
+			storedIndex, storedEntry, storedTBS, found, err :=
+				journal.LookupIssuance(requestID, 4096, 4096)
+			if err != nil || !found || storedIndex != 0 ||
+				!bytes.Equal(storedEntry, entry) || !bytes.Equal(storedTBS, tbs) {
+				t.Fatalf("MTC SQL append is not durable: %v", err)
+			}
+			result, err := json.Marshal(struct {
+				Version       int               `json:"version"`
+				Status        string            `json:"status"`
+				Index         uint64            `json:"index"`
+				EntryDigest   [sha256.Size]byte `json:"entryDigest"`
+				PayloadDigest [sha256.Size]byte `json:"payloadDigest"`
+			}{
+				Version: 2, Status: "appended", Index: 0,
+				EntryDigest:   sha256.Sum256(entry),
+				PayloadDigest: sha256.Sum256(tbs),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := effects.Complete(claim, result); err != nil {
+				t.Fatalf("confirm MTC SQL append effect: %v", err)
+			}
+			if _, err := journal.AppendFencedIssuance(effects, claim,
+				requestID, 0, entry, tbs); err == nil {
+				t.Fatal("completed MTC SQL append claim was replayed")
+			}
+			journalHead, err = journal.State()
+			if err != nil || journalHead.Size != 1 {
+				t.Fatalf("MTC SQL journal head did not advance: %v", err)
+			}
+			published, err := journal.Published()
+			if err != nil || published.Size != 0 {
+				t.Fatalf("unconfirmed MTC SQL entry became public: %v", err)
 			}
 		})
 	}
