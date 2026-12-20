@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -295,16 +297,31 @@ func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
 				emptySQLInitKey, sha256.Size); !database.IsErrNotFound(err) {
 				t.Fatalf("pending SQL initialization marker remains: %v", err)
 			}
-			// Exercise the SQL owner path with the isolated initializer handle;
-			// the excluded service principal remains locked in this test.
-			if err := activateSQLMTCOwner(store, cfg, &options{}); err != nil {
+			activateRealSQLService(t, ctx, backend.name, initConfig,
+				[]*db.Config{initConfig, viewInitConfig,
+					stateInitConfig, anchorInitConfig})
+			if err := preflightMTCSQLDomains(ctx, cfg, MTCSQLDomainIDs{
+				View: viewID, State: stateID, Anchor: anchorID,
+			}); err != nil {
+				t.Fatalf("preflight MTC SQL domains with service principal: %v", err)
+			}
+			serviceStore, err := db.OpenForRole(cfg.DB)
+			if err != nil {
+				t.Fatalf("open MTC SQL authority as service principal: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := serviceStore.Shutdown(); err != nil {
+					t.Errorf("close MTC SQL service store: %v", err)
+				}
+			})
+			if err := activateSQLMTCOwner(serviceStore, cfg, &options{}); err != nil {
 				t.Fatalf("activate MTC SQL owner: %v", err)
 			}
-			if err := store.EnableSQLMTCContinuity(origin,
+			if err := serviceStore.EnableSQLMTCContinuity(origin,
 				authorityRoleTable, authoritySQLContinuityKey); err != nil {
 				t.Fatalf("verify MTC SQL continuity: %v", err)
 			}
-			journal, err := ledger.OpenNoSQLJournal(store, origin,
+			journal, err := ledger.OpenNoSQLJournal(serviceStore, origin,
 				cfg.MTC.MaxEntries, 4096, 4096)
 			if err != nil {
 				t.Fatalf("open MTC SQL journal: %v", err)
@@ -314,5 +331,102 @@ func TestInitializeEmptyMTCAuthorityOnRealSQL(t *testing.T) {
 				t.Fatalf("MTC SQL journal did not open at genesis: %v", err)
 			}
 		})
+	}
+}
+
+func activateRealSQLService(t *testing.T, ctx context.Context,
+	backend string, authority *db.Config, targets []*db.Config,
+) {
+	t.Helper()
+	if len(targets) != 4 || authority == nil {
+		t.Fatal("MTC SQL service activation targets are incomplete")
+	}
+	if backend == "postgresql" &&
+		os.Getenv("BIGFOOT_MTC_SQL_TEST_POSTGRES_SERVICE_PRINCIPAL") != "mtc_service" ||
+		backend == "mysql" &&
+			os.Getenv("BIGFOOT_MTC_SQL_TEST_MYSQL_SERVICE_PRINCIPAL") != "mtc_service@%" {
+		t.Fatal("isolated SQL service principal differs from the test role")
+	}
+	for _, target := range targets {
+		if target == nil || len(target.Database) == 0 ||
+			len(target.Database) > 63 {
+			t.Fatal("invalid isolated SQL test database name")
+		}
+		for _, char := range target.Database {
+			if char < 'a' || char > 'z' {
+				if char < '0' || char > '9' {
+					if char != '_' {
+						t.Fatal("invalid isolated SQL test database name")
+					}
+				}
+			}
+		}
+	}
+	open := func(config *db.Config) *sql.DB {
+		t.Helper()
+		engine := "pgx"
+		if backend == "mysql" {
+			engine = "mysql"
+		}
+		connection, err := sql.Open(engine, config.DataSource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = connection.Close() })
+		return connection
+	}
+	admin := open(authority)
+	switch backend {
+	case "postgresql":
+		if _, err := admin.ExecContext(ctx,
+			"ALTER ROLE mtc_service LOGIN"); err != nil {
+			t.Fatalf("enable isolated PostgreSQL service role: %v", err)
+		}
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := admin.ExecContext(cleanupCtx,
+				"ALTER ROLE mtc_service NOLOGIN"); err != nil {
+				t.Errorf("disable isolated PostgreSQL service role: %v", err)
+			}
+		})
+		for _, target := range targets {
+			if _, err := admin.ExecContext(ctx,
+				fmt.Sprintf("GRANT CONNECT ON DATABASE \"%s\" TO mtc_service",
+					target.Database)); err != nil {
+				t.Fatalf("grant PostgreSQL database access: %v", err)
+			}
+			connection := open(target)
+			for _, statement := range []string{
+				"GRANT USAGE ON SCHEMA public TO mtc_service",
+				"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO mtc_service",
+			} {
+				if _, err := connection.ExecContext(ctx, statement); err != nil {
+					t.Fatalf("grant PostgreSQL table access: %v", err)
+				}
+			}
+		}
+	case "mysql":
+		if _, err := admin.ExecContext(ctx,
+			"ALTER USER 'mtc_service'@'%' ACCOUNT UNLOCK"); err != nil {
+			t.Fatalf("enable isolated MySQL service account: %v", err)
+		}
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := admin.ExecContext(cleanupCtx,
+				"ALTER USER 'mtc_service'@'%' ACCOUNT LOCK"); err != nil {
+				t.Errorf("disable isolated MySQL service account: %v", err)
+			}
+		})
+		for _, target := range targets {
+			statement := fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON `%s`.* TO 'mtc_service'@'%%'",
+				target.Database)
+			if _, err := admin.ExecContext(ctx, statement); err != nil {
+				t.Fatalf("grant MySQL table access: %v", err)
+			}
+		}
+	default:
+		t.Fatal("unsupported SQL service activation backend")
 	}
 }
