@@ -61,7 +61,7 @@ func TestGetPeerCertificateServerName(t *testing.T) {
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: serverName},
-		DNSNames:     []string{serverName},
+		DNSNames:     []string{serverName, "localhost"},
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -86,12 +86,12 @@ func TestGetPeerCertificateServerName(t *testing.T) {
 		*http.Request,
 	) {
 	}))
-	seenSNI := make(chan string, 4)
+	seenSNI := make(chan string, 5)
 	server.TLS = &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			seenSNI <- hello.ServerName
-			if hello.ServerName != serverName {
+			if hello.ServerName != serverName && hello.ServerName != "localhost" {
 				return nil, errors.New("unexpected SNI")
 			}
 			return &tls.Certificate{
@@ -102,7 +102,8 @@ func TestGetPeerCertificateServerName(t *testing.T) {
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	addr := server.Listener.Addr().String()
-	if host, _, err := net.SplitHostPort(addr); err != nil ||
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil ||
 		net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		t.Fatalf("TLS test listener is not loopback: %q: %v", addr, err)
 	}
@@ -121,6 +122,17 @@ func TestGetPeerCertificateServerName(t *testing.T) {
 	t.Run("matching SNI and trusted certificate", func(t *testing.T) {
 		certs, err := getPeerCertificates(addr, serverName, rootFile, false)
 		checkSNI(t, serverName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(certs) != 1 || !certs[0].Equal(certificate) {
+			t.Fatalf("unexpected peer certificate count or identity: %d", len(certs))
+		}
+	})
+	t.Run("host name infers SNI", func(t *testing.T) {
+		certs, err := getPeerCertificates(net.JoinHostPort("localhost", port),
+			"", rootFile, false)
+		checkSNI(t, "localhost")
 		if err != nil {
 			t.Fatal(err)
 		}
