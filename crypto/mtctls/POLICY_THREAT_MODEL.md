@@ -1,4 +1,4 @@
-# TLS policy threat model, revision 1
+# TLS policy threat model, revision 2
 
 Scope: the Go 1.27.5 `tlskex` and `tlsauth` policy backport in `mtctls`,
 including ECH KEM selection, certificate-chain filtering, session resumption,
@@ -18,7 +18,7 @@ real client/server handshakes; no production trust anchor is involved.
 | --- | --- | --- |
 | ECH KEM bypasses a strict key-exchange policy | Client selection, server decryption, and retry advertisements apply `tlskex` to the KEM ID. | A supported classical ECH config is selectable with `all`, refused under `pq`, and absent from retry offers; a permitted PQ KEM remains selectable when available. |
 | An unapproved CA key appears in a verified path | Every certificate in each accepted path satisfies `tlsauth`; the leaf check remains active with custom verification. | An allowed leaf with a disallowed intermediate is rejected; a fully allowed path survives. |
-| A cached ticket bypasses a newly strict policy | TLS 1.2 resumes only when its original exchange and authenticated path remain permitted. TLS 1.3 follows the upstream fresh-exchange rule; authentication paths are filtered before trust recheck. | A disallowed TLS 1.2 group and a disallowed cached chain refuse resumption; a permitted session remains eligible. |
+| A cached ticket bypasses a newly strict policy | TLS 1.2 resumes only when its original exchange and authenticated path remain permitted. TLS 1.3 follows the upstream fresh-exchange rule; authentication paths are filtered before trust recheck. | Real cached client and server certificate chains must refuse resumption after `tlsauth` excludes them, while an authorized full handshake and subsequent permitted resumption succeed. The existing direct filter check is insufficient evidence. |
 | An MTC trust-anchor ID is replaced by PSK authentication | Trust-anchor handshakes neither accept nor issue resumable tickets, on both server and client. IDs select candidates but never substitute for chain and name validation. | Two real handshakes with a shared cache remain full, including a changed requested ID; server/client ticket gates refuse MTC resumption. |
 | Malformed policy or ECH input causes fallback | Invalid policy values fail initialization; malformed ECH config is refused without a substitute configuration. | Subprocess startup and malformed-config tests fail closed. |
 
@@ -29,3 +29,10 @@ handshakes. It is not exhaustive fuzzing or third-party interoperability.
 The upstream TLS 1.3 PSK tradeoff after a policy change and the CPU cost of
 additional default key shares remain open for measurement and human admission;
 this model does not accept them.
+
+Revision 2 adds the active cached-authentication boundary: after a ticket is
+issued, the policy may change while roots and server identity remain trusted.
+The client must reject a cached server chain that is now forbidden, and an
+mTLS server must reject a cached client chain that is now forbidden. Test both
+with actual tickets, real certificates and `DidResume`, and use allowed-chain
+controls to distinguish policy refusal from a broken cache or trust store.
