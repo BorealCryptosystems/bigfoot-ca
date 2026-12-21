@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/poolhttp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/httptransport"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func mustCertificate(t *testing.T, a *Authority, csr *x509.CertificateRequest) []*x509.Certificate {
@@ -68,13 +69,15 @@ func Test_newHTTPClient(t *testing.T) {
 	chain := mustCertificate(t, auth, csr)
 
 	t.Run("SystemCertPool", func(t *testing.T) {
-		resp, err := auth.httpClient.Get("https://smallstep.com")
-		require.NoError(t, err)
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
-		b, err := io.ReadAll(resp.Body)
-		assert.NoError(t, err)
-		assert.NotEmpty(t, b)
-		assert.NoError(t, resp.Body.Close())
+		transport, ok := auth.httpClient.(poolhttp.Transporter)
+		require.True(t, ok)
+		roots := transport.Transport().TLSClientConfig.RootCAs
+		require.NotNil(t, roots)
+		expected := systemCertPool.Load().Clone()
+		for _, root := range auth.rootX509Certs {
+			expected.AddCert(root)
+		}
+		assert.True(t, roots.Equal(expected), "HTTP transport trust pool differs from system and authority roots")
 	})
 
 	t.Run("LocalCertPool", func(t *testing.T) {
