@@ -37,7 +37,7 @@ The items below describe source capabilities and packaging configured in this re
 
 - Added explicit role/profile binding, failure-closed provider selection, bounded parsing and storage reads, durable intent/result checks around external signing, and refusal of uncertain or mismatched recovery state in the applicable paths. These controls do not imply universal vulnerability absence.
 - Documented that a stopped writer set and a consistent backup are operator prerequisites for offline repairs. Interrupted SQL initialization, certificate/key replacement, external signing and MTC continuity require state inspection before retry or restoration.
-- Kept secrets out of package installation scripts; the server package creates a dedicated non-login service identity and private directories, installs an inactive systemd unit, uses journald, and leaves CA initialization and service activation to the operator. Package signatures and checksum authentication require an approved signing key and verification procedure before an official release.
+- Kept secrets out of package installation scripts; the server package creates a dedicated non-login service identity and private directories, installs an inactive systemd unit, uses journald, and leaves CA initialization and service activation to the operator. The release procedure signs exact DEB/RPM packages and the final SHA256SUMS manifest with detached OpenPGP signatures; the package configuration does not sign them.
 
 ### Packaging and compatibility with Smallstep
 

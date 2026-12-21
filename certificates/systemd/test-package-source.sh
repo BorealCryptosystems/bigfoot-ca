@@ -16,6 +16,52 @@ case "${1:-}" in
         test ! -e /etc/bigfoot-ca
         echo 'COLLISION_REFUSED'
         ;;
+    missing_useradd)
+        mv /usr/sbin/useradd /usr/sbin/useradd.unavailable
+        if sh "$root/certificates/scripts/package-preinstall.sh"; then
+            echo 'accepted a missing account-management tool' >&2
+            exit 1
+        fi
+        test ! -e /etc/bigfoot-ca
+        if getent group bigfoot >/dev/null; then
+            echo 'created a partial service identity' >&2
+            exit 1
+        fi
+        echo 'MISSING_TOOL_REFUSED'
+        ;;
+    uid_alias|gid_alias|home_mismatch|supplementary_group|shell_mismatch)
+        scenario=$1
+        sh "$root/certificates/scripts/package-preinstall.sh"
+        user_id=$(id -u bigfoot)
+        group_id=$(id -g bigfoot)
+        printf '%s\n' 'preserve identity data' > /var/lib/bigfoot-ca/db/sentinel
+        case "$scenario" in
+            uid_alias)
+                printf 'other:x:%s:%s:alias:/nonexistent:/bin/false\n' \
+                    "$user_id" "$group_id" >> /etc/passwd
+                ;;
+            gid_alias)
+                printf 'other:x:%s:\n' "$group_id" >> /etc/group
+                ;;
+            home_mismatch)
+                usermod -d /tmp bigfoot
+                ;;
+            supplementary_group)
+                groupadd --system privileged-test
+                usermod -a -G privileged-test bigfoot
+                ;;
+            shell_mismatch)
+                usermod -s /bin/sh bigfoot
+                ;;
+        esac
+        if sh "$root/certificates/scripts/package-preinstall.sh"; then
+            echo "accepted incompatible identity: $scenario" >&2
+            exit 1
+        fi
+        test "$(cat /var/lib/bigfoot-ca/db/sentinel)" = 'preserve identity data'
+        test "$(stat -c '%u:%g %a' /var/lib/bigfoot-ca/db)" = "$user_id:$group_id 700"
+        echo "IDENTITY_REFUSED: $scenario"
+        ;;
     normal)
         sh "$root/certificates/scripts/package-preinstall.sh"
         user_id=$(id -u bigfoot)
@@ -78,7 +124,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        echo 'select normal or collision' >&2
+        echo 'select normal, collision, missing_useradd, or an identity refusal scenario' >&2
         exit 2
         ;;
 esac

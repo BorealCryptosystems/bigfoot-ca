@@ -237,13 +237,6 @@ nfpms:
       - src: utils/internal/utfbom/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/UTFBOM-LICENSE
         file_info: *DOC_MODE
-    rpm:
-      signature:
-          key_file: '{{ envOrDefault "GPG_PRIVATE_KEY_FILE" "ENV_VAR_GPG_PRIVATE_KEY_FILE_NOT_SET" }}'
-    deb:
-      signature:
-          key_file: '{{ envOrDefault "GPG_PRIVATE_KEY_FILE" "ENV_VAR_GPG_PRIVATE_KEY_FILE_NOT_SET" }}'
-          type: origin
 sboms:
   - id: archive
     artifacts: archive

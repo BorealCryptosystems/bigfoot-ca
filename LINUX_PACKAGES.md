@@ -14,6 +14,11 @@ preflight that creates and validates the non-login `bigfoot` user and group,
 private configuration directories under `/etc/bigfoot-ca`, and durable state
 under `/var/lib/bigfoot-ca/db`. It does not generate a CA, active `ca.json`,
 password or key, enable or start the service, or run a maintenance command.
+The DEB package declares `Pre-Depends: passwd` because account creation runs
+before unpacking. The RPM declares `shadow-utils` as a dependency and refuses
+installation if the account tools are absent before its preinstall script;
+the configured packager cannot express an RPM `Requires(pre)` dependency.
+Verify dependency ordering on the target RPM transactions before release.
 The operator provisions a protected password, runs `bigfoot ca init` under
 the service identity, checks the generated configuration, and starts the
 service explicitly. Journals go to journald. Package updates refuse an active
@@ -41,12 +46,14 @@ builds the Linux amd64 CGO binaries, archives, DEB and RPM packages, and SPDX
 JSON SBOMs for the archives and packages. It also compiles the historical
 portable targets with CGO disabled to preserve their build coverage; those
 portable binaries are not included in the initial distribution artifacts.
-The GoReleaser files contain nFPM package-signing fields, but a release
-is authenticated only after the authorized DEB origin and RPM `rpmsign --addsign`
-steps and verification of each exact artifact. Do not use an unapproved key.
-The current configurations do not sign checksum files; the official release
-requires a separately approved authentication and verification procedure for
-those files.
+The package configurations leave DEB and RPM unsigned. The approved release
+operator signs every exact package with a detached OpenPGP `.asc` file, then
+creates `SHA256SUMS` after all artifacts exist and signs the manifest with a
+detached `SHA256SUMS.asc`. Authenticate the approved public key independently,
+verify each package signature and the manifest signature with GnuPG, and check
+the hashes before installation. The package manager does not verify detached
+signatures automatically. See [installation](INSTALL.md) for the approved key
+fingerprints and verification commands.
 
 Builds launched separately from the two modules create distinct
 `bigfoot-ca_checksums.txt` and `bigfoot-cli_checksums.txt`, so their checksum
