@@ -250,9 +250,10 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 		t.Fatal(err)
 	}
 	wantAction := "recover-signed"
-	if phase == "reserved" || phase == "before-trace" {
+	if phase == "reserved" {
 		wantAction = "invalidate-reserved"
-	} else if phase == "before-reserved" || phase == "published" {
+	} else if phase == "before-reserved" || phase == "before-trace" ||
+		phase == "published" {
 		wantAction = "conserve"
 	}
 	if diagnosis.State.Action != wantAction {
@@ -289,7 +290,21 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 		}
 		return
 	}
-	if phase == "reserved" || phase == "before-trace" {
+	if phase == "before-trace" {
+		// The one-use signing claim is durable, but the signed DER is not.
+		if order.Status != acme.StatusProcessing || order.CertificateID != "" {
+			t.Fatalf("engaged signing outcome was not retained: %s", order.Status)
+		}
+		if _, err := authorityStore.GetCertificate(marker.Serial); !nosql.IsErrNotFound(err) {
+			t.Fatalf("authority stored certificate before signed trace: %v", err)
+		}
+		if err := session.Apply(context.Background(), marker.OrderID,
+			diagnosis.Confirmation, time.Now(), a.ConfirmKEMPoPStored); err == nil {
+			t.Fatal("uncertain signing outcome was repaired as reserved-only")
+		}
+		return
+	}
+	if phase == "reserved" {
 		if order.Status != acme.StatusInvalid || order.CertificateID != "" {
 			t.Fatalf("untraced result was published after kill: %s", order.Status)
 		}
