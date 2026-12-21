@@ -59,9 +59,10 @@ type Entry struct {
 
 // Matrix is the shared server and CLI capability document.
 type Matrix struct {
-	SchemaVersion int     `json:"schemaVersion"`
-	GoVersion     string  `json:"goVersion"`
-	Entries       []Entry `json:"entries"`
+	SchemaVersion int       `json:"schemaVersion"`
+	GoVersion     string    `json:"goVersion"`
+	Entries       []Entry   `json:"entries"`
+	Features      []Feature `json:"features"`
 }
 
 // Error is a safe, structured refusal that can cross CLI, config, and HTTP
@@ -186,6 +187,7 @@ func CheckKeyGeneration(algorithm, provider string) error {
 // paths but remain NotVerified until a selected real module is qualified.
 func Current() Matrix {
 	matrix := Matrix{SchemaVersion: 1, GoVersion: runtime.Version()}
+	matrix.Features = currentFeatures()
 	matrix.Entries = append(matrix.Entries, Entry{
 		Algorithm: "ECDSA-P256", Operation: "x509.issue", Protocol: "x509",
 		Provider: "softkms", MinimumGo: "1.26", Status: Available,

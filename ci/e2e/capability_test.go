@@ -20,6 +20,13 @@ type capabilityMatrix struct {
 		Status    string `json:"status"`
 		Reason    string `json:"reason"`
 	} `json:"entries"`
+	Features []struct {
+		Name          string `json:"name"`
+		Algorithm     string `json:"algorithm"`
+		Build         string `json:"build"`
+		Availability  string `json:"availability"`
+		Qualification string `json:"qualification"`
+	} `json:"features"`
 }
 
 func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
@@ -44,6 +51,17 @@ func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 	}
 	if !strings.HasPrefix(matrix.GoVersion, "go1.27.5") {
 		t.Fatalf("unexpected compiler version %q", matrix.GoVersion)
+	}
+	if len(matrix.Features) == 0 {
+		t.Fatal("feature summary missing from both binaries")
+	}
+	for _, feature := range matrix.Features {
+		if feature.Qualification != "not_verified" {
+			t.Fatalf("binary claimed provider qualification without runtime evidence: %+v", feature)
+		}
+		if feature.Build == "disabled" && feature.Availability != "unavailable" {
+			t.Fatalf("disabled feature advertised as usable: %+v", feature)
+		}
 	}
 	var foundPrimitive, foundIssuance, foundTLS bool
 	for _, entry := range matrix.Entries {

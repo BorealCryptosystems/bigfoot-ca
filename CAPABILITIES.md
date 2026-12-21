@@ -9,6 +9,29 @@ applicable. `goVersion` reports the compiler used to build that binary.
 qualifying evidence. A local signing primitive does not imply CA issuance,
 ACME, SSH, or TLS support.
 
+The additive `features` array in JSON schema 1 summarizes product paths that
+cannot be inferred from algorithm rows alone. `implementation` means the code
+path is present; `build` distinguishes `compiled` from `disabled` in this
+binary. `availability` is `conditional` when configuration, authorization,
+trust, a compatible peer or a token is needed, and `unavailable` when this
+build excludes the path. `maturity` distinguishes `experimental` protocols
+from stable ones. `qualification` is `not_verified` until evidence for this
+exact build and provider is available; `qualifiedWith` would name an explicitly
+qualified provider, never an inferred generic PKCS #11 HSM. An empty
+`qualifiedWith` makes no vendor claim. The command does not open a token or
+contact a service, and this summary does not authorize an operation. The
+existing `entries`, their meanings and schema version remain unchanged so
+schema 1 readers can ignore the new array.
+
+The summary includes all 24 SLH-DSA Pure and Hash signing profiles, ACME
+issuance by ML-DSA, SLH-DSA and composite CAs, ACME PoP, local ML-KEM key
+generation, composite SSH revocation, standalone and landmark-relative MTC,
+MTC cosigning and validation, LDP distribution, TLS hybrid key exchange and
+mTLS. These are static path descriptions. MTC and PoP remain experimental.
+Their activation conditions are listed per feature; `not_verified` does not
+assert that the final release campaign has succeeded. PKCS #11 rows reflect
+the CGO build but leave token mechanisms and qualifications unclaimed.
+
 ## Composite SSH certificates
 
 With Go 1.27.5, the SSH CA can issue host and user certificates whose subject
