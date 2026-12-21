@@ -333,7 +333,7 @@ func TestMLDSASoftKMSRefusals(t *testing.T) {
 		})
 	}
 	for _, algorithm := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
-		for _, provider := range []string{"cloudkms", "awskms", "azurekms", "pkcs11", "yubikey", "tpmkms", "sshagentkms", "capi", "mackms", "kms"} {
+		for _, provider := range []string{"cloudkms", "awskms", "azurekms", "yubikey", "tpmkms", "sshagentkms", "capi", "mackms", "kms"} {
 			err := capability.CheckKeyGeneration(algorithm, provider)
 			var unavailable *capability.Error
 			if !errors.As(err, &unavailable) || unavailable.Code != capability.ProviderUnknownCode {

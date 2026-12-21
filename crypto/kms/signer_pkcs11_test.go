@@ -46,7 +46,7 @@ func TestPQPKCS11BindingRequiresExpectedProfile(t *testing.T) {
 			}
 			request.SignatureProfile = public.correct
 			_, err = kms.CreateSignerForPublicKey(&pkcs11.PKCS11{}, request, public.pub)
-			if err == nil || !strings.Contains(err.Error(), "PQ backend is unavailable") {
+			if err == nil || !strings.Contains(err.Error(), "PKCS#11 backend is unavailable") {
 				t.Fatalf("matching profile did not enter PKCS#11 path: %v", err)
 			}
 		})
