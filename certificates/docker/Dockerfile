@@ -4,8 +4,16 @@ WORKDIR /src
 COPY . .
 RUN apk add --no-cache git make
 ENV GOTOOLCHAIN=go1.27.5
-RUN cd certificates && CGO_ENABLED=0 go build -o bin/bigfoot-ca ./cmd/bigfoot-ca
-RUN cd cli && CGO_ENABLED=0 go build -o bin/bigfoot ./cmd/bigfoot
+ARG SOURCE_VERSION
+ARG SOURCE_BUILD_TIME
+RUN case "$SOURCE_VERSION" in ''|*[!a-zA-Z0-9._+-]*) exit 1;; esac \
+    && case "$SOURCE_BUILD_TIME" in ''|*[!0-9TZ:-]*) exit 1;; esac
+RUN cd certificates && CGO_ENABLED=0 go build \
+    -ldflags="-w -X main.Version=${SOURCE_VERSION} -X main.BuildTime=${SOURCE_BUILD_TIME}" \
+    -o bin/bigfoot-ca ./cmd/bigfoot-ca
+RUN cd cli && CGO_ENABLED=0 go build \
+    -ldflags="-w -X main.Version=${SOURCE_VERSION} -X main.BuildTime=${SOURCE_BUILD_TIME}" \
+    -o bin/bigfoot ./cmd/bigfoot
 
 FROM smallstep/step-kms-plugin:cloud@sha256:294d511ab79fd391c2aa956e52783d4d1bec27347558a4cc4c0ae815ec1d24a6 AS kms
 

@@ -5,8 +5,16 @@ COPY . .
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc pkgconf libpcsclite-dev make
 ENV GOTOOLCHAIN=go1.27.5
-RUN cd certificates && CGO_ENABLED=1 go build -o bin/bigfoot-ca ./cmd/bigfoot-ca
-RUN cd cli && CGO_ENABLED=0 go build -o bin/bigfoot ./cmd/bigfoot
+ARG SOURCE_VERSION
+ARG SOURCE_BUILD_TIME
+RUN case "$SOURCE_VERSION" in ''|*[!a-zA-Z0-9._+-]*) exit 1;; esac \
+    && case "$SOURCE_BUILD_TIME" in ''|*[!0-9TZ:-]*) exit 1;; esac
+RUN cd certificates && CGO_ENABLED=1 go build \
+    -ldflags="-w -X main.Version=${SOURCE_VERSION} -X main.BuildTime=${SOURCE_BUILD_TIME}" \
+    -o bin/bigfoot-ca ./cmd/bigfoot-ca
+RUN cd cli && CGO_ENABLED=0 go build \
+    -ldflags="-w -X main.Version=${SOURCE_VERSION} -X main.BuildTime=${SOURCE_BUILD_TIME}" \
+    -o bin/bigfoot ./cmd/bigfoot
 
 FROM smallstep/step-kms-plugin:trixie@sha256:aa9de0f52ea60cba3d9698ed879023b9585659bdc4ccb95d18782adba6de4960 AS kms
 
