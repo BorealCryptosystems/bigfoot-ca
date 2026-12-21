@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -1501,6 +1502,21 @@ func TestAuthority_GetTLSOptions(t *testing.T) {
 	}
 }
 
+func testRegisteredRevocationDB(t *testing.T, crt *x509.Certificate) *db.DB {
+	t.Helper()
+	opened, err := db.New(&db.Config{
+		Type:       "bbolt",
+		DataSource: filepath.Join(t.TempDir(), "revoke.db"),
+	})
+	require.NoError(t, err)
+	store := opened.(*db.DB)
+	t.Cleanup(func() {
+		require.NoError(t, store.Shutdown())
+	})
+	require.NoError(t, store.StoreCertificate(crt))
+	return store
+}
+
 func TestAuthority_Revoke(t *testing.T) {
 	reasonCode := 2
 	reason := "bob was let go"
@@ -1720,10 +1736,9 @@ func TestAuthority_Revoke(t *testing.T) {
 			}
 		},
 		"ok/mTLS": func() test {
-			_a := testAuthority(t, WithDatabase(&db.MockAuthDB{}))
-
 			crt, err := pemutil.ReadCertificate("./testdata/certs/foo.crt")
 			require.NoError(t, err)
+			_a := testAuthority(t, WithDatabase(testRegisteredRevocationDB(t, crt)))
 
 			return test{
 				auth: _a,
@@ -1734,12 +1749,11 @@ func TestAuthority_Revoke(t *testing.T) {
 					ReasonCode: reasonCode,
 					Reason:     reason,
 					MTLS:       true,
+					VerifiedChains: [][]*x509.Certificate{{crt}},
 				},
 			}
 		},
 		"ok/mTLS-no-provisioner": func() test {
-			_a := testAuthority(t, WithDatabase(&db.MockAuthDB{}))
-
 			crt, err := pemutil.ReadCertificate("./testdata/certs/foo.crt")
 			require.NoError(t, err)
 			// Filter out provisioner extension.
@@ -1749,6 +1763,7 @@ func TestAuthority_Revoke(t *testing.T) {
 					break
 				}
 			}
+			_a := testAuthority(t, WithDatabase(testRegisteredRevocationDB(t, crt)))
 
 			return test{
 				auth: _a,
@@ -1759,6 +1774,7 @@ func TestAuthority_Revoke(t *testing.T) {
 					ReasonCode: reasonCode,
 					Reason:     reason,
 					MTLS:       true,
+					VerifiedChains: [][]*x509.Certificate{{crt}},
 				},
 			}
 		},
@@ -1839,6 +1855,31 @@ func TestAuthority_Revoke(t *testing.T) {
 			}
 		})
 	}
+	t.Run("fail/mTLS-unverified", func(t *testing.T) {
+		crt, err := pemutil.ReadCertificate("./testdata/certs/foo.crt")
+		require.NoError(t, err)
+		a := testAuthority(t, WithDatabase(&db.MockAuthDB{}))
+		err = a.Revoke(tlsRevokeCtx, &RevokeOptions{
+			Crt: crt, Serial: crt.SerialNumber.String(), MTLS: true,
+		})
+		var statusErr render.StatusCodedError
+		require.ErrorAs(t, err, &statusErr)
+		assert.Equal(t, http.StatusForbidden, statusErr.StatusCode())
+		assertHasPrefix(t, err.Error(), "client certificate was not verified for self-revocation")
+	})
+	t.Run("fail/mTLS-mock-store", func(t *testing.T) {
+		crt, err := pemutil.ReadCertificate("./testdata/certs/foo.crt")
+		require.NoError(t, err)
+		a := testAuthority(t, WithDatabase(&db.MockAuthDB{}))
+		err = a.Revoke(tlsRevokeCtx, &RevokeOptions{
+			Crt: crt, Serial: crt.SerialNumber.String(), MTLS: true,
+			VerifiedChains: [][]*x509.Certificate{{crt}},
+		})
+		var statusErr render.StatusCodedError
+		require.ErrorAs(t, err, &statusErr)
+		assert.Equal(t, http.StatusForbidden, statusErr.StatusCode())
+		assertHasPrefix(t, err.Error(), "local certificate issuance register is unavailable")
+	})
 }
 
 func TestAuthority_constraints(t *testing.T) {
