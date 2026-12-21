@@ -17,7 +17,7 @@ import (
 )
 
 func (b *pqBackend) requireECMechanisms() error {
-	return b.withSession(false, func(ctx pqCryptoki, _ pkcs11.SessionHandle) error {
+	return b.withClassicalSession(false, func(ctx pqCryptoki, _ pkcs11.SessionHandle) error {
 		if err := pqMechanismAvailable(ctx, b.slot,
 			pkcs11.CKM_EC_KEY_PAIR_GEN, pkcs11.CKF_GENERATE_KEY_PAIR); err != nil {
 			return err
@@ -63,7 +63,7 @@ func (b *pqBackend) validateTraditionalEC(name string, expected *ecdsa.PublicKey
 		return err
 	}
 	selector := pqProfile{kind: pqECDSA}
-	err = b.withSession(false, func(ctx pqCryptoki, session pkcs11.SessionHandle) error {
+	err = b.withClassicalSession(false, func(ctx pqCryptoki, session pkcs11.SessionHandle) error {
 		if err := pqMechanismAvailable(ctx, b.slot, pkcs11.CKM_ECDSA, pkcs11.CKF_SIGN); err != nil {
 			return err
 		}

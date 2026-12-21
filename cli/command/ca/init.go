@@ -154,6 +154,9 @@ default. ML-DSA and composite require Go 1.27; SLH-DSA works with the
 supported Go toolchains. These profiles use standalone softkms by default,
 a local database and a JWK provisioner. ML-DSA, SLH-DSA and composite
 profile may use PKCS #11 with --kms, --kms-uri and explicit component key URIs.
+The classic profile may also use PKCS #11 with distinct root and intermediate
+key URIs. The module must support the selected ECDSA key generation and signing
+mechanisms.
 Composite and SLH-DSA init create a
 separate classical service TLS identity. This is distinct from --profile,
 which names a CLI context.`,
@@ -388,10 +391,10 @@ func initAction(ctx *cli.Context) (err error) {
 		return errs.IncompatibleFlagWithFlag(ctx, "kms-uri", "kms")
 	case kmsName == "pkcs11" && kmsURI == "":
 		return errs.RequiredWithFlag(ctx, "kms", "kms-uri")
-	case kmsName == "pkcs11" &&
+	case kmsName == "pkcs11" && x509Profile != "" && x509Profile != "classic" &&
 		!capability.IsMLDSA(x509Profile) && !capability.IsSLH(x509Profile) &&
 		!capability.IsComposite(x509Profile):
-		return errors.New("PKCS #11 CA initialization requires a supported PQ X.509 profile")
+		return errors.New("PKCS #11 CA initialization requires a supported X.509 profile")
 	case kmsName == "pkcs11" &&
 		(ctx.String("kms-root") == "" || ctx.String("kms-intermediate") == ""):
 		return errors.New("PKCS #11 CA initialization requires root and intermediate key URIs")

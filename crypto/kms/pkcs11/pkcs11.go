@@ -331,7 +331,7 @@ func (k *PKCS11) CreateKey(req *apiv1.CreateKeyRequest) (*apiv1.CreateKeyRespons
 		if err != nil {
 			return nil, err
 		}
-		if err := k.pq.withSession(false, func(ctx pqCryptoki, session cryptoki.SessionHandle) error {
+		if err := k.pq.withClassicalSession(false, func(ctx pqCryptoki, session cryptoki.SessionHandle) error {
 			return pqEnsureUnusedKeyIdentity(ctx, session, id, label)
 		}); err != nil {
 			return nil, err

@@ -214,12 +214,19 @@ func (b *pqBackend) closeWithContext(closeContext func() error) error {
 	return nil
 }
 
-func (b *pqBackend) openLocked() error {
+func (b *pqBackend) openLocked(requireV32 bool) error {
 	if b.closed || b.closing.Load() || b.quarantined.Load() ||
 		pqModuleQuarantined(b.path, b.moduleDigest) {
 		return errors.New("PKCS#11 key manager is closed")
 	}
 	if b.ctx != nil {
+		if requireV32 {
+			info, err := b.ctx.GetInfo()
+			if err != nil || info.CryptokiVersion.Major < 3 ||
+				info.CryptokiVersion.Major == 3 && info.CryptokiVersion.Minor < 2 {
+				return errors.New("PKCS#11 v3.2 module is required")
+			}
+		}
 		info, err := b.ctx.GetTokenInfo(b.slot)
 		if err != nil || strings.TrimSpace(info.Label) != b.selectedLabel ||
 			strings.TrimSpace(info.SerialNumber) != b.selectedSerial {
@@ -237,8 +244,8 @@ func (b *pqBackend) openLocked() error {
 		return errors.New("cannot open PKCS#11 module for PQ operations")
 	}
 	info, err := ctx.GetInfo()
-	if err != nil || info.CryptokiVersion.Major < 3 ||
-		info.CryptokiVersion.Major == 3 && info.CryptokiVersion.Minor < 2 {
+	if err != nil || requireV32 && (info.CryptokiVersion.Major < 3 ||
+		info.CryptokiVersion.Major == 3 && info.CryptokiVersion.Minor < 2) {
 		ctx.Destroy()
 		return errors.New("PKCS#11 v3.2 module is required")
 	}
@@ -284,6 +291,20 @@ func (b *pqBackend) openLocked() error {
 func (b *pqBackend) withSession(write bool,
 	operation func(pqCryptoki, pkcs11.SessionHandle) error,
 ) error {
+	return b.withSessionVersion(write, true, operation)
+}
+
+// Classical object and EC checks use the same pinned module and token
+// controls but do not require a post-quantum Cryptoki version.
+func (b *pqBackend) withClassicalSession(write bool,
+	operation func(pqCryptoki, pkcs11.SessionHandle) error,
+) error {
+	return b.withSessionVersion(write, false, operation)
+}
+
+func (b *pqBackend) withSessionVersion(write, requireV32 bool,
+	operation func(pqCryptoki, pkcs11.SessionHandle) error,
+) error {
 	if b.operationTimeout <= 0 {
 		return errors.New("PKCS#11 PQ operation requires a positive sign-timeout")
 	}
@@ -327,7 +348,7 @@ func (b *pqBackend) withSession(write bool,
 	pqModuleUse.Unlock()
 	result := make(chan error, 1)
 	go func() {
-		err := b.withSessionBlocking(write, operation)
+		err := b.withSessionBlocking(write, requireV32, operation)
 		pqModuleUse.Lock()
 		delete(pqModuleUse.active, b)
 		b.active.Add(-1)
@@ -349,12 +370,12 @@ func (b *pqBackend) withSession(write bool,
 	}
 }
 
-func (b *pqBackend) withSessionBlocking(write bool,
+func (b *pqBackend) withSessionBlocking(write, requireV32 bool,
 	operation func(pqCryptoki, pkcs11.SessionHandle) error,
 ) (operationErr error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.openLocked(); err != nil {
+	if err := b.openLocked(requireV32); err != nil {
 		return err
 	}
 	flags := uint(pkcs11.CKF_SERIAL_SESSION)

@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"math/big"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/ThalesGroup/crypto11"
+	cryptoki "github.com/miekg/pkcs11"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -654,6 +656,36 @@ func TestPKCS11_CreateDecrypter(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := k.CreateDecrypter(tt.args.req)
+			if testModule == "SoftHSM2" && (tt.name == "RSA" || tt.name == "RSA PSS") {
+				// SoftHSM 2.6.1 advertises OAEP but refuses SHA-256 parameters.
+				// The production proof must refuse this key without a weaker retry.
+				if got != nil || err == nil {
+					t.Fatalf("unsupported OAEP SHA-256 returned a decrypter: %v", err)
+				}
+				id, label, err := parseObject(tt.args.req.DecryptionKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				signer, err := findKeyPair(k.p11, id, label)
+				if err != nil {
+					t.Fatal(err)
+				}
+				public := signer.Public().(*rsa.PublicKey)
+				ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, public, data, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decrypter, ok := signer.(crypto.Decrypter)
+				if !ok {
+					t.Fatal("SoftHSM RSA key does not implement crypto.Decrypter")
+				}
+				plaintext, err := decrypter.Decrypt(rand.Reader, ciphertext,
+					&rsa.OAEPOptions{Hash: crypto.SHA256})
+				if len(plaintext) != 0 || err != cryptoki.Error(cryptoki.CKR_ARGUMENTS_BAD) {
+					t.Fatalf("expected native OAEP SHA-256 refusal, plaintext length %d, error %v", len(plaintext), err)
+				}
+				return
+			}
 			if (err != nil) != tt.wantErr {
 				t.Errorf("PKCS11.CreateDecrypter() error = %v, wantErr %v", err, tt.wantErr)
 				return

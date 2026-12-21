@@ -26,6 +26,8 @@ func TestInitX509Profile(t *testing.T) {
 	}{
 		{name: "omitted"},
 		{name: "classic", args: []string{"--x509-profile=classic"}, want: "classic"},
+		{name: "omitted PKCS11", args: []string{"--kms=pkcs11"}},
+		{name: "classic PKCS11", args: []string{"--x509-profile=classic", "--kms=pkcs11"}, want: "classic"},
 		{name: "44", args: []string{"--x509-profile=ML-DSA-44"}, want: "ML-DSA-44", deployment: "standalone"},
 		{name: "65", args: []string{"--x509-profile=ML-DSA-65", "--deployment-type=standalone"}, want: "ML-DSA-65", deployment: "standalone"},
 		{name: "87", args: []string{"--x509-profile=ML-DSA-87"}, want: "ML-DSA-87", deployment: "standalone"},

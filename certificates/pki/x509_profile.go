@@ -20,7 +20,16 @@ func (p *PKI) caSignatureAlgorithm() (kmsapi.SignatureAlgorithm, error) {
 	profile := p.options.x509Profile
 	if profile == "" || profile == "classic" {
 		if p.options.kmsURI != "" {
-			return 0, errors.New("PKCS #11 KMS URI requires a supported PQ X.509 profile")
+			manager, ok := p.casOptions.KeyManager.(*pkcs11.PKCS11)
+			if !p.casOptions.Is(apiv1.SoftCAS) || !ok || manager == nil {
+				return 0, errors.New("PKCS #11 KMS URI requires a PKCS #11 key manager")
+			}
+			if p.Kms != nil && !strings.EqualFold(p.Kms.Type.String(), "pkcs11") {
+				return 0, errors.New("PKCS #11 KMS URI conflicts with key manager type")
+			}
+			if err := p.validatePKCS11CAKeys(); err != nil {
+				return 0, err
+			}
 		}
 		return kmsapi.UnspecifiedSignAlgorithm, nil
 	}
@@ -83,20 +92,27 @@ func (p *PKI) caSignatureAlgorithm() (kmsapi.SignatureAlgorithm, error) {
 		return 0, errors.New("PKCS#11 root and intermediate key URIs are required")
 	}
 	if provider == "pkcs11" {
-		if p.options.kmsURI == "" {
-			return 0, errors.New("PKCS #11 CA requires a pinned KMS URI for reopening")
-		}
-		if p.options.rootKeyURI == p.options.intermediateKeyURI {
-			return 0, errors.New("PKCS #11 root and intermediate require distinct key URIs")
-		}
-		if err := ValidatePKCS11KeyURI(p.options.rootKeyURI); err != nil {
-			return 0, err
-		}
-		if err := ValidatePKCS11KeyURI(p.options.intermediateKeyURI); err != nil {
+		if err := p.validatePKCS11CAKeys(); err != nil {
 			return 0, err
 		}
 	}
 	return algorithm, nil
+}
+
+func (p *PKI) validatePKCS11CAKeys() error {
+	if p.options.kmsURI == "" {
+		return errors.New("PKCS #11 CA requires a pinned KMS URI for reopening")
+	}
+	if err := validatePKCS11KMSURI(p.options.kmsURI); err != nil {
+		return err
+	}
+	if p.options.rootKeyURI == p.options.intermediateKeyURI {
+		return errors.New("PKCS #11 root and intermediate require distinct key URIs")
+	}
+	if err := ValidatePKCS11KeyURI(p.options.rootKeyURI); err != nil {
+		return err
+	}
+	return ValidatePKCS11KeyURI(p.options.intermediateKeyURI)
 }
 
 func validateMLDSACAResponse(profile string, response *apiv1.CreateCertificateAuthorityResponse, parent *x509.Certificate) error {

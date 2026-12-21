@@ -42,6 +42,25 @@ generation also requires `sign-timeout`, ID and label so it can reject
 collisions with PQ objects. A classical KMS without a module pin retains
 its existing URI contract.
 
+For a classical X.509 CA, `ca init --x509-profile=classic --kms=pkcs11`
+accepts distinct `--kms-root` and `--kms-intermediate` object URIs. An
+omitted X.509 profile also selects the classical default. The persisted
+KMS URI still requires an absolute module path, SHA-256 module pin,
+absolute `pin-source`, token selector and positive `sign-timeout`; an
+inline PIN is refused. On a Cryptoki 2.40 module, pinned classical
+ECDSA operations use the same module hash, token identity, session,
+mechanism and private-key attribute checks. Post-quantum operations
+continue to require Cryptoki 3.2. The CA root and intermediate keys
+remain token objects and must survive process restart. The module must
+actually support the selected ECDSA mechanisms and attributes; a
+mechanism advertised in its list alone is not proof of successful use.
+
+SoftHSM 2.6.1 can exercise the classical ECDSA CA path but its
+Cryptoki 2.40 interface cannot qualify the ML-DSA, SLH-DSA or
+composite PKCS #11 paths. In the qualification environment, its RSA
+OAEP SHA-256 request returns `CKR_ARGUMENTS_BAD`; the decrypter proof
+continues to fail closed without a weaker fallback.
+
 `CreateKeyRequest.SignatureProfile` selects an exact PQ profile. ML-DSA
 may also be selected with the corresponding `SignatureAlgorithm`; the
 two fields must agree if both are present. SLH-DSA requires an
