@@ -58,10 +58,11 @@ func TestConfigValidate(t *testing.T) {
 				err: errors.New("address cannot be empty"),
 			}
 		},
-		"invalid-address": func(t *testing.T) ConfigValidateTest {
+		"empty-acme-address": func(t *testing.T) ConfigValidateTest {
 			return ConfigValidateTest{
 				config: &Config{
-					Address:          "127.0.0.1",
+					Address:          "127.0.0.1:443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:             []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
@@ -69,13 +70,46 @@ func TestConfigValidate(t *testing.T) {
 					Password:         "pass",
 					AuthorityConfig:  ac,
 				},
-				err: errors.New("invalid address 127.0.0.1"),
+				err: errors.New("acmeAddress cannot be empty"),
+			}
+		},
+		"empty-acme-public-url": func(t *testing.T) ConfigValidateTest {
+			return ConfigValidateTest{
+				config: &Config{
+					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					Root:             []string{"../testdata/secrets/root_ca.crt"},
+					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
+					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
+					DNSNames:         []string{"test.smallstep.com"},
+					Password:         "pass",
+					AuthorityConfig:  ac,
+				},
+				err: errors.New("acmePublicURL cannot be empty"),
+			}
+		},
+		"invalid-address": func(t *testing.T) ConfigValidateTest {
+			return ConfigValidateTest{
+				config: &Config{
+					Address:          "127.0.0.1",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
+					Root:             []string{"../testdata/secrets/root_ca.crt"},
+					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
+					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
+					DNSNames:         []string{"test.smallstep.com"},
+					Password:         "pass",
+					AuthorityConfig:  ac,
+				},
+				err: errors.New("invalid API listener address: address 127.0.0.1: missing port in address"),
 			}
 		},
 		"empty-root": func(t *testing.T) ConfigValidateTest {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
 					DNSNames:         []string{"test.smallstep.com"},
@@ -89,6 +123,8 @@ func TestConfigValidate(t *testing.T) {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:         "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:            []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateKey: "../testdata/secrets/intermediate_ca_key",
 					DNSNames:        []string{"test.smallstep.com"},
@@ -102,6 +138,8 @@ func TestConfigValidate(t *testing.T) {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:             []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					DNSNames:         []string{"test.smallstep.com"},
@@ -115,6 +153,8 @@ func TestConfigValidate(t *testing.T) {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:             []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
@@ -128,6 +168,8 @@ func TestConfigValidate(t *testing.T) {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:             []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
@@ -142,6 +184,8 @@ func TestConfigValidate(t *testing.T) {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:             []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
@@ -157,6 +201,8 @@ func TestConfigValidate(t *testing.T) {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:             []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",
@@ -186,6 +232,8 @@ func TestConfigValidate(t *testing.T) {
 			return ConfigValidateTest{
 				config: &Config{
 					Address:          "127.0.0.1:443",
+					ACMEAddress:      "127.0.0.1:8443",
+					ACMEPublicURL:    "https://acme.example.test:8443",
 					Root:             []string{"../testdata/secrets/root_ca.crt"},
 					IntermediateCert: "../testdata/secrets/intermediate_ca.crt",
 					IntermediateKey:  "../testdata/secrets/intermediate_ca_key",

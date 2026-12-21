@@ -272,6 +272,8 @@ func TestAuthorityNew_bundles(t *testing.T) {
 	}{
 		{"ok ca0", &config.Config{
 			Address:          "127.0.0.1:443",
+			ACMEAddress:      "127.0.0.1:9443",
+			ACMEPublicURL:    "https://acme.example.test:9443",
 			Root:             []string{filepath.Join(rootPath, "root0.crt")},
 			IntermediateCert: filepath.Join(rootPath, "int0.crt"),
 			IntermediateKey:  filepath.Join(rootPath, "int0.key"),
@@ -280,6 +282,8 @@ func TestAuthorityNew_bundles(t *testing.T) {
 		}, false},
 		{"ok bundle", &config.Config{
 			Address:          "127.0.0.1:443",
+			ACMEAddress:      "127.0.0.1:9443",
+			ACMEPublicURL:    "https://acme.example.test:9443",
 			Root:             []string{filepath.Join(rootPath, "bundle0.crt")},
 			IntermediateCert: filepath.Join(rootPath, "int0.crt"),
 			IntermediateKey:  filepath.Join(rootPath, "int0.key"),
@@ -288,6 +292,8 @@ func TestAuthorityNew_bundles(t *testing.T) {
 		}, false},
 		{"ok federated ca1", &config.Config{
 			Address:          "127.0.0.1:443",
+			ACMEAddress:      "127.0.0.1:9443",
+			ACMEPublicURL:    "https://acme.example.test:9443",
 			Root:             []string{filepath.Join(rootPath, "root0.crt")},
 			FederatedRoots:   []string{filepath.Join(rootPath, "root1.crt")},
 			IntermediateCert: filepath.Join(rootPath, "int0.crt"),
@@ -297,6 +303,8 @@ func TestAuthorityNew_bundles(t *testing.T) {
 		}, false},
 		{"ok federated bundle", &config.Config{
 			Address:          "127.0.0.1:443",
+			ACMEAddress:      "127.0.0.1:9443",
+			ACMEPublicURL:    "https://acme.example.test:9443",
 			Root:             []string{filepath.Join(rootPath, "root0.crt")},
 			FederatedRoots:   []string{filepath.Join(rootPath, "bundle1.crt")},
 			IntermediateCert: filepath.Join(rootPath, "int0.crt"),
@@ -306,6 +314,8 @@ func TestAuthorityNew_bundles(t *testing.T) {
 		}, false},
 		{"fail root", &config.Config{
 			Address:          "127.0.0.1:443",
+			ACMEAddress:      "127.0.0.1:9443",
+			ACMEPublicURL:    "https://acme.example.test:9443",
 			Root:             []string{filepath.Join(rootPath, "missing.crt")},
 			IntermediateCert: filepath.Join(rootPath, "int0.crt"),
 			IntermediateKey:  filepath.Join(rootPath, "int0.key"),
@@ -314,6 +324,8 @@ func TestAuthorityNew_bundles(t *testing.T) {
 		}, true},
 		{"fail federated", &config.Config{
 			Address:          "127.0.0.1:443",
+			ACMEAddress:      "127.0.0.1:9443",
+			ACMEPublicURL:    "https://acme.example.test:9443",
 			Root:             []string{filepath.Join(rootPath, "root0.crt")},
 			FederatedRoots:   []string{filepath.Join(rootPath, "missing.crt")},
 			IntermediateCert: filepath.Join(rootPath, "int0.crt"),
@@ -508,6 +520,8 @@ func testScepAuthority(t *testing.T, opts ...Option) *Authority {
 	}
 	c := &Config{
 		Address:          "127.0.0.1:8443",
+		ACMEAddress:      "127.0.0.1:9443",
+		ACMEPublicURL:    "https://acme.example.test:9443",
 		InsecureAddress:  "127.0.0.1:8080",
 		Root:             []string{"testdata/scep/root.crt"},
 		IntermediateCert: "testdata/scep/intermediate.crt",
@@ -545,6 +559,8 @@ func TestAuthority_GetSCEP(t *testing.T) {
 			fields: fields{
 				config: &Config{
 					Address:          "127.0.0.1:8443",
+					ACMEAddress:      "127.0.0.1:9443",
+					ACMEPublicURL:    "https://acme.example.test:9443",
 					InsecureAddress:  "127.0.0.1:8080",
 					Root:             []string{"testdata/scep/root.crt"},
 					IntermediateCert: "testdata/scep/intermediate.crt",
@@ -564,6 +580,8 @@ func TestAuthority_GetSCEP(t *testing.T) {
 			fields: fields{
 				config: &Config{
 					Address:          "127.0.0.1:8443",
+					ACMEAddress:      "127.0.0.1:9443",
+					ACMEPublicURL:    "https://acme.example.test:9443",
 					InsecureAddress:  "127.0.0.1:8080",
 					Root:             []string{"testdata/scep/root.crt"},
 					IntermediateCert: "testdata/scep/intermediate.crt",

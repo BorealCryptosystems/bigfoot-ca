@@ -125,6 +125,8 @@ func newTestCA(t *testing.T, name string) *testCA {
 
 	// get a random address to listen on and connect to; currently no nicer way to get one before starting the server
 	host, port := reservePort(t)
+	acmeHost, acmePort := reservePort(t)
+	require.NotEqual(t, port, acmePort)
 
 	prov := &provisioner.SCEP{
 		ID:                            "scep",
@@ -145,6 +147,8 @@ func newTestCA(t *testing.T, name string) *testCA {
 		IntermediateCert: intermediateCertFilepath,
 		IntermediateKey:  intermediateKeyFilepath,
 		Address:          net.JoinHostPort(host, port), // reuse the address that was just "reserved"
+		ACMEAddress:      net.JoinHostPort(acmeHost, acmePort),
+		ACMEPublicURL:    fmt.Sprintf("https://localhost:%s", acmePort),
 		DNSNames:         []string{"127.0.0.1", "[::1]", "localhost"},
 		AuthorityConfig: &config.AuthConfig{
 			AuthorityID:    "stepca-test-scep",

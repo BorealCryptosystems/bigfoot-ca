@@ -126,7 +126,10 @@ func TestCompositeAuthorityStartupFromConfiguration(t *testing.T) {
 			cfg := &config.Config{
 				Root:             []string{issuerCertPath},
 				IntermediateCert: issuerCertPath, IntermediateKey: issuerKeyPath,
-				Address: "127.0.0.1:0", DNSNames: []string{"ca.example.invalid"},
+				Address:       "127.0.0.1:0",
+				ACMEAddress:   "127.0.0.1:0",
+				ACMEPublicURL: "https://ca.example.invalid:8443",
+				DNSNames:      []string{"ca.example.invalid"},
 				Password:        password,
 				AuthorityConfig: &config.AuthConfig{X509Profile: name},
 				ServiceTLS: &config.ServiceTLSConfig{

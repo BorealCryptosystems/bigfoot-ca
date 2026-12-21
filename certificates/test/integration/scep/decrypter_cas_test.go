@@ -80,6 +80,8 @@ func TestIssuesCertificateUsingSCEPWithDecrypterAndUpstreamCAS(t *testing.T) {
 	// get a random address to listen on and connect to; currently no nicer way to get one before starting the server
 	// TODO(hs): find/implement a nicer way to expose the CA URL, similar to how e.g. httptest.Server exposes it?
 	host, port := reservePort(t)
+	acmeHost, acmePort := reservePort(t)
+	require.NotEqual(t, port, acmePort)
 
 	prov := &provisioner.SCEP{
 		ID:                            "scep",
@@ -105,8 +107,10 @@ func TestIssuesCertificateUsingSCEPWithDecrypterAndUpstreamCAS(t *testing.T) {
 	})
 
 	cfg := &config.Config{
-		Address:  net.JoinHostPort(host, port), // reuse the address that was just "reserved"
-		DNSNames: []string{"127.0.0.1", "[::1]", "localhost"},
+		Address:       net.JoinHostPort(host, port), // reuse the address that was just "reserved"
+		ACMEAddress:   net.JoinHostPort(acmeHost, acmePort),
+		ACMEPublicURL: fmt.Sprintf("https://localhost:%s", acmePort),
+		DNSNames:      []string{"127.0.0.1", "[::1]", "localhost"},
 		AuthorityConfig: &config.AuthConfig{
 			Options: &apiv1.Options{
 				AuthorityID:          "stepca-test-scep",
