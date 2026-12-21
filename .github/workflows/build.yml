@@ -51,5 +51,10 @@ jobs:
       - name: Check TLS source provenance
         working-directory: crypto
         run: go test ./mtctls -run '^TestProvenanceManifest' -count=1
+      - name: Check included source provenance
+        if: runner.os == 'Linux'
+        run: |
+          python3 ci/test_included_provenance.py
+          python3 ci/check-included-provenance.py
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"
