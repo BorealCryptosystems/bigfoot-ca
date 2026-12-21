@@ -59,5 +59,8 @@ jobs:
       - name: Check release notices
         if: runner.os == 'Linux'
         run: ./ci/check-release-notices.sh
+      - name: Check package SBOM helper rejection paths
+        if: runner.os == 'Linux'
+        run: ./ci/test-sbom-package.sh
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"

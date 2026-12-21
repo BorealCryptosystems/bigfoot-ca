@@ -234,8 +234,8 @@ sboms:
     env: ["SYFT_CHECK_FOR_APP_UPDATE=false"]
   - id: package
     artifacts: package
-    cmd: syft
-    args: ["$artifact", "--output", "spdx-json=$document"]
+    cmd: ../ci/sbom-package.sh
+    args: ["$artifact", "$document"]
     env: ["SYFT_CHECK_FOR_APP_UPDATE=false"]
 checksum:
   name_template: 'bigfoot-cli_checksums.txt'

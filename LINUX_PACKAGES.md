@@ -21,8 +21,11 @@ an offline repair.
 ## Building
 
 Build from a clean, exact Git commit with Go 1.27.5, a C compiler,
-`pkg-config`, PC/SC development headers, GoReleaser OSS 2.20.6, and Syft
-1.58.0. The two `.goreleaser.yml` files live in `certificates` and `cli`.
+`pkg-config`, PC/SC development headers, `dpkg-deb`, `rpm2cpio`, `cpio`,
+GoReleaser OSS 2.20.6, and Syft 1.58.0. The package SBOM helper extracts
+each generated package without running its installation scripts, then scans
+its installed files so embedded Go dependencies appear in the SPDX document.
+The two `.goreleaser.yml` files live in `certificates` and `cli`.
 Run `ci/check-release-notices.sh` from the repository root and
 `goreleaser check` from each module before any release build. The notice
 check ensures the archive copies match their original source files. GoReleaser
