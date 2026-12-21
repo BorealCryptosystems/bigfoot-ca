@@ -9,9 +9,11 @@ OWASP testing guidance and STRIDE are applied to the mTLS revocation request,
 authority, durable issuance/revocation database, and published CRL. The test
 creates local ML-DSA certificates and uses a real bbolt-backed `db.DB`. The
 attacker controls request certificate, serial, and supplied verified-chain
-metadata, but cannot write the authority database. A simulated CRL-generation
-error occurs after a durable revocation write. This is a unit-level fault
-injection at the authority callback, not proof of physical disk failure.
+metadata, but cannot write the authority database. The test closes the real
+bbolt handle after a durable revocation write, then attempts `StoreCRL` on that
+closed handle through the authority's CRL callback. It reopens the same file
+to verify persistence and recovery. This is a unit-level storage outage
+injection, not proof of physical disk failure.
 
 ## Threats, controls, and evidence
 
@@ -19,7 +21,7 @@ injection at the authority callback, not proof of physical disk failure.
 | --- | --- | --- | --- |
 | Spoofed issued client certificate | Medium / high | Exact DER must already be stored by the same CA in concrete `db.DB` | Unregistered certificate denied; no revoked row |
 | Tampered TLS chain or serial | Medium / high | First verified leaf and request serial bind to the certificate | Missing chain, wrong chain, wrong serial denied |
-| Denial of service during CRL publication | Medium / high | Revocation remains recorded after CRL generation failure and can be included by later generation | Injected callback error, one persisted revocation, subsequent real CRL signed by issuer |
+| Denial of service during CRL publication | Medium / high | Revocation remains recorded after CRL storage failure and can be included by later generation | Closed bbolt handle refuses `StoreCRL`; same file retains one revocation; subsequent real CRL signed by issuer |
 | Stale issuer after key rotation | Low / high | Previously verified certificate remains eligible for self-revocation | Old-issuer path remains tested after rotation |
 | Repudiation through mock storage | Medium / medium | Assertions read durable bbolt rows and parsed CRL | Real store queried after each boundary |
 
