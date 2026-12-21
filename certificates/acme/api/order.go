@@ -281,12 +281,6 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, err)
 		return
 	}
-	selectedProfile, err := selectOrderProfile(ctx, prov.GetID(),
-		nor.Profile, payload.value)
-	if err != nil {
-		render.Error(w, r, err)
-		return
-	}
 	if nor.popPublicKey != nil {
 		if err := validatePoPOrderPayload(payload.value); err != nil {
 			render.Error(w, r, acme.WrapError(acme.ErrorMalformedType,
@@ -306,6 +300,12 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 	acmeProv, err := acmeProvisionerFromContext(ctx)
 	if err != nil {
 		render.Error(w, r, err)
+		return
+	}
+	selectedProfile, profileErr := selectOrderProfile(ctx, acmeProv.GetID(),
+		nor.Profile, payload.value)
+	if profileErr != nil {
+		render.Error(w, r, profileErr)
 		return
 	}
 
