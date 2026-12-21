@@ -208,6 +208,7 @@ func qualificationServerCertificate(t *testing.T, rootCurve elliptic.Curve) (Cer
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{
 			x509.ExtKeyUsageServerAuth,
+			x509.ExtKeyUsageClientAuth,
 		},
 		DNSNames: []string{"localhost"},
 	}
@@ -225,6 +226,11 @@ func qualificationServerCertificate(t *testing.T, rootCurve elliptic.Curve) (Cer
 }
 
 func qualificationHandshake(t *testing.T, clientConfig, serverConfig *Config) (ConnectionState, error) {
+	client, _, err := qualificationHandshakeStates(t, clientConfig, serverConfig)
+	return client, err
+}
+
+func qualificationHandshakeStates(t *testing.T, clientConfig, serverConfig *Config) (ConnectionState, ConnectionState, error) {
 	t.Helper()
 	serverRaw, clientRaw := net.Pipe()
 	defer serverRaw.Close()
@@ -254,10 +260,11 @@ func qualificationHandshake(t *testing.T, clientConfig, serverConfig *Config) (C
 	clientRaw.Close()
 	serverRaw.Close()
 	serverErr := <-serverResult
+	serverState := server.ConnectionState()
 	if clientErr != nil {
-		return state, clientErr
+		return state, serverState, clientErr
 	}
-	return state, serverErr
+	return state, serverState, serverErr
 }
 
 func TestPolicyRejectsForbiddenIntermediate(t *testing.T) {
@@ -357,6 +364,117 @@ func TestPolicyRejectsCachedTLS12Exchange(t *testing.T) {
 	state, err := qualificationHandshake(t, clientConfig, serverConfig)
 	if err != nil || state.DidResume {
 		t.Fatalf("TLS 1.2 resumed a forbidden P-256 exchange: resumed=%v error=%v", state.DidResume, err)
+	}
+}
+
+func qualificationAddRoot(t *testing.T, roots *x509.CertPool, certificate Certificate) {
+	t.Helper()
+	root, err := x509.ParseCertificate(certificate.Certificate[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots.AddCert(root)
+}
+
+func qualificationRequireP384Chain(t *testing.T, chains [][]*x509.Certificate) {
+	t.Helper()
+	if len(chains) == 0 || len(chains[0]) == 0 {
+		t.Fatal("handshake did not retain a verified chain")
+	}
+	root := chains[0][len(chains[0])-1]
+	key, ok := root.PublicKey.(*ecdsa.PublicKey)
+	if !ok || key.Curve.Params().Name != elliptic.P384().Params().Name {
+		t.Fatalf("handshake retained a forbidden root: %v", root.Subject)
+	}
+}
+
+func TestPolicyRejectsCachedServerAuthentication(t *testing.T) {
+	setQualificationPolicy(t, "all", "all")
+	forbidden, roots := qualificationServerCertificate(t, elliptic.P256())
+	allowed, _ := qualificationServerCertificate(t, elliptic.P384())
+	roots = roots.Clone()
+	qualificationAddRoot(t, roots, allowed)
+	cache := NewLRUClientSessionCache(4)
+	clientConfig := &Config{
+		RootCAs:            roots,
+		ServerName:         "localhost",
+		ClientSessionCache: cache,
+		MinVersion:         VersionTLS12,
+		MaxVersion:         VersionTLS12,
+		CurvePreferences:   []CurveID{CurveP384},
+	}
+	serverConfig := &Config{
+		Certificates:     []Certificate{forbidden},
+		MinVersion:       VersionTLS12,
+		MaxVersion:       VersionTLS12,
+		CurvePreferences: []CurveID{CurveP384},
+	}
+	for i := 0; i < 2; i++ {
+		state, err := qualificationHandshake(t, clientConfig, serverConfig)
+		if err != nil || state.DidResume != (i == 1) {
+			t.Fatalf("cached server certificate control %d: resumed=%v error=%v", i, state.DidResume, err)
+		}
+	}
+	authPolicy = "no256ecc"
+	state, err := qualificationHandshake(t, clientConfig, serverConfig)
+	if err == nil || state.DidResume || !strings.Contains(err.Error(), "tlsauth=no256ecc") {
+		t.Fatalf("forbidden server chain resumed or failed for another reason: resumed=%v error=%v", state.DidResume, err)
+	}
+	serverConfig.Certificates = []Certificate{allowed}
+	for i := 0; i < 2; i++ {
+		state, err = qualificationHandshake(t, clientConfig, serverConfig)
+		if err != nil || state.DidResume != (i == 1) {
+			t.Fatalf("allowed server certificate control %d: resumed=%v error=%v", i, state.DidResume, err)
+		}
+		qualificationRequireP384Chain(t, state.VerifiedChains)
+	}
+}
+
+func TestPolicyRejectsCachedClientAuthentication(t *testing.T) {
+	setQualificationPolicy(t, "all", "all")
+	serverCertificate, serverRoots := qualificationServerCertificate(t, elliptic.P384())
+	forbiddenClient, clientRoots := qualificationServerCertificate(t, elliptic.P256())
+	allowedClient, _ := qualificationServerCertificate(t, elliptic.P384())
+	clientRoots = clientRoots.Clone()
+	qualificationAddRoot(t, clientRoots, allowedClient)
+	clientConfig := &Config{
+		Certificates:       []Certificate{forbiddenClient},
+		RootCAs:            serverRoots,
+		ServerName:         "localhost",
+		ClientSessionCache: NewLRUClientSessionCache(4),
+		MinVersion:         VersionTLS12,
+		MaxVersion:         VersionTLS12,
+		CurvePreferences:   []CurveID{CurveP384},
+	}
+	serverConfig := &Config{
+		Certificates:     []Certificate{serverCertificate},
+		ClientAuth:       RequireAndVerifyClientCert,
+		ClientCAs:        clientRoots,
+		MinVersion:       VersionTLS12,
+		MaxVersion:       VersionTLS12,
+		CurvePreferences: []CurveID{CurveP384},
+	}
+	for i := 0; i < 2; i++ {
+		client, server, err := qualificationHandshakeStates(t, clientConfig, serverConfig)
+		if err != nil || client.DidResume != (i == 1) || server.DidResume != (i == 1) {
+			t.Fatalf("cached client certificate control %d: client=%v server=%v error=%v",
+				i, client.DidResume, server.DidResume, err)
+		}
+	}
+	authPolicy = "no256ecc"
+	client, server, err := qualificationHandshakeStates(t, clientConfig, serverConfig)
+	if err == nil || client.DidResume || server.DidResume {
+		t.Fatalf("forbidden client chain resumed: client=%v server=%v error=%v",
+			client.DidResume, server.DidResume, err)
+	}
+	clientConfig.Certificates = []Certificate{allowedClient}
+	for i := 0; i < 2; i++ {
+		client, server, err = qualificationHandshakeStates(t, clientConfig, serverConfig)
+		if err != nil || client.DidResume != (i == 1) || server.DidResume != (i == 1) {
+			t.Fatalf("allowed client certificate control %d: client=%v server=%v error=%v",
+				i, client.DidResume, server.DidResume, err)
+		}
+		qualificationRequireP384Chain(t, server.VerifiedChains)
 	}
 }
 
