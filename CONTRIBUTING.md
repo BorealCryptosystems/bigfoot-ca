@@ -39,6 +39,42 @@ services; state exactly which checks ran and which did not. Do not substitute
 mock services for a required interoperability check. Format changed Go files
 with `gofmt` and check the diff before submitting.
 
+Run both CGO configurations for affected packages. `CGO_ENABLED=0` checks the
+portable build; `CGO_ENABLED=1` enables the PKCS #11 integration on supported
+systems. A successful compile does not establish that a token or mechanism
+works. Use a disposable SoftHSM token for the PKCS #11 suite and provide
+`BIGFOOT_PKCS11_TEST_MODULE`, `BIGFOOT_PKCS11_TEST_TOKEN`, and
+`BIGFOOT_PKCS11_TEST_PIN` through a protected test environment. Never commit
+the PIN, token contents, or generated private keys. SoftHSM's available
+Cryptoki mechanisms determine which algorithms can be exercised.
+
+SQL integration tests require isolated, disposable PostgreSQL and MySQL
+databases. The main test variables are `BIGFOOT_SQL_TEST_POSTGRES_DSN` and
+`BIGFOOT_SQL_TEST_MYSQL_DSN`; see [SQL testing](certificates/SQL.md#testing-classic-acme-finalization)
+and the affected test for any additional administration credential. A skipped
+test does not qualify a database engine. Keep connection strings out of logs
+and shell history. Integration tests using external services or clocks must
+record the actual provider, version, configuration, and result.
+
+For affected packages, run the normal tests and relevant negative tests on
+Windows and Linux. Use `go test -race` where shared state or concurrency is
+changed; the race detector is a bounded check, not a proof of race freedom.
+Go fuzz targets can be listed with `go test ./... -list '^Fuzz'` from a module.
+Run selected fuzz targets with a fixed corpus and `-fuzztime` budget, then
+record the target, corpus, duration, crashes, and limits. Preserve useful
+regression inputs with their provenance. Do not label a bounded campaign
+exhaustive.
+
+Included upstream Go source has per-file provenance manifests under
+`third_party/xcrypto`, `third_party/nosql`, and `crypto/internal/slhcore`.
+When changing those files, review the upstream revision, applicable license,
+local adaptation and consumers; then update the corresponding manifest and
+run `python3 ci/check-included-provenance.py` and
+`python3 -m unittest ci/test_included_provenance.py`. TLS fork provenance is
+tracked separately in `crypto/mtctls/PROVENANCE.tsv` and its Go tests. Retain
+existing upstream notices exactly and document deviations before claiming
+compatibility or qualification.
+
 ## Submit a change
 
 Keep changes scoped to one complete behavior. Update the relevant tests and

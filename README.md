@@ -62,6 +62,10 @@ Each parameter set has a Pure and a Hash profile. A classical or ML-DSA authorit
 | SLH-DSA in X.509 | [RFC 9909](https://www.rfc-editor.org/info/rfc9909) | Published RFC |
 | ML-KEM in X.509 | [RFC 9935](https://www.rfc-editor.org/info/rfc9935) | Published RFC |
 | ML-DSA in JOSE | [RFC 9964](https://www.rfc-editor.org/info/rfc9964) | Published RFC |
+| Conventional ACME and EAB | [RFC 8555](https://www.rfc-editor.org/info/rfc8555) | Published RFC |
+| ACME Renewal Information | [RFC 9773](https://www.rfc-editor.org/info/rfc9773) | Published RFC |
+| DNS CAA | [RFC 8659](https://www.rfc-editor.org/info/rfc8659) | Published RFC |
+| ACME certificate profiles | [draft-ietf-acme-profiles-03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03) | Internet-Draft; client support is subject to server advertisement and policy |
 | ACME proof of possession for KEM keys | [draft-ietf-acme-pop-01](https://datatracker.ietf.org/doc/html/draft-ietf-acme-pop-01) | Internet-Draft; experimental implementation with documented deviations |
 | Merkle Tree Certificates | [draft-ietf-plants-merkle-tree-certs-09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09) | Internet-Draft; experimental implementation |
 | MTC log and mirror distribution | C2SP specifications | Community specifications; experimental integration |
@@ -105,6 +109,16 @@ Certificate inspection distinguishes subject public-key algorithms from certific
 
 A local CA can accept ML-DSA and composite CSRs authenticated by classical or ML-DSA ACME accounts. Challenge validation, account authorization, CSR verification and certificate chain delivery remain separate operations. ACME renewal uses a new order, and composite certificate revocation uses the authorized account key.
 
+The conventional ACME server retains account, authorization, challenge,
+order, issuance, renewal and revocation paths. The CA also has ACME Renewal
+Information (ARI), CAA policy checks and external account binding (EAB)
+controls. These paths require the relevant provisioner, storage and policy
+configuration; their presence in source does not qualify every database or
+external client. SLH-DSA authorities expose ACME issuance for all 24 Pure
+and Hash signing profiles, subject to the selected issuer profile and client
+support. See the [ACME account and order model](certificates/ACME_ACCOUNT_ORDERS.md)
+and [capability matrix](CAPABILITIES.md) for storage and lifecycle limits.
+
 An ML-KEM key cannot sign an ordinary CSR. Consequently, ML-KEM certificate issuance is restricted to the experimental ACME PoP-01 workflow, including its proof-of-possession checks. Other issuance paths reject ML-KEM keys. Bigfoot CA does not claim literal conformance to ACME PoP-01; deviations are documented as part of its qualification.
 
 ML-KEM certificate subject keys are distinct from the ephemeral ML-KEM components used in hybrid TLS key establishment.
@@ -121,11 +135,26 @@ Hybrid key exchange, the TLS service's certificate signature algorithm and the c
 
 For example, a CA can issue composite X.509 certificates while presenting a classical HTTPS service identity. That deployment is not a composite TLS peer. Hybrid TLS support requires successful negotiation of a supported common group and does not imply post-quantum authentication of the TLS endpoint.
 
+The TLS fork exposes `tlskex`, `tlsauth`, `tlsmlkem`, `tlssecpmlkem` and
+`tlsdemote256ecc` controls in Go 1.27.5 builds. Their effects on offers,
+authentication policy and session resumption are described in the
+[TLS policy guide](crypto/mtctls/README.md). Client certificate authentication
+is a separate TLS policy decision. Bigfoot CA has mTLS certificate renewal,
+rekey and revocation paths for compatible provisioners; the issuing CA,
+client trust roots, certificate profile and revocation state must all be
+configured and checked. See the [HTTPS client authentication guide](certificates/HTTPS_CLIENT_AUTH.md).
+
 ## Merkle Tree Certificates (experimental)
 
 MTCs are part of the initial release scope of Bigfoot CA. They introduce a distinct trust architecture in which certificate issuance relies on a Merkle log and authenticated proofs rather than exclusively on direct X.509 signatures for individual certificates.
 
-The MTC implementation follows the pinned MTC-09 Internet-Draft. Its planned scope includes standalone and landmark-relative certificates, a SHA-256 Merkle engine, inclusion and consistency proofs, checkpoint and cosignature management, proof distribution, revocation and validation independent of the issuer's issuance path.
+The MTC implementation follows the pinned MTC-09 Internet-Draft. It includes
+standalone and landmark-relative certificate paths, a SHA-256 Merkle engine,
+inclusion and consistency proofs, checkpoint and cosignature management,
+proof distribution, revocation and independent validation. Activation
+requires separately configured log, guard, mirror, signer and trust state;
+the [MTC operations guide](certificates/mtc/README.md) describes the
+deployment and recovery boundaries.
 
 An optional [landmark distribution endpoint](certificates/mtc/ldp/README.md) serves direct consistency proofs from a published checkpoint. It uses an explicitly configured experimental extension OID and a marked proposal to amend the separate LDP -00 wire format; it does not change MTC -09.
 
@@ -169,6 +198,11 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 The version 1.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
+The initial package target is Linux amd64. Packages are under qualification;
+there is no published release artifact or verified signature yet. Windows
+builds remain part of compatibility testing. Operators must configure API
+and ACME listeners, storage, permissions, and any service manager explicitly.
+
 Go 1.27.5 is the minimum toolchain for the four modules and the reference toolchain for the integrated build.
 
 The repository contains four Go modules:
@@ -181,6 +215,19 @@ The repository contains four Go modules:
 | [`cli-utils/`](cli-utils/) | Shared command-line utilities. |
 
 Module import paths use `github.com/BorealCryptosystems/bigfoot-ca/{crypto,cli-utils,certificates,cli}` and differ from the original Smallstep modules. The `go.work` file supports local development across all four modules. Dependencies for released binaries are resolved and verified outside that workspace.
+
+The CA supports embedded bbolt and Badger stores and configured PostgreSQL
+or MySQL paths; availability and recovery guarantees differ by workflow and
+backend. [SQL storage](certificates/SQL.md), [ACME order recovery](certificates/ACME_ACCOUNT_ORDERS.md)
+and [MTC continuity](certificates/mtc/README.md) describe the relevant
+boundaries. PKCS #11 requires a CGO-enabled build and an explicitly selected
+token and mechanism; [provider restrictions](crypto/kms/pkcs11/PQ_PROFILES.md)
+apply. None of these settings is inferred from the binary name.
+
+Related projects maintained separately are [Boreal Chromium](https://github.com/BorealCryptosystems/boreal-chromium),
+[Boreal ACME](https://github.com/BorealCryptosystems/boreal-acme), and
+[mtc-https](https://github.com/BorealCryptosystems/mtc-https). They are not
+components of the Bigfoot CA packages.
 
 ## Security and operation
 

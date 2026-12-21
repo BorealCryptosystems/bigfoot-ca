@@ -13,9 +13,19 @@ do not send the secret to the project.
 
 The maintainers will assess reports privately and coordinate any public
 advisory and fix with the reporter. This document does not promise a response
-time or a support period for a version. Until a release and its supported
-configurations are published, the source tree and experimental protocols
-must not be treated as a qualified production distribution.
+time or a support period for a version. The set of supported versions and
+configurations has not yet been decided for the first public release. Until a
+release and its supported configurations are published, the source tree and
+experimental protocols must not be treated as a qualified production
+distribution.
+
+Reports may concern the CA, CLI, cryptographic libraries, ACME and SSH
+protocols, SQL and embedded storage, packages, Docker images, or included
+third-party source. Please report a suspected vulnerability in an included
+component here as well, identifying the upstream project if known; the
+maintainers will investigate its effect on Bigfoot CA and coordinate with
+upstream as appropriate. Merkle Tree Certificates, LDP, and ACME proof of
+possession are experimental and remain in scope for private reports.
 
 For ordinary defects and feature requests, use the
 [Bigfoot CA issue tracker](https://github.com/BorealCryptosystems/bigfoot-ca/issues).
