@@ -20,6 +20,12 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     fi
 fi
 
+# A preexisting user without its dedicated group is a collision, not a fresh install.
+if getent passwd bigfoot >/dev/null && ! getent group bigfoot >/dev/null; then
+    echo 'bigfoot user exists without the dedicated bigfoot group' >&2
+    exit 1
+fi
+
 if ! getent group bigfoot >/dev/null; then
     groupadd --system bigfoot
 fi

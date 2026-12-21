@@ -29,6 +29,23 @@ case "${1:-}" in
         fi
         echo 'MISSING_TOOL_REFUSED'
         ;;
+    existing_user_no_group)
+        useradd --system --gid 65534 --home-dir /tmp --no-create-home \
+            --shell /bin/false bigfoot
+        before=$(getent passwd bigfoot)
+        if sh "$root/certificates/scripts/package-preinstall.sh"; then
+            echo 'accepted an existing user without its dedicated group' >&2
+            exit 1
+        fi
+        test "$(getent passwd bigfoot)" = "$before"
+        if getent group bigfoot >/dev/null; then
+            echo 'created a partial service group' >&2
+            exit 1
+        fi
+        test ! -e /etc/bigfoot-ca
+        test ! -e /var/lib/bigfoot-ca
+        echo 'EXISTING_USER_WITHOUT_GROUP_REFUSED'
+        ;;
     uid_alias|gid_alias|home_mismatch|supplementary_group|shell_mismatch)
         scenario=$1
         sh "$root/certificates/scripts/package-preinstall.sh"
@@ -124,7 +141,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        echo 'select normal, collision, missing_useradd, or an identity refusal scenario' >&2
+        echo 'select normal, collision, missing_useradd, existing_user_no_group, or an identity refusal scenario' >&2
         exit 2
         ;;
 esac
