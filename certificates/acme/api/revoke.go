@@ -215,7 +215,18 @@ func kemNameRevocationAuthorization(ctx context.Context, db acme.DB,
 	stored *acme.Certificate, certificate *x509.Certificate,
 	account *acme.Account, denied *acme.Error,
 ) *acme.Error {
-	if stored == nil {
+	if stored == nil || account == nil {
+		return denied
+	}
+	if stored.OrderID == "" || db == nil {
+		return acme.NewErrorISE("ACME issuance order is unavailable")
+	}
+	order, err := db.GetOrder(ctx, stored.OrderID)
+	if err != nil || order == nil || order.ID != stored.OrderID {
+		return acme.NewErrorISE("ACME issuance order is unavailable")
+	}
+	if order.AccountID == "" || order.AccountID != stored.AccountID ||
+		order.ProvisionerID == "" || order.ProvisionerID != account.ProvisionerID {
 		return denied
 	}
 	return nameRevocationAuthorization(ctx, db, certificate, account, denied)

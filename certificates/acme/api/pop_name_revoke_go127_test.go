@@ -8,7 +8,11 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,8 +22,40 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/smallstep/nosql"
 )
+
+func nameRevocationCertificate(t *testing.T, dns []string, ips []net.IP,
+	emails []string, uris []*url.URL,
+) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber:   big.NewInt(1),
+		NotBefore:      now.Add(-time.Hour),
+		NotAfter:       now.Add(time.Hour),
+		KeyUsage:       x509.KeyUsageDigitalSignature,
+		DNSNames:       dns,
+		IPAddresses:    ips,
+		EmailAddresses: emails,
+		URIs:           uris,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template,
+		key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certificate
+}
 
 func TestMLKEMNameRevocationAuthorizationRealStores(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
@@ -33,26 +69,45 @@ func TestMLKEMNameRevocationAuthorizationRealStores(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Set([]byte("acme_account_order_meta_v1"),
-				[]byte("complete"), []byte("v1")); err != nil {
+			initializeEmptyACMEOrdersV3Test(t, store, db)
+			ctx := context.Background()
+			issuerKey, err := jose.GenerateJWK("EC", "P-256", jose.ES256,
+				"sig", "", 0)
+			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := context.Background()
+			issuerPublic := issuerKey.Public()
+			issuer := &acme.Account{
+				Key: &issuerPublic, Status: acme.StatusValid,
+				ProvisionerID: "provisioner",
+			}
+			if err := db.CreateAccount(ctx, issuer); err != nil {
+				t.Fatal(err)
+			}
 			order := &acme.Order{
-				AccountID: "issuer", ProvisionerID: "provisioner",
-				Status:    acme.StatusValid,
-				ExpiresAt: time.Now().Add(time.Hour),
+				AccountID: issuer.ID, ProvisionerID: "provisioner",
+				Status:      acme.StatusPending,
+				ExpiresAt:   time.Now().Add(time.Hour),
+				Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 			}
 			if err := db.CreateOrder(ctx, order); err != nil {
 				t.Fatal(err)
 			}
-			certificate := &x509.Certificate{
-				DNSNames: []string{"example.test"},
+			certificate := nameRevocationCertificate(t,
+				[]string{"example.test"}, nil, nil, nil)
+			stored := &acme.Certificate{OrderID: order.ID, AccountID: issuer.ID}
+			otherKey, err := jose.GenerateJWK("EC", "P-256", jose.ES256,
+				"sig", "", 0)
+			if err != nil {
+				t.Fatal(err)
 			}
-			stored := &acme.Certificate{OrderID: order.ID, AccountID: "issuer"}
+			otherPublic := otherKey.Public()
 			account := &acme.Account{
-				ID: "other", Status: acme.StatusValid,
+				Key: &otherPublic, Status: acme.StatusValid,
 				ProvisionerID: "provisioner",
+			}
+			if err := db.CreateAccount(ctx, account); err != nil {
+				t.Fatal(err)
 			}
 			denied := acme.NewError(acme.ErrorUnauthorizedType,
 				"account is not authorized")
@@ -74,26 +129,27 @@ func TestMLKEMNameRevocationAuthorizationRealStores(t *testing.T) {
 				certificate, account, denied); got != nil {
 				t.Fatalf("authorized name was denied: %v", got)
 			}
-			certificate.DNSNames = append(certificate.DNSNames,
-				"second.example.test")
+			certificate = nameRevocationCertificate(t,
+				[]string{"example.test", "second.example.test"}, nil, nil, nil)
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != denied {
 				t.Fatal("partial name authorization was accepted")
 			}
-			certificate.DNSNames = certificate.DNSNames[:1]
-			certificate.EmailAddresses = []string{"person@example.test"}
+			certificate = nameRevocationCertificate(t,
+				[]string{"example.test"}, nil,
+				[]string{"person@example.test"}, nil)
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != denied {
 				t.Fatal("email SAN was silently ignored")
 			}
-			certificate.EmailAddresses = nil
-			certificate.URIs = []*url.URL{{Scheme: "spiffe", Host: "example.test"}}
+			certificate = nameRevocationCertificate(t,
+				[]string{"example.test"}, nil, nil,
+				[]*url.URL{{Scheme: "spiffe", Host: "example.test"}})
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != denied {
 				t.Fatal("URI SAN was silently ignored")
 			}
-			certificate.URIs = nil
-			certificate.DNSNames = nil
+			certificate = nameRevocationCertificate(t, nil, nil, nil, nil)
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != denied {
 				t.Fatal("certificate without names was accepted")
@@ -108,12 +164,14 @@ func TestMLKEMNameRevocationAuthorizationRealStores(t *testing.T) {
 			if err := db.CreateAuthorization(ctx, ipAuthz); err != nil {
 				t.Fatal(err)
 			}
-			certificate.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+			certificate = nameRevocationCertificate(t, nil,
+				[]net.IP{net.ParseIP("127.0.0.1")}, nil, nil)
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != nil {
 				t.Fatalf("valid IP authorization was denied: %v", got)
 			}
-			certificate.IPAddresses = nil
+			certificate = nameRevocationCertificate(t,
+				[]string{"example.test"}, nil, nil, nil)
 			wildcardAuthz := &acme.Authorization{
 				AccountID: account.ID,
 				Identifier: acme.Identifier{Type: acme.DNS,
@@ -124,24 +182,26 @@ func TestMLKEMNameRevocationAuthorizationRealStores(t *testing.T) {
 			if err := db.CreateAuthorization(ctx, wildcardAuthz); err != nil {
 				t.Fatal(err)
 			}
-			certificate.DNSNames = []string{"*.wild.example.test"}
+			certificate = nameRevocationCertificate(t,
+				[]string{"*.wild.example.test"}, nil, nil, nil)
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != nil {
 				t.Fatalf("valid wildcard authorization was denied: %v", got)
 			}
-			certificate.DNSNames = []string{"example.test"}
+			certificate = nameRevocationCertificate(t,
+				[]string{"example.test"}, nil, nil, nil)
 			stored.OrderID = "missing-order"
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got == nil || got == denied {
 				t.Fatal("missing issuance order did not produce a diagnostic refusal")
 			}
 			stored.OrderID = order.ID
-			stored.AccountID = "other"
+			stored.AccountID = account.ID
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != denied {
 				t.Fatal("order and certificate account mismatch was accepted")
 			}
-			stored.AccountID = "issuer"
+			stored.AccountID = issuer.ID
 			account.ProvisionerID = "foreign"
 			if got := kemNameRevocationAuthorization(ctx, db, stored,
 				certificate, account, denied); got != denied {

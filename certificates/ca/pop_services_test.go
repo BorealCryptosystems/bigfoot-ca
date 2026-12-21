@@ -22,6 +22,21 @@ import (
 	"github.com/smallstep/nosql"
 )
 
+func initializeEmptyACMEOrdersV3Test(t *testing.T, store nosql.DB,
+	database *acmeNoSQL.DB,
+) {
+	t.Helper()
+	roleTable := []byte("test_acme_authority_role")
+	if err := store.CreateTable(roleTable); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitializeEmptyOrdersV3(context.Background(),
+		acmeNoSQL.OrderV3Limits{}, roleTable, []byte("role"),
+		[]byte("test")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPoPStartupRecoveryFailureClosesAdmission(t *testing.T) {
 	store, err := nosql.New("bbolt", filepath.Join(t.TempDir(), "recovery.db"))
 	if err != nil {
@@ -32,10 +47,7 @@ func TestPoPStartupRecoveryFailureClosesAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Set([]byte("acme_account_order_meta_v1"),
-		[]byte("complete"), []byte("v1")); err != nil {
-		t.Fatal(err)
-	}
+	initializeEmptyACMEOrdersV3Test(t, store, database)
 	options := &config.ACMEPoPConfig{
 		MaxActiveOrders: 1, MaxActivePerAccount: 1,
 		MaxStoredOrderBytes: 32 << 10,
@@ -52,9 +64,23 @@ func TestPoPStartupRecoveryFailureClosesAdmission(t *testing.T) {
 	if _, err := database.BeginPoPFinalizer(context.Background(), "order"); err == nil {
 		t.Fatal("PoP admission remained open without its recovery worker")
 	}
+	accountPrivate, err := jose.GenerateJWK("EC", "P-256", jose.ES256,
+		"sig", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountPublic := accountPrivate.Public()
+	account := &acme.Account{
+		Key: &accountPublic, Status: acme.StatusValid,
+		ProvisionerID: "classic", ProvisionerName: "classic",
+	}
+	if err := database.CreateAccount(context.Background(), account); err != nil {
+		t.Fatal(err)
+	}
 	classic := &acme.Order{
-		AccountID: "classic", ProvisionerID: "classic",
+		AccountID: account.ID, ProvisionerID: "classic",
 		Status: acme.StatusPending, ExpiresAt: time.Now().Add(time.Hour),
+		Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "example.test"}},
 	}
 	if err := database.CreateOrder(context.Background(), classic); err != nil {
 		t.Fatalf("failed PoP startup blocked a classic order: %v", err)
@@ -141,10 +167,7 @@ func testPoPWorkerExpiresOrderWithoutClientAccess(t *testing.T,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Set([]byte("acme_account_order_meta_v1"),
-		[]byte("complete"), []byte("v1")); err != nil {
-		t.Fatal(err)
-	}
+	initializeEmptyACMEOrdersV3Test(t, store, database)
 	worker, err := startPoPServices(context.Background(), database,
 		&config.ACMEPoPConfig{
 			MaxActiveOrders: 1, MaxActivePerAccount: 1,
@@ -163,8 +186,9 @@ func testPoPWorkerExpiresOrderWithoutClientAccess(t *testing.T,
 	if err != nil {
 		t.Fatal(err)
 	}
+	accountPublic := accountKey.Public()
 	account := &acme.Account{
-		Key: accountKey, Status: acme.StatusValid,
+		Key: &accountPublic, Status: acme.StatusValid,
 		ProvisionerID: "provisioner", ProvisionerName: "provisioner",
 	}
 	if err := database.CreateAccount(context.Background(), account); err != nil {
