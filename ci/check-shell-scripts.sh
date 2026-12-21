@@ -14,7 +14,8 @@ while IFS= read -r -d '' file; do
             ;;
     esac
 
-    if LC_ALL=C grep -q $'\r' "$file"; then
+    if LC_ALL=C od -An -v -tx1 "$file" |
+        grep -E '(^|[[:space:]])0d([[:space:]]|$)' >/dev/null; then
         printf 'CR byte in Linux build file: %s\n' "$file" >&2
         failed=1
     fi
