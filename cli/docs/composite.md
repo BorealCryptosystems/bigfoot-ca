@@ -28,10 +28,10 @@ For an online CA, create an OTT with `bigfoot ca token`, then issue with
 `bigfoot ca certificate --token=<OTT> --kty=id-MLDSA44-Ed25519-SHA512
 --password-file=<file> <subject> <certificate.pem> <key.pem>`.
 `--ca-url` selects the CA when it is not in the current context. `--root`
-selects the trusted *service TLS* root; when the current Step path contains
+selects the trusted *service TLS* root; when the current Bigfoot path contains
 `certs/service_tls.crt`, the CLI selects it automatically. `--ca-root` selects
 the trusted *composite signing* root; its default is the root in the current
-Step path. These roots serve different trust decisions.
+Bigfoot path. These roots serve different trust decisions.
 
 `bigfoot certificate create --csr --kty=id-MLDSA44-Ed25519-SHA512
 --password-file=<file> <subject> <request.csr> <key.pem>` creates a signed
@@ -136,7 +136,7 @@ signing root, update it to use `--root` for service TLS and `--ca-root` for
 composite signing. A pre-composite `step` binary cannot parse these RFC 10073
 certificates through its standard X.509 path.
 
-Key and certificate output uses the direct file writes of the Step commands.
+Key and certificate output uses the direct file writes of the Bigfoot commands.
 An interruption between writes can leave a rekeyed pair incomplete; inspect
 and verify both files before using them. The CLI creates no persistent backup
 or secret copy for this operation.

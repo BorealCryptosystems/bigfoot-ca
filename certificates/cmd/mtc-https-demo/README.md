@@ -11,7 +11,7 @@ Selection does not change the certificate body, reissue the certificate or
 restart the server. The relying party must verify the MTC proof and its own
 trust state; the TLS extension is only a selection signal.
 
-Build from `certificates` with Go 1.27 or newer:
+Build from `certificates` with Go 1.27.5 or a newer qualified toolchain:
 
 ```sh
 go build -o mtc-https-demo ./cmd/mtc-https-demo

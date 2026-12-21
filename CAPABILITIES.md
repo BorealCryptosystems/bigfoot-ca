@@ -159,7 +159,7 @@ from ML-DSA to a classical profile is outside this statement and is not
 qualified here. The refusal message for a classical certificate can report a
 serial mismatch even when the serial is correct. Plan a separately qualified
 revocation procedure before changing profiles.
-Go 1.27 is the minimum supported toolchain. Other KMS and CAS
+Go 1.27.5 is the minimum supported toolchain. Other KMS and CAS
 providers are not qualified for ML-DSA issuance. The exact RFC 10073 profile
 names `id-MLDSA44-Ed25519-SHA512`, `id-MLDSA65-ECDSA-P256-SHA512`, and
 `id-MLDSA87-ECDSA-P384-SHA512` select the local composite X.509 CA path

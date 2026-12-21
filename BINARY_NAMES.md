@@ -1,6 +1,7 @@
 # Executable names
 
-The Bigfoot CA source modules build two applications:
+The Bigfoot CA source modules build the CA, CLI and offline maintenance
+commands. The primary public executables are:
 
 | Source package | Executable | Package name |
 | --- | --- | --- |
@@ -16,7 +17,8 @@ The Docker image installs the bundled KMS helper as `bigfoot-kms-plugin`,
 and the CLI searches for plugin executables with the `bigfoot-` prefix.
 
 The default profile directory is `~/.bigfoot`, selected by `BIGFOOTPATH`.
-The packaged service uses `/etc/bigfoot-ca` and the `bigfoot` system account.
+The sample systemd unit uses `/etc/bigfoot-ca` and the `bigfoot` system account;
+the Linux packages do not install or activate that unit or create the account.
 The command does not discover or migrate the upstream `~/.step` or
 `/etc/step-ca` data. Keep the two products' data in separate directories.
 

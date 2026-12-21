@@ -19,7 +19,7 @@ routes `/acme` and `/2.0/acme` are on `acmeAddress`. A request with a
 `Host` outside the configured public ACME origin is refused. Proxies must
 preserve the public Host header. With a database, ACME route patterns remain
 installed so an administrator can add a provisioner later; an absent
-provisioner returns 404 and exposes no directory. `step ca init` requires `--acme-address` and
+provisioner returns 404 and exposes no directory. `bigfoot ca init` requires `--acme-address` and
 `--acme-public-url` (or their interactive answers); `--with-ca-url` still
 describes the API URL in `defaults.json`. Existing `ca.json` and Helm values
 need the two new ACME fields before this version starts. Helm deployments
