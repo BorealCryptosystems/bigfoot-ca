@@ -1,0 +1,16 @@
+# Modèle de menace R3 — fixtures d'ordre ACME V3
+
+Date : 21 décembre 2026. Candidat de référence `a015bbfceafd5f2de6d2b54f2cf2405f23a8365a`. Périmètre : `certificates/acme/order_test.go`, groupes `TestOrder_UpdateStatus` et `TestOrder_Finalize`, tests seulement. Aucun code productif, contrat public, paquet ou campagne globale n'est modifié par ce correctif. Résultat attendu : assertions encore applicables atteintes sous les invariants V3, refus fail-closed des magasins sans V3, et maintien du positif sur un vrai Authority+magasin V3 couvert dans les tests d'intégration. Contrôles ciblés Windows et WSL Linux avant livraison.
+
+## Méthode et frontière
+
+STRIDE et OWASP sont appliqués à la frontière entre ordre/autorisation/CSR contrôlés par le client, la décision temporelle et la transaction du magasin ACME. Actifs : état prêt/valide de l'autorisation, liaison compte–provisioner–ordre, identité CSR, intention de signature exclusive, certificat publié et intégrité du verdict. L'attaquant peut fournir une autorisation expirée, des identifiants ou CSR incohérents, et rejouer une finalisation ; les fixtures peuvent être obsolètes et retourner une date zéro ou un magasin mock sans contrat V3. Sources : `acme/order.go`, `authorization.go`, `decision_clock.go`, `db.go`, `order_test.go`, `db/nosql/order_profile_go127_test.go`, `db/nosql/order_composite_v3_go127_test.go`, JSONL Windows et Linux du candidat a015.
+
+| Menace | Invariant / contrôle | Preuve attendue |
+| --- | --- | --- |
+| S/T : une autorisation expirée valide un ordre | `Authorization.UpdateStatus` revalide `ExpiresAt`, même si `StatusValid` ; fixtures nominales fixent une échéance future, cas expiré reste refusé | Test UpdateStatus prêt et négatifs expirés |
+| T/R : un mock ancien simule une émission sans réservation V3 | Aucun succès finalisé n'est affirmé sur `MockDB` hors V3 ; le refus de magasin sans stratégie reste explicite | Test refus V3 et tests vrais Authority+DB pour succès |
+| S/T : CSR, Wire ID, permanent identifier ou empreinte incohérents | Les préchecks applicables restent atteignables avec autorisation non expirée et gardent leurs erreurs exactes ; ne pas remplacer ces erreurs par un refus d'ordre expiré | Négatifs ciblés de `TestOrder_Finalize` ou tests dédiés existants vérifiés |
+| E/T : publication sans compte lié ou erreur de signer ignorée | Le vrai chemin V3 impose compte actif, réservation, signer préparé et écriture avant publication ; les anciens doubles `CreateCertificate`/`UpdateOrder` ne prétendent plus tester cela | Positifs V3 réels existants et refus sur legacy, limites explicites pour scénarios non rejoués |
+
+Tout changement de fixture doit être minimal et conserver les cas qui sont encore valides. Un test qui ne peut plus atteindre son assertion ne reçoit pas un PASS artificiel : sa couverture est déplacée à un test de la couche actuelle ou déclarée ouverte. Données synthétiques uniquement, aucune clé/DSN réelle. La campagne globale de référence a015 demeure FAIL historique ; un test ciblé réparé n'est pas un succès global sur le candidat. Risques résiduels : tous les modes SQL/externe ne sont pas couverts par les tests bbolt, et les anciens tests de signature mock ne prouvent plus la transaction V3. Aucune acceptation de risque résiduel par l'agent.
