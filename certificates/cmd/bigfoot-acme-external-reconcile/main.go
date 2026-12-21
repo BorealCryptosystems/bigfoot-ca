@@ -19,7 +19,11 @@ import (
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
+
+var Version = "N/A"
+var BuildTime = "N/A"
 
 type singleValue struct {
 	value string
@@ -118,6 +122,15 @@ func run(ctx context.Context, args []string) error {
 }
 
 func main() {
+	if handled, err := maintenancecli.PrintInfo(os.Args[1:], "bigfoot-acme-external-reconcile",
+		Version, BuildTime,
+		"Usage: bigfoot-acme-external-reconcile --config CA.json --order-id ID --offline-confirmed", os.Stdout); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(),
 		os.Interrupt, syscall.SIGTERM)
 	defer stop()

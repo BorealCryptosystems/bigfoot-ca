@@ -21,6 +21,61 @@ builds:
     binary: bigfoot-ca
     ldflags:
       - -w -X main.Version={{.Version}} -X main.BuildTime={{.Date}}
+  - id: bigfoot-sql-init
+    env:
+      - CGO_ENABLED=1
+    targets:
+      - linux_amd64
+    flags:
+      - -trimpath
+    main: ./cmd/bigfoot-sql-init
+    binary: bigfoot-sql-init
+    ldflags:
+      - -w -X main.Version={{.Version}} -X main.BuildTime={{.Date}}
+  - id: bigfoot-acme-orders-v3-index
+    env:
+      - CGO_ENABLED=1
+    targets:
+      - linux_amd64
+    flags:
+      - -trimpath
+    main: ./cmd/bigfoot-acme-orders-v3-index
+    binary: bigfoot-acme-orders-v3-index
+    ldflags:
+      - -w -X main.Version={{.Version}} -X main.BuildTime={{.Date}}
+  - id: bigfoot-acme-slh-index
+    env:
+      - CGO_ENABLED=1
+    targets:
+      - linux_amd64
+    flags:
+      - -trimpath
+    main: ./cmd/bigfoot-acme-slh-index
+    binary: bigfoot-acme-slh-index
+    ldflags:
+      - -w -X main.Version={{.Version}} -X main.BuildTime={{.Date}}
+  - id: bigfoot-acme-external-reconcile
+    env:
+      - CGO_ENABLED=1
+    targets:
+      - linux_amd64
+    flags:
+      - -trimpath
+    main: ./cmd/bigfoot-acme-external-reconcile
+    binary: bigfoot-acme-external-reconcile
+    ldflags:
+      - -w -X main.Version={{.Version}} -X main.BuildTime={{.Date}}
+  - id: bigfoot-pop-repair
+    env:
+      - CGO_ENABLED=1
+    targets:
+      - linux_amd64
+    flags:
+      - -trimpath
+    main: ./cmd/bigfoot-pop-repair
+    binary: bigfoot-pop-repair
+    ldflags:
+      - -w -X main.Version={{.Version}} -X main.BuildTime={{.Date}}
 
 archives:
   -
@@ -48,6 +103,11 @@ nfpms:
     id: packages
     ids:
       - bigfoot-ca
+      - bigfoot-sql-init
+      - bigfoot-acme-orders-v3-index
+      - bigfoot-acme-slh-index
+      - bigfoot-acme-external-reconcile
+      - bigfoot-pop-repair
     package_name: bigfoot-ca
     release: "1"
     file_name_template: >-

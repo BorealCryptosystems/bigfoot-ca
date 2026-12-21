@@ -25,7 +25,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
+
+var Version = "N/A"
+var BuildTime = "N/A"
 
 const maxIndexDBConfigBytes = 1 << 20
 const maxIndexWriterPrincipals = 1024
@@ -219,6 +223,15 @@ func parseMaintenanceDB(raw []byte) (db.Config, error) {
 }
 
 func main() {
+	if handled, err := maintenancecli.PrintInfo(os.Args[1:], "bigfoot-acme-orders-v3-index",
+		Version, BuildTime,
+		"Usage: bigfoot-acme-orders-v3-index --config CA.json --offline-confirmed [--repair] [--maintenance-db-config DB.json --maintenance-principal NAME --writer-principal NAME ...]", os.Stdout); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(),
 		os.Interrupt, syscall.SIGTERM)
 	defer stop()

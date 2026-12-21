@@ -22,7 +22,11 @@ import (
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
+
+var Version = "N/A"
+var BuildTime = "N/A"
 
 type initOptions struct {
 	configPath       string
@@ -322,6 +326,15 @@ func run(args []string) error {
 }
 
 func main() {
+	if handled, err := maintenancecli.PrintInfo(os.Args[1:], "bigfoot-sql-init",
+		Version, BuildTime,
+		"Usage: bigfoot-sql-init --config CA.json --init-db-config DB.json --store STORE [--inspect-target | --inspect-domain-id | --offline-confirmed --init-principal NAME --service-principal NAME --expected-target-sha256 SHA256]", os.Stdout); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	if err := runWithOutput(ctx, os.Args[1:], os.Stdout); err != nil {

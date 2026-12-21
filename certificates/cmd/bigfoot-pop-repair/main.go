@@ -29,10 +29,14 @@ import (
 	cas "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	_ "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/poprepair"
 	_ "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/smallstep/nosql"
 )
+
+var Version = "N/A"
+var BuildTime = "N/A"
 
 type options struct {
 	configPath   string
@@ -66,6 +70,15 @@ func parseOptions(args []string) (options, error) {
 }
 
 func main() {
+	if handled, err := maintenancecli.PrintInfo(os.Args[1:], "bigfoot-pop-repair",
+		Version, BuildTime,
+		"Usage: bigfoot-pop-repair --config CA.json --order ID --backup DIR --report FILE --operator NAME [--password-file FILE] (interactive terminal required for repair)", os.Stdout); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprintln(os.Stderr, "an interactive terminal is required")
 		os.Exit(2)
