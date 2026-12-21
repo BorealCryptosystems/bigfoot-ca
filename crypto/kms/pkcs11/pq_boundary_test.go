@@ -324,7 +324,7 @@ func TestPQCryptokiBoundaryLifecycle(t *testing.T) {
 		operationTimeout: time.Minute,
 		openModule:       func(string) pqCryptoki { return token },
 	}
-	manager := &PKCS11{pq: backend}
+	manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 	request := &apiv1.CreateKeyRequest{
 		Name: "pkcs11:id=01;object=issuer", SignatureAlgorithm: apiv1.MLDSA44,
 	}
@@ -393,7 +393,7 @@ func TestEd25519CryptokiBoundary(t *testing.T) {
 		tokenLabel: "lab", operationTimeout: time.Minute,
 		openModule: func(string) pqCryptoki { return token },
 	}
-	manager := &PKCS11{pq: backend}
+	manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 	request := &apiv1.CreateKeyRequest{
 		Name: "pkcs11:id=03;object=ed25519", SignatureAlgorithm: apiv1.PureEd25519,
 	}
@@ -436,7 +436,7 @@ func TestPQCryptokiBoundaryProfiles(t *testing.T) {
 				operationTimeout: time.Minute,
 				openModule:       func(string) pqCryptoki { return token },
 			}
-			manager := &PKCS11{pq: backend}
+			manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 			keyName := "pkcs11:id=03;object=profile-key"
 			response, err := manager.CreateKey(&apiv1.CreateKeyRequest{
 				Name: keyName, SignatureProfile: name,
@@ -467,7 +467,7 @@ func TestPQCryptokiBoundaryCloseFailureLeavesKeyVisible(t *testing.T) {
 		tokenLabel: "lab", operationTimeout: time.Minute,
 		openModule: func(string) pqCryptoki { return token },
 	}
-	manager := &PKCS11{pq: backend}
+	manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 	response, err := manager.CreateKey(&apiv1.CreateKeyRequest{
 		Name: "pkcs11:id=04;object=issuer", SignatureProfile: "ML-DSA-44",
 	})
@@ -500,11 +500,11 @@ func TestPQCryptokiBoundaryClassicalKeyCannotReusePQIdentity(t *testing.T) {
 			operationTimeout: time.Minute,
 			openModule:       func(string) pqCryptoki { return token },
 		}
-		manager := &PKCS11{pq: backend}
+		manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 		response, err := manager.CreateKey(&apiv1.CreateKeyRequest{
 			Name: "pkcs11:id=01;object=issuer", SignatureAlgorithm: apiv1.ECDSAWithSHA256,
 		})
-		if err == nil || response != nil {
+		if err == nil || response != nil || !strings.Contains(err.Error(), "already exists") {
 			t.Fatalf("classical key reused PQ identity attribute %d: %v", attribute, err)
 		}
 		backend.close()
@@ -524,7 +524,7 @@ func TestPQCryptokiBoundaryTimeoutQuarantinesAndBoundsCalls(t *testing.T) {
 		tokenLabel: "lab", operationTimeout: time.Minute,
 		openModule: func(string) pqCryptoki { return token },
 	}
-	manager := &PKCS11{pq: backend}
+	manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 	response, err := manager.CreateKey(&apiv1.CreateKeyRequest{
 		Name: "pkcs11:id=05;object=issuer", SignatureProfile: "ML-DSA-44",
 	})
@@ -893,7 +893,7 @@ func TestPQCryptokiBoundaryGenerationRefusals(t *testing.T) {
 				openModule:       func(string) pqCryptoki { return token },
 			}
 			testcase.prepare(token, backend)
-			manager := &PKCS11{pq: backend}
+			manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 			response, err := manager.CreateKey(&apiv1.CreateKeyRequest{
 				Name: "pkcs11:id=01;object=issuer", SignatureAlgorithm: apiv1.MLDSA44,
 			})
@@ -948,7 +948,7 @@ func TestPQCryptokiBoundaryReopenAndSignRefusals(t *testing.T) {
 				operationTimeout: time.Minute,
 				openModule:       func(string) pqCryptoki { return token },
 			}
-			manager := &PKCS11{pq: backend}
+			manager := &PKCS11{p11: &closeRecordingP11{}, pq: backend}
 			response, err := manager.CreateKey(&apiv1.CreateKeyRequest{
 				Name: "pkcs11:id=01;object=issuer", SignatureAlgorithm: apiv1.MLDSA44,
 			})
