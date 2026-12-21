@@ -123,6 +123,16 @@ After restoration, validate the configured and durable authority role, ACME sche
 
 For `bigfoot-pop-repair`, `--config`, `--backup`, `--report`, and optional `--password-file` may be relative to the process working directory; they are resolved before file checks. The CA configuration and password file must be private, regular files under the same Linux UID or Windows owner/DACL rules above. The local CA database and the new backup and report must be placed directly under existing private directories owned by the operator; linked parents, shared parents, and existing output names are refused. The tool creates a fresh backup, diagnoses one order, requires an interactive confirmation digest, and writes an intent and outcome report. Inspect both backup and report after any error before retrying. Prepare private database and output directories before use. For offline local-store mutations, every ancestor must be controlled by the operator so no local actor can rename it, and all writers must be stopped. The maintainer accepted the remaining path-substitution risk for release 0.3.0 only under these conditions; the tool does not prove that its backend opened the previously checked store handle. Do not run the mutation if these conditions cannot be established.
 
+## Optional external management services
+
+The onboarding, API-token and team-bootstrap commands contact an
+external management service only when the operator supplies its HTTPS URL.
+Use a service approved for the deployment. Onboarding sends its token in the
+URL path; the service and its proxies may record that path. Run onboarding
+only when their logs protect the token, and handle any exposed token through
+the service's credential response procedure. The package does not configure
+or qualify an external management service.
+
 ## Migration from Smallstep
 
 Bigfoot binaries are `bigfoot-ca` and `bigfoot`, not `step-ca` and `step`. Their default profile directory and environment variables changed, and the package does not discover or migrate `~/.step` or `/etc/step-ca`. Keep old and new CA data separate. Review provisioner policies and admin subjects, listener URLs, key providers, schema and clients before attempting an explicit migration. In particular, no automatic migration of existing SQL authority roles, ACME v3 state or MTC stores is offered. The [executable naming guide](BINARY_NAMES.md) identifies retained wire identifiers and the compatibility limits.

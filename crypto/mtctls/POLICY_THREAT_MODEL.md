@@ -1,4 +1,4 @@
-# TLS policy threat model, revision 2
+# TLS policy threat model, revision 3
 
 Scope: the Go 1.27.5 `tlskex` and `tlsauth` policy backport in `mtctls`,
 including ECH KEM selection, certificate-chain filtering, session resumption,
@@ -26,9 +26,14 @@ The bounded corpus covers each policy state relevant to these paths, one
 classical and one permitted KEM, a malformed ECH config, allowed and forbidden
 certificate paths, TLS 1.2 and 1.3 session decisions, and repeated MTC
 handshakes. It is not exhaustive fuzzing or third-party interoperability.
-The upstream TLS 1.3 PSK tradeoff after a policy change and the CPU cost of
-additional default key shares remain open for measurement and human admission;
-this model does not accept them.
+The TLS 1.3 PSK tradeoff after a policy change applies when a generic caller
+enables session tickets and retains a ticket key across that change. The
+shipped MTC HTTPS service sets `SessionTicketsDisabled: true`, and the CA's
+ordinary HTTPS listener uses Go's `crypto/tls` rather than this fork. No
+resumption of an MTC trust-anchor handshake is claimed or accepted. A future
+consumer that enables tickets must assess that separate deployment. The CPU
+cost of additional default key shares still needs measurement on the shipped
+paths before release admission; this model does not accept an unmeasured cost.
 
 Revision 2 adds the active cached-authentication boundary: after a ticket is
 issued, the policy may change while roots and server identity remain trusted.
@@ -36,3 +41,7 @@ The client must reject a cached server chain that is now forbidden, and an
 mTLS server must reject a cached client chain that is now forbidden. Test both
 with actual tickets, real certificates and `DidResume`, and use allowed-chain
 controls to distinguish policy refusal from a broken cache or trust store.
+
+Revision 3 narrows the product exposure of the generic TLS 1.3 PSK tradeoff
+after checking the shipped MTC service configuration and the CA listener's TLS
+implementation. It changes no handshake code or test verdict.
