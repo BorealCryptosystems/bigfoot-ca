@@ -1,8 +1,28 @@
 # mtctls
 
-`mtctls` is a local fork of Go 1.27.4 `crypto/tls` for TLS 1.3 trust anchor
+`mtctls` is a local fork of Go 1.27.4 `crypto/tls`, with selected Go 1.27.5
+key exchange and authentication policy changes, for TLS 1.3 trust anchor
 identifier negotiation. It lives in the Bigfoot CA `crypto` module and uses
 the draft `trust_anchors` wire format. It adds no uTLS fingerprinting API.
+
+The default TLS 1.3 ClientHello offers `X25519MLKEM768` and a P-384 key
+share. `GODEBUG=tlsdemote256ecc=0` restores the earlier X25519 fallback and
+classical curve order. The inherited `tlsmlkem=0` and `tlssecpmlkem=0` settings
+disable the corresponding default hybrid groups. `GODEBUG=tlskex=no256ecc`
+disallows standalone X25519 and P-256 exchanges; `tlskex=pq` requires a
+post-quantum exchange and TLS 1.3. `GODEBUG=tlsauth=no256ecc` rejects P-256 and
+Ed25519 certificate keys; `tlsauth=pq` requires ML-DSA authentication and TLS
+1.3. The authentication policy applies to the verified chain and session
+resumption. Invalid `tlskex` or `tlsauth` values stop initialization. These
+settings are read at process startup. Test compatibility with clients and
+measure the handshake cost in the intended deployment before enabling a
+stricter policy.
+
+For generic TLS 1.3 resumption, the fresh key exchange follows `tlskex`, but
+the resumption PSK still depends on the original exchange. Trust anchor
+negotiation suppresses session tickets, so those handshakes cannot resume by
+ticket. `mtctls` follows the upstream policy here; it does not
+claim that changing `tlskex` retroactively strengthens existing tickets.
 
 `Config.RequestedTrustAnchorIDs` advertises anchor identifiers in
 ClientHello. `Config.RequestedClientTrustAnchorIDs` advertises them in

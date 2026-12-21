@@ -61,7 +61,14 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
 
 	supportedVersions := config.supportedVersions(roleClient, c.quic != nil)
 	if len(supportedVersions) == 0 {
-		return nil, nil, nil, errors.New("tls: no supported versions satisfy MinVersion and MaxVersion")
+		const message = "tls: no supported versions satisfy MinVersion and MaxVersion"
+		if kexPolicy == "pq" {
+			return nil, nil, nil, &policyError{setting: "tlskex", value: kexPolicy, msg: message, tls13: true}
+		}
+		if authPolicy == "pq" {
+			return nil, nil, nil, &policyError{setting: "tlsauth", value: authPolicy, msg: message, tls13: true}
+		}
+		return nil, nil, nil, errors.New(message)
 	}
 	// Since supportedVersions is sorted in descending order, the first element
 	// is the maximum version and the last element is the minimum version.
@@ -216,7 +223,7 @@ func (c *Config) clientKeyShares(curves []CurveID) (map[CurveID]*keySharePrivate
 	}
 	groups := curves[:1]
 	p384Fallback := len(c.CurvePreferences) == 0 && curves[0] == X25519MLKEM768 &&
-		slices.Contains(curves, CurveP384)
+		slices.Contains(curves, CurveP384) && tlsdemote256ecc.Value() != "0"
 	if p384Fallback {
 		groups = []CurveID{X25519MLKEM768, CurveP384}
 	}
@@ -425,7 +432,10 @@ func (c *Conn) loadSession(hello *clientHelloMsg) (
 	if !ok || cs == nil {
 		return nil, nil, nil, nil
 	}
-	session = cs.session
+	session = authPolicySession(cs.session)
+	if session == nil {
+		return nil, nil, nil, nil
+	}
 
 	// Check that version used for the previous session is still valid.
 	versOk := false
@@ -464,6 +474,10 @@ func (c *Conn) loadSession(hello *clientHelloMsg) (
 			c.config.ClientSessionCache.Put(cacheKey, nil)
 			return nil, nil, nil, nil
 		}
+	}
+
+	if !kexPolicyAllowsSession(session.version, session.curveID) {
+		return nil, nil, nil, nil
 	}
 
 	if session.version != VersionTLS13 {
@@ -863,6 +877,10 @@ func (hs *clientHandshakeState) doFullHandshake() error {
 				return err
 			}
 		} else {
+			if !authPolicyAllowsPublicKey(key.Public()) {
+				c.sendAlert(alertHandshakeFailure)
+				return &policyError{setting: "tlsauth", value: authPolicy, msg: "tls: certificate"}
+			}
 			sigType, sigHash, err := legacyTypeAndHashFromPublicKey(key.Public())
 			if err != nil {
 				c.sendAlert(alertIllegalParameter)
@@ -1181,7 +1199,7 @@ func (c *Conn) verifyServerCertificate(certificates [][]byte) error {
 				return &CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
 			}
 
-			c.verifiedChains, err = fipsAllowedChains(chains)
+			c.verifiedChains, err = allowedChains(chains)
 			if err != nil {
 				c.sendAlert(alertBadCertificate)
 				return &CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
@@ -1204,11 +1222,17 @@ func (c *Conn) verifyServerCertificate(certificates [][]byte) error {
 			return &CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
 		}
 
-		c.verifiedChains, err = fipsAllowedChains(chains)
+		c.verifiedChains, err = allowedChains(chains)
 		if err != nil {
 			c.sendAlert(alertBadCertificate)
 			return &CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
 		}
+	}
+
+	if !authPolicyAllowsPublicKey(certs[0].PublicKey) {
+		c.sendAlert(alertBadCertificate)
+		err := &policyError{setting: "tlsauth", value: authPolicy, msg: "server's certificate"}
+		return &CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
 	}
 
 	switch certs[0].PublicKey.(type) {

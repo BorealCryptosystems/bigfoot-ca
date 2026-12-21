@@ -5,6 +5,7 @@
 package tls
 
 import (
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtctls/internal/godebug"
 	"slices"
 	_ "unsafe" // for linkname
 )
@@ -12,15 +13,19 @@ import (
 // Defaults are collected in this file to allow distributions to more easily patch
 // them to apply local policies.
 
+var tlsmlkem = godebug.New("tlsmlkem")
+var tlssecpmlkem = godebug.New("tlssecpmlkem")
+var tlsdemote256ecc = godebug.New("tlsdemote256ecc")
+
 // defaultCurveEnabled returns whether the key exchange c is enabled by default.
 func defaultCurveEnabled(c CurveID) bool {
 	switch c {
 	case X25519, CurveP256, CurveP384, CurveP521:
 		return true
 	case X25519MLKEM768:
-		return true // [uTLS] TLS GODEBUG switches are not supported.
+		return tlsmlkem.Value() != "0"
 	case SecP256r1MLKEM768, SecP384r1MLKEM1024:
-		return true // [uTLS] TLS GODEBUG switches are not supported.
+		return tlsmlkem.Value() != "0" && tlssecpmlkem.Value() != "0"
 	default:
 		return false
 	}
@@ -29,10 +34,13 @@ func defaultCurveEnabled(c CurveID) bool {
 // curvePreferenceOrder is the preference order of key exchanges. It must
 // include every supported key exchange.
 func curvePreferenceOrder() []CurveID {
-	return []CurveID{
-		X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024,
-		CurveP384, CurveP521, X25519, CurveP256,
+	classical := []CurveID{CurveP384, CurveP521, X25519, CurveP256}
+	if tlsdemote256ecc.Value() == "0" {
+		classical = []CurveID{X25519, CurveP256, CurveP384, CurveP521}
 	}
+	return slices.Concat([]CurveID{
+		X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024,
+	}, classical)
 }
 
 // defaultSupportedSignatureAlgorithms returns the signature and hash algorithms that

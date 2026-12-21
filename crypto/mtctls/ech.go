@@ -166,6 +166,9 @@ func pickECHConfig(list []echConfig) (*echConfig, hpke.PublicKey, hpke.KDF, hpke
 		if unsupportedExt {
 			continue
 		}
+		if !kexPolicyAllowsKEM(ec.KemID) {
+			continue
+		}
 		kem, err := hpke.NewKEM(ec.KemID)
 		if err != nil {
 			continue
@@ -593,6 +596,9 @@ func (c *Conn) processECHClientHello(outer *clientHelloMsg, echKeys []EncryptedC
 		if skip {
 			continue
 		}
+		if !kexPolicyAllowsKEM(config.KemID) {
+			continue
+		}
 		kem, err := hpke.NewKEM(config.KemID)
 		if err != nil {
 			c.sendAlert(alertInternalError)
@@ -657,6 +663,12 @@ func buildRetryConfigList(keys []EncryptedClientHelloKey) ([]byte, error) {
 		for _, c := range keys {
 			if !c.SendAsRetry {
 				continue
+			}
+			if kexPolicy != "all" {
+				skip, config, err := parseECHConfig(c.Config)
+				if err != nil || (!skip && !kexPolicyAllowsKEM(config.KemID)) {
+					continue
+				}
 			}
 			atLeastOneRetryConfig = true
 			b.AddBytes(c.Config)
