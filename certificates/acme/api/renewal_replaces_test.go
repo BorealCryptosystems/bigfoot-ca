@@ -16,7 +16,11 @@ import (
 func TestValidateReplacement(t *testing.T) {
 	prov := newACMEProv(t)
 	account := &acme.Account{ID: "account"}
-	leaf := &x509.Certificate{AuthorityKeyId: []byte{1, 2, 3}, SerialNumber: big.NewInt(128)}
+	leaf := &x509.Certificate{
+		AuthorityKeyId: []byte{1, 2, 3},
+		SerialNumber:   big.NewInt(128),
+		DNSNames:      []string{"example.test"},
+	}
 	identifier, err := acme.ARIIdentifier(leaf)
 	if err != nil {
 		t.Fatal(err)

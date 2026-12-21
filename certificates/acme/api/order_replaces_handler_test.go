@@ -44,6 +44,7 @@ func TestNewOrderUsesAtomicReplacementStore(t *testing.T) {
 	leaf := &x509.Certificate{
 		AuthorityKeyId: []byte{1, 2, 3}, SerialNumber: big.NewInt(128),
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		DNSNames: []string{"example.test"},
 	}
 	identifier, err := acme.ARIIdentifier(leaf)
 	if err != nil {
