@@ -48,5 +48,8 @@ jobs:
       - name: Check Linux shell scripts
         if: runner.os == 'Linux'
         run: ./ci/check-shell-scripts.sh
+      - name: Check TLS source provenance
+        working-directory: crypto
+        run: go test ./mtctls -run '^TestProvenanceManifest' -count=1
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"
