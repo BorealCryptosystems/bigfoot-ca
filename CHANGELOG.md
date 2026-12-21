@@ -1,0 +1,52 @@
+# Bigfoot CA changelog
+
+This is the changelog for the Bigfoot CA repository as a product. It does not assign a public release version or date to an unapproved candidate. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
+
+## Unreleased — first public distribution candidate
+
+The items below describe source capabilities and packaging configured in this repository. Availability depends on the selected build, authority profile, provider and durable schema. The [capability matrix](CAPABILITIES.md) records those conditions; inclusion here is not a claim of final-artifact qualification, universal interoperability or production certification.
+
+### Cryptography and certificate management
+
+- Added ML-DSA-44, ML-DSA-65 and ML-DSA-87 issuer and subject workflows, including local hierarchy, certificate, CSR and CRL operations where the selected profile permits them.
+- Added the 12 SLH-DSA SHA2/SHAKE parameter sets in both Pure and Hash forms, for 24 X.509 signature profiles. Larger key, signature and certificate sizes have separate limits and storage checks.
+- Added ML-KEM subject-key certificates and an experimental ACME proof-of-possession route. Subject-key support, issuer signature strength and TLS key exchange are separate properties.
+- Added the selected composite ML-DSA/traditional X.509 profiles, with both signature components required. Added post-quantum JOSE and selected composite SSH host/user certificate workflows. Exact algorithm/provider availability remains profile-specific.
+- Retained conventional RSA, ECDSA, Ed25519, X.509 issuance, lifecycle, SSH and command-line operations from the Smallstep foundation, subject to Bigfoot regression qualification.
+
+### ACME, ARI and lifecycle
+
+- Extended ACME order handling for advertised certificate profiles, ML-KEM proof of possession, SLH-DSA and MTC-specific flows. The conventional ACME route and default profile remain distinct from these extensions.
+- Added durable account/order indexes, bounded processing and recovery states for the v3 order schema, and offline tools for index audit and selected reconciliation. Repairs require the authority to be offline and do not substitute for a verified backup.
+- Preserved and extended renewal information (ARI), EAB and CAA-related flows where configured. Client and server behavior must be tested against the exact profile and build; source presence alone does not qualify a third-party ACME client.
+- Added explicit refusals for incompatible issuer, account, authorization, order and stored-state combinations rather than silently selecting a weaker profile.
+
+### Merkle Tree Certificates, TLS and SSH
+
+- Added experimental standalone and landmark-relative Merkle Tree Certificate roles with log, mirror, cosignature, checkpoint, revocation and continuity components. Their draft specifications and operational trust boundaries remain experimental.
+- Added hybrid TLS 1.3 key-establishment groups and TLS trust/recovery controls, subject to client negotiation, policy and the exact Go build. A hybrid group does not make an unrelated certificate chain post-quantum.
+- Added selected composite SSH certificate and SSH proof-of-possession renewal/rekey paths while preserving conventional SSH certificate functions for supported clients.
+
+### HSM, KMS and storage
+
+- Added conditional PKCS#11 use for selected classical, ML-DSA, SLH-DSA and composite keys. Requested mechanisms, token attributes, module identity and key/certificate binding are checked; unsupported token operations are refused without implicit software fallback. SoftHSM validation covers only mechanisms it actually offers.
+- Extended embedded bbolt/Badger and PostgreSQL/MySQL storage handling with authority roles, conditional writes, schema and value-capacity checks, separate SQL initialization identities, ACME v3/EAB markers and MTC domain/continuity identities. Existing SQL schemas are not silently migrated.
+- Added offline `bigfoot-sql-init`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, `bigfoot-acme-external-reconcile` and `bigfoot-pop-repair` executables alongside the CA server in the configured Linux package.
+
+### Security and operational recovery
+
+- Added explicit role/profile binding, failure-closed provider selection, bounded parsing and storage reads, durable intent/result checks around external signing, and refusal of uncertain or mismatched recovery state in the applicable paths. These controls do not imply universal vulnerability absence.
+- Documented that a stopped writer set and a consistent backup are operator prerequisites for offline repairs. Interrupted SQL initialization, certificate/key replacement, external signing and MTC continuity require state inspection before retry or restoration.
+- Kept secrets out of package installation scripts and documented separate service and initializer identities. Package signatures and checksum authentication require an approved signing key and verification procedure before an official release.
+
+### Packaging and compatibility with Smallstep
+
+- Renamed the server and CLI to `bigfoot-ca` and `bigfoot`, with a separate Linux amd64 `bigfoot-ca` and `bigfoot-cli` DEB/RPM distribution configuration and SPDX SBOM generation. The packages do not create a CA, install a service or migrate data. See [installation](INSTALL.md) and [package build](LINUX_PACKAGES.md).
+- Changed default profile and environment-variable names as described in the [executable naming guide](BINARY_NAMES.md). Old `step-ca`/`step` invocations and `~/.step` or `/etc/step-ca` data are not automatically redirected or imported. Protocol identifiers retained for wire compatibility remain unchanged where documented.
+- Retained upstream module changelogs as historical attribution; future Bigfoot public release entries belong in this file.
+
+### Known limits and qualification
+
+- MTC, ACME KEM proof of possession and other draft or project-specific extensions remain experimental. Their final specification, external interoperability and multi-component recovery are not inferred from local tests.
+- SQL migration from pre-v3 roles, automatic Smallstep data migration, universal interrupted-operation replay and HSM key portability are not provided. Real PostgreSQL, MySQL and runtime-principal tests must be attributed separately; a test with an embedded store does not qualify SQL.
+- The package configuration targets Linux amd64 with CGO and compiles other portable targets for build coverage. Installation, upgrade/removal, signatures, SBOMs and the executable behavior must be checked on the exact integrated final artifacts before publication. No official signature, attestation, release tag or deployment is claimed by this changelog.
