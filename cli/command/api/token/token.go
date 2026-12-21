@@ -23,8 +23,7 @@ tokens required to connect to an external management API.
 var (
 	apiURLFlag = cli.StringFlag{
 		Name:  "api-url",
-		Usage: "URL of the upstream management API; the default is not qualified for Bigfoot CA",
-		Value: "https://gateway.smallstep.com",
+		Usage: "Explicit HTTPS URL of the external management API",
 	}
 	audienceFlag = cli.StringFlag{
 		Name:  "audience",

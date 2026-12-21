@@ -1,6 +1,7 @@
 package cautils
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net"
@@ -19,8 +20,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
-	"github.com/smallstep/truststore"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/smallstep/truststore"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 )
@@ -221,28 +222,31 @@ func bootstrap(ctx *cli.Context, caURL, fingerprint string, opts ...bootstrapOpt
 	return nil
 }
 
-// BootstrapTeamAuthority does a request to api.smallstep.com to bootstrap the
-// configuration of a given team/authority.
+func configuredTeamEndpoint(value, team string) (string, error) {
+	if value == "" {
+		return "", errors.New("--team-url must be set explicitly with --team")
+	}
+	apiEndpoint := strings.ReplaceAll(value, "<>", url.PathEscape(team))
+	u, err := url.Parse(apiEndpoint)
+	if err != nil || u.Scheme != "https" || u.Host == "" ||
+		u.User != nil || u.Opaque != "" || u.Fragment != "" {
+		return "", errors.New("--team-url must be an HTTPS URL without credentials or fragment")
+	}
+	return u.String(), nil
+}
+
+func teamBootstrapHTTPClient() *http.Client {
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
+
+// BootstrapTeamAuthority requests the explicitly selected team configuration
+// service for a given team and authority.
 func BootstrapTeamAuthority(ctx *cli.Context, team, teamAuthority string) error {
-	apiEndpoint := ctx.String("team-url")
-	if apiEndpoint == "" {
-		// Use the default endpoint..
-		u := url.URL{
-			Scheme: "https",
-			Host:   "api.smallstep.com",
-			Path:   "/v1/teams/" + team + "/authorities/" + teamAuthority,
-		}
-		apiEndpoint = u.String()
-	} else {
-		// The user specified a custom endpoint..
-		// TODO implement support for replacing the authority section of the
-		// URL with placeholders as well.
-		apiEndpoint = strings.ReplaceAll(apiEndpoint, "<>", team)
-		u, err := url.Parse(apiEndpoint)
-		if err != nil {
-			return errors.Wrapf(err, "error parsing %s", apiEndpoint)
-		}
-		apiEndpoint = u.String()
+	apiEndpoint, err := configuredTeamEndpoint(ctx.String("team-url"), team)
+	if err != nil {
+		return err
 	}
 
 	// Get the --redirect-url flag, If passed, we will use this one even if the
@@ -254,20 +258,20 @@ func BootstrapTeamAuthority(ctx *cli.Context, team, teamAuthority string) error 
 		}
 	}
 
-	// Using public PKI
-	//nolint:gosec // Variadic URL is considered safe here for the following reasons:
-	//  1) The input is from the command line, rather than a web form or publicly available API.
-	//  2) The command is expected to be used on a client, rather than a privileged backend host.
-	resp, err := http.Get(apiEndpoint)
+	client := teamBootstrapHTTPClient()
+	resp, err := client.Get(apiEndpoint)
 	if err != nil {
-		return errors.Wrap(err, "error getting authority data")
+		return errors.New("team configuration request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		if resp.StatusCode == http.StatusNotFound {
 			return errors.New("error getting authority data: authority not found")
 		}
-		return errors.Wrap(readError(resp.Body), "error getting authority data")
+		return errors.Errorf("team service returned HTTP %d", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return errors.Errorf("team service returned HTTP %d", resp.StatusCode)
 	}
 
 	var r bootstrapAPIResponse
@@ -276,8 +280,6 @@ func BootstrapTeamAuthority(ctx *cli.Context, team, teamAuthority string) error 
 	}
 	if redirectURL != "" {
 		r.RedirectURL = redirectURL
-	} else if r.RedirectURL == "" {
-		r.RedirectURL = "https://smallstep.com/app/teams/sso/success"
 	}
 
 	bootOpts := []bootstrapOption{
@@ -330,26 +332,23 @@ func getHost(caURL string) (string, error) {
 	return host, nil
 }
 
-type apiError struct {
-	StatusCode int    `json:"statusCode"`
-	Err        string `json:"error"`
-	Message    string `json:"message"`
-}
-
-func (e *apiError) Error() string {
-	return e.Message
-}
+const maxTeamResponseBytes = 1 << 20
 
 func readJSON(r io.ReadCloser, v any) error {
 	defer r.Close()
-	return json.NewDecoder(r).Decode(v)
-}
-
-func readError(r io.ReadCloser) error {
-	defer r.Close()
-	apiErr := new(apiError)
-	if err := json.NewDecoder(r).Decode(apiErr); err != nil {
+	data, err := io.ReadAll(io.LimitReader(r, maxTeamResponseBytes+1))
+	if err != nil {
 		return err
 	}
-	return apiErr
+	if len(data) > maxTeamResponseBytes {
+		return errors.New("team service response exceeds size limit")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return errors.New("team service response contains trailing data")
+	}
+	return nil
 }

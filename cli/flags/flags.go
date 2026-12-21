@@ -424,7 +424,7 @@ be stored in the 'nebula' header.`,
 	// TeamURL is a cli.Flag used to pass the team URL.
 	TeamURL = cli.StringFlag{
 		Name: "team-url",
-		Usage: `The <url> bigfoot queries to retrieve initial team configuration. Only used with
+		Usage: `Required with --team. The explicit HTTPS <url> bigfoot queries to retrieve initial team configuration. Only used with
 the **--team** option. If the url contains <\<\>> placeholders, they are replaced with the team ID.
 Replacing the authority-id section of the url is not supported with placeholders.`,
 	}

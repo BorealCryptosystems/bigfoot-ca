@@ -32,7 +32,7 @@ func configCommand() cli.Command {
 		Action: command.ActionFunc(configAction),
 		Usage:  "configures ssh to be used with certificates",
 		UsageText: `**bigfoot ssh config**
-[**--team**=<name>] [**--team-authority**=<sub-domain>] [**--host**]
+[**--team**=<name> **--team-url**=<https-url>] [**--team-authority**=<sub-domain>] [**--host**]
 [**--set**=<key=value>] [**--set-file**=<file>] [**--dry-run**] [**--roots**]
 [**--federation**] [**--console**] [**--force**] [**--offline**] [**--ca-config**=<file>]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
@@ -42,6 +42,8 @@ flags to inspect the root certificates used to sign the certificates.
 
 This command uses the templates defined in Bigfoot CA to set up user and
 hosts environments.
+When --team is used, --team-url must select the external HTTPS configuration
+service explicitly.
 
 ## EXAMPLES
 

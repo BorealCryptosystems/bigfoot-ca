@@ -47,9 +47,9 @@ $ bigfoot ca bootstrap --ca-url https://ca.example.com \
   --install
 '''
 
-Bootstrap with an example authority using a team ID:
+Bootstrap with an example authority using an explicitly selected team service:
 '''
-$ bigfoot ca bootstrap --team superteam
+$ bigfoot ca bootstrap --team superteam --team-url 'https://config.example.com/<>'
 '''
 
 To use team IDs in your own environment, you'll need an HTTP(S) server
@@ -60,7 +60,7 @@ serving a JSON file:
 
 Then, this command will look for the file at https://config.example.com/superteam:
 '''
-$ bigfoot ca bootstrap --team superteam --team-url https://config.example.com/<>
+$ bigfoot ca bootstrap --team superteam --team-url 'https://config.example.com/<>'
 '''`,
 		Flags: []cli.Flag{
 			flags.CaURL,

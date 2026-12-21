@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,12 +24,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 )
 
-// defaultOnboardingURL is the production onboarding url, to use a development
-// url use:
-//
-//	export BIGFOOT_CA_ONBOARDING_URL=http://localhost:3002/onboarding/
-const defaultOnboardingURL = "https://api.smallstep.com/onboarding/"
-
 type onboardingConfiguration struct {
 	Name          string `json:"name"`
 	DNS           string `json:"dns"`
@@ -42,14 +37,7 @@ type onboardingPayload struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-type onboardingError struct {
-	StatusCode int    `json:"statusCode"`
-	Message    string `json:"message"`
-}
-
-func (e onboardingError) Error() string {
-	return e.Message
-}
+const maxOnboardingResponseBytes = 1 << 20
 
 func init() {
 	command.Register(cli.Command{
@@ -59,6 +47,9 @@ func init() {
 		Action:    onboardAction,
 		Description: `**bigfoot-ca onboard** uses the upstream onboarding service.
 Compatibility of this inherited service with Bigfoot CA is not qualified.
+Set BIGFOOT_CA_ONBOARDING_URL to the HTTPS URL of a service you have approved
+before running this command. It sends the token in the request URL and the CA
+fingerprint in a later POST to that service.
 
 Start the CA with a token supplied by that service:
 '''
@@ -72,6 +63,29 @@ $ bigfoot-ca onboard <token>
 	})
 }
 
+func configuredOnboardingURL() (*url.URL, error) {
+	onboarding := os.Getenv("BIGFOOT_CA_ONBOARDING_URL")
+	if onboarding == "" {
+		return nil, errors.New("BIGFOOT_CA_ONBOARDING_URL must be set explicitly")
+	}
+
+	u, err := url.Parse(onboarding)
+	if err != nil {
+		return nil, errors.Wrap(err, "invalid onboarding URL")
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("onboarding URL must be an HTTPS URL without credentials, query or fragment")
+	}
+	return u, nil
+}
+
+func onboardingHTTPClient() *http.Client {
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
+
 func onboardAction(ctx *cli.Context) error {
 	if ctx.NArg() == 0 {
 		return cli.ShowCommandHelp(ctx, "onboard")
@@ -79,16 +93,9 @@ func onboardAction(ctx *cli.Context) error {
 	if err := errs.NumberOfArguments(ctx, 1); err != nil {
 		return err
 	}
-
-	// Get onboarding url
-	onboarding := defaultOnboardingURL
-	if v := os.Getenv("BIGFOOT_CA_ONBOARDING_URL"); v != "" {
-		onboarding = v
-	}
-
-	u, err := url.Parse(onboarding)
+	u, err := configuredOnboardingURL()
 	if err != nil {
-		return errors.Wrapf(err, "error parsing %s", onboarding)
+		return err
 	}
 
 	ui.Println("Connecting to onboarding guide...")
@@ -96,18 +103,14 @@ func onboardAction(ctx *cli.Context) error {
 	token := ctx.Args().Get(0)
 	onboardingURL := u.ResolveReference(&url.URL{Path: token}).String()
 
-	//nolint:gosec // onboarding url
-	res, err := http.Get(onboardingURL)
+	client := onboardingHTTPClient()
+	res, err := client.Get(onboardingURL)
 	if err != nil {
-		return errors.Wrap(err, "error connecting onboarding guide")
+		return errors.New("onboarding guide request failed")
 	}
 	defer res.Body.Close()
-	if res.StatusCode >= 400 {
-		var msg onboardingError
-		if err := readJSON(res.Body, &msg); err != nil {
-			return errors.Wrap(err, "error unmarshaling response")
-		}
-		return errors.Wrap(msg, "error receiving onboarding guide")
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("onboarding guide returned HTTP %d", res.StatusCode)
 	}
 
 	var cfg onboardingConfiguration
@@ -140,20 +143,13 @@ func onboardAction(ctx *cli.Context) error {
 		return errors.Wrap(err, "error marshaling payload")
 	}
 
-	//nolint:gosec // onboarding url
-	resp, err := http.Post(onboardingURL, "application/json", bytes.NewBuffer(payload))
+	resp, err := client.Post(onboardingURL, "application/json", bytes.NewBuffer(payload))
 	if err != nil {
-		return errors.Wrap(err, "error connecting onboarding guide")
+		return errors.New("onboarding fingerprint submission failed; inspect the initialized CA before retrying")
 	}
-	if resp.StatusCode >= 400 {
-		var msg onboardingError
-		if err := readJSON(resp.Body, &msg); err != nil {
-			ui.Printf("%s {{ \"error unmarshalling response: %v\" | yellow }}\n", ui.IconWarn, err)
-		} else {
-			ui.Printf("%s {{ \"error posting fingerprint: %s\" | yellow }}\n", ui.IconWarn, msg.Message)
-		}
-	} else {
-		resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("onboarding fingerprint submission returned HTTP %d; inspect the initialized CA before retrying", resp.StatusCode)
 	}
 
 	ui.Println("Initialized!")
@@ -239,5 +235,19 @@ func onboardPKI(cfg onboardingConfiguration) (*config.Config, string, error) {
 
 func readJSON(r io.ReadCloser, v any) error {
 	defer r.Close()
-	return json.NewDecoder(r).Decode(v)
+	data, err := io.ReadAll(io.LimitReader(r, maxOnboardingResponseBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxOnboardingResponseBytes {
+		return errors.New("onboarding response exceeds size limit")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return errors.New("onboarding response contains trailing data")
+	}
+	return nil
 }
