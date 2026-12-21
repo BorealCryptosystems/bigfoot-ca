@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 )
 
 func generateOTT(t *testing.T, subject string) string {
@@ -75,8 +77,10 @@ func startTestServer(baseContext context.Context, tlsConfig *tls.Config, handler
 func startCATestServer(t *testing.T) *httptest.Server {
 	config, err := authority.LoadConfiguration("testdata/ca.json")
 	require.NoError(t, err)
+	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
 	ca, err := New(config)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = ca.Stop() })
 	// Use a httptest.Server instead
 	baseContext := buildContext(ca.auth, nil, nil, nil)
 	srv := startTestServer(baseContext, ca.srv.TLSConfig, ca.srv.Handler)

@@ -84,6 +84,12 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	}
 	runDone := make(chan error, 1)
 	go func() { runDone <- instance.srv.Serve(listener) }()
+	acmeListener, err := net.Listen("tcp", cfg.ACMEAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acmeRunDone := make(chan error, 1)
+	go func() { acmeRunDone <- instance.acmeSrv.Serve(acmeListener) }()
 	t.Cleanup(func() {
 		if err := instance.Stop(); err != nil {
 			t.Error(err)
@@ -92,6 +98,11 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 		case <-runDone:
 		case <-time.After(5 * time.Second):
 			t.Error("CA server did not terminate after Stop")
+		}
+		select {
+		case <-acmeRunDone:
+		case <-time.After(5 * time.Second):
+			t.Error("ACME server did not terminate after Stop")
 		}
 	})
 	rootPEM, err := os.ReadFile(cfg.Root[0])
@@ -110,7 +121,11 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	}
 	liveRoute := func(route string) {
 		t.Helper()
-		response, err := client.Get("https://" + listener.Addr().String() + route)
+		address := listener.Addr().String()
+		if strings.HasPrefix(route, "/acme/") {
+			address = acmeListener.Addr().String()
+		}
+		response, err := client.Get("https://" + address + route)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,23 +137,25 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	before := instance.auth
 	beforeWorker := instance.pop
 	second, err := New(initial, WithDatabase(instance.auth.GetDatabase()))
-	if err != nil {
-		t.Fatalf("second CA should keep its classical capabilities: %v", err)
+	if err == nil {
+		_ = second.Stop()
+		t.Fatal("second CA acquired the active PoP database")
 	}
-	if second.pop != nil || instance.pop != beforeWorker {
-		t.Fatal("second CA acquired PoP on the active database")
+	if !strings.Contains(err.Error(), "ACME PoP already has an active CA") ||
+		instance.pop != beforeWorker {
+		t.Fatalf("active PoP owner changed after competing CA: %v", err)
 	}
-	if second.renewer != nil {
-		second.renewer.Stop()
-	}
-	second.auth.CloseForReload()
 	checkRoute := func(method, route, body string) {
 		t.Helper()
+		selected := instance.srv
+		if strings.HasPrefix(route, "/acme/") {
+			selected = instance.acmeSrv
+		}
 		req := httptest.NewRequest(method, "https://localhost"+route,
 			strings.NewReader(body))
-		req = req.WithContext(instance.srv.BaseContext(nil))
+		req = req.WithContext(selected.BaseContext(nil))
 		response := httptest.NewRecorder()
-		instance.srv.Handler.ServeHTTP(response, req)
+		selected.Handler.ServeHTTP(response, req)
 		if response.Code == http.StatusNotFound || response.Code >= 500 {
 			t.Fatalf("route %s after reload = %d", route, response.Code)
 		}

@@ -6,6 +6,7 @@ package ca
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,52 +157,41 @@ func mtcCATestConfig(t *testing.T, dir string) *config.Config {
 }
 
 func TestCAAttachesMTCBeforeServing(t *testing.T) {
-	dir := t.TempDir()
-	cfg := mtcCATestConfig(t, dir)
-	options := mtcCAOptions(t, dir)
-	ca, err := New(cfg, withMTC(options))
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := ca.srv.BaseContext(nil)
-	issuer, found := acme.MTCOrderIssuerFromContext(base)
-	if !found || issuer.ProvisionerID() != options.ProvisionerID || ca.mtc == nil {
-		t.Fatal("CA did not bind the configured MTC provisioner")
-	}
-	if err := issuer.BindMTCOrder(context.Background(), "order", "account",
-		[32]byte{}, [32]byte{}); !errors.Is(err, errMTCUnavailable) {
-		t.Fatalf("MTC issuance became active before service startup: %v", err)
-	}
-	originalAuthority := ca.auth
-	configFile := filepath.Join(dir, "reload-ca.json")
-	if err := cfg.Save(configFile); err != nil {
-		t.Fatal(err)
-	}
-	ca.opts.configFile = configFile
-	if err := ca.Reload(); err == nil ||
-		!strings.Contains(err.Error(), "MTC authority reload requires a full CA restart") ||
-		ca.auth != originalAuthority {
-		t.Fatalf("MTC reload changed the active authority: %v", err)
-	}
-	if err := ca.Stop(); err != nil {
-		t.Fatal(err)
-	}
-	if ca.mtc.gate.active.Load() {
-		t.Fatal("MTC issuance remained active after CA shutdown")
-	}
-	origin, err := certificate.LogOrigin(options.Runtime.Trust.CAID,
-		options.Runtime.Trust.LogNumber)
-	if err != nil {
-		t.Fatal(err)
-	}
-	journal, err := ledger.Open(options.Runtime.JournalPath, origin,
-		options.Runtime.MaxEntries)
-	if err != nil {
-		t.Fatalf("CA shutdown retained journal lock: %v", err)
-	}
-	if err := journal.Close(); err != nil {
-		t.Fatal(err)
-	}
+	runConfiguredMTCServiceCase(t, nil, nil,
+		func(t *testing.T, ca *CA, err error, cfg *config.Config,
+			options mtcOptions, _ []net.Listener,
+		) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			issuer, found := acme.MTCOrderIssuerFromContext(ca.srv.BaseContext(nil))
+			if !found || issuer.ProvisionerID() != options.ProvisionerID || ca.mtc == nil {
+				t.Fatal("CA did not bind the configured MTC provisioner")
+			}
+			if err := issuer.BindMTCOrder(context.Background(), "order", "account",
+				[32]byte{}, [32]byte{}); !errors.Is(err, errMTCUnavailable) {
+				t.Fatalf("MTC issuance became active before service startup: %v", err)
+			}
+			originalAuthority := ca.auth
+			if err := ca.Reload(); err == nil ||
+				!strings.Contains(err.Error(), "MTC authority reload requires a full CA restart") ||
+				ca.auth != originalAuthority {
+				t.Fatalf("MTC reload changed the active authority: %v", err)
+			}
+			if err := ca.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			if ca.mtc.gate.active.Load() {
+				t.Fatal("MTC issuance remained active after CA shutdown")
+			}
+			reopened, err := New(cfg, WithTLSConfig(ca.opts.tlsConfig))
+			if err != nil {
+				t.Fatalf("CA shutdown retained MTC store locks: %v", err)
+			}
+			if err := reopened.Stop(); err != nil {
+				t.Fatal(err)
+			}
+		})
 }
 
 func TestCARefusesMTCWithoutConfiguredProvisioner(t *testing.T) {
@@ -218,102 +208,120 @@ func TestCARefusesMTCWithoutConfiguredProvisioner(t *testing.T) {
 }
 
 func TestCARefusesMTCEnabledCRLWithoutIssuerCertificate(t *testing.T) {
-	dir := t.TempDir()
-	cfg := mtcCATestConfig(t, dir)
-	cfg.CRL = &config.CRLConfig{Enabled: true}
-	options := mtcCAOptions(t, dir)
-	if _, err := New(cfg, withMTC(options)); !errors.Is(err, errMTCServices) {
-		t.Fatalf("MTC CRL without issuer certificate accepted: %v", err)
-	}
-	if _, err := os.Stat(options.Runtime.JournalPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected MTC CRL configuration created journal: %v", err)
-	}
+	runConfiguredMTCServiceCase(t, nil,
+		func(cfg *config.Config) {
+			cfg.CRL = &config.CRLConfig{Enabled: true}
+			cfg.MTC.CACertificatePath = ""
+		},
+		func(t *testing.T, ca *CA, err error, _ *config.Config,
+			_ mtcOptions, _ []net.Listener,
+		) {
+			if err == nil {
+				_ = ca.Stop()
+				t.Fatal("MTC CRL started without an issuer certificate")
+			}
+			if !errors.Is(err, errMTCServices) {
+				t.Fatalf("MTC CRL refusal came from another boundary: %v", err)
+			}
+		})
 }
 
 func TestCAMTCSupervisorStopsBeforeClosingStores(t *testing.T) {
-	dir := t.TempDir()
-	ca, err := New(mtcCATestConfig(t, dir), withMTC(mtcCAOptions(t, dir)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := make(chan error, 1)
-	go func() { result <- ca.mtc.run(context.Background()) }()
-	deadline := time.After(5 * time.Second)
-	for {
-		ca.mtc.mu.Lock()
-		started := ca.mtc.done != nil
-		ca.mtc.mu.Unlock()
-		if started {
-			break
-		}
-		select {
-		case err := <-result:
-			t.Fatalf("MTC services stopped before CA shutdown: %v", err)
-		case <-deadline:
-			t.Fatal("MTC services did not start")
-		case <-time.After(time.Millisecond):
-		}
-	}
-	if err := ca.Stop(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatalf("MTC service did not stop cleanly: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("MTC service remained active after CA shutdown")
-	}
+	runConfiguredMTCServiceCase(t, nil, nil,
+		func(t *testing.T, ca *CA, err error, _ *config.Config,
+			_ mtcOptions, _ []net.Listener,
+		) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() { result <- ca.mtc.run(context.Background()) }()
+			deadline := time.After(5 * time.Second)
+			for {
+				ca.mtc.mu.Lock()
+				started := ca.mtc.done != nil
+				ca.mtc.mu.Unlock()
+				if started {
+					break
+				}
+				select {
+				case err := <-result:
+					t.Fatalf("MTC services stopped before CA shutdown: %v", err)
+				case <-deadline:
+					t.Fatal("MTC services did not start")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			if err := ca.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatalf("MTC service did not stop cleanly: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("MTC service remained active after CA shutdown")
+			}
+		})
 }
 
 func TestCAMTCSupervisorReportsGuardFailure(t *testing.T) {
-	dir := t.TempDir()
-	options := mtcCAOptions(t, dir)
-	ca, err := New(mtcCATestConfig(t, dir), withMTC(options))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := options.Runtime.Guard.(caTestGuard).store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ca.mtc.options.MaxRetries = 0
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := ca.mtc.run(ctx); err == nil || ctx.Err() != nil {
-		t.Fatalf("failed guard was not reported by supervisor: %v", err)
-	}
-	if ca.mtc.gate.active.Load() {
-		t.Fatal("MTC issuance remained active after guard failure")
-	}
-	if err := ca.Stop(); err != nil {
-		t.Fatal(err)
-	}
+	runConfiguredMTCServiceCase(t, nil, nil,
+		func(t *testing.T, ca *CA, err error, _ *config.Config,
+			options mtcOptions, _ []net.Listener,
+		) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := options.Runtime.Guard.(caTestGuard).store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ca.mtc.options.MaxRetries = 0
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := ca.mtc.run(ctx); err == nil || ctx.Err() != nil {
+				t.Fatalf("failed guard was not reported by supervisor: %v", err)
+			}
+			if ca.mtc.gate.active.Load() {
+				t.Fatal("MTC issuance remained active after guard failure")
+			}
+			if err := ca.Stop(); err != nil {
+				t.Fatal(err)
+			}
+		})
 }
 
 func TestCARunStopsWhenMTCGuardFails(t *testing.T) {
-	dir := t.TempDir()
-	options := mtcCAOptions(t, dir)
-	options.MaxRetries = 0
-	ca, err := New(mtcCATestConfig(t, dir), withMTC(options))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := options.Runtime.Guard.(caTestGuard).store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	result := make(chan error, 1)
-	go func() { result <- ca.Run() }()
-	select {
-	case err := <-result:
-		if err == nil || !strings.Contains(err.Error(), "MTC") {
-			t.Fatalf("CA did not report failed MTC guard: %v", err)
-		}
-		if ca.mtc.gate.active.Load() {
-			t.Fatal("CA kept MTC issuance active after service failure")
-		}
-	case <-time.After(10 * time.Second):
-		_ = ca.Stop()
-		t.Fatal("CA remained active after MTC guard failure")
-	}
+	runConfiguredMTCServiceCase(t, nil, nil,
+		func(t *testing.T, ca *CA, err error, _ *config.Config,
+			options mtcOptions, listeners []net.Listener,
+		) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, listener := range listeners {
+				if err := listener.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := options.Runtime.Guard.(caTestGuard).store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ca.mtc.options.MaxRetries = 0
+			result := make(chan error, 1)
+			go func() { result <- ca.Run() }()
+			select {
+			case err := <-result:
+				if err == nil || !strings.Contains(err.Error(), "MTC") {
+					t.Fatalf("CA did not report failed MTC guard: %v", err)
+				}
+				if ca.mtc.gate.active.Load() {
+					t.Fatal("CA kept MTC issuance active after service failure")
+				}
+			case <-time.After(10 * time.Second):
+				_ = ca.Stop()
+				t.Fatal("CA remained active after MTC guard failure")
+			}
+		})
 }

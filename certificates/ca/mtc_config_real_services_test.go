@@ -48,6 +48,14 @@ func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 func runCAStartsMTCFromConfigurationWithRealServices(t *testing.T,
 	prepare func(*testing.T, *config.Config),
 ) {
+	runConfiguredMTCServiceCase(t, prepare, nil, nil)
+}
+
+func runConfiguredMTCServiceCase(t *testing.T,
+	prepare func(*testing.T, *config.Config),
+	beforeStart func(*config.Config),
+	inspect func(*testing.T, *CA, error, *config.Config, mtcOptions, []net.Listener),
+) {
 	dir := t.TempDir()
 	internal := mtcCAOptions(t, dir)
 	root, rootKey := mtcTestRoot(t)
@@ -525,6 +533,9 @@ func runCAStartsMTCFromConfigurationWithRealServices(t *testing.T,
 	if prepare != nil {
 		prepare(t, cfg)
 	}
+	if beforeStart != nil {
+		beforeStart(cfg)
+	}
 	configPath := filepath.Join(dir, "ca.json")
 	if err := cfg.Save(configPath); err != nil {
 		t.Fatal(err)
@@ -537,6 +548,18 @@ func runCAStartsMTCFromConfigurationWithRealServices(t *testing.T,
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{serverIdentity},
 	}))
+	if inspect != nil {
+		if ca != nil {
+			t.Cleanup(func() {
+				if err := ca.Stop(); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		inspect(t, ca, err, loaded, internal,
+			[]net.Listener{mainListener, acmeListener, listener})
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

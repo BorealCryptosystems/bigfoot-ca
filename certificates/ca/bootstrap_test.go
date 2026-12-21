@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 )
 
@@ -43,17 +45,20 @@ func setMinCertDuration(time.Duration) func() {
 	}
 }
 
-func startCABootstrapServer() *httptest.Server {
+func startCABootstrapServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	config, err := authority.LoadConfiguration("testdata/ca.json")
 	if err != nil {
 		panic(err)
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	config.Address = srv.Listener.Addr().String()
+	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
 	ca, err := New(config)
 	if err != nil {
 		panic(err)
 	}
+	t.Cleanup(func() { _ = ca.Stop() })
 	baseContext := buildContext(ca.auth, nil, nil, nil)
 	srv.Config.Handler = ca.srv.Handler
 	srv.Config.BaseContext = func(net.Listener) context.Context {
@@ -66,13 +71,15 @@ func startCABootstrapServer() *httptest.Server {
 	return srv
 }
 
-func startCAServer(configFile string) (*CA, string, error) {
+func startCAServer(t *testing.T, configFile string) (*CA, string, error) {
+	t.Helper()
 	config, err := authority.LoadConfiguration(configFile)
 	if err != nil {
 		return nil, "", err
 	}
 	listener := newLocalListener()
 	config.Address = listener.Addr().String()
+	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
 	caURL := "https://" + listener.Addr().String()
 	ca, err := New(config)
 	if err != nil {
@@ -148,7 +155,7 @@ func generateBootstrapToken(ca, subject, sha string) string {
 }
 
 func TestBootstrap(t *testing.T) {
-	srv := startCABootstrapServer()
+	srv := startCABootstrapServer(t)
 	defer srv.Close()
 	token := generateBootstrapToken(srv.URL, "subject", "ef742f95dc0d8aa82d3cca4017af6dac3fce84290344159891952d18c53eefe7")
 	client, err := NewClient(srv.URL+"/sign", WithRootFile("testdata/secrets/root_ca.crt"))
@@ -202,13 +209,13 @@ func TestBootstrap(t *testing.T) {
 
 //nolint:gosec // insecure test servers
 func TestBootstrapServerWithoutMTLS(t *testing.T) {
-	srv := startCABootstrapServer()
+	srv := startCABootstrapServer(t)
 	defer srv.Close()
 	token := func() string {
 		return generateBootstrapToken(srv.URL, "subject", "ef742f95dc0d8aa82d3cca4017af6dac3fce84290344159891952d18c53eefe7")
 	}
 
-	mtlsServer := startCABootstrapServer()
+	mtlsServer := startCABootstrapServer(t)
 	next := mtlsServer.Config.Handler
 	mtlsServer.Config.Handler = mTLSMiddleware(next, "/root/", "/sign")
 	defer mtlsServer.Close()
@@ -260,13 +267,13 @@ func TestBootstrapServerWithoutMTLS(t *testing.T) {
 
 //nolint:gosec // insecure test servers
 func TestBootstrapServerWithMTLS(t *testing.T) {
-	srv := startCABootstrapServer()
+	srv := startCABootstrapServer(t)
 	defer srv.Close()
 	token := func() string {
 		return generateBootstrapToken(srv.URL, "subject", "ef742f95dc0d8aa82d3cca4017af6dac3fce84290344159891952d18c53eefe7")
 	}
 
-	mtlsServer := startCABootstrapServer()
+	mtlsServer := startCABootstrapServer(t)
 	next := mtlsServer.Config.Handler
 	mtlsServer.Config.Handler = mTLSMiddleware(next, "/root/", "/sign")
 	defer mtlsServer.Close()
@@ -317,13 +324,13 @@ func TestBootstrapServerWithMTLS(t *testing.T) {
 }
 
 func TestBootstrapClient(t *testing.T) {
-	srv := startCABootstrapServer()
+	srv := startCABootstrapServer(t)
 	defer srv.Close()
 	token := func() string {
 		return generateBootstrapToken(srv.URL, "subject", "ef742f95dc0d8aa82d3cca4017af6dac3fce84290344159891952d18c53eefe7")
 	}
 
-	mtlsServer := startCABootstrapServer()
+	mtlsServer := startCABootstrapServer(t)
 	next := mtlsServer.Config.Handler
 	mtlsServer.Config.Handler = mTLSMiddleware(next, "/root/", "/sign")
 	defer mtlsServer.Close()
@@ -338,11 +345,12 @@ func TestBootstrapClient(t *testing.T) {
 	tests := []struct {
 		name    string
 		args    args
+		server  string
 		wantErr bool
 	}{
-		{"ok", args{context.Background(), token()}, false},
-		{"ok mtls", args{context.Background(), mtlsToken()}, false},
-		{"fail", args{context.Background(), "bad-token"}, true},
+		{"ok", args{context.Background(), token()}, srv.URL, false},
+		{"ok mtls", args{context.Background(), mtlsToken()}, mtlsServer.URL, false},
+		{"fail", args{context.Background(), "bad-token"}, srv.URL, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -360,10 +368,14 @@ func TestBootstrapClient(t *testing.T) {
 				if tlsConfig == nil || tlsConfig.ClientCAs != nil || tlsConfig.GetClientCertificate == nil || tlsConfig.RootCAs == nil || tlsConfig.GetCertificate != nil {
 					t.Errorf("BootstrapClient() invalid Transport = %#v", tlsConfig)
 				}
-				resp, err := got.Post(srv.URL+"/renew", "application/json", http.NoBody)
+				resp, err := got.Post(tt.server+"/renew", "application/json", http.NoBody)
 				if err != nil {
 					t.Errorf("BootstrapClient() failed renewing certificate")
 					return
+				}
+				if resp.StatusCode != http.StatusCreated {
+					resp.Body.Close()
+					t.Fatalf("BootstrapClient() renewal status = %d", resp.StatusCode)
 				}
 				var renewal api.SignResponse
 				if err := readJSON(resp.Body, &renewal); err != nil {
@@ -372,6 +384,16 @@ func TestBootstrapClient(t *testing.T) {
 				}
 				if renewal.CaPEM.Certificate == nil || renewal.ServerPEM.Certificate == nil || len(renewal.CertChainPEM) == 0 {
 					t.Errorf("BootstrapClient() invalid renewal response: %v", renewal)
+				}
+				if tt.server == mtlsServer.URL {
+					foreign, err := got.Post(srv.URL+"/renew", "application/json", http.NoBody)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer foreign.Body.Close()
+					if foreign.StatusCode != http.StatusForbidden {
+						t.Fatalf("foreign authority accepted client renewal: %d", foreign.StatusCode)
+					}
 				}
 			}
 		})
@@ -390,6 +412,7 @@ func TestBootstrapClientServerRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
 
 	// Get local address
 	listener := newLocalListener()
@@ -441,6 +464,10 @@ func TestBootstrapClientServerRotation(t *testing.T) {
 		resp, err := client.Post(caURL+"/renew", "application/json", http.NoBody)
 		if err != nil {
 			return errors.Wrap(err, "client.Post() failed")
+		}
+		if resp.StatusCode != http.StatusCreated {
+			resp.Body.Close()
+			return errors.Errorf("client.Post() renewal status = %d", resp.StatusCode)
 		}
 		var renew api.SignResponse
 		if err := readJSON(resp.Body, &renew); err != nil {
@@ -514,13 +541,13 @@ func TestBootstrapClientServerFederation(t *testing.T) {
 	reset := setMinCertDuration(1 * time.Second)
 	defer reset()
 
-	ca1, caURL1, err := startCAServer("testdata/ca.json")
+	ca1, caURL1, err := startCAServer(t, "testdata/ca.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ca1.Stop()
 
-	ca2, caURL2, err := startCAServer("testdata/federated-ca.json")
+	ca2, caURL2, err := startCAServer(t, "testdata/federated-ca.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,6 +586,10 @@ func TestBootstrapClientServerFederation(t *testing.T) {
 		resp, err := client.Post(caURL2+"/renew", "application/json", http.NoBody)
 		if err != nil {
 			return errors.Wrap(err, "client.Post() failed")
+		}
+		if resp.StatusCode != http.StatusCreated {
+			resp.Body.Close()
+			return errors.Errorf("client.Post() renewal status = %d", resp.StatusCode)
 		}
 		var renew api.SignResponse
 		if err := readJSON(resp.Body, &renew); err != nil {
@@ -616,13 +647,13 @@ func doReload(ca *CA) error {
 }
 
 func TestBootstrapListener(t *testing.T) {
-	srv := startCABootstrapServer()
+	srv := startCABootstrapServer(t)
 	defer srv.Close()
 	token := func() string {
 		return generateBootstrapToken(srv.URL, "127.0.0.1", "ef742f95dc0d8aa82d3cca4017af6dac3fce84290344159891952d18c53eefe7")
 	}
 
-	mtlsServer := startCABootstrapServer()
+	mtlsServer := startCABootstrapServer(t)
 	next := mtlsServer.Config.Handler
 	mtlsServer.Config.Handler = mTLSMiddleware(next, "/root/", "/sign")
 	defer mtlsServer.Close()

@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/read"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
@@ -25,9 +24,10 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca/client"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -930,7 +930,7 @@ func TestClient_RootFingerprint(t *testing.T) {
 }
 
 func TestClient_RootFingerprintWithServer(t *testing.T) {
-	srv := startCABootstrapServer()
+	srv := startCABootstrapServer(t)
 	defer srv.Close()
 
 	caClient, err := NewClient(srv.URL+"/sign", WithRootFile("testdata/secrets/root_ca.crt"))
