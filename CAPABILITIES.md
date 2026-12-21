@@ -71,24 +71,24 @@ composite certificate profile.
 
 The optional `logger.format` in `ca.json` accepts `text` (also the default
 when `format` is omitted), `json`, `common`, `audit-txt`, and `audit-json`.
-Only the two formats named `audit` include the raw `ott` field attached to
-HTTP issuance, renewal, rekey, or revocation requests. The ordinary formats
-omit that field. The audit variants otherwise use the same text and JSON
-rendering as `text` and `json`.
+HTTP issuance, renewal, rekey and revocation request logs never include the
+raw `ott` field. The `audit-txt` and `audit-json` formats include
+`ott_sha256`, the SHA-256 digest of the OTT, when one is present. The ordinary
+formats omit that digest. The audit variants otherwise use the same text and
+JSON rendering as `text` and `json`.
 
-Collectors that need the `ott` field must select `audit-txt` or
-`audit-json`; `text` and `json` configurations omit it.
+Collectors that need to correlate requests by OTT digest must select
+`audit-txt` or `audit-json`; no format supplies the raw OTT.
 
 ```json
 {"logger":{"format":"audit-json"}}
 ```
 
-An OTT may remain valid and reusable according to its provisioner. Audit
-output therefore contains sensitive credentials and claims. Select an audit
-format only when the service journal and any collectors have access and
-retention controls appropriate for tokens. The logger writes to stderr; the
-format does not create a file or set Linux file permissions. Changing a
-format does not remove OTTs already present in earlier log records.
+An OTT digest is sensitive correlation data and is not an anonymization
+guarantee. Select an audit format only when the service journal and any
+collectors have appropriate access and retention controls. The logger writes
+to stderr; the format does not create a file or set Linux file permissions.
+Changing a format does not remove records already written.
 
 ## X.509 issuer profiles
 
