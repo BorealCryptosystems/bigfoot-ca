@@ -51,10 +51,10 @@ containing `type`, `dataSource`, `database` and optional `maxOpenConns` and
 Neither path may contain a symlink or Windows reparse point. On Linux each
 opened file must belong to the effective user and grant no group or other
 permissions. On Windows its owner must be the current user and its DACL may
-grant access only to that user, LocalSystem and Administrators. Relative file
-arguments previously accepted for the CA configuration are now refused;
-use absolute paths while keeping relative references inside `ca.json` rooted
-at that file. The CA configuration retains the less privileged runtime
+grant access only to that user, LocalSystem and Administrators. Relative CLI
+file arguments are resolved against the process working directory before these
+checks. Relative references inside `ca.json` keep the configuration file as
+their base. The CA configuration retains the less privileged runtime
 principal. The two files must name the same SQL type and database. Do not put
 passwords in arguments.
 The tool limits the initialization file to 1 MiB and refuses duplicate or

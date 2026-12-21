@@ -61,3 +61,32 @@ func TestSQLInitializerRejectsSharedCAConfigBeforeDatabase(t *testing.T) {
 		t.Fatalf("shared CA configuration accepted or leaked: %v", err)
 	}
 }
+
+func TestSQLInitializerResolvesRelativeConfigurationArguments(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ca.json")
+	if err := os.WriteFile(path,
+		[]byte(`{"db":{"type":"bbolt","dataSource":"relative.db"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	maintenancetest.PrivateFile(t, path)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeConfig, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeDB, err := filepath.Rel(cwd, filepath.Join(dir, "missing-init.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runWithOutput(context.Background(), []string{
+		"--config", relativeConfig, "--init-db-config", relativeDB,
+		"--inspect-target",
+	}, io.Discard)
+	if err == nil || err.Error() != "cannot read private initialization DB configuration" {
+		t.Fatalf("relative CA path was not resolved before SQL preflight: %v", err)
+	}
+}

@@ -1,6 +1,6 @@
 # Offline CA maintenance tools: file and store boundaries
 
-Version 2, 21 December 2026. This model covers `bigfoot-sql-init`, `bigfoot-pop-repair`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, and `bigfoot-acme-external-reconcile`. It extends the ACME configuration threat model to the SQL initializer and PoP repair and addresses the file input, backup destination, and local store identity findings in the release review. It does not establish admission by itself.
+Version 3, 21 December 2026. This model covers `bigfoot-sql-init`, `bigfoot-pop-repair`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, and `bigfoot-acme-external-reconcile`. It extends the ACME configuration threat model to the SQL initializer and PoP repair and addresses the file input, backup destination, and local store identity findings in the release review. It does not establish admission by itself.
 
 ## Method, architecture, and assumptions
 
@@ -12,11 +12,13 @@ The operator must stop every CA writer and signer and make a consistent backup b
 
 Assets are CA configuration and DSNs, the issuer key password, local authority and ACME order state, SQL initialization state, backup bytes, and intervention reports. The tool must read secret input only from a bounded regular file whose opened descriptor is the checked file, owned by the current effective identity and inaccessible to unapproved users. All path components must be free of symlinks or reparse points. Relative paths embedded in a CA configuration retain the original configuration base. A backup must be created only under a private, stable parent and must remain private after creation. No tool may mutate a different local authority store if its path is substituted during opening. Errors must not echo secrets, DSNs, or raw database errors. Cancellation or partial failure must not be reported as success.
 
+The SQL initializer and PoP repair preserve relative CLI file arguments by resolving them against the process working directory before verifying files and output parents. The three ACME tools continue to require absolute CLI paths. Resolving a path does not make a linked or shared file trusted. A relative database reference inside `ca.json` remains unchanged and keeps the same configuration-file base.
+
 ## Threat-to-control-to-proof map
 
 | STRIDE threat | Control | Required negative and positive evidence |
 | --- | --- | --- |
-| S/T: CA or SQL configuration replaced between `Lstat` and open | Single bounded read from a verified descriptor; path and descriptor identity; reject links, foreign owner, broad mode/DACL | Private file succeeds; relative path, leaf/parent link, world-readable/Everyone ACL, wrong owner, oversized file, malformed file refuse; config path base preserved |
+| S/T: CA or SQL configuration replaced between `Lstat` and open | Single bounded read from a verified descriptor; path and descriptor identity; reject links, foreign owner, broad mode/DACL | Private file succeeds; historical relative CLI paths resolve at entry, while the three ACME commands retain their absolute-path rule; leaf/parent link, world-readable/Everyone ACL, wrong owner, oversized file and malformed file refuse; config path base preserved |
 | I/E: password file replaced or shared | Same verified read, no raw secret in errors; clear controlled buffers after use | Private password succeeds; link, broad ACL/mode, wrong owner, substitution and oversized/empty password refuse; diagnostics contain no secret |
 | I/T: backup redirected to public directory or replaced | Require absolute no-link destination and private stable parent; create fresh directory/file exclusively; verify parent and output identity and permissions through copy | Private backup succeeds and reopens; public or linked parent, pre-existing target and changed destination refuse; Windows ACL and Linux mode/UID checked |
 | T/E: bbolt/Badger path substituted and restored around open (ABA) | Require an owner-only immediate parent, refuse links, retain before/after path identity and durable role/marker checks. A backend handle binding would be needed to establish the stronger invariant. | Real store succeeds; linked, relative, missing and public parent refuse. Controlled ABA and ancestor replacement remain unproven; no PASS for this invariant. |

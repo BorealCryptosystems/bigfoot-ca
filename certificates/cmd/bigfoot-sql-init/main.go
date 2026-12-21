@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
@@ -209,11 +210,19 @@ func runWithOutput(ctx context.Context, args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(options.configPath)
+	configPath, err := filepath.Abs(options.configPath)
+	if err != nil {
+		return errors.New("cannot resolve CA configuration path")
+	}
+	initDBPath, err := filepath.Abs(options.initDBPath)
+	if err != nil {
+		return errors.New("cannot resolve initialization DB configuration path")
+	}
+	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(configPath)
 	if err != nil {
 		return errors.New("cannot load CA configuration")
 	}
-	initDB, err := readInitDBConfig(options.initDBPath)
+	initDB, err := readInitDBConfig(initDBPath)
 	if err != nil {
 		return err
 	}

@@ -82,6 +82,41 @@ func TestPoPRepairStoreRequiresPrivateParent(t *testing.T) {
 	}
 }
 
+func TestPoPRepairResolvesRelativeOperatorPaths(t *testing.T) {
+	dir := t.TempDir()
+	maintenancetest.PrivateDirectory(t, dir)
+	configPath := filepath.Join(dir, "ca.json")
+	if err := os.WriteFile(configPath,
+		[]byte(`{"db":{"type":"bbolt","dataSource":"relative.db"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	maintenancetest.PrivateFile(t, configPath)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeConfig, err := filepath.Rel(cwd, configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeBackup, err := filepath.Rel(cwd, filepath.Join(dir, "backup"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeReport, err := filepath.Rel(cwd, filepath.Join(dir, "report.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = run(context.Background(), []string{
+		"--config", relativeConfig, "--order", "order-1",
+		"--backup", relativeBackup, "--report", relativeReport,
+		"--operator", "operator",
+	}, bytes.NewBuffer(nil), io.Discard)
+	if err == nil || err.Error() != "offline PoP repair requires a qualified local CA configuration" {
+		t.Fatalf("relative operator paths were not resolved: %v", err)
+	}
+}
+
 func TestReadPasswordRequiresPrivateRegularFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "password")
 	if err := os.WriteFile(path, []byte("secret\n"), 0600); err != nil {
@@ -92,6 +127,19 @@ func TestReadPasswordRequiresPrivateRegularFile(t *testing.T) {
 	if err != nil || string(password) != "secret" {
 		t.Fatalf("private password file rejected: %v", err)
 	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativePath, err := filepath.Rel(cwd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativePassword, err := readPassword(relativePath)
+	if err != nil || string(relativePassword) != "secret" {
+		t.Fatalf("relative private password file rejected: %v", err)
+	}
+	clear(relativePassword)
 	clear(password)
 	if string(password) != "\x00\x00\x00\x00\x00\x00" {
 		t.Fatal("controlled password bytes were not cleared")

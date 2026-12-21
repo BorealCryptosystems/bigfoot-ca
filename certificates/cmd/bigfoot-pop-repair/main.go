@@ -92,6 +92,10 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	if err != nil {
 		return err
 	}
+	o, err = absoluteOptionPaths(o)
+	if err != nil {
+		return err
+	}
 	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(o.configPath)
 	if err != nil {
 		return errors.New("cannot load private CA configuration")
@@ -226,6 +230,25 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	return nil
 }
 
+func absoluteOptionPaths(o options) (options, error) {
+	var err error
+	if o.configPath, err = filepath.Abs(o.configPath); err != nil {
+		return options{}, errors.New("cannot resolve CA configuration path")
+	}
+	if o.backupPath, err = filepath.Abs(o.backupPath); err != nil {
+		return options{}, errors.New("cannot resolve backup path")
+	}
+	if o.reportPath, err = filepath.Abs(o.reportPath); err != nil {
+		return options{}, errors.New("cannot resolve report path")
+	}
+	if o.passwordPath != "" {
+		if o.passwordPath, err = filepath.Abs(o.passwordPath); err != nil {
+			return options{}, errors.New("cannot resolve password file path")
+		}
+	}
+	return o, nil
+}
+
 func checkLocalPoPStorePath(path string) (os.FileInfo, error) {
 	parent, err := maintenancecli.PrivateOutputParent(path)
 	if err != nil {
@@ -241,6 +264,10 @@ func checkLocalPoPStorePath(path string) (os.FileInfo, error) {
 func readPassword(path string) ([]byte, error) {
 	if path == "" {
 		return nil, nil
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, errors.New("password file path is unavailable")
 	}
 	data, err := maintenancecli.ReadOwnerOnlyFile(path, 4096)
 	if err != nil || len(data) == 0 {
