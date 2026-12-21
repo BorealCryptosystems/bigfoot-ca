@@ -46,14 +46,18 @@ builds the Linux amd64 CGO binaries, archives, DEB and RPM packages, and SPDX
 JSON SBOMs for the archives and packages. It also compiles the historical
 portable targets with CGO disabled to preserve their build coverage; those
 portable binaries are not included in the initial distribution artifacts.
-The package configurations leave DEB and RPM unsigned. The approved release
-operator signs every exact package with a detached OpenPGP `.asc` file, then
-creates `SHA256SUMS` after all artifacts exist and signs the manifest with a
-detached `SHA256SUMS.asc`. Authenticate the approved public key independently,
-verify each package signature and the manifest signature with GnuPG, and check
-the hashes before installation. The package manager does not verify detached
-signatures automatically. See [installation](INSTALL.md) for the approved key
-fingerprints and verification commands.
+The package configurations leave DEB and RPM unsigned. The release operator
+transfers the exact build output to the dedicated signing VM, checks its input
+hashes, adds an OpenPGP `origin` signature inside each DEB and a native OpenPGP
+signature inside each RPM, then creates `SHA256SUMS` from the final signed
+packages and other distributed artifacts. The operator signs this manifest as
+`SHA256SUMS.asc` with the same release key. No detached signature is produced
+for an individual package. Authenticate the approved public key independently,
+verify each embedded package signature and the manifest signature, and check
+the hashes before installation. DEB signature verification requires an
+explicit `debsig-verify` policy; package installation alone does not establish
+that verification occurred. See [installation](INSTALL.md) for the release key
+fingerprint and verification procedure.
 
 Builds launched separately from the two modules create distinct
 `bigfoot-ca_checksums.txt` and `bigfoot-cli_checksums.txt`, so their checksum
