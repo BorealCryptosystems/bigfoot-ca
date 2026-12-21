@@ -1,6 +1,6 @@
 # Local TLS peer test threat model
 
-Version 1, 21 December 2026. Scope: the `certificate` CLI package test for
+Version 2, 21 December 2026. Scope: the `certificate` CLI package test for
 `getPeerCertificates`. The source candidate is
 `a015bbfceafd5f2de6d2b54f2cf2405f23a8365a`. The intended result is to
 exercise the existing client against a real TLS listener bound to loopback,
@@ -28,7 +28,7 @@ temporary files and is outside this fixture's isolation claim.
 | Threat | Likelihood / impact | Invariant and control | Negative or positive proof |
 | --- | --- | --- | --- |
 | Public DNS or peer changes cause false result (spoofing, availability) | High / medium | Bind an ephemeral loopback port and use only its address | Test passes with Docker network disabled; no public hostname lookup |
-| Wrong SNI accepted (spoofing) | Medium / medium | Server chooses its certificate from the received SNI and rejects absent/wrong SNI where required | Positive matching SNI and negative absent/wrong SNI |
+| Wrong SNI accepted (spoofing) | Medium / medium | With verification enabled the client rejects an absent server name on an IP address before handshake; the local server rejects a wrong SNI | Positive matching SNI and negative absent/wrong SNI |
 | Untrusted or malformed certificate accepted (tampering) | Medium / high | Use a fresh local trust root for verification; keep the `insecure` option explicit in any separate case | Positive trusted certificate; negative untrusted certificate or name mismatch |
 | Fixture leaks sockets, keys or files (information disclosure, denial of service) | Low / medium | Keep private key in memory, use a test-owned listener and `t.Cleanup`; use `t.TempDir` only if a root file is required | Cleanup and repeated targeted runs; no key in logs |
 

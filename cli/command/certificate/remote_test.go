@@ -1,9 +1,22 @@
 package certificate
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/smallstep/assert"
 )
@@ -40,45 +53,98 @@ func TestTrimURL(t *testing.T) {
 }
 
 func TestGetPeerCertificateServerName(t *testing.T) {
-	host := "smallstep.com"
-	serverName := host
-	ips, err := net.LookupIP(host)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("unknown host %s: %s", host, err)
+		t.Fatal(err)
 	}
-	var addr string
-	for i, ip := range ips {
-		if ip.To4() != nil {
-			addr = ips[i].String()
-			break
+	serverName := "local.test"
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: serverName},
+		DNSNames:     []string{serverName},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template,
+		key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootFile := filepath.Join(t.TempDir(), "root.pem")
+	if err := os.WriteFile(rootFile, pem.EncodeToMemory(&pem.Block{
+		Type: "CERTIFICATE", Bytes: der,
+	}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter,
+		*http.Request,
+	) {
+	}))
+	seenSNI := make(chan string, 4)
+	server.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			seenSNI <- hello.ServerName
+			if hello.ServerName != serverName {
+				return nil, errors.New("unexpected SNI")
+			}
+			return &tls.Certificate{
+				Certificate: [][]byte{der}, PrivateKey: key, Leaf: certificate,
+			}, nil
+		},
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	addr := server.Listener.Addr().String()
+	if host, _, err := net.SplitHostPort(addr); err != nil ||
+		net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		t.Fatalf("TLS test listener is not loopback: %q: %v", addr, err)
+	}
+	checkSNI := func(t *testing.T, want string) {
+		t.Helper()
+		select {
+		case got := <-seenSNI:
+			if got != want {
+				t.Fatalf("TLS peer received SNI %q, want %q", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("TLS peer did not receive ClientHello")
 		}
 	}
-	if addr == "" {
-		assert.FatalError(t, errors.New("could not find ipv4 address for smallstep.com"))
-		return
-	}
 
-	type newTest struct {
-		addr, serverName string
-		err              error
-	}
-	tests := map[string]newTest{
-		"sni-disabled-host": {host, "", nil},
-		"sni-enabled-host":  {host, serverName, nil},
-		"sni-disabled-ip":   {addr, "", errors.New("failed to connect")},
-		"sni-enabled-ip":    {addr, serverName, nil},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			_, err := getPeerCertificates(tc.addr, tc.serverName, "", false)
-			if err != nil {
-				if assert.NotNil(t, tc.err) {
-					assert.HasPrefix(t, err.Error(), tc.err.Error())
-				}
-			} else {
-				assert.Nil(t, tc.err)
-			}
-		})
-	}
+	t.Run("matching SNI and trusted certificate", func(t *testing.T) {
+		certs, err := getPeerCertificates(addr, serverName, rootFile, false)
+		checkSNI(t, serverName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(certs) != 1 || !certs[0].Equal(certificate) {
+			t.Fatalf("unexpected peer certificate count or identity: %d", len(certs))
+		}
+	})
+	t.Run("absent SNI", func(t *testing.T) {
+		if _, err := getPeerCertificates(addr, "", rootFile, false); err == nil {
+			t.Fatal("verified TLS connection accepted without a server name")
+		}
+	})
+	t.Run("wrong SNI", func(t *testing.T) {
+		_, err := getPeerCertificates(addr, "other.test", rootFile, false)
+		checkSNI(t, "other.test")
+		if err == nil {
+			t.Fatal("TLS peer accepted an unexpected SNI")
+		}
+	})
+	t.Run("untrusted certificate", func(t *testing.T) {
+		_, err := getPeerCertificates(addr, serverName, "", false)
+		checkSNI(t, serverName)
+		if err == nil {
+			t.Fatal("untrusted local certificate was accepted")
+		}
+	})
 }
