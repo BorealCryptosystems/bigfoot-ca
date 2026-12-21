@@ -161,7 +161,10 @@ func TestHealthWithStrictClientAuthentication(t *testing.T) {
 		DB:                       &db.Config{Type: "badgerv1", DataSource: filepath.Join(dir, "ca.db")},
 		AuthorityConfig:          &config.AuthConfig{AuthorityID: "health-mtls-test", DeploymentType: "standalone-test"},
 	}
-	server, err := stepca.New(config)
+	roleStore, err := db.OpenForRole(config.DB)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, roleStore.Shutdown()) })
+	server, err := stepca.New(config, stepca.WithDatabase(roleStore))
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() { done <- server.Run() }()
@@ -182,16 +185,21 @@ func TestHealthWithStrictClientAuthentication(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	app := cli.NewApp()
-	app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
-	err = app.Run([]string{"bigfoot", "ca", "health", "--root", rootFile,
-		"--ca-url", "https://" + address, "--client-cert", clientCertFile, "--client-key", clientKeyFile})
+	newHealthApp := func() *cli.App {
+		app := cli.NewApp()
+		app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
+		return app
+	}
+	args := []string{"bigfoot", "ca", "health", "--root", rootFile,
+		"--ca-url", "https://" + address, "--client-cert", clientCertFile, "--client-key", clientKeyFile}
+	err = newHealthApp().Run(args)
+	require.Error(t, err, "a signed but unrecorded client certificate must be refused")
+	require.NoError(t, roleStore.StoreCertificate(clientCert))
+	err = newHealthApp().Run(args)
 	require.NoError(t, err)
 	t.Setenv("BIGFOOT_HEALTH_CLIENT_CERT", clientCertFile)
 	t.Setenv("BIGFOOT_HEALTH_CLIENT_KEY", clientKeyFile)
-	app = cli.NewApp()
-	app.Commands = cli.Commands{{Name: "ca", Subcommands: []cli.Command{healthCommand()}}}
-	err = app.Run([]string{"bigfoot", "ca", "health", "--root", rootFile,
+	err = newHealthApp().Run([]string{"bigfoot", "ca", "health", "--root", rootFile,
 		"--ca-url", "https://" + address})
 	require.NoError(t, err)
 }
