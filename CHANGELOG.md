@@ -37,11 +37,11 @@ The items below describe source capabilities and packaging configured in this re
 
 - Added explicit role/profile binding, failure-closed provider selection, bounded parsing and storage reads, durable intent/result checks around external signing, and refusal of uncertain or mismatched recovery state in the applicable paths. These controls do not imply universal vulnerability absence.
 - Documented that a stopped writer set and a consistent backup are operator prerequisites for offline repairs. Interrupted SQL initialization, certificate/key replacement, external signing and MTC continuity require state inspection before retry or restoration.
-- Kept secrets out of package installation scripts and documented separate service and initializer identities. Package signatures and checksum authentication require an approved signing key and verification procedure before an official release.
+- Kept secrets out of package installation scripts; the server package creates a dedicated non-login service identity and private directories, installs an inactive systemd unit, uses journald, and leaves CA initialization and service activation to the operator. Package signatures and checksum authentication require an approved signing key and verification procedure before an official release.
 
 ### Packaging and compatibility with Smallstep
 
-- Renamed the server and CLI to `bigfoot-ca` and `bigfoot`, with a separate Linux amd64 `bigfoot-ca` and `bigfoot-cli` DEB/RPM distribution configuration and SPDX SBOM generation. The packages do not create a CA, install a service or migrate data. See [installation](INSTALL.md) and [package build](LINUX_PACKAGES.md).
+- Renamed the server and CLI to `bigfoot-ca` and `bigfoot`, with a separate Linux amd64 `bigfoot-ca` and `bigfoot-cli` DEB/RPM distribution configuration and SPDX SBOM generation. The packages do not create a CA, activate a service or migrate data. See [installation](INSTALL.md) and [package build](LINUX_PACKAGES.md).
 - Changed default profile and environment-variable names as described in the [executable naming guide](BINARY_NAMES.md). Old `step-ca`/`step` invocations and `~/.step` or `/etc/step-ca` data are not automatically redirected or imported. Protocol identifiers retained for wire compatibility remain unchanged where documented.
 - Retained upstream module changelogs as historical attribution; future Bigfoot public release entries belong in this file.
 

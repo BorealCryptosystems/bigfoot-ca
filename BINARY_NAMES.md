@@ -29,8 +29,9 @@ The Docker image installs the bundled KMS helper as `bigfoot-kms-plugin`,
 and the CLI searches for plugin executables with the `bigfoot-` prefix.
 
 The default profile directory is `~/.bigfoot`, selected by `BIGFOOTPATH`.
-The sample systemd unit uses `/etc/bigfoot-ca` and the `bigfoot` system account;
-the Linux packages do not install or activate that unit or create the account.
+The Linux `bigfoot-ca` package creates the non-login `bigfoot` system user and
+group and installs `bigfoot-ca.service`; it does not enable or start the unit.
+The active CA configuration, password and keys are initialized separately.
 The command does not discover or migrate the upstream `~/.step` or
 `/etc/step-ca` data. Keep the two products' data in separate directories.
 

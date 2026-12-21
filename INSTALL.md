@@ -1,6 +1,6 @@
 # Install and operate Bigfoot CA on Linux
 
-This guide describes the Linux amd64 distribution configured in this source tree. It is not an announcement that a public release, signing key, or package repository exists. Before using a release artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
+This guide describes the Linux amd64 distribution configured in this source tree. It is not an announcement that a public release or package repository exists. Before using a release artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
 
 ## Platforms, artifacts and dependencies
 
@@ -8,13 +8,13 @@ The initial package target is Linux x86-64 (`amd64`) with CGO enabled. The `bigf
 
 The DEB depends on `libpcsclite1`; the RPM depends on `pcsc-lite-libs`. A PC/SC library does not supply a PKCS#11 module, token, PIN, database server or HSM. A conventional local CA needs writable persistent storage and protected certificate/key material. SQL deployments need a provisioned PostgreSQL or MySQL server and separate initialization and runtime identities. PKCS#11 deployments need the provider's compatible module, token, mechanisms and operational procedures. The package does not install those services.
 
-Packages install executables under `/usr/bin` and notices under `/usr/share/doc`. They do **not** create a CA, create a system account, install a systemd unit, start a service, change configuration or data, or run an offline repair. The source units in [`certificates/systemd`](certificates/systemd/README.md) and [`cli/systemd`](cli/systemd/README.md) are optional operator-managed files.
+Packages install executables under `/usr/bin` and notices under `/usr/share/doc`. The server package creates the non-login `bigfoot` user and group, private directories under `/etc/bigfoot-ca`, durable `/var/lib/bigfoot-ca/db`, a link from `/etc/bigfoot-ca/db` on a fresh installation, and a vendor `bigfoot-ca.service` unit. It ships a secret-free `ca.json.example` as a protected conffile at `/etc/bigfoot-ca/config/ca.json.example` and a documentation copy under `/usr/share/doc/bigfoot-ca/examples`, but does **not** generate an active CA configuration, password, key, or database content. The unit is disabled and inactive until the operator initializes the CA and explicitly starts it. The CLI renewal units in [`cli/systemd`](cli/systemd/README.md) remain optional operator-managed files. Installation runs no offline repair.
 
 ## Verify an artifact before installation
 
 Use the checksum file named for the package family, `bigfoot-ca_checksums.txt` or `bigfoot-cli_checksums.txt`, from the same candidate. Match the exact package filename and SHA-256 digest. A checksum downloaded beside an artifact checks transfer integrity; it does not authenticate its publisher. Inspect package metadata and installed file lists with `dpkg-deb --info` and `dpkg-deb --contents` for DEB, or `rpm -qip` and `rpm -qlp` for RPM. Compare the version and architecture with the intended deployment.
 
-GoReleaser configures an origin signature for DEB and a package signature for RPM, with an operator-supplied `GPG_PRIVATE_KEY_FILE`. A configuration entry does not prove any artifact was signed. **No approved public key fingerprint, DEB verification policy, signed checksum, or verified release artifact is established here.** Obtain the release authority's independently authenticated key fingerprint and verification procedure before installing an official package. For RPM, `rpmkeys --checksig <package.rpm>` is meaningful only after the approved key has been installed in the trusted RPM keyring. For DEB, `debsig-verify <package.deb>` requires a policy for the approved origin key; ordinary `dpkg` installation does not establish this origin-signature check. If the required key or policy is unavailable, signature verification is `NOT RUN` and the artifact is not admitted as authenticated. Do not treat an unsigned checksum as a replacement.
+The GoReleaser files contain nFPM signing fields, but those fields alone do not prove execution of the authorized RPM `rpmsign --addsign` circuit or the DEB origin-signature step. Only an authorized signing run and verification on each exact artifact establish a signature. The maintainer identified primary key fingerprint `79D6C53684488DAD8DF999AFA83E718140152718` and signing subkey `0899A181A7EF4CB9F6C735E8971D01B8005EC920`. Authenticate the key material and fingerprint through an independent maintainer channel before trusting it. No DEB verification policy, signed checksum, or verified release artifact is established by this guide. Obtain the release authority's independently authenticated key fingerprint and verification procedure before installing an official package. For RPM, `rpmkeys --checksig <package.rpm>` is meaningful only after the approved key has been installed in the trusted RPM keyring. For DEB, `debsig-verify <package.deb>` requires a policy for the approved origin key; ordinary `dpkg` installation does not establish this origin-signature check. If the required key or policy is unavailable, signature verification is `NOT RUN` and the artifact is not admitted as authenticated. Do not treat an unsigned checksum as a replacement.
 
 SPDX JSON SBOMs are configured for archives and packages. Inspect the SBOM for the exact artifact and compare its package identity and checksum before relying on it. [License and attribution notices](LICENSE) remain part of the distribution. Source archives emitted by a single Go module omit other local modules; use the recorded complete Git revision when source reconstruction is required.
 
@@ -40,25 +40,60 @@ To remove the binaries, stop and disable operator-managed services first, then r
 
 The `bigfoot ca init` command creates a new PKI. Choose the issuer profile, deployment type, DNS names, listener addresses and secret source before running it. The supported flags include `--deployment-type`, `--name`, repeatable `--dns`, `--address`, `--acme-address`, `--acme-public-url`, `--acme`, `--x509-profile`, `--password-file` and `--provisioner-password-file`; inspect `bigfoot ca init --help` for the exact candidate. `--acme` adds a default ACME provisioner for a standalone CA; linked deployments require an explicit provisioner command. The API listener and ACME listener are separate configuration fields. Set an HTTPS public ACME origin that matches the deployed route and certificate; opening a port does not configure a reverse proxy or firewall.
 
-For a systemd deployment, the supplied unit expects the service account `bigfoot`, `BIGFOOTPATH=/etc/bigfoot-ca`, `/etc/bigfoot-ca/config/ca.json`, `/etc/bigfoot-ca/password.txt` and writable `/etc/bigfoot-ca/db`. Create the account and private directories, and provision the password through an approved secret mechanism before initialization. Run initialization under the intended service identity and inspect the generated `ca.json`, root/intermediate certificates, key references and provisioners. Keep private keys, password files and DSNs accessible only to the service identity and authorized backup operators; never place a PIN or password in a process argument or log. For a classical standalone example, adapt the hostnames, addresses and paths to your deployment:
+After installing `bigfoot-ca` and `bigfoot-cli`, verify `getent passwd bigfoot`, `getent group bigfoot`, and mode `0700`/owner `bigfoot:bigfoot` on `/etc/bigfoot-ca/{config,certs,secrets}` and `/var/lib/bigfoot-ca/db`. The package installation refuses incompatible existing identities, directories or database links instead of reassigning them. The package owns only the non-active `ca.json.example` conffile, which the package manager preserves when locally changed. It owns no active `ca.json` or secret: provision `/etc/bigfoot-ca/password.txt` from an approved secret source as `bigfoot:bigfoot`, mode `0600` or `0400`, before initialization. Do not copy the example JSON into `config/ca.json`; `bigfoot ca init` generates the real file, certificates, keys and default client settings. Run it as `bigfoot` with `BIGFOOTPATH=/etc/bigfoot-ca`, then restrict `config/ca.json` to mode `0600` (the initializer currently writes `0644`), and inspect the generated configuration, certificate paths, listener addresses, provisioners and ownership. The default database path follows the package link to `/var/lib/bigfoot-ca/db`. Keep private keys, passwords and DSNs accessible only to the service identity and authorized backup operators; never place a PIN or password value in a process argument or log. This local standalone example uses loopback listeners for initial verification; replace its names and addresses for a real deployment:
 
 ```sh
 sudo -u bigfoot env BIGFOOTPATH=/etc/bigfoot-ca bigfoot ca init \
   --deployment-type=standalone --name='Example CA' \
-  --dns=ca.example.invalid --address=127.0.0.1:9000 \
+  --dns=localhost --provisioner=admin@example.invalid --address=127.0.0.1:9000 \
   --acme-address=127.0.0.1:9001 \
-  --acme-public-url=https://ca.example.invalid:9001 \
+  --acme-public-url=https://localhost:9001 \
   --acme --password-file=/etc/bigfoot-ca/password.txt
 ```
 
-This is a command template, not a tested deployment of `ca.example.invalid`. Supply a real reachable name, trust anchor, provisioner credentials, TLS routing and storage paths. Review the [issuer profile constraints](CAPABILITIES.md) before selecting ML-DSA, SLH-DSA, composite or MTC modes. MTC remains experimental and has additional log, mirror, lifecycle and continuity stores.
+This is an initialization command template; a successful first-CA package deployment still requires the exact final-artifact service test. Supply a real reachable name, trust anchor, provisioner credentials, TLS routing and storage paths before exposing the CA beyond loopback. Review the [issuer profile constraints](CAPABILITIES.md) before selecting ML-DSA, SLH-DSA, composite or MTC modes. MTC remains experimental and has additional log, mirror, lifecycle and continuity stores.
 
-## Configure systemd explicitly
+## Start, verify and inspect the service
 
-Review [`certificates/systemd/bigfoot-ca.service`](certificates/systemd/bigfoot-ca.service), then install it as `/etc/systemd/system/bigfoot-ca.service` only after its user, paths, listener privileges and sandbox match the deployment. `systemctl daemon-reload` and `systemctl enable --now bigfoot-ca.service` are operator actions; the package does not perform them. The unit requires a nonempty config and password file, uses `--password-file`, allows writes to `/etc/bigfoot-ca/db`, and has a reload signal. Confirm that a reload preserves the intended authority state before automating it. The default sandbox may be too restrictive for a PKCS#11 token or its device; define and test the smallest required device and filesystem access for that provider. Do not broadly disable sandboxing to make a token appear usable.
+The server package installs `/usr/lib/systemd/system/bigfoot-ca.service` but
+never enables or starts it. Its preflight refuses missing, empty, linked or
+wrongly owned active configuration and password files. The password and generated `ca.json` must each be owned by
+`bigfoot:bigfoot` and mode `0400` or `0600`. The unit uses `BIGFOOTPATH=/etc/bigfoot-ca`,
+runs as `bigfoot`, keeps writable state under `/var/lib/bigfoot-ca/db`, and
+sends standard output and errors to journald. Its default listeners use ports
+9000 and 9001, so it grants no low-port capability. Check that the selected
+addresses and certificates match the deployment before enabling the unit.
 
-The optional CLI renewal units in [`cli/systemd`](cli/systemd/README.md) need their own certificate paths and `BIGFOOTPATH`. Installing the CA package does not enable those timers.
+```sh
+sudo chown bigfoot:bigfoot /etc/bigfoot-ca/config/ca.json
+sudo chmod 0600 /etc/bigfoot-ca/config/ca.json
+stat -c '%U:%G %a %n' /etc/bigfoot-ca/config/ca.json
+sudo systemctl daemon-reload
+sudo systemctl enable --now bigfoot-ca.service
+systemctl is-active bigfoot-ca.service
+sudo -u bigfoot env BIGFOOTPATH=/etc/bigfoot-ca bigfoot ca health \
+  --ca-url https://localhost:9000 \
+  --root /etc/bigfoot-ca/certs/root_ca.crt
+sudo journalctl -u bigfoot-ca.service --no-pager -n 50
+```
 
+For a standalone CA initialized with `--acme`, verify the separate ACME
+listener with an HTTPS GET of `https://localhost:9001/acme/acme/directory`
+using the generated root certificate. A healthy API does not by itself prove
+that the ACME route is reachable. Inspect journal entries for startup errors
+without copying keys or passwords into a report. Journald retention and access
+follow the host policy; the package creates no world-readable log file.
+
+Stop the service before updating or removing the package. Its scripts refuse
+an active service and never restart it automatically. They preserve the
+`bigfoot` identity, generated config, secrets and database on removal; this
+avoids data loss and reuse of the retained data's UID. An existing real
+`/etc/bigfoot-ca/db` directory is preserved, not replaced with a link. Review
+[`certificates/systemd`](certificates/systemd/README.md) before using a custom
+SQL store, HSM, PKCS#11 device or port below 1024; an operator-managed systemd
+drop-in must grant only the required extra access. Do not disable the sandbox
+wholesale to make a provider work. Reload by HUP is supported, but confirm
+that the new configuration preserves the intended authority role and listeners.
 ## Initialize a new SQL authority
 
 Provision an empty PostgreSQL or MySQL database/schema and separate initialization and runtime principals. Put the initialization DSN in a private, regular JSON file; keep the less privileged runtime DSN in the CA configuration. The files must identify the same driver and logical database. A classic SQL authority, including a PQC issuer, requires a canonical nonzero `authority.authorityId` UUID. Inspect the target without DDL, inspect it independently with database administration tools, exclude the runtime principal and its sessions, then initialize against the exact inspected digest:

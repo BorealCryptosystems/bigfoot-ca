@@ -1,10 +1,9 @@
 [Unit]
-Description=bigfoot-ca service
+Description=Bigfoot certificate authority
 Documentation=https://github.com/BorealCryptosystems/bigfoot-ca#readme
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=30
-StartLimitBurst=3
 ConditionFileNotEmpty=/etc/bigfoot-ca/config/ca.json
 ConditionFileNotEmpty=/etc/bigfoot-ca/password.txt
 
@@ -14,26 +13,25 @@ User=bigfoot
 Group=bigfoot
 Environment=BIGFOOTPATH=/etc/bigfoot-ca
 WorkingDirectory=/etc/bigfoot-ca
-ExecStart=/usr/bin/bigfoot-ca config/ca.json --password-file password.txt
+ExecStartPre=/usr/libexec/bigfoot-ca/service-preflight
+ExecStart=/usr/bin/bigfoot-ca /etc/bigfoot-ca/config/ca.json --password-file /etc/bigfoot-ca/password.txt
 ExecReload=/bin/kill --signal HUP $MAINPID
 Restart=on-failure
 RestartSec=5
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=bigfoot-ca
 TimeoutStopSec=30
-StartLimitInterval=30
-StartLimitBurst=3
 
-; Process capabilities & privileges
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-SecureBits=keep-caps
+; Unprivileged listeners are the default; use a reviewed override for ports below 1024.
 NoNewPrivileges=yes
 
 ; Sandboxing
 ; This sandboxing works with YubiKey PIV (via pcscd HTTP API), but it is likely
 ; too restrictive for PKCS#11 HSMs.
 ;
-; NOTE: Comment out the rest of this section for troubleshooting.
-ProtectSystem=full
+ProtectSystem=strict
 ProtectHome=true
 RestrictNamespaces=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
@@ -51,7 +49,7 @@ PrivateDevices=true
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 MemoryDenyWriteExecute=true
-ReadWriteDirectories=/etc/bigfoot-ca/db
+ReadWritePaths=/var/lib/bigfoot-ca/db /etc/bigfoot-ca/db
 
 [Install]
 WantedBy=multi-user.target

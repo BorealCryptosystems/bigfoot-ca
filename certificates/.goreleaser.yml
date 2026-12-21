@@ -167,6 +167,16 @@ archives:
       - src: release-notices/CLI-UTILS-LICENSE
         dst: licenses/CLI-UTILS-LICENSE
         info: *ARCHIVE_DOC
+      - src: systemd/bigfoot-ca.service
+        dst: systemd/bigfoot-ca.service
+        info: *ARCHIVE_DOC
+      - src: systemd/service-preflight.sh
+        dst: systemd/service-preflight.sh
+        info:
+          mode: 0755
+      - src: systemd/ca.json.example
+        dst: examples/ca.json.example
+        info: *ARCHIVE_DOC
     allow_different_binary_count: true
 
 
@@ -212,9 +222,13 @@ nfpms:
       deb:
         dependencies:
           - libpcsclite1
+          - passwd
+          - systemd
       rpm:
         dependencies:
           - pcsc-lite-libs
+          - shadow-utils
+          - systemd
     contents:
       - src: debian/copyright
         dst: /usr/share/doc/bigfoot-ca/copyright
@@ -274,6 +288,25 @@ nfpms:
       - src: ../cli-utils/LICENSE
         dst: /usr/share/doc/bigfoot-ca/licenses/CLI-UTILS-LICENSE
         file_info: *DOC_MODE
+      - src: systemd/bigfoot-ca.service
+        dst: /usr/lib/systemd/system/bigfoot-ca.service
+        file_info: *DOC_MODE
+      - src: systemd/service-preflight.sh
+        dst: /usr/libexec/bigfoot-ca/service-preflight
+        file_info:
+          mode: 0755
+      - src: systemd/ca.json.example
+        dst: /etc/bigfoot-ca/config/ca.json.example
+        type: config|noreplace
+        file_info: *DOC_MODE
+      - src: systemd/ca.json.example
+        dst: /usr/share/doc/bigfoot-ca/examples/ca.json.example
+        file_info: *DOC_MODE
+    scripts:
+      preinstall: scripts/package-preinstall.sh
+      postinstall: scripts/package-postinstall.sh
+      preremove: scripts/package-preremove.sh
+      postremove: scripts/package-postremove.sh
     rpm:
       signature:
           key_file: "{{ .Env.GPG_PRIVATE_KEY_FILE }}"

@@ -8,10 +8,18 @@ use `libpcsclite.so.1` for the PC/SC integration; DEB packages depend on
 does not itself qualify any PKCS#11 provider or token mechanism.
 
 The packages install executables in `/usr/bin` and license and attribution
-files under `/usr/share/doc`. They do not create a CA, install a systemd unit,
-start a service, modify existing configuration or data, or run a maintenance
-command during installation. An operator must create the CA configuration and
-secrets and arrange service management separately. The maintenance commands
+files under `/usr/share/doc`. The server package also installs a disabled
+`bigfoot-ca.service`, a secret-free `ca.json.example` under `/etc/bigfoot-ca/config` as a conffile and in the documentation, and an installation
+preflight that creates and validates the non-login `bigfoot` user and group,
+private configuration directories under `/etc/bigfoot-ca`, and durable state
+under `/var/lib/bigfoot-ca/db`. It does not generate a CA, active `ca.json`,
+password or key, enable or start the service, or run a maintenance command.
+The operator provisions a protected password, runs `bigfoot ca init` under
+the service identity, checks the generated configuration, and starts the
+service explicitly. Journals go to journald. Package updates refuse an active
+service and preserve generated configuration, keys and data; removal leaves
+the account and state intact. See [installation](INSTALL.md) for the first-CA
+procedure and the service preflight. The maintenance commands
 have strict offline and confirmation requirements described in
 [`certificates/SQL.md`](certificates/SQL.md) and
 [`certificates/ACME_ACCOUNT_ORDERS.md`](certificates/ACME_ACCOUNT_ORDERS.md).
@@ -33,11 +41,12 @@ builds the Linux amd64 CGO binaries, archives, DEB and RPM packages, and SPDX
 JSON SBOMs for the archives and packages. It also compiles the historical
 portable targets with CGO disabled to preserve their build coverage; those
 portable binaries are not included in the initial distribution artifacts.
-The release configuration requires an
-operator-provided, authorized GPG key path in `GPG_PRIVATE_KEY_FILE` for
-package signing. Do not use an unapproved key. The current configurations do
-not sign checksum files; an official release needs an approved signing
-decision and verification procedure for those files.
+The GoReleaser files contain nFPM package-signing fields, but a release
+is authenticated only after the authorized DEB origin and RPM `rpmsign --addsign`
+steps and verification of each exact artifact. Do not use an unapproved key.
+The current configurations do not sign checksum files; the official release
+requires a separately approved authentication and verification procedure for
+those files.
 
 Builds launched separately from the two modules create distinct
 `bigfoot-ca_checksums.txt` and `bigfoot-cli_checksums.txt`, so their checksum

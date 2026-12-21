@@ -196,12 +196,15 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 ## Installation and building
 
-The version 1.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
+The 0.3.0 distribution candidate comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
 The initial package target is Linux amd64. The release-specific qualification
 record and signed manifest identify which artifacts have been admitted.
-Windows builds remain part of compatibility testing. Operators must configure API
-and ACME listeners, storage, permissions, and any service manager explicitly.
+Windows builds remain part of compatibility testing. The Linux server package
+creates a dedicated non-login identity and private directories, and installs
+an inactive systemd unit and secret-free configuration example. Operators
+must initialize their CA and secrets and start the service explicitly; API
+and ACME listeners, storage and logs are covered in the installation guide.
 
 See [installation](INSTALL.md) and the [Bigfoot CA changelog](CHANGELOG.md)
 before selecting a build.

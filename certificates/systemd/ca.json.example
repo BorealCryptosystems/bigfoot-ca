@@ -1,0 +1,16 @@
+{
+  "root": "/etc/bigfoot-ca/certs/root_ca.crt",
+  "crt": "/etc/bigfoot-ca/certs/intermediate_ca.crt",
+  "key": "/etc/bigfoot-ca/secrets/intermediate_ca_key",
+  "address": "127.0.0.1:9000",
+  "acmeAddress": "127.0.0.1:9001",
+  "acmePublicURL": "https://ca.example.invalid:9001",
+  "dnsNames": ["ca.example.invalid"],
+  "authority": {
+    "provisioners": []
+  },
+  "db": {
+    "type": "badgerv2",
+    "dataSource": "/etc/bigfoot-ca/db"
+  }
+}
