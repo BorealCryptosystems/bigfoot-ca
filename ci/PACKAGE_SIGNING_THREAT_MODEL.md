@@ -1,6 +1,6 @@
 # Bigfoot CA package signing threat model
 
-Version 1, 21 December 2026. Scope: signing the release 0.3.0 DEB and RPM
+Version 2, 21 December 2026. Scope: signing the release 0.3.0 DEB and RPM
 packages on the dedicated `packaging.elements` VM after an offline build, and
 signing the shared `SHA256SUMS` manifest. The release key is a new RSA 4096
 OpenPGP key with a two-year expiry and the identity
@@ -28,7 +28,8 @@ and [Debian `debsig-verify(1)`](https://manpages.debian.org/bookworm/debsig-veri
 The build runs under Docker/WSL without release-key access. An unsigned
 manifest and exact artifact set are transferred to a private staging directory
 owned by `benoit` on the VM. The operator signs an unchanged private copy;
-verification reads the final signed files with only the approved public key.
+the source-commit marker is included in the final signed manifest. Verification
+reads the final signed files with only the approved public key.
 The publication step is a separate trust boundary. Assets are the release
 key, source and binary identity, package payload, source marker, manifest, public-key
 fingerprint and verification record. Actors are the build operator, VM signer,
