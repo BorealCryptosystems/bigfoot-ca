@@ -234,7 +234,7 @@ sboms:
     env: ["SYFT_CHECK_FOR_APP_UPDATE=false"]
   - id: package
     artifacts: package
-    cmd: ../ci/sbom-package.sh
+    cmd: ../../ci/sbom-package.sh
     args: ["$artifact", "$document"]
     env: ["SYFT_CHECK_FOR_APP_UPDATE=false"]
 checksum:
