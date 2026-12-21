@@ -35,9 +35,64 @@ archives:
       - default
     wrap_in_directory: "{{ .ProjectName }}_{{ .Version }}"
     files:
-      - README.md
-      - LICENSE
-      - autocomplete/*
+      - src: README.md
+        info: &ARCHIVE_DOC
+          mode: 0644
+      - src: LICENSE
+        info: *ARCHIVE_DOC
+      - src: autocomplete/*
+        info: *ARCHIVE_DOC
+      - src: ../LICENSE
+        dst: licenses/REPOSITORY-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../CONTRIBUTORS.md
+        dst: licenses/CONTRIBUTORS.md
+        info: *ARCHIVE_DOC
+      - src: ../crypto/LICENSE
+        dst: licenses/CRYPTO-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../crypto/internal/slhcore/LICENSE
+        dst: licenses/SLHCORE-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../crypto/internal/slhcore/README.md
+        dst: licenses/SLHCORE-PROVENANCE.md
+        info: *ARCHIVE_DOC
+      - src: ../crypto/mldsa/CIRCL_LICENSE
+        dst: licenses/CIRCL-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../crypto/internal/bcrypt_pbkdf/LICENSE
+        dst: licenses/CRYPTO-BCRYPT-PBKDF-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../crypto/internal/utils/utfbom/LICENSE
+        dst: licenses/CRYPTO-UTFBOM-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../crypto/mtctls/LICENSE
+        dst: licenses/MTCTLS-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../crypto/mtctls/LICENSE-UTLS
+        dst: licenses/LICENSE-UTLS
+        info: *ARCHIVE_DOC
+      - src: ../crypto/mtctls/PROVENANCE.tsv
+        dst: licenses/MTCTLS-PROVENANCE.tsv
+        info: *ARCHIVE_DOC
+      - src: ../third_party/nosql/LICENSE
+        dst: licenses/NOSQL-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../third_party/xcrypto/LICENSE
+        dst: licenses/XCRYPTO-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../cli-utils/LICENSE
+        dst: licenses/CLI-UTILS-LICENSE
+        info: *ARCHIVE_DOC
+      - src: ../cli-utils/pkg/blackfriday/LICENSE.txt
+        dst: licenses/BLACKFRIDAY-LICENSE
+        info: *ARCHIVE_DOC
+      - src: pkg/bcrypt_pbkdf/LICENSE
+        dst: licenses/BCRYPT-PBKDF-LICENSE
+        info: *ARCHIVE_DOC
+      - src: utils/internal/utfbom/LICENSE
+        dst: licenses/UTFBOM-LICENSE
+        info: *ARCHIVE_DOC
 nfpms:
   # Configure nFPM for .deb and .rpm releases
   #
@@ -81,30 +136,62 @@ nfpms:
     contents:
       - src: debian/copyright
         dst: /usr/share/doc/bigfoot-cli/copyright
+        file_info: &DOC_MODE
+          mode: 0644
       - src: LICENSE
         dst: /usr/share/doc/bigfoot-cli/LICENSE
+        file_info: *DOC_MODE
       - src: ../LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/REPOSITORY-LICENSE
+        file_info: *DOC_MODE
+      - src: ../CONTRIBUTORS.md
+        dst: /usr/share/doc/bigfoot-cli/licenses/CONTRIBUTORS.md
+        file_info: *DOC_MODE
       - src: ../crypto/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/CRYPTO-LICENSE
+        file_info: *DOC_MODE
       - src: ../crypto/internal/slhcore/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/SLHCORE-LICENSE
+        file_info: *DOC_MODE
+      - src: ../crypto/internal/slhcore/README.md
+        dst: /usr/share/doc/bigfoot-cli/licenses/SLHCORE-PROVENANCE.md
+        file_info: *DOC_MODE
+      - src: ../crypto/mldsa/CIRCL_LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/CIRCL-LICENSE
+        file_info: *DOC_MODE
+      - src: ../crypto/internal/bcrypt_pbkdf/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/CRYPTO-BCRYPT-PBKDF-LICENSE
+        file_info: *DOC_MODE
+      - src: ../crypto/internal/utils/utfbom/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/CRYPTO-UTFBOM-LICENSE
+        file_info: *DOC_MODE
       - src: ../crypto/mtctls/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/MTCTLS-LICENSE
+        file_info: *DOC_MODE
       - src: ../crypto/mtctls/LICENSE-UTLS
         dst: /usr/share/doc/bigfoot-cli/licenses/LICENSE-UTLS
+        file_info: *DOC_MODE
+      - src: ../crypto/mtctls/PROVENANCE.tsv
+        dst: /usr/share/doc/bigfoot-cli/licenses/MTCTLS-PROVENANCE.tsv
+        file_info: *DOC_MODE
       - src: ../third_party/nosql/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/NOSQL-LICENSE
+        file_info: *DOC_MODE
       - src: ../third_party/xcrypto/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/XCRYPTO-LICENSE
+        file_info: *DOC_MODE
       - src: ../cli-utils/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/CLI-UTILS-LICENSE
+        file_info: *DOC_MODE
       - src: ../cli-utils/pkg/blackfriday/LICENSE.txt
         dst: /usr/share/doc/bigfoot-cli/licenses/BLACKFRIDAY-LICENSE
+        file_info: *DOC_MODE
       - src: pkg/bcrypt_pbkdf/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/BCRYPT-PBKDF-LICENSE
+        file_info: *DOC_MODE
       - src: utils/internal/utfbom/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/UTFBOM-LICENSE
+        file_info: *DOC_MODE
     rpm:
       signature:
           key_file: '{{ envOrDefault "GPG_PRIVATE_KEY_FILE" "ENV_VAR_GPG_PRIVATE_KEY_FILE_NOT_SET" }}'
@@ -112,17 +199,22 @@ nfpms:
       signature:
           key_file: '{{ envOrDefault "GPG_PRIVATE_KEY_FILE" "ENV_VAR_GPG_PRIVATE_KEY_FILE_NOT_SET" }}'
           type: origin
-source:
-  enabled: true
-  name_template: '{{ .ProjectName }}_{{ .Version }}'
-
+sboms:
+  - id: archive
+    artifacts: archive
+    cmd: syft
+    args: ["$artifact", "--output", "spdx-json=$document"]
+  - id: package
+    artifacts: package
+    cmd: syft
+    args: ["$artifact", "--output", "spdx-json=$document"]
 checksum:
   name_template: 'bigfoot-cli_checksums.txt'
   extra_files:
     - glob: ./.releases/*
 
 snapshot:
-  version_template: "{{ .Tag }}-next"
+  version_template: "{{ .Version }}-next"
 
 release:
   disable: true

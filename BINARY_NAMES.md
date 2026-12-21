@@ -8,6 +8,18 @@ commands. The primary public executables are:
 | `certificates/cmd/bigfoot-ca` | `bigfoot-ca` | `bigfoot-ca` |
 | `cli/cmd/bigfoot` | `bigfoot` | `bigfoot-cli` |
 
+The Linux amd64 `bigfoot-ca` package also installs five offline maintenance
+commands: `bigfoot-sql-init`, `bigfoot-acme-orders-v3-index`,
+`bigfoot-acme-slh-index`, `bigfoot-acme-external-reconcile`, and
+`bigfoot-pop-repair`. They are built from the same source revision and version
+as the server. Keeping them in the server package avoids a separately
+versioned maintenance tool acting on a newer CA schema. Each command prints
+its usage with `--help` and its build version with `--version`; neither action
+opens CA data. Installation does not run any maintenance command, initialize a
+CA, or start a service. Their mutating modes require the offline conditions
+and operator inputs described in `certificates/SQL.md` and
+`certificates/ACME_ACCOUNT_ORDERS.md`.
+
 Build from the relevant module with `go build ./cmd/bigfoot-ca` or
 `go build ./cmd/bigfoot`. `go install` uses the same executable names; Windows
 adds `.exe`. Existing invocations of `step-ca` and `step` must be updated to
