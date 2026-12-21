@@ -45,5 +45,8 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
+      - name: Check Linux shell scripts
+        if: runner.os == 'Linux'
+        run: ./ci/check-shell-scripts.sh
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"
