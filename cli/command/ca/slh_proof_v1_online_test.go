@@ -266,8 +266,8 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	csrDER, err := composite.CreateSLHCertificateRequest(&x509.CertificateRequest{
-		Subject:  pkix.Name{CommonName: "test.smallstep.com"},
-		DNSNames: []string{"test.smallstep.com"},
+		Subject:  pkix.Name{CommonName: "test.example.invalid"},
+		DNSNames: []string{"test.example.invalid"},
 	}, subjectKey, limits)
 	if err != nil {
 		t.Fatal(err)
@@ -328,8 +328,8 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	signCSR, err := composite.CreateSLHCertificateRequest(&x509.CertificateRequest{
-		Subject:  pkix.Name{CommonName: "test.smallstep.com"},
-		DNSNames: []string{"test.smallstep.com"},
+		Subject:  pkix.Name{CommonName: "test.example.invalid"},
+		DNSNames: []string{"test.example.invalid"},
 	}, signKey, limits)
 	if err != nil {
 		t.Fatal(err)
