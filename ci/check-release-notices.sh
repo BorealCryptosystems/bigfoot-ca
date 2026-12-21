@@ -16,6 +16,7 @@ for module in certificates cli; do
     check "$module/release-notices/CRYPTO-LICENSE" crypto/LICENSE
     check "$module/release-notices/SLHCORE-LICENSE" crypto/internal/slhcore/LICENSE
     check "$module/release-notices/SLHCORE-PROVENANCE.md" crypto/internal/slhcore/README.md
+    check "$module/release-notices/SLHCORE-PROVENANCE.tsv" crypto/internal/slhcore/PROVENANCE.tsv
     check "$module/release-notices/CIRCL-LICENSE" crypto/mldsa/CIRCL_LICENSE
     check "$module/release-notices/CRYPTO-BCRYPT-PBKDF-LICENSE" crypto/internal/bcrypt_pbkdf/LICENSE
     check "$module/release-notices/CRYPTO-UTFBOM-LICENSE" crypto/internal/utils/utfbom/LICENSE
@@ -23,7 +24,9 @@ for module in certificates cli; do
     check "$module/release-notices/LICENSE-UTLS" crypto/mtctls/LICENSE-UTLS
     check "$module/release-notices/MTCTLS-PROVENANCE.tsv" crypto/mtctls/PROVENANCE.tsv
     check "$module/release-notices/NOSQL-LICENSE" third_party/nosql/LICENSE
+    check "$module/release-notices/NOSQL-PROVENANCE.tsv" third_party/nosql/PROVENANCE.tsv
     check "$module/release-notices/XCRYPTO-LICENSE" third_party/xcrypto/LICENSE
+    check "$module/release-notices/XCRYPTO-PROVENANCE.tsv" third_party/xcrypto/PROVENANCE.tsv
     check "$module/release-notices/CLI-UTILS-LICENSE" cli-utils/LICENSE
 done
 

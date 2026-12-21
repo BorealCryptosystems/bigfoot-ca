@@ -84,6 +84,9 @@ archives:
       - src: release-notices/SLHCORE-PROVENANCE.md
         dst: licenses/SLHCORE-PROVENANCE.md
         info: *ARCHIVE_DOC
+      - src: release-notices/SLHCORE-PROVENANCE.tsv
+        dst: licenses/SLHCORE-PROVENANCE.tsv
+        info: *ARCHIVE_DOC
       - src: release-notices/CIRCL-LICENSE
         dst: licenses/CIRCL-LICENSE
         info: *ARCHIVE_DOC
@@ -105,8 +108,14 @@ archives:
       - src: release-notices/NOSQL-LICENSE
         dst: licenses/NOSQL-LICENSE
         info: *ARCHIVE_DOC
+      - src: release-notices/NOSQL-PROVENANCE.tsv
+        dst: licenses/NOSQL-PROVENANCE.tsv
+        info: *ARCHIVE_DOC
       - src: release-notices/XCRYPTO-LICENSE
         dst: licenses/XCRYPTO-LICENSE
+        info: *ARCHIVE_DOC
+      - src: release-notices/XCRYPTO-PROVENANCE.tsv
+        dst: licenses/XCRYPTO-PROVENANCE.tsv
         info: *ARCHIVE_DOC
       - src: release-notices/CLI-UTILS-LICENSE
         dst: licenses/CLI-UTILS-LICENSE
@@ -183,6 +192,9 @@ nfpms:
       - src: ../crypto/internal/slhcore/README.md
         dst: /usr/share/doc/bigfoot-cli/licenses/SLHCORE-PROVENANCE.md
         file_info: *DOC_MODE
+      - src: ../crypto/internal/slhcore/PROVENANCE.tsv
+        dst: /usr/share/doc/bigfoot-cli/licenses/SLHCORE-PROVENANCE.tsv
+        file_info: *DOC_MODE
       - src: ../crypto/mldsa/CIRCL_LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/CIRCL-LICENSE
         file_info: *DOC_MODE
@@ -204,8 +216,14 @@ nfpms:
       - src: ../third_party/nosql/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/NOSQL-LICENSE
         file_info: *DOC_MODE
+      - src: ../third_party/nosql/PROVENANCE.tsv
+        dst: /usr/share/doc/bigfoot-cli/licenses/NOSQL-PROVENANCE.tsv
+        file_info: *DOC_MODE
       - src: ../third_party/xcrypto/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/XCRYPTO-LICENSE
+        file_info: *DOC_MODE
+      - src: ../third_party/xcrypto/PROVENANCE.tsv
+        dst: /usr/share/doc/bigfoot-cli/licenses/XCRYPTO-PROVENANCE.tsv
         file_info: *DOC_MODE
       - src: ../cli-utils/LICENSE
         dst: /usr/share/doc/bigfoot-cli/licenses/CLI-UTILS-LICENSE
