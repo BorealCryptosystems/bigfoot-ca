@@ -113,10 +113,10 @@ func TestPQPublicKeyRepresentationAndSignatureBinding(t *testing.T) {
 		}
 		message := []byte("PKCS11 binding test")
 		signature, err := private.Sign(rand.Reader, message, crypto.Hash(0))
-		if err != nil || pqVerifySignature(public, profile, message, signature) != nil {
+		if err != nil || pqVerifySignature(public, profile, message, signature, "") != nil {
 			t.Fatal("ML-DSA public key did not verify the matching signature")
 		}
-		if pqVerifySignature(public, profile, []byte("changed"), signature) == nil {
+		if pqVerifySignature(public, profile, []byte("changed"), signature, "") == nil {
 			t.Fatal("ML-DSA signature verified on changed message")
 		}
 	}
@@ -135,10 +135,10 @@ func TestPQPublicKeyRepresentationAndSignatureBinding(t *testing.T) {
 		}
 		message := []byte("PKCS11 binding test")
 		signature, err := private.Sign(rand.Reader, message, slhdsa.SigningOptions{Profile: slhProfile})
-		if err != nil || pqVerifySignature(public, profile, message, signature) != nil {
+		if err != nil || pqVerifySignature(public, profile, message, signature, "") != nil {
 			t.Fatal("SLH-DSA public key did not verify the matching signature")
 		}
-		if pqVerifySignature(public, profile, []byte("changed"), signature) == nil {
+		if pqVerifySignature(public, profile, []byte("changed"), signature, "") == nil {
 			t.Fatal("SLH-DSA signature verified on changed message")
 		}
 	}
