@@ -4,7 +4,7 @@ package pkcs11
 
 import (
 	"os"
-	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/ThalesGroup/crypto11"
@@ -12,65 +12,36 @@ import (
 
 var softHSM2Once sync.Once
 
-// mustPKCS11 configures a *PKCS11 KMS to be used with SoftHSM2. To initialize
-// these tests, we should run:
-//
-//	softhsm2-util --init-token --free \
-//	--token pkcs11-test --label pkcs11-test \
-//	--so-pin password --pin password
-//
-// To delete we should run:
-//
-//	softhsm2-util --delete-token --token pkcs11-test
+// mustPKCS11 uses a caller-provided SoftHSM module and an isolated test token.
+// The runner owns token initialization and removal; no token or PIN is assumed.
 func mustPKCS11(t TBTesting) *PKCS11 {
 	t.Helper()
 	testModule = "SoftHSM2"
-	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-		t.Fatalf("softHSM2 test skipped on %s:%s", runtime.GOOS, runtime.GOARCH)
+	path := os.Getenv("BIGFOOT_PKCS11_TEST_MODULE")
+	label := os.Getenv("BIGFOOT_PKCS11_TEST_TOKEN")
+	pin := os.Getenv("BIGFOOT_PKCS11_TEST_PIN")
+	if path == "" || label == "" || pin == "" {
+		t.Fatalf("SoftHSM2 tests require BIGFOOT_PKCS11_TEST_MODULE, BIGFOOT_PKCS11_TEST_TOKEN and BIGFOOT_PKCS11_TEST_PIN")
 	}
-
-	var paths []string
-	switch runtime.GOOS {
-	case "darwin":
-		paths = []string{
-			"/usr/local/lib/softhsm/libsofthsm2.so",
-			"/opt/homebrew/lib/softhsm/libsofthsm2.so",
-		}
-	case "linux":
-		paths = []string{
-			"/usr/lib/softhsm/libsofthsm2.so",
-		}
-	default:
-		t.Skipf("softHSM2 test skipped on %s", runtime.GOOS)
-		return nil
-	}
-
-	var path string
-	for _, p := range paths {
-		if _, err := os.Stat(p); err == nil {
-			path = p
-			break
-		}
-	}
-	if path == "" {
-		t.Skipf("softHSM2 test skipped on %s: libsofthsm2.so not found", runtime.GOOS)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("SoftHSM2 test module is not a regular file")
 	}
 	p11, err := crypto11.Configure(&crypto11.Config{
 		Path:       path,
-		TokenLabel: "pkcs11-test",
-		Pin:        "password",
+		TokenLabel: label,
+		Pin:        pin,
 	})
 	if err != nil {
-		t.Fatalf("failed to configure softHSM2 on %s: %v", runtime.GOOS, err)
+		t.Fatalf("failed to configure SoftHSM2: %s", strings.ReplaceAll(err.Error(), pin, "[REDACTED]"))
 	}
 
 	k := &PKCS11{
 		p11: p11,
 	}
 
-	// Setup
+	// A fresh token is prepared by the runner, so no prior objects are removed.
 	softHSM2Once.Do(func() {
-		teardown(t, k)
 		setup(t, k)
 	})
 
