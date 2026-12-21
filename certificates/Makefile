@@ -40,7 +40,7 @@ PUSHTYPE := release-candidate
 PUSHTYPE := release
 	endif
 else
-VERSION ?= $(shell [ -d .git ] && git describe --tags --always --dirty="-dev")
+VERSION ?= $(shell git rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true && git describe --tags --always --dirty="-dev")
 # If we are not in an active git dir then try reading the version from .VERSION.
 # .VERSION contains a slug populated by `git archive`.
 VERSION := $(or $(VERSION),$(shell ./.version.sh .VERSION))
