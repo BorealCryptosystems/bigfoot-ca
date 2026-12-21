@@ -15,15 +15,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
 
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
@@ -124,84 +121,12 @@ func parseOptions(args []string) (options, error) {
 	return out, nil
 }
 
-func noSymbolicLinkComponents(path string) bool {
-	if !filepath.IsAbs(path) {
-		return false
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.Clean(path),
-			filepath.Clean(resolved))
-	}
-	return filepath.Clean(path) == filepath.Clean(resolved)
-}
-
-func loadValidatedCAConfig(path string) (*config.Config, error) {
-	if !noSymbolicLinkComponents(path) {
-		return nil, errors.New("CA configuration path must be absolute without symbolic links")
-	}
-	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() ||
-		runtime.GOOS != "windows" && before.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("CA configuration must be a regular owner-only file")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, errors.New("cannot open CA configuration")
-	}
-	opened, statErr := f.Stat()
-	closeErr := f.Close()
-	if statErr != nil || closeErr != nil ||
-		!opened.Mode().IsRegular() || !os.SameFile(before, opened) {
-		return nil, errors.New("CA configuration changed before loading")
-	}
-	cfg, err := config.LoadConfiguration(path)
-	if err != nil {
-		return nil, errors.New("cannot load CA configuration")
-	}
-	after, err := os.Lstat(path)
-	if err != nil || !after.Mode().IsRegular() ||
-		!os.SameFile(before, after) ||
-		runtime.GOOS != "windows" && after.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("CA configuration changed while loading")
-	}
-	return cfg, nil
-}
-
 func readMaintenanceDBConfig(path string) (db.Config, error) {
 	var empty db.Config
-	if !noSymbolicLinkComponents(path) {
-		return empty, errors.New("maintenance DB file path must be absolute without symbolic links")
-	}
-	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() {
-		return empty, errors.New("maintenance DB file is unavailable")
-	}
-	f, err := os.Open(path)
+	raw, err := maintenancecli.ReadOwnerOnlyFile(path,
+		maxMaintenanceDBConfigBytes)
 	if err != nil {
-		return empty, errors.New("maintenance DB file cannot be opened")
-	}
-	info, statErr := f.Stat()
-	if statErr != nil || !info.Mode().IsRegular() ||
-		!os.SameFile(before, info) ||
-		runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		_ = f.Close()
-		return empty, errors.New("maintenance DB file must be regular and owner-only")
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(f, maxMaintenanceDBConfigBytes+1))
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil ||
-		len(raw) > maxMaintenanceDBConfigBytes {
-		return empty, errors.New("maintenance DB file cannot be read within 1 MiB")
-	}
-	after, err := os.Lstat(path)
-	if err != nil || !after.Mode().IsRegular() ||
-		!os.SameFile(before, after) ||
-		runtime.GOOS != "windows" && after.Mode().Perm()&0077 != 0 {
-		return empty, errors.New("maintenance DB file changed while loading")
+		return empty, err
 	}
 	reader := json.NewDecoder(bytes.NewReader(raw))
 	first, err := reader.Token()
@@ -252,7 +177,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := loadValidatedCAConfig(options.configPath.value)
+	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(options.configPath.value)
 	if err != nil {
 		return err
 	}

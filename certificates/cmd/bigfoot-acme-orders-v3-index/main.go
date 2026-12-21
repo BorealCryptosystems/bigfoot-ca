@@ -15,14 +15,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
 
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
@@ -35,6 +33,48 @@ const maxIndexDBConfigBytes = 1 << 20
 const maxIndexWriterPrincipals = 1024
 
 type writerPrincipals []string
+
+type singleString struct {
+	value string
+	set   bool
+}
+
+func (v *singleString) String() string {
+	if v.set {
+		return "set"
+	}
+	return ""
+}
+
+func (v *singleString) Set(value string) error {
+	if v.set {
+		return errors.New("flag may be supplied only once")
+	}
+	v.value = value
+	v.set = true
+	return nil
+}
+
+type singleBool struct {
+	value bool
+	set   bool
+}
+
+func (v *singleBool) String() string   { return strconv.FormatBool(v.value) }
+func (v *singleBool) IsBoolFlag() bool { return true }
+
+func (v *singleBool) Set(value string) error {
+	if v.set {
+		return errors.New("flag may be supplied only once")
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return errors.New("flag must be a boolean")
+	}
+	v.value = parsed
+	v.set = true
+	return nil
+}
 
 func (p *writerPrincipals) String() string {
 	return fmt.Sprintf("%d supplied", len(*p))
@@ -56,37 +96,39 @@ func run(ctx context.Context, args []string) error {
 	}
 	flags := flag.NewFlagSet("bigfoot-acme-orders-v3-index", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	configPath := flags.String("config", "", "existing CA configuration")
-	dbPath := flags.String("maintenance-db-config", "",
+	var configPath, dbPath, principal singleString
+	flags.Var(&configPath, "config", "existing CA configuration")
+	flags.Var(&dbPath, "maintenance-db-config",
 		"owner-only JSON file for separate SQL maintenance identity")
-	principal := flags.String("maintenance-principal", "",
+	flags.Var(&principal, "maintenance-principal",
 		"SQL login used by the maintenance connection")
 	var writers writerPrincipals
 	flags.Var(&writers, "writer-principal",
 		"disabled CA SQL login; repeat for every writer")
-	offline := flags.Bool("offline-confirmed", false,
+	var offline, repair singleBool
+	flags.Var(&offline, "offline-confirmed",
 		"confirm all CA writers stopped and consistent backup exists")
-	repair := flags.Bool("repair", false,
+	flags.Var(&repair, "repair",
 		"insert only proven missing compact index entries")
 	if flags.Parse(args) != nil || flags.NArg() != 0 ||
-		*configPath == "" || !*offline {
+		configPath.value == "" || !offline.value {
 		return errors.New("invalid index audit arguments or missing offline confirmation")
 	}
-	cfg, err := loadOwnerOnlyCAConfig(*configPath)
+	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(configPath.value)
 	if err != nil {
 		return err
 	}
 	var maintenance *ca.V3IndexSQLMaintenance
-	if *dbPath != "" || *principal != "" || len(writers) != 0 {
-		if *dbPath == "" || *principal == "" ||
-			len(*principal) > 288 ||
-			strings.IndexFunc(*principal, unicode.IsControl) >= 0 ||
+	if dbPath.set || principal.set || len(writers) != 0 {
+		if dbPath.value == "" || principal.value == "" ||
+			len(principal.value) > 288 ||
+			strings.IndexFunc(principal.value, unicode.IsControl) >= 0 ||
 			len(writers) == 0 {
 			return errors.New("SQL maintenance identity and writer inventory are required")
 		}
 		seen := make(map[string]struct{}, len(writers))
 		for _, writer := range writers {
-			if writer == *principal {
+			if writer == principal.value {
 				return errors.New("maintenance identity cannot be a CA writer")
 			}
 			if _, duplicate := seen[writer]; duplicate {
@@ -94,17 +136,17 @@ func run(ctx context.Context, args []string) error {
 			}
 			seen[writer] = struct{}{}
 		}
-		maintenanceDB, err := readOwnerOnlyMaintenanceDB(*dbPath)
+		maintenanceDB, err := readOwnerOnlyMaintenanceDB(dbPath.value)
 		if err != nil {
 			return err
 		}
 		maintenance = &ca.V3IndexSQLMaintenance{
 			Database:         &maintenanceDB,
-			Principal:        *principal,
+			Principal:        principal.value,
 			WriterPrincipals: writers,
 		}
 	}
-	err = ca.AuditOrderV3CompactIndexOffline(ctx, cfg, *repair, maintenance)
+	err = ca.AuditOrderV3CompactIndexOffline(ctx, cfg, repair.value, maintenance)
 	if errors.Is(err, acmeNoSQL.ErrOrderV3Unavailable) {
 		return errors.New("ACME order v3 is unavailable in this build")
 	}
@@ -118,64 +160,11 @@ func run(ctx context.Context, args []string) error {
 	return nil
 }
 
-func checkOwnerOnlyFile(path string) (os.FileInfo, error) {
-	if !filepath.IsAbs(path) {
-		return nil, errors.New("configuration path must be absolute")
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || runtime.GOOS == "windows" &&
-		!strings.EqualFold(filepath.Clean(path), filepath.Clean(resolved)) ||
-		runtime.GOOS != "windows" &&
-			filepath.Clean(path) != filepath.Clean(resolved) {
-		return nil, errors.New("configuration path cannot contain a symbolic link")
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() ||
-		runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("configuration must be a regular owner-only file")
-	}
-	return info, nil
-}
-
-func loadOwnerOnlyCAConfig(path string) (*config.Config, error) {
-	before, err := checkOwnerOnlyFile(path)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := config.LoadConfiguration(path)
-	if err != nil {
-		return nil, errors.New("cannot load CA configuration")
-	}
-	after, err := checkOwnerOnlyFile(path)
-	if err != nil || !os.SameFile(before, after) {
-		return nil, errors.New("CA configuration changed while loading")
-	}
-	return cfg, nil
-}
-
 func readOwnerOnlyMaintenanceDB(path string) (db.Config, error) {
 	var empty db.Config
-	before, err := checkOwnerOnlyFile(path)
+	raw, err := maintenancecli.ReadOwnerOnlyFile(path, maxIndexDBConfigBytes)
 	if err != nil {
 		return empty, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return empty, errors.New("cannot open maintenance DB configuration")
-	}
-	opened, statErr := f.Stat()
-	if statErr != nil || !os.SameFile(before, opened) {
-		_ = f.Close()
-		return empty, errors.New("maintenance DB configuration changed before reading")
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(f, maxIndexDBConfigBytes+1))
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil || len(raw) > maxIndexDBConfigBytes {
-		return empty, errors.New("maintenance DB configuration exceeds its read bound")
-	}
-	after, err := checkOwnerOnlyFile(path)
-	if err != nil || !os.SameFile(before, after) {
-		return empty, errors.New("maintenance DB configuration changed while reading")
 	}
 	return parseMaintenanceDB(raw)
 }

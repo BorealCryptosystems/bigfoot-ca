@@ -28,14 +28,18 @@ func ReconcileClassicExternalACMEOrder(ctx context.Context,
 		!validOfflineOrderID(orderID) {
 		return errors.New("offline external reconciliation input is invalid")
 	}
+	var localPathBefore os.FileInfo
 	if !isSQLAuthorityStore(cfg.DB) {
 		switch strings.ToLower(cfg.DB.Type) {
 		case "bbolt", "badger", "badgerv1", "badgerv2":
 		default:
 			return errors.New("offline external reconciliation needs a persistent authority store")
 		}
-		if _, err := os.Stat(cfg.DB.DataSource); err != nil {
-			return errors.New("existing local authority store is unavailable")
+		var checkErr error
+		localPathBefore, checkErr = checkLocalSLHIndexStorePath(
+			cfg.DB.DataSource)
+		if checkErr != nil {
+			return checkErr
 		}
 	}
 	role, err := configuredAuthorityRole(cfg, &options{})
@@ -52,6 +56,10 @@ func ReconcileClassicExternalACMEOrder(ctx context.Context,
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Shutdown()) }()
+	if localPathBefore != nil &&
+		!sameLocalAuthorityPath(cfg.DB.DataSource, localPathBefore) {
+		return errors.New("local authority path changed during open")
+	}
 	actualRole, err := store.GetBounded(authorityRoleTable,
 		authorityRoleKey, 4096)
 	if err != nil || !bytes.Equal(actualRole, expectedRole) {
@@ -72,6 +80,12 @@ func ReconcileClassicExternalACMEOrder(ctx context.Context,
 		return errors.New("external reconciliation did not reach a valid order")
 	}
 	return nil
+}
+
+func sameLocalAuthorityPath(path string, before os.FileInfo) bool {
+	after, err := os.Lstat(path)
+	return err == nil && before != nil && os.SameFile(before, after) &&
+		before.Mode().Type() == after.Mode().Type()
 }
 
 func validOfflineOrderID(id string) bool {

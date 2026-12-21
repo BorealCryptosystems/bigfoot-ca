@@ -17,7 +17,6 @@ import (
 	"syscall"
 
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
@@ -107,7 +106,7 @@ func run(ctx context.Context, args []string) error {
 		!validOrderID(orderID.value) || !offline.value {
 		return errors.New("CA configuration, order ID and offline confirmation are required")
 	}
-	cfg, err := config.LoadConfiguration(configPath.value)
+	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(configPath.value)
 	if err != nil {
 		return errors.New("cannot load CA configuration")
 	}

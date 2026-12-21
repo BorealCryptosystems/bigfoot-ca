@@ -251,12 +251,19 @@ configuration, the opaque order ID (1–64 ASCII letters, digits, `_` or `-`),
 and a required `--offline-confirmed` flag. It does not initialize a CA,
 listener, authority, key manager or signer. The configuration may contain a
 database secret; protect the file and never pass the secret as an argument.
+The configuration must be an absolute regular file without symbolic-link or
+reparse-point components. On Linux it must belong to the effective user and
+have no group or other permissions; on Windows its owner must be the current
+user and its DACL may grant access only to that user, LocalSystem and
+Administrators. The command parses bytes from the checked open handle.
 
 Stop all other CA writers using the store and take a consistent backup of
 the database and issuance state before invoking this tool. The flag records
 an operator assertion; the command cannot prove the shutdown of SQL peers.
 A local bbolt or Badger store uses its native exclusive open lock. The
-configuration must match the durable **classic v3** role. The order schema
+local database path must be absolute and contain no symbolic-link or
+reparse-point component; its identity is checked before and after opening.
+The configuration must match the durable **classic v3** role. The order schema
 marker must be complete v3. Both checks precede ACME table preparation or
 any recovery effect.
 For SQL, the configured classic `authorityId` is compared with the durable
@@ -298,7 +305,13 @@ requires separate investigation.
 For bbolt or Badger, use an absolute database path without symbolic-link
 components. The command checks the path identity before and after opening
 the existing database under its native exclusive lock. Use an absolute,
-regular, owner-only CA configuration file without a symbolic link:
+regular, owner-only CA configuration file without a symbolic link.
+On Linux the configuration must belong to the effective user and have no
+group or other permissions. On Windows its owner must be the current user
+and its DACL may grant access only to that user, LocalSystem and
+Administrators. The same rule applies to the separate SQL maintenance file.
+The command parses bytes from the checked open handle, without reopening the
+path.
 
 ```sh
 bigfoot-acme-slh-index --config /secure/ca.json --offline-confirmed

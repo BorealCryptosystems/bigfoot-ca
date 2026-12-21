@@ -100,7 +100,14 @@ interoperability with every RFC 8555 server that paginates differently.
 When the split order schema is active, build
 `go build ./cmd/bigfoot-acme-orders-v3-index` from `certificates`. Stop every
 CA writer and signer, take a consistent backup, and run the command with an
-absolute, regular, owner-only CA configuration file. Its normal mode scans
+absolute, regular, owner-only CA configuration file.
+
+On Linux the file must belong to the effective user and have no group or
+other permissions. On Windows its owner must be the current user and its DACL
+may grant access only to that user, LocalSystem and Administrators. The same
+rule applies to the separate SQL maintenance file. Configuration paths must
+contain no symbolic link or reparse point. The command reads each file from
+the checked open handle; it does not reopen the path for parsing. Normal mode scans
 both durable order cores and the compact index in bounded pages without
 application-level mutation or DDL. Opening or closing bbolt/Badger may still
 perform the storage engine's internal recovery or housekeeping. `--repair`

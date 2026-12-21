@@ -1,0 +1,55 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+// Package maintenancetest creates isolated real stores for offline command tests.
+package maintenancetest
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+)
+
+// EmptyClassicV3 writes a valid empty v3 authority to bbolt and returns the
+// owner-only configuration path. The real storage engine is used throughout.
+func EmptyClassicV3(t *testing.T) (string, string) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "authority.db")
+	dbConfig := &db.Config{Type: "bbolt", DataSource: dbPath}
+	store, err := db.OpenForRole(dbConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const roleTable = "bigfoot_authority_role_v1"
+	if err := store.CreateTable([]byte(roleTable)); err != nil {
+		t.Fatal(err)
+	}
+	acmeStore, err := acmeNoSQL.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acmeStore.InitializeEmptyOrdersV3(context.Background(),
+		acmeNoSQL.OrderV3Limits{}, []byte(roleTable), []byte("authority"),
+		[]byte(`{"version":3,"role":"classic"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(t.TempDir(), "ca.json")
+	raw, err := json.Marshal(&config.Config{DB: dbConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	PrivateFile(t, configPath)
+	return configPath, dbPath
+}
