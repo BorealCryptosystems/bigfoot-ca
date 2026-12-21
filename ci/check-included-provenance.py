@@ -33,6 +33,8 @@ MODULES = (
 
 
 def validate(module: pathlib.Path, revision: str, upstream_license: str) -> int:
+    if module.is_symlink() or not module.is_dir():
+        raise ValueError(f"missing or linked module: {module}")
     manifest = module / "PROVENANCE.tsv"
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError(f"missing or linked manifest: {module}")

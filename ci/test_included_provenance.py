@@ -84,6 +84,16 @@ class ProvenanceBoundaryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing or linked source"):
             validate(self.module, revision, license_id)
 
+    def test_linked_module(self) -> None:
+        alias = self.module.parent / (self.module.name + "-alias")
+        try:
+            alias.symlink_to(self.module, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"symlink creation unavailable: {error}")
+        self.addCleanup(alias.unlink)
+        with self.assertRaisesRegex(ValueError, "missing or linked module"):
+            validate(alias, revision, license_id)
+
     def test_oversized_source(self) -> None:
         self.source.write_bytes(b"x" * (checker["MAX_SOURCE_BYTES"] + 1))
         with self.assertRaisesRegex(ValueError, "oversized source"):
