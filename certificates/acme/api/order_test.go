@@ -2617,6 +2617,28 @@ func TestHandler_FinalizeOrder(t *testing.T) {
 				err:        acme.NewError(acme.ErrorUnauthorizedType, "provisioner id mismatch"),
 			}
 		},
+		"fail/mtc-profile-without-mtc-issuer": func(t *testing.T) test {
+			acc := &acme.Account{ID: "accountID", Key: &accountPublic}
+			ctx := acme.NewProvisionerContext(context.Background(), prov)
+			ctx = context.WithValue(ctx, accContextKey, acc)
+			ctx = context.WithValue(ctx, payloadContextKey, &payloadInfo{value: payloadBytes})
+			ctx = context.WithValue(ctx, chi.RouteCtxKey, chiCtx)
+			return test{
+				db: &acme.MockDB{
+					MockGetOrder: func(context.Context, string) (*acme.Order, error) {
+						return &acme.Order{
+							AccountID:     acc.ID,
+							ProvisionerID: prov.GetID(),
+							Profile:       acme.MTCShortLivedProfile,
+						}, nil
+					},
+				},
+				ctx:        ctx,
+				statusCode: http.StatusBadRequest,
+				err: acme.NewError(acme.ErrorInvalidProfileType,
+					"order profile is unavailable for this provisioner"),
+			}
+		},
 		"fail/account-key-reused-in-csr": func(t *testing.T) test {
 			acc := &acme.Account{
 				ID:  "accountID",

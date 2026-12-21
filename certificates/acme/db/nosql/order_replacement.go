@@ -30,6 +30,7 @@ func (db *DB) CreateOrderReplacing(ctx context.Context, order *acme.Order,
 		order == nil || order.ID != "" || order.AccountID == "" ||
 		order.ProvisionerID == "" || order.Replaces != replacesID ||
 		order.PoP != nil || order.MTC != nil || order.MTCLifecycle != nil ||
+		!acme.ValidOrderProfile(order.Profile) ||
 		order.Status != acme.StatusPending ||
 		len(replacesID) == 0 || len(replacesID) > 512 ||
 		len(authorizations) == 0 ||
@@ -164,7 +165,7 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 		AuthorizationIDs: order.AuthorizationIDs, Status: order.Status,
 		NotBefore: order.NotBefore, NotAfter: order.NotAfter,
 		CreatedAt: createdAt, ExpiresAt: order.ExpiresAt,
-		Replaces: replacesID,
+		Replaces: replacesID, Profile: order.Profile,
 	}
 	records, err := encodeOrderV3(orderRow, 1, nil, nil)
 	if err != nil {

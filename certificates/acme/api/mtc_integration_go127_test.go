@@ -472,6 +472,20 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	orderURL := server.URL + "/acme/mtc-acme/order/" + order.ID
 	certificateURL := server.URL + "/acme/mtc-acme/certificate/" + valid.CertificateID
 	client := server.Client()
+	directoryResponse, err := client.Get(server.URL +
+		"/acme/mtc-acme/directory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var directory Directory
+	directoryDecodeErr := json.NewDecoder(directoryResponse.Body).Decode(&directory)
+	directoryResponse.Body.Close()
+	if directoryResponse.StatusCode != http.StatusOK ||
+		directoryDecodeErr != nil || directory.Meta == nil ||
+		directory.Meta.Profiles[acme.MTCShortLivedProfile] == "" {
+		t.Fatalf("MTC profile directory metadata: %d, %+v, %v",
+			directoryResponse.StatusCode, directory.Meta, directoryDecodeErr)
+	}
 	signupPrivate, err := jose.GenerateJWK("EC", "P-256", jose.ES256,
 		"sig", "", 0)
 	if err != nil {
@@ -489,8 +503,25 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		t.Fatalf("signed ACME account creation: %d, %q, %v",
 			newAccountResponse.StatusCode, newAccountLocation, err)
 	}
+	unsupportedOrderResponse := signedMTCRequest(t, client, signupPrivate,
+		nonceURL, newAccountLocation,
+		server.URL+"/acme/mtc-acme/new-order",
+		[]byte(`{"identifiers":[{"type":"ip","value":"127.0.0.1"}],"profile":"unknown"}`), "")
+	var unsupportedProblem acme.Error
+	unsupportedDecodeErr := json.NewDecoder(unsupportedOrderResponse.Body).
+		Decode(&unsupportedProblem)
+	unsupportedOrderResponse.Body.Close()
+	if unsupportedOrderResponse.StatusCode != http.StatusBadRequest ||
+		unsupportedDecodeErr != nil ||
+		unsupportedProblem.Type != acme.NewError(
+			acme.ErrorInvalidProfileType, "unsupported").Type {
+		t.Fatalf("unsupported MTC profile: %d, %+v, %v",
+			unsupportedOrderResponse.StatusCode,
+			unsupportedProblem, unsupportedDecodeErr)
+	}
 	newOrderBody, err := json.Marshal(NewOrderRequest{
 		Identifiers: []acme.Identifier{{Type: acme.IP, Value: "127.0.0.1"}},
+		Profile:     json.RawMessage(`"mtcshortlived"`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -505,6 +536,7 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	if newOrderResponse.StatusCode != http.StatusCreated ||
 		newOrderDecodeErr != nil || newlyCreatedOrder.ID == "" ||
 		newlyCreatedOrder.Status != acme.StatusPending ||
+		newlyCreatedOrder.Profile != acme.MTCShortLivedProfile ||
 		len(newlyCreatedOrder.AuthorizationURLs) != 1 {
 		t.Fatalf("signed ACME order creation: %d, %v, %v",
 			newOrderResponse.StatusCode, newlyCreatedOrder,
@@ -607,6 +639,9 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		readyOrderDecodeErr != nil || readyOrder.Status != acme.StatusReady {
 		t.Fatalf("network validated order is not ready: %d, %v, %v",
 			readyOrderResponse.StatusCode, readyOrder, readyOrderDecodeErr)
+	}
+	if readyOrder.Profile != acme.MTCShortLivedProfile {
+		t.Fatalf("ready order lost ACME profile: %q", readyOrder.Profile)
 	}
 	otherPrivate, err := jose.GenerateJWK("EC", "P-256", jose.ES256,
 		"sig", "", 0)
@@ -786,6 +821,7 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	loopbackOrderResponse.Body.Close()
 	if loopbackOrderResponse.StatusCode != http.StatusOK ||
 		loopbackOrderErr != nil || loopbackValid.Status != acme.StatusValid ||
+		loopbackValid.Profile != acme.MTCShortLivedProfile ||
 		loopbackValid.CertificateURL == "" {
 		t.Fatalf("HTTP-01 order completion response: %d, %v, %v",
 			loopbackOrderResponse.StatusCode, loopbackValid, loopbackOrderErr)

@@ -34,6 +34,7 @@ type orderCoreV3 struct {
 	NotBefore        time.Time             `json:"notBefore"`
 	NotAfter         time.Time             `json:"notAfter"`
 	Replaces         string                `json:"replaces,omitempty"`
+	Profile          string                `json:"profile,omitempty"`
 	PoP              *acme.PoPOrderBinding `json:"pop,omitempty"`
 }
 
@@ -119,6 +120,7 @@ func orderV3Core(order *dbOrder) orderCoreV3 {
 		NotBefore:        order.NotBefore,
 		NotAfter:         order.NotAfter,
 		Replaces:         order.Replaces,
+		Profile:          order.Profile,
 		PoP:              order.PoP,
 	}
 }
@@ -190,7 +192,8 @@ func encodeOrderV3(order *dbOrder, revision uint64,
 		len(core.AuthorizationIDs) > acme.MaxOrderIdentifiers {
 		return encodedOrderV3{}, errors.New("ACME order identifiers exceed their bound")
 	}
-	if core.PoP != nil && !core.PoP.Valid() ||
+	if core.PoP != nil && (!core.PoP.Valid() || core.Profile != "") ||
+		!acme.ValidOrderProfile(core.Profile) ||
 		order.MTCLifecycle != nil &&
 			(order.MTC == nil || !order.MTCLifecycle.Valid() ||
 				order.MTCLifecycle.CSRHash != order.MTC.CSRHash) ||

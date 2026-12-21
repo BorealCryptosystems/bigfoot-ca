@@ -67,6 +67,8 @@ const (
 	ErrorNotImplementedType
 	// ErrorAlreadyReplacedType a prior certificate already has a replacement order
 	ErrorAlreadyReplacedType
+	// ErrorInvalidProfileType the requested ACME certificate profile is unavailable
+	ErrorInvalidProfileType
 )
 
 // String returns the string representation of the acme problem type,
@@ -125,6 +127,8 @@ func (ap ProblemType) String() string {
 		return "notImplemented"
 	case ErrorAlreadyReplacedType:
 		return "alreadyReplaced"
+	case ErrorInvalidProfileType:
+		return "invalidProfile"
 	default:
 		return fmt.Sprintf("unsupported type ACME error type '%d'", int(ap))
 	}
@@ -249,6 +253,11 @@ var (
 			typ:     officialACMEPrefix + ErrorAlreadyReplacedType.String(),
 			details: "The certificate already has a replacement order",
 			status:  http.StatusConflict,
+		},
+		ErrorInvalidProfileType: {
+			typ:     officialACMEPrefix + ErrorInvalidProfileType.String(),
+			details: "The requested certificate profile is unavailable",
+			status:  http.StatusBadRequest,
 		},
 		ErrorTLSType: {
 			typ:     officialACMEPrefix + ErrorTLSType.String(),

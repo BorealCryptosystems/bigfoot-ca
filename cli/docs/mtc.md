@@ -1,5 +1,20 @@
 # Merkle Tree Certificate verification
 
+## ACME certificate profile
+
+An ACME directory backed by an MTC provisioner advertises `mtcshortlived`
+in `meta.profiles`. A client may send `"profile":"mtcshortlived"` in
+`newOrder`; the selected profile is returned in order responses and remains
+bound to the order through finalization. The MTC provisioner determines the
+certificate validity period, subject to the issuer's validity limits. The
+profile name does not set a universal lifetime.
+
+An MTC order without `profile` follows the provisioner's existing issuance
+path. An unknown profile, a malformed profile value, or `mtcshortlived` on
+an ACME provisioner without a matching MTC issuer is rejected with the ACME
+`invalidProfile` problem. This profile does not change the certificate
+format or the trust policy needed to verify an MTC.
+
 ## Offline MTC CA intermediate
 
 `bigfoot ca init --mtc-ca-certificate` creates one public MTC CA

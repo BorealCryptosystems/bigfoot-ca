@@ -239,6 +239,7 @@ type Meta struct {
 	Website                 string                  `json:"website,omitempty"`
 	CaaIdentities           []string                `json:"caaIdentities,omitempty"`
 	ExternalAccountRequired bool                    `json:"externalAccountRequired,omitempty"`
+	Profiles                map[string]string       `json:"profiles,omitempty"`
 	BigfootMTCLifecycle     *MTCLifecycleCapability `json:"bigfootMtcLifecycle,omitempty"`
 }
 
@@ -285,6 +286,12 @@ func GetDirectory(w http.ResponseWriter, r *http.Request) {
 	meta := createMetaObject(acmeProv)
 	if issuer, found := acme.MTCOrderIssuerFromContext(ctx); found &&
 		issuer.ProvisionerID() == acmeProv.GetID() {
+		if meta == nil {
+			meta = &Meta{}
+		}
+		meta.Profiles = map[string]string{
+			acme.MTCShortLivedProfile: "data:text/plain;charset=utf-8,Short-lived%20MTC%20certificate%20with%20provisioner-configured%20validity",
+		}
 		if lifecycle, ok := issuer.(acme.MTCLifecycleIssuer); ok {
 			if _, enabled := lifecycle.MTCLifecycleProofPolicy(); enabled {
 				if meta == nil {

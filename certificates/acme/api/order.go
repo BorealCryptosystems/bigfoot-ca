@@ -36,6 +36,7 @@ type NewOrderRequest struct {
 	NotBefore    time.Time         `json:"notBefore,omitzero"`
 	NotAfter     time.Time         `json:"notAfter,omitzero"`
 	Replaces     *string           `json:"replaces,omitempty"`
+	Profile      json.RawMessage   `json:"profile,omitempty"`
 	PopKey       string            `json:"popKey,omitempty"`
 	popPublicKey *mlkem.PublicKey
 	popSPKI      []byte
@@ -280,6 +281,12 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, err)
 		return
 	}
+	selectedProfile, err := selectOrderProfile(ctx, prov.GetID(),
+		nor.Profile, payload.value)
+	if err != nil {
+		render.Error(w, r, err)
+		return
+	}
 	if nor.popPublicKey != nil {
 		if err := validatePoPOrderPayload(payload.value); err != nil {
 			render.Error(w, r, acme.WrapError(acme.ErrorMalformedType,
@@ -374,6 +381,7 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		NotBefore:        nor.NotBefore,
 		NotAfter:         nor.NotAfter,
 		Replaces:         replacesID,
+		Profile:          selectedProfile,
 	}
 
 	if o.NotBefore.IsZero() {
@@ -754,6 +762,12 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, err)
 			return
 		}
+	}
+	if o.Profile != "" &&
+		(o.Profile != acme.MTCShortLivedProfile || !mtcSelected) {
+		render.Error(w, r, acme.NewError(acme.ErrorInvalidProfileType,
+			"order profile is unavailable for this provisioner"))
+		return
 	}
 	if o.PoP != nil {
 		render.Error(w, r, acme.NewError(acme.ErrorMalformedType,

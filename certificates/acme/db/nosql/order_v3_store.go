@@ -122,7 +122,8 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 		!validAccountOrderProvisionerID(core.ProvisionerID) ||
 		core.CreatedAt.IsZero() || core.ExpiresAt.IsZero() ||
 		!core.CreatedAt.Before(core.ExpiresAt) ||
-		core.PoP != nil && !core.PoP.Valid() {
+		!acme.ValidOrderProfile(core.Profile) ||
+		core.PoP != nil && (!core.PoP.Valid() || core.Profile != "") {
 		return nil, errors.New("invalid ACME order core")
 	}
 	stateRaw, err := getter.GetBounded(orderStateV3Table,
@@ -164,7 +165,7 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 		Identifiers:   core.Identifiers, AuthorizationIDs: core.AuthorizationIDs,
 		CreatedAt: core.CreatedAt, ExpiresAt: core.ExpiresAt,
 		NotBefore: core.NotBefore, NotAfter: core.NotAfter,
-		Replaces: core.Replaces, PoP: core.PoP,
+		Replaces: core.Replaces, Profile: core.Profile, PoP: core.PoP,
 		Status: state.Status, CertificateID: state.CertificateID,
 		MTC: state.MTC, coreRaw: coreRaw, stateRaw: stateRaw,
 		indexRaw: indexRaw, terminalAt: state.TerminalAt,

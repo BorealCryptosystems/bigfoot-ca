@@ -25,6 +25,7 @@ type dbOrder struct {
 	ExpiresAt        time.Time                 `json:"expiresAt"`
 	CertificateID    string                    `json:"certificate,omitempty"`
 	Replaces         string                    `json:"replaces,omitempty"`
+	Profile          string                    `json:"profile,omitempty"`
 	Error            *acme.Error               `json:"error,omitempty"`
 	MTC              *acme.MTCOrderBinding     `json:"mtc,omitempty"`
 	MTCLifecycle     *acme.MTCLifecycleBinding `json:"mtcLifecycle,omitempty"`
@@ -82,6 +83,7 @@ func dbOrderToACME(dbo *dbOrder) (*acme.Order, error) {
 		ProvisionerID:    dbo.ProvisionerID,
 		CertificateID:    dbo.CertificateID,
 		Replaces:         dbo.Replaces,
+		Profile:          dbo.Profile,
 		Status:           dbo.Status,
 		ExpiresAt:        dbo.ExpiresAt,
 		Identifiers:      dbo.Identifiers,
@@ -108,6 +110,7 @@ func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 	db.orderMu.Lock()
 	if o == nil || o.MTC != nil || o.MTCLifecycle != nil || o.PoP != nil ||
 		o.Replaces != "" ||
+		!acme.ValidOrderProfile(o.Profile) ||
 		len(o.Identifiers) == 0 ||
 		len(o.Identifiers) > acme.MaxOrderIdentifiers ||
 		len(o.AuthorizationIDs) > acme.MaxOrderIdentifiers ||
@@ -143,6 +146,7 @@ func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 		NotBefore:        o.NotBefore,
 		NotAfter:         o.NotAfter,
 		AuthorizationIDs: o.AuthorizationIDs,
+		Profile:          o.Profile,
 	}
 	if db.sqlShared {
 		db.orderMu.Unlock()
@@ -277,6 +281,9 @@ func (db *DB) updateOrder(ctx context.Context, o *acme.Order,
 	}
 	if old.PoP != nil || o.PoP != nil {
 		return acme.NewErrorISE("PoP order requires an atomic transition")
+	}
+	if o.Profile != old.Profile {
+		return acme.NewErrorISE("ACME order profile changed")
 	}
 
 	nu := old.clone()

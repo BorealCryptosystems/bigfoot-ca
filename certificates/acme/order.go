@@ -65,6 +65,7 @@ type Order struct {
 	CertificateID     string       `json:"-"`
 	CertificateURL    string       `json:"certificate,omitempty"`
 	Replaces          string       `json:"replaces,omitempty"`
+	Profile           string       `json:"profile,omitempty"`
 	// MTC binds a deferred issuance to this order. It is never sent to ACME clients.
 	MTC *MTCOrderBinding `json:"-"`
 	// MTCLifecycle binds a proved renew or rekey to the canonical prior log
@@ -74,6 +75,15 @@ type Order struct {
 	PoP *PoPOrderBinding `json:"-"`
 	// PopKey is the base64url DER SPKI echoed to ACME PoP-01 clients.
 	PopKey string `json:"popKey,omitempty"`
+}
+
+// MTCShortLivedProfile selects the MTC issuer and its provisioner-defined
+// validity. A missing profile retains the provisioner's existing behavior.
+const MTCShortLivedProfile = "mtcshortlived"
+
+// ValidOrderProfile bounds the profiles persisted with ACME orders.
+func ValidOrderProfile(profile string) bool {
+	return profile == "" || profile == MTCShortLivedProfile
 }
 
 // MTCOrderBinding identifies one authorized, deferred issuance. Neither value
