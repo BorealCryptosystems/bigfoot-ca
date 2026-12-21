@@ -21,6 +21,13 @@ at most 1 MiB, with unique field names and bounded nesting.
 `RecoverExistingACMEAccount` sends `onlyReturnExisting` with the current
 private key and selects the returned account only after a well-formed account,
 Location and orders URL have been checked. It does not create an account.
+By default, a missing account `orders` URL is rejected. Set
+`GenericACMEClientConfig.AllowMissingAccountOrders` only for a known server
+that omits this field: the client may then select and read the account, but
+`GetAccountOrders` still fails rather than treating the missing URL as an
+empty list. An `orders` URL that is present must still pass syntax and origin
+validation. Without a usable order list, callers need another reliable way
+to reconcile an uncertain order before retrying its creation.
 An existing `deactivated` or `revoked` account can be read for diagnosis;
 the generic client refuses signed mutations and order listing on it.
 
