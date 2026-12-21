@@ -74,6 +74,15 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	roleTable := []byte("test_acme_authority_role")
+	if err := store.CreateTable(roleTable); err != nil {
+		t.Fatal(err)
+	}
+	if err := acmeDB.InitializeEmptyOrdersV3(context.Background(),
+		acmeNoSQL.OrderV3Limits{}, roleTable, []byte("role"),
+		[]byte("test")); err != nil {
+		t.Fatal(err)
+	}
 	if err := acmeDB.ConfigurePoP(4, 4, 32<<10); err != nil {
 		t.Fatal(err)
 	}
