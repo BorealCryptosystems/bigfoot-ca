@@ -4,9 +4,11 @@
 package ca
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -17,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/popkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -26,7 +30,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
-	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -245,7 +248,7 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	liveRoute("/acme/pop-reload-test/directory")
 }
 
-func TestPoPCapacityReductionKeepsClassicCAAvailable(t *testing.T) {
+func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
 	cfg, err := authority.LoadConfiguration("testdata/ca.json")
 	if err != nil {
 		t.Fatal(err)
@@ -255,26 +258,36 @@ func TestPoPCapacityReductionKeepsClassicCAAvailable(t *testing.T) {
 	}
 	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners,
 		&provisioner.ACME{Name: "pop-reduction-test", Type: "ACME"})
-	initialStore, err := db.New(cfg.DB)
+	initialStore, err := db.OpenForRole(cfg.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	roleStore, ok := initialStore.(*db.DB)
-	if !ok {
-		t.Fatal("authority DB does not expose durable role storage")
-	}
-	if err := ensureAuthorityRole(roleStore, cfg, &options{}); err != nil {
+	if err := ensureAuthorityRole(initialStore, cfg, &options{}); err != nil {
 		t.Fatal(err)
 	}
-	backend, ok := initialStore.(nosql.DB)
-	if !ok {
-		t.Fatal("authority DB does not expose NoSQL storage")
-	}
+	backend := initialStore
 	adapter, err := acmeNoSQL.New(backend)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := adapter.ConfigurePoP(2, 2, 32<<10); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.ReconcilePoP(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	accountKey, err := jose.GenerateJWK("EC", "P-256", jose.ES256,
+		"sig", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountPublic := accountKey.Public()
+	account := &acme.Account{
+		Key: &accountPublic, Status: acme.StatusValid,
+		ProvisionerID:   "acme/pop-reduction-test",
+		ProvisionerName: "pop-reduction-test",
+	}
+	if err := adapter.CreateAccount(context.Background(), account); err != nil {
 		t.Fatal(err)
 	}
 	key, err := mlkem.Generate(mlkem.MLKEM512)
@@ -290,33 +303,62 @@ func TestPoPCapacityReductionKeepsClassicCAAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	order := struct {
-		ID        string `json:"id"`
-		AccountID string `json:"accountID"`
-		PoP       any    `json:"pop"`
-	}{ID: "high-order", AccountID: "account", PoP: map[string]any{
-		"subjectSPKI":     spki,
-		"profile":         mlkem.MLKEM512,
-		"provisionerName": "pop-reduction-test",
-		"orderPayload":    sha256.Sum256([]byte("high-order")),
-	}}
-	orderJSON, err := json.Marshal(order)
-	if err != nil {
-		t.Fatal(err)
+	for index := 0; index < 2; index++ {
+		payload := []byte{byte(index)}
+		proof, err := popkem.NewChallenge(publicKey, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expires := time.Now().Add(time.Hour)
+		order := &acme.Order{
+			AccountID:     account.ID,
+			ProvisionerID: account.ProvisionerID,
+			Status:        acme.StatusPending,
+			ExpiresAt:     expires,
+			Identifiers: []acme.Identifier{
+				{Type: acme.DNS, Value: "example.test"},
+				{Type: acme.PoP, Value: ""},
+			},
+			PoP: &acme.PoPOrderBinding{
+				SubjectSPKI:     spki,
+				Profile:         mlkem.MLKEM512,
+				ProvisionerName: account.ProvisionerName,
+				OrderPayload:    sha256.Sum256(payload),
+			},
+		}
+		authorizations := []*acme.Authorization{
+			{
+				AccountID:  account.ID,
+				Status:     acme.StatusPending,
+				ExpiresAt:  expires,
+				Identifier: order.Identifiers[0],
+				Challenges: []*acme.Challenge{{
+					AccountID: account.ID,
+					Type:      acme.HTTP01,
+					Status:    acme.StatusPending,
+				}},
+			},
+			{
+				AccountID:  account.ID,
+				Status:     acme.StatusPending,
+				ExpiresAt:  expires,
+				Identifier: order.Identifiers[1],
+				Challenges: []*acme.Challenge{{
+					AccountID:           account.ID,
+					Type:                acme.POP01,
+					Status:              acme.StatusPending,
+					Key:                 base64.RawURLEncoding.EncodeToString(spki),
+					ChallengeCiphertext: base64.RawURLEncoding.EncodeToString(proof.Ciphertext),
+				}},
+			},
+		}
+		if err := adapter.CreatePoPOrder(context.Background(), order,
+			authorizations, proof.Verifier); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := backend.Set([]byte("acme_orders"),
-		[]byte("high-order"), orderJSON); err != nil {
-		t.Fatal(err)
-	}
-	refJSON, err := json.Marshal(map[string]any{
-		"version": 1, "orderID": "high-order",
-		"challengeID": "challenge", "expiresAt": time.Now().Add(time.Hour),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := backend.Set([]byte("acme_pop_active"), []byte("1"), refJSON); err != nil {
-		t.Fatal(err)
+	if _, err := backend.Get([]byte("acme_pop_active"), []byte("1")); err != nil {
+		t.Fatalf("second PoP slot was not reserved: %v", err)
 	}
 	if err := initialStore.Shutdown(); err != nil {
 		t.Fatal(err)
@@ -326,13 +368,19 @@ func TestPoPCapacityReductionKeepsClassicCAAvailable(t *testing.T) {
 		MaxStoredOrderBytes: 32 << 10,
 		SweepBatchSize:      1, SweepIntervalSeconds: 30,
 	}
+	if _, err := New(cfg); err == nil ||
+		!strings.Contains(err.Error(), "capacity reduction hides an active slot") {
+		t.Fatalf("unsafe PoP capacity reduction was accepted: %v", err)
+	}
+	cfg.ACMEPoP.MaxActiveOrders = 2
+	cfg.ACMEPoP.MaxActivePerAccount = 2
 	instance, err := New(cfg)
 	if err != nil {
-		t.Fatalf("PoP reduction disabled classic CA: %v", err)
+		t.Fatalf("corrected PoP capacity did not restore the CA: %v", err)
 	}
 	t.Cleanup(func() { _ = instance.Stop() })
-	if instance.pop != nil {
-		t.Fatal("PoP became available despite hidden active order")
+	if instance.pop == nil {
+		t.Fatal("PoP did not recover with capacity covering active orders")
 	}
 	request := httptest.NewRequest(http.MethodPost, "https://localhost/sign",
 		strings.NewReader("{}"))
