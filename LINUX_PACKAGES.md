@@ -26,8 +26,11 @@ Build from a clean, exact Git commit with Go 1.27.5, a C compiler,
 Run `ci/check-release-notices.sh` from the repository root and
 `goreleaser check` from each module before any release build. The notice
 check ensures the archive copies match their original source files. GoReleaser
-builds the Linux amd64 binaries, archives, DEB and RPM packages, and SPDX JSON
-SBOMs for the archives and packages. The release configuration requires an
+builds the Linux amd64 CGO binaries, archives, DEB and RPM packages, and SPDX
+JSON SBOMs for the archives and packages. It also compiles the historical
+portable targets with CGO disabled to preserve their build coverage; those
+portable binaries are not included in the initial distribution artifacts.
+The release configuration requires an
 operator-provided, authorized GPG key path in `GPG_PRIVATE_KEY_FILE` for
 package signing. Do not use an unapproved key. The current configurations do
 not sign checksum files; an official release needs an approved signing
