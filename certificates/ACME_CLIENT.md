@@ -77,3 +77,15 @@ type and HTTP status, without the remote detail in its error text. For
 for display to a human. They are never opened automatically. Missing or
 malformed links cause an error without either URL. The full generic CLI
 workflow remains under development.
+
+`NewGenericOrderWithProfileContext` adds an explicit profile to the signed
+`newOrder` payload only when the caller supplies a nonempty name. Bigfoot CA
+accepts 1–64 ASCII bytes from `a-z`, `0-9` and `-`, and requires the exact
+name to appear with a nonempty description entry in the directory's
+`meta.profiles`. This character and length rule is a Bigfoot CA client
+restriction; `draft-ietf-acme-profiles-03` does not prescribe that grammar.
+An empty name selects the default request and omits `profile`. The caller
+must persist the requested profile with its order intent before the request,
+compare it with later order snapshots, and reconcile an uncertain outcome
+before retrying. A successful `newOrder` response with a different profile
+is reported as uncertain, with the validated order URL when available.

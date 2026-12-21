@@ -108,7 +108,7 @@ func validGenericCertificateProfile(profile string) bool {
 		return false
 	}
 	for _, character := range profile {
-		if character < 'a' || character > 'z' &&
+		if (character < 'a' || character > 'z') &&
 			(character < '0' || character > '9') && character != '-' {
 			return false
 		}

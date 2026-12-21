@@ -25,7 +25,14 @@ func TestGenericOrderProfilePayload(t *testing.T) {
 			t.Fatalf("invalid profile accepted: %q", invalid)
 		}
 	}
-	if !validGenericCertificateProfile("mtcshortlived") {
-		t.Fatal("staging profile rejected")
+	for _, valid := range []string{
+		"mtcshortlived",
+		"profile1",
+		"tls-server-auth",
+		"abc-xyz",
+	} {
+		if !validGenericCertificateProfile(valid) {
+			t.Fatalf("valid ACME profile rejected: %q", valid)
+		}
 	}
 }
