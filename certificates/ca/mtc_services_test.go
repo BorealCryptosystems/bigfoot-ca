@@ -214,7 +214,7 @@ func TestCARefusesMTCEnabledCRLWithoutIssuerCertificate(t *testing.T) {
 			cfg.MTC.CACertificatePath = ""
 		},
 		func(t *testing.T, ca *CA, err error, _ *config.Config,
-			_ mtcOptions, _ []net.Listener,
+			options mtcOptions, _ []net.Listener,
 		) {
 			if err == nil {
 				_ = ca.Stop()
@@ -222,6 +222,9 @@ func TestCARefusesMTCEnabledCRLWithoutIssuerCertificate(t *testing.T) {
 			}
 			if !errors.Is(err, errMTCServices) {
 				t.Fatalf("MTC CRL refusal came from another boundary: %v", err)
+			}
+			if _, statErr := os.Stat(options.Runtime.JournalPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("rejected MTC CRL created journal: %v", statErr)
 			}
 		})
 }

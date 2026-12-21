@@ -613,6 +613,17 @@ func runWireIntegration(
 
 		finalizedOrder, err = db.GetOrder(ctx, order.ID)
 		require.NoError(t, err)
+		require.NotEmpty(t, finalizedOrder.CertificateID)
+		issued, err := db.GetCertificate(ctx, finalizedOrder.CertificateID)
+		require.NoError(t, err)
+		require.Equal(t, finalizedOrder.CertificateID, issued.ID)
+		require.Equal(t, order.ID, issued.OrderID)
+		require.NotNil(t, issued.Leaf)
+		require.Equal(t, "Smith, Alice M (QA)", issued.Leaf.Subject.CommonName)
+		encodedUserID, err := url.Parse(
+			"wireapp://lJGYPz0ZRq2kvc_XpdaDlA%21ed416ce8ecdd9fad@example.com")
+		require.NoError(t, err)
+		require.Equal(t, []*url.URL{qUserName, encodedUserID}, issued.Leaf.URIs)
 
 		return
 	}(ctx)
