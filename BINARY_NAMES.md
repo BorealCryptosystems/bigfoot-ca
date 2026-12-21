@@ -52,8 +52,9 @@ compatibility. They are not executable names or configuration search paths.
 `bigfoot-ca-bootstrap` images from this repository, then set their image names
 and tags in the values before installing. The GoReleaser configurations for
 both applications retain local Bigfoot builds and disable external releases
-and Cosign signing. Local nFPM package signatures remain configured and
-require an operator-provided GPG key. The release configurations have no
-upstream package, bucket, WinGet or Scoop destination. A future release
-pipeline requires an explicitly configured Bigfoot destination and signing
-policy, with qualification before use.
+and Cosign signing. GoReleaser leaves the DEB and RPM packages unsigned;
+the approved release procedure adds detached `.asc` signatures to the exact
+artifacts and signs `SHA256SUMS` with the Boreal release key. The release
+configurations have no upstream package, bucket, WinGet or Scoop destination.
+A future release pipeline requires an explicitly configured Bigfoot
+destination and signing policy, with qualification before use.
