@@ -1,8 +1,8 @@
 # Bigfoot CA changelog
 
-This is the changelog for the Bigfoot CA repository as a product. It does not assign a public release version or date to an unapproved candidate. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
+This is the changelog for the Bigfoot CA repository as a product. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
 
-## Unreleased — first public distribution candidate
+## 0.3.0 — first public distribution candidate
 
 The items below describe source capabilities and packaging configured in this repository. Availability depends on the selected build, authority profile, provider and durable schema. The [capability matrix](CAPABILITIES.md) records those conditions; inclusion here is not a claim of final-artifact qualification, universal interoperability or production certification.
 
@@ -49,4 +49,4 @@ The items below describe source capabilities and packaging configured in this re
 
 - MTC, ACME KEM proof of possession and other draft or project-specific extensions remain experimental. Their final specification, external interoperability and multi-component recovery are not inferred from local tests.
 - SQL migration from pre-v3 roles, automatic Smallstep data migration, universal interrupted-operation replay and HSM key portability are not provided. Real PostgreSQL, MySQL and runtime-principal tests must be attributed separately; a test with an embedded store does not qualify SQL.
-- The package configuration targets Linux amd64 with CGO and compiles other portable targets for build coverage. Installation, upgrade/removal, signatures, SBOMs and the executable behavior must be checked on the exact integrated final artifacts before publication. No official signature, attestation, release tag or deployment is claimed by this changelog.
+- The package configuration targets Linux amd64 with CGO and compiles other portable targets for build coverage. Installation, upgrade/removal, signatures, SBOMs and executable behavior require evidence from the exact integrated artifacts. The release record identifies that evidence and any remaining limitations; this changelog does not claim an independent attestation or deployment.

@@ -198,10 +198,13 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 The version 1.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
-The initial package target is Linux amd64. Packages are under qualification;
-there is no published release artifact or verified signature yet. Windows
-builds remain part of compatibility testing. Operators must configure API
+The initial package target is Linux amd64. The release-specific qualification
+record and signed manifest identify which artifacts have been admitted.
+Windows builds remain part of compatibility testing. Operators must configure API
 and ACME listeners, storage, permissions, and any service manager explicitly.
+
+See [installation](INSTALL.md) and the [Bigfoot CA changelog](CHANGELOG.md)
+before selecting a build.
 
 Go 1.27.5 is the minimum toolchain for the four modules and the reference toolchain for the integrated build.
 
