@@ -289,7 +289,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				},
 			}
 		},
-		"fail/db.UpdateChallenge": func(t *testing.T) test {
+		"fail/no-WireChallengeCompleter": func(t *testing.T) test {
 			jwk, keyAuth := mustAccountAndKeyAuthorization(t, "token")
 			_ = keyAuth // TODO(hs): keyAuth (not) required for DPoP? Or needs to be added to validation?
 			dpopSigner, err := jose.NewSigner(jose.SigningKey{
@@ -418,16 +418,6 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				ctx:     ctx,
 				jwk:     jwk,
 				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-dpop-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return errors.New("fail")
-						},
-					},
 					MockResolveOrderByAuthorization: func(context.Context, string, string, string, string) (string, error) {
 						return "orderID", nil
 					},
@@ -436,7 +426,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`error updating challenge: fail`),
+					Err:    errors.New(`Wire challenge completion is unavailable`),
 				},
 			}
 		},
@@ -744,7 +734,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				},
 			}
 		},
-		"fail/db.CreateDpopToken": func(t *testing.T) test {
+		"fail/db.CompleteWireChallenge": func(t *testing.T) test {
 			jwk, keyAuth := mustAccountAndKeyAuthorization(t, "token")
 			_ = keyAuth // TODO(hs): keyAuth (not) required for DPoP? Or needs to be added to validation?
 			dpopSigner, err := jose.NewSigner(jose.SigningKey{
@@ -872,22 +862,18 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				payload: payload,
 				ctx:     ctx,
 				jwk:     jwk,
-				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-dpop-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return nil
+				db: &wireCompletionFixture{
+					MockWireDB: &MockWireDB{
+						MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
+							assert.Equal(t, "accID", accountID)
+							return "orderID", nil
 						},
 					},
-					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
-						assert.Equal(t, "accID", accountID)
-						return "orderID", nil
-					},
-					MockCreateDpopToken: func(ctx context.Context, orderID string, dpop map[string]any) error {
+					complete: func(ctx context.Context, ch *Challenge, provisionerID, orderID string, dpop map[string]any) error {
+						assert.Equal(t, StatusValid, ch.Status)
+						assert.Equal(t, "chID", ch.ID)
+						assert.NotEmpty(t, ch.ValidatedAt)
+						assert.NotEmpty(t, provisionerID)
 						assert.Equal(t, "orderID", orderID)
 						assert.Equal(t, "token", dpop["chal"].(string))
 						assert.Equal(t, "wireapp://%40alice_wire@wire.com", dpop["handle"].(string))
@@ -899,7 +885,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`failed storing DPoP token: fail`),
+					Err:    errors.New(`failed completing Wire DPoP challenge: fail`),
 				},
 			}
 		},
@@ -2633,22 +2619,21 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				payload: payload,
 				ctx:     ctx,
 				jwk:     jwk,
-				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-dpop-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return nil
+				db: &wireCompletionFixture{
+					MockWireDB: &MockWireDB{
+						MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
+							assert.Equal(t, "accID", accountID)
+							return "orderID", nil
 						},
 					},
-					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
-						assert.Equal(t, "accID", accountID)
-						return "orderID", nil
-					},
-					MockCreateDpopToken: func(ctx context.Context, orderID string, dpop map[string]any) error {
+					complete: func(ctx context.Context, ch *Challenge, provisionerID, orderID string, dpop map[string]any) error {
+						assert.Equal(t, "chID", ch.ID)
+						assert.Equal(t, "token", ch.Token)
+						assert.Equal(t, StatusValid, ch.Status)
+						assert.Equal(t, ChallengeType("wire-dpop-01"), ch.Type)
+						assert.Equal(t, string(valueBytes), ch.Value)
+						assert.NotEmpty(t, ch.ValidatedAt)
+						assert.NotEmpty(t, provisionerID)
 						assert.Equal(t, "orderID", orderID)
 						assert.Equal(t, "token", dpop["chal"].(string))
 						assert.Equal(t, "wireapp://%40alice_wire@wire.com", dpop["handle"].(string))
@@ -3254,7 +3239,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				},
 			}
 		},
-		"fail/db.UpdateChallenge": func(t *testing.T) test {
+		"fail/no-WireChallengeCompleter": func(t *testing.T) test {
 			jwk, keyAuth := mustAccountAndKeyAuthorization(t, "token")
 			signerJWK, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
 			require.NoError(t, err)
@@ -3340,16 +3325,6 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				ctx:     ctx,
 				jwk:     jwk,
 				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-oidc-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return errors.New("fail")
-						},
-					},
 					MockResolveOrderByAuthorization: func(context.Context, string, string, string, string) (string, error) {
 						return "orderID", nil
 					},
@@ -3358,7 +3333,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`error updating challenge: fail`),
+					Err:    errors.New(`Wire challenge completion is unavailable`),
 				},
 			}
 		},
@@ -3580,7 +3555,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				},
 			}
 		},
-		"fail/db.CreateOidcToken": func(t *testing.T) test {
+		"fail/db.CompleteWireChallenge": func(t *testing.T) test {
 			jwk, keyAuth := mustAccountAndKeyAuthorization(t, "token")
 			signerJWK, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
 			require.NoError(t, err)
@@ -3665,22 +3640,18 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				payload: payload,
 				ctx:     ctx,
 				jwk:     jwk,
-				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-oidc-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return nil
+				db: &wireCompletionFixture{
+					MockWireDB: &MockWireDB{
+						MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
+							assert.Equal(t, "accID", accountID)
+							return "orderID", nil
 						},
 					},
-					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
-						assert.Equal(t, "accID", accountID)
-						return "orderID", nil
-					},
-					MockCreateOidcToken: func(ctx context.Context, orderID string, idToken map[string]any) error {
+					complete: func(ctx context.Context, ch *Challenge, provisionerID, orderID string, idToken map[string]any) error {
+						assert.Equal(t, StatusValid, ch.Status)
+						assert.Equal(t, "chID", ch.ID)
+						assert.NotEmpty(t, ch.ValidatedAt)
+						assert.NotEmpty(t, provisionerID)
 						assert.Equal(t, "orderID", orderID)
 						assert.Equal(t, "Alice Smith", idToken["name"].(string))
 						assert.Equal(t, "wireapp://%40alice_wire@wire.com", idToken["preferred_username"].(string))
@@ -3691,7 +3662,7 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 					Type:   "urn:ietf:params:acme:error:serverInternal",
 					Detail: "The server experienced an internal error",
 					Status: 500,
-					Err:    errors.New(`failed storing OIDC id token: fail`),
+					Err:    errors.New(`failed completing Wire OIDC challenge: fail`),
 				},
 			}
 		},
@@ -3885,22 +3856,21 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				payload: payload,
 				ctx:     ctx,
 				jwk:     jwk,
-				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-oidc-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return nil
+				db: &wireCompletionFixture{
+					MockWireDB: &MockWireDB{
+						MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
+							assert.Equal(t, "accID", accountID)
+							return "orderID", nil
 						},
 					},
-					MockResolveOrderByAuthorization: func(ctx context.Context, authzID, challengeID, accountID, provisionerID string) (string, error) {
-						assert.Equal(t, "accID", accountID)
-						return "orderID", nil
-					},
-					MockCreateOidcToken: func(ctx context.Context, orderID string, idToken map[string]any) error {
+					complete: func(ctx context.Context, ch *Challenge, provisionerID, orderID string, idToken map[string]any) error {
+						assert.Equal(t, "chID", ch.ID)
+						assert.Equal(t, "token", ch.Token)
+						assert.Equal(t, StatusValid, ch.Status)
+						assert.Equal(t, ChallengeType("wire-oidc-01"), ch.Type)
+						assert.Equal(t, string(valueBytes), ch.Value)
+						assert.NotEmpty(t, ch.ValidatedAt)
+						assert.NotEmpty(t, provisionerID)
 						assert.Equal(t, "orderID", orderID)
 						assert.Equal(t, "Alice Smith", idToken["name"].(string))
 						assert.Equal(t, "wireapp://%40alice_wire@wire.com", idToken["preferred_username"].(string))

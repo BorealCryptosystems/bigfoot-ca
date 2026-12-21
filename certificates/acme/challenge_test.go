@@ -1107,27 +1107,26 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				payload: payload,
 				ctx:     ctx,
 				jwk:     jwk,
-				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-oidc-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return nil
+				db: &wireCompletionFixture{
+					MockWireDB: &MockWireDB{
+						MockResolveOrderByAuthorization: func(ctx context.Context,
+							authorizationID, challengeID, accountID, provisionerID string,
+						) (string, error) {
+							assert.Equal(t, "azID", authorizationID)
+							assert.Equal(t, "chID", challengeID)
+							assert.Equal(t, "accID", accountID)
+							assert.NotEmpty(t, provisionerID)
+							return "orderID", nil
 						},
 					},
-					MockResolveOrderByAuthorization: func(ctx context.Context,
-						authorizationID, challengeID, accountID, provisionerID string,
-					) (string, error) {
-						assert.Equal(t, "azID", authorizationID)
-						assert.Equal(t, "chID", challengeID)
-						assert.Equal(t, "accID", accountID)
+					complete: func(ctx context.Context, ch *Challenge, provisionerID, orderID string, idToken map[string]any) error {
+						assert.Equal(t, "chID", ch.ID)
+						assert.Equal(t, "token", ch.Token)
+						assert.Equal(t, StatusValid, ch.Status)
+						assert.Equal(t, ChallengeType("wire-oidc-01"), ch.Type)
+						assert.Equal(t, string(valueBytes), ch.Value)
+						assert.NotEmpty(t, ch.ValidatedAt)
 						assert.NotEmpty(t, provisionerID)
-						return "orderID", nil
-					},
-					MockCreateOidcToken: func(ctx context.Context, orderID string, idToken map[string]any) error {
 						assert.Equal(t, "orderID", orderID)
 						assert.Equal(t, "Alice Smith", idToken["name"].(string))
 						assert.Equal(t, "wireapp://%40alice_wire@wire.com", idToken["preferred_username"].(string))
@@ -1357,27 +1356,26 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 				payload: payload,
 				ctx:     ctx,
 				jwk:     jwk,
-				db: &MockWireDB{
-					MockDB: MockDB{
-						MockUpdateChallenge: func(ctx context.Context, updch *Challenge) error {
-							assert.Equal(t, "chID", updch.ID)
-							assert.Equal(t, "token", updch.Token)
-							assert.Equal(t, StatusValid, updch.Status)
-							assert.Equal(t, ChallengeType("wire-dpop-01"), updch.Type)
-							assert.Equal(t, string(valueBytes), updch.Value)
-							return nil
+				db: &wireCompletionFixture{
+					MockWireDB: &MockWireDB{
+						MockResolveOrderByAuthorization: func(ctx context.Context,
+							authorizationID, challengeID, accountID, provisionerID string,
+						) (string, error) {
+							assert.Equal(t, "azID", authorizationID)
+							assert.Equal(t, "chID", challengeID)
+							assert.Equal(t, "accID", accountID)
+							assert.NotEmpty(t, provisionerID)
+							return "orderID", nil
 						},
 					},
-					MockResolveOrderByAuthorization: func(ctx context.Context,
-						authorizationID, challengeID, accountID, provisionerID string,
-					) (string, error) {
-						assert.Equal(t, "azID", authorizationID)
-						assert.Equal(t, "chID", challengeID)
-						assert.Equal(t, "accID", accountID)
+					complete: func(ctx context.Context, ch *Challenge, provisionerID, orderID string, dpop map[string]any) error {
+						assert.Equal(t, "chID", ch.ID)
+						assert.Equal(t, "token", ch.Token)
+						assert.Equal(t, StatusValid, ch.Status)
+						assert.Equal(t, ChallengeType("wire-dpop-01"), ch.Type)
+						assert.Equal(t, string(valueBytes), ch.Value)
+						assert.NotEmpty(t, ch.ValidatedAt)
 						assert.NotEmpty(t, provisionerID)
-						return "orderID", nil
-					},
-					MockCreateDpopToken: func(ctx context.Context, orderID string, dpop map[string]any) error {
 						assert.Equal(t, "orderID", orderID)
 						assert.Equal(t, "token", dpop["chal"].(string))
 						assert.Equal(t, "wireapp://%40alice_wire@wire.com", dpop["handle"].(string))
