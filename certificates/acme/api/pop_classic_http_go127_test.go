@@ -34,7 +34,8 @@ func TestK04ClassicHTTPCompletesUnderPoPSaturation(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			testPoPRealACMEIssuanceWithHook(t, driver, mlkem.MLKEM512,
 				false, false, false, false, false, false,
-				checkK04ClassicHTTPUnderPoPSaturation)
+				checkK04ClassicHTTPUnderPoPSaturation,
+				sharedAuthorityFixtureStore)
 		})
 	}
 }
@@ -44,7 +45,8 @@ func TestK04ClassicHTTPCompletesWithCorruptPoP(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			testPoPRealACMEIssuanceWithHook(t, driver, mlkem.MLKEM512,
 				false, false, false, false, false, false,
-				checkK04ClassicHTTPWithCorruptPoP)
+				checkK04ClassicHTTPWithCorruptPoP,
+				sharedAuthorityFixtureStore)
 		})
 	}
 }

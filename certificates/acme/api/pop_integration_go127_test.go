@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +105,7 @@ func TestPoPIdentifierBound(t *testing.T) {
 type cancelAfterPoPCertificateStore struct {
 	*acmeNoSQL.DB
 	cancel        context.CancelFunc
+	canceled      atomic.Bool
 	closeGate     func() error
 	beforePublish func(*acme.Certificate) error
 }
@@ -124,6 +126,7 @@ func (s *cancelAfterPoPCertificateStore) PublishPoPCertificate(
 	}
 	if s.cancel != nil {
 		s.cancel()
+		s.canceled.Store(true)
 	}
 	return s.DB.PublishPoPCertificate(ctx, accountID, provisionerID,
 		orderID, token, certificate)
@@ -157,16 +160,24 @@ func testPoPRealACMEIssuance(t *testing.T, driver string, profile mlkem.Profile,
 	testPoPRealACMEIssuanceWithHook(t, driver, profile,
 		cancelAfterCertificate, unauthorizedTemplate,
 		closeGateAfterCertificate, deactivateAfterCertificate,
-		missingAuthorityRecord, lifecycle, nil)
+		missingAuthorityRecord, lifecycle, nil, separateFixtureStores)
 }
 
 type popAccountHook func(*testing.T, *http.Client, *jose.JSONWebKey,
 	string, string, string, *acmeNoSQL.DB, nosql.DB)
 
+type acmeFixtureStoreMode uint8
+
+const (
+	separateFixtureStores acmeFixtureStoreMode = iota
+	sharedAuthorityFixtureStore
+)
+
 func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	profile mlkem.Profile, cancelAfterCertificate, unauthorizedTemplate,
 	closeGateAfterCertificate, deactivateAfterCertificate,
 	missingAuthorityRecord, lifecycle bool, hook popAccountHook,
+	storeMode acmeFixtureStoreMode,
 ) {
 	dir := os.Getenv("BIGFOOT_K04_CRASH_DIR")
 	if dir == "" {
@@ -212,11 +223,20 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		t.Fatal(err)
 	}
 	t.Cleanup(authorityInstance.CloseForReload)
-	store, err := nosql.New(driver, filepath.Join(dir, "acme.db"), acmeOptions...)
-	if err != nil {
-		t.Fatal(err)
+	var store nosql.DB
+	if storeMode == sharedAuthorityFixtureStore {
+		owned, ok := authStore.(*db.DB)
+		if !ok {
+			t.Fatal("authority store has no shared NoSQL wrapper")
+		}
+		store = owned
+	} else {
+		store, err = nosql.New(driver, filepath.Join(dir, "acme.db"), acmeOptions...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
 	}
-	t.Cleanup(func() { _ = store.Close() })
 	acmeDB, err := acmeNoSQL.New(store)
 	if err != nil {
 		t.Fatal(err)
@@ -298,13 +318,21 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	}
 	base = acme.NewContext(base, servingDB, acme.NewClient(),
 		acme.NewLinker("", "acme"), nil)
-	if cancelAfterCertificate {
-		var cancel context.CancelFunc
-		base, cancel = context.WithCancel(base)
-		cancellingDB.cancel = cancel
-		t.Cleanup(cancel)
-	}
 	router := chi.NewRouter()
+	if cancelAfterCertificate {
+		router.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/finalize") {
+					next.ServeHTTP(w, r)
+					return
+				}
+				ctx, cancel := context.WithCancel(r.Context())
+				defer cancel()
+				cancellingDB.cancel = cancel
+				next.ServeHTTP(w, r.WithContext(ctx))
+			})
+		})
+	}
 	router.Route("/acme", func(r chi.Router) { Route(r) })
 	server := httptest.NewUnstartedServer(router)
 	server.Config.BaseContext = func(net.Listener) context.Context { return base }
@@ -727,6 +755,9 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		t.Fatalf("issued ML-KEM chain is invalid: %v", err)
 	}
 	if cancelAfterCertificate {
+		if !cancellingDB.canceled.Load() {
+			t.Fatal("finalize request was not canceled after certificate storage")
+		}
 		persisted, err := acmeDB.GetOrder(context.Background(), order.ID)
 		if err != nil || persisted.Status != acme.StatusValid ||
 			persisted.CertificateID == "" {
