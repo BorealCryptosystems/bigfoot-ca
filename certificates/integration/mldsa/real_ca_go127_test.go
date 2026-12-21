@@ -537,15 +537,29 @@ func verifyRealMLDSARevocation(t *testing.T, client *http.Client, caURL, rootFil
 	if wrongStatus != http.StatusForbidden || bytes.Contains(wrongBody, []byte(`"crt"`)) {
 		t.Fatalf("real CA accepted a mismatched revocation serial: status %d", wrongStatus)
 	}
-	revokeResponse, err := mtls.Post(caURL+"/1.0/revoke", "application/json", bytes.NewReader(revokeJSON))
-	if err != nil {
-		t.Fatal(err)
+	beforeStatus, beforeBody, beforeConn := realTracedLifecycleRequest(t, mtls,
+		caURL+"/1.0/renew", nil)
+	if beforeStatus != http.StatusCreated {
+		t.Fatalf("real CA refused renewal before revocation: status %d", beforeStatus)
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(revokeResponse.Body, 1<<20))
-	_ = revokeResponse.Body.Close()
-	if revokeResponse.StatusCode != http.StatusOK {
-		t.Fatalf("real CA revocation status = %d", revokeResponse.StatusCode)
+	_ = realLifecycleCertificate(t, beforeBody, profile, issuer, roots)
+	revokeStatus, _, revokeConn := realTracedLifecycleRequest(t, mtls,
+		caURL+"/1.0/revoke", revokeJSON)
+	if revokeStatus != http.StatusOK {
+		t.Fatalf("real CA revocation status = %d", revokeStatus)
 	}
+	if !revokeConn.Reused || revokeConn.Conn != beforeConn.Conn {
+		t.Fatal("revocation did not use the established mTLS connection")
+	}
+	afterStatus, afterBody, afterConn := realTracedLifecycleRequest(t, mtls,
+		caURL+"/1.0/renew", nil)
+	if !afterConn.Reused || afterConn.Conn != beforeConn.Conn {
+		t.Fatal("post-revocation request did not reuse the established mTLS connection")
+	}
+	if afterStatus < 400 || afterStatus >= 500 || bytes.Contains(afterBody, []byte(`"crt"`)) {
+		t.Fatalf("real CA renewed a revoked certificate on a persistent mTLS connection: status %d", afterStatus)
+	}
+	t.Log("real CA refused renewal after revocation on the same mTLS connection: PASS")
 	replayed, err := mtls.Post(caURL+"/1.0/revoke", "application/json", bytes.NewReader(revokeJSON))
 	if err != nil {
 		t.Fatal(err)

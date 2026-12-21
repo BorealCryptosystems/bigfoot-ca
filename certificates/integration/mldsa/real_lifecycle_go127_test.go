@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"reflect"
 	"testing"
 	"time"
@@ -50,6 +51,43 @@ func realLifecycleRequest(t *testing.T, client *http.Client,
 		t.Fatal("lifecycle response is unreadable or exceeds test bound")
 	}
 	return response.StatusCode, data
+}
+
+func realTracedLifecycleRequest(t *testing.T, client *http.Client,
+	url string, body []byte) (int, []byte, httptrace.GotConnInfo) {
+	t.Helper()
+	connections := make(chan httptrace.GotConnInfo, 1)
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		select {
+		case connections <- info:
+		default:
+		}
+	}}
+	ctx := httptrace.WithClientTrace(t.Context(), trace)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	closeErr := response.Body.Close()
+	if readErr != nil || closeErr != nil || len(data) > 1<<20 {
+		t.Fatal("traced lifecycle response is unreadable or exceeds test bound")
+	}
+	select {
+	case info := <-connections:
+		if info.Conn == nil {
+			t.Fatal("traced lifecycle request had no connection")
+		}
+		return response.StatusCode, data, info
+	default:
+		t.Fatal("traced lifecycle request had no connection event")
+		return 0, nil, httptrace.GotConnInfo{}
+	}
 }
 
 func realLifecycleCertificate(t *testing.T, body []byte, profile string,
