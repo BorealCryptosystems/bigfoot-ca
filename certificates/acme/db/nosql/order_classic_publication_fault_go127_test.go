@@ -148,4 +148,13 @@ func TestClassicV3TerminalPublicationFailureKeepsSignedResult(t *testing.T) {
 	if err != nil || certificate == nil || certificate.AccountID != account.ID || certificate.OrderID != orderID {
 		t.Fatalf("published certificate linkage invalid: certificate=%+v error=%v", certificate, err)
 	}
+	if !bytes.Equal(certificate.Leaf.Raw, result.ChainDER[0]) ||
+		len(certificate.Intermediates) != len(result.ChainDER)-1 {
+		t.Fatal("published chain differs from the durable signed result")
+	}
+	for index, intermediate := range certificate.Intermediates {
+		if !bytes.Equal(intermediate.Raw, result.ChainDER[index+1]) {
+			t.Fatalf("published intermediate %d differs from signed result", index)
+		}
+	}
 }
