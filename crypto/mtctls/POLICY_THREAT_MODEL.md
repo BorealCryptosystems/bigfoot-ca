@@ -1,0 +1,31 @@
+# TLS policy threat model, revision 1
+
+Scope: the Go 1.27.5 `tlskex` and `tlsauth` policy backport in `mtctls`,
+including ECH KEM selection, certificate-chain filtering, session resumption,
+and MTC trust-anchor negotiation. Method: STRIDE and OWASP input-validation,
+cryptographic-policy, and trust-boundary review. Sources: Go 1.27.5
+`crypto/tls/policy.go` and related handshake code (BSD-3-Clause), RFC 8446
+TLS 1.3, RFC 9849 ECH, and the `trust_anchors` draft implemented here.
+
+The assets are peer identity, verified chains, negotiated key exchange,
+session PSKs, ECH inner names, and MTC trust-anchor IDs. An active network
+attacker can offer groups and ECH configurations, send malformed extensions,
+and replay tickets. Configuration and cached session state may also cross a
+trust boundary when supplied by callers. Tests use local ephemeral keys and
+real client/server handshakes; no production trust anchor is involved.
+
+| Threat | Required control | Negative and positive evidence |
+| --- | --- | --- |
+| ECH KEM bypasses a strict key-exchange policy | Client selection, server decryption, and retry advertisements apply `tlskex` to the KEM ID. | A supported classical ECH config is selectable with `all`, refused under `pq`, and absent from retry offers; a permitted PQ KEM remains selectable when available. |
+| An unapproved CA key appears in a verified path | Every certificate in each accepted path satisfies `tlsauth`; the leaf check remains active with custom verification. | An allowed leaf with a disallowed intermediate is rejected; a fully allowed path survives. |
+| A cached ticket bypasses a newly strict policy | TLS 1.2 resumes only when its original exchange and authenticated path remain permitted. TLS 1.3 follows the upstream fresh-exchange rule; authentication paths are filtered before trust recheck. | A disallowed TLS 1.2 group and a disallowed cached chain refuse resumption; a permitted session remains eligible. |
+| An MTC trust-anchor ID is replaced by PSK authentication | Trust-anchor handshakes neither accept nor issue resumable tickets, on both server and client. IDs select candidates but never substitute for chain and name validation. | Two real handshakes with a shared cache remain full, including a changed requested ID; server/client ticket gates refuse MTC resumption. |
+| Malformed policy or ECH input causes fallback | Invalid policy values fail initialization; malformed ECH config is refused without a substitute configuration. | Subprocess startup and malformed-config tests fail closed. |
+
+The bounded corpus covers each policy state relevant to these paths, one
+classical and one permitted KEM, a malformed ECH config, allowed and forbidden
+certificate paths, TLS 1.2 and 1.3 session decisions, and repeated MTC
+handshakes. It is not exhaustive fuzzing or third-party interoperability.
+The upstream TLS 1.3 PSK tradeoff after a policy change and the CPU cost of
+additional default key shares remain open for measurement and human admission;
+this model does not accept them.
