@@ -17,6 +17,34 @@ import (
 	nosqldb "github.com/smallstep/nosql/database"
 )
 
+type accountCreateFaultStore struct {
+	nosql.DB
+	indexReadErr error
+	updateErr    error
+	updates      int
+}
+
+func (store *accountCreateFaultStore) GetBounded(bucket, key []byte,
+	maxValueBytes int,
+) ([]byte, error) {
+	if bytes.Equal(bucket, accountByKeyIDTable) && store.indexReadErr != nil {
+		return nil, store.indexReadErr
+	}
+	getter, ok := store.DB.(boundedPointGetter)
+	if !ok {
+		return nil, errors.New("underlying store has no bounded read")
+	}
+	return getter.GetBounded(bucket, key, maxValueBytes)
+}
+
+func (store *accountCreateFaultStore) Update(tx *nosqldb.Tx) error {
+	store.updates++
+	if store.updateErr != nil {
+		return store.updateErr
+	}
+	return store.DB.Update(tx)
+}
+
 func TestDB_getDBAccount(t *testing.T) {
 	accID := "accID"
 	type test struct {
@@ -453,11 +481,16 @@ func TestDB_CreateAccount(t *testing.T) {
 		Status: acme.StatusValid,
 		Key:    &public,
 	}
-	if err := store.CreateAccount(ctx, duplicate); err == nil {
-		t.Fatal("duplicate public account key was accepted")
+	if err := store.CreateAccount(ctx, duplicate); err == nil ||
+		!strings.Contains(err.Error(), "index already exists") {
+		t.Fatalf("duplicate public account key was accepted: %v", err)
 	}
 	if _, err := store.db.Get(accountTable, []byte(duplicate.ID)); !nosql.IsErrNotFound(err) {
 		t.Fatalf("duplicate account left a partial record: %v", err)
+	}
+	byKey, err = store.GetAccountByKeyID(ctx, keyID)
+	if err != nil || byKey.ID != account.ID {
+		t.Fatalf("duplicate account changed the key index: %v", err)
 	}
 	private := &acme.Account{
 		Status: acme.StatusValid,
@@ -466,30 +499,48 @@ func TestDB_CreateAccount(t *testing.T) {
 	if err := store.CreateAccount(ctx, private); err == nil || private.ID != "" {
 		t.Fatal("private account key was accepted")
 	}
-	t.Run("transaction failure", func(t *testing.T) {
-		transactionCalled := false
-		failing := &DB{db: &db.MockNoSQLDB{
-			MGet: func(bucket, key []byte) ([]byte, error) {
-				if !bytes.Equal(bucket, accountByKeyIDTable) {
-					t.Fatalf("unexpected lookup table %q", bucket)
-				}
-				return nil, nosqldb.ErrNotFound
-			},
-			MUpdate: func(tx *nosqldb.Tx) error {
-				transactionCalled = true
-				return errors.New("forced transaction failure")
-			},
-		}}
-		failed := &acme.Account{
-			Status: acme.StatusValid,
-			Key:    &public,
-		}
-		err := failing.CreateAccount(ctx, failed)
-		if !transactionCalled || err == nil ||
-			!strings.Contains(err.Error(), "account creation transaction failed") {
-			t.Fatalf("transaction failure was not returned: %v", err)
-		}
-	})
+	for _, scenario := range []struct {
+		name        string
+		indexRead   bool
+		wantError   string
+		wantUpdates int
+	}{
+		{name: "index read failure", indexRead: true,
+			wantError: "error checking keyID to accountID index"},
+		{name: "atomic account and index write failure",
+			wantError: "account creation transaction failed", wantUpdates: 1},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			key, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			public := key.Public()
+			fault := &accountCreateFaultStore{DB: store.db}
+			if scenario.indexRead {
+				fault.indexReadErr = errors.New("forced index read failure")
+			} else {
+				fault.updateErr = errors.New("forced transaction failure")
+			}
+			failed := &acme.Account{Status: acme.StatusValid, Key: &public}
+			err = (&DB{db: fault}).CreateAccount(ctx, failed)
+			if err == nil || !strings.Contains(err.Error(), scenario.wantError) ||
+				fault.updates != scenario.wantUpdates {
+				t.Fatalf("storage failure did not stay closed: %v, updates=%d",
+					err, fault.updates)
+			}
+			if _, err := store.db.Get(accountTable, []byte(failed.ID)); !nosql.IsErrNotFound(err) {
+				t.Fatalf("failed account left a partial record: %v", err)
+			}
+			keyID, err := acme.KeyToID(&public)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.db.Get(accountByKeyIDTable, []byte(keyID)); !nosql.IsErrNotFound(err) {
+				t.Fatalf("failed account left a key index: %v", err)
+			}
+		})
+	}
 }
 
 func TestDB_UpdateAccount(t *testing.T) {
