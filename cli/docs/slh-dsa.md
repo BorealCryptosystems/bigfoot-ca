@@ -87,7 +87,7 @@ classical issuance route retains its existing name handling.
 
 `--root` selects the service TLS trust root. `--ca-root` selects the
 SLH-DSA signing trust root used to validate the response. When the current
-Step path contains the generated service TLS certificate, the CLI can
+Bigfoot path contains the generated service TLS certificate, the CLI can
 select it automatically. The certificate and key are written directly to
 their separate output paths; an interrupted pair of writes can leave a
 partial pair, as with the existing Step commands. The private key is written

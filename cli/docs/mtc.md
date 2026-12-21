@@ -101,7 +101,7 @@ use additional memory during JSON, PEM and certificate parsing.
 The command returns zero only after the certificate, Merkle proof, CA and
 mirror signatures, time, name, usage, revocation and configured trust mode
 have passed validation. An invalid input or unsupported Go toolchain returns
-a nonzero status. Standalone validation requires Go 1.27 or newer.
+a nonzero status. Standalone validation requires Go 1.27.5 or a newer qualified toolchain.
 
 `bigfoot certificate bootstrap-mtc-trust` initializes the two durable trust
 files used by the MTC distribution validator. The operator supplies the exact

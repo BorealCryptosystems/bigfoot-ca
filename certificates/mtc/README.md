@@ -4,8 +4,8 @@ The `mtc` packages provide an append-only log, checkpoint services,
 standalone certificate assembly, and independent validation. They do not
 start a public CA listener or configure a CA. The authority must authenticate
 and authorize a request before the issuer appends its entry.
-Bigfoot CA requires Go 1.27 or newer for standalone certificate issuance and
-validation.
+Bigfoot CA requires Go 1.27.5 or a newer qualified toolchain for standalone
+certificate issuance and validation.
 
 See the [Bigfoot OID registry](../../docs/oid-registry.md) for the demo CA, mirror,
 TLS Trust Anchor IDs and experimental LDP extension.
@@ -358,8 +358,8 @@ zero for `--max-input-bytes` selects the derived bound. The account key stays
 under the caller's custody and is not copied to project storage.
 
 `bigfoot certificate issue-mtc` starts a separate, deferred ACME issuance.
-Bigfoot CA requires Go 1.27 or newer so the same CLI can validate the MTC
-certificate during retrieval.
+Bigfoot CA requires Go 1.27.5 or a newer qualified toolchain so the same CLI
+can validate the MTC certificate during retrieval.
 Its four arguments are the ACME directory URL, an existing local account
 private key, a signed CSR file, and a new receipt file. `--root` supplies the
 explicit TLS root; HTTP-01 uses a standalone listener on port 80 by default
