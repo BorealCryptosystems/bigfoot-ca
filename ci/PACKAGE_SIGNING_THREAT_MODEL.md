@@ -25,20 +25,38 @@ secrets. Sources: the release qualification contract, `INSTALL.md`,
 and [Debian `debsig-verify(1)`](https://manpages.debian.org/bookworm/debsig-verify/debsig-verify.1.en.html)
 (consulted 21 December 2026).
 
-| Threat | Required control | Evidence before publication |
-| --- | --- | --- |
-| Tampering during transfer to the signer | Record hashes from the exact build, verify them on the VM before signing, regenerate hashes after embedded signing | Build and transfer manifests with matching inputs; final `SHA256SUMS` |
-| Spoofed signer or substituted public key | Pin the full fingerprint after creation and publish the public key for independent verification | Fingerprint, public-key file hash, package and manifest verification with that key |
-| Private-key disclosure | Keep the secret key only in the VM user's private GnuPG home; enter the passphrase directly on the VM, never in commands, chat, logs or build containers | Permission inspection; no secret-key export or copy in the release procedure |
-| Unsigned or wrongly signed package admitted | Require native RPM signature and DEB origin signature; verify with the approved public key and explicit DEB policy | `rpmkeys --checksig` and `debsig-verify` on each final package, including negative verification with absent/wrong trust |
-| Confusion between package and archive authenticity | Sign the final manifest after in-package signatures; list all distributed archives, packages and SBOMs | `gpg --verify SHA256SUMS.asc SHA256SUMS` and hash checks for every listed artifact |
-| Privilege escalation through signing tools | Use a non-root signing identity; use `sudo` only for tool installation and verifier policy setup | Ownership and process invocation records; package scripts separately qualified |
+The build runs under Docker/WSL without release-key access. An unsigned
+manifest and exact artifact set are transferred to a private staging directory
+owned by `benoit` on the VM. The operator signs an unchanged private copy;
+verification reads the final signed files with only the approved public key.
+The publication step is a separate trust boundary. Assets are the release
+key, source and binary identity, package payload, source marker, manifest, public-key
+fingerprint and verification record. Actors are the build operator, VM signer,
+package verifier and publisher. An attacker may control network traffic, a
+downloaded package or an untrusted artifact path; a local actor with write
+access to the staging ancestry could replace files between checks. A process
+compromised under the same VM user identity can modify private files and is
+outside the signing script's protection; compromise of the GnuPG agent or
+private key has the same residual impact.
+
+| Threat (STRIDE) | Likelihood / impact | Required control | Negative and positive evidence before publication |
+| --- | --- | --- | --- |
+| Tampering during transfer or between check and signing | Medium / high | Verify build hashes on the VM, restrict ownership/modes of staging ancestry, copy into private output and rehash that copy before signing | Reject wrong hash, extra file and symlink; matching input and copied hashes; final `SHA256SUMS` |
+| Spoofed signer or substituted public key | Medium / high | Pin full fingerprint and public-key file hash; independently authenticate fingerprint | Reject wrong key and altered public key; verify package and manifest with approved key |
+| Private-key disclosure | Low / critical | Keep secret key only in private GnuPG home; operator enters passphrase directly on VM, never through chat, command arguments, logs or build containers | Permission checks, no secret-key export/copy; signing refuses unavailable Pinentry |
+| Unsigned or wrongly signed package admitted | Medium / high | Require native RPM and DEB origin signatures, explicit DEB policy and approved public key | Reject unsigned/wrong-key packages; `rpmkeys --checksig` and `debsig-verify` on each final package |
+| Manifest omits an artifact, repeats a name or authenticates stale unsigned bytes | Medium / high | Build final manifest only after embedded signing, require exact unique artifact inventory including four packages and source marker | Reject omitted/extra/duplicate file and altered digest; `gpgv` manifest verification and `sha256sum -c` on every listed artifact |
+| Privilege escalation through signing tools | Low / high | Sign as `benoit`; use `sudo` only for tool installation and public verifier policy setup | Ownership and process invocation records; package installation scripts qualified separately |
 
 The signing VM is a trusted part of the release process; compromise of that VM
 or its GnuPG agent can authorize malicious packages. A public-key file alone
 does not establish the publisher's identity. The operator must authenticate
 the fingerprint independently before trusting it or adding it to GitHub. The
-new key has no demonstrated backup or rotation process at this revision;
-document the limitation before release. The model records key creation and
-public identity, but does not claim that any release artifact was signed,
-verified or transferred.
+new key has no demonstrated backup or rotation process at this revision. For
+release 0.3.0, the operator explicitly accepted this temporary limitation on
+21 December 2026: the private key remains only on the signing VM until a
+protected backup or rotation procedure is established. Loss of the VM could
+prevent future signatures under this key; compromise of the VM account or
+GnuPG agent could allow unauthorized signing. These tests are requirements,
+not claimed results. The model records key creation and public identity, but
+does not claim that any release artifact was signed, verified or transferred.
