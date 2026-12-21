@@ -1,2 +1,8 @@
 # Preserve the audited source bytes on Windows and Linux checkouts.
 * -text
+
+# Operational scripts and build manifests must be usable in Linux checkouts.
+*.sh text eol=lf
+Makefile text eol=lf
+*.mk text eol=lf
+.goreleaser.yml text eol=lf
