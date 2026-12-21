@@ -48,10 +48,14 @@ func TestPostgreSQLSLHProofCertificateIndexTwoInstances(t *testing.T) {
 	leaf := &x509.Certificate{
 		Raw: []byte("shared PostgreSQL leaf"), SerialNumber: big.NewInt(901),
 	}
+	initialIssuer := &x509.Certificate{Raw: []byte("issuer variant 0")}
+	if err := first.StoreCertificateChain(nil, leaf, initialIssuer); err != nil {
+		t.Fatal(err)
+	}
 	const writers = 32
 	var group sync.WaitGroup
 	failures := make(chan error, writers)
-	for index := 0; index < writers; index++ {
+	for index := 1; index < writers; index++ {
 		group.Add(1)
 		go func(index int) {
 			defer group.Done()
@@ -59,10 +63,9 @@ func TestPostgreSQLSLHProofCertificateIndexTwoInstances(t *testing.T) {
 			if index%2 == 1 {
 				store = second
 			}
-			issuer := &x509.Certificate{
-				Raw: []byte(fmt.Sprintf("issuer variant %d", index)),
-			}
-			if err := store.StoreCertificateChain(nil, leaf, issuer); err != nil {
+			issuer := []byte(fmt.Sprintf("issuer variant %d", index))
+			if err := store.StorePresentedLocalSLHProofCertificate("jwk-id",
+				leaf.Raw, [][]byte{issuer}, 128, 256, 2); err != nil {
 				failures <- err
 			}
 		}(index)
@@ -83,6 +86,43 @@ func TestPostgreSQLSLHProofCertificateIndexTwoInstances(t *testing.T) {
 		t.Fatalf("cross-instance paths were lost: count=%d err=%v",
 			count, err)
 	}
+	seen := make(map[string]bool, writers)
+	for _, chain := range record.Chains {
+		if chain.Origin != SLHProofLocalCertificate || len(chain.IssuerDER) != 1 {
+			t.Fatal("PostgreSQL path lost its origin or issuer")
+		}
+		issuer := string(chain.IssuerDER[0])
+		if seen[issuer] {
+			t.Fatalf("duplicate PostgreSQL path %q", issuer)
+		}
+		seen[issuer] = true
+		if issuer == string(initialIssuer.Raw) {
+			if chain.ProvisionerID != "" {
+				t.Fatal("initial PostgreSQL path changed its provisioner")
+			}
+		} else if chain.ProvisionerID != "jwk-id" {
+			t.Fatal("presented PostgreSQL path lost its provisioner")
+		}
+	}
+	for index := 0; index < writers; index++ {
+		if !seen[fmt.Sprintf("issuer variant %d", index)] {
+			t.Fatalf("PostgreSQL issuer variant %d was lost", index)
+		}
+	}
+	colliding := &x509.Certificate{
+		Raw: []byte("different PostgreSQL leaf"), SerialNumber: big.NewInt(901),
+	}
+	if err := second.StoreCertificateChain(nil, colliding, initialIssuer); err == nil {
+		t.Fatal("PostgreSQL serial collision replaced an issued leaf")
+	}
+	stored, err := first.Get(certsTable, []byte("901"))
+	if err != nil || !bytes.Equal(stored, leaf.Raw) {
+		t.Fatalf("PostgreSQL serial collision changed the leaf: %v", err)
+	}
+	collidingThumb := sha256.Sum256(colliding.Raw)
+	if _, err := second.GetSLHProofCertificate(collidingThumb, 1<<20); err == nil {
+		t.Fatal("rejected PostgreSQL leaf was indexed")
+	}
 	if _, err := second.GetSLHProofCertificate(thumbprint, 128); err == nil {
 		t.Fatal("PostgreSQL path resolution exceeded its aggregate read limit")
 	}
@@ -94,7 +134,9 @@ func TestPostgreSQLSLHProofCertificateIndexTwoInstances(t *testing.T) {
 	if err := first.StoreCertificateChain(nil, largeLeaf, largeIssuerOne); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.StoreCertificateChain(nil, largeLeaf, largeIssuerTwo); err != nil {
+	if err := second.StorePresentedLocalSLHProofCertificate("jwk-id",
+		largeLeaf.Raw, [][]byte{largeIssuerTwo.Raw},
+		512<<10, 768<<10, 2); err != nil {
 		t.Fatalf("second PostgreSQL path was blocked by a read limit: %v", err)
 	}
 	largeThumb := sha256.Sum256(largeLeaf.Raw)
@@ -105,7 +147,9 @@ func TestPostgreSQLSLHProofCertificateIndexTwoInstances(t *testing.T) {
 	if err != nil || largeRecord == nil || len(largeRecord.Chains) != 2 {
 		t.Fatalf("PostgreSQL history was not resolved under its separate limit: %v", err)
 	}
-	if err := first.StoreCertificateChain(nil, largeLeaf, largeIssuerTwo); err != nil {
+	if err := first.StorePresentedLocalSLHProofCertificate("jwk-id",
+		largeLeaf.Raw, [][]byte{largeIssuerTwo.Raw},
+		512<<10, 768<<10, 2); err != nil {
 		t.Fatalf("deduplicated PostgreSQL path write failed: %v", err)
 	}
 	largeRecord, err = second.GetSLHProofCertificate(largeThumb, 1<<20)
