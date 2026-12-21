@@ -5,7 +5,7 @@ package authority
 import (
 	"context"
 	"crypto/x509"
-	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,7 +14,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
-	"github.com/smallstep/nosql/database"
 )
 
 func TestMLDSARevocationPersistsAfterCRLStoreFailure(t *testing.T) {
@@ -32,40 +31,26 @@ func TestMLDSARevocationPersistsAfterCRLStoreFailure(t *testing.T) {
 			issuer := issuerTestCertificate(t, issuerKey)
 			leafKey, _ := issuerTestKey(t, manager, tc.algorithm)
 			leaf := renewalTestCertificate(t, 38, leafKey, issuer, issuerKey)
-			var revoked []db.RevokedCertificateInfo
-			var storedCRL *db.CertificateRevocationListInfo
-			failStore := true
-			registered := false
-			register := &db.MockAuthDB{
-				MGetCertificate: func(string) (*x509.Certificate, error) {
-					if !registered {
-						return nil, database.ErrNotFound
-					}
-					return leaf, nil
-				},
-				MGetCertificateData: func(string) (*db.CertificateData, error) {
-					return nil, database.ErrNotFound
-				},
-				MRevoke: func(info *db.RevokedCertificateInfo) error {
-					revoked = append(revoked, *info)
-					return nil
-				},
-				MGetCRL: func() (*db.CertificateRevocationListInfo, error) {
-					if storedCRL == nil {
-						return nil, database.ErrNotFound
-					}
-					return storedCRL, nil
-				},
-				MGetRevokedCertificates: func() (*[]db.RevokedCertificateInfo, error) {
-					return &revoked, nil
-				},
-				MStoreCRL: func(info *db.CertificateRevocationListInfo) error {
-					if failStore {
-						return errors.New("injected CRL storage failure")
-					}
-					storedCRL = info
-					return nil
-				},
+			openStore := func(path string) *db.DB {
+				t.Helper()
+				opened, err := db.New(&db.Config{
+					Type: "bbolt", DataSource: path,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = opened.Shutdown() })
+				return opened.(*db.DB)
+			}
+			storePath := filepath.Join(t.TempDir(), "revocation.db")
+			register := openStore(storePath)
+			revocationCount := func() int {
+				t.Helper()
+				revoked, err := register.GetRevokedCertificates()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(*revoked)
 			}
 			service := &softcas.SoftCAS{
 				CertificateChain: []*x509.Certificate{issuer},
@@ -84,43 +69,55 @@ func TestMLDSARevocationPersistsAfterCRLStoreFailure(t *testing.T) {
 			if err := a.Revoke(ctx, &RevokeOptions{
 				Serial: leaf.SerialNumber.String(), Crt: leaf, MTLS: true,
 				VerifiedChains: verified,
-			}); err == nil || len(revoked) != 0 {
+			}); err == nil || revocationCount() != 0 {
 				t.Fatal("unregistered ML-DSA certificate reached revocation storage")
 			}
-			registered = true
+			if err := register.StoreCertificate(leaf); err != nil {
+				t.Fatal(err)
+			}
 			if err := a.Revoke(ctx, &RevokeOptions{
 				Serial: leaf.SerialNumber.String(), Crt: leaf, MTLS: true,
-			}); err == nil || len(revoked) != 0 {
+			}); err == nil || revocationCount() != 0 {
 				t.Fatal("unverified mTLS certificate reached revocation storage")
 			}
 			if err := a.Revoke(ctx, &RevokeOptions{
 				Serial: leaf.SerialNumber.String(), Crt: leaf, MTLS: true,
 				VerifiedChains: [][]*x509.Certificate{{issuer}},
-			}); err == nil || len(revoked) != 0 {
+			}); err == nil || revocationCount() != 0 {
 				t.Fatal("mismatched TLS chain reached revocation storage")
 			}
 			if err := a.Revoke(ctx, &RevokeOptions{
 				Serial: "99", Crt: leaf, MTLS: true, VerifiedChains: verified,
-			}); err == nil || len(revoked) != 0 {
+			}); err == nil || revocationCount() != 0 {
 				t.Fatal("mismatched ML-DSA serial reached revocation storage")
 			}
-			err := a.Revoke(ctx, &RevokeOptions{
+			err := a.revokeWithCRL(ctx, &RevokeOptions{
 				Serial:         leaf.SerialNumber.String(),
 				Crt:            leaf,
 				MTLS:           true,
 				VerifiedChains: verified,
 				PassiveOnly:    true,
+			}, func() error {
+				if err := register.Shutdown(); err != nil {
+					return err
+				}
+				return register.StoreCRL(&db.CertificateRevocationListInfo{Number: 1})
 			})
-			if err == nil || len(revoked) != 1 || storedCRL != nil {
+			register = openStore(storePath)
+			a.db = register
+			if err == nil || revocationCount() != 1 {
 				t.Fatalf("CRL failure did not leave one committed revocation: error=%v, count=%d",
-					err, len(revoked))
+					err, revocationCount())
 			}
-			failStore = false
+			if _, err := register.GetCRL(); err == nil {
+				t.Fatal("failed CRL write published a CRL")
+			}
 			if err := a.GenerateCertificateRevocationList(); err != nil {
 				t.Fatal(err)
 			}
-			if storedCRL == nil {
-				t.Fatal("CRL was not stored after recovery")
+			storedCRL, err := register.GetCRL()
+			if err != nil {
+				t.Fatal(err)
 			}
 			crl, err := x509.ParseRevocationList(storedCRL.DER)
 			if err != nil || crl.CheckSignatureFrom(issuer) != nil ||
@@ -132,11 +129,15 @@ func TestMLDSARevocationPersistsAfterCRLStoreFailure(t *testing.T) {
 			newIssuer := issuerTestCertificate(t, newIssuerKey)
 			a.intermediateX509Certs = []*x509.Certificate{newIssuer}
 			a.config.CRL.Enabled = false
-			revoked = nil
+			register = openStore(filepath.Join(t.TempDir(), "old-issuer.db"))
+			if err := register.StoreCertificate(leaf); err != nil {
+				t.Fatal(err)
+			}
+			a.db = register
 			if err := a.Revoke(ctx, &RevokeOptions{
 				Serial: leaf.SerialNumber.String(), Crt: leaf, MTLS: true,
 				VerifiedChains: verified, PassiveOnly: true,
-			}); err != nil || len(revoked) != 1 {
+			}); err != nil || revocationCount() != 1 {
 				t.Fatalf("verified old-issuer certificate could not be revoked: %v", err)
 			}
 		})
