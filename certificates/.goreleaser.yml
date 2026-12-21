@@ -1,11 +1,7 @@
 # Documentation: https://goreleaser.com/customization/
-# yaml-language-server: $schema=https://goreleaser.com/static/schema-pro.json
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 project_name: bigfoot-ca
 version: 2
-
-variables:
-  packageName: bigfoot-ca
-  packageRelease: 1 # Manually update release: in the nfpm section to match this value if you change this
 
 before:
   hooks:
@@ -16,18 +12,9 @@ builds:
   -
     id: bigfoot-ca
     env:
-      - CGO_ENABLED=0
+      - CGO_ENABLED=1
     targets:
-      - darwin_amd64
-      - darwin_arm64
-      - freebsd_amd64
-      - linux_386
       - linux_amd64
-      - linux_arm64
-      - linux_arm_5
-      - linux_arm_6
-      - linux_arm_7
-      - windows_amd64
     flags:
       - -trimpath
     main: ./cmd/bigfoot-ca/main.go
@@ -36,23 +23,15 @@ builds:
       - -w -X main.Version={{.Version}} -X main.BuildTime={{.Date}}
 
 archives:
-  - &ARCHIVE
+  -
     # Can be used to change the archive formats for specific GOOSs.
     # Most common use case is to archive as zip on Windows.
     # Default is empty.
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Version }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
-    format_overrides:
-      - goos: windows
-        format: zip
     files:
       - README.md
       - LICENSE
     allow_different_binary_count: true
-  -
-    << : *ARCHIVE
-    id: unversioned
-    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
-    wrap_in_directory: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
 
 
 nfpms:
@@ -65,11 +44,11 @@ nfpms:
   # List file contents: dpkg -c dist/bigfoot-ca_...deb
   # Package metadata: dpkg --info dist/bigfoot-ca_....deb
   #
-  - &NFPM
+  -
     id: packages
-    builds:
+    ids:
       - bigfoot-ca
-    package_name: "{{ .Var.packageName }}"
+    package_name: bigfoot-ca
     release: "1"
     file_name_template: >-
       {{- trimsuffix .ConventionalFileName .ConventionalExtension -}}
@@ -77,6 +56,8 @@ nfpms:
       {{- if not (eq .Amd64 "v1")}}{{ .Amd64 }}{{ end -}}
       {{- .ConventionalExtension -}}
     vendor: BorealCryptosystems
+    maintainer: BorealCryptosystems
+    homepage: https://github.com/BorealCryptosystems/bigfoot-ca
     description: >
       Bigfoot CA is a certificate authority for X.509, SSH and ACME.
     license: Apache 2.0
@@ -86,9 +67,34 @@ nfpms:
       - rpm
     priority: optional
     bindir: /usr/bin
+    overrides:
+      deb:
+        dependencies:
+          - libpcsclite1
+      rpm:
+        dependencies:
+          - pcsc-lite-libs
     contents:
       - src: debian/copyright
         dst: /usr/share/doc/bigfoot-ca/copyright
+      - src: LICENSE
+        dst: /usr/share/doc/bigfoot-ca/LICENSE
+      - src: ../LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/REPOSITORY-LICENSE
+      - src: ../crypto/LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/CRYPTO-LICENSE
+      - src: ../crypto/internal/slhcore/LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/SLHCORE-LICENSE
+      - src: ../crypto/mtctls/LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/MTCTLS-LICENSE
+      - src: ../crypto/mtctls/LICENSE-UTLS
+        dst: /usr/share/doc/bigfoot-ca/licenses/LICENSE-UTLS
+      - src: ../third_party/nosql/LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/NOSQL-LICENSE
+      - src: ../third_party/xcrypto/LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/XCRYPTO-LICENSE
+      - src: ../cli-utils/LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/CLI-UTILS-LICENSE
     rpm:
       signature:
           key_file: "{{ .Env.GPG_PRIVATE_KEY_FILE }}"
@@ -96,22 +102,17 @@ nfpms:
       signature:
           key_file: "{{ .Env.GPG_PRIVATE_KEY_FILE }}"
           type: origin
-  -
-    << : *NFPM
-    id: unversioned
-    file_name_template: "{{ .PackageName }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
-
 source:
   enabled: true
   name_template: '{{ .ProjectName }}_{{ .Version }}'
 
 checksum:
-  name_template: 'checksums.txt'
+  name_template: 'bigfoot-ca_checksums.txt'
   extra_files:
     - glob: ./.releases/*
 
 snapshot:
-  name_template: "{{ .Tag }}-next"
+  version_template: "{{ .Tag }}-next"
 
 release:
   disable: true

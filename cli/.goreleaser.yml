@@ -1,24 +1,17 @@
 # Documentation: https://goreleaser.com/customization/
-# yaml-language-server: $schema=https://goreleaser.com/static/schema-pro.json
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 version: 2
 project_name: bigfoot
-
-# Enable GoReleaser OSS to read Pro configs: https://goreleaser.com/errors/version/#using-a-pro-configuration-file-with-goreleaser-oss
-pro: true
-
-variables:
-  packageName: bigfoot-cli
-  packageRelease: 1 # Manually update release: in the nfpm section to match this value if you change this
 
 before:
   hooks:
     - go mod download
 
 builds:
-  - &BUILD
+  -
     id: default
     env:
-      - CGO_ENABLED=0
+      - CGO_ENABLED=1
     main: ./cmd/bigfoot
     flags:
       - -trimpath
@@ -28,39 +21,16 @@ builds:
       - >-
         {{- if ne (index .Env "DEBUG") "" }}all=-N -l{{- end }}
     targets:
-      - darwin_amd64
-      - darwin_arm64
-      - freebsd_amd64
-      - linux_386
       - linux_amd64
-      - linux_arm64
-      - linux_arm_5
-      - linux_arm_6
-      - linux_arm_7
-      - linux_mips
-      - linux_mips64
-      - linux_ppc64le
-      - windows_amd64
-      - windows_arm64
-    binary: bin/bigfoot
-  -
-    # This build is specifically for nFPM targets (.deb and .rpm files).
-    # It's exactly the same as the default build above, except the binary is
-    # named bigfoot-cli. It inherits all Linux targets from the default build.
-    << : *BUILD
-    id: nfpm
-    binary: bigfoot-cli
+    binary: bigfoot
 
 archives:
-  - &ARCHIVE
+  -
     id: default
     # Can be used to change the archive formats for specific GOOSs.
     # Most common use case is to archive as zip on Windows.
     # Default is empty.
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Version }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
-    format_overrides:
-      - goos: windows
-        formats: ['zip']
     ids:
       - default
     wrap_in_directory: "{{ .ProjectName }}_{{ .Version }}"
@@ -68,13 +38,6 @@ archives:
       - README.md
       - LICENSE
       - autocomplete/*
-  -
-    << : *ARCHIVE
-    id: unversioned
-    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
-    wrap_in_directory: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
-
-
 nfpms:
   # Configure nFPM for .deb and .rpm releases
   #
@@ -85,11 +48,11 @@ nfpms:
   # List file contents: dpkg -c dist/bigfoot-cli_...deb
   # Package metadata: dpkg --info dist/bigfoot-cli_....deb
   #
-  - &NFPM
+  -
     id: packages
     ids:
-      - nfpm
-    package_name: "{{ .Var.packageName }}"
+      - default
+    package_name: bigfoot-cli
     release: "1"
     file_name_template: >-
       {{- trimsuffix .ConventionalFileName .ConventionalExtension -}}
@@ -97,6 +60,8 @@ nfpms:
       {{- if not (eq .Amd64 "v1")}}{{ .Amd64 }}{{ end -}}
       {{- .ConventionalExtension -}}
     vendor: BorealCryptosystems
+    maintainer: BorealCryptosystems
+    homepage: https://github.com/BorealCryptosystems/bigfoot-ca
     description: >
       Bigfoot CLI manages X.509, SSH, ACME and related cryptographic workflows.
     license: Apache 2.0
@@ -106,17 +71,40 @@ nfpms:
       - rpm
     priority: optional
     bindir: /usr/bin
+    overrides:
+      deb:
+        dependencies:
+          - libpcsclite1
+      rpm:
+        dependencies:
+          - pcsc-lite-libs
     contents:
       - src: debian/copyright
         dst: /usr/share/doc/bigfoot-cli/copyright
-        # Ghost files are used for RPM and ignored elsewhere
-      - dst: /usr/bin/bigfoot
-        type: ghost
-      - dst: /usr/share/bash-completion/completions/bigfoot
-        type: ghost
-    scripts:
-      postinstall: scripts/postinstall.sh
-      postremove: scripts/postremove.sh
+      - src: LICENSE
+        dst: /usr/share/doc/bigfoot-cli/LICENSE
+      - src: ../LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/REPOSITORY-LICENSE
+      - src: ../crypto/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/CRYPTO-LICENSE
+      - src: ../crypto/internal/slhcore/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/SLHCORE-LICENSE
+      - src: ../crypto/mtctls/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/MTCTLS-LICENSE
+      - src: ../crypto/mtctls/LICENSE-UTLS
+        dst: /usr/share/doc/bigfoot-cli/licenses/LICENSE-UTLS
+      - src: ../third_party/nosql/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/NOSQL-LICENSE
+      - src: ../third_party/xcrypto/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/XCRYPTO-LICENSE
+      - src: ../cli-utils/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/CLI-UTILS-LICENSE
+      - src: ../cli-utils/pkg/blackfriday/LICENSE.txt
+        dst: /usr/share/doc/bigfoot-cli/licenses/BLACKFRIDAY-LICENSE
+      - src: pkg/bcrypt_pbkdf/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/BCRYPT-PBKDF-LICENSE
+      - src: utils/internal/utfbom/LICENSE
+        dst: /usr/share/doc/bigfoot-cli/licenses/UTFBOM-LICENSE
     rpm:
       signature:
           key_file: '{{ envOrDefault "GPG_PRIVATE_KEY_FILE" "ENV_VAR_GPG_PRIVATE_KEY_FILE_NOT_SET" }}'
@@ -124,17 +112,12 @@ nfpms:
       signature:
           key_file: '{{ envOrDefault "GPG_PRIVATE_KEY_FILE" "ENV_VAR_GPG_PRIVATE_KEY_FILE_NOT_SET" }}'
           type: origin
-  -
-    << : *NFPM
-    id: unversioned
-    file_name_template: "{{ .PackageName }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}{{ if .Mips }}_{{ .Mips }}{{ end }}"
-
 source:
   enabled: true
   name_template: '{{ .ProjectName }}_{{ .Version }}'
 
 checksum:
-  name_template: 'checksums.txt'
+  name_template: 'bigfoot-cli_checksums.txt'
   extra_files:
     - glob: ./.releases/*
 

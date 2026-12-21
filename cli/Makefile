@@ -1,7 +1,7 @@
 # Run `make bootstrap` to set up your local environment.
 # To build using go, use `make build`
 # For a binary that's in parity with how our CI system builds,
-# run `make goreleaser` to build using GoReleaser Pro.
+# run `make goreleaser` to build using GoReleaser OSS.
 
 # Variables:
 # V=1 for verbose output.
@@ -80,32 +80,13 @@ endif
 Q=$(if $V,,@)
 OUTPUT_ROOT=output/
 
-ifeq ($(OS),Windows_NT)
-	HOSTOS=Windows
-else
-	HOSTOS=$(shell uname)
-endif
-
-HOSTARCH=$(shell go env GOHOSTARCH)
-ifeq ($(HOSTARCH),amd64)
-       HOSTARCH=x86_64
-endif
-
-GORELEASER_PRO_URL=https://github.com/goreleaser/goreleaser-pro/releases/latest/download/goreleaser-pro_$(HOSTOS)_$(HOSTARCH).tar.gz
-
 .PHONY: all
 
 #########################################
 # Bootstrapping
 #########################################
-TMPDIR := $(shell mktemp -d)
-bootstra%: GOPATH=$(shell go env GOPATH)
 bootstra%:
-	@echo "Installing GoReleaser Pro into $(GOPATH)/bin"
-	$Q curl -o $(TMPDIR)/goreleaser.tar.gz -L $(GORELEASER_PRO_URL)
-	$Q ls $(TMPDIR)
-	$Q tar xvzf $(TMPDIR)/goreleaser.tar.gz -C $(TMPDIR)
-	$Q cp $(TMPDIR)/goreleaser $(GOPATH)/bin
+	$Q go install github.com/goreleaser/goreleaser/v2@v2.20.6
 
 .PHONY: bootstra%
 
