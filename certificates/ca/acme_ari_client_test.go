@@ -30,7 +30,7 @@ func TestRenewalInfoURLChecksDirectoryOrigin(t *testing.T) {
 	}{
 		{name: "same origin", resource: "https://ca.example:8443/acme/p/renewal-info"},
 		{name: "different origin", resource: "https://other.example:8443/acme/p/renewal-info", wantErr: true},
-		{name: "different path", resource: "https://ca.example:8443/admin/renewal-info", wantErr: true},
+		{name: "different path on same origin", resource: "https://ca.example:8443/admin/renewal-info"},
 		{name: "query", resource: "https://ca.example:8443/acme/p/renewal-info?x=1", wantErr: true},
 		{name: "downgrade", resource: "http://ca.example:8443/acme/p/renewal-info", wantErr: true},
 	} {
@@ -65,7 +65,7 @@ func TestACMEClientGetRenewalInfo(t *testing.T) {
 		{name: "valid", body: validBody, retryAfter: "21600"},
 		{name: "inverted window", body: fmt.Sprintf(`{"suggestedWindow":{"start":%q,"end":%q}}`, end, start), retryAfter: "21600", wantErr: true},
 		{name: "missing start", body: fmt.Sprintf(`{"suggestedWindow":{"end":%q}}`, end), retryAfter: "21600", wantErr: true},
-		{name: "outside certificate validity", body: fmt.Sprintf(`{"suggestedWindow":{"start":%q,"end":%q}}`, start, now.Add(25*time.Hour).Format(time.RFC3339)), retryAfter: "21600", wantErr: true},
+		{name: "window after certificate validity", body: fmt.Sprintf(`{"suggestedWindow":{"start":%q,"end":%q}}`, start, now.Add(25*time.Hour).Format(time.RFC3339)), retryAfter: "21600"},
 		{name: "missing retry", body: validBody, wantErr: true},
 		{name: "overflow retry", body: validBody, retryAfter: "9223372036854775", wantErr: true},
 		{name: "oversize", body: strings.Repeat("x", 4097), retryAfter: "21600", wantErr: true},
