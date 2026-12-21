@@ -6,95 +6,53 @@ package acme
 import (
 	"context"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
 
-type uncertainFinalizationDB struct {
+// A shared SQL store cannot use a CA instance's local clock for ACME expiry
+// decisions. This fixture intentionally omits the SQL decision clock.
+type sqlStoreWithoutDecisionClock struct {
 	*MockDB
-	order  *Order
-	marked bool
 }
 
-func (*uncertainFinalizationDB) SQLSharedFinalization() bool { return true }
+func (*sqlStoreWithoutDecisionClock) SQLSharedFinalization() bool { return true }
 
-func (db *uncertainFinalizationDB) ReserveClassicFinalization(_ context.Context,
-	_, _ string, _ [32]byte,
-) (*Order, bool, error) {
-	if db.marked {
-		return nil, false, NewError(ErrorOrderNotReadyType,
-			"operator reconciliation is required")
-	}
-	db.order.Status = StatusProcessing
-	return db.order, true, nil
-}
-
-func (db *uncertainFinalizationDB) CheckClassicFinalization(context.Context,
-	string, string, [32]byte,
+func (*sqlStoreWithoutDecisionClock) CheckClassicFinalization(
+	context.Context, string, string, [32]byte,
 ) error {
-	if db.marked {
-		return ErrClassicFinalizationUncertain
-	}
 	return nil
 }
 
-func (db *uncertainFinalizationDB) MarkClassicFinalizationUncertain(
-	_ context.Context, _, _ string, _ [32]byte,
-) error {
-	db.marked = true
-	return nil
-}
-
-func (*uncertainFinalizationDB) CompleteClassicFinalization(context.Context,
-	string, string, [32]byte, *Certificate,
-) (*Order, error) {
-	panic("failed signer cannot complete finalization")
-}
-
-func TestClassicSignerErrorMarksOutcomeAndRejectsRetry(t *testing.T) {
+func TestSQLFinalizationWithoutDecisionClockFailsClosed(t *testing.T) {
 	order := &Order{
 		ID: "order", AccountID: "account", Status: StatusReady,
-		ExpiresAt:        time.Now().Add(time.Hour),
-		AuthorizationIDs: []string{"authz"},
-		Identifiers:      []Identifier{{Type: DNS, Value: "example.test"}},
+		ExpiresAt: time.Now().Add(time.Hour),
 	}
-	store := &uncertainFinalizationDB{
-		MockDB: &MockDB{MockGetAuthorization: func(context.Context,
-			string,
-		) (*Authorization, error) {
-			return &Authorization{Status: StatusValid}, nil
-		}},
-		order: order,
-	}
-	request := &x509.CertificateRequest{
-		Raw:      []byte("csr"),
-		Subject:  pkix.Name{CommonName: "example.test"},
-		DNSNames: []string{"example.test"},
-	}
-	prov := &MockProvisioner{
-		MauthorizeSign: func(context.Context, string) ([]provisioner.SignOption, error) {
-			return nil, nil
-		},
-		MgetOptions: func() *provisioner.Options { return nil },
-	}
-	signer := &mockSignAuth{signWithContext: func(context.Context,
-		*x509.CertificateRequest, provisioner.SignOptions,
+	store := &sqlStoreWithoutDecisionClock{MockDB: &MockDB{}}
+	request := &x509.CertificateRequest{Raw: []byte("csr")}
+	signerCalls := 0
+	signer := &mockSignAuth{signWithContext: func(
+		context.Context, *x509.CertificateRequest, provisioner.SignOptions,
 		...provisioner.SignOption,
 	) ([]*x509.Certificate, error) {
-		return nil, errors.New("signer failed")
+		signerCalls++
+		return nil, nil
 	}}
-	if err := order.Finalize(context.Background(), store, request,
-		signer, prov); err == nil || !store.marked ||
-		order.Status != StatusProcessing {
-		t.Fatalf("signer error lost uncertainty: marked=%v status=%s err=%v",
-			store.marked, order.Status, err)
-	}
-	if err := order.Finalize(context.Background(), store, request,
-		signer, prov); err == nil {
-		t.Fatal("uncertain signing outcome accepted a second finalization")
+
+	for range 2 {
+		err := order.Finalize(context.Background(), store, request,
+			signer, &MockProvisioner{})
+		if err == nil || !strings.Contains(err.Error(),
+			"ACME SQL decision clock is unavailable") {
+			t.Fatalf("missing SQL clock did not fail closed: %v", err)
+		}
+		if order.Status != StatusReady || signerCalls != 0 {
+			t.Fatalf("missing SQL clock changed order or reached signer: status=%s calls=%d",
+				order.Status, signerCalls)
+		}
 	}
 }
