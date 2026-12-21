@@ -1,4 +1,4 @@
-# SoftHSM qualification threat model, revision 2
+# SoftHSM qualification threat model, revision 3
 
 Scope: real SoftHSM 2.6.1 token qualification of the PKCS #11 KMS and
 classical X.509 CA initialization using token-backed keys. This model
@@ -23,7 +23,7 @@ third-party HSM.
 | Downgraded or software-backed operation | The requested algorithm and provider must be preserved; native errors fail closed. | Unsupported PQ profile and OAEP SHA-256 fail without a software result. |
 | Stale or mismatched key | Bind object ID, label, certificate public key, and proof of possession on reopening. | Missing or changed object fails on reopening; altered message and mismatched certificate fail verification. |
 | Session or resource exhaustion | Bound session use and clean close on all paths; isolate each test token. | Session close, absent token, restart, and concurrency outcomes are observed separately. |
-| Classical CA silently uses a software key | Require a pinned module, absolute PIN source, distinct root and intermediate object URIs, and an actual PKCS #11 manager before creating either key. | Missing manager, duplicate key URI, inline PIN, wrong module pin, and absent token are refused. The resulting certificate keys match token objects. |
+| Classical CA silently uses a software key | Require a pinned module, absolute PIN source, distinct root and intermediate object URIs, and an actual PKCS #11 manager before creating either key, including direct PKI calls and PKCS #11 configuration metadata. | Missing manager, missing pinned KMS URI, duplicate key URI, inline PIN, wrong module pin, and absent token are refused. The resulting certificate keys match token objects. |
 | Older Cryptoki module bypasses PQ version gate | Classical RSA/ECDSA inspection may use Cryptoki 2.40, but every PQ operation still requires Cryptoki 3.2 before mechanism access. | Classical SoftHSM CA succeeds; ML-DSA and SLH-DSA requests still refuse on the same module. |
 
 SoftHSM reports Cryptoki 2.40 and is not a PKCS #11 v3.2 post-quantum

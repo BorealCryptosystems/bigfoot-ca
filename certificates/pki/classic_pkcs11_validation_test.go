@@ -33,6 +33,7 @@ func TestClassicPKCS11CARequiresPinnedTokenManager(t *testing.T) {
 		wantErr bool
 	}{
 		{"valid contract", &pkcs11.PKCS11{}, uri, root, issuer, apiv1.SoftCAS, false},
+		{"missing pinned KMS URI", &pkcs11.PKCS11{}, "", root, issuer, apiv1.SoftCAS, true},
 		{"absent manager", nil, uri, root, issuer, apiv1.SoftCAS, true},
 		{"software manager", &softkms.SoftKMS{}, uri, root, issuer, apiv1.SoftCAS, true},
 		{"typed nil manager", (*pkcs11.PKCS11)(nil), uri, root, issuer, apiv1.SoftCAS, true},
@@ -60,4 +61,14 @@ func TestClassicPKCS11CARequiresPinnedTokenManager(t *testing.T) {
 			}
 		})
 	}
+	t.Run("configured PKCS #11 without manager", func(t *testing.T) {
+		p := &PKI{
+			casOptions: apiv1.Options{Type: apiv1.SoftCAS},
+			options:    &options{rootKeyURI: root, intermediateKeyURI: issuer},
+		}
+		WithKMS("pkcs11")(p)
+		if _, err := p.caSignatureAlgorithm(); err == nil {
+			t.Fatal("configured PKCS #11 without a pinned manager was accepted")
+		}
+	})
 }

@@ -19,9 +19,10 @@ import (
 func (p *PKI) caSignatureAlgorithm() (kmsapi.SignatureAlgorithm, error) {
 	profile := p.options.x509Profile
 	if profile == "" || profile == "classic" {
-		if p.options.kmsURI != "" {
-			manager, ok := p.casOptions.KeyManager.(*pkcs11.PKCS11)
-			if !p.casOptions.Is(apiv1.SoftCAS) || !ok || manager == nil {
+		manager, pkcs11Manager := p.casOptions.KeyManager.(*pkcs11.PKCS11)
+		configuredPKCS11 := p.Kms != nil && strings.EqualFold(p.Kms.Type.String(), "pkcs11")
+		if p.options.kmsURI != "" || pkcs11Manager || configuredPKCS11 {
+			if !p.casOptions.Is(apiv1.SoftCAS) || !pkcs11Manager || manager == nil {
 				return 0, errors.New("PKCS #11 KMS URI requires a PKCS #11 key manager")
 			}
 			if p.Kms != nil && !strings.EqualFold(p.Kms.Type.String(), "pkcs11") {
