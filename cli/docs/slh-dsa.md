@@ -64,7 +64,7 @@ service TLS certificate uses a separate classical key. Keep the password
 file under operator control. The CA refuses a configured issuer key that
 does not match its certificate; it does not fall back to classical signing.
 
-For online issuance, obtain the usual Step-CA JWK one-time token and run:
+For online issuance, obtain a Bigfoot CA JWK one-time token and run:
 
 ```sh
 bigfoot ca certificate --token="$OTT" --kty=SLH-DSA-SHA2-128s \
@@ -322,14 +322,14 @@ inherited encrypted PEM representation for RSA and ECDSA. A supplied
 `--private-key` remains at its original path. The command verifies the
 returned SPKI and certification path before writing either output.
 
-`ca renew --daemon` and `ca rekey --daemon` use the Step-CA renewal
+`ca renew --daemon` and `ca rekey --daemon` use the CA renewal
 schedule. `--renew-period` or `--rekey-period` must be positive and shorter
 than the certificate validity; each is exclusive with `--expires-in`.
 Daemon mode enables `--force`, reloads the current certificate and encrypted
 key for each operation, and uses the resulting output paths for the next
 iteration. SIGINT and SIGTERM stop the loop; SIGHUP requests an immediate
 iteration. A failed operation is retried after one minute, following the
-existing Step-CA daemon. Rekey still writes certificate and key directly,
+existing CA daemon behavior. Rekey still writes certificate and key directly,
 so an interruption between those writes can leave a mismatched pair.
 `--private-key` and an external KMS cannot be combined with daemon rekey:
 the former would reuse a supplied key, and the latter has no qualified

@@ -1,4 +1,4 @@
-# Composite signing through a Step-CA key manager
+# Composite signing through a Bigfoot CA key manager
 
 `EnrollKMSPublicKey` reads the public keys of two existing component keys from
 one `kms/apiv1.KeyManager`. It returns their RFC 10073 composite SPKI in DER.
