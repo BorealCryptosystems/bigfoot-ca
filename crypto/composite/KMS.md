@@ -45,5 +45,5 @@ unqualified KMS providers before enabling composite issuance.
 The manager may make network or hardware calls according to its existing
 configuration. This API does not select, qualify, create, close, retry, or
 rotate a provider. A caller must establish that its provider supports the
-required ML-DSA operation and context before enabling issuance. Go 1.26
-builds refuse composite signing; Go 1.27 or later is required.
+required ML-DSA operation and context before enabling issuance. The supported
+build requires Go 1.27.5 or a newer qualified toolchain.

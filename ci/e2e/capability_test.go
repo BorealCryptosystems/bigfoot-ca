@@ -42,8 +42,7 @@ func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 	if matrix.SchemaVersion != 1 || len(matrix.Entries) == 0 {
 		t.Fatal("capability matrix is empty or has an unknown schema")
 	}
-	go127 := strings.HasPrefix(matrix.GoVersion, "go1.27")
-	if !go127 && !strings.HasPrefix(matrix.GoVersion, "go1.26") {
+	if !strings.HasPrefix(matrix.GoVersion, "go1.27.5") {
 		t.Fatalf("unexpected compiler version %q", matrix.GoVersion)
 	}
 	var foundPrimitive, foundIssuance, foundTLS bool
@@ -53,27 +52,19 @@ func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 		}
 		if entry.Operation == "key.generate" && entry.Protocol == "local" {
 			foundPrimitive = true
-			if go127 && entry.Status != "available" || !go127 && entry.Status != "unavailable" {
+			if entry.Status != "available" {
 				t.Fatalf("ML-DSA primitive status %q disagrees with %s", entry.Status, matrix.GoVersion)
 			}
 		}
 		if entry.Operation == "x509.issue" && entry.Protocol == "x509" {
 			foundIssuance = true
-			want := "unavailable"
-			if go127 {
-				want = "available"
-			}
-			if entry.Status != want {
+			if entry.Status != "available" {
 				t.Fatalf("CA issuance status: %+v", entry)
 			}
 		}
 		if entry.Operation == "tls.identity" && entry.Protocol == "tls" {
 			foundTLS = true
-			want := "unavailable"
-			if go127 {
-				want = "available"
-			}
-			if entry.Status != want {
+			if entry.Status != "available" {
 				t.Fatalf("TLS identity status: %+v", entry)
 			}
 		}
@@ -96,12 +87,7 @@ func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 					continue
 				}
 				count++
-				wantStatus, wantReason := "unavailable", "ML-DSA requires Go 1.27"
-				if go127 {
-					wantStatus = "available"
-					wantReason = ""
-				}
-				if entry.Status != wantStatus || entry.Reason != wantReason {
+				if entry.Status != "available" || entry.Reason != "" {
 					t.Fatalf("composite capability %s %s: %+v", profile, operation, entry)
 				}
 			}
@@ -112,27 +98,12 @@ func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 	}
 	t.Log("real CLI and CA capability matrices agree")
 
-	wantReason := "ML-DSA requires Go 1.27"
-	if !go127 {
-		for _, profile := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
-			config := writeCapabilityConfig(t, dir, profile, "")
-			pidfile := filepath.Join(dir, profile+".pid")
-			runExpectFailure(t, env, caBin, "CA startup with "+profile, wantReason,
-				config, "--pidfile="+pidfile)
-			if _, err := os.Stat(pidfile); !os.IsNotExist(err) {
-				t.Fatalf("%s startup wrote a PID file before refusing: %v", profile, err)
-			}
-		}
-	}
 	for _, profile := range []string{"composite-ML-DSA-44", "ml-dsa-44", "ML-DSA-44 ", "ML-DSA-4"} {
 		config := writeCapabilityConfig(t, dir, profile, "")
 		runExpectFailure(t, env, caBin, "CA startup with unknown profile", "unknown X.509 profile", config)
 	}
 	providerConfig := writeCapabilityConfig(t, dir, "ML-DSA-44", "cloudkms")
-	providerReason := wantReason
-	if go127 {
-		providerReason = "key provider has not been verified for ML-DSA"
-	}
+	providerReason := "key provider has not been verified for ML-DSA"
 	runExpectFailure(t, env, caBin, "CA startup with unverified KMS", providerReason, providerConfig)
 	for _, profile := range compositeProfiles {
 		config := writeCapabilityConfig(t, dir, profile, "cloudkms")
@@ -151,21 +122,11 @@ func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 	}
 
 	pub, priv := filepath.Join(dir, "mldsa.pub"), filepath.Join(dir, "mldsa.key")
-	if go127 {
-		run(t, env, stepBin, "real ML-DSA key generation", "crypto", "keypair",
-			pub, priv, "--kty=ML-DSA-44", "--no-password", "--insecure")
-		for _, path := range []string{pub, priv} {
-			if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-				t.Fatalf("ML-DSA key was not written: %s, %v", path, err)
-			}
-		}
-	} else {
-		runExpectFailure(t, env, stepBin, "CLI ML-DSA stub refusal", wantReason,
-			"crypto", "keypair", pub, priv, "--kty=ML-DSA-44", "--no-password", "--insecure")
-		for _, path := range []string{pub, priv} {
-			if _, err := os.Stat(path); !os.IsNotExist(err) {
-				t.Fatalf("stub path wrote a key: %s, %v", path, err)
-			}
+	run(t, env, stepBin, "real ML-DSA key generation", "crypto", "keypair",
+		pub, priv, "--kty=ML-DSA-44", "--no-password", "--insecure")
+	for _, path := range []string{pub, priv} {
+		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			t.Fatalf("ML-DSA key was not written: %s, %v", path, err)
 		}
 	}
 	tokenConfig := writeCapabilityConfig(t, dir, "composite-ML-DSA-44", "")

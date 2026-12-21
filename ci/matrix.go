@@ -53,21 +53,27 @@ type report struct {
 	Error     string          `json:"error,omitempty"`
 }
 
+func validateCompilerProfile(profile, version string) error {
+	if profile != "pqc" || version == "" {
+		return errors.New("pqc profile and exact Go version are required")
+	}
+	if version != "1.27.5" {
+		return errors.New("compiler profile and Go version disagree")
+	}
+	return nil
+}
+
 func main() {
 	mode := flag.String("mode", "modfile", "modfile or isolated")
-	profile := flag.String("profile", "", "classic or pqc compiler profile")
+	profile := flag.String("profile", "", "pqc compiler profile")
 	wantGo := flag.String("go-version", "", "expected exact Go version")
 	out := flag.String("out", "", "absolute output directory")
 	flag.Parse()
 	if *mode != "modfile" && *mode != "isolated" {
 		fail(errors.New("unknown build mode"))
 	}
-	if (*profile != "classic" && *profile != "pqc") || *wantGo == "" {
-		fail(errors.New("profile and exact Go version are required"))
-	}
-	if (*profile == "classic" && *wantGo != "1.26.5") ||
-		(*profile == "pqc" && *wantGo != "1.27.5") {
-		fail(errors.New("compiler profile and Go version disagree"))
+	if err := validateCompilerProfile(*profile, *wantGo); err != nil {
+		fail(err)
 	}
 	if *out == "" || !filepath.IsAbs(*out) {
 		fail(errors.New("an absolute output directory is required"))
@@ -159,8 +165,7 @@ func main() {
 	}
 	go127 := strings.Contains(profileFiles, "mldsa_go127.go")
 	stub := strings.Contains(profileFiles, "mldsa_stub.go")
-	if (*profile == "pqc" && (!go127 || stub)) ||
-		(*profile == "classic" && (!stub || go127)) {
+	if !go127 || stub {
 		stop(fmt.Errorf("ML-DSA files do not match the %s compiler profile", *profile))
 	}
 	for _, module := range modules {

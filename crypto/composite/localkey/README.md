@@ -1,6 +1,6 @@
 # Encrypted local composite signing key
 
-This package creates and opens one encrypted PKCS#8 PEM file containing both components of an RFC 10073 composite signing key. Supported profiles are ML-DSA-44/Ed25519, ML-DSA-65/ECDSA P-256, and ML-DSA-87/ECDSA P-384. Composite operations require Go 1.27 or later; builds with Go 1.26 refuse them explicitly.
+This package creates and opens one encrypted PKCS#8 PEM file containing both components of an RFC 10073 composite signing key. Supported profiles are ML-DSA-44/Ed25519, ML-DSA-65/ECDSA P-256, and ML-DSA-87/ECDSA P-384. Composite operations require Go 1.27.5 or a newer qualified toolchain.
 
 `CreateEncrypted(path, profile, password)` creates a new file and returns the complete SubjectPublicKeyInfo DER after a successful write, file sync, close, and Unix parent sync. The path must not exist. The password is supplied and retained by the caller; use a strong secret from the approved secret source. On Unix, the new file has mode `0600`. On Windows, it inherits the parent directory's access controls; this package does not change ACLs. The PEM contains PBES2 with PBKDF2-HMAC-SHA256, 600,000 iterations, and AES-256-CBC. The encrypted file is the only private-key file created by the package. No rotation, backup, recovery, or persistent copy is provided.
 

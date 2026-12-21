@@ -5,6 +5,25 @@ import (
 	"testing"
 )
 
+func TestValidateCompilerProfile(t *testing.T) {
+	if err := validateCompilerProfile("pqc", "1.27.5"); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []struct {
+		profile string
+		version string
+	}{
+		{profile: "classic", version: "1.26.5"},
+		{profile: "pqc", version: "1.26.5"},
+		{profile: "pqc", version: ""},
+		{profile: "", version: "1.27.5"},
+	} {
+		if err := validateCompilerProfile(input.profile, input.version); err == nil {
+			t.Fatalf("accepted profile %q with Go %q", input.profile, input.version)
+		}
+	}
+}
+
 func TestRequireForkModules(t *testing.T) {
 	const prefix = "github.com/BorealCryptosystems/bigfoot-ca/"
 	certificateMetadata := strings.Join([]string{

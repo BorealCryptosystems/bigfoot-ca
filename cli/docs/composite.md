@@ -10,9 +10,7 @@ qualified toolchain:
 | ML-DSA-87 with ECDSA P-384 | `id-MLDSA87-ECDSA-P384-SHA512` |
 
 Both signature components are required. The CLI does not fall back to a
-classical or ML-DSA-only certificate. Go 1.26 retains the classical commands
-and refuses composite operations with the diagnostic
-`capability unavailable: ML-DSA requires Go 1.27`.
+classical or ML-DSA-only certificate.
 RFC 10073 OIDs outside the three supported profiles are refused. A
 composite signature OID on a classical subject key, including in a CSR,
 is refused before classical inspection or renewal.

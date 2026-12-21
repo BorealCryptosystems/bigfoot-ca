@@ -77,7 +77,7 @@ func (e *Error) Error() string { return "capability unavailable: " + e.Reason }
 // this error without translating it to a different HTTP error.
 func (e *Error) StatusCode() int { return 422 }
 
-// ToolchainUnavailable is also used by the Go 1.26 ML-DSA stubs.
+// ToolchainUnavailable reports a required primitive missing from the build.
 func ToolchainUnavailable() *Error {
 	return &Error{Code: ToolchainCode, Reason: ToolchainReason}
 }
