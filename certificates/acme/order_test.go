@@ -11,18 +11,19 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
-	"github.com/pkg/errors"
-	"github.com/smallstep/assert"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/google/go-cmp/cmp"
+	"github.com/pkg/errors"
+	"github.com/smallstep/assert"
 )
 
 func TestOrder_UpdateStatus(t *testing.T) {
@@ -138,8 +139,9 @@ func TestOrder_UpdateStatus(t *testing.T) {
 				AuthorizationIDs: []string{"a", "b"},
 			}
 			az1 := &Authorization{
-				ID:     "a",
-				Status: StatusValid,
+				ID:        "a",
+				Status:    StatusValid,
+				ExpiresAt: clock.Now().Add(time.Hour),
 			}
 			az2 := &Authorization{
 				ID:     "b",
@@ -180,8 +182,9 @@ func TestOrder_UpdateStatus(t *testing.T) {
 				AuthorizationIDs: []string{"a", "b"},
 			}
 			az1 := &Authorization{
-				ID:     "a",
-				Status: StatusValid,
+				ID:        "a",
+				Status:    StatusValid,
+				ExpiresAt: clock.Now().Add(time.Hour),
 			}
 			az2 := &Authorization{
 				ID:     "b",
@@ -215,12 +218,14 @@ func TestOrder_UpdateStatus(t *testing.T) {
 				AuthorizationIDs: []string{"a", "b"},
 			}
 			az1 := &Authorization{
-				ID:     "a",
-				Status: StatusValid,
+				ID:        "a",
+				Status:    StatusValid,
+				ExpiresAt: clock.Now().Add(time.Hour),
 			}
 			az2 := &Authorization{
-				ID:     "b",
-				Status: StatusValid,
+				ID:        "b",
+				Status:    StatusValid,
+				ExpiresAt: clock.Now().Add(time.Hour),
 			}
 
 			return test{
@@ -360,8 +365,9 @@ func TestOrder_Finalize(t *testing.T) {
 				AuthorizationIDs: []string{"a", "b"},
 			}
 			az1 := &Authorization{
-				ID:     "a",
-				Status: StatusValid,
+				ID:        "a",
+				Status:    StatusValid,
+				ExpiresAt: clock.Now().Add(time.Hour),
 			}
 			az2 := &Authorization{
 				ID:        "b",
@@ -453,14 +459,16 @@ func TestOrder_Finalize(t *testing.T) {
 						switch id {
 						case "a":
 							return &Authorization{
-								ID:     id,
-								Status: StatusValid,
+								ID:        id,
+								Status:    StatusValid,
+								ExpiresAt: clock.Now().Add(time.Hour),
 							}, nil
 						case "b":
 							return &Authorization{
 								ID:          id,
 								Fingerprint: fingerprint,
 								Status:      StatusValid,
+								ExpiresAt:   clock.Now().Add(time.Hour),
 							}, nil
 						default:
 							assert.FatalError(t, errors.Errorf("unexpected authorization %s", id))
@@ -511,7 +519,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 				},
 				err: NewErrorISE("error retrieving authorization options from ACME provisioner: force"),
@@ -555,13 +563,13 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 				},
 				err: NewErrorISE("error creating template options from ACME provisioner: error unmarshaling template data: invalid character 'o' in literal false (expecting 'a')"),
 			}
 		},
-		"fail/error-ca-sign": func(t *testing.T) test {
+		"fail/no-v3/legacy-ca-sign": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -601,13 +609,13 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 				},
 				err: NewErrorISE("error signing certificate for order oID: force"),
 			}
 		},
-		"fail/webhook-error": func(t *testing.T) test {
+		"fail/no-v3/legacy-webhook-error": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -647,7 +655,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 				},
 				err: NewDetailedError(ErrorUnauthorizedType, "The message (theCode)").AddSubproblems(Subproblem{
@@ -656,7 +664,7 @@ func TestOrder_Finalize(t *testing.T) {
 				}),
 			}
 		},
-		"fail/error-db.CreateCertificate": func(t *testing.T) test {
+		"fail/no-v3/legacy-create-certificate": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -700,7 +708,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 					MockCreateCertificate: func(ctx context.Context, cert *Certificate) error {
 						assert.Equals(t, cert.AccountID, o.AccountID)
@@ -713,7 +721,7 @@ func TestOrder_Finalize(t *testing.T) {
 				err: NewErrorISE("error creating certificate for order oID: force"),
 			}
 		},
-		"fail/error-db.UpdateOrder": func(t *testing.T) test {
+		"fail/no-v3/legacy-update-order": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -757,7 +765,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 					MockCreateCertificate: func(ctx context.Context, cert *Certificate) error {
 						cert.ID = "certID"
@@ -846,6 +854,7 @@ func TestOrder_Finalize(t *testing.T) {
 							ID:          id,
 							Fingerprint: "other-fingerprint",
 							Status:      StatusValid,
+							ExpiresAt:   clock.Now().Add(time.Hour),
 						}, nil
 					},
 					MockCreateCertificate: func(ctx context.Context, cert *Certificate) error {
@@ -870,7 +879,7 @@ func TestOrder_Finalize(t *testing.T) {
 				err: NewError(ErrorUnauthorizedType, "order oID csr does not match the attested key"),
 			}
 		},
-		"ok/permanent-identifier": func(t *testing.T) test {
+		"fail/no-v3/permanent-identifier": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -938,14 +947,16 @@ func TestOrder_Finalize(t *testing.T) {
 						switch id {
 						case "a":
 							return &Authorization{
-								ID:     id,
-								Status: StatusValid,
+								ID:        id,
+								Status:    StatusValid,
+								ExpiresAt: clock.Now().Add(time.Hour),
 							}, nil
 						case "b":
 							return &Authorization{
 								ID:          id,
 								Fingerprint: fingerprint,
 								Status:      StatusValid,
+								ExpiresAt:   clock.Now().Add(time.Hour),
 							}, nil
 						default:
 							assert.FatalError(t, errors.Errorf("unexpected authorization %s", id))
@@ -973,7 +984,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 			}
 		},
-		"ok/permanent-identifier-only": func(t *testing.T) test {
+		"fail/no-v3/permanent-identifier-only": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1049,6 +1060,7 @@ func TestOrder_Finalize(t *testing.T) {
 							ID:          id,
 							Fingerprint: fingerprint,
 							Status:      StatusValid,
+							ExpiresAt:   clock.Now().Add(time.Hour),
 						}, nil
 					},
 					MockCreateCertificate: func(ctx context.Context, cert *Certificate) error {
@@ -1140,7 +1152,7 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 					MockGetDpopToken: func(ctx context.Context, orderID string) (map[string]any, error) {
@@ -1233,7 +1245,7 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 					MockGetDpopToken: func(ctx context.Context, orderID string) (map[string]any, error) {
@@ -1327,7 +1339,7 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 				},
@@ -1399,7 +1411,7 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 				},
@@ -1469,7 +1481,7 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 				},
@@ -1542,14 +1554,14 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 				},
 				err: NewError(ErrorServerInternalType, "expected displayName Alice Smith, found Someone else"),
 			}
 		},
-		"ok/wire-id-user": func(t *testing.T) test {
+		"fail/no-v3/wire-id-user": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1621,7 +1633,7 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 					MockGetDpopToken: func(ctx context.Context, orderID string) (map[string]any, error) {
@@ -1641,7 +1653,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 			}
 		},
-		"ok/wire-id-device": func(t *testing.T) test {
+		"fail/no-v3/wire-id-device": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1713,7 +1725,7 @@ func TestOrder_Finalize(t *testing.T) {
 				db: &MockWireDB{
 					MockDB: MockDB{
 						MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-							return &Authorization{ID: id, Status: StatusValid}, nil
+							return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 						},
 					},
 					MockGetDpopToken: func(ctx context.Context, orderID string) (map[string]any, error) {
@@ -1733,7 +1745,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 			}
 		},
-		"ok/new-cert-dns": func(t *testing.T) test {
+		"fail/no-v3/new-cert-dns": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1777,7 +1789,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 					MockCreateCertificate: func(ctx context.Context, cert *Certificate) error {
 						cert.ID = "certID"
@@ -1800,7 +1812,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 			}
 		},
-		"ok/new-cert-ip": func(t *testing.T) test {
+		"fail/no-v3/new-cert-ip": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1841,7 +1853,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 					MockCreateCertificate: func(ctx context.Context, cert *Certificate) error {
 						cert.ID = "certID"
@@ -1864,7 +1876,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 			}
 		},
-		"ok/new-cert-dns-and-ip": func(t *testing.T) test {
+		"fail/no-v3/new-cert-dns-and-ip": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1908,7 +1920,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 				db: &MockDB{
 					MockGetAuthorization: func(ctx context.Context, id string) (*Authorization, error) {
-						return &Authorization{ID: id, Status: StatusValid}, nil
+						return &Authorization{ID: id, Status: StatusValid, ExpiresAt: clock.Now().Add(time.Hour)}, nil
 					},
 					MockCreateCertificate: func(ctx context.Context, cert *Certificate) error {
 						cert.ID = "certID"
@@ -1935,22 +1947,49 @@ func TestOrder_Finalize(t *testing.T) {
 	for name, run := range tests {
 		t.Run(name, func(t *testing.T) {
 			tc := run(t)
+			var mock *MockDB
+			switch database := tc.db.(type) {
+			case *MockDB:
+				mock = database
+			case *MockWireDB:
+				mock = &database.MockDB
+			}
+			if mock != nil && mock.MockGetAccount == nil {
+				mock.MockGetAccount = func(_ context.Context, id string) (*Account, error) {
+					if id != tc.o.AccountID {
+						t.Fatalf("account lookup ID = %q, want %q", id, tc.o.AccountID)
+					}
+					return &Account{
+						ID: id, ProvisionerID: tc.o.ProvisionerID, Status: StatusValid,
+					}, nil
+				}
+			}
+			want := tc.err
+			if strings.HasPrefix(name, "fail/no-v3/") {
+				// Legacy signing callbacks are regression traps: a store without
+				// a V3 reservation must never reach them or publish a certificate.
+				want = NewErrorISE("ACME order v3 finalization is unavailable")
+			}
 			if err := tc.o.Finalize(context.Background(), tc.db, tc.csr, tc.ca, tc.prov); err != nil {
-				if assert.NotNil(t, tc.err) {
+				if assert.NotNil(t, want) {
 					var k *Error
 					if errors.As(err, &k) {
-						assert.Equals(t, k.Type, tc.err.Type)
-						assert.Equals(t, k.Detail, tc.err.Detail)
-						assert.Equals(t, k.Status, tc.err.Status)
-						assert.Equals(t, k.Err.Error(), tc.err.Err.Error())
-						assert.Equals(t, k.Detail, tc.err.Detail)
-						assert.Equals(t, k.Subproblems, tc.err.Subproblems)
+						assert.Equals(t, k.Type, want.Type)
+						assert.Equals(t, k.Detail, want.Detail)
+						assert.Equals(t, k.Status, want.Status)
+						assert.Equals(t, k.Err.Error(), want.Err.Error())
+						assert.Equals(t, k.Subproblems, want.Subproblems)
 					} else {
 						assert.FatalError(t, errors.New("unexpected error type"))
 					}
 				}
 			} else {
-				assert.Nil(t, tc.err)
+				assert.Nil(t, want)
+			}
+			if strings.HasPrefix(name, "fail/no-v3/") &&
+				(tc.o.Status != StatusReady || tc.o.CertificateID != "") {
+				t.Fatalf("unsupported store changed order: status=%s certificate=%q",
+					tc.o.Status, tc.o.CertificateID)
 			}
 		})
 	}
