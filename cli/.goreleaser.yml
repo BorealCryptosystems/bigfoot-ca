@@ -42,55 +42,55 @@ archives:
         info: *ARCHIVE_DOC
       - src: autocomplete/*
         info: *ARCHIVE_DOC
-      - src: ../LICENSE
+      - src: release-notices/REPOSITORY-LICENSE
         dst: licenses/REPOSITORY-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../CONTRIBUTORS.md
+      - src: release-notices/CONTRIBUTORS.md
         dst: licenses/CONTRIBUTORS.md
         info: *ARCHIVE_DOC
-      - src: ../crypto/LICENSE
+      - src: release-notices/CRYPTO-LICENSE
         dst: licenses/CRYPTO-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../crypto/internal/slhcore/LICENSE
+      - src: release-notices/SLHCORE-LICENSE
         dst: licenses/SLHCORE-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../crypto/internal/slhcore/README.md
+      - src: release-notices/SLHCORE-PROVENANCE.md
         dst: licenses/SLHCORE-PROVENANCE.md
         info: *ARCHIVE_DOC
-      - src: ../crypto/mldsa/CIRCL_LICENSE
+      - src: release-notices/CIRCL-LICENSE
         dst: licenses/CIRCL-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../crypto/internal/bcrypt_pbkdf/LICENSE
+      - src: release-notices/CRYPTO-BCRYPT-PBKDF-LICENSE
         dst: licenses/CRYPTO-BCRYPT-PBKDF-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../crypto/internal/utils/utfbom/LICENSE
+      - src: release-notices/CRYPTO-UTFBOM-LICENSE
         dst: licenses/CRYPTO-UTFBOM-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../crypto/mtctls/LICENSE
+      - src: release-notices/MTCTLS-LICENSE
         dst: licenses/MTCTLS-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../crypto/mtctls/LICENSE-UTLS
+      - src: release-notices/LICENSE-UTLS
         dst: licenses/LICENSE-UTLS
         info: *ARCHIVE_DOC
-      - src: ../crypto/mtctls/PROVENANCE.tsv
+      - src: release-notices/MTCTLS-PROVENANCE.tsv
         dst: licenses/MTCTLS-PROVENANCE.tsv
         info: *ARCHIVE_DOC
-      - src: ../third_party/nosql/LICENSE
+      - src: release-notices/NOSQL-LICENSE
         dst: licenses/NOSQL-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../third_party/xcrypto/LICENSE
+      - src: release-notices/XCRYPTO-LICENSE
         dst: licenses/XCRYPTO-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../cli-utils/LICENSE
+      - src: release-notices/CLI-UTILS-LICENSE
         dst: licenses/CLI-UTILS-LICENSE
         info: *ARCHIVE_DOC
-      - src: ../cli-utils/pkg/blackfriday/LICENSE.txt
+      - src: release-notices/BLACKFRIDAY-LICENSE
         dst: licenses/BLACKFRIDAY-LICENSE
         info: *ARCHIVE_DOC
-      - src: pkg/bcrypt_pbkdf/LICENSE
+      - src: release-notices/BCRYPT-PBKDF-LICENSE
         dst: licenses/BCRYPT-PBKDF-LICENSE
         info: *ARCHIVE_DOC
-      - src: utils/internal/utfbom/LICENSE
+      - src: release-notices/UTFBOM-LICENSE
         dst: licenses/UTFBOM-LICENSE
         info: *ARCHIVE_DOC
 nfpms:
@@ -204,10 +204,12 @@ sboms:
     artifacts: archive
     cmd: syft
     args: ["$artifact", "--output", "spdx-json=$document"]
+    env: ["SYFT_CHECK_FOR_APP_UPDATE=false"]
   - id: package
     artifacts: package
     cmd: syft
     args: ["$artifact", "--output", "spdx-json=$document"]
+    env: ["SYFT_CHECK_FOR_APP_UPDATE=false"]
 checksum:
   name_template: 'bigfoot-cli_checksums.txt'
   extra_files:

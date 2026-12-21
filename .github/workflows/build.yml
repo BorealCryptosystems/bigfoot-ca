@@ -56,5 +56,8 @@ jobs:
         run: |
           python3 ci/test_included_provenance.py
           python3 ci/check-included-provenance.py
+      - name: Check release notices
+        if: runner.os == 'Linux'
+        run: ./ci/check-release-notices.sh
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"

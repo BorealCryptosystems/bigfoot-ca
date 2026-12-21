@@ -23,7 +23,9 @@ an offline repair.
 Build from a clean, exact Git commit with Go 1.27.5, a C compiler,
 `pkg-config`, PC/SC development headers, GoReleaser OSS 2.20.6, and Syft
 1.58.0. The two `.goreleaser.yml` files live in `certificates` and `cli`.
-Run `goreleaser check` from each module before any release build. GoReleaser
+Run `ci/check-release-notices.sh` from the repository root and
+`goreleaser check` from each module before any release build. The notice
+check ensures the archive copies match their original source files. GoReleaser
 builds the Linux amd64 binaries, archives, DEB and RPM packages, and SPDX JSON
 SBOMs for the archives and packages. The release configuration requires an
 operator-provided, authorized GPG key path in `GPG_PRIVATE_KEY_FILE` for
