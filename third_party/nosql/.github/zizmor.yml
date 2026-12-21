@@ -7,9 +7,6 @@ rules:
     disable: true
   ref-confusion:
     disable: true
-  dangerous-triggers:
-    ignore:
-      - triage.yml
   cache-poisoning:
     disable: true
   dependabot-cooldown:

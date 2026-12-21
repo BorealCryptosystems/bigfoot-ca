@@ -13,6 +13,11 @@ the lifetime of the database connection pool. The PostgreSQL adapter keeps
 the parsed configuration through `pgx.ConnConfig.Copy` when it creates a
 database and does not override its TLS client certificate settings.
 
+The upstream Smallstep triage workflow is omitted from this copy. It used
+`pull_request_target` and an organization project token unrelated to Bigfoot
+CA. Only workflows in the repository's root `.github/workflows` directory
+are used for Bigfoot CA CI.
+
 Bigfoot CA changes the PostgreSQL and MySQL drivers and adds scoped storage operations used by the CA. The behavior relevant to SQL deployment includes:
 
 - An insertion through `CmpAndSwap` on a missing key is conditional when the new value is nonempty. The two SQL drivers reject a pre-existing table without the required primary key. Both drivers preserve the inherited equality of absent and empty old values for an already visible row. On MySQL, a concurrent insertion of an empty value can also be followed by another successful comparison against that value; PostgreSQL's conditional insert reports the competing insertion as a lost swap. Callers that reserve an index must use a nonempty stored value.
