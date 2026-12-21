@@ -719,7 +719,7 @@ func createWireSubject(o *Order, csr *x509.CertificateRequest) (subject x509util
 		}
 	}
 
-	if otherIDs > 0 || wireUserIDs != 1 && wireDeviceIDs != 1 {
+	if otherIDs > 0 || wireUserIDs != 1 || wireDeviceIDs != 1 {
 		return subject, NewErrorISE("order must have exactly one WireUser and WireDevice identifier")
 	}
 

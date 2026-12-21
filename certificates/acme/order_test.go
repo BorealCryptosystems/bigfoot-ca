@@ -1093,6 +1093,7 @@ func TestOrder_Finalize(t *testing.T) {
 				ExpiresAt:        now.Add(5 * time.Minute),
 				AuthorizationIDs: []string{"a", "b"},
 				Identifiers: []Identifier{
+					{Type: "wireapp-user", Value: "{\"name\": \"Alice Smith\", \"domain\": \"wire.com\", \"handle\": \"wireapp://%40alice_wire@wire.com\"}"},
 					{Type: "wireapp-device", Value: "{\"name\": \"device\", \"domain\": \"wire.com\", \"client-id\": \"wireapp://CzbfFjDOQrenCbDxVmgnFw!594930e9d50bb175@wire.com\", \"handle\": \"wireapp://%40alice_wire@wire.com\"}"},
 				},
 			}
@@ -1105,7 +1106,7 @@ func TestOrder_Finalize(t *testing.T) {
 			csr := &x509.CertificateRequest{
 				Subject: pkix.Name{
 					Names: []pkix.AttributeTypeAndValue{
-						{Type: asn1.ObjectIdentifier{2, 16, 840, 1, 113730, 3, 1, 241}, Value: "device"},
+						{Type: asn1.ObjectIdentifier{2, 16, 840, 1, 113730, 3, 1, 241}, Value: "Alice Smith"},
 					},
 					Organization: []string{"wire.com"},
 				},
@@ -1182,6 +1183,7 @@ func TestOrder_Finalize(t *testing.T) {
 				ExpiresAt:        now.Add(5 * time.Minute),
 				AuthorizationIDs: []string{"a", "b"},
 				Identifiers: []Identifier{
+					{Type: "wireapp-user", Value: "{\"name\": \"Alice Smith\", \"domain\": \"wire.com\", \"handle\": \"wireapp://%40alice_wire@wire.com\"}"},
 					{Type: "wireapp-device", Value: "{\"name\": \"device\", \"domain\": \"wire.com\", \"client-id\": \"wireapp://CzbfFjDOQrenCbDxVmgnFw!594930e9d50bb175@wire.com\", \"handle\": \"wireapp://%40alice_wire@wire.com\"}"},
 				},
 			}
@@ -1195,7 +1197,7 @@ func TestOrder_Finalize(t *testing.T) {
 			csr := &x509.CertificateRequest{
 				Subject: pkix.Name{
 					Names: []pkix.AttributeTypeAndValue{
-						{Type: asn1.ObjectIdentifier{2, 16, 840, 1, 113730, 3, 1, 241}, Value: "device"},
+						{Type: asn1.ObjectIdentifier{2, 16, 840, 1, 113730, 3, 1, 241}, Value: "Alice Smith"},
 					},
 					Organization: []string{"wire.com"},
 				},
@@ -1561,7 +1563,7 @@ func TestOrder_Finalize(t *testing.T) {
 				err: NewError(ErrorServerInternalType, "expected displayName Alice Smith, found Someone else"),
 			}
 		},
-		"fail/no-v3/wire-id-user": func(t *testing.T) test {
+		"fail/wire-single/user": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1653,7 +1655,7 @@ func TestOrder_Finalize(t *testing.T) {
 				},
 			}
 		},
-		"fail/no-v3/wire-id-device": func(t *testing.T) test {
+		"fail/wire-single/device": func(t *testing.T) test {
 			now := clock.Now()
 			o := &Order{
 				ID:               "oID",
@@ -1970,7 +1972,28 @@ func TestOrder_Finalize(t *testing.T) {
 				// a V3 reservation must never reach them or publish a certificate.
 				want = NewErrorISE("ACME order v3 finalization is unavailable")
 			}
-			if err := tc.o.Finalize(context.Background(), tc.db, tc.csr, tc.ca, tc.prov); err != nil {
+			err := tc.o.Finalize(context.Background(), tc.db, tc.csr, tc.ca, tc.prov)
+			if strings.HasPrefix(name, "fail/csr-wire-id-csr-uri-") {
+				var problem *Error
+				if !errors.As(err, &problem) || problem.Type != officialACMEPrefix+ErrorBadCSRType.String() || problem.Err == nil ||
+					!strings.HasPrefix(problem.Err.Error(),
+						"CSR URIs do not match identifiers exactly") {
+					t.Fatalf("Wire CSR URI mismatch was not refused: %v", err)
+				}
+				return
+			}
+			if strings.HasPrefix(name, "fail/wire-single/") {
+				if err == nil || !strings.Contains(err.Error(),
+					"order must have exactly one WireUser and WireDevice identifier") {
+					t.Fatalf("single Wire identifier was not refused: %v", err)
+				}
+				if tc.o.Status != StatusReady || tc.o.CertificateID != "" {
+					t.Fatalf("single Wire identifier changed order: status=%s certificate=%q",
+						tc.o.Status, tc.o.CertificateID)
+				}
+				return
+			}
+			if err != nil {
 				if assert.NotNil(t, want) {
 					var k *Error
 					if errors.As(err, &k) {
