@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -447,8 +448,28 @@ func TestSoftKMS_CreateDecrypter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			k := &SoftKMS{}
 			got, err := k.CreateDecrypter(tt.args.req)
-			tt.assertion(t, err)
-			assert.Equal(t, tt.want, got)
+			if !tt.assertion(t, err) {
+				return
+			}
+			if tt.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+
+			wantPublic, ok := tt.want.Public().(*rsa.PublicKey)
+			require.True(t, ok, "expected RSA public key")
+			gotPublic, ok := got.Public().(*rsa.PublicKey)
+			require.True(t, ok, "returned RSA public key")
+			require.True(t, wantPublic.E == gotPublic.E && wantPublic.N.Cmp(gotPublic.N) == 0,
+				"decrypter public key mismatch")
+
+			plaintext := []byte("softkms decrypter round trip")
+			ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, wantPublic, plaintext, nil)
+			require.NoError(t, err)
+			recovered, err := got.Decrypt(rand.Reader, ciphertext, &rsa.OAEPOptions{Hash: crypto.SHA256})
+			require.NoError(t, err)
+			require.Equal(t, plaintext, recovered)
 		})
 	}
 }
