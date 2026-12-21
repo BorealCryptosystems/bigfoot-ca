@@ -7,125 +7,54 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"path/filepath"
 	"testing"
-	"time"
 
-	"github.com/pkg/errors"
-	"github.com/smallstep/assert"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/pkg/errors"
+	"github.com/smallstep/assert"
 	"github.com/smallstep/nosql"
 	nosqldb "github.com/smallstep/nosql/database"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
 func TestDB_CreateCertificate(t *testing.T) {
+	ctx := context.Background()
 	leaf, err := pemutil.ReadCertificate("../../../authority/testdata/certs/foo.crt")
-	assert.FatalError(t, err)
-	inter, err := pemutil.ReadCertificate("../../../authority/testdata/certs/intermediate_ca.crt")
-	assert.FatalError(t, err)
-	root, err := pemutil.ReadCertificate("../../../authority/testdata/certs/root_ca.crt")
-	assert.FatalError(t, err)
-	type test struct {
-		db   nosql.DB
-		cert *acme.Certificate
-		err  error
-		_id  *string
+	if err != nil {
+		t.Fatal(err)
 	}
-	var tests = map[string]func(t *testing.T) test{
-		"fail/cmpAndSwap-error": func(t *testing.T) test {
-			cert := &acme.Certificate{
-				AccountID:     "accountID",
-				OrderID:       "orderID",
-				Leaf:          leaf,
-				Intermediates: []*x509.Certificate{inter, root},
-			}
-			return test{
-				db: &db.MockNoSQLDB{
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						assert.Equals(t, bucket, certTable)
-						assert.Equals(t, key, []byte(cert.ID))
-						assert.Equals(t, old, nil)
-
-						dbc := new(dbCert)
-						assert.FatalError(t, json.Unmarshal(nu, dbc))
-						assert.Equals(t, dbc.ID, string(key))
-						assert.Equals(t, dbc.ID, cert.ID)
-						assert.Equals(t, dbc.AccountID, cert.AccountID)
-						assert.True(t, clock.Now().Add(-time.Minute).Before(dbc.CreatedAt))
-						assert.True(t, clock.Now().Add(time.Minute).After(dbc.CreatedAt))
-						return nil, false, errors.New("force")
-					},
-				},
-				cert: cert,
-				err:  errors.New("error saving acme certificate: force"),
-			}
-		},
-		"ok": func(t *testing.T) test {
-			cert := &acme.Certificate{
-				AccountID:     "accountID",
-				OrderID:       "orderID",
-				Leaf:          leaf,
-				Intermediates: []*x509.Certificate{inter, root},
-			}
-			var (
-				id    string
-				idPtr = &id
-			)
-
-			return test{
-				db: &db.MockNoSQLDB{
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						if !bytes.Equal(bucket, certTable) && !bytes.Equal(bucket, certBySerialTable) {
-							t.Fail()
-						}
-						if bytes.Equal(bucket, certTable) {
-							*idPtr = string(key)
-							assert.Equals(t, bucket, certTable)
-							assert.Equals(t, key, []byte(cert.ID))
-							assert.Equals(t, old, nil)
-
-							dbc := new(dbCert)
-							assert.FatalError(t, json.Unmarshal(nu, dbc))
-							assert.Equals(t, dbc.ID, string(key))
-							assert.Equals(t, dbc.ID, cert.ID)
-							assert.Equals(t, dbc.AccountID, cert.AccountID)
-							assert.True(t, clock.Now().Add(-time.Minute).Before(dbc.CreatedAt))
-							assert.True(t, clock.Now().Add(time.Minute).After(dbc.CreatedAt))
-						}
-						if bytes.Equal(bucket, certBySerialTable) {
-							assert.Equals(t, bucket, certBySerialTable)
-							assert.Equals(t, key, []byte(cert.Leaf.SerialNumber.String()))
-							assert.Equals(t, old, nil)
-
-							dbs := new(dbSerial)
-							assert.FatalError(t, json.Unmarshal(nu, dbs))
-							assert.Equals(t, dbs.Serial, string(key))
-							assert.Equals(t, dbs.CertificateID, cert.ID)
-
-							*idPtr = cert.ID
-						}
-
-						return nil, true, nil
-					},
-				},
-				_id:  idPtr,
-				cert: cert,
-			}
-		},
+	backend, err := nosql.New(nosql.BBoltDriver,
+		filepath.Join(t.TempDir(), "acme.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, run := range tests {
-		tc := run(t)
-		t.Run(name, func(t *testing.T) {
-			d := DB{db: tc.db}
-			if err := d.CreateCertificate(context.Background(), tc.cert); err != nil {
-				if assert.NotNil(t, tc.err) {
-					assert.HasPrefix(t, err.Error(), tc.err.Error())
-				}
-			} else {
-				if assert.Nil(t, tc.err) {
-					assert.Equals(t, tc.cert.ID, *tc._id)
-				}
+	t.Cleanup(func() { _ = backend.Close() })
+	unmigrated, err := New(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct {
+		name  string
+		store *DB
+	}{
+		{name: "unmigrated", store: unmigrated},
+		{name: "v3", store: newEABAccountTestDB(t)},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			unpublished := &acme.Certificate{
+				AccountID: "accountID",
+				OrderID:   "orderID",
+				Leaf:      leaf,
+			}
+			if err := scenario.store.CreateCertificate(ctx, unpublished); err == nil ||
+				unpublished.ID != "" {
+				t.Fatal("direct certificate write bypassed order schema admission")
+			}
+			if _, err := scenario.store.db.Get(certBySerialTable,
+				[]byte(leaf.SerialNumber.String())); !nosql.IsErrNotFound(err) {
+				t.Fatalf("refused certificate left a serial index: %v", err)
 			}
 		})
 	}
@@ -182,7 +111,7 @@ func TestDB_GetCertificate(t *testing.T) {
 						return []byte("foobar"), nil
 					},
 				},
-				err: errors.New("error unmarshaling certificate certID"),
+				err: errors.New("invalid stored ACME certificate certID"),
 			}
 		},
 		"fail/parseBundle-error": func(t *testing.T) test {
@@ -346,7 +275,7 @@ func TestDB_GetCertificateBySerial(t *testing.T) {
 	assert.FatalError(t, err)
 
 	certID := "certID"
-	serial := ""
+	serial := leaf.SerialNumber.String()
 	type test struct {
 		db      nosql.DB
 		err     error
@@ -389,7 +318,7 @@ func TestDB_GetCertificateBySerial(t *testing.T) {
 						return nil, errors.New("wrong table")
 					},
 				},
-				err: fmt.Errorf("error unmarshaling certificate with serial %s", serial),
+				err: fmt.Errorf("invalid stored ACME serial %s", serial),
 			}
 		},
 		"ok": func(t *testing.T) test {

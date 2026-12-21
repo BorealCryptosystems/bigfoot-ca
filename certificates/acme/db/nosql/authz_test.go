@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/google/go-cmp/cmp"
 	"github.com/pkg/errors"
 	"github.com/smallstep/assert"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/smallstep/nosql"
 	nosqldb "github.com/smallstep/nosql/database"
 )
@@ -61,7 +61,7 @@ func TestDB_getDBAuthz(t *testing.T) {
 						return []byte("foo"), nil
 					},
 				},
-				err: errors.New("error unmarshaling authz azID into dbAuthz"),
+				acmeErr: acme.NewErrorISE("stored authorization is invalid"),
 			}
 		},
 		"ok": func(t *testing.T) test {
@@ -261,9 +261,9 @@ func TestDB_GetAuthorization(t *testing.T) {
 			b, err := json.Marshal(dbaz)
 			assert.FatalError(t, err)
 			chCount := 0
-			fooChb, err := json.Marshal(&dbChallenge{ID: "foo"})
+			fooChb, err := json.Marshal(&dbChallenge{ID: "foo", AccountID: "accountID"})
 			assert.FatalError(t, err)
-			barChb, err := json.Marshal(&dbChallenge{ID: "bar"})
+			barChb, err := json.Marshal(&dbChallenge{ID: "bar", AccountID: "accountID"})
 			assert.FatalError(t, err)
 			return test{
 				db: &db.MockNoSQLDB{
@@ -318,8 +318,8 @@ func TestDB_GetAuthorization(t *testing.T) {
 				assert.Equals(t, az.Wildcard, tc.dbaz.Wildcard)
 				assert.Equals(t, az.ExpiresAt, tc.dbaz.ExpiresAt)
 				assert.Equals(t, az.Challenges, []*acme.Challenge{
-					{ID: "foo"},
-					{ID: "bar"},
+					{ID: "foo", AccountID: "accountID"},
+					{ID: "bar", AccountID: "accountID"},
 				})
 				assert.Equals(t, az.Error.Error(), tc.dbaz.Error.Error())
 			}
@@ -486,7 +486,7 @@ func TestDB_UpdateAuthorization(t *testing.T) {
 		"fail/db.Get-error": func(t *testing.T) test {
 			return test{
 				az: &acme.Authorization{
-					ID: azID,
+					ID: azID, Status: acme.StatusValid,
 				},
 				db: &db.MockNoSQLDB{
 					MGet: func(bucket, key []byte) ([]byte, error) {
@@ -596,7 +596,7 @@ func TestDB_UpdateAuthorization(t *testing.T) {
 		tc := run(t)
 		t.Run(name, func(t *testing.T) {
 			d := DB{db: tc.db}
-			if err := d.UpdateAuthorization(context.Background(), tc.az); err != nil {
+			if err := d.UpdateValidatedAuthorization(context.Background(), tc.az); err != nil {
 				if assert.NotNil(t, tc.err) {
 					assert.HasPrefix(t, err.Error(), tc.err.Error())
 				}
@@ -618,6 +618,25 @@ func TestDB_UpdateAuthorization(t *testing.T) {
 			}
 		})
 	}
+	t.Run("fail/unguarded-validation", func(t *testing.T) {
+		store := newEABAccountTestDB(t)
+		az := &acme.Authorization{
+			AccountID: "accountID",
+			Status:    acme.StatusPending,
+			ExpiresAt: time.Now().Add(time.Hour),
+		}
+		if err := store.CreateAuthorization(context.Background(), az); err != nil {
+			t.Fatal(err)
+		}
+		az.Status = acme.StatusValid
+		if err := store.UpdateAuthorization(context.Background(), az); err == nil {
+			t.Fatal("unguarded authorization validation was accepted")
+		}
+		stored, err := store.GetAuthorization(context.Background(), az.ID)
+		if err != nil || stored.Status != acme.StatusPending {
+			t.Fatalf("refused validation changed authorization: %v", err)
+		}
+	})
 }
 
 func TestDB_GetAuthorizationsByAccountID(t *testing.T) {

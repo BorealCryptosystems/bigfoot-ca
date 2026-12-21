@@ -412,182 +412,57 @@ func TestDB_GetAccountByKeyID(t *testing.T) {
 }
 
 func TestDB_CreateAccount(t *testing.T) {
-	locationPrefix := "https://test.ca.smallstep.com/acme/foo/account/"
-	type test struct {
-		db  nosql.DB
-		acc *acme.Account
-		err error
-		_id *string
+	ctx := context.Background()
+	store := newEABAccountTestDB(t)
+	key, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var tests = map[string]func(t *testing.T) test{
-		"fail/keyID-cmpAndSwap-error": func(t *testing.T) test {
-			jwk, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
-			assert.FatalError(t, err)
-			acc := &acme.Account{
-				Status:         acme.StatusValid,
-				Contact:        []string{"foo", "bar"},
-				Key:            jwk,
-				LocationPrefix: locationPrefix,
-			}
-			return test{
-				db: &db.MockNoSQLDB{
-					MGet: func(bucket, key []byte) ([]byte, error) {
-						assert.Equals(t, bucket, accountByKeyIDTable)
-						return nil, nosqldb.ErrNotFound
-					},
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						assert.Equals(t, bucket, accountByKeyIDTable)
-						assert.Equals(t, string(key), jwk.KeyID)
-						assert.Equals(t, old, nil)
-
-						assert.Equals(t, nu, []byte(acc.ID))
-						return nil, false, errors.New("force")
-					},
-				},
-				acc: acc,
-				err: errors.New("error storing keyID to accountID index: force"),
-			}
-		},
-		"fail/keyID-cmpAndSwap-false": func(t *testing.T) test {
-			jwk, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
-			assert.FatalError(t, err)
-			acc := &acme.Account{
-				Status:         acme.StatusValid,
-				Contact:        []string{"foo", "bar"},
-				Key:            jwk,
-				LocationPrefix: locationPrefix,
-			}
-			return test{
-				db: &db.MockNoSQLDB{
-					MGet: func(bucket, key []byte) ([]byte, error) {
-						assert.Equals(t, bucket, accountByKeyIDTable)
-						return nil, nosqldb.ErrNotFound
-					},
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						assert.Equals(t, bucket, accountByKeyIDTable)
-						assert.Equals(t, string(key), jwk.KeyID)
-						assert.Equals(t, old, nil)
-
-						assert.Equals(t, nu, []byte(acc.ID))
-						return nil, false, nil
-					},
-				},
-				acc: acc,
-				err: errors.New("key-id to account-id index already exists"),
-			}
-		},
-		"fail/account-save-error": func(t *testing.T) test {
-			jwk, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
-			assert.FatalError(t, err)
-			acc := &acme.Account{
-				Status:         acme.StatusValid,
-				Contact:        []string{"foo", "bar"},
-				Key:            jwk,
-				LocationPrefix: locationPrefix,
-			}
-			return test{
-				db: &db.MockNoSQLDB{
-					MGet: func(bucket, key []byte) ([]byte, error) {
-						assert.Equals(t, bucket, accountByKeyIDTable)
-						return nil, nosqldb.ErrNotFound
-					},
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						switch string(bucket) {
-						case string(accountByKeyIDTable):
-							assert.Equals(t, string(key), jwk.KeyID)
-							assert.Equals(t, old, nil)
-							return nu, true, nil
-						case string(accountTable):
-							assert.Equals(t, string(key), acc.ID)
-							assert.Equals(t, old, nil)
-
-							dbacc := new(dbAccount)
-							assert.FatalError(t, json.Unmarshal(nu, dbacc))
-							assert.Equals(t, dbacc.ID, string(key))
-							assert.Equals(t, dbacc.Contact, acc.Contact)
-							assert.Equals(t, dbacc.LocationPrefix, acc.LocationPrefix)
-							assert.Equals(t, dbacc.ProvisionerName, acc.ProvisionerName)
-							assert.Equals(t, dbacc.Key.KeyID, acc.Key.KeyID)
-							assert.True(t, clock.Now().Add(-time.Minute).Before(dbacc.CreatedAt))
-							assert.True(t, clock.Now().Add(time.Minute).After(dbacc.CreatedAt))
-							assert.True(t, dbacc.DeactivatedAt.IsZero())
-							return nil, false, errors.New("force")
-						default:
-							assert.FatalError(t, errors.Errorf("unexpected bucket %s", string(bucket)))
-							return nil, false, errors.New("force")
-						}
-					},
-				},
-				acc: acc,
-				err: errors.New("error saving acme account: force"),
-			}
-		},
-		"ok": func(t *testing.T) test {
-			var (
-				id    string
-				idPtr = &id
-			)
-			jwk, err := jose.GenerateJWK("EC", "P-256", "ES256", "sig", "", 0)
-			assert.FatalError(t, err)
-			acc := &acme.Account{
-				Status:         acme.StatusValid,
-				Contact:        []string{"foo", "bar"},
-				Key:            jwk,
-				LocationPrefix: locationPrefix,
-			}
-			return test{
-				db: &db.MockNoSQLDB{
-					MGet: func(bucket, key []byte) ([]byte, error) {
-						assert.Equals(t, bucket, accountByKeyIDTable)
-						return nil, nosqldb.ErrNotFound
-					},
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						id = string(key)
-						switch string(bucket) {
-						case string(accountByKeyIDTable):
-							assert.Equals(t, string(key), jwk.KeyID)
-							assert.Equals(t, old, nil)
-							return nu, true, nil
-						case string(accountTable):
-							assert.Equals(t, string(key), acc.ID)
-							assert.Equals(t, old, nil)
-
-							dbacc := new(dbAccount)
-							assert.FatalError(t, json.Unmarshal(nu, dbacc))
-							assert.Equals(t, dbacc.ID, string(key))
-							assert.Equals(t, dbacc.Contact, acc.Contact)
-							assert.Equals(t, dbacc.LocationPrefix, acc.LocationPrefix)
-							assert.Equals(t, dbacc.ProvisionerName, acc.ProvisionerName)
-							assert.Equals(t, dbacc.Key.KeyID, acc.Key.KeyID)
-							assert.True(t, clock.Now().Add(-time.Minute).Before(dbacc.CreatedAt))
-							assert.True(t, clock.Now().Add(time.Minute).After(dbacc.CreatedAt))
-							assert.True(t, dbacc.DeactivatedAt.IsZero())
-							return nu, true, nil
-						default:
-							assert.FatalError(t, errors.Errorf("unexpected bucket %s", string(bucket)))
-							return nil, false, errors.New("force")
-						}
-					},
-				},
-				acc: acc,
-				_id: idPtr,
-			}
-		},
+	public := key.Public()
+	account := &acme.Account{
+		Status:          acme.StatusValid,
+		Contact:         []string{"foo", "bar"},
+		Key:             &public,
+		LocationPrefix:  "https://test.ca.smallstep.com/acme/foo/account/",
+		ProvisionerID:   "acme/foo",
+		ProvisionerName: "foo",
 	}
-	for name, run := range tests {
-		tc := run(t)
-		t.Run(name, func(t *testing.T) {
-			d := DB{db: tc.db}
-			if err := d.CreateAccount(context.Background(), tc.acc); err != nil {
-				if assert.NotNil(t, tc.err) {
-					assert.HasPrefix(t, err.Error(), tc.err.Error())
-				}
-			} else {
-				if assert.Nil(t, tc.err) {
-					assert.Equals(t, tc.acc.ID, *tc._id)
-				}
-			}
-		})
+	if err := store.CreateAccount(ctx, account); err != nil {
+		t.Fatal(err)
+	}
+	if account.ID == "" {
+		t.Fatal("account ID was not assigned")
+	}
+	stored, err := store.GetAccount(ctx, account.ID)
+	if err != nil || stored.ID != account.ID ||
+		stored.Status != acme.StatusValid ||
+		stored.ProvisionerID != account.ProvisionerID {
+		t.Fatalf("created account was not persisted: %v", err)
+	}
+	keyID, err := acme.KeyToID(&public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey, err := store.GetAccountByKeyID(ctx, keyID)
+	if err != nil || byKey.ID != account.ID {
+		t.Fatalf("public key index does not identify the account: %v", err)
+	}
+	duplicate := &acme.Account{
+		Status: acme.StatusValid,
+		Key:    &public,
+	}
+	if err := store.CreateAccount(ctx, duplicate); err == nil {
+		t.Fatal("duplicate public account key was accepted")
+	}
+	if _, err := store.db.Get(accountTable, []byte(duplicate.ID)); !nosql.IsErrNotFound(err) {
+		t.Fatalf("duplicate account left a partial record: %v", err)
+	}
+	private := &acme.Account{
+		Status: acme.StatusValid,
+		Key:    key,
+	}
+	if err := store.CreateAccount(ctx, private); err == nil || private.ID != "" {
+		t.Fatal("private account key was accepted")
 	}
 }
 
@@ -598,9 +473,8 @@ func TestDB_UpdateAccount(t *testing.T) {
 	assert.FatalError(t, err)
 	dbacc := &dbAccount{
 		ID:              accID,
-		Status:          acme.StatusDeactivated,
+		Status:          acme.StatusValid,
 		CreatedAt:       now,
-		DeactivatedAt:   now,
 		Contact:         []string{"foo", "bar"},
 		LocationPrefix:  "foo",
 		ProvisionerName: "alpha",
@@ -650,22 +524,8 @@ func TestDB_UpdateAccount(t *testing.T) {
 
 						return dbaccb, nil
 					},
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						assert.Equals(t, bucket, accountTable)
-						assert.Equals(t, old, b)
-
-						dbNew := new(dbAccount)
-						assert.FatalError(t, json.Unmarshal(nu, dbNew))
-						assert.Equals(t, dbNew.ID, clone.ID)
-						assert.Equals(t, dbNew.Status, clone.Status)
-						assert.Equals(t, dbNew.Contact, clone.Contact)
-						assert.Equals(t, dbNew.Key.KeyID, clone.Key.KeyID)
-						assert.Equals(t, dbNew.CreatedAt, clone.CreatedAt)
-						assert.Equals(t, dbNew.DeactivatedAt, clone.DeactivatedAt)
-						return nil, false, errors.New("force")
-					},
 				},
-				err: errors.New("error saving acme account: force"),
+				err: errors.New("ACME account is inactive"),
 			}
 		},
 		"fail/db.CmpAndSwap-error": func(t *testing.T) test {
