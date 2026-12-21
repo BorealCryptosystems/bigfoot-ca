@@ -37,3 +37,13 @@ func validateCSRProfile(profile string, csr *x509.CertificateRequest) error {
 	}
 	return nil
 }
+
+// ValidateCSRProfile checks a signature-verified X.509 request before the caller
+// reserves an order. SignX509 independently rechecks the profile at signing.
+func (p *PreparedPreauthorizedSign) ValidateCSRProfile(csr *x509.CertificateRequest) error {
+	if p == nil || p.authority == nil || p.authority.config == nil ||
+		p.authority.config.AuthorityConfig == nil {
+		return errors.New("preauthorized authority configuration is absent")
+	}
+	return validateCSRProfile(p.authority.config.AuthorityConfig.X509Profile, csr)
+}

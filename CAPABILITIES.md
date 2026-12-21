@@ -338,7 +338,9 @@ rollover authenticated by the old and new keys on bbolt and Badger V2 local
 databases. Other database drivers refuse key change. A key already held by
 another account receives HTTP 409 and that account's `Location` if known;
 an inactive account or a stale old key receives HTTP 401. A CSR outside the
-issuer profile receives the ACME `badCSR` problem. Existing accounts and
+ML-DSA issuer profile receives HTTP 400 with the ACME `badCSR` problem.
+The order stays `ready` so the client can submit a corrected CSR to the
+same finalization URL while the order remains valid. Existing accounts and
 orders require no database migration. Clients must use the directory's
 `keyChange` URL; the older route with a trailing account ID was not a
 working rollover endpoint. The client API returns a newly generated private

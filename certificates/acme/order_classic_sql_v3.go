@@ -15,6 +15,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	certdb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
@@ -31,6 +32,34 @@ func newClassicSQLSerial() (string, error) {
 	serial := new(big.Int).SetBytes(entropy[:])
 	serial.SetBit(serial, 128, 1)
 	return serial.String(), nil
+}
+
+// Both local and SQL reservations move a ready order to processing. Reject
+// incompatible requests before that transition so the client can retry.
+func classicCSRForReservation(prepared *authority.PreparedPreauthorizedSign,
+	csr *x509.CertificateRequest, request casapi.X509Request,
+	compositeAuth CompositeCertificateAuthority,
+) (ClassicSQLCSR, error) {
+	if compositeAuth == nil {
+		if err := prepared.ValidateCSRProfile(csr); err != nil {
+			var profileErr *capability.Error
+			if errors.As(err, &profileErr) && profileErr.Code == capability.InvalidProfileCode {
+				return nil, NewDetailedError(ErrorBadCSRType,
+					"certificate request does not match the issuer's X.509 profile")
+			}
+			return nil, err
+		}
+		return ClassicX509CSR{DER: csr.Raw}, nil
+	}
+	profileName, enabled := compositeAuth.CompositeX509Profile()
+	profile, err := composite.ProfileFromName(profileName)
+	if !enabled || err != nil || len(request.RawDER()) == 0 {
+		return nil, NewError(ErrorBadCSRType, "composite request profile is unavailable")
+	}
+	return ClassicCompositeCSR{
+		DER:     request.RawDER(),
+		Profile: profile,
+	}, nil
 }
 
 // finalizeClassicSQLV3 owns the full one-use SQL path. A request retry can
@@ -63,23 +92,13 @@ func (o *Order) finalizeClassicSQLV3(ctx context.Context, database DB,
 	if err != nil {
 		return true, err
 	}
-	serial, err := newClassicSQLSerial()
+	signedCSR, err := classicCSRForReservation(prepared, csr, request, compositeAuth)
 	if err != nil {
 		return true, err
 	}
-	var signedCSR ClassicSQLCSR
-	if compositeAuth == nil {
-		signedCSR = ClassicX509CSR{DER: csr.Raw}
-	} else {
-		profileName, enabled := compositeAuth.CompositeX509Profile()
-		profile, profileErr := composite.ProfileFromName(profileName)
-		if !enabled || profileErr != nil || len(request.RawDER()) == 0 {
-			return true, NewError(ErrorBadCSRType,
-				"composite request profile is unavailable")
-		}
-		signedCSR = ClassicCompositeCSR{
-			DER: request.RawDER(), Profile: profile,
-		}
+	serial, err := newClassicSQLSerial()
+	if err != nil {
+		return true, err
 	}
 	intent := ClassicSQLFinalizationIntent{
 		OrderID: o.ID, AccountID: o.AccountID,

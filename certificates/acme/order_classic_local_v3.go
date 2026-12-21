@@ -12,7 +12,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
 // finalizeClassicLocalV3 uses the same prepared native issuer and result
@@ -41,23 +40,13 @@ func (o *Order) finalizeClassicLocalV3(ctx context.Context, database DB,
 	if err != nil {
 		return true, err
 	}
-	serial, err := newClassicSQLSerial()
+	signedCSR, err := classicCSRForReservation(prepared, csr, request, compositeAuth)
 	if err != nil {
 		return true, err
 	}
-	var signedCSR ClassicSQLCSR
-	if compositeAuth == nil {
-		signedCSR = ClassicX509CSR{DER: csr.Raw}
-	} else {
-		profileName, enabled := compositeAuth.CompositeX509Profile()
-		profile, profileErr := composite.ProfileFromName(profileName)
-		if !enabled || profileErr != nil || len(request.RawDER()) == 0 {
-			return true, NewError(ErrorBadCSRType,
-				"composite request profile is unavailable")
-		}
-		signedCSR = ClassicCompositeCSR{
-			DER: request.RawDER(), Profile: profile,
-		}
+	serial, err := newClassicSQLSerial()
+	if err != nil {
+		return true, err
 	}
 	intent := ClassicLocalFinalizationIntent{
 		OrderID: o.ID, AccountID: o.AccountID,
