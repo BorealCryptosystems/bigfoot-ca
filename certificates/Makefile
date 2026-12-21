@@ -67,8 +67,8 @@ LDFLAGS := -ldflags='-w -X "main.Version=$(VERSION)" -X "main.BuildTime=$(DATE)"
 # non-cgo when gcc is not found.
 ifeq (,$(findstring CGO_ENABLED,$(GO_ENVS)))
 	ifneq ($(origin GOFLAGS),undefined)
-		# This section is for backward compatibility with 
-		# 
+		# This section is for backward compatibility with
+		#
 		# $ make build GOFLAGS=""
 		#
 		# which is how Bigfoot CA can be built with cgo support
@@ -112,7 +112,7 @@ testdefault:
 	$Q $(GO_ENVS) gotestsum -- -coverprofile=defaultcoverage.out -short -covermode=atomic ./...
 
 testtpmsimulator:
-	$Q CGO_ENABLED=1 gotestsum -- -coverprofile=tpmsimulatorcoverage.out -short -covermode=atomic -tags tpmsimulator ./acme 
+	$Q CGO_ENABLED=1 gotestsum -- -coverprofile=tpmsimulatorcoverage.out -short -covermode=atomic -tags tpmsimulator ./acme
 
 testcgo:
 	$Q gotestsum -- -coverprofile=coverage.out -short -covermode=atomic ./...

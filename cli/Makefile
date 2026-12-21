@@ -120,17 +120,17 @@ $(PREFIX)/$(BINNAME): $(SRC)
 	$Q mkdir -p $(PREFIX)
 	$Q $(GOOS_OVERRIDE) $(CGO_OVERRIDE) go build \
 		-v \
-	   	-o $(PREFIX)/$(BINNAME) \
+		-o $(PREFIX)/$(BINNAME) \
 		$(GCFLAGS) $(LDFLAGS) \
-	   	github.com/BorealCryptosystems/bigfoot-ca/cli/cmd/bigfoot
+		github.com/BorealCryptosystems/bigfoot-ca/cli/cmd/bigfoot
 
 goreleaser:
 	$Q mkdir -p $(PREFIX)
 	$Q $(GOOS_OVERRIDE) $(CGO_OVERRIDE) DEBUG=$(DEBUG) goreleaser build \
 		--id $(GORELEASER_BUILD_ID) \
-	   	--snapshot \
+		--snapshot \
 		--single-target \
-	   	--clean \
+		--clean \
 		--output $(PREFIX)/$(BINNAME)
 
 .PHONY: build goreleaser
