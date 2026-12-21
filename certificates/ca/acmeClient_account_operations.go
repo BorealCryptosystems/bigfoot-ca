@@ -196,8 +196,7 @@ func (c *ACMEClient) parseGenericAccountResponse(response *http.Response,
 		account.Status != acme.StatusRevoked {
 		return nil, errors.New("ACME account response has an invalid status")
 	}
-	if !validACMEAccountOrdersURL(account.OrdersURL) ||
-		c.validateResourceURL(account.OrdersURL) != nil {
+	if !c.validAccountOrdersURL(account.OrdersURL) {
 		return nil, errors.New("ACME account response has an invalid orders URL")
 	}
 	return &account, nil

@@ -24,17 +24,18 @@ import (
 
 // ACMEClient implements an HTTP client to an ACME API.
 type ACMEClient struct {
-	client             *http.Client
-	dirLoc             string
-	dir                *acmeAPI.Directory
-	acc                *acme.Account
-	Key                *jose.JSONWebKey
-	kid                string
-	allowedOrigins     []string
-	strictResources    bool
-	accountOperationMu sync.Mutex
-	registrationState  genericRegistrationState
-	genericInactive    atomic.Bool
+	client                    *http.Client
+	dirLoc                    string
+	dir                       *acmeAPI.Directory
+	acc                       *acme.Account
+	Key                       *jose.JSONWebKey
+	kid                       string
+	allowedOrigins            []string
+	strictResources           bool
+	allowMissingAccountOrders bool
+	accountOperationMu        sync.Mutex
+	registrationState         genericRegistrationState
+	genericInactive           atomic.Bool
 }
 
 // NewACMEClient initializes a new ACMEClient.

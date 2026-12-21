@@ -48,7 +48,8 @@ func (policy GenericTrust) Validate() error {
 		policy.PolicyVersion == 0 || policy.ExpiresAt.IsZero() ||
 		!base.Now.Before(policy.ExpiresAt) ||
 		base.MirrorPublic != nil || len(base.MirrorID) != 0 ||
-		base.Revocation != RevocationCRLRequired ||
+		(base.Revocation != RevocationCRLRequired &&
+			base.Revocation != RevocationByPolicyNotRequired) ||
 		len(policy.Cosigners) == 0 ||
 		len(policy.Cosigners) > base.Limits.MaxCosignatures ||
 		policy.MinimumValid < 1 ||
@@ -58,8 +59,13 @@ func (policy GenericTrust) Validate() error {
 	if err := base.validateBase(); err != nil {
 		return err
 	}
-	issuer, err := IssuerName(base.CAID)
-	if err != nil || validDirectCRLPolicy(issuer, base) == nil {
+	if base.Revocation == RevocationCRLRequired {
+		issuer, err := IssuerName(base.CAID)
+		if err != nil || validDirectCRLPolicy(issuer, base) == nil {
+			return ErrCertificate
+		}
+	} else if len(base.CRLDER) != 0 || base.MaxCRLBytes != 0 ||
+		base.MaxCRLEntries != 0 {
 		return ErrCertificate
 	}
 	required := 0

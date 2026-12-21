@@ -31,12 +31,13 @@ const (
 // an account. The caller owns AccountKey and ClientCertificate and must not
 // mutate them while the client is active. A nil RootCAs uses the system roots.
 type GenericACMEClientConfig struct {
-	DirectoryURL      string
-	AccountKey        *jose.JSONWebKey
-	AllowedOrigins    []string
-	RootCAs           *x509.CertPool
-	ClientCertificate *tls.Certificate
-	Timeout           time.Duration
+	DirectoryURL              string
+	AccountKey                *jose.JSONWebKey
+	AllowedOrigins            []string
+	RootCAs                   *x509.CertPool
+	ClientCertificate         *tls.Certificate
+	Timeout                   time.Duration
+	AllowMissingAccountOrders bool
 }
 
 // NewGenericACMEClient discovers an HTTPS ACME directory. Account creation
@@ -104,6 +105,7 @@ func newGenericACMEClientWithContext(ctx context.Context, cfg GenericACMEClientC
 	}
 	client.allowedOrigins = origins
 	client.strictResources = true
+	client.allowMissingAccountOrders = cfg.AllowMissingAccountOrders
 	return client, nil
 }
 

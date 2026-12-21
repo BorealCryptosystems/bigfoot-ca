@@ -131,7 +131,12 @@ check never falls back to direct-key trust.
 It never fetches chain or revocation information over a
 network. `RevocationCRLRequired` needs a current, complete, direct CRL signed
 by the configured CA key; `RevocationByPolicyNotRequired` is an explicit
-policy choice. Half-open serial ranges are checked independently. The
+policy choice. The generic out-of-band `GenericTrustPolicyV1` encodes that
+choice as `"crl"` or
+`"not-required"`. The latter requires empty CRL material and zero CRL bounds;
+it does not establish non-revocation and must be independently approved by
+the policy authority. An unavailable CRL cannot change a `"crl"` policy.
+Half-open serial ranges are checked independently. The
 authority's `GenerateMTCCRL` method selects only completed MTC serials from
 AuthDB, signs a complete direct CRL with the CA cosigner key through the
 narrow `SignDirectCRL` interface, and stores it in the existing CRL slot. An

@@ -21,10 +21,20 @@ import (
 const maxGenericACMEIdentifiers = 100
 const maxGenericACMEAuthorizations = 100
 
-// NewGenericOrderContext sends one newOrder request. The caller persists an
-// intent first and must not repeat a request whose outcome is uncertain.
+// NewGenericOrderContext sends one newOrder request using the CA default
+// profile. The caller persists an intent first and must not repeat an uncertain
+// request.
 func (c *ACMEClient) NewGenericOrderContext(ctx context.Context,
 	identifiers []acme.Identifier, replaces string,
+) (*acme.Order, error) {
+	return c.NewGenericOrderWithProfileContext(ctx, identifiers, replaces, "")
+}
+
+// NewGenericOrderWithProfileContext sends an explicitly advertised certificate
+// profile in the signed newOrder payload. The caller persists the exact profile
+// with its intent before calling and must not repeat an uncertain request.
+func (c *ACMEClient) NewGenericOrderWithProfileContext(ctx context.Context,
+	identifiers []acme.Identifier, replaces, profile string,
 ) (*acme.Order, error) {
 	if err := c.requireGenericAuthorizationAccount(ctx); err != nil {
 		return nil, err
@@ -46,10 +56,13 @@ func (c *ACMEClient) NewGenericOrderContext(ctx context.Context,
 	if replaces != "" && len(replaces) > 2048 {
 		return nil, errors.New("ACME replaces value is invalid")
 	}
-	payload, err := json.Marshal(struct {
-		Identifiers []acme.Identifier `json:"identifiers"`
-		Replaces    string            `json:"replaces,omitempty"`
-	}{Identifiers: identifiers, Replaces: replaces})
+	if profile != "" {
+		if !validGenericCertificateProfile(profile) || c.dir.Meta == nil ||
+			c.dir.Meta.Profiles[profile] == "" {
+			return nil, errors.New("ACME certificate profile is not advertised")
+		}
+	}
+	payload, err := newGenericOrderPayload(identifiers, replaces, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -83,10 +96,34 @@ func (c *ACMEClient) NewGenericOrderContext(ctx context.Context,
 	}
 	order, err := c.readGenericOrder(response, http.StatusCreated, knownURL)
 	if err != nil || !sameGenericOrderIdentifiers(order, identifiers) ||
+		profile != "" && order.Profile != profile ||
 		(order.Status != acme.StatusPending && order.Status != acme.StatusReady) {
 		return nil, &ACMEOrderCreationUncertainError{OrderURL: knownURL, cause: err}
 	}
 	return order, nil
+}
+
+func validGenericCertificateProfile(profile string) bool {
+	if len(profile) == 0 || len(profile) > 64 {
+		return false
+	}
+	for _, character := range profile {
+		if character < 'a' || character > 'z' &&
+			(character < '0' || character > '9') && character != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func newGenericOrderPayload(identifiers []acme.Identifier,
+	replaces, profile string,
+) ([]byte, error) {
+	return json.Marshal(struct {
+		Identifiers []acme.Identifier `json:"identifiers"`
+		Replaces    string            `json:"replaces,omitempty"`
+		Profile     string            `json:"profile,omitempty"`
+	}{Identifiers: identifiers, Replaces: replaces, Profile: profile})
 }
 
 func (c *ACMEClient) GetGenericOrderContext(ctx context.Context,

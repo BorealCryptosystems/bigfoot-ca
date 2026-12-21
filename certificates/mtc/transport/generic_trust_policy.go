@@ -16,8 +16,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
-// GenericTrustPolicyV1 is an out-of-band, per-authority MTC policy. Its CRL
-// and trusted landmark subtrees are updated through authenticated versions.
+// GenericTrustPolicyV1 is an out-of-band, per-authority MTC policy. Its
+// revocation choice and trusted landmark subtrees are authenticated together.
 // Distribution "policy" means the policy publisher has authenticated the
 // landmark subtrees against the configured cosigner requirements before update.
 type GenericTrustPolicyV1 struct {
@@ -113,7 +113,8 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 			(document.LDP == nil || document.LDP.Validate() != nil)) ||
 		(document.Distribution != "ldp-amendment-v1" &&
 			document.LDP != nil) ||
-		document.Revocation != "crl" ||
+		(document.Revocation != "crl" &&
+			document.Revocation != "not-required") ||
 		len(document.Cosigners) == 0 ||
 		len(document.Cosigners) > document.Limits.MaxCosignatures {
 		return GenericTrustPolicyV1{}, certificate.GenericTrust{}, errInput
@@ -122,6 +123,14 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 		document.CAPublic)
 	if err != nil {
 		return GenericTrustPolicyV1{}, certificate.GenericTrust{}, errInput
+	}
+	revocation := certificate.RevocationCRLRequired
+	if document.Revocation == "not-required" {
+		if len(document.CRLDER) != 0 || document.MaxCRLBytes != 0 ||
+			document.MaxCRLEntries != 0 {
+			return GenericTrustPolicyV1{}, certificate.GenericTrust{}, errInput
+		}
+		revocation = certificate.RevocationByPolicyNotRequired
 	}
 	var roots *x509.CertPool
 	if document.Mode == certificate.TrustPKIX {
@@ -159,7 +168,7 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 			LogNumber: document.LogNumber, CAPublic: caPublic,
 			Now: now.UTC(), Purpose: document.Purpose,
 			DNSName:          document.DNSName,
-			Revocation:       certificate.RevocationCRLRequired,
+			Revocation:       revocation,
 			CRLDER:           document.CRLDER,
 			MaxCRLBytes:      document.MaxCRLBytes,
 			MaxCRLEntries:    document.MaxCRLEntries,
@@ -276,8 +285,8 @@ func (verified VerifiedGenericTrust) Landmark(index uint64) (
 	return selected, nil
 }
 
-// VerifyRelative checks the proof, CA path and current CRL under the same
-// policy snapshot used to approve the landmark subtree.
+// VerifyRelative checks the proof and CA path under the same policy snapshot
+// used to approve the landmark subtree, including its revocation choice.
 func (verified VerifiedGenericTrust) VerifyRelative(der []byte) (
 	*x509.Certificate, certificate.GenericLandmarkSelection, error,
 ) {

@@ -76,8 +76,7 @@ func (c *ACMEClient) selectGenericACMEAccountStatus(response *http.Response, all
 		(!allowInactive || (account.Status != acme.StatusDeactivated && account.Status != acme.StatusRevoked)) {
 		return nil, errors.New("ACME account is not valid")
 	}
-	if !validACMEAccountOrdersURL(account.OrdersURL) ||
-		c.validateResourceURL(account.OrdersURL) != nil {
+	if !c.validAccountOrdersURL(account.OrdersURL) {
 		return nil, errors.New("ACME account orders URL is outside approved origins")
 	}
 	if err := c.storeGenericACMEAccount(&account); err != nil {
@@ -100,4 +99,12 @@ func (c *ACMEClient) validateAccountURL(value string) error {
 		return errors.New("ACME account Location is outside approved origins")
 	}
 	return nil
+}
+
+func (c *ACMEClient) validAccountOrdersURL(value string) bool {
+	if value == "" {
+		return c.allowMissingAccountOrders
+	}
+	return validACMEAccountOrdersURL(value) &&
+		c.validateResourceURL(value) == nil
 }
