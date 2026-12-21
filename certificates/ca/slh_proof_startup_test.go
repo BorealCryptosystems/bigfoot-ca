@@ -42,7 +42,7 @@ func TestSLHProofHTTPGateKeepsBorrowedDatabaseOpen(t *testing.T) {
 	t.Cleanup(func() { _ = store.Shutdown() })
 	if _, err := New(configuration, WithDatabase(tracked)); err == nil ||
 		!strings.Contains(err.Error(), "authority.authorityId") {
-		t.Fatalf("HTTP S02 gate was not reached: %v", err)
+		t.Fatalf("HTTP SLH-DSA gate was not reached: %v", err)
 	}
 	if tracked.closed {
 		t.Fatal("rejected authority closed its borrowed database")

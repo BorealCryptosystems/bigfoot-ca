@@ -54,7 +54,7 @@ the KEM returns an unauthenticated implicit-rejection secret. None of
 these errors proves possession of a private key.
 
 The public ACVP FIPS 203 qualification vectors are not copied into this
-module. To exercise the package against them, set `BIGFOOT_K02_ACVP_DIR` to
+module. To exercise the package against them, set `BIGFOOT_TEST_MLKEM_ACVP_DIR` to
 the directory containing `ML-KEM-keyGen-FIPS203` and
 `ML-KEM-encapDecap-FIPS203`, then run
 `go test -run '^TestACVPFIPS203$' ./mlkem`. The vectors used for the initial

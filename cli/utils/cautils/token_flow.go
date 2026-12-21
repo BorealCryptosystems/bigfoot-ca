@@ -128,7 +128,7 @@ func NewTokenFlow(ctx *cli.Context, tokType int, subject string, sans []string, 
 		// For OIDC provisioners the CA automatically generates the principals
 		// from the email address.
 		if _, ok := p.(*provisioner.OIDC); !ok {
-			q := "What DNS names or IP addresses would you like to use? (e.g. internal.smallstep.com)"
+			q := "What DNS names or IP addresses would you like to use? (e.g. internal.example.invalid)"
 			if tokType == SSHUserSignType {
 				q = "What user principal would you like to use? (e.g. alice)"
 			}

@@ -139,7 +139,7 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 	}
 	adminInput.AuthorityID = authorityID
 	createAdmin := &adminapi.CreateAdminRequest{
-		Subject: "s02-created-admin", Provisioner: "test",
+		Subject: "slh-created-admin", Provisioner: "test",
 		Type: linkedca.Admin_ADMIN,
 	}
 	if _, err := newAdminClient(adminInput).CreateAdmin(createAdmin); err == nil {
@@ -183,7 +183,7 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 	}
 	copyProvisioner := proto.Clone(x5cProvisioner).(*linkedca.Provisioner)
 	copyProvisioner.Id = ""
-	copyProvisioner.Name = "s02-x5c-copy"
+	copyProvisioner.Name = "slh-x5c-copy"
 	createdProvisioner, err := newAdminClient(adminInput).CreateProvisioner(copyProvisioner)
 	if err != nil || createdProvisioner == nil || createdProvisioner.GetId() == "" {
 		t.Fatalf("SLH admin provisioner POST: %v", err)
@@ -245,7 +245,7 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 		}
 	}
 	webhook := &linkedca.Webhook{
-		Name: "s02-test-webhook", Url: serverURL + "/webhook",
+		Name: "slh-test-webhook", Url: serverURL + "/webhook",
 		Kind: linkedca.Webhook_ENRICHING,
 	}
 	if _, err := newAdminClient(adminInput).CreateProvisionerWebhook("test", webhook); err != nil {

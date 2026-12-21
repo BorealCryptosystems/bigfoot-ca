@@ -139,7 +139,7 @@ func TestSLHProofV1SSHCertificateRealCA(t *testing.T) {
 	}
 	userCAKeyPath := writeKey("ssh-user.key", userCAKey)
 	hostCAKeyPath := writeKey("ssh-host.key", hostCAKey)
-	authorityID := "s02-ssh-" + base64.RawURLEncoding.EncodeToString(password[:12])
+	authorityID := "slh-ssh-" + base64.RawURLEncoding.EncodeToString(password[:12])
 	enableSSH := true
 	cfg := &config.Config{
 		Root: []string{issuerPath}, IntermediateCert: issuerPath,
@@ -208,7 +208,7 @@ func TestSLHProofV1SSHCertificateRealCA(t *testing.T) {
 	if err := os.WriteFile(publicPath, xssh.MarshalAuthorizedKey(sshKey), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	set := flag.NewFlagSet("s02-ssh-sign", flag.ContinueOnError)
+	set := flag.NewFlagSet("slh-ssh-sign", flag.ContinueOnError)
 	for _, name := range []string{
 		"x5c-cert", "x5c-key", "provisioner-password-file", "ca-url",
 		"root", "ca-root", "authority-id", "provisioner-id",
@@ -232,7 +232,7 @@ func TestSLHProofV1SSHCertificateRealCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := certificateAction(cli.NewContext(cli.NewApp(), set, nil)); err != nil {
-		t.Fatalf("CLI S02 SSHSign with real CA: %v", err)
+		t.Fatalf("CLI SLH-DSA SSHSign with real CA: %v", err)
 	}
 	certificatePath := filepath.Join(folder, "requested-cert.pub")
 	encoded, err := os.ReadFile(certificatePath)
@@ -244,7 +244,7 @@ func TestSLHProofV1SSHCertificateRealCA(t *testing.T) {
 	if err != nil || !ok || certificate.KeyId != "operator" ||
 		len(certificate.ValidPrincipals) != 1 ||
 		certificate.ValidPrincipals[0] != "operator" {
-		t.Fatalf("CLI S02 SSH certificate identity/principals: %v", err)
+		t.Fatalf("CLI SLH-DSA SSH certificate identity/principals: %v", err)
 	}
 	if err := os.Remove(certificatePath); err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestSLHProofV1SSHCertificateRealCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := certificateAction(cli.NewContext(cli.NewApp(), set, nil)); err == nil {
-		t.Fatal("CLI S02 SSHSign accepted an unrelated provisioner ID")
+		t.Fatal("CLI SLH-DSA SSHSign accepted an unrelated provisioner ID")
 	}
 	if _, err := os.Stat(certificatePath); !os.IsNotExist(err) {
 		t.Fatalf("SSH proof refusal wrote a certificate: %v", err)
@@ -265,7 +265,7 @@ func TestSLHProofV1SSHCertificateRealCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := certificateAction(cli.NewContext(cli.NewApp(), set, nil)); err != nil {
-		t.Fatalf("CLI S02 SSHSign by thumbprint with real CA: %v", err)
+		t.Fatalf("CLI SLH-DSA SSHSign by thumbprint with real CA: %v", err)
 	}
 	if _, err := os.Stat(certificatePath); err != nil {
 		t.Fatalf("SSH thumbprint proof wrote no certificate: %v", err)

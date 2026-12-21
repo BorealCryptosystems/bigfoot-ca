@@ -15,9 +15,9 @@ func TestExportCompositeChainInterop(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite requires Go 1.27")
 	}
-	root := os.Getenv("C04_INTEROP_DIR")
+	root := os.Getenv("BIGFOOT_TEST_COMPOSITE_INTEROP_DIR")
 	if root == "" {
-		t.Skip("C04_INTEROP_DIR is not set")
+		t.Skip("BIGFOOT_TEST_COMPOSITE_INTEROP_DIR is not set")
 	}
 	for _, profile := range []Profile{MLDSA44Ed25519, MLDSA65P256, MLDSA87P384} {
 		fixture := newTestPath(t, profile)

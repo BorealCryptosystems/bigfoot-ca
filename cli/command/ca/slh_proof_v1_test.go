@@ -46,7 +46,7 @@ func TestSLHProofV1TemplateDataRejectsOversizedFile(t *testing.T) {
 	}
 	if _, err := SLHProofV1TemplateData(slhProofV1TestContext(t,
 		"--set-file="+path)); err == nil {
-		t.Fatal("oversized S02 template file was read without refusal")
+		t.Fatal("oversized SLH-DSA template file was read without refusal")
 	}
 }
 
@@ -54,7 +54,7 @@ func TestSLHProofV1PolicyFlags(t *testing.T) {
 	defaults, err := slhProofV1Policy(slhProofV1TestContext(t))
 	if err != nil || defaults.JWSBytes != 96<<10 ||
 		defaults.ResponseBytes != 1<<20 || defaults.Lifetime != 120*time.Second {
-		t.Fatalf("unexpected S02 defaults: %+v, %v", defaults, err)
+		t.Fatalf("unexpected SLH-DSA defaults: %+v, %v", defaults, err)
 	}
 	configured, err := slhProofV1Policy(slhProofV1TestContext(t,
 		"--slh-proof-max-jws-bytes=140000",
@@ -66,7 +66,7 @@ func TestSLHProofV1PolicyFlags(t *testing.T) {
 		configured.CSRDERBytes != 100000 ||
 		configured.MaxCertificates != 3 || configured.ResponseBytes != 2097152 ||
 		configured.Lifetime != 90*time.Second {
-		t.Fatalf("S02 overrides were lost: %+v, %v", configured, err)
+		t.Fatalf("SLH-DSA overrides were lost: %+v, %v", configured, err)
 	}
 	for _, args := range [][]string{
 		{"--slh-proof-max-body-bytes=0"},
@@ -75,7 +75,7 @@ func TestSLHProofV1PolicyFlags(t *testing.T) {
 		{"--slh-proof-lifetime=500ms"},
 	} {
 		if _, err := slhProofV1Policy(slhProofV1TestContext(t, args...)); err == nil {
-			t.Fatalf("invalid S02 limit accepted: %v", args)
+			t.Fatalf("invalid SLH-DSA limit accepted: %v", args)
 		}
 	}
 }
@@ -97,10 +97,10 @@ func TestSLHRekeyV1RejectsCSRAboveDERLimit(t *testing.T) {
 		"--slh-proof-max-jws-bytes=100000")
 	if _, err := slhRekeyV1(ctx, "https://ca.example.invalid",
 		nil, nil, nil, 1<<20); err == nil {
-		t.Fatal("empty S02 rekey CSR accepted")
+		t.Fatal("empty SLH-DSA rekey CSR accepted")
 	}
 	if _, err := slhRekeyV1(ctx, "https://ca.example.invalid",
 		nil, nil, make([]byte, 96<<10+1), 1<<20); err == nil {
-		t.Fatal("oversized S02 rekey CSR accepted")
+		t.Fatal("oversized SLH-DSA rekey CSR accepted")
 	}
 }

@@ -25,11 +25,11 @@ import (
 )
 
 func TestK04RepairProcessKillChild(t *testing.T) {
-	directory := os.Getenv("BIGFOOT_K04_REPAIR_DIR")
+	directory := os.Getenv("BIGFOOT_TEST_POP_REPAIR_DIR")
 	if directory == "" {
 		t.Skip("helper process")
 	}
-	driver := os.Getenv("BIGFOOT_K04_REPAIR_DRIVER")
+	driver := os.Getenv("BIGFOOT_TEST_POP_REPAIR_DRIVER")
 	store, authorityStore := openK04OfflinePair(t, driver, directory)
 	session, err := poprepair.Start(store, authorityStore.DB,
 		authorityStore, driver,
@@ -73,9 +73,9 @@ func TestK04InterruptedOfflineRepairResumesWithNewSession(t *testing.T) {
 			first := exec.Command(os.Args[0],
 				"-test.run=^TestK04ProcessKillChild$", "-test.count=1")
 			first.Env = append(os.Environ(),
-				"BIGFOOT_K04_CRASH_DIR="+directory,
-				"BIGFOOT_K04_CRASH_DRIVER="+driver,
-				"BIGFOOT_K04_CRASH_PHASE=signed")
+				"BIGFOOT_TEST_POP_CRASH_DIR="+directory,
+				"BIGFOOT_TEST_POP_CRASH_DRIVER="+driver,
+				"BIGFOOT_TEST_POP_CRASH_PHASE=signed")
 			runK04ChildUntilMarker(t, first,
 				filepath.Join(directory, "phase.json"))
 			marker := readK04Marker(t, filepath.Join(directory, "phase.json"))
@@ -85,8 +85,8 @@ func TestK04InterruptedOfflineRepairResumesWithNewSession(t *testing.T) {
 			second := exec.Command(os.Args[0],
 				"-test.run=^TestK04RepairProcessKillChild$", "-test.count=1")
 			second.Env = append(os.Environ(),
-				"BIGFOOT_K04_REPAIR_DIR="+directory,
-				"BIGFOOT_K04_REPAIR_DRIVER="+driver)
+				"BIGFOOT_TEST_POP_REPAIR_DIR="+directory,
+				"BIGFOOT_TEST_POP_REPAIR_DRIVER="+driver)
 			runK04ChildUntilMarker(t, second,
 				filepath.Join(directory, "repair-phase.json"))
 			verifyK04CrashOutcome(t, driver, "repair-after-authority",

@@ -15,7 +15,7 @@
     "authority": {
         "provisioners": [
             {
-                "name": "mariano@smallstep.com",
+                "name": "mariano@example.invalid",
                 "type": "jwk",
                 "key": {
                     "use": "sig",
@@ -29,7 +29,7 @@
                 "encryptedKey": ""
             },
             {
-                "name": "mike@smallstep.com",
+                "name": "mike@example.invalid",
                 "type": "jwk",
                 "key": {
                     "use": "sig",

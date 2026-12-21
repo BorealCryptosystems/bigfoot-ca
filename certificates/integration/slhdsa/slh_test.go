@@ -1,7 +1,7 @@
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-package s02
+package slhdsa
 
 import (
 	"bytes"
@@ -25,25 +25,25 @@ import (
 )
 
 func TestSLHRealCAProcessAndCLI(t *testing.T) {
-	stepBin := os.Getenv("BIGFOOT_CLI_BIN")
+	cliBin := os.Getenv("BIGFOOT_CLI_BIN")
 	caBin := os.Getenv("BIGFOOT_CA_BIN")
-	if stepBin == "" || caBin == "" {
-		t.Skip("real step and step-ca binary paths are required")
+	if cliBin == "" || caBin == "" {
+		t.Skip("real Bigfoot CLI and CA binary paths are required")
 	}
 	for _, profile := range []string{
 		"SLH-DSA-SHA2-128s",
 		"HashSLH-DSA-SHA2-128s",
 	} {
 		t.Run(profile, func(t *testing.T) {
-			testSLHRealCAProcessAndCLI(t, stepBin, caBin, profile)
+			testSLHRealCAProcessAndCLI(t, cliBin, caBin, profile)
 		})
 	}
 }
 
-func testSLHRealCAProcessAndCLI(t *testing.T, stepBin, caBin, profile string) {
+func testSLHRealCAProcessAndCLI(t *testing.T, cliBin, caBin, profile string) {
 	t.Helper()
 	folder := t.TempDir()
-	stepPath := filepath.Join(folder, "step")
+	bigfootPath := filepath.Join(folder, "bigfoot")
 	passwordBytes := make([]byte, 32)
 	if _, err := rand.Read(passwordBytes); err != nil {
 		t.Fatal(err)
@@ -64,17 +64,27 @@ func testSLHRealCAProcessAndCLI(t *testing.T, stepBin, caBin, profile string) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
+	acmeListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acmeAddress := acmeListener.Addr().String()
+	if err := acmeListener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	caURL := "https://" + address
-	env := append(os.Environ(), "BIGFOOTPATH="+stepPath,
+	env := append(os.Environ(), "BIGFOOTPATH="+bigfootPath,
 		"TEMP="+folder, "TMP="+folder)
-	runSLHBinary(t, env, stepBin, "SLH ca init",
+	runSLHBinary(t, env, cliBin, "SLH ca init",
 		"ca", "init", "--deployment-type=standalone",
 		"--name=bigfoot-slh", "--dns=127.0.0.1",
-		"--address="+address, "--provisioner=slh-test",
+		"--address="+address, "--acme-address="+acmeAddress,
+		"--acme-public-url=https://"+acmeAddress,
+		"--provisioner=slh-test",
 		"--password-file="+passwordPath,
 		"--provisioner-password-file="+passwordPath,
 		"--x509-profile="+profile)
-	configFile := filepath.Join(stepPath, "config", "ca.json")
+	configFile := filepath.Join(bigfootPath, "config", "ca.json")
 	configuration, err := config.LoadConfiguration(configFile)
 	if err != nil {
 		t.Fatal(err)
@@ -99,9 +109,9 @@ func testSLHRealCAProcessAndCLI(t *testing.T, stepBin, caBin, profile string) {
 	if err := configuration.Save(configFile); err != nil {
 		t.Fatal(err)
 	}
-	rootFile := filepath.Join(stepPath, "certs", "root_ca.crt")
-	issuerFile := filepath.Join(stepPath, "certs", "intermediate_ca.crt")
-	serviceRootFile := filepath.Join(stepPath, "certs", "service_tls.crt")
+	rootFile := filepath.Join(bigfootPath, "certs", "root_ca.crt")
+	issuerFile := filepath.Join(bigfootPath, "certs", "intermediate_ca.crt")
+	serviceRootFile := filepath.Join(bigfootPath, "certs", "service_tls.crt")
 	serviceRoot, err := os.ReadFile(serviceRootFile)
 	if err != nil {
 		t.Fatal(err)
@@ -160,19 +170,19 @@ func testSLHRealCAProcessAndCLI(t *testing.T, stepBin, caBin, profile string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Log("real step-ca health: PASS")
+	t.Log("real Bigfoot CA health: PASS")
 	leafFile := filepath.Join(folder, "leaf.crt")
 	keyFile := filepath.Join(folder, "leaf.key")
-	runSLHBinary(t, env, stepBin, "SLH ca certificate",
+	runSLHBinary(t, env, cliBin, "SLH ca certificate",
 		"ca", "certificate", "leaf.example.invalid", leafFile, keyFile,
 		"--ca-url="+caURL, "--root="+serviceRootFile,
 		"--ca-root="+rootFile, "--issuer=slh-test",
 		"--provisioner-password-file="+passwordPath,
 		"--password-file="+passwordPath, "--kty="+profile)
 	original := readSLHRealLeaf(t, rootFile, issuerFile, leafFile)
-	t.Log("real step-ca SLH issuance: PASS")
+	t.Log("real Bigfoot CA SLH issuance: PASS")
 	renewedFile := filepath.Join(folder, "renewed.crt")
-	runSLHBinary(t, env, stepBin, "SLH ca renew",
+	runSLHBinary(t, env, cliBin, "SLH ca renew",
 		"ca", "renew", leafFile, keyFile,
 		"--out="+renewedFile, "--ca-url="+caURL,
 		"--root="+serviceRootFile, "--ca-root="+rootFile,
@@ -185,10 +195,10 @@ func testSLHRealCAProcessAndCLI(t *testing.T, stepBin, caBin, profile string) {
 			renewed.RawSubjectPublicKeyInfo) {
 		t.Fatal("real CA renewal did not preserve key and replace serial")
 	}
-	t.Log("real step-ca SLH renewal: PASS")
+	t.Log("real Bigfoot CA SLH renewal: PASS")
 	rekeyedFile := filepath.Join(folder, "rekeyed.crt")
 	rekeyedKey := filepath.Join(folder, "rekeyed.key")
-	runSLHBinary(t, env, stepBin, "SLH ca rekey",
+	runSLHBinary(t, env, cliBin, "SLH ca rekey",
 		"ca", "rekey", renewedFile, keyFile,
 		"--out-cert="+rekeyedFile, "--out-key="+rekeyedKey,
 		"--ca-url="+caURL, "--root="+serviceRootFile,
@@ -202,7 +212,7 @@ func testSLHRealCAProcessAndCLI(t *testing.T, stepBin, caBin, profile string) {
 		rekeyed.RawSubjectPublicKeyInfo) {
 		t.Fatal("real CA rekey did not change subject key")
 	}
-	t.Log("real step-ca SLH rekey: PASS")
+	t.Log("real Bigfoot CA SLH rekey: PASS")
 }
 
 func readSLHRealLeaf(t *testing.T, rootFile, issuerFile, leafFile string) *x509.Certificate {

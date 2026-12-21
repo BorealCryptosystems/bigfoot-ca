@@ -117,10 +117,10 @@ func (s *k04CrashDB) PublishPoPCertificate(ctx context.Context,
 }
 
 func TestK04ProcessKillChild(t *testing.T) {
-	if os.Getenv("BIGFOOT_K04_CRASH_DIR") == "" {
+	if os.Getenv("BIGFOOT_TEST_POP_CRASH_DIR") == "" {
 		t.Skip("helper process")
 	}
-	driver := os.Getenv("BIGFOOT_K04_CRASH_DRIVER")
+	driver := os.Getenv("BIGFOOT_TEST_POP_CRASH_DRIVER")
 	if driver != "bbolt" && driver != "badgerv1" && driver != "badgerv2" {
 		t.Fatal("invalid crash driver")
 	}
@@ -140,9 +140,9 @@ func TestK04RealProcessKillAcrossIssuancePhases(t *testing.T) {
 				command := exec.Command(os.Args[0],
 					"-test.run=^TestK04ProcessKillChild$", "-test.count=1")
 				command.Env = append(os.Environ(),
-					"BIGFOOT_K04_CRASH_DIR="+directory,
-					"BIGFOOT_K04_CRASH_DRIVER="+driver,
-					"BIGFOOT_K04_CRASH_PHASE="+phase,
+					"BIGFOOT_TEST_POP_CRASH_DIR="+directory,
+					"BIGFOOT_TEST_POP_CRASH_DRIVER="+driver,
+					"BIGFOOT_TEST_POP_CRASH_PHASE="+phase,
 				)
 				var output bytes.Buffer
 				command.Stdout = &output

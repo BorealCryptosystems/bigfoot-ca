@@ -1,6 +1,6 @@
 //go:build go1.27
 
-package p03_test
+package mldsa_test
 
 import (
 	"bytes"

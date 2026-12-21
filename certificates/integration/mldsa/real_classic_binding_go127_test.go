@@ -1,6 +1,6 @@
 //go:build go1.27
 
-package p03_test
+package mldsa_test
 
 import (
 	"context"
@@ -23,8 +23,8 @@ import (
 )
 
 func TestRealClassicIssuerBinding(t *testing.T) {
-	const isolatedChild = "BIGFOOT_P03_CLASSIC_TEST_CHILD"
-	const completedMarker = "BIGFOOT_P03_CLASSIC_TEST_COMPLETED"
+	const isolatedChild = "BIGFOOT_TEST_MLDSA_CLASSIC_TEST_CHILD"
+	const completedMarker = "BIGFOOT_TEST_MLDSA_CLASSIC_TEST_COMPLETED"
 	switch os.Getenv(isolatedChild) {
 	case "":
 		ctx := context.Background()
@@ -86,8 +86,8 @@ func TestRealClassicIssuerBinding(t *testing.T) {
 func realClassicIssuerBindingCase(t *testing.T, binary string) {
 	t.Helper()
 	temp := t.TempDir()
-	stepPath := filepath.Join(temp, "step")
-	t.Setenv("BIGFOOTPATH", stepPath)
+	bigfootPath := filepath.Join(temp, "bigfoot")
+	t.Setenv("BIGFOOTPATH", bigfootPath)
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal(err)
@@ -105,10 +105,13 @@ func realClassicIssuerBindingCase(t *testing.T, binary string) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
+	acmeAddress := reserveMLDSAIntegrationAddress(t)
 	ca, err := pki.New(apiv1.Options{Type: apiv1.SoftCAS, IsCreator: true},
 		pki.WithAddress(address),
+		pki.WithACMEAddress(acmeAddress),
+		pki.WithACMEPublicURL("https://"+acmeAddress),
 		pki.WithDNSNames([]string{"127.0.0.1"}),
-		pki.WithProvisioner("p03-classic"),
+		pki.WithProvisioner("mldsa-classic"),
 		pki.WithDeploymentType(pki.StandaloneDeployment),
 		pki.WithX509Profile("classic"),
 	)
@@ -118,37 +121,37 @@ func realClassicIssuerBindingCase(t *testing.T, binary string) {
 	if err := ca.GenerateKeyPairs(password); err != nil {
 		t.Fatal(err)
 	}
-	root, err := ca.GenerateRootCertificate("p03", "p03", "p03", password)
+	root, err := ca.GenerateRootCertificate("mldsa", "mldsa", "mldsa", password)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ca.GenerateIntermediateCertificate("p03", "p03", "p03", root, password); err != nil {
+	if err := ca.GenerateIntermediateCertificate("mldsa", "mldsa", "mldsa", root, password); err != nil {
 		t.Fatal(err)
 	}
 	if err := ca.Save(); err != nil {
 		t.Fatal(err)
 	}
-	configPath := filepath.Join(stepPath, "config", "ca.json")
-	issuerKeyPath := filepath.Join(stepPath, "secrets", "intermediate_ca_key")
+	configPath := filepath.Join(bigfootPath, "config", "ca.json")
+	issuerKeyPath := filepath.Join(bigfootPath, "secrets", "intermediate_ca_key")
 	originalKey, err := os.ReadFile(issuerKeyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrongKey, err := os.ReadFile(filepath.Join(stepPath, "secrets", "root_ca_key"))
+	wrongKey, err := os.ReadFile(filepath.Join(bigfootPath, "secrets", "root_ca_key"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(issuerKeyPath, wrongKey, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	serverEnvironment := append(os.Environ(), "BIGFOOTPATH="+stepPath, "TEMP="+temp, "TMP="+temp)
+	serverEnvironment := append(os.Environ(), "BIGFOOTPATH="+bigfootPath, "TEMP="+temp, "TMP="+temp)
 	expectRealCAStartupRefusal(t, binary, configPath, passwordFile,
 		serverEnvironment, address, "signing key does not match expected public key")
 	t.Log("real classic CA refused a mismatched issuer key before listening: PASS")
 	if err := os.WriteFile(issuerKeyPath, originalKey, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rootPEM, err := os.ReadFile(filepath.Join(stepPath, "certs", "root_ca.crt"))
+	rootPEM, err := os.ReadFile(filepath.Join(bigfootPath, "certs", "root_ca.crt"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
-func TestHistoricalRootsAndConsistencyMatchM02(t *testing.T) {
+func TestHistoricalRootsAndConsistencyMatchReferenceTree(t *testing.T) {
 	j, err := Open(filepath.Join(t.TempDir(), "nodes.db"),
 		"oid/1.3.6.1.4.1.32473.1.0.0", 25)
 	if err != nil {
@@ -42,7 +42,7 @@ func TestHistoricalRootsAndConsistencyMatchM02(t *testing.T) {
 		}
 		reference, err := merkle.NewTree(entries[:int(size)], 25)
 		if err != nil || root != reference.Root() {
-			t.Fatalf("root at %d differs from M02: %x, %v", size, root, err)
+			t.Fatalf("root at %d differs from the reference tree: %x, %v", size, root, err)
 		}
 		for old := uint64(0); old <= size; old++ {
 			got, err := j.ConsistencyProof(old, size)
@@ -51,7 +51,7 @@ func TestHistoricalRootsAndConsistencyMatchM02(t *testing.T) {
 			}
 			want, err := full.ConsistencyProof(0, old, size)
 			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("proof %d -> %d differs from M02: %x, %x, %v", old, size, got, want, err)
+				t.Fatalf("proof %d -> %d differs from the reference tree: %x, %x, %v", old, size, got, want, err)
 			}
 			if old > 0 {
 				oldRoot, err := j.RootAt(old)

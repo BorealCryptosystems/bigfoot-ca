@@ -78,10 +78,10 @@ func TestConfigureSLHProofHTTP(t *testing.T) {
 			a := &Authority{config: configuration, db: database}
 			err := a.ConfigureSLHProofHTTP()
 			if (err == nil) != test.accept {
-				t.Fatalf("HTTP S02 gate: %v", err)
+				t.Fatalf("HTTP SLH-DSA gate: %v", err)
 			}
 			if test.accept && configuration.SLHProofActive() && a.slhProofReplay == nil {
-				t.Fatal("HTTP S02 replay store was not configured")
+				t.Fatal("HTTP SLH-DSA replay store was not configured")
 			}
 		})
 	}

@@ -84,7 +84,7 @@ func (instance *slhPostgreSQLHTTPAuthority) close() error {
 }
 
 func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
-	dataSource := os.Getenv("BIGFOOT_S02_POSTGRES_DSN")
+	dataSource := os.Getenv("BIGFOOT_TEST_SLH_POSTGRES_DSN")
 	if dataSource == "" {
 		t.Skip("real PostgreSQL DSN is not configured")
 	}

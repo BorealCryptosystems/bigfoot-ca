@@ -467,8 +467,8 @@ func getTransportFromCABundle(bundle []byte) (http.RoundTripper, error) {
 }
 
 // parseEndpoint parses and validates the given endpoint. It supports general
-// URLs like https://ca.smallstep.com[:port][/path], and incomplete URLs like
-// ca.smallstep.com[:port][/path].
+// URLs like https://ca.example.invalid[:port][/path], and incomplete URLs like
+// ca.example.invalid[:port][/path].
 func parseEndpoint(endpoint string) (*url.URL, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
@@ -484,7 +484,7 @@ func parseEndpoint(endpoint string) (*url.URL, error) {
 			u.Scheme = "https"
 		}
 		if u.Host == "" {
-			// endpoint looks like ca.smallstep.com or ca.smallstep.com/1.0/sign
+			// endpoint looks like ca.example.invalid or ca.example.invalid/1.0/sign
 			if u.Path != "" {
 				parts := strings.SplitN(u.Path, "/", 2)
 				u.Host = parts[0]
@@ -500,7 +500,7 @@ func parseEndpoint(endpoint string) (*url.URL, error) {
 		return u, nil
 	}
 	// scheme:opaque[?query][#fragment]
-	// endpoint looks like ca.smallstep.com:443 or ca.smallstep.com:443/1.0/sign
+	// endpoint looks like ca.example.invalid:443 or ca.example.invalid:443/1.0/sign
 	return parseEndpoint("https://" + endpoint)
 }
 

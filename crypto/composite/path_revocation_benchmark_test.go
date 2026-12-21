@@ -16,9 +16,9 @@ func BenchmarkVerifyExtendedCompositeCRLs(b *testing.B) {
 	if !mldsa.Supported {
 		b.Skip("composite requires Go 1.27")
 	}
-	root := os.Getenv("C04_EXTENDED_BENCH_DIR")
+	root := os.Getenv("BIGFOOT_TEST_COMPOSITE_EXTENDED_BENCH_DIR")
 	if root == "" {
-		b.Skip("C04_EXTENDED_BENCH_DIR is required")
+		b.Skip("BIGFOOT_TEST_COMPOSITE_EXTENDED_BENCH_DIR is required")
 	}
 	for _, profile := range []Profile{MLDSA44Ed25519, MLDSA65P256, MLDSA87P384} {
 		for _, mode := range []string{"delta", "partial", "indirect"} {

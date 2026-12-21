@@ -40,12 +40,12 @@ func TestPostgreSQLSLHProofReplayRejectsUnavailableStore(t *testing.T) {
 }
 
 // This integration test requires a real, dedicated PostgreSQL database. Run
-// it with BIGFOOT_S02_POSTGRES_DSN pointing to that database; no server is
+// it with BIGFOOT_TEST_SLH_POSTGRES_DSN pointing to that database; no server is
 // simulated. The two db.New calls create independent client connections.
 func TestPostgreSQLSLHProofReplayTwoInstances(t *testing.T) {
-	dsn := os.Getenv("BIGFOOT_S02_POSTGRES_DSN")
+	dsn := os.Getenv("BIGFOOT_TEST_SLH_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("BIGFOOT_S02_POSTGRES_DSN is absent")
+		t.Skip("BIGFOOT_TEST_SLH_POSTGRES_DSN is absent")
 	}
 	open := func() (*DB, *postgreSQLSLHProofReplayStore) {
 		t.Helper()

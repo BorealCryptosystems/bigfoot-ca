@@ -16,9 +16,9 @@ func TestVerifyBouncyCastleCompositeChain(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite requires Go 1.27")
 	}
-	root := os.Getenv("C04_BC_FIXTURE_DIR")
+	root := os.Getenv("BIGFOOT_TEST_COMPOSITE_BC_FIXTURE_DIR")
 	if root == "" {
-		t.Skip("C04_BC_FIXTURE_DIR is not set")
+		t.Skip("BIGFOOT_TEST_COMPOSITE_BC_FIXTURE_DIR is not set")
 	}
 	for _, profile := range []Profile{MLDSA44Ed25519, MLDSA65P256, MLDSA87P384} {
 		t.Run(profileName(profile), func(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 func TestLookPathUsesBigfootBinaryName(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	name := "bigfoot-m06-name-test-plugin"
+	name := "bigfoot-plugin-name-test-plugin"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
@@ -21,7 +21,7 @@ func TestLookPathUsesBigfootBinaryName(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0700); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LookPath("m06-name-test")
+	got, err := LookPath("plugin-name-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,14 +33,14 @@ func TestLookPathUsesBigfootBinaryName(t *testing.T) {
 func TestLookPathDoesNotFallBackToStepBinaryName(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	name := "step-m06-legacy-test-plugin"
+	name := "step-legacy-plugin-name-test-plugin"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), nil, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LookPath("m06-legacy-test"); err == nil {
+	if _, err := LookPath("legacy-plugin-name-test"); err == nil {
 		t.Fatal("legacy plugin name was accepted")
 	}
 }

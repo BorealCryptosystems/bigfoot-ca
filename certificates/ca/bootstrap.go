@@ -59,7 +59,7 @@ func Bootstrap(token string) (*Client, error) {
 //	if err != nil {
 //	  return err
 //	}
-//	resp, err := client.Get("https://internal.smallstep.com")
+//	resp, err := client.Get("https://internal.example.invalid")
 func BootstrapClient(ctx context.Context, token string, options ...TLSOption) (*http.Client, error) {
 	b, err := createBootstrap(token) //nolint:contextcheck // deeply nested context; temporary
 	if err != nil {

@@ -96,7 +96,7 @@ func TestSLHProofAuthorityIDRequiredOnlyWhenActive(t *testing.T) {
 				SLHProof:    &SLHProofOptions{Enabled: test.enabled},
 			}}
 			if configuration.SLHProofActive() != test.active {
-				t.Fatal("incorrect S02 protocol activation")
+				t.Fatal("incorrect SLH-DSA protocol activation")
 			}
 			if err := configuration.ValidateSLHProofIdentity(); (err != nil) != test.invalid {
 				t.Fatalf("authority identity decision changed: %v", err)

@@ -22,9 +22,9 @@ func pathOracleDecode(encoded string) (string, error) {
 }
 
 func TestDirectoryStringUnicode32Oracle(t *testing.T) {
-	filename := os.Getenv("C04_UNICODE_ORACLE")
+	filename := os.Getenv("BIGFOOT_TEST_COMPOSITE_UNICODE_ORACLE")
 	if filename == "" {
-		t.Skip("set C04_UNICODE_ORACLE for the bounded independent Unicode 3.2 corpus")
+		t.Skip("set BIGFOOT_TEST_COMPOSITE_UNICODE_ORACLE for the bounded independent Unicode 3.2 corpus")
 	}
 	file, err := os.Open(filename)
 	if err != nil {

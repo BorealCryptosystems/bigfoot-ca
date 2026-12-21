@@ -1,6 +1,6 @@
 //go:build go1.27
 
-package p03_test
+package mldsa_test
 
 import (
 	"bytes"
@@ -37,7 +37,7 @@ import (
 )
 
 func TestRealMLDSAStartupTLS(t *testing.T) {
-	profile := os.Getenv("BIGFOOT_P03_PROFILE")
+	profile := os.Getenv("BIGFOOT_TEST_MLDSA_PROFILE")
 	caBinary := os.Getenv("BIGFOOT_CA_BIN")
 	cliBinary := os.Getenv("BIGFOOT_CLI_BIN")
 	if (profile != "ML-DSA-44" && profile != "ML-DSA-65" && profile != "ML-DSA-87") ||
@@ -48,8 +48,8 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 		t.Fatal("the Linux interoperability test requires OpenSSL")
 	}
 	temp := t.TempDir()
-	stepPath := filepath.Join(temp, "step")
-	t.Setenv("BIGFOOTPATH", stepPath)
+	bigfootPath := filepath.Join(temp, "bigfoot")
+	t.Setenv("BIGFOOTPATH", bigfootPath)
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal(err)
@@ -67,10 +67,13 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
+	acmeAddress := reserveMLDSAIntegrationAddress(t)
 	ca, err := pki.New(apiv1.Options{Type: apiv1.SoftCAS, IsCreator: true},
 		pki.WithAddress(address),
+		pki.WithACMEAddress(acmeAddress),
+		pki.WithACMEPublicURL("https://"+acmeAddress),
 		pki.WithDNSNames([]string{"127.0.0.1"}),
-		pki.WithProvisioner("p03"),
+		pki.WithProvisioner("mldsa"),
 		pki.WithDeploymentType(pki.StandaloneDeployment),
 		pki.WithX509Profile(profile),
 	)
@@ -80,17 +83,17 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 	if err := ca.GenerateKeyPairs(password); err != nil {
 		t.Fatal(err)
 	}
-	root, err := ca.GenerateRootCertificate("p03", "p03", "p03", password)
+	root, err := ca.GenerateRootCertificate("mldsa", "mldsa", "mldsa", password)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ca.GenerateIntermediateCertificate("p03", "p03", "p03", root, password); err != nil {
+	if err := ca.GenerateIntermediateCertificate("mldsa", "mldsa", "mldsa", root, password); err != nil {
 		t.Fatal(err)
 	}
 	if err := ca.Save(); err != nil {
 		t.Fatal(err)
 	}
-	rootPEM, err := os.ReadFile(filepath.Join(stepPath, "certs", "root_ca.crt"))
+	rootPEM, err := os.ReadFile(filepath.Join(bigfootPath, "certs", "root_ca.crt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +101,7 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 	if !roots.AppendCertsFromPEM(rootPEM) {
 		t.Fatal("root certificate is invalid")
 	}
-	configPath := filepath.Join(stepPath, "config", "ca.json")
+	configPath := filepath.Join(bigfootPath, "config", "ca.json")
 	storedConfig, err := config.LoadConfiguration(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -118,13 +121,13 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 	if err := storedConfig.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	serverEnvironment := append(os.Environ(), "BIGFOOTPATH="+stepPath, "TEMP="+temp, "TMP="+temp)
-	issuerKeyPath := filepath.Join(stepPath, "secrets", "intermediate_ca_key")
+	serverEnvironment := append(os.Environ(), "BIGFOOTPATH="+bigfootPath, "TEMP="+temp, "TMP="+temp)
+	issuerKeyPath := filepath.Join(bigfootPath, "secrets", "intermediate_ca_key")
 	originalIssuerKey, err := os.ReadFile(issuerKeyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rootKey, err := os.ReadFile(filepath.Join(stepPath, "secrets", "root_ca_key"))
+	rootKey, err := os.ReadFile(filepath.Join(bigfootPath, "secrets", "root_ca_key"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +202,7 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 				t.Logf("real CA startup and verified TLS 1.3 identity %s: PASS", profile)
 				if openSSL := os.Getenv("BIGFOOT_OPENSSL_BIN"); openSSL != "" {
 					checkOpenSSLTLS(t, openSSL, address,
-						filepath.Join(stepPath, "certs", "root_ca.crt"), profile)
+						filepath.Join(bigfootPath, "certs", "root_ca.crt"), profile)
 				}
 				untrustedTransport := &http.Transport{TLSClientConfig: &tls.Config{
 					MinVersion: tls.VersionTLS13,
@@ -219,13 +222,13 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 				}
 				t.Logf("real TLS refused an untrusted CA %s: PASS", profile)
 				issued, issuer, issuedKey := verifyRealHTTPMLDSAIssuance(t, client, cliBinary, command.Env,
-					"https://"+address, filepath.Join(stepPath, "certs", "root_ca.crt"),
+					"https://"+address, filepath.Join(bigfootPath, "certs", "root_ca.crt"),
 					passwordFile, profile, roots)
 				originalIssued := issued
 				issued, issuedKey = verifyRealMLDSALifecycle(t, "https://"+address,
 					profile, roots, issued, issuer, issuedKey)
 				verifyRealMLDSARevocation(t, client, "https://"+address,
-					filepath.Join(stepPath, "certs", "root_ca.crt"), profile,
+					filepath.Join(bigfootPath, "certs", "root_ca.crt"), profile,
 					issued, issuer, issuedKey, roots)
 				if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 					var stopErr error
@@ -349,6 +352,19 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 	t.Fatalf("CA did not become healthy within startup supervision: %v", lastError)
 }
 
+func reserveMLDSAIntegrationAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
 func checkOpenSSLTLS(t *testing.T, binary, address, rootFile, profile string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -399,7 +415,7 @@ func expectRealCAStartupRefusal(t *testing.T, binary, configPath, passwordFile s
 	}
 }
 
-func verifyRealHTTPMLDSAIssuance(t *testing.T, client *http.Client, stepBinary string,
+func verifyRealHTTPMLDSAIssuance(t *testing.T, client *http.Client, cliBinary string,
 	environment []string, caURL, rootFile, passwordFile, profile string, roots *x509.CertPool) (*x509.Certificate, *x509.Certificate, crypto.Signer) {
 	t.Helper()
 	key, err := keyutil.GenerateSigner(profile, "", 0)
@@ -412,7 +428,7 @@ func verifyRealHTTPMLDSAIssuance(t *testing.T, client *http.Client, stepBinary s
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body := realCASignRequest(t, client, stepBinary, environment,
+	status, body := realCASignRequest(t, client, cliBinary, environment,
 		caURL, rootFile, passwordFile, csrDER)
 	if status != http.StatusCreated {
 		t.Fatalf("real CA issuance status = %d", status)
@@ -468,7 +484,7 @@ func verifyRealHTTPMLDSAIssuance(t *testing.T, client *http.Client, stepBinary s
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body = realCASignRequest(t, client, stepBinary, environment,
+	status, body = realCASignRequest(t, client, cliBinary, environment,
 		caURL, rootFile, passwordFile, otherCSR)
 	if status != http.StatusBadRequest || bytes.Contains(body, []byte(`"crt"`)) {
 		t.Fatalf("real CA did not refuse a wrong CSR parameter set: status %d", status)
@@ -485,7 +501,7 @@ func verifyRealHTTPMLDSAIssuance(t *testing.T, client *http.Client, stepBinary s
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body = realCASignRequest(t, client, stepBinary, environment,
+	status, body = realCASignRequest(t, client, cliBinary, environment,
 		caURL, rootFile, passwordFile, classicCSR)
 	if status != http.StatusBadRequest || bytes.Contains(body, []byte(`"crt"`)) {
 		t.Fatalf("real CA did not refuse a classical CSR: status %d", status)
@@ -494,7 +510,7 @@ func verifyRealHTTPMLDSAIssuance(t *testing.T, client *http.Client, stepBinary s
 
 	invalidCSR := append([]byte(nil), csrDER...)
 	invalidCSR[len(invalidCSR)-1] ^= 1
-	status, body = realCASignRequest(t, client, stepBinary, environment,
+	status, body = realCASignRequest(t, client, cliBinary, environment,
 		caURL, rootFile, passwordFile, invalidCSR)
 	if status != http.StatusBadRequest || bytes.Contains(body, []byte(`"crt"`)) {
 		t.Fatalf("real CA did not refuse invalid CSR possession proof: status %d", status)
@@ -619,12 +635,12 @@ func verifyOpenSSLCRL(t *testing.T, binary string, issuer *x509.Certificate, crl
 	t.Log("OpenSSL verified the ML-DSA CRL: PASS")
 }
 
-func realCASignRequest(t *testing.T, client *http.Client, stepBinary string,
+func realCASignRequest(t *testing.T, client *http.Client, cliBinary string,
 	environment []string, caURL, rootFile, passwordFile string, csrDER []byte) (int, []byte) {
 	t.Helper()
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
-	tokenCommand := exec.Command(stepBinary, "ca", "token", "example.test",
-		"--issuer=p03", "--provisioner-password-file="+passwordFile,
+	tokenCommand := exec.Command(cliBinary, "ca", "token", "example.test",
+		"--issuer=mldsa", "--provisioner-password-file="+passwordFile,
 		"--ca-url="+caURL, "--root="+rootFile)
 	tokenCommand.Env = environment
 	tokenOutput, err := tokenCommand.Output()

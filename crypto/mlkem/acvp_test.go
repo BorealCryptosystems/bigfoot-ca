@@ -16,9 +16,9 @@ import (
 // The public ACVP vectors are read from an explicit local directory. They
 // are not redistributed with this module and contain published test keys.
 func TestACVPFIPS203(t *testing.T) {
-	root := os.Getenv("BIGFOOT_K02_ACVP_DIR")
+	root := os.Getenv("BIGFOOT_TEST_MLKEM_ACVP_DIR")
 	if root == "" {
-		t.Skip("set BIGFOOT_K02_ACVP_DIR to the public ACVP vector directory")
+		t.Skip("set BIGFOOT_TEST_MLKEM_ACVP_DIR to the public ACVP vector directory")
 	}
 	t.Run("keyGen", func(t *testing.T) {
 		prompt := readACVP(t, filepath.Join(root, "ML-KEM-keyGen-FIPS203", "prompt.json.gz"))

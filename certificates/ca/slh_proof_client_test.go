@@ -38,7 +38,7 @@ func TestRenewWithSLHProofV1RejectsInvalidClientInput(t *testing.T) {
 		t.Run(item.name, func(t *testing.T) {
 			if _, err := client.RenewWithSLHProofV1(item.ctx, item.body,
 				item.requestLimit, item.limit); err == nil {
-				t.Fatal("invalid S02 client input accepted")
+				t.Fatal("invalid SLH-DSA client input accepted")
 			}
 		})
 	}
@@ -49,6 +49,6 @@ func TestRenewWithSLHProofV1RejectsInvalidClientInput(t *testing.T) {
 	client.endpoint = httpURL
 	if _, err := client.RenewWithSLHProofV1(context.Background(),
 		[]byte(`{}`), 100, 100); err == nil {
-		t.Fatal("plaintext S02 endpoint accepted")
+		t.Fatal("plaintext SLH-DSA endpoint accepted")
 	}
 }

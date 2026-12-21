@@ -12,7 +12,7 @@ func exportExtendedInterop(t *testing.T, profile Profile, mode string,
 	objects map[string][]byte,
 ) {
 	t.Helper()
-	root := os.Getenv("C04_EXTENDED_INTEROP_DIR")
+	root := os.Getenv("BIGFOOT_TEST_COMPOSITE_EXTENDED_INTEROP_DIR")
 	if root == "" {
 		return
 	}

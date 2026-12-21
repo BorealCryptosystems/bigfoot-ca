@@ -15,7 +15,7 @@
    "authority": {
       "provisioners": [
          {
-            "name": "sebastian@smallstep.com",
+            "name": "sebastian@example.invalid",
             "type": "jwk",
             "key": {
                "use": "sig",

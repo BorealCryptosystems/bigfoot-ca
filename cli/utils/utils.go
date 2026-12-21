@@ -23,8 +23,8 @@ func Fail(err error) {
 }
 
 // CompleteURL parses and validates the given URL. It supports general
-// URLs like https://ca.smallstep.com[:port][/path], and incomplete URLs like
-// ca.smallstep.com[:port][/path].
+// URLs like https://ca.example.invalid[:port][/path], and incomplete URLs like
+// ca.example.invalid[:port][/path].
 func CompleteURL(rawurl string) (string, error) {
 	u, err := url.Parse(rawurl)
 	if err != nil {
@@ -40,7 +40,7 @@ func CompleteURL(rawurl string) (string, error) {
 			u.Scheme = "https"
 		}
 		if u.Host == "" {
-			// rawurl looks like ca.smallstep.com or ca.smallstep.com/1.0/sign
+			// rawurl looks like ca.example.invalid or ca.example.invalid/1.0/sign
 			if u.Path != "" {
 				parts := strings.SplitN(u.Path, "/", 2)
 				u.Host = parts[0]
@@ -56,6 +56,6 @@ func CompleteURL(rawurl string) (string, error) {
 		return u.String(), nil
 	}
 	// scheme:opaque[?query][#fragment]
-	// rawurl looks like ca.smallstep.com:443 or ca.smallstep.com:443/1.0/sign
+	// rawurl looks like ca.example.invalid:443 or ca.example.invalid:443/1.0/sign
 	return CompleteURL("https://" + rawurl)
 }

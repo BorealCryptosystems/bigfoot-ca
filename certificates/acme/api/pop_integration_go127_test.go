@@ -179,7 +179,7 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	missingAuthorityRecord, lifecycle bool, hook popAccountHook,
 	storeMode acmeFixtureStoreMode,
 ) {
-	dir := os.Getenv("BIGFOOT_K04_CRASH_DIR")
+	dir := os.Getenv("BIGFOOT_TEST_POP_CRASH_DIR")
 	if dir == "" {
 		dir = t.TempDir()
 	}
@@ -207,7 +207,7 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		Type: driver, DataSource: filepath.Join(dir, "authority.db"),
 	}
 	var acmeOptions []nosql.Option
-	if os.Getenv("BIGFOOT_K04_CRASH_PHASE") != "" && driver != "bbolt" {
+	if os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") != "" && driver != "bbolt" {
 		authConfig.BadgerFileLoadingMode = nosql.BadgerFileIO
 		acmeOptions = append(acmeOptions,
 			nosql.WithBadgerFileLoadingMode(nosql.BadgerFileIO))
@@ -250,7 +250,7 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	}
 	base := authority.NewContext(context.Background(), authorityInstance)
 	var servingDB acme.DB = acmeDB
-	if phase := os.Getenv("BIGFOOT_K04_CRASH_PHASE"); phase != "" {
+	if phase := os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE"); phase != "" {
 		servingDB = &k04CrashDB{
 			DB: acmeDB, phase: phase, directory: dir,
 		}

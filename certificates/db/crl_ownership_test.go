@@ -218,7 +218,7 @@ func TestConcurrentCRLWritersDoNotSwapOwners(t *testing.T) {
 }
 
 func TestCRLOwnerAcrossProcess(t *testing.T) {
-	if childPath := os.Getenv("BIGFOOT_M04_CRL_CHILD"); childPath != "" {
+	if childPath := os.Getenv("BIGFOOT_TEST_CRL_OWNERSHIP_CHILD"); childPath != "" {
 		opened, err := New(&Config{Type: "bbolt", DataSource: childPath})
 		if err != nil {
 			os.Exit(21)
@@ -233,7 +233,7 @@ func TestCRLOwnerAcrossProcess(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "process.db")
 	command := exec.Command(os.Args[0], "-test.run=^TestCRLOwnerAcrossProcess$")
-	command.Env = append(os.Environ(), "BIGFOOT_M04_CRL_CHILD="+path)
+	command.Env = append(os.Environ(), "BIGFOOT_TEST_CRL_OWNERSHIP_CHILD="+path)
 	if err := command.Run(); err == nil {
 		t.Fatal("child did not exit abruptly")
 	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 17 {

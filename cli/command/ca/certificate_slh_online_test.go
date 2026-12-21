@@ -105,7 +105,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	defer clear(secret)
-	authorityID := "s02-online-" + base64.RawURLEncoding.EncodeToString(secret[:12])
+	authorityID := "slh-online-" + base64.RawURLEncoding.EncodeToString(secret[:12])
 	password := []byte(base64.RawStdEncoding.EncodeToString(secret))
 	defer clear(password)
 	folder := t.TempDir()
@@ -949,7 +949,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 		command := exec.Command(os.Args[0],
 			"-test.run=^TestIssueSLHCertificateOnline$", "-test.count=1")
 		command.Env = append(os.Environ(),
-			"BIGFOOT_S02_OFFLINE_CHILD="+folder)
+			"BIGFOOT_TEST_SLH_OFFLINE_CHILD="+folder)
 		output, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("offline SLH CLI process failed: %v: %s", err, output)

@@ -21,11 +21,11 @@ import (
 )
 
 // This test uses two independent CA database handles on a real PostgreSQL
-// server. BIGFOOT_S02_POSTGRES_DSN must identify an isolated test database.
+// server. BIGFOOT_TEST_SLH_POSTGRES_DSN must identify an isolated test database.
 func TestPostgreSQLSLHProofCertificateIndexTwoInstances(t *testing.T) {
-	dsn := os.Getenv("BIGFOOT_S02_POSTGRES_DSN")
+	dsn := os.Getenv("BIGFOOT_TEST_SLH_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("BIGFOOT_S02_POSTGRES_DSN is absent")
+		t.Skip("BIGFOOT_TEST_SLH_POSTGRES_DSN is absent")
 	}
 	open := func() *DB {
 		t.Helper()

@@ -26,7 +26,7 @@ environment variable.
 Get the path with no current context configured:
 '''
 $ bigfoot path
-/Users/max/.bigfoot
+/Users/example/.bigfoot
 '''
 
 Get the path with no current context and environment variable BIGFOOTPATH overriding the default:
@@ -39,16 +39,16 @@ $ bigfoot path
 Get the path with a current context (configured at $BIGFOOTPATH/current-context.json):
 '''
 $ cat $(bigfoot path --base)/current-context.json
-{"context": "machine.step-internal.net"}
+{"context": "machine.example.invalid"}
 
 $ bigfoot path
-/Users/max/.bigfoot/authorities/machine.step-internal.net
+/Users/example/.bigfoot/authorities/machine.example.invalid
 '''
 
 Get the base path:
 '''
 $ bigfoot path --base
-/Users/max/.bigfoot
+/Users/example/.bigfoot
 '''
 
 Get the base path with environment variable BIGFOOTPATH overriding the default:
@@ -76,7 +76,7 @@ $ cat $(bigfoot path --base)/contexts.json
 
 }
 $ bigfoot path --profile
-/Users/max/.bigfoot/profiles/beta-corp
+/Users/example/.bigfoot/profiles/beta-corp
 '''
 `,
 		Flags: []cli.Flag{

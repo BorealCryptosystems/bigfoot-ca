@@ -13,7 +13,7 @@ import (
 )
 
 func TestIssueSLHCertificateOnline(t *testing.T) {
-	if folder := os.Getenv("BIGFOOT_S02_OFFLINE_CHILD"); folder != "" {
+	if folder := os.Getenv("BIGFOOT_TEST_SLH_OFFLINE_CHILD"); folder != "" {
 		testSLHOfflineCLIChild(t, folder)
 		return
 	}

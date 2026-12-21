@@ -16,7 +16,7 @@
 		"provisioners": [
 			{
 				"type": "jwk",
-				"name": "mariano@smallstep.com",
+				"name": "mariano@example.invalid",
 				"key": {
 					"use": "sig",
 					"kty": "EC",
@@ -30,7 +30,7 @@
 			},
 			{
 				"type": "jwk",
-				"name": "mike@smallstep.com",
+				"name": "mike@example.invalid",
 				"key": {
 					"use": "sig",
 					"kty": "EC",

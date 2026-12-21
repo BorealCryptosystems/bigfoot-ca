@@ -47,19 +47,19 @@ type processInput struct {
 	MirrorSeed  []byte
 }
 
-// TestM03ServiceProcess is invoked only in a child test binary. It runs the
+// TestTransportServiceProcess is invoked only in a child test binary. It runs the
 // actual guard or mirror handler and bbolt store in a separate OS process.
-func TestM03ServiceProcess(t *testing.T) {
-	if os.Getenv("BIGFOOT_M03_TEST_CHILD") != "1" {
+func TestTransportServiceProcess(t *testing.T) {
+	if os.Getenv("BIGFOOT_TEST_MTC_TRANSPORT_CHILD") != "1" {
 		return
 	}
-	if err := serveM03Process(); err != nil {
+	if err := serveTransportProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 }
 
-func serveM03Process() error {
+func serveTransportProcess() error {
 	var input processInput
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
 		return err
@@ -145,7 +145,7 @@ type runningService struct {
 	url    string
 }
 
-func startM03Service(t *testing.T, input processInput) *runningService {
+func startTransportService(t *testing.T, input processInput) *runningService {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -155,8 +155,8 @@ func startM03Service(t *testing.T, input processInput) *runningService {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "-test.run=^TestM03ServiceProcess$")
-	cmd.Env = append(os.Environ(), "BIGFOOT_M03_TEST_CHILD=1")
+	cmd := exec.Command(binary, "-test.run=^TestTransportServiceProcess$")
+	cmd.Env = append(os.Environ(), "BIGFOOT_TEST_MTC_TRANSPORT_CHILD=1")
 	cmd.Stdin = bytes.NewReader(data)
 	stderr := new(bytes.Buffer)
 	cmd.Stderr = stderr
@@ -229,7 +229,7 @@ func TestWorkerAcrossIndependentProcessesAndMirrorRestart(t *testing.T) {
 	}
 	guardInput := base
 	guardInput.Role = "guard"
-	guardService := startM03Service(t, guardInput)
+	guardService := startTransportService(t, guardInput)
 	defer func() {
 		if guardService.cmd != nil {
 			guardService.stop(t)
@@ -247,8 +247,8 @@ func TestWorkerAcrossIndependentProcessesAndMirrorRestart(t *testing.T) {
 		5*time.Second)
 	defer cancelLock()
 	secondGuard := exec.CommandContext(lockContext, binary,
-		"-test.run=^TestM03ServiceProcess$")
-	secondGuard.Env = append(os.Environ(), "BIGFOOT_M03_TEST_CHILD=1")
+		"-test.run=^TestTransportServiceProcess$")
+	secondGuard.Env = append(os.Environ(), "BIGFOOT_TEST_MTC_TRANSPORT_CHILD=1")
 	secondGuard.Stdin = bytes.NewReader(lockedPayload)
 	startLocked := time.Now()
 	lockedOutput, err := secondGuard.CombinedOutput()
@@ -260,7 +260,7 @@ func TestWorkerAcrossIndependentProcessesAndMirrorRestart(t *testing.T) {
 	}
 	mirrorInput := base
 	mirrorInput.Role = "mirror"
-	mirrorService := startM03Service(t, mirrorInput)
+	mirrorService := startTransportService(t, mirrorInput)
 	defer func() {
 		if mirrorService.cmd != nil {
 			mirrorService.stop(t)
@@ -318,7 +318,7 @@ func TestWorkerAcrossIndependentProcessesAndMirrorRestart(t *testing.T) {
 		t.Fatalf("first checkpoint: %v, %v", progressed, stepErr)
 	}
 	mirrorService.stop(t)
-	mirrorService = startM03Service(t, mirrorInput)
+	mirrorService = startTransportService(t, mirrorInput)
 	mirrorClient.RPC = client(mirrorService.url, mirrorCert)
 	w, err = worker.New(journal, view, guardClient, mirrorClient,
 		caSigner.Public(), mirrorPublic, 3)

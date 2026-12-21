@@ -16,9 +16,9 @@ import (
 // This test requires a real isolated PostgreSQL database shared by two
 // independent proof database handles.
 func TestPostgreSQLSLHProofHandleTwoInstances(t *testing.T) {
-	dsn := os.Getenv("BIGFOOT_S02_POSTGRES_DSN")
+	dsn := os.Getenv("BIGFOOT_TEST_SLH_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("BIGFOOT_S02_POSTGRES_DSN is absent")
+		t.Skip("BIGFOOT_TEST_SLH_POSTGRES_DSN is absent")
 	}
 	open := func() *DB {
 		t.Helper()
@@ -29,7 +29,7 @@ func TestPostgreSQLSLHProofHandleTwoInstances(t *testing.T) {
 		store := value.(*DB)
 		if _, err := store.EnablePostgreSQLSLHProofCertificateIndex(dsn, ""); err != nil {
 			_ = store.Shutdown()
-			t.Fatalf("enabling PostgreSQL S02 index failed: %v", err)
+			t.Fatalf("enabling PostgreSQL SLH-DSA index failed: %v", err)
 		}
 		if err := store.EnableSLHProofHandles(); err != nil {
 			_ = store.Shutdown()

@@ -143,7 +143,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorityID := "s02-cli-" + base64.RawURLEncoding.EncodeToString(secret[:12])
+	authorityID := "slh-cli-" + base64.RawURLEncoding.EncodeToString(secret[:12])
 	cfg := &config.Config{
 		Root: []string{issuerPath}, IntermediateCert: issuerPath,
 		IntermediateKey: issuerKeyPath, Address: "127.0.0.1:0",
@@ -243,7 +243,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	tokenNow := time.Now().UTC()
 	claims := jose.Claims{
-		ID: "s02-cli-sign", Issuer: "test", Subject: "test.smallstep.com",
+		ID: "slh-cli-sign", Issuer: "test", Subject: "test.example.invalid",
 		Audience:  []string{loaded.GetAudiences().Sign[0]},
 		IssuedAt:  jose.NewNumericDate(tokenNow),
 		NotBefore: jose.NewNumericDate(tokenNow.Add(-time.Second)),
@@ -293,12 +293,12 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(encoded, &rejected)
-		t.Fatalf("S02 fixture issuance: HTTP %d, message %q, read %v, close %v",
+		t.Fatalf("SLH-DSA fixture issuance: HTTP %d, message %q, read %v, close %v",
 			response.StatusCode, rejected.Message, readErr, closeErr)
 	}
 	var issued api.SignResponse
 	if err := json.Unmarshal(encoded, &issued); err != nil || issued.ServerPEM.Raw == nil {
-		t.Fatalf("S02 fixture certificate: %v", err)
+		t.Fatalf("SLH-DSA fixture certificate: %v", err)
 	}
 	if slhProofV1SelfSignedAnchor(issued.ServerPEM.Raw, 1<<20) {
 		t.Fatal("issued leaf was mistaken for a self-signed X5C anchor")
@@ -341,7 +341,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	signedPath := filepath.Join(folder, "x5c-signed.crt")
-	signSet := flag.NewFlagSet("s02-cli-sign", flag.ContinueOnError)
+	signSet := flag.NewFlagSet("slh-cli-sign", flag.ContinueOnError)
 	signSet.String("x5c-cert", "", "")
 	signSet.String("x5c-key", "", "")
 	signSet.Var(new(cli.StringSlice), "x5c-chain", "")
@@ -367,7 +367,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	if err := signCertificateAction(cli.NewContext(cli.NewApp(), signSet, nil)); err != nil {
-		t.Fatalf("CLI S02 X5C Sign with real CA: %v", err)
+		t.Fatalf("CLI SLH-DSA X5C Sign with real CA: %v", err)
 	}
 	signedPEM, err := os.ReadFile(signedPath)
 	if err != nil {
@@ -375,7 +375,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	signedBlock, _ := pem.Decode(signedPEM)
 	if signedBlock == nil {
-		t.Fatal("CLI S02 X5C Sign wrote no certificate")
+		t.Fatal("CLI SLH-DSA X5C Sign wrote no certificate")
 	}
 	signedLeaf, err := x509.ParseCertificate(signedBlock.Bytes)
 	signSPKI, spkiErr := slhdsa.MarshalSPKI(signKey.PublicKey())
@@ -384,7 +384,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	if err != nil || !bytes.Equal(signedLeaf.RawSubjectPublicKeyInfo,
 		signSPKI) {
-		t.Fatalf("CLI S02 X5C Sign returned the wrong key: %v", err)
+		t.Fatalf("CLI SLH-DSA X5C Sign returned the wrong key: %v", err)
 	}
 	if err := os.Remove(signedPath); err != nil {
 		t.Fatal(err)
@@ -393,10 +393,10 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	if err := signCertificateAction(cli.NewContext(cli.NewApp(), signSet, nil)); err != nil {
-		t.Fatalf("CLI S02 X5C Sign by thumbprint: %v", err)
+		t.Fatalf("CLI SLH-DSA X5C Sign by thumbprint: %v", err)
 	}
 	if _, err := os.Stat(signedPath); err != nil {
-		t.Fatalf("CLI S02 X5C Sign by thumbprint wrote no certificate: %v", err)
+		t.Fatalf("CLI SLH-DSA X5C Sign by thumbprint wrote no certificate: %v", err)
 	}
 	if err := os.Remove(signedPath); err != nil {
 		t.Fatal(err)
@@ -405,13 +405,13 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	if err := signCertificateAction(cli.NewContext(cli.NewApp(), signSet, nil)); err == nil {
-		t.Fatal("CLI S02 X5C Sign accepted the wrong provisioner ID")
+		t.Fatal("CLI SLH-DSA X5C Sign accepted the wrong provisioner ID")
 	}
 	if _, err := os.Stat(signedPath); !os.IsNotExist(err) {
 		t.Fatalf("wrong-provisioner refusal wrote an output: %v", err)
 	}
 	renewedPath := filepath.Join(folder, "renewed.crt")
-	set := flag.NewFlagSet("s02-cli-renew", flag.ContinueOnError)
+	set := flag.NewFlagSet("slh-cli-renew", flag.ContinueOnError)
 	set.String("password-file", "", "")
 	set.String("ca-url", "", "")
 	set.String("root", "", "")
@@ -434,7 +434,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	ctx := cli.NewContext(cli.NewApp(), set, nil)
 	if err := slhRenewOnce(ctx, certPath, keyPath, 1<<20, func() error { return nil }); err != nil {
-		t.Fatalf("CLI S02 renewal with real CA: %v", err)
+		t.Fatalf("CLI SLH-DSA renewal with real CA: %v", err)
 	}
 	renewedPEM, err := os.ReadFile(renewedPath)
 	if err != nil {
@@ -442,7 +442,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	block, _ := pem.Decode(renewedPEM)
 	if block == nil || bytes.Equal(block.Bytes, issued.ServerPEM.Raw) {
-		t.Fatal("CLI S02 renewal did not produce a new certificate")
+		t.Fatal("CLI SLH-DSA renewal did not produce a new certificate")
 	}
 	checkPath := func(leafDER []byte) {
 		t.Helper()
@@ -473,7 +473,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	if err := slhRenewOnce(ctx, certPath, keyPath, 1<<20,
 		func() error { return nil }); err == nil {
-		t.Fatal("CLI S02 renewal accepted a foreign logical authority")
+		t.Fatal("CLI SLH-DSA renewal accepted a foreign logical authority")
 	}
 	if _, err := os.Stat(wrongAuthorityOutput); !os.IsNotExist(err) {
 		t.Fatalf("foreign-authority refusal wrote an output: %v", err)
@@ -490,14 +490,14 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	if err := slhRenewOnce(ctx, certPath, keyPath, 1<<20,
 		func() error { return nil }); err == nil {
-		t.Fatal("CLI S02 renewal accepted an oversized response")
+		t.Fatal("CLI SLH-DSA renewal accepted an oversized response")
 	}
 	if _, err := os.Stat(shortResponseOutput); !os.IsNotExist(err) {
 		t.Fatalf("oversized-response refusal wrote an output: %v", err)
 	}
 	newCertPath := filepath.Join(folder, "rekeyed.crt")
 	newKeyPath := filepath.Join(folder, "rekeyed.key")
-	rekeySet := flag.NewFlagSet("s02-cli-rekey", flag.ContinueOnError)
+	rekeySet := flag.NewFlagSet("slh-cli-rekey", flag.ContinueOnError)
 	rekeySet.String("password-file", "", "")
 	rekeySet.String("ca-url", "", "")
 	rekeySet.String("root", "", "")
@@ -524,7 +524,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	rekeyContext := cli.NewContext(cli.NewApp(), rekeySet, nil)
 	if err := slhRekeyOnce(rekeyContext, certPath, keyPath, 1<<20,
 		func() error { return nil }); err != nil {
-		t.Fatalf("CLI S02 rekey with real CA: %v", err)
+		t.Fatalf("CLI SLH-DSA rekey with real CA: %v", err)
 	}
 	rekeyedPEM, err := os.ReadFile(newCertPath)
 	if err != nil {
@@ -532,18 +532,18 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	rekeyedBlock, _ := pem.Decode(rekeyedPEM)
 	if rekeyedBlock == nil || bytes.Equal(rekeyedBlock.Bytes, issued.ServerPEM.Raw) {
-		t.Fatal("CLI S02 rekey did not produce a new certificate")
+		t.Fatal("CLI SLH-DSA rekey did not produce a new certificate")
 	}
 	rekeyed, err := x509.ParseCertificate(rekeyedBlock.Bytes)
 	if err != nil || bytes.Equal(rekeyed.RawSubjectPublicKeyInfo,
 		parsed.RawSubjectPublicKeyInfo) {
-		t.Fatalf("CLI S02 rekey did not change the subject key: %v", err)
+		t.Fatalf("CLI SLH-DSA rekey did not change the subject key: %v", err)
 	}
 	checkPath(rekeyedBlock.Bytes)
 	if _, err := os.Stat(newKeyPath); err != nil {
-		t.Fatalf("CLI S02 rekey did not write the new key: %v", err)
+		t.Fatalf("CLI SLH-DSA rekey did not write the new key: %v", err)
 	}
-	revokeSet := flag.NewFlagSet("s02-cli-revoke", flag.ContinueOnError)
+	revokeSet := flag.NewFlagSet("slh-cli-revoke", flag.ContinueOnError)
 	revokeSet.String("cert", "", "")
 	revokeSet.String("key", "", "")
 	revokeSet.String("password-file", "", "")
@@ -572,15 +572,15 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 		t.Fatal(err)
 	}
 	if err := revokeCertificateAction(revokeContext); err == nil {
-		t.Fatal("CLI S02 X5C Revoke accepted a foreign logical authority")
+		t.Fatal("CLI SLH-DSA X5C Revoke accepted a foreign logical authority")
 	}
 	if err := revokeContext.Set("authority-id", authorityID); err != nil {
 		t.Fatal(err)
 	}
 	if err := revokeCertificateAction(revokeContext); err != nil {
-		t.Fatalf("CLI S02 X5C Revoke with real CA: %v", err)
+		t.Fatalf("CLI SLH-DSA X5C Revoke with real CA: %v", err)
 	}
 	if err := revokeCertificateAction(revokeContext); err == nil {
-		t.Fatal("CLI S02 X5C Revoke accepted a repeated revocation")
+		t.Fatal("CLI SLH-DSA X5C Revoke accepted a repeated revocation")
 	}
 }
