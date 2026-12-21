@@ -64,3 +64,11 @@ jobs:
         run: ./ci/test-sbom-package.sh
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"
+      - name: Preserve qualification results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qualification-${{ matrix.os }}-${{ matrix.profile }}
+          path: ${{ runner.temp }}/bigfoot-ca-ci/
+          if-no-files-found: warn
+          retention-days: 7
