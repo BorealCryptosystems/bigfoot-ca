@@ -4,10 +4,8 @@
 
 Revision 1. This model covers the test boundary between a compiled PKCS #11
 provider, an initialized token-backed manager, and the key-profile binding.
-It complements `crypto/capability/THREAT_MODEL.md` as committed in
-`1654ced86d7d685fe15c14caad833978f4acbe78` and
-`crypto/kms/pkcs11/SOFTHSM_THREAT_MODEL.md` as committed in
-`d25a74af13b2b518ccff3430ad401154c87ba026`.
+It complements `crypto/capability/THREAT_MODEL.md` and
+`crypto/kms/pkcs11/SOFTHSM_THREAT_MODEL.md`.
 
 The method is OWASP trust-boundary analysis and STRIDE. Protected assets are
 the requested signature profile, key identity, provider identity, private key,
@@ -27,7 +25,7 @@ does not imply an initialized manager or a supported token mechanism.
 | A platform fixture masks a real defect (D/R) | Attribute Unix permission and network-service tests to a native filesystem and an explicit external-service condition. | Repeat failures on Linux-native storage; record external-test skips rather than a fictitious pass. |
 
 These unit assertions do not qualify a token. No runtime algorithm, mechanism,
-provider fallback, public API, or cryptographic invariant is changed by a
-fixture correction. The residual risk of a malicious or unavailable native
+provider fallback, public API, or cryptographic invariant is changed by these
+tests. The residual risk of a malicious or unavailable native
 module remains subject to the real-token tests and operator-controlled module
 path in the SoftHSM model; this document does not accept that risk.
