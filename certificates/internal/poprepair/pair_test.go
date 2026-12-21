@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/smallstep/nosql"
 )
 
@@ -19,6 +20,7 @@ func TestCopyOpenedPair(t *testing.T) {
 			}
 			t.Run(driver+"/"+name, func(t *testing.T) {
 				root := t.TempDir()
+				maintenancetest.PrivateDirectory(t, root)
 				acmePath := filepath.Join(root, "acme.db")
 				authorityPath := filepath.Join(root, "authority.db")
 				var options []nosql.Option
@@ -75,6 +77,7 @@ func TestCopyOpenedPair(t *testing.T) {
 
 func TestCopyOpenedPairRejectsMismatchedIdentity(t *testing.T) {
 	root := t.TempDir()
+	maintenancetest.PrivateDirectory(t, root)
 	path := filepath.Join(root, "source.db")
 	store, err := nosql.New("bbolt", path)
 	if err != nil {

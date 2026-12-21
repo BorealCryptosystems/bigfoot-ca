@@ -20,7 +20,9 @@ import (
 // owner-only configuration path. The real storage engine is used throughout.
 func EmptyClassicV3(t *testing.T) (string, string) {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "authority.db")
+	dbDir := t.TempDir()
+	PrivateDirectory(t, dbDir)
+	dbPath := filepath.Join(dbDir, "authority.db")
 	dbConfig := &db.Config{Type: "bbolt", DataSource: dbPath}
 	store, err := db.OpenForRole(dbConfig)
 	if err != nil {

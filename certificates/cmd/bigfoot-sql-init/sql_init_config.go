@@ -8,40 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
 
 const maxInitDBConfigBytes = 1 << 20
 
 func readInitDBConfig(path string) (db.Config, error) {
 	var empty db.Config
-	if !filepath.IsAbs(path) {
-		return empty, errors.New("initialization DB configuration path must be absolute")
-	}
-	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() ||
-		before.Size() > maxInitDBConfigBytes {
-		return empty, errors.New("initialization DB configuration must be a bounded regular file")
-	}
-	f, err := os.Open(path)
+	data, err := maintenancecli.ReadOwnerOnlyFile(path, maxInitDBConfigBytes)
 	if err != nil {
-		return empty, errors.New("cannot open initialization DB configuration")
-	}
-	info, statErr := f.Stat()
-	if statErr != nil || !info.Mode().IsRegular() ||
-		!os.SameFile(before, info) ||
-		runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return empty, errors.Join(errors.New("initialization DB configuration must be owner-only"), f.Close())
-	}
-	data, readErr := io.ReadAll(io.LimitReader(f, maxInitDBConfigBytes+1))
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil || len(data) > maxInitDBConfigBytes {
-		return empty, errors.New("cannot read bounded initialization DB configuration")
+		return empty, errors.New("cannot read private initialization DB configuration")
 	}
 	return decodeInitDBConfig(data)
 }

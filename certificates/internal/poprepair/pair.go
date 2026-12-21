@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 	"github.com/smallstep/nosql"
 )
 
@@ -56,6 +57,10 @@ func CopyOpenedPair(acmeStore, authorityStore nosql.DB,
 		within(destination, authorityPath) {
 		return nil, errors.New("backup directory overlaps a database")
 	}
+	parent, err := maintenancecli.PrivateOutputParent(destination)
+	if err != nil {
+		return nil, errors.New("backup parent is not private")
+	}
 	if _, err := os.Lstat(destination); err == nil {
 		return nil, errors.New("backup directory already exists")
 	} else if !os.IsNotExist(err) {
@@ -63,6 +68,11 @@ func CopyOpenedPair(acmeStore, authorityStore nosql.DB,
 	}
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return nil, err
+	}
+	created, err := maintenancecli.PrivateDirectory(destination)
+	if err != nil ||
+		!maintenancecli.SamePrivateOutputParent(destination, parent) {
+		return nil, errors.New("backup directory is not private or stable")
 	}
 	acmeBackup, err := CopyStableDatabase(acmePath,
 		filepath.Join(destination, "acme.db"))
@@ -119,6 +129,11 @@ func CopyOpenedPair(acmeStore, authorityStore nosql.DB,
 			return nil, err
 		}
 		backup.Files = final
+	}
+	final, err := maintenancecli.PrivateDirectory(destination)
+	if err != nil || !os.SameFile(created, final) ||
+		!maintenancecli.SamePrivateOutputParent(destination, parent) {
+		return nil, errors.New("backup directory changed during verification")
 	}
 	return &Pair{ACME: acmeBackup, Authority: authorityBackup}, nil
 }

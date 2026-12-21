@@ -4,10 +4,15 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 )
 
 func TestParseOptions(t *testing.T) {
@@ -32,11 +37,57 @@ func TestParseOptions(t *testing.T) {
 	}
 }
 
+func TestPoPRepairRejectsSharedCAConfigBeforeBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ca.json")
+	if err := os.WriteFile(path, []byte(`{"password":"SYNTHETIC-SECRET"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	maintenancetest.PrivateFile(t, path)
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, path)
+	} else if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dir, "backup")
+	err := run(context.Background(), []string{
+		"--config", path, "--order", "order-1", "--backup", backup,
+		"--report", filepath.Join(dir, "report.jsonl"), "--operator", "operator",
+	}, bytes.NewBuffer(nil), io.Discard)
+	if err == nil || err.Error() != "cannot load private CA configuration" {
+		t.Fatalf("shared CA configuration accepted or leaked: %v", err)
+	}
+	if _, err := os.Lstat(backup); !os.IsNotExist(err) {
+		t.Fatalf("backup created before CA config refusal: %v", err)
+	}
+}
+
+func TestPoPRepairStoreRequiresPrivateParent(t *testing.T) {
+	dir := t.TempDir()
+	maintenancetest.PrivateDirectory(t, dir)
+	path := filepath.Join(dir, "authority.db")
+	if err := os.WriteFile(path, []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkLocalPoPStorePath(path); err != nil {
+		t.Fatalf("private store rejected: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, dir)
+	} else if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkLocalPoPStorePath(path); err == nil {
+		t.Fatal("store under shared parent accepted")
+	}
+}
+
 func TestReadPasswordRequiresPrivateRegularFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "password")
 	if err := os.WriteFile(path, []byte("secret\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	maintenancetest.PrivateFile(t, path)
 	password, err := readPassword(path)
 	if err != nil || string(password) != "secret" {
 		t.Fatalf("private password file rejected: %v", err)
@@ -45,15 +96,31 @@ func TestReadPasswordRequiresPrivateRegularFile(t *testing.T) {
 	if string(password) != "\x00\x00\x00\x00\x00\x00" {
 		t.Fatal("controlled password bytes were not cleared")
 	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(path, 0644); err != nil {
-			t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, path)
+	} else if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPassword(path); err == nil {
+		t.Fatal("shared password file accepted")
+	}
+	if runtime.GOOS == "windows" {
+		maintenancetest.PrivateFile(t, path)
+	} else if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "linked-password")
+	if err := os.Symlink(path, link); err == nil {
+		if _, err := readPassword(link); err == nil {
+			t.Fatal("linked password file accepted")
 		}
-		if _, err := readPassword(path); err == nil {
-			t.Fatal("world-readable password file accepted")
-		}
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
 	}
 	if _, err := readPassword(filepath.Dir(path)); err == nil {
 		t.Fatal("directory accepted as password file")
+	}
+	if _, err := readPassword("password"); err == nil {
+		t.Fatal("relative password path accepted")
 	}
 }

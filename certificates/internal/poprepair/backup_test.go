@@ -6,8 +6,10 @@ package poprepair
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/smallstep/nosql"
 )
 
@@ -19,6 +21,7 @@ func TestCopyStableDatabase(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
+			maintenancetest.PrivateDirectory(t, root)
 			source := filepath.Join(root, "source")
 			entry := source
 			if directory {
@@ -58,6 +61,7 @@ func TestCopyStableDatabaseReopensRealStore(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			root := t.TempDir()
+			maintenancetest.PrivateDirectory(t, root)
 			source := filepath.Join(root, "live.db")
 			var options []nosql.Option
 			if driver != "bbolt" {
@@ -95,6 +99,7 @@ func TestCopyStableDatabaseReopensRealStore(t *testing.T) {
 
 func TestCopyStableDatabaseRejectsSymlink(t *testing.T) {
 	root := t.TempDir()
+	maintenancetest.PrivateDirectory(t, root)
 	source := filepath.Join(root, "source")
 	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)
@@ -109,5 +114,50 @@ func TestCopyStableDatabaseRejectsSymlink(t *testing.T) {
 	if _, err := CopyStableDatabase(source,
 		filepath.Join(root, "backup")); err == nil {
 		t.Fatal("symlink in database was followed")
+	}
+}
+
+func TestCopyStableDatabaseRequiresPrivateParent(t *testing.T) {
+	root := t.TempDir()
+	maintenancetest.PrivateDirectory(t, root)
+	source := filepath.Join(root, "source")
+	if err := os.WriteFile(source, []byte("synthetic database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	public := filepath.Join(root, "public")
+	if err := os.Mkdir(public, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, public)
+	} else if err := os.Chmod(public, 0755); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(public, "backup")
+	if _, err := CopyStableDatabase(source, destination); err == nil {
+		t.Fatal("public backup parent accepted")
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		t.Fatalf("backup created under public parent: %v", err)
+	}
+	privateDestination := t.TempDir()
+	maintenancetest.PrivateDirectory(t, privateDestination)
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, root)
+	} else if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyStableDatabase(source,
+		filepath.Join(privateDestination, "backup")); err == nil {
+		t.Fatal("database under public source parent accepted")
+	}
+	link := filepath.Join(root, "linked-parent")
+	if err := os.Symlink(root, link); err == nil {
+		if _, err := CopyStableDatabase(source,
+			filepath.Join(link, "backup")); err == nil {
+			t.Fatal("linked backup parent accepted")
+		}
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
 	}
 }

@@ -47,9 +47,16 @@ Provision the PostgreSQL database and schema or MySQL database before running
 `bigfoot-sql-init`. Use a separate initialization principal with schema creation
 rights; keep its credentials in an absolute, regular, owner-only JSON file
 containing `type`, `dataSource`, `database` and optional `maxOpenConns` and
-`sqlOperationTimeout`. On Windows, restrict the file ACL before use. The CA
-configuration retains the less privileged runtime principal. The two files
-must name the same SQL type and database. Do not put passwords in arguments.
+`sqlOperationTimeout`. The CA configuration must meet the same file rule.
+Neither path may contain a symlink or Windows reparse point. On Linux each
+opened file must belong to the effective user and grant no group or other
+permissions. On Windows its owner must be the current user and its DACL may
+grant access only to that user, LocalSystem and Administrators. Relative file
+arguments previously accepted for the CA configuration are now refused;
+use absolute paths while keeping relative references inside `ca.json` rooted
+at that file. The CA configuration retains the less privileged runtime
+principal. The two files must name the same SQL type and database. Do not put
+passwords in arguments.
 The tool limits the initialization file to 1 MiB and refuses duplicate or
 unknown fields. In the CA configuration, `authority.authorityId` is a required
 canonical, nonzero UUID for a classic SQL authority, including PQC; the MTC

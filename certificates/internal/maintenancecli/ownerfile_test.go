@@ -106,3 +106,38 @@ func TestLoadOwnerOnlyCAConfigHidesInput(t *testing.T) {
 		t.Fatalf("configuration error leaked input or path: %v", err)
 	}
 }
+
+func TestPrivateOutputParentRejectsSharedAndLinkedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	maintenancetest.PrivateDirectory(t, dir)
+	path := filepath.Join(dir, "backup")
+	before, err := PrivateOutputParent(path)
+	if err != nil || !SamePrivateOutputParent(path, before) {
+		info, statErr := os.Lstat(dir)
+		t.Fatalf("private output parent rejected: %v; path=%q info=%v stat=%v", err, dir, info, statErr)
+	}
+	if _, err := PrivateOutputParent("backup"); err == nil {
+		t.Fatal("relative output accepted")
+	}
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, dir)
+	} else if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrivateOutputParent(path); err == nil {
+		t.Fatal("shared output parent accepted")
+	}
+	if runtime.GOOS == "windows" {
+		maintenancetest.PrivateDirectory(t, dir)
+	} else if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(dir, linked); err == nil {
+		if _, err := PrivateOutputParent(filepath.Join(linked, "backup")); err == nil {
+			t.Fatal("linked output parent accepted")
+		}
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+}

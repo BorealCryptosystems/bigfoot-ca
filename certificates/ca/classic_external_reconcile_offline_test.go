@@ -13,10 +13,13 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 )
 
 func TestExternalReconcileLocalStorePathGuard(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "authority.db")
+	dir := t.TempDir()
+	maintenancetest.PrivateDirectory(t, dir)
+	dbPath := filepath.Join(dir, "authority.db")
 	store, err := db.OpenForRole(&db.Config{Type: "bbolt", DataSource: dbPath})
 	if err != nil {
 		t.Fatal(err)
@@ -33,6 +36,19 @@ func TestExternalReconcileLocalStorePathGuard(t *testing.T) {
 	if err != nil || !sameLocalAuthorityPath(dbPath, before) {
 		t.Fatalf("real store path identity was lost: %v", err)
 	}
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, dir)
+	} else if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkLocalSLHIndexStorePath(dbPath); err == nil {
+		t.Fatal("authority store under shared parent accepted")
+	}
+	if runtime.GOOS == "windows" {
+		maintenancetest.PrivateDirectory(t, dir)
+	} else if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(dbPath, dbPath+".old"); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +64,9 @@ func TestExternalReconcileLocalStorePathGuard(t *testing.T) {
 		t.Fatalf("relative datastore path accepted: %v", err)
 	}
 	if runtime.GOOS != "windows" {
-		link := filepath.Join(t.TempDir(), "linked.db")
+		linkDir := t.TempDir()
+		maintenancetest.PrivateDirectory(t, linkDir)
+		link := filepath.Join(linkDir, "linked.db")
 		if err := os.Symlink(dbPath+".old", link); err != nil {
 			t.Fatal(err)
 		}

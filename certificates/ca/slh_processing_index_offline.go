@@ -16,6 +16,7 @@ import (
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
 
 // V3IndexSQLMaintenance identifies an offline SQL maintenance connection and
@@ -130,6 +131,9 @@ func auditV3IndexOffline(ctx context.Context, cfg *config.Config,
 func checkLocalSLHIndexStorePath(path string) (os.FileInfo, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("local authority path must be absolute")
+	}
+	if _, err := maintenancecli.PrivateOutputParent(path); err != nil {
+		return nil, errors.New("local authority parent must be private")
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil || runtime.GOOS == "windows" &&

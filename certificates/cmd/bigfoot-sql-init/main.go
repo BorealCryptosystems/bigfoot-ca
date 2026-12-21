@@ -20,7 +20,6 @@ import (
 	"unicode"
 
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
@@ -210,7 +209,7 @@ func runWithOutput(ctx context.Context, args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadConfiguration(options.configPath)
+	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(options.configPath)
 	if err != nil {
 		return errors.New("cannot load CA configuration")
 	}

@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 )
 
 // FileDigest names one file relative to a database root. The hash is over
@@ -53,6 +55,14 @@ func CopyStableDatabase(source, destination string) (*Backup, error) {
 		within(destination, source) {
 		return nil, errors.New("database backup paths overlap")
 	}
+	sourceParent, err := maintenancecli.PrivateOutputParent(source)
+	if err != nil {
+		return nil, errors.New("database source parent is not private")
+	}
+	parent, err := maintenancecli.PrivateOutputParent(destination)
+	if err != nil {
+		return nil, errors.New("database backup parent is not private")
+	}
 	if _, err := os.Lstat(destination); err == nil {
 		return nil, errors.New("database backup destination already exists")
 	} else if !os.IsNotExist(err) {
@@ -64,6 +74,12 @@ func CopyStableDatabase(source, destination string) (*Backup, error) {
 	}
 	if err := copyInventory(source, destination, first); err != nil {
 		return nil, err
+	}
+	if !maintenancecli.SamePrivateOutputParent(destination, parent) {
+		return nil, errors.New("database backup parent changed")
+	}
+	if !maintenancecli.SamePrivateOutputParent(source, sourceParent) {
+		return nil, errors.New("database source parent changed")
 	}
 	second, err := inventory(source)
 	if err != nil {
@@ -78,6 +94,10 @@ func CopyStableDatabase(source, destination string) (*Backup, error) {
 	}
 	if !slices.Equal(first, copied) {
 		return nil, errors.New("database backup differs from its source")
+	}
+	if !maintenancecli.SamePrivateOutputParent(source, sourceParent) ||
+		!maintenancecli.SamePrivateOutputParent(destination, parent) {
+		return nil, errors.New("database path changed during backup verification")
 	}
 	return &Backup{
 		Source: source, Destination: destination,
@@ -191,6 +211,9 @@ func copyInventory(source, destination string, files []FileDigest) error {
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return err
 	}
+	if _, err := maintenancecli.PrivateDirectory(destination); err != nil {
+		return errors.New("database backup directory is not private")
+	}
 	for _, entry := range files {
 		from := filepath.Join(source, entry.Path)
 		to := filepath.Join(destination, entry.Path)
@@ -222,6 +245,10 @@ func copyFile(source, destination string, expected FileDigest) error {
 		0600)
 	if err != nil {
 		return err
+	}
+	if !maintenancecli.PrivateOpenFile(to) {
+		_ = to.Close()
+		return errors.New("database backup file is not private")
 	}
 	hasher := sha256.New()
 	size, copyErr := io.Copy(io.MultiWriter(to, hasher), from)

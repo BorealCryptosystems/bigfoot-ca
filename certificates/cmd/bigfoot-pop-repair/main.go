@@ -18,14 +18,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"golang.org/x/term"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	cas "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	_ "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -94,9 +92,16 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadConfiguration(o.configPath)
+	cfg, err := maintenancecli.LoadOwnerOnlyCAConfig(o.configPath)
 	if err != nil {
-		return err
+		return errors.New("cannot load private CA configuration")
+	}
+	if _, err := maintenancecli.PrivateOutputParent(o.backupPath); err != nil {
+		return errors.New("backup destination parent is not private")
+	}
+	reportParent, err := maintenancecli.PrivateOutputParent(o.reportPath)
+	if err != nil {
+		return errors.New("report destination parent is not private")
 	}
 	if cfg.ACMEPoP == nil || cfg.ACMEPoP.Validate() != nil || cfg.DB == nil ||
 		!cfg.AuthorityConfig.Options.Is(cas.SoftCAS) ||
@@ -116,9 +121,9 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	if err != nil {
 		return err
 	}
-	info, err := os.Lstat(dbPath)
-	if err != nil || !info.Mode().IsRegular() && !info.IsDir() {
-		return errors.New("CA database path is absent or is not a regular local store")
+	dbParent, err := checkLocalPoPStorePath(dbPath)
+	if err != nil {
+		return err
 	}
 	var storeOptions []nosql.Option
 	if cfg.DB.Type != "bbolt" {
@@ -130,6 +135,9 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 		return err
 	}
 	defer store.Close()
+	if !maintenancecli.SamePrivateOutputParent(dbPath, dbParent) {
+		return errors.New("CA database parent changed during open")
+	}
 	authorityStore := &authoritydb.DB{DB: store}
 	session, err := poprepair.Start(store, store, authorityStore,
 		cfg.DB.Type, dbPath, dbPath, o.backupPath,
@@ -160,6 +168,10 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 		return err
 	}
 	defer report.Close()
+	if !maintenancecli.PrivateOpenFile(report) ||
+		!maintenancecli.SamePrivateOutputParent(o.reportPath, reportParent) {
+		return errors.New("intervention report is not private")
+	}
 	write := func(result string) error {
 		entry := struct {
 			Time      time.Time `json:"time"`
@@ -214,25 +226,32 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	return nil
 }
 
+func checkLocalPoPStorePath(path string) (os.FileInfo, error) {
+	parent, err := maintenancecli.PrivateOutputParent(path)
+	if err != nil {
+		return nil, errors.New("CA database parent is not private")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() && !info.IsDir() {
+		return nil, errors.New("CA database path is absent or is not a regular local store")
+	}
+	return parent, nil
+}
+
 func readPassword(path string) ([]byte, error) {
 	if path == "" {
 		return nil, nil
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() ||
-		runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("password file is absent or has unsafe permissions")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 4097))
-	if err != nil || len(data) == 0 || len(data) > 4096 {
+	data, err := maintenancecli.ReadOwnerOnlyFile(path, 4096)
+	if err != nil || len(data) == 0 {
 		return nil, errors.New("password file is empty, oversized or unreadable")
 	}
-	return bytes.TrimSpace(data), nil
+	password := bytes.Clone(bytes.TrimSpace(data))
+	clear(data)
+	if len(password) == 0 {
+		return nil, errors.New("password file is empty, oversized or unreadable")
+	}
+	return password, nil
 }
 
 func clear(data []byte) {

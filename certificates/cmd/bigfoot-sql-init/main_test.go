@@ -3,7 +3,17 @@
 
 package main
 
-import "testing"
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
+)
 
 func TestParseInitOptionsSeparatesInspectionAndInitialization(t *testing.T) {
 	if _, err := parseInitOptions([]string{"--config", "ca.json"}); err == nil {
@@ -28,5 +38,26 @@ func TestParseInitOptionsSeparatesInspectionAndInitialization(t *testing.T) {
 		"--offline-confirmed",
 	}); err == nil {
 		t.Fatal("SQL initialization accepted missing principal and target binding")
+	}
+}
+
+func TestSQLInitializerRejectsSharedCAConfigBeforeDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ca.json")
+	if err := os.WriteFile(path, []byte(`{"password":"SYNTHETIC-SECRET"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	maintenancetest.PrivateFile(t, path)
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, path)
+	} else if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := runWithOutput(context.Background(), []string{
+		"--config", path, "--init-db-config", filepath.Join(t.TempDir(), "missing.json"),
+		"--inspect-target",
+	}, io.Discard)
+	if err == nil || err.Error() != "cannot load CA configuration" ||
+		strings.Contains(err.Error(), "SYNTHETIC-SECRET") {
+		t.Fatalf("shared CA configuration accepted or leaked: %v", err)
 	}
 }

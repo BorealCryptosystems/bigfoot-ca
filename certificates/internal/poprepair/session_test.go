@@ -11,6 +11,7 @@ import (
 
 	acmenosql "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/smallstep/nosql"
 )
 
@@ -18,6 +19,7 @@ func TestStartRequiresVerifiedBackupAndExistingCapacity(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			root := t.TempDir()
+			maintenancetest.PrivateDirectory(t, root)
 			path := filepath.Join(root, "ca.db")
 			var options []nosql.Option
 			if driver != "bbolt" {

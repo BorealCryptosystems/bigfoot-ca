@@ -26,6 +26,21 @@ func PrivateFile(t *testing.T, path string) {
 	}
 }
 
+// PrivateDirectory restricts a synthetic directory and files created below it.
+func PrivateDirectory(t *testing.T, path string) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("icacls", path, "/inheritance:r", "/grant:r",
+		"*"+user.User.Sid.String()+":(OI)(CI)F",
+		"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("private test directory ACL: %v: %s", err, output)
+	}
+}
+
 // PublicFile grants Everyone read access for a negative ACL test.
 func PublicFile(t *testing.T, path string) {
 	t.Helper()
