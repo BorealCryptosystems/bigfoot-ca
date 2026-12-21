@@ -7,7 +7,7 @@ ENV GOTOOLCHAIN=go1.27.5
 RUN cd certificates && CGO_ENABLED=0 go build -o bin/bigfoot-ca ./cmd/bigfoot-ca
 RUN cd cli && CGO_ENABLED=0 go build -o bin/bigfoot ./cmd/bigfoot
 
-FROM smallstep/step-kms-plugin:cloud AS kms
+FROM smallstep/step-kms-plugin:cloud@sha256:294d511ab79fd391c2aa956e52783d4d1bec27347558a4cc4c0ae815ec1d24a6 AS kms
 
 FROM alpine
 RUN apk add --no-cache bash ca-certificates curl jq libcap tzdata \
