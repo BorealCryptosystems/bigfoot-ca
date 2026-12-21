@@ -307,9 +307,10 @@ func LoadConfiguration(filename string) (*Config, error) {
 }
 
 // ParseConfigurationBytes parses configuration bytes already read by the caller.
-// The source filename is retained for relative paths and later saves. Callers
-// reading untrusted files must validate the file and its open descriptor before
-// passing the bytes; this function does not establish file ownership.
+// The source filename is retained for later saves; this does not rebase every
+// relative path in the configuration. Callers reading untrusted files must
+// validate the file and its open descriptor before passing the bytes; this
+// function does not establish file ownership.
 func ParseConfigurationBytes(data []byte, filename string) (*Config, error) {
 	if len(data) > MaxConfigurationFileSize {
 		return nil, errors.Wrapf(ErrConfigurationTooLarge, "error parsing %s", filename)

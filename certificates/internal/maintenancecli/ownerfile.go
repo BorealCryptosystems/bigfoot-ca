@@ -50,7 +50,8 @@ func ReadOwnerOnlyFile(path string, limit int) ([]byte, error) {
 }
 
 // LoadOwnerOnlyCAConfig parses the bytes read from the verified file without
-// reopening its path. Relative paths retain the original configuration base.
+// reopening its path. The parser retains the source filename; callers must
+// apply each configuration field's own relative-path semantics.
 func LoadOwnerOnlyCAConfig(path string) (*config.Config, error) {
 	raw, err := ReadOwnerOnlyFile(path, config.MaxConfigurationFileSize)
 	if err != nil {
