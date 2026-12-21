@@ -1,0 +1,26 @@
+# Offline CA maintenance tools: file and store boundaries
+
+Version 1, 21 December 2026. This model covers `bigfoot-sql-init`, `bigfoot-pop-repair`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, and `bigfoot-acme-external-reconcile`. It extends the ACME configuration threat model to the SQL initializer and PoP repair and addresses the file input, backup destination, and local store identity findings in the release review. It does not establish admission by itself.
+
+## Method, architecture, and assumptions
+
+STRIDE is applied to CLI arguments, configuration files, secret files, directory entries, opened file descriptors, local bbolt/Badger stores, SQL endpoints, backup copies, and operator output. OWASP input validation, least privilege, fail-closed behavior, and path confinement guide the controls. Sources are the five command packages, `certificates/internal/maintenancecli`, `certificates/internal/poprepair`, `certificates/ca/slh_processing_index_offline.go`, `certificates/ca/classic_external_reconcile_offline.go`, the local storage adapter, and the release review R1. The relevant OS semantics are Linux UID/mode and Windows owner/DACL/reparse points; these must be exercised on the actual platform.
+
+The operator must stop every CA writer and signer and make a consistent backup before an offline mutation. The `--offline-confirmed` flag records this assertion but cannot prove it. A local attacker may control entries in a shared directory, supply a symlink or reparse point, place a file owned by another user, or replace a path between checks. An attacker with the operator's effective identity or administrative rights can bypass ordinary filesystem isolation; that residual risk requires operational controls. SQL endpoint identity and peer shutdown cannot be inferred solely from a DSN or role string.
+
+## Assets and invariants
+
+Assets are CA configuration and DSNs, the issuer key password, local authority and ACME order state, SQL initialization state, backup bytes, and intervention reports. The tool must read secret input only from a bounded regular file whose opened descriptor is the checked file, owned by the current effective identity and inaccessible to unapproved users. All path components must be free of symlinks or reparse points. Relative paths embedded in a CA configuration retain the original configuration base. A backup must be created only under a private, stable parent and must remain private after creation. No tool may mutate a different local authority store if its path is substituted during opening. Errors must not echo secrets, DSNs, or raw database errors. Cancellation or partial failure must not be reported as success.
+
+## Threat-to-control-to-proof map
+
+| STRIDE threat | Control | Required negative and positive evidence |
+| --- | --- | --- |
+| S/T: CA or SQL configuration replaced between `Lstat` and open | Single bounded read from a verified descriptor; path and descriptor identity; reject links, foreign owner, broad mode/DACL | Private file succeeds; relative path, leaf/parent link, world-readable/Everyone ACL, wrong owner, oversized file, malformed file refuse; config path base preserved |
+| I/E: password file replaced or shared | Same verified read, no raw secret in errors; clear controlled buffers after use | Private password succeeds; link, broad ACL/mode, wrong owner, substitution and oversized/empty password refuse; diagnostics contain no secret |
+| I/T: backup redirected to public directory or replaced | Require absolute no-link destination and private stable parent; create fresh directory/file exclusively; verify parent and output identity and permissions through copy | Private backup succeeds and reopens; public or linked parent, pre-existing target and changed destination refuse; Windows ACL and Linux mode/UID checked |
+| T/E: bbolt/Badger path substituted and restored around open (ABA) | Bind opening to a parent inaccessible to another local identity, or bind the backend's opened handle to the preflight identity; retain durable role and marker checks | Real store succeeds; linked, relative, missing, foreign/public parent and controlled substitution refuse; residual ABA window explicitly measured if handle binding cannot be implemented |
+| T/R: wrong SQL target or concurrent writer | Target digest, separate maintenance identity, durable role/marker, required operator confirmation | Mismatch and incomplete identity refuse; real backend positive where available; writer shutdown remains operator obligation |
+| D/I: unbounded input, error oracle or false success | Bounded file/argument reads; generic secret-safe diagnostics; report uncertain outcomes | Oversize/invalid input refuse, help/version do not open data, output/exit code match durable result |
+
+The local file and destination controls are evaluated at their owning layer, not only at the CLI. A simple before/after pathname comparison does not alone exclude ABA. The tests are bounded and do not prove absence of all races. The Linux foreign-owner test may need a privileged fixture; if unavailable it remains NOT RUN. Windows ACL checks do not defend against Administrators or LocalSystem. No change here authorizes publication, package rebuild, or acceptance of a residual risk.
