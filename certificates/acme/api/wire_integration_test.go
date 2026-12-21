@@ -11,12 +11,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,13 +27,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/wire"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/minica"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 	"github.com/go-chi/chi/v5"
 	nosqlDB "github.com/smallstep/nosql"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,7 +61,7 @@ func newWireProvisionerWithOptions(t *testing.T, options *provisioner.Options) *
 }
 
 func mutateStoredWireOrderDeviceID(t *testing.T, rawDB nosqlDB.DB, orderID, newValue string) {
-	var wireIntegrationOrderTable = []byte("acme_orders")
+	var wireIntegrationOrderTable = []byte("acme_order_core_v3")
 	oldValue, err := rawDB.Get(wireIntegrationOrderTable, []byte(orderID))
 	require.NoError(t, err)
 
@@ -112,13 +110,13 @@ func TestWireIntegration_DBMutation_GetOrderWireDeviceMismatch(t *testing.T) {
 		}`
 		mutateStoredWireOrderDeviceID(t, rawDB, order.ID, substitutedWireDevice)
 	}, func(t *testing.T, res *http.Response, body []byte) {
-		require.Equal(t, http.StatusBadRequest, res.StatusCode)
+		require.Equal(t, http.StatusInternalServerError, res.StatusCode)
 
 		var acmeErr acme.Error
 		err := json.Unmarshal(bytes.TrimSpace(body), &acmeErr)
 		require.NoError(t, err)
-		require.Equal(t, acme.NewError(acme.ErrorBadCSRType, "").Type, acmeErr.Type)
-		require.Equal(t, "The CSR is unacceptable", acmeErr.Detail)
+		require.Equal(t, acme.NewError(acme.ErrorServerInternalType, "").Type, acmeErr.Type)
+		require.Equal(t, "The server experienced an internal error", acmeErr.Detail)
 	})
 }
 
@@ -185,6 +183,7 @@ func runWireIntegration(
 			},
 			DPOP: &wire.DPOPOptions{
 				SigningKey: accessTokenSignerPEMBytes,
+				Target:     "https://issuer.example.com",
 			},
 		},
 	})
@@ -203,15 +202,31 @@ func runWireIntegration(
 	err = file.Close()
 	require.NoError(t, err)
 
-	// open BoltDB
-	rawDB, err := nosqlDB.New(nosqlDB.BBoltDriver, dbFn)
+	// The CA and ACME interface share one real transaction store.
+	authStore, err := db.New(&db.Config{Type: "bbolt", DataSource: dbFn})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = authStore.Shutdown() })
+	rawDB, ok := authStore.(*db.DB)
+	require.True(t, ok)
+
+	cfg, err := config.LoadConfiguration("../../ca/testdata/ca.json")
+	require.NoError(t, err)
+	secrets, err := filepath.Abs("../../ca/testdata/secrets")
+	require.NoError(t, err)
+	cfg.Root = []string{filepath.Join(secrets, "root_ca.crt")}
+	cfg.IntermediateCert = filepath.Join(secrets, "intermediate_ca.crt")
+	cfg.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
+	cfg.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
+	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, prov)
+	auth, err := authority.New(cfg, authority.WithDatabase(authStore))
+	require.NoError(t, err)
+	t.Cleanup(auth.CloseForReload)
+	ctx = authority.NewContext(ctx, auth)
 
 	// create tables
 	db, err := nosql.New(rawDB)
 	require.NoError(t, err)
-	require.NoError(t, rawDB.Set([]byte("acme_account_order_meta_v1"),
-		[]byte("complete"), []byte("v1")))
+	initializeEmptyACMEOrdersV3Test(t, rawDB, db)
 
 	// make DB available to handlers
 	ctx = acme.NewDatabaseContext(ctx, db)
@@ -304,7 +319,6 @@ func runWireIntegration(
 
 	// new order
 	order := func(ctx context.Context) (order *acme.Order) {
-		mockMustAuthority(t, &mockCA{})
 		nor := &NewOrderRequest{
 			Identifiers: []acme.Identifier{
 				{
@@ -368,12 +382,13 @@ func runWireIntegration(
 
 		return
 	}
-	var azs []*acme.Authorization
 	for _, azID := range order.AuthorizationIDs {
 		az := getAuthz(ctx, azID)
-		azs = append(azs, az)
 		for _, challenge := range az.Challenges {
+			challengeURL := acme.NewLinker(baseURL, linkerPrefix).GetLink(ctx,
+				acme.ChallengeLinkType, az.ID, challenge.ID)
 			chiCtx := chi.NewRouteContext()
+			chiCtx.URLParams.Add("authzID", az.ID)
 			chiCtx.URLParams.Add("chID", challenge.ID)
 			ctx = context.WithValue(ctx, chi.RouteCtxKey, chiCtx)
 
@@ -383,17 +398,21 @@ func runWireIntegration(
 				dpopBytes, err := json.Marshal(struct {
 					jose.Claims
 					Challenge string `json:"chal,omitempty"`
+					Name      string `json:"name,omitempty"`
 					Handle    string `json:"handle,omitempty"`
 					Nonce     string `json:"nonce,omitempty"`
 					HTU       string `json:"htu,omitempty"`
 				}{
 					Claims: jose.Claims{
-						Subject: "wireapp://lJGYPz0ZRq2kvc_XpdaDlA!ed416ce8ecdd9fad@example.com",
+						Subject:  "wireapp://lJGYPz0ZRq2kvc_XpdaDlA!ed416ce8ecdd9fad@example.com",
+						Audience: []string{challengeURL},
+						Expiry:   jose.NewNumericDate(time.Now().Add(time.Minute)),
 					},
-					Challenge: "token",
+					Challenge: challenge.Token,
+					Name:      "Smith, Alice M (QA)",
 					Handle:    "wireapp://%40alice.smith.qa@example.com",
 					Nonce:     "nonce",
-					HTU:       "http://issuer.example.com",
+					HTU:       "https://issuer.example.com",
 				})
 				require.NoError(t, err)
 				dpop, err := dpopSigner.Sign(dpopBytes)
@@ -403,6 +422,7 @@ func runWireIntegration(
 				tokenBytes, err := json.Marshal(struct {
 					jose.Claims
 					Challenge string `json:"chal,omitempty"`
+					Nonce     string `json:"nonce,omitempty"`
 					Cnf       struct {
 						Kid string `json:"kid,omitempty"`
 					} `json:"cnf"`
@@ -412,11 +432,12 @@ func runWireIntegration(
 					Scope      string `json:"scope"`
 				}{
 					Claims: jose.Claims{
-						Issuer:   "http://issuer.example.com",
-						Audience: []string{"test"},
+						Issuer:   "https://issuer.example.com",
+						Audience: []string{challengeURL},
 						Expiry:   jose.NewNumericDate(time.Now().Add(1 * time.Minute)),
 					},
-					Challenge: "token",
+					Challenge: challenge.Token,
+					Nonce:     "nonce",
 					Cnf: struct {
 						Kid string `json:"kid,omitempty"`
 					}{
@@ -442,22 +463,24 @@ func runWireIntegration(
 				require.NoError(t, err)
 				payload = p
 			case acme.WIREOIDC01:
-				keyAuth, err := acme.KeyAuthorization("token", jwk)
+				keyAuth, err := acme.KeyAuthorization(challenge.Token, jwk)
 				require.NoError(t, err)
 				tokenBytes, err := json.Marshal(struct {
 					jose.Claims
 					Name              string `json:"name,omitempty"`
 					PreferredUsername string `json:"preferred_username,omitempty"`
 					KeyAuth           string `json:"keyauth"`
+					ACMEAudience      string `json:"acme_aud"`
 				}{
 					Claims: jose.Claims{
 						Issuer:   "https://issuer.example.com",
-						Audience: []string{"test"},
+						Audience: []string{challengeURL},
 						Expiry:   jose.NewNumericDate(time.Now().Add(1 * time.Minute)),
 					},
-					Name:              "Alice Smith",
-					PreferredUsername: "wireapp://%40alice_wire@wire.com",
+					Name:              "Smith, Alice M (QA)",
+					PreferredUsername: "wireapp://%40alice.smith.qa@example.com",
 					KeyAuth:           keyAuth,
+					ACMEAudience:      challengeURL,
 				})
 				require.NoError(t, err)
 				signed, err := oidcTokenSigner.Sign(tokenBytes)
@@ -495,40 +518,6 @@ func runWireIntegration(
 		}
 	}
 
-	// get/validate challenge simulation
-	updateAz := func(ctx context.Context, az *acme.Authorization) (updatedAz *acme.Authorization) {
-		now := clock.Now().Format(time.RFC3339)
-		for _, challenge := range az.Challenges {
-			challenge.Status = acme.StatusValid
-			challenge.ValidatedAt = now
-			err := db.UpdateChallenge(ctx, challenge)
-			if err != nil {
-				t.Error("updating challenge", challenge.ID, ":", err)
-			}
-		}
-
-		updatedAz, err = db.GetAuthorization(ctx, az.ID)
-		require.NoError(t, err)
-
-		return
-	}
-	for _, az := range azs {
-		updatedAz := updateAz(ctx, az)
-		for _, challenge := range updatedAz.Challenges {
-			t.Log("updated challenge:", challenge.ID, challenge.Status)
-			switch challenge.Type {
-			case acme.WIREOIDC01:
-				err = db.CreateOidcToken(ctx, order.ID, map[string]any{"name": "Smith, Alice M (QA)", "preferred_username": "wireapp://%40alice.smith.qa@example.com"})
-				require.NoError(t, err)
-			case acme.WIREDPOP01:
-				err = db.CreateDpopToken(ctx, order.ID, map[string]any{"sub": "wireapp://lJGYPz0ZRq2kvc_XpdaDlA!ed416ce8ecdd9fad@example.com"})
-				require.NoError(t, err)
-			default:
-				require.Fail(t, "unexpected challenge type")
-			}
-		}
-	}
-
 	// get order
 	updatedOrder := func(ctx context.Context) (updatedOrder *acme.Order) {
 		chiCtx := chi.NewRouteContext()
@@ -560,39 +549,6 @@ func runWireIntegration(
 
 	// finalize order
 	finalizedOrder := func(ctx context.Context) (finalizedOrder *acme.Order) {
-		ca, err := minica.New(minica.WithName("WireTestCA"))
-		require.NoError(t, err)
-		mockMustAuthority(t, &mockCASigner{
-			signer: func(csr *x509.CertificateRequest, signOpts provisioner.SignOptions, extraOpts ...provisioner.SignOption) ([]*x509.Certificate, error) {
-				var (
-					certOptions []x509util.Option
-				)
-				for _, op := range extraOpts {
-					if k, ok := op.(provisioner.CertificateOptions); ok {
-						certOptions = append(certOptions, k.Options(signOpts)...)
-					}
-				}
-
-				x509utilTemplate, err := x509util.NewCertificate(csr, certOptions...)
-				require.NoError(t, err)
-
-				template := x509utilTemplate.GetCertificate()
-				require.NotNil(t, template)
-
-				cert, err := ca.Sign(template)
-				require.NoError(t, err)
-
-				u1, err := url.Parse("wireapp://%40alice.smith.qa@example.com")
-				require.NoError(t, err)
-				u2, err := url.Parse("wireapp://lJGYPz0ZRq2kvc_XpdaDlA%21ed416ce8ecdd9fad@example.com")
-				require.NoError(t, err)
-				assert.Equal(t, []*url.URL{u1, u2}, cert.URIs)
-				assert.Equal(t, "Smith, Alice M (QA)", cert.Subject.CommonName)
-
-				return []*x509.Certificate{cert, ca.Intermediate}, nil
-			},
-		})
-
 		qUserID, err := url.Parse("wireapp://lJGYPz0ZRq2kvc_XpdaDlA!ed416ce8ecdd9fad@example.com")
 		require.NoError(t, err)
 
@@ -642,6 +598,10 @@ func runWireIntegration(
 		require.NoError(t, err)
 		if checkFinalizeResponse != nil {
 			checkFinalizeResponse(t, res, body)
+			_, err = rawDB.Get([]byte("acme_classic_finalization"),
+				[]byte(order.ID))
+			require.True(t, nosqlDB.IsErrNotFound(err),
+				"tampered order reached signing reservation: %v", err)
 			return nil
 		}
 		require.Equal(t, http.StatusOK, res.StatusCode)
@@ -659,35 +619,4 @@ func runWireIntegration(
 	if finalizedOrder != nil {
 		t.Log("finalized order status:", finalizedOrder.Status)
 	}
-}
-
-type mockCASigner struct {
-	signer func(*x509.CertificateRequest, provisioner.SignOptions, ...provisioner.SignOption) ([]*x509.Certificate, error)
-}
-
-func (m *mockCASigner) SignWithContext(_ context.Context, cr *x509.CertificateRequest, opts provisioner.SignOptions, signOpts ...provisioner.SignOption) ([]*x509.Certificate, error) {
-	if m.signer == nil {
-		return nil, errors.New("unimplemented")
-	}
-	return m.signer(cr, opts, signOpts...)
-}
-
-func (m *mockCASigner) AreSANsAllowed(ctx context.Context, sans []string) error {
-	return nil
-}
-
-func (m *mockCASigner) IsRevoked(sn string) (bool, error) {
-	return false, nil
-}
-
-func (m *mockCASigner) Revoke(ctx context.Context, opts *authority.RevokeOptions) error {
-	return nil
-}
-
-func (m *mockCASigner) LoadProvisionerByName(string) (provisioner.Interface, error) {
-	return nil, nil
-}
-
-func (m *mockCASigner) GetBackdate() *time.Duration {
-	return nil
 }
