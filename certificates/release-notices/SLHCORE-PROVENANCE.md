@@ -7,6 +7,12 @@ This package is adapted from Trail of Bits `go-slh-dsa`, revision
 copyright and redistribution terms are preserved in [LICENSE](LICENSE).
 The adapted implementation is maintained in this module's source tree;
 it does not import or require the upstream Go module at build time.
+[`PROVENANCE.tsv`](PROVENANCE.tsv) identifies every local Go file against
+the pinned revision: 6 adapted files, 5 differing only in line endings and
+3 newly authored files with Apache-2.0 notices. It records both upstream and
+current SHA-256 and the licence applicable to each file. The original
+BSD-3-Clause licence matches upstream. The manifest check protects the
+inventory from silent drift; the SLH-DSA tests establish behavior separately.
 The new `hash.go`, `hash_test.go`, and `kat_test.go` files are
 BorealCryptosystems contributions under Apache-2.0, as marked in their
 file headers and covered by the module's Apache-2.0 license. The public
