@@ -1,0 +1,14 @@
+# CI qualification artifact upload threat model — version 1
+
+Scope: the GitHub Actions build matrix stores `report.json`, command logs, module graphs, binary metadata and checksums under the fixed runner temporary directory. This change uploads that directory even when the matrix command fails. It does not publish release packages or grant repository write access.
+
+Method: OWASP and STRIDE at the boundary between untrusted pull request source, the runner, and GitHub artifact storage. The source and generated logs are untrusted. The workflow has `contents: read`, uses no signing key or release token, and disables persisted checkout credentials. The artifact name derives only from the fixed OS/profile matrix, and the upload path is fixed outside the checkout. Retention is seven days. The official `actions/upload-artifact` action is pinned to the immutable v4.6.2 commit `ea165f8d65b6e75b540449e92b4886f43607fa02` (MIT); its tag-to-commit and license were checked against the GitHub repository on 21 December 2026.
+
+| Threat | Control | Evidence and limit |
+| --- | --- | --- |
+| Tampering with the action supply chain | Full reviewed commit SHA; no floating tag | GitHub release/tag API and workflow diff; hosted execution still required |
+| Exfiltration through a malicious PR or generated log | No secrets, no write token, fixed temporary output path, read-only job permissions | Static workflow inspection; source-controlled tests must not write secrets to logs |
+| Failure hides diagnostics | `if: always()` after the matrix, with the existing matrix failure report | Local matrix tests and workflow syntax inspection; a failure before output creation has no files to upload and is warned |
+| Artifact overwrite or resource exhaustion | Unique fixed matrix names, seven-day retention, finite output from existing matrix commands | Workflow inspection; actual hosted artifact sizes remain to be measured |
+
+This model does not attest the generated binaries or replace signed release checksums. The hosted upload and retained artifact must be observed on the exact candidate before that CI evidence can be marked PASS.
