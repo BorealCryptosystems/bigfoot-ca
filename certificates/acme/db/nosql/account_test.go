@@ -1,8 +1,10 @@
 package nosql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -464,6 +466,30 @@ func TestDB_CreateAccount(t *testing.T) {
 	if err := store.CreateAccount(ctx, private); err == nil || private.ID != "" {
 		t.Fatal("private account key was accepted")
 	}
+	t.Run("transaction failure", func(t *testing.T) {
+		transactionCalled := false
+		failing := &DB{db: &db.MockNoSQLDB{
+			MGet: func(bucket, key []byte) ([]byte, error) {
+				if !bytes.Equal(bucket, accountByKeyIDTable) {
+					t.Fatalf("unexpected lookup table %q", bucket)
+				}
+				return nil, nosqldb.ErrNotFound
+			},
+			MUpdate: func(tx *nosqldb.Tx) error {
+				transactionCalled = true
+				return errors.New("forced transaction failure")
+			},
+		}}
+		failed := &acme.Account{
+			Status: acme.StatusValid,
+			Key:    &public,
+		}
+		err := failing.CreateAccount(ctx, failed)
+		if !transactionCalled || err == nil ||
+			!strings.Contains(err.Error(), "account creation transaction failed") {
+			t.Fatalf("transaction failure was not returned: %v", err)
+		}
+	})
 }
 
 func TestDB_UpdateAccount(t *testing.T) {
