@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	acmeAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
 func TestStrictFinalizeOrderReportsUncertainResponse(t *testing.T) {
@@ -52,6 +53,10 @@ func TestStrictFinalizeOrderReportsUncertainResponse(t *testing.T) {
 }
 
 func TestStrictRevokeCertificateRejectsUnconfirmedSuccess(t *testing.T) {
+	cert, err := pemutil.ReadCertificate("../authority/testdata/certs/foo.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	key, err := newACMEAccountKey("ES256")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +84,7 @@ func TestStrictRevokeCertificateRejectsUnconfirmedSuccess(t *testing.T) {
 			}, nil
 		})},
 	}
-	err = client.RevokeCertificate(&x509.Certificate{Raw: []byte{0x30, 0x00}}, nil)
+	err = client.RevokeCertificate(cert, nil)
 	var uncertain *ACMEMutationOutcomeUncertainError
 	if !errors.As(err, &uncertain) {
 		t.Fatalf("unconfirmed revocation was treated as certain: %v", err)

@@ -265,12 +265,12 @@ func TestACMEClient_post(t *testing.T) {
 	}
 
 	tests := map[string]func(t *testing.T) test{
-		"fail/account-not-configured": func(t *testing.T) test {
+		"fail/signing-key-missing": func(t *testing.T) test {
 			return test{
 				client: &ACMEClient{},
 				r1:     acme.NewError(acme.ErrorMalformedType, "malformed request"),
 				rc1:    400,
-				err:    errors.New("acme client not configured with account"),
+				err:    errors.New("ACME signing key is missing"),
 			}
 		},
 		"fail/GET-nonce": func(t *testing.T) test {
