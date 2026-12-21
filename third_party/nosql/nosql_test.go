@@ -68,6 +68,9 @@ func run(t *testing.T, db database.DB) {
 	assert.Equals(t, mikeb, res)
 	assert.False(t, swapped)
 	assert.Nil(t, err)
+	res, err = db.Get(ub, []byte("mike"))
+	assert.FatalError(t, err)
+	assert.Equals(t, mikeb, res)
 
 	// delete mike
 	assert.FatalError(t, db.Del(ub, []byte("mike")))

@@ -422,6 +422,11 @@ func (db *DB) cmpAndSwap(ctx context.Context, sqlTx *sql.Tx, bucket, key, oldVal
 			return newValue, true, nil
 		case 0:
 			// The duplicate row is held exclusively until this transaction ends.
+			current, err := db.readForUpdate(ctx, sqlTx, bucket, key)
+			if err != nil {
+				return nil, false, errors.Wrap(err, "failed to read conflicting database key")
+			}
+			return current, false, nil
 		default:
 			return nil, false, errors.New("unexpected conditional insert row count")
 		}
