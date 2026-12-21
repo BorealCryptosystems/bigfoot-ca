@@ -84,9 +84,7 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 			"PoP finalizer is no longer authorized")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil ||
-		(account.Status != acme.StatusValid &&
-			account.Status != acme.StatusDeactivated) {
+	if err != nil || account.Status != acme.StatusValid {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive")
 	}
@@ -94,8 +92,7 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
 		order.AccountID != accountID ||
 		order.ProvisionerID != provisionerID ||
-		account.Status == acme.StatusValid &&
-			!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
+		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
 		order.Status != acme.StatusProcessing ||
 		!bytes.Equal(cert.Leaf.RawSubjectPublicKeyInfo,
 			order.PoP.SubjectSPKI) || cert.Leaf.IsCA ||
