@@ -25,6 +25,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/poprepair"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
@@ -137,6 +138,7 @@ func TestK04RealProcessKillAcrossIssuancePhases(t *testing.T) {
 		} {
 			t.Run(driver+"/"+phase, func(t *testing.T) {
 				directory := t.TempDir()
+				maintenancetest.PrivateDirectory(t, directory)
 				command := exec.Command(os.Args[0],
 					"-test.run=^TestK04ProcessKillChild$", "-test.count=1")
 				command.Env = append(os.Environ(),

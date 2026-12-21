@@ -20,6 +20,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/poprepair"
 	"github.com/smallstep/nosql"
 )
@@ -70,6 +71,7 @@ func TestK04InterruptedOfflineRepairResumesWithNewSession(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			directory := t.TempDir()
+			maintenancetest.PrivateDirectory(t, directory)
 			first := exec.Command(os.Args[0],
 				"-test.run=^TestK04ProcessKillChild$", "-test.count=1")
 			first.Env = append(os.Environ(),
