@@ -556,7 +556,7 @@ func verifyRealMLDSARevocation(t *testing.T, client *http.Client, caURL, rootFil
 	if !afterConn.Reused || afterConn.Conn != beforeConn.Conn {
 		t.Fatal("post-revocation request did not reuse the established mTLS connection")
 	}
-	if afterStatus < 400 || afterStatus >= 500 || bytes.Contains(afterBody, []byte(`"crt"`)) {
+	if afterStatus != http.StatusUnauthorized || bytes.Contains(afterBody, []byte(`"crt"`)) {
 		t.Fatalf("real CA renewed a revoked certificate on a persistent mTLS connection: status %d", afterStatus)
 	}
 	t.Log("real CA refused renewal after revocation on the same mTLS connection: PASS")
