@@ -24,7 +24,9 @@ func newSLHTestPKI(t *testing.T, profile slhdsa.Profile) *PKI {
 	p, err := New(apiv1.Options{Type: apiv1.SoftCAS, IsCreator: true},
 		WithX509Profile(profile.String()),
 		WithDNSNames([]string{"127.0.0.1"}),
-		WithAddress("127.0.0.1:9000"))
+		WithAddress("127.0.0.1:9000"),
+		WithACMEAddress("127.0.0.1:9001"),
+		WithACMEPublicURL("https://127.0.0.1:9001"))
 	if err != nil {
 		t.Fatal(err)
 	}

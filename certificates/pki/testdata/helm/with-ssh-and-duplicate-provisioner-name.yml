@@ -15,9 +15,9 @@ inject:
         ssh:
           hostKey: /home/bigfoot/secrets/ssh_host_ca_key
           userKey: /home/bigfoot/secrets/ssh_user_ca_key
-        address: 127.0.0.1:9000
-        acmeAddress: 127.0.0.1:9001
-        acmePublicURL: https://127.0.0.1:9001
+        address: "127.0.0.1:9000"
+        acmeAddress: "127.0.0.1:9001"
+        acmePublicURL: "https://127.0.0.1:9001"
         dnsNames:
           - 127.0.0.1
         logger:

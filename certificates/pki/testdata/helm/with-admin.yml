@@ -9,9 +9,9 @@ inject:
         federateRoots: []
         crt: /home/bigfoot/certs/intermediate_ca.crt
         key: /home/bigfoot/secrets/intermediate_ca_key
-        address: 127.0.0.1:9000
-        acmeAddress: 127.0.0.1:9001
-        acmePublicURL: https://127.0.0.1:9001
+        address: "127.0.0.1:9000"
+        acmeAddress: "127.0.0.1:9001"
+        acmePublicURL: "https://127.0.0.1:9001"
         dnsNames:
           - 127.0.0.1
         logger:

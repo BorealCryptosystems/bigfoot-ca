@@ -27,7 +27,10 @@ func TestPKIMLDSACAKeys(t *testing.T) {
 		t.Run(tc.profile, func(t *testing.T) {
 			p, err := New(apiv1.Options{
 				Type: apiv1.SoftCAS, IsCreator: true,
-			}, WithHelm(), WithX509Profile(tc.profile))
+			}, WithHelm(), WithX509Profile(tc.profile),
+				WithAddress("127.0.0.1:9000"),
+				WithACMEAddress("127.0.0.1:9001"),
+				WithACMEPublicURL("https://127.0.0.1:9001"))
 			if err != nil {
 				t.Fatal(err)
 			}
