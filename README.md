@@ -166,7 +166,7 @@ A client that cannot validate MTC proofs is not an MTC-compatible client. ACME i
 
 ## Getting started
 
-The following example initializes a local ML-DSA-44 CA using matching `bigfoot-ca` and `bigfoot` executables. Check the version and reported capabilities of the 0.3.0 candidate before choosing this profile. Initialization prompts for the CA settings, provisioner and passwords.
+The following example initializes a local ML-DSA-44 CA using matching `bigfoot-ca` and `bigfoot` executables. Check the version and reported capabilities of the 0.3.0 release before choosing this profile. Initialization prompts for the CA settings, provisioner and passwords.
 
 ```sh
 bigfoot capabilities
