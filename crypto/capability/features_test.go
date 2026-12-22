@@ -44,6 +44,11 @@ func TestFeatureBuildAndQualificationBoundaries(t *testing.T) {
 			t.Fatalf("missing feature %q", name)
 		}
 	}
+	tls, ok := seen["tls.identity/SLH-DSA/softkms"]
+	if !ok || tls.Maturity != "experimental" || tls.Availability != "conditional" ||
+		tls.Build != "compiled" || !strings.Contains(tls.Conditions, "pure SLH-DSA") {
+		t.Fatalf("SLH-DSA TLS scope = %+v", tls)
+	}
 	slhProfiles := make(map[string]bool)
 	for _, feature := range matrix.Features {
 		if feature.Name == "slh.sign" {

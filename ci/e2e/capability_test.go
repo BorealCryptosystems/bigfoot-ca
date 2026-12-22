@@ -29,6 +29,33 @@ type capabilityMatrix struct {
 	} `json:"features"`
 }
 
+func checkSLHTLS(t *testing.T, matrix capabilityMatrix) {
+	t.Helper()
+	expected := make(map[string]string)
+	for _, family := range []string{"SHA2", "SHAKE"} {
+		for _, variant := range []string{"128s", "128f", "192s", "192f", "256s", "256f"} {
+			name := "SLH-DSA-" + family + "-" + variant
+			expected[name] = "available"
+			expected["Hash"+name] = "unavailable"
+		}
+	}
+	for _, entry := range matrix.Entries {
+		if entry.Operation != "tls.identity" || entry.Provider != "softkms" ||
+			!strings.Contains(entry.Algorithm, "SLH-DSA-") {
+			continue
+		}
+		want, ok := expected[entry.Algorithm]
+		if !ok || entry.Protocol != "tls" || entry.Status != want ||
+			(entry.Reason == "") != (want == "available") {
+			t.Fatalf("unexpected SLH-DSA TLS identity: %+v", entry)
+		}
+		delete(expected, entry.Algorithm)
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing TLS identities: %v", expected)
+	}
+}
+
 func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 	stepBin, caBin := os.Getenv("BIGFOOT_CLI_BIN"), os.Getenv("BIGFOOT_CA_BIN")
 	if stepBin == "" || caBin == "" {
@@ -63,6 +90,7 @@ func TestCapabilityMatrixAndStartupRefusals(t *testing.T) {
 			t.Fatalf("disabled feature advertised as usable: %+v", feature)
 		}
 	}
+	checkSLHTLS(t, matrix)
 	var foundPrimitive, foundIssuance, foundTLS bool
 	for _, entry := range matrix.Entries {
 		if entry.Algorithm != "ML-DSA-44" || entry.Provider != "softkms" {

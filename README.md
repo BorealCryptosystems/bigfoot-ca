@@ -138,7 +138,7 @@ policy determine which handshakes can succeed. Configure key agreement,
 cipher suites, server and client handshake signatures, client certificate
 signatures, client authentication and tickets independently in
 [the listener policy](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings).
-These source changes postdate the v0.3.0 binaries.
+When upgrading from 0.3.0, review the [TLS migration notes](INSTALL.md#upgrading-from-030).
 
 For example, a CA can issue composite X.509 certificates while presenting a classical HTTPS service identity. That deployment is not a composite TLS peer. Hybrid TLS support requires successful negotiation of a supported common group and does not imply post-quantum authentication of the TLS endpoint.
 
@@ -173,7 +173,7 @@ A client that cannot validate MTC proofs is not an MTC-compatible client. ACME i
 
 ## Getting started
 
-The following example initializes a local ML-DSA-44 CA using matching `bigfoot-ca` and `bigfoot` executables. Check the version and reported capabilities of the 0.3.0 release before choosing this profile. Initialization prompts for the CA settings, provisioner and passwords.
+The following example initializes a local ML-DSA-44 CA using matching `bigfoot-ca` and `bigfoot` executables. Check the version and reported capabilities of the 0.3.1 release before choosing this profile. Initialization prompts for the CA settings, provisioner and passwords.
 
 ```sh
 bigfoot capabilities
@@ -203,7 +203,7 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 ## Installation and building
 
-The 0.3.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
+The 0.3.1 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
 The initial package target is Linux amd64. The release-specific qualification
 record and signed manifest identify which artifacts have been admitted.

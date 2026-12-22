@@ -2,6 +2,14 @@
 
 This is the changelog for the Bigfoot CA repository as a product. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
 
+## 0.3.1 — TLS client certificate interoperability
+
+- Corrected the signature algorithms advertised in TLS 1.3 certificate requests on the managed API and ACME listeners. A compatible client can present an ML-DSA-44, ML-DSA-65 or ML-DSA-87 chain when the active policy allows it.
+- Enabled all three ML-DSA and twelve pure SLH-DSA schemes by default alongside classical schemes. SLH-DSA in TLS is experimental. HashSLH-DSA remains limited to other operations such as X.509 signing.
+- Separated the settings for client and server handshake signatures, client certificate signatures, key exchange, cipher suites, protocol versions, client authentication and session tickets. The legacy strict ML-DSA-87 configuration remains supported.
+- Corrected the TLS identity entries in both capability reports. The CLI's standard HTTPS client still cannot negotiate SLH-DSA handshake signatures.
+- Hardened listener reload and identity renewal checks. Review the [upgrade instructions](INSTALL.md#upgrading-from-030) for configuration validation and outbound webhook authentication.
+
 ## 0.3.0 — first public distribution
 
 The items below describe source capabilities and packaging configured in this repository. Availability depends on the selected build, authority profile, provider and durable schema. The [capability matrix](CAPABILITIES.md) records those conditions; inclusion here is not a claim of final-artifact qualification, universal interoperability or production certification.

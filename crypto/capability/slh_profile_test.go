@@ -51,11 +51,20 @@ func TestSLHCapabilityMatrixDistinguishesLocalAndExternalProviders(t *testing.T)
 			issue.MinimumGo != "1.26" || issue.Reason != "" {
 			t.Fatalf("ACME subject capability for %s = %+v", name, issue)
 		}
-		for _, operation := range []string{"ssh.issue", "tls.identity"} {
-			entry, ok := entries[name+"/"+operation+"/softkms"]
-			if !ok || entry.Status != Unavailable {
-				t.Fatalf("unqualified %s %s capability = %+v", name, operation, entry)
+		ssh, ok := entries[name+"/ssh.issue/softkms"]
+		if !ok || ssh.Status != Unavailable {
+			t.Fatalf("SSH subject capability for %s = %+v", name, ssh)
+		}
+		identity, ok := entries[name+"/tls.identity/softkms"]
+		if !ok || identity.Protocol != "tls" || identity.MinimumGo != "1.27" {
+			t.Fatalf("TLS identity metadata for %s = %+v", name, identity)
+		}
+		if profile.Mode() == slhdsa.Pure {
+			if identity.Status != Available || identity.Reason != "" {
+				t.Fatalf("pure TLS identity for %s = %+v", name, identity)
 			}
+		} else if identity.Status != Unavailable || identity.Reason == "" {
+			t.Fatalf("prehashed TLS identity for %s = %+v", name, identity)
 		}
 		for _, provider := range []string{
 			"cloudkms", "awskms", "azurekms", "yubikey",

@@ -352,16 +352,25 @@ func Current() Matrix {
 			{"ssh.issue", "ssh"},
 			{"tls.identity", "tls"},
 		} {
+			minimumGo := "1.26"
 			status, reason := Unavailable, "SLH-DSA subject keys are not integrated for this protocol"
-			if operation.name == "acme.issue" {
+			switch operation.name {
+			case "acme.issue":
 				status, reason = Available, ""
+			case "tls.identity":
+				minimumGo = "1.27"
+				if profile.Mode() == slhdsa.Pure {
+					status, reason = Available, ""
+				} else {
+					reason = "HashSLH-DSA is not a TLS signature scheme"
+				}
 			}
 			matrix.Entries = append(matrix.Entries, Entry{
 				Algorithm: algorithm,
 				Operation: operation.name,
 				Protocol:  operation.protocol,
 				Provider:  "softkms",
-				MinimumGo: "1.26",
+				MinimumGo: minimumGo,
 				Status:    status,
 				Reason:    reason,
 			})

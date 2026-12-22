@@ -547,10 +547,17 @@ signature; the matrix does not certify that provider.
 
 For all 24 profiles, `acme.issue` is available for local, encrypted SLH
 subject keys when the Bigfoot issuer uses the exact same profile. The
-ACME account uses a separate key. SLH account signatures, SSH
-certificates with SLH subject keys and SLH service
-TLS identities are `unavailable` in this matrix. X5C authentication by
-an SLH key for the existing SSHSign route is a different operation.
+ACME account uses a separate key. SLH account signatures and SSH
+certificates with SLH subject keys remain unavailable. X5C authentication
+by an SLH key for the existing SSHSign route is a different operation.
+
+For `tls.identity`, both commands report the CA-managed API and ACME
+listeners. The twelve pure SLH-DSA variants are available for TLS 1.3
+with local keys on Go 1.27.5. HashSLH-DSA remains unavailable in TLS.
+This experimental support requires a compatible peer, an appropriate
+identity and a valid trust path. It does not extend to the CLI's standard
+Go HTTPS client, MTC authorities or injected TLS stacks. See the
+[listener settings](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings).
 
 A classical or ML-DSA CA can issue a certificate with an SLH subject key
 through the existing CA routes. Its configured issuer profile, provisioner

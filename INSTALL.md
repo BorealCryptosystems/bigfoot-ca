@@ -10,6 +10,26 @@ The DEB depends on `libpcsclite1`; the RPM depends on `pcsc-lite-libs`. A PC/SC 
 
 Packages install executables under `/usr/bin` and notices under `/usr/share/doc`. The server package creates the non-login `bigfoot` user and group, private directories under `/etc/bigfoot-ca`, durable `/var/lib/bigfoot-ca/db`, a link from `/etc/bigfoot-ca/db` on a fresh installation, and a vendor `bigfoot-ca.service` unit. It ships a secret-free `ca.json.example` as a protected conffile at `/etc/bigfoot-ca/config/ca.json.example` and a documentation copy under `/usr/share/doc/bigfoot-ca/examples`, but does **not** generate an active CA configuration, password, key, or database content. The unit is disabled and inactive until the operator initializes the CA and explicitly starts it. The CLI renewal units in [`cli/systemd`](cli/systemd/README.md) remain optional operator-managed files. Installation runs no offline repair.
 
+## Upgrading from 0.3.0
+
+Back up the configuration, keys and persistent state using a consistent
+snapshot with writers stopped. Verify both 0.3.1 packages before upgrading.
+Check [the listener policy](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings)
+for unknown or duplicate fields, empty lists, nulls and conflicting settings.
+The CA refuses invalid settings at startup or reload. Keep the legacy
+`pqClientTLSProfile` setting only if the strict ML-DSA-87 policy is intended.
+Remove it before setting independent controls. Restart to apply an explicit
+policy change. Rotate session ticket keys or expire earlier sessions when
+tightening the policy.
+
+For an SLH-DSA authority, the dedicated service identity is no longer
+offered as an outbound webhook client certificate. Its intermediates do not
+extend client trust. Check webhook authentication and client trust anchors
+before upgrading. The default TLS 1.3 signature list now includes twelve
+experimental pure SLH-DSA schemes alongside ML-DSA and classical schemes.
+This change alone does not require client authentication. Verify the API
+and ACME listeners with the intended client credentials after restart.
+
 ## Verify an artifact before installation
 
 Match the exact package filename and SHA-256 digest in the signed release `SHA256SUMS` manifest. The build also emits `bigfoot-ca_checksums.txt` and `bigfoot-cli_checksums.txt` for the respective package families; an unsigned checksum downloaded beside an artifact checks transfer integrity but does not authenticate its publisher. Inspect package metadata and installed file lists with `dpkg-deb --info` and `dpkg-deb --contents` for DEB, or `rpm -qip` and `rpm -qlp` for RPM. Compare the version and architecture with the intended deployment.
@@ -121,7 +141,7 @@ Stop writers and signers before a consistent backup. Record the exact software v
 
 After restoration, validate the configured and durable authority role, ACME schema markers, issuer certificate/key binding, SQL target and MTC domain IDs before serving traffic. A restored MTC store with a different domain ID is refused. Inspect uncertain external signing, order or journal effects before retrying; an error after a possible commit is not proof that no certificate was issued. The offline ACME index and reconciliation tools require all CA writers stopped, a consistent backup, explicit `--offline-confirmed`, and the conditions in [SQL storage](certificates/SQL.md) and [ACME order index](certificates/ACME_ACCOUNT_ORDERS.md). `bigfoot-pop-repair` has its own offline backup and refusal rules; inspect `--help` and the [PoP recovery notes](certificates/SQL.md#pop-startup-reads) before use. There is no universal automated restore command or guarantee that every interrupted operation can be replayed.
 
-For `bigfoot-pop-repair`, `--config`, `--backup`, `--report`, and optional `--password-file` may be relative to the process working directory; they are resolved before file checks. The CA configuration and password file must be private, regular files under the same Linux UID or Windows owner/DACL rules above. The local CA database and the new backup and report must be placed directly under existing private directories owned by the operator; linked parents, shared parents, and existing output names are refused. The tool creates a fresh backup, diagnoses one order, requires an interactive confirmation digest, and writes an intent and outcome report. Inspect both backup and report after any error before retrying. Prepare private database and output directories before use. For offline local-store mutations, every ancestor must be controlled by the operator so no local actor can rename it, and all writers must be stopped. The maintainer accepted the remaining path-substitution risk for release 0.3.0 only under these conditions; the tool does not prove that its backend opened the previously checked store handle. Do not run the mutation if these conditions cannot be established.
+For `bigfoot-pop-repair`, `--config`, `--backup`, `--report`, and optional `--password-file` may be relative to the process working directory; they are resolved before file checks. The CA configuration and password file must be private, regular files under the same Linux UID or Windows owner/DACL rules above. The local CA database and the new backup and report must be placed directly under existing private directories owned by the operator; linked parents, shared parents, and existing output names are refused. The tool creates a fresh backup, diagnoses one order, requires an interactive confirmation digest, and writes an intent and outcome report. Inspect both backup and report after any error before retrying. Prepare private database and output directories before use. For offline local-store mutations, every ancestor must be controlled by the operator so no local actor can rename it, and all writers must be stopped. The tool cannot prove that its backend opened the previously checked store handle. A path substitution during opening remains possible if an ancestor can be renamed. Do not run the mutation if these conditions cannot be established.
 
 ## Optional external management services
 

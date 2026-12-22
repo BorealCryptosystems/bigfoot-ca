@@ -121,6 +121,17 @@ func currentFeatures() []Feature {
 			Conditions: "TLS 1.3 peers with compatible groups and active security policy",
 		},
 		{
+			Name:           "tls.identity",
+			Algorithm:      "SLH-DSA",
+			Provider:       "softkms",
+			Implementation: "implemented",
+			Build:          "compiled",
+			Availability:   "conditional",
+			Maturity:       "experimental",
+			Qualification:  NotVerified,
+			Conditions:     "CA-managed TLS 1.3 listeners with pure SLH-DSA keys, compatible peers and trusted chains",
+		},
+		{
 			Name: "tls.mtls", Algorithm: "X.509", Provider: "local",
 			Implementation: "implemented", Build: "compiled", Availability: "conditional",
 			Maturity: "stable", Qualification: "not_verified",
