@@ -64,14 +64,7 @@ func (srv *Server) ConfigureListenerTLS(policy config.ListenerTLS, roots []*x509
 			if cert == nil {
 				return nil, errors.New("missing HTTPS identity")
 			}
-			return &mtctls.Certificate{
-				Certificate:                  cert.Certificate,
-				PrivateKey:                   cert.PrivateKey,
-				Leaf:                         cert.Leaf,
-				OCSPStaple:                   cert.OCSPStaple,
-				SignedCertificateTimestamps:  cert.SignedCertificateTimestamps,
-				SupportedSignatureAlgorithms: convertSchemes(cert.SupportedSignatureAlgorithms),
-			}, nil
+			return listenerIdentity(cert), nil
 		},
 		MinVersion:                           src.MinVersion,
 		MaxVersion:                           src.MaxVersion,
@@ -110,6 +103,37 @@ func (srv *Server) ConfigureListenerTLS(policy config.ListenerTLS, roots []*x509
 	}
 	srv.listenerTLS = cfg
 	return nil
+}
+
+func listenerIdentity(cert *tls.Certificate) *mtctls.Certificate {
+	return &mtctls.Certificate{
+		Certificate:                  cert.Certificate,
+		PrivateKey:                   cert.PrivateKey,
+		Leaf:                         cert.Leaf,
+		OCSPStaple:                   cert.OCSPStaple,
+		SignedCertificateTimestamps:  cert.SignedCertificateTimestamps,
+		SupportedSignatureAlgorithms: convertSchemes(cert.SupportedSignatureAlgorithms),
+	}
+}
+
+// ValidateRenewedIdentity checks a replacement signing identity against the
+// fixed listener policy before either listener can observe the new key.
+// Trust, key pairing and host names are verified by the authority.
+func ValidateRenewedIdentity(policy config.ListenerTLS, versions *tls.Config, identity *tls.Certificate) error {
+	if versions == nil || identity == nil || identity.Leaf == nil {
+		return errors.New("missing renewed HTTPS identity or policy")
+	}
+	cfg := mtctls.Config{
+		MinVersion:                versions.MinVersion,
+		MaxVersion:                versions.MaxVersion,
+		CipherSuites:              versions.CipherSuites,
+		CipherSuitesTLS13:         policy.CipherSuitesTLS13,
+		ServerSignatureAlgorithms: convertSchemes(policy.ServerSignatureAlgorithms),
+	}
+	for _, group := range policy.SupportedGroups {
+		cfg.CurvePreferences = append(cfg.CurvePreferences, mtctls.CurveID(group))
+	}
+	return cfg.ValidateServerPolicy(listenerIdentity(identity))
 }
 
 func convertSchemes[T ~uint16](src []T) []mtctls.SignatureScheme {

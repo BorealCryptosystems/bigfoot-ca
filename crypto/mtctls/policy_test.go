@@ -64,6 +64,9 @@ func TestPolicySubprocessChild(t *testing.T) {
 		return
 	}
 	config := &Config{}
+	if mode == "default" || mode == "kex pq" || mode == "kex no256" {
+		checkPQServerVersions(t, mode)
+	}
 	switch mode {
 	case "default", "demote":
 		curves := config.curvePreferences(VersionTLS13)

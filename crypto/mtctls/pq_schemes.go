@@ -5,6 +5,9 @@ package tls
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
@@ -177,6 +180,40 @@ func (c *Config) signaturePolicyBinding() []byte {
 	return binding
 }
 
+// Use the same suite predicate as a pre-TLS 1.3 handshake. A disabled
+// ECDHE group must not make an otherwise compatible signing key usable.
+func (c *Config) validateLegacyIdentity(version uint16, identity *Certificate) error {
+	signer, ok := identity.PrivateKey.(crypto.Signer)
+	if !ok || !authPolicyAllowsPublicKey(signer.Public()) {
+		return errors.New("tls: no permitted legacy server key")
+	}
+	hs := serverHandshakeState{
+		c:       &Conn{vers: version},
+		ecdheOk: len(c.curvePreferences(version)) > 0,
+	}
+	switch signer.Public().(type) {
+	case *ecdsa.PublicKey:
+		hs.ecSignOk = true
+	case ed25519.PublicKey:
+		hs.ecSignOk = version == VersionTLS12
+	case *rsa.PublicKey:
+		hs.rsaSignOk = true
+		_, hs.rsaDecryptOk = identity.PrivateKey.(crypto.Decrypter)
+	default:
+		return errors.New("tls: unsupported legacy server key")
+	}
+	if version == VersionTLS12 {
+		if _, err := selectSignatureScheme(version, identity, supportedSignatureAlgorithms(version, version)); err != nil {
+			return err
+		}
+	}
+	suites := c.cipherSuites(true)
+	if selectCipherSuite(suites, suites, hs.cipherSuiteOk) == nil {
+		return errors.New("tls: no usable legacy cipher suite for this identity and group policy")
+	}
+	return nil
+}
+
 // ValidateServerPolicy checks the effective intersection with the runtime's
 // TLS policy and the currently configured signing key before binding a socket.
 // It does not authenticate the identity or perform a handshake.
@@ -187,12 +224,15 @@ func (c *Config) ValidateServerPolicy(identity *Certificate) error {
 	if c.MinVersion < VersionTLS13 && c.hasSignaturePolicy() {
 		return errors.New("tls: signature allowlists require TLS 1.3")
 	}
-	if c.MaxVersion != 0 && c.MaxVersion < VersionTLS13 {
+	version := c.maxSupportedVersion(roleServer, false)
+	if version == 0 {
+		return errors.New("tls: no permitted server protocol version")
+	}
+	if version < VersionTLS13 {
 		if c.CipherSuitesTLS13 != nil {
 			return errors.New("tls: TLS 1.3 suites configured with an earlier maximum version")
 		}
-		_, err := selectSignatureScheme(VersionTLS12, identity, supportedSignatureAlgorithms(VersionTLS12, VersionTLS12))
-		return err
+		return c.validateLegacyIdentity(version, identity)
 	}
 	if len(c.curvePreferences(VersionTLS13)) == 0 || len(c.serverSuitesTLS13(true)) == 0 {
 		return errors.New("tls: no permitted group or TLS 1.3 cipher suite")

@@ -1038,8 +1038,7 @@ func (ca *CA) Reload() (reloadErr error) {
 	if err != nil {
 		return fmt.Errorf("invalid replacement HTTPS policy: %w", err)
 	}
-	if ca.listenerSecurity.policy.Explicit &&
-		!reflect.DeepEqual(ca.listenerSecurity, snapshotListenerSecurity(cfg.TLS, nextPolicy)) {
+	if !ca.listenerSecurity.allowsReload(snapshotListenerSecurity(cfg.TLS, nextPolicy)) {
 		return errors.New("error reloading ca: changing explicit TLS policy requires restart")
 	}
 	if ca.srv.RequireTLS && nextPolicy.ClientAuth != tls.RequireAndVerifyClientCert {
@@ -1244,7 +1243,11 @@ func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config,
 		ca.renewer.Stop()
 	}
 
-	ca.renewer, err = NewTLSRenewer(tlsCrt, auth.GetTLSCertificate)
+	renew := RenewFunc(auth.GetTLSCertificate)
+	if !ca.role.isMTC() {
+		renew = ca.listenerSecurity.checkedRenewal(renew, ca.config.PQClientTLSProfile)
+	}
+	ca.renewer, err = NewTLSRenewer(tlsCrt, renew)
 	if err != nil {
 		return nil, nil, err
 	}

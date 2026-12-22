@@ -4,11 +4,41 @@
 package tls
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rand"
 	"slices"
 	"testing"
 	"time"
 )
+
+func checkPQServerVersions(t *testing.T, mode string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := newPQTestCA(t, key, time.Now())
+	id := root.identity(t, key, 2)
+	cfg := &Config{
+		MinVersion:       VersionTLS12,
+		MaxVersion:       VersionTLS12,
+		CipherSuites:     []uint16{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+		CurvePreferences: []CurveID{X25519},
+	}
+	if err := cfg.ValidateServerPolicy(&id); (err == nil) != (mode == "default") {
+		t.Fatalf("unexpected TLS 1.2 result in %s: %v", mode, err)
+	}
+	cfg.CurvePreferences = []CurveID{CurveP384}
+	if err := cfg.ValidateServerPolicy(&id); (err != nil) != (mode == "kex pq") {
+		t.Fatalf("unexpected P-384 result in %s: %v", mode, err)
+	}
+	cfg.CipherSuites = []uint16{TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}
+	if cfg.ValidateServerPolicy(&id) == nil {
+		t.Fatal("RSA authentication selected with ECDSA key")
+	}
+}
 
 func TestPQDefaultSignatureSchemes(t *testing.T) {
 	if authPolicy != "all" || isDisabledSignatureAlgorithm(VersionTLS13, 0x0911, false) {

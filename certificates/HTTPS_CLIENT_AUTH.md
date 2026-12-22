@@ -217,8 +217,13 @@ The new settings are unavailable for MTC authorities and injected TLS stacks.
 Use exact field names. Unknown TLS fields, duplicate fields or list values,
 empty lists, null policy values, incompatible versions and conflicting
 authentication settings prevent startup or reload. Remove obsolete fields
-before upgrade. Restart to change an explicit listener policy. Plan for
-fresh connections and review trust when changing groups or authentication.
+before upgrade. Restart to change an explicit listener policy. For legacy
+settings, a reload also refuses a lower minimum version, a higher maximum,
+additional cipher suites or newly enabled renegotiation. The old listeners
+remain active on these validation failures. If a renewed identity is excluded
+by the server's signing policy, the renewer keeps the previous identity and
+retries. Replace the incompatible files before that certificate expires.
+Plan for fresh connections and review trust when changing groups or authentication.
 
 The legacy combination `requireClientCertificate: true` and
 `pqClientTLSProfile: true` retains its specific ML-DSA-87 chains, group
