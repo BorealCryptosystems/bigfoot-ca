@@ -44,9 +44,9 @@ at a time. Classic replacement orders accept at most 128 authorizations and
 order resources; PoP replacement orders use the configured PoP order size
 limit. See [SQL storage behavior](SQL.md) for the durable reservation and
 offline SQL schema preparation.
-The optional [HTTPS client certificate mode](HTTPS_CLIENT_AUTH.md) applies
-to classical CA deployments.
-For this first release, the direct classical API (`/sign`, `/renew` and
+The [HTTPS client certificate policy](HTTPS_CLIENT_AUTH.md) applies
+to the CA-managed API and ACME listeners outside MTC mode.
+The direct classical API (`/sign`, `/renew` and
 `/rekey`, including composite variants) has no durable issuance intent or
 operation ID for client recovery. It calls the signer before recording the
 certificate. If signing or storage ends with an uncertain result, the client

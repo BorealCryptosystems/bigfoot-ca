@@ -44,13 +44,13 @@ After completing the release-specific verification, use the package manager for 
 
 ```sh
 # Debian or Ubuntu
-sudo apt install /path/to/bigfoot-ca_<version>_amd64.deb /path/to/bigfoot-cli_<version>_amd64.deb
+sudo apt install ./bigfoot-ca_0.3.1-1_amd64.deb ./bigfoot-cli_0.3.1-1_amd64.deb
 
 # Fedora, Rocky Linux or another compatible RPM system
-sudo dnf install /path/to/bigfoot-ca_<version>_x86_64.rpm /path/to/bigfoot-cli_<version>_x86_64.rpm
+sudo dnf install ./bigfoot-ca-0.3.1-1.x86_64.rpm ./bigfoot-cli-0.3.1-1.x86_64.rpm
 ```
 
-Actual filenames come from the release manifest and may differ from these illustrative placeholders. Package-manager dependency resolution supplies the declared PC/SC library. Check `bigfoot-ca --version`, `bigfoot --version` and each offline tool's `--help` against the approved release manifest. The package configuration alone does not establish that every named distribution or lifecycle operation passed installation tests on the final artifact.
+Run the commands from the directory containing the verified packages. Use the exact filenames from the signed manifest. Package-manager dependency resolution supplies the declared PC/SC library. Check `bigfoot-ca --version`, `bigfoot --version` and each offline tool's `--help` against the approved release manifest. The package configuration alone does not establish that every named distribution or lifecycle operation passed installation tests on the final artifact.
 
 For an update, stop the CA and all writers, take and verify a consistent backup, check release-specific schema and key-provider compatibility, then install the exact new packages with the same package manager. Inspect startup diagnostics and exercise the intended issuance/renewal path before reopening traffic. There is no automatic migration of old authority roles or SQL v1/v2 schemas. Do not restart a CA that reports a role, schema, key or continuity mismatch; restore the coherent backup or follow the documented offline procedure. Downgrade safety is not established by package installation.
 

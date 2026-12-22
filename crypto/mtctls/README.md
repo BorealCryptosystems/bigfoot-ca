@@ -32,8 +32,9 @@ classical curve order. The inherited `tlsmlkem=0` and `tlssecpmlkem=0` settings
 disable the corresponding default hybrid groups. `GODEBUG=tlskex=no256ecc`
 disallows standalone X25519 and P-256 exchanges; `tlskex=pq` requires a
 post-quantum exchange and TLS 1.3. `GODEBUG=tlsauth=no256ecc` rejects P-256 and
-Ed25519 certificate keys; `tlsauth=pq` requires ML-DSA authentication and TLS
-1.3. The authentication policy applies to the verified chain and session
+Ed25519 certificate keys and also excludes SLH-DSA. `tlsauth=pq` requires
+ML-DSA authentication and TLS 1.3. Neither setting enables SLH-DSA.
+The authentication policy applies to the verified chain and session
 resumption. Invalid `tlskex` or `tlsauth` values stop initialization. These
 settings are read at process startup. Test compatibility with clients and
 measure the handshake cost in the intended deployment before enabling a

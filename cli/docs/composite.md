@@ -55,10 +55,10 @@ They use a signed X5C JOSE proof over HTTPS, with the separate service TLS
 root. Short proofs use the existing `Authorization: Bearer` header; larger
 proofs use the `token` field in the JSON body. A CA version with this body
 transport is required for large proofs. No composite mTLS identity is required.
-If the CA operator selects `audit-json` or `audit-txt`, the full token is
-included in that protected audit stream. A chain near the Go transport limit
-can make one token several hundred KiB; plan access controls and retention for that
-stream. Ordinary `text` and `json` logs omit the OTT.
+The CA's HTTP logs omit the raw one-time token. The `audit-json` and
+`audit-txt` formats can record its SHA-256 digest as `ott_sha256`.
+Protect those logs because the digest can link requests. Ordinary `text`
+and `json` logs also omit the digest.
 
 The CLI accepts at most 2 MiB of one local certificate/CSR input or CA
 response by default. This covers the chain bounded by Go's 256 KiB TLS

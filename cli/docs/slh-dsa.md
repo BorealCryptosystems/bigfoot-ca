@@ -202,9 +202,10 @@ provide the full applicable evidence; this CLI route accepts one direct
 leaf CRL.
 
 `bigfoot ca revoke --token=<revocation-OTT> <serial>` uses the existing CA
-authorization and updates the CRL. The token follows the configured audit
-logging policy: `audit-json` and `audit-txt` contain it, while ordinary
-`json` and `text` logs omit it.
+authorization and updates the CRL. The CA's HTTP logs omit the raw token.
+The `audit-json` and `audit-txt` formats can record its SHA-256 digest as
+`ott_sha256`. Protect this correlation value. Ordinary `json` and `text`
+logs omit it.
 For an SLH X5C authentication certificate, `bigfoot ca revoke --cert=<file>
 --key=<file> --authority-id=<id> --provisioner-id=<id>` uses the signed
 body proof over service TLS. The target serial and reason are bound to

@@ -1,6 +1,6 @@
 # Bigfoot CA package signing threat model
 
-Version 2, 21 December 2026. Scope: signing the release 0.3.0 DEB and RPM
+Version 3, 22 December 2026. Scope: signing the 0.3.0 and 0.3.1 DEB and RPM
 packages on the dedicated `packaging.elements` VM after an offline build, and
 signing the shared `SHA256SUMS` manifest. The release key is a new RSA 4096
 OpenPGP key with a two-year expiry and the identity
@@ -56,7 +56,8 @@ the fingerprint independently before trusting it or adding it to GitHub. The
 new key has no demonstrated backup or rotation process at this revision. For
 release 0.3.0, the operator explicitly accepted this temporary limitation on
 21 December 2026: the private key remains only on the signing VM until a
-protected backup or rotation procedure is established. Loss of the VM could
+protected backup or rotation procedure is established. On 22 December 2026
+the operator accepted the same temporary limitation for 0.3.1. Loss of the VM could
 prevent future signatures under this key; compromise of the VM account or
 GnuPG agent could allow unauthorized signing. These tests are requirements,
 not claimed results. The model records key creation and public identity, but

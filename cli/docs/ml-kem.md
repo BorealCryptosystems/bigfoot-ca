@@ -62,7 +62,7 @@ safe multi-instance operation. Local stores do not need this field.
 The PoP storage format is versioned. A fresh authority writes the
 `v2:<count>` capacity, capacity index and generation in one database
 transaction. A numeric `slotCapacity` from an earlier format is refused;
-there is no in-place upgrade or downgrade path for this first release.
+there is no in-place conversion between that earlier format and v2.
 A corrupt trace, index or generation prevents startup when PoP is enabled;
 the operator must diagnose and repair the store offline.
 

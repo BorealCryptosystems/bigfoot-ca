@@ -64,22 +64,31 @@ the two HTTPS listeners through a network path that preserves each client's
 TLS connection and does not require inspecting encrypted URL paths. An HTTP
 header carrying a client certificate is not the CA's TLS client identity.
 
-When `requireClientCertificate` is enabled in `ca.json`, the default
-Kubernetes HTTPS probes cannot authenticate and must be replaced. For an
+When `ca.json` sets `requireClientCertificate` to true or
+`tls.clientAuth.mode` to `requireAndVerify`, the default Kubernetes
+HTTPS probes cannot authenticate and must be replaced. For an
 injected `ca.json`, the chart refuses to render until both
 `ca.probes.liveness` and `ca.probes.readiness` are explicit `exec` probes.
 For an externally supplied or bootstrapped `ca.json`, set
 `ca.probes.strictClientAuth: true` as well; the chart cannot inspect that
 configuration. Mount an already issued client certificate and key from a
 Kubernetes Secret readable by the CA container. The chart does not issue
-that identity. The bundled image contains `curl`; a local probe can use
-the public server name for certificate verification while connecting to
-loopback:
+that identity. Readiness and the Helm test require the exact client
+certificate in the CA's issuance register and a successful revocation check.
+The example assumes that `root_ca.crt` authenticates the HTTPS service,
+and that the probe and test images support the selected TLS profile.
+The test Pod uses its own curl image and a fixed CA file at
+`/etc/bigfoot-ca/root_ca.crt`. If this file cannot authenticate the service
+or either curl lacks the required signature schemes, adapt the probes and
+test Pod before deployment. Verify both the public name and the cluster
+service DNS name against the service certificate. The following values
+configure probes for an already configured strict CA.
 
 ```yaml
 ca:
   probes:
     strictClientAuth: true
+    testClientIdentitySecret: ca-probe-client
     liveness:
       exec:
         command:

@@ -115,8 +115,16 @@ deployment's secret mechanism. The identity must chain to a trusted CA,
 have client authentication usage, and remain unrevoked. Each health check
 loads the files again, so publish a valid certificate and matching key
 together before the old identity expires.
-Without strict client authentication, the existing health command works
-without these variables. Docker auto-init now requires
+Without strict client authentication, omit these client credentials.
+The bundled health command uses Go's standard HTTPS client. It cannot
+negotiate SLH-DSA handshake signatures, even without client authentication.
+Verify the service name and use the HTTPS service trust root (`--root`),
+which may differ from the issuing CA root. If the bundled command cannot
+authenticate the listener or present the required identity, replace the
+probe with a compatible client that verifies the server and checks
+`/health`. Test it before upgrading.
+
+Docker auto-init requires
 `DOCKER_BIGFOOT_INIT_ACME_ADDRESS` and `DOCKER_BIGFOOT_INIT_ACME_PUBLIC_URL`
 along with its name and DNS names; the first is a listening address and
 the second is the public ACME origin.

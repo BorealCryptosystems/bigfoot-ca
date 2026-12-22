@@ -1,4 +1,4 @@
-# TLS policy threat model, revision 3
+# TLS policy threat model, revision 4
 
 Scope: the Go 1.27.5 `tlskex` and `tlsauth` policy backport in `mtctls`,
 including ECH KEM selection, certificate-chain filtering, session resumption,
@@ -26,14 +26,14 @@ The bounded corpus covers each policy state relevant to these paths, one
 classical and one permitted KEM, a malformed ECH config, allowed and forbidden
 certificate paths, TLS 1.2 and 1.3 session decisions, and repeated MTC
 handshakes. It is not exhaustive fuzzing or third-party interoperability.
-The TLS 1.3 PSK tradeoff after a policy change applies when a generic caller
-enables session tickets and retains a ticket key across that change. The
-shipped MTC HTTPS service sets `SessionTicketsDisabled: true`, and the CA's
-ordinary HTTPS listener uses Go's `crypto/tls` rather than this fork. No
-resumption of an MTC trust-anchor handshake is claimed or accepted. A future
-consumer that enables tickets must assess that separate deployment. The CPU
-cost of additional default key shares still needs measurement on the shipped
-paths before release admission; this model does not accept an unmeasured cost.
+The managed non-MTC API and ACME listeners use this fork. A TLS 1.3
+ticket retained across a key exchange policy change can carry key material
+derived under the earlier policy even when the new exchange meets the
+current policy. Expire existing tickets or rotate ticket keys when tightening
+policy. The legacy strict ML-DSA-87 profile disables tickets. The separate
+MTC HTTPS service also disables tickets and MTC trust-anchor handshakes
+cannot resume. Measure the CPU cost of key shares and signing on the
+deployed paths before setting production capacity.
 
 Revision 2 adds the active cached-authentication boundary: after a ticket is
 issued, the policy may change while roots and server identity remain trusted.
@@ -42,6 +42,9 @@ mTLS server must reject a cached client chain that is now forbidden. Test both
 with actual tickets, real certificates and `DidResume`, and use allowed-chain
 controls to distinguish policy refusal from a broken cache or trust store.
 
-Revision 3 narrows the product exposure of the generic TLS 1.3 PSK tradeoff
-after checking the shipped MTC service configuration and the CA listener's TLS
-implementation. It changes no handshake code or test verdict.
+Revision 4 updates the listener boundary described in revision 3. The
+[listener policy](../../certificates/HTTPS_CLIENT_AUTH.md) separates the
+service identity, client trust anchors, handshake signatures and certificate
+signature requirements. Test incompatible identities on reload and renewal,
+unauthorized chains, and each signature restriction independently. The
+changed scope does not extend earlier test results to new listeners.
