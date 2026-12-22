@@ -32,8 +32,10 @@ derived under the earlier policy even when the new exchange meets the
 current policy. Expire existing tickets or rotate ticket keys when tightening
 policy. The legacy strict ML-DSA-87 profile disables tickets. The separate
 MTC HTTPS service also disables tickets and MTC trust-anchor handshakes
-cannot resume. Measure the CPU cost of key shares and signing on the
-deployed paths before setting production capacity.
+cannot resume. Measure the CPU cost of the additional default key shares
+on the shipped paths before release admission. This model does not accept
+an unmeasured cost. Measure key exchange and signing on the deployed paths
+before setting production capacity.
 
 Revision 2 adds the active cached-authentication boundary: after a ticket is
 issued, the policy may change while roots and server identity remain trusted.
