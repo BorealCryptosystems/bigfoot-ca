@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	mtctls "github.com/BorealCryptosystems/bigfoot-ca/crypto/mtctls"
 	"github.com/pkg/errors"
 )
 
@@ -33,6 +34,7 @@ type Server struct {
 	RequireTLS bool
 	// RequirePQProfile forbids a reload that drops the selected PQ TLS profile.
 	RequirePQProfile bool
+	listenerTLS      *mtctls.Config
 	listener         atomic.Pointer[net.TCPListener]
 	transitionMu     sync.Mutex
 	serveStarted     atomic.Bool
@@ -147,7 +149,9 @@ func (srv *Server) Serve(ln net.Listener) error {
 		}
 		accepting := &reloadListener{TCPListener: listener}
 		// Start server
-		if srv.RequireHTTPS || srv.RequireTLS || srv.hasTLSIdentity() {
+		if srv.listenerTLS != nil {
+			err = srv.Server.Serve(httpsListener{Listener: accepting, config: srv.listenerTLS})
+		} else if srv.RequireHTTPS || srv.RequireTLS || srv.hasTLSIdentity() {
 			log.Printf("Serving HTTPS on %s ...", srv.Addr)
 			err = srv.Server.ServeTLS(accepting, "", "")
 		} else {
@@ -272,7 +276,8 @@ func (srv *Server) PrepareReload(ns *Server) (*PreparedReload, error) {
 	defer srv.transitionMu.Unlock()
 	if ns == nil || (srv.RequireHTTPS && !ns.RequireHTTPS) ||
 		(srv.RequireTLS && !ns.RequireTLS) ||
-		(srv.RequirePQProfile && !ns.RequirePQProfile) {
+		(srv.RequirePQProfile && !ns.RequirePQProfile) ||
+		(srv.listenerTLS != nil && ns.listenerTLS == nil) {
 		return nil, errors.New("required HTTPS listener or TLS profile cannot be weakened by reload")
 	}
 	if err := ns.validateRequiredTLS(); err != nil {
@@ -321,7 +326,8 @@ func (srv *Server) CommitReload(p *PreparedReload) error {
 	}
 	if (srv.RequireHTTPS && !p.next.RequireHTTPS) ||
 		(srv.RequireTLS && !p.next.RequireTLS) ||
-		(srv.RequirePQProfile && !p.next.RequirePQProfile) {
+		(srv.RequirePQProfile && !p.next.RequirePQProfile) ||
+		(srv.listenerTLS != nil && p.next.listenerTLS == nil) {
 		return srv.reloadValidationRefusal(p,
 			errors.New("required HTTPS listener or TLS profile cannot be weakened by reload"))
 	}
@@ -341,6 +347,7 @@ func (srv *Server) CommitReload(p *PreparedReload) error {
 
 	// Update old server
 	srv.Server = p.next.Server
+	srv.listenerTLS = p.next.listenerTLS
 	srv.RequireHTTPS = p.next.RequireHTTPS
 	srv.RequireTLS = p.next.RequireTLS
 	srv.RequirePQProfile = p.next.RequirePQProfile

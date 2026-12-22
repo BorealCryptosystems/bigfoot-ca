@@ -22,7 +22,7 @@
 {{- if and (eq $role "mtc") .Values.bootstrap.enabled (not (or .Values.inject.enabled .Values.existingSecrets.enabled)) -}}
 {{- fail "ca.role=mtc cannot use the classic-only bootstrap job; inject an MTC ca.json or supply an existing configuration Secret" -}}
 {{- end -}}
-{{- $strictInjected := and .Values.inject.enabled $caConfig $caConfig.requireClientCertificate -}}
+{{- $strictInjected := and .Values.inject.enabled $caConfig (or $caConfig.requireClientCertificate (and $caConfig.tls $caConfig.tls.clientAuth (eq $caConfig.tls.clientAuth.mode "requireAndVerify"))) -}}
 {{- $strictProbe := or $strictInjected .Values.ca.probes.strictClientAuth -}}
 {{- if and $strictProbe .Values.ingress.enabled -}}
 {{- fail "strict client authentication cannot use path-routing Ingress; preserve client TLS to both CA listeners" -}}

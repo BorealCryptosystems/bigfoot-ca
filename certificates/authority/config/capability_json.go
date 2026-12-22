@@ -24,6 +24,7 @@ func checkProfileJSON(input io.Reader) error {
 	authoritySeen := false
 	mtcSeen := false
 	dbSeen := false
+	var listener listenerJSON
 	for decoder.More() {
 		name, err := decoder.Token()
 		if err != nil {
@@ -35,6 +36,9 @@ func checkProfileJSON(input io.Reader) error {
 		}
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		if err := listener.check(field, value); err != nil {
 			return err
 		}
 		if strings.EqualFold(field, "db") {

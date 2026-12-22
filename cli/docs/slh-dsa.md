@@ -60,9 +60,19 @@ used for SLH proofs, with no Pure/Hash fallback.
 
 `bigfoot ca init --x509-profile=SLH-DSA-SHA2-128s` creates a local root and
 intermediate with one encrypted PKCS#8 file per private key. The CA's
-service TLS certificate uses a separate classical key. Keep the password
+initial service TLS certificate uses a separate classical key. A managed
+listener can instead load a dedicated ML-DSA or pure SLH-DSA identity via
+[serviceTLS](../../certificates/HTTPS_CLIENT_AUTH.md#identities-migration-and-reload).
+Use a compatible peer for SLH-DSA in TLS. The CLI’s standard Go HTTPS
+client does not negotiate SLH-DSA CertificateVerify. Keep the password
 file under operator control. The CA refuses a configured issuer key that
 does not match its certificate; it does not fall back to classical signing.
+
+Before starting an SLH-DSA authority, assign a stable, nonzero
+`authority.authorityId` in `ca.json` and configure a supported durable
+database. Keep the identifier across restarts and issuer rotations. Only
+replicas of the same logical CA may share it. The HTTP proof protocol
+refuses to start without this identity.
 
 For online issuance, obtain a Bigfoot CA JWK one-time token and run:
 

@@ -8,17 +8,20 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
-	"os"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
 func readServiceTLSFile(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("service TLS file path is absent")
 	}
-	file, err := os.Open(path)
+	file, err := fileutil.OpenRegularReadOnly(path)
 	if err != nil {
 		return nil, err
 	}
@@ -33,9 +36,40 @@ func readServiceTLSFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// loadServiceTLSCertificate reads a classical service identity without
-// placing a second private key on disk. Only transient process buffers hold
-// its decrypted material; Go does not guarantee their erasure.
+// serviceCertificate resolves the subject key from signed DER. Go's parser
+// can leave the SLH-DSA key or signature algorithm unknown. Resolving that
+// metadata never establishes trust in the certificate or its issuer.
+func serviceCertificate(cert *x509.Certificate) (*x509.Certificate, error) {
+	if cert == nil {
+		return nil, errors.New("service TLS certificate is absent")
+	}
+	if cert.PublicKey == nil || cert.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
+		parsed, err := composite.ParseSLHCertificate(cert.Raw, issuerDERLimits)
+		if err != nil {
+			return nil, errors.New("unsupported service TLS certificate")
+		}
+		cert, err = parsed.Metadata()
+		if err != nil {
+			return nil, errors.New("invalid service TLS certificate key")
+		}
+	}
+	if key, ok := cert.PublicKey.(*slhdsa.PublicKey); ok {
+		if key.Profile().Mode() != slhdsa.Pure {
+			return nil, errors.New("service TLS requires pure SLH-DSA")
+		}
+		return cert, nil
+	}
+	switch cert.PublicKeyAlgorithm {
+	case x509.RSA, x509.ECDSA, x509.Ed25519, x509.MLDSA:
+		return cert, nil
+	default:
+		return nil, errors.New("unsupported service TLS key")
+	}
+}
+
+// loadServiceTLSCertificate binds the encrypted service key to its leaf
+// without serializing a plaintext private key. Clearing transient buffers
+// is best effort. Go does not guarantee erasure.
 func loadServiceTLSCertificate(settings *config.ServiceTLSConfig, password []byte) (*tls.Certificate, error) {
 	if settings == nil || settings.Cert == "" || settings.Key == "" || settings.Root == "" || len(password) == 0 {
 		return nil, errors.New("separate service TLS identity is incomplete")
@@ -43,6 +77,9 @@ func loadServiceTLSCertificate(settings *config.ServiceTLSConfig, password []byt
 	certificatePEM, err := readServiceTLSFile(settings.Cert)
 	if err != nil {
 		return nil, err
+	}
+	if len(certificatePEM) > composite.MaxTransportPEMBundleBytes {
+		return nil, errors.New("service TLS certificate bundle exceeds transport limits")
 	}
 	keyPEM, err := readServiceTLSFile(settings.Key)
 	if err != nil {
@@ -62,26 +99,27 @@ func loadServiceTLSCertificate(settings *config.ServiceTLSConfig, password []byt
 	if !ok {
 		return nil, errors.New("service TLS key is not a signer")
 	}
-	serialized, err := pemutil.Serialize(signer)
+	bundle, err := pemutil.ParseCertificateBundle(certificatePEM)
+	if err != nil || len(bundle) == 0 {
+		return nil, errors.New("invalid service TLS certificate bundle")
+	}
+	leaf, err := serviceCertificate(bundle[0])
 	if err != nil {
 		return nil, err
 	}
-	defer clear(serialized.Bytes)
-	plainKeyPEM := pem.EncodeToMemory(serialized)
-	defer clear(plainKeyPEM)
-	identity, err := tls.X509KeyPair(certificatePEM, plainKeyPEM)
-	if err != nil {
-		return nil, err
+	if err := keyutil.VerifyPair(leaf.PublicKey, signer); err != nil {
+		return nil, errors.New("service TLS private key does not match the leaf")
 	}
-	leaf, err := x509.ParseCertificate(identity.Certificate[0])
-	if err != nil {
-		return nil, err
+	identity := &tls.Certificate{
+		Certificate: make([][]byte, len(bundle)),
+		PrivateKey:  signer,
+		Leaf:        leaf,
 	}
-	switch leaf.PublicKeyAlgorithm {
-	case x509.RSA, x509.ECDSA, x509.Ed25519:
-	default:
-		return nil, errors.New("service TLS certificate key is not classical")
+	for i, cert := range bundle {
+		identity.Certificate[i] = cert.Raw
 	}
-	identity.Leaf = leaf
-	return &identity, nil
+	if err := composite.CheckTransportChain(identity.Certificate); err != nil {
+		return nil, errors.New("service TLS chain exceeds transport limits")
+	}
+	return identity, nil
 }

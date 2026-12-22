@@ -26,7 +26,7 @@ need the two new ACME fields before this version starts. Helm deployments
 must expose the ACME service port and route ACME paths to it.
 
 Set `"requireClientCertificate": true` in `ca.json` to require mutual TLS
-on both HTTPS listeners of a classical CA. The default is `false`. The option is
+on both CA-managed HTTPS listeners. The default is `false`. The option is
 rejected for an MTC CA. It does not change the MTC guard, mirror, or private
 distribution connections.
 
@@ -134,11 +134,97 @@ When Badger is the storage driver, an already running value-log compaction
 can delay that coordinated stop and the return of a listener error. See the
 [Badger storage shutdown limitation](BADGER_STORAGE.md).
 
-The separate `pqClientTLSProfile` option requires this mTLS option and a
-classical CA. It limits both listeners to TLS 1.3, the
-`SecP384r1MLKEM1024` group, `TLS_AES_256_GCM_SHA384` and ML-DSA-87
-certificate chains. It disables session tickets and refuses resumed
-connections. Go 1.27 chooses AES-128 when a client offers it, so clients
-for this profile must offer AES-256 without AES-128 or ChaCha20. The
-handshake signature scheme follows from the ML-DSA-87 keys and Go TLS
-implementation; it is not exposed as a public `ConnectionState` field.
+## Independent TLS 1.3 settings
+
+The managed API and ACME listeners share one policy. The following fragment
+requires mTLS with an ML-DSA-65 service key. It admits two kinds of client
+key and requires ML-DSA-65 issuer signatures. Match these choices to your
+actual identities, trust roots and client capabilities.
+
+```json
+{
+  "tls": {
+    "minVersion": 1.3,
+    "maxVersion": 1.3,
+    "supportedGroups": ["SecP384r1MLKEM1024"],
+    "cipherSuitesTLS13": ["TLS_AES_256_GCM_SHA384"],
+    "serverSignatureAlgorithms": ["ML-DSA-65"],
+    "clientAuth": {
+      "mode": "requireAndVerify",
+      "signatureAlgorithms": ["ML-DSA-44", "SLH-DSA-SHA2-128f"],
+      "certificateSignatureAlgorithms": ["ML-DSA-65"]
+    },
+    "sessionTickets": false
+  }
+}
+```
+
+To require a client certificate with **all available default algorithms**,
+use just `"tls": {"clientAuth": {"mode": "requireAndVerify"}}`. This retains
+the default TLS version range (1.2 to 1.3). Set `minVersion` to 1.3 to
+exclude older handshakes. Each omitted list retains the implementation's
+available algorithms, including conventional ones. The new lists are
+allowlists. Their order does not override the TLS stack's preference order.
+A peer and the local identity must have a permitted choice in common.
+
+| Setting under `tls` | Meaning |
+|---|---|
+| `supportedGroups` | Key agreement. Use `X25519`, `CurveP256`, `CurveP384`, `CurveP521`, `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` or `MLKEM1024`. The ML-KEM groups require TLS 1.3. |
+| `cipherSuitesTLS13` | TLS 1.3 record protection. Use `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384` or `TLS_CHACHA20_POLY1305_SHA256`. The existing `cipherSuites` controls earlier versions. |
+| `serverSignatureAlgorithms` | Permitted server CertificateVerify signatures. The key must match at startup and at negotiation. |
+| `clientAuth.mode` | `none` omits the request, `verifyIfGiven` verifies any presented certificate, and `requireAndVerify` requires it and activates the strict request checks above. Omission preserves the previous mode, normally optional verification, or no request for composite authorities. |
+| `clientAuth.signatureAlgorithms` | Permitted client CertificateVerify signatures, sent in extension 13. |
+| `clientAuth.certificateSignatureAlgorithms` | Permitted issuer signatures for each verified client path edge up to the configured root. The root's own signature is outside this check. Send all intermediates. Extension 50 is omitted when the effective lists coincide. |
+| `sessionTickets` | Set to `false` to require fresh handshakes. Enabling tickets allows resumption only where supported. A PSK handshake does not repeat CertificateVerify. The server binds explicit signature restrictions to its tickets and suppresses tickets for SLH-DSA signing keys and SLH-DSA client paths. |
+
+All three signature lists require `minVersion: 1.3`. In a normal build,
+TLS 1.3 enables these 15 post-quantum schemes by default, alongside the
+conventional schemes. Process-wide cryptographic restrictions still apply.
+
+| Names, in wire-code order | Codes |
+|---|---|
+| `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | 0x0904–0x0906 |
+| `SLH-DSA-SHA2-128s`, `SLH-DSA-SHA2-128f`, `SLH-DSA-SHA2-192s`, `SLH-DSA-SHA2-192f`, `SLH-DSA-SHA2-256s`, `SLH-DSA-SHA2-256f` | 0x0911–0x0916 |
+| `SLH-DSA-SHAKE-128s`, `SLH-DSA-SHAKE-128f`, `SLH-DSA-SHAKE-192s`, `SLH-DSA-SHAKE-192f`, `SLH-DSA-SHAKE-256s`, `SLH-DSA-SHAKE-256f` | 0x0917–0x091c |
+
+Conventional names are `ed25519`, `ecdsa_secp256r1_sha256`,
+`ecdsa_secp384r1_sha384`, `ecdsa_secp521r1_sha512`, `rsa_pss_rsae_sha256`,
+`rsa_pss_rsae_sha384` and `rsa_pss_rsae_sha512`. Only the certificate list
+also accepts `rsa_pkcs1_sha256`, `rsa_pkcs1_sha384` and `rsa_pkcs1_sha512`.
+
+Pure SLH-DSA in TLS is experimental. See the [IANA assignments](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-signaturescheme)
+and [SLH-DSA TLS draft](https://datatracker.ietf.org/doc/draft-reddy-tls-slhdsa/02/).
+HashSLH-DSA and composite algorithms have no entry in this policy. The largest
+SLH-DSA CertificateVerify body is 49,860 bytes. A peer's 32 KiB handshake
+limit can reject 192f and 256f even when both sides support the signature
+code. Check certificate message limits separately. Measure signing latency
+and CPU demand before deployment, especially for the small-signature variants.
+
+### Identities, migration and reload
+
+The lists never generate or replace keys. Ordinary authorities use their
+configured issuer profile for the generated HTTPS identity. Composite and
+SLH-DSA authorities use a separate `serviceTLS` object with `cert` (leaf
+followed by intermediate PEM certificates), `key` (matching encrypted PEM
+private key) and `root` (one PEM CA certificate). Use regular files, the CA
+password and a server certificate covering every configured DNS name.
+The service identity may use a classical, ML-DSA or pure SLH-DSA key.
+For SLH-DSA authorities the dedicated service identity is no longer offered
+as an outbound webhook client certificate and its intermediates do not add
+client trust. Check outbound webhook authentication before upgrading.
+The new settings are unavailable for MTC authorities and injected TLS stacks.
+
+Use exact field names. Unknown TLS fields, duplicate fields or list values,
+empty lists, null policy values, incompatible versions and conflicting
+authentication settings prevent startup or reload. Remove obsolete fields
+before upgrade. Restart to change an explicit listener policy. Plan for
+fresh connections and review trust when changing groups or authentication.
+
+The legacy combination `requireClientCertificate: true` and
+`pqClientTLSProfile: true` retains its specific ML-DSA-87 chains, group
+`SecP384r1MLKEM1024`, suite `TLS_AES_256_GCM_SHA384`, TLS 1.3 and disabled
+tickets. The server can now select AES-256 when the peer also offers AES-128.
+Remove `pqClientTLSProfile` before adding any independent controls.
+If retained, `requireClientCertificate` must agree with the selected mode.
+A generic issuer-signature allowlist does not constrain the trust anchor's
+self-signature or enforce the legacy all-87 key policy.

@@ -131,7 +131,14 @@ Compatible OpenSSH clients and servers must support and permit the relevant cert
 
 ### TLS 1.3
 
-Hybrid key exchange, the TLS service's certificate signature algorithm and the certificate chain issued by the CA are configured and observed independently.
+The managed API and ACME listeners enable ML-DSA-44, ML-DSA-65, ML-DSA-87
+and all twelve pure SLH-DSA schemes by default for TLS 1.3. SLH-DSA in TLS
+is experimental. The configured keys, trust paths, peer support and runtime
+policy determine which handshakes can succeed. Configure key agreement,
+cipher suites, server and client handshake signatures, client certificate
+signatures, client authentication and tickets independently in
+[the listener policy](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings).
+These source changes postdate the v0.3.0 binaries.
 
 For example, a CA can issue composite X.509 certificates while presenting a classical HTTPS service identity. That deployment is not a composite TLS peer. Hybrid TLS support requires successful negotiation of a supported common group and does not imply post-quantum authentication of the TLS endpoint.
 

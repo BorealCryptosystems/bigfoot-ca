@@ -246,7 +246,8 @@ linkedca:
 ca:
   # The authority role selected by ca.json: classic or mtc.
   role: classic
-  # Set strictClientAuth for an external ca.json with requireClientCertificate.
+  # For external ca.json, set strictClientAuth for requireClientCertificate
+  # or tls.clientAuth.mode set to requireAndVerify.
   # Supply exec probes that use a mounted client certificate for HTTPS health.
   probes:
     strictClientAuth: false

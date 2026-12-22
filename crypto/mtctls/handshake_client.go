@@ -20,6 +20,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtctls/internal/fips140tls"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtctls/internal/godebug"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtctls/internal/tls13"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"hash"
 	"io"
 	"net"
@@ -433,7 +434,7 @@ func (c *Conn) loadSession(hello *clientHelloMsg) (
 		return nil, nil, nil, nil
 	}
 	session = authPolicySession(cs.session)
-	if session == nil {
+	if session == nil || hasSLHPath(session.peerCertificates) {
 		return nil, nil, nil, nil
 	}
 
@@ -1174,6 +1175,10 @@ func (c *Conn) verifyServerCertificate(certificates [][]byte) error {
 		}
 		certs[i] = cert
 	}
+	if c.vers < VersionTLS13 && hasSLHPath(certs) {
+		c.sendAlert(alertUnsupportedCertificate)
+		return errors.New("tls: unsupported server certificate chain for TLS before 1.3")
+	}
 
 	echRejected := c.config.EncryptedClientHelloConfigList != nil && !c.echAccepted
 	if echRejected {
@@ -1193,7 +1198,7 @@ func (c *Conn) verifyServerCertificate(certificates [][]byte) error {
 			for _, cert := range certs[1:] {
 				opts.Intermediates.AddCert(cert)
 			}
-			chains, err := certs[0].Verify(opts)
+			chains, err := verifyPeerPath(certs, opts, c.config.ServerPathAnchors)
 			if err != nil {
 				c.sendAlert(alertBadCertificate)
 				return &CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
@@ -1216,7 +1221,7 @@ func (c *Conn) verifyServerCertificate(certificates [][]byte) error {
 		for _, cert := range certs[1:] {
 			opts.Intermediates.AddCert(cert)
 		}
-		chains, err := certs[0].Verify(opts)
+		chains, err := verifyPeerPath(certs, opts, c.config.ServerPathAnchors)
 		if err != nil {
 			c.sendAlert(alertBadCertificate)
 			return &CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
@@ -1237,10 +1242,10 @@ func (c *Conn) verifyServerCertificate(certificates [][]byte) error {
 
 	switch certs[0].PublicKey.(type) {
 	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
-	case *mldsa.PublicKey:
+	case *mldsa.PublicKey, *slhdsa.PublicKey:
 		if c.vers < VersionTLS13 {
 			c.sendAlert(alertIllegalParameter)
-			return errors.New("tls: server's certificate uses ML-DSA, which requires TLS 1.3")
+			return errors.New("tls: server's certificate uses a PQ signature, which requires TLS 1.3")
 		}
 	default:
 		c.sendAlert(alertUnsupportedCertificate)

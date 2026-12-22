@@ -1,5 +1,5 @@
 {{- $caConfig := index .Values.inject.config.files "ca.json" -}}
-{{- $strictClientAuth := or (and .Values.inject.enabled $caConfig $caConfig.requireClientCertificate) .Values.ca.probes.strictClientAuth -}}
+{{- $strictClientAuth := or (and .Values.inject.enabled $caConfig (or $caConfig.requireClientCertificate (and $caConfig.tls $caConfig.tls.clientAuth (eq $caConfig.tls.clientAuth.mode "requireAndVerify")))) .Values.ca.probes.strictClientAuth -}}
 {{- if and $strictClientAuth (not .Values.ca.probes.testClientIdentitySecret) -}}
 {{- fail "strict client authentication requires ca.probes.testClientIdentitySecret for the Helm connection test" -}}
 {{- end -}}

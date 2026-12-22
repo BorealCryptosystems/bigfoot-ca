@@ -158,6 +158,14 @@ type TLSOptions struct {
 	MinVersion    TLSVersion   `json:"minVersion"`
 	MaxVersion    TLSVersion   `json:"maxVersion"`
 	Renegotiation bool         `json:"renegotiation"`
+
+	// These restrictions apply to the API and ACME listeners only. TLSConfig
+	// intentionally does not copy them into outbound TLS connections.
+	CipherSuitesTLS13         []string       `json:"cipherSuitesTLS13,omitempty"`
+	SupportedGroups           []string       `json:"supportedGroups,omitempty"`
+	ServerSignatureAlgorithms []string       `json:"serverSignatureAlgorithms,omitempty"`
+	ClientAuth                *TLSClientAuth `json:"clientAuth,omitempty"`
+	SessionTickets            *bool          `json:"sessionTickets,omitempty"`
 }
 
 // TLSConfig returns the tls.Config equivalent of the TLSOptions.

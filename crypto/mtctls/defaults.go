@@ -48,7 +48,7 @@ func curvePreferenceOrder() []CurveID {
 // CertificateRequest. The two fields are merged to match with TLS 1.3.
 // Note that in TLS 1.2, the ECDSA algorithms are not constrained to P-256, etc.
 func defaultSupportedSignatureAlgorithms() []SignatureScheme {
-	return []SignatureScheme{
+	schemes := []SignatureScheme{
 		MLDSA44,
 		MLDSA65,
 		MLDSA87,
@@ -65,6 +65,10 @@ func defaultSupportedSignatureAlgorithms() []SignatureScheme {
 		PKCS1WithSHA1,
 		ECDSAWithSHA1,
 	}
+	for _, entry := range slhSchemes {
+		schemes = append(schemes, entry.scheme)
+	}
+	return schemes
 }
 
 func supportedCipherSuites(aesGCMPreferred bool) []uint16 {

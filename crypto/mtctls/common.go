@@ -220,6 +220,7 @@ const (
 	signatureECDSA
 	signatureEd25519
 	signatureMLDSA
+	signatureSLHDSA
 )
 
 // directSigning is a standard Hash value that signals that no pre-hashing
@@ -600,6 +601,22 @@ const (
 // modified. A Config may be reused; the tls package will also not
 // modify it.
 type Config struct {
+	// CipherSuitesTLS13 restricts server negotiation to these TLS 1.3 suites.
+	// Nil uses the runtime defaults. Explicit empty lists allow nothing.
+	CipherSuitesTLS13 []uint16
+	// ServerSignatureAlgorithms restricts the server CertificateVerify key.
+	// ClientSignatureAlgorithms and ClientCertificateSignatureAlgorithms
+	// independently restrict client CertificateVerify and the verified path.
+	// These server allowlists require TLS 1.3. Nil uses available algorithms.
+	ServerSignatureAlgorithms            []SignatureScheme
+	ClientSignatureAlgorithms            []SignatureScheme
+	ClientCertificateSignatureAlgorithms []SignatureScheme
+	// ClientPathAnchors and ServerPathAnchors explicitly authorize paths that
+	// require SLH-DSA verification. They do not replace the conventional pools.
+	// The caller must keep the certificates immutable after configuration.
+	ClientPathAnchors []*x509.Certificate
+	ServerPathAnchors []*x509.Certificate
+
 	// RequestedTrustAnchorIDs is the TLS 1.3 trust_anchors ClientHello list.
 	// Nil omits the extension; a non-nil empty slice sends an empty list.
 	RequestedTrustAnchorIDs [][]byte
@@ -1052,6 +1069,13 @@ func (c *Config) Clone() *Config {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 	return &Config{
+		CipherSuitesTLS13:                    c.CipherSuitesTLS13,
+		ServerSignatureAlgorithms:            c.ServerSignatureAlgorithms,
+		ClientSignatureAlgorithms:            c.ClientSignatureAlgorithms,
+		ClientCertificateSignatureAlgorithms: c.ClientCertificateSignatureAlgorithms,
+		ClientPathAnchors:                    c.ClientPathAnchors,
+		ServerPathAnchors:                    c.ServerPathAnchors,
+
 		RequestedTrustAnchorIDs:             c.RequestedTrustAnchorIDs,
 		RecoveryTrustAnchorIDs:              c.RecoveryTrustAnchorIDs,
 		RequestedClientTrustAnchorIDs:       c.RequestedClientTrustAnchorIDs,
@@ -1880,13 +1904,11 @@ func isDisabledSignatureAlgorithm(version uint16, s SignatureScheme, isCert bool
 		return true
 	}
 
+	if _, ok := slhProfile(s); ok {
+		return version < VersionTLS13
+	}
 	switch s {
 	case MLDSA44, MLDSA65, MLDSA87:
-		// Omit ML-DSA from signature_algorithms_cert in Go 1.27 to work
-		// around non-compliant middleboxes. See https://go.dev/issue/82536.
-		if isCert {
-			return true
-		}
 		// ML-DSA is not available in FIPS 140-3 module v1.0.0.
 		if fips140.Version() == "v1.0.0" {
 			return true

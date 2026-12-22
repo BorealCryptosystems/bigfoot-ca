@@ -43,7 +43,7 @@ func TestLoadServiceTLSRoot(t *testing.T) {
 	if err != nil || parsed.Subject.CommonName != template.Subject.CommonName {
 		t.Fatalf("classical TLS root: %v", err)
 	}
-	serverPublic, _, err := ed25519.GenerateKey(rand.Reader)
+	serverPublic, serverPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,10 +63,17 @@ func TestLoadServiceTLSRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := &tls.Certificate{
-		Certificate: [][]byte{serverDER, der}, Leaf: server,
+		Certificate: [][]byte{serverDER, der},
+		PrivateKey:  serverPrivate,
+		Leaf:        server,
 	}
 	if err := authority.VerifyServiceTLSIdentity(identity, parsed, []string{"service.example.invalid"}); err != nil {
 		t.Fatal(err)
+	}
+	missingKey := *identity
+	missingKey.PrivateKey = nil
+	if err := authority.VerifyServiceTLSIdentity(&missingKey, parsed, []string{"service.example.invalid"}); err == nil {
+		t.Fatal("missing service private key accepted")
 	}
 	if err := authority.VerifyServiceTLSIdentity(identity, parsed, []string{"other.example.invalid"}); err == nil {
 		t.Fatal("wrong service TLS name accepted")

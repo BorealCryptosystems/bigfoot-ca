@@ -329,6 +329,9 @@ func ParseConfigurationBytes(data []byte, filename string) (*Config, error) {
 
 	// initialize the Config
 	c.Init()
+	if _, err := c.ResolveListenerTLS(); err != nil {
+		return nil, err
+	}
 	if err := c.ValidateX509Profile(); err != nil {
 		return nil, err
 	}
@@ -400,6 +403,9 @@ func (c *Config) Filepath() string {
 
 // Validate validates the configuration.
 func (c *Config) Validate() error {
+	if _, err := c.ResolveListenerTLS(); err != nil {
+		return err
+	}
 	if err := c.ValidateX509Profile(); err != nil {
 		return err
 	}

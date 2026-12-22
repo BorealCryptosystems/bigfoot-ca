@@ -815,7 +815,7 @@ func (hs *clientHandshakeStateTLS13) sendClientCertificate() error {
 	}
 
 	signed := signedMessage(clientSignatureContext, hs.transcript)
-	signOpts := crypto.SignerOpts(sigHash)
+	signOpts := signatureOptions(certVerifyMsg.signatureAlgorithm, sigHash)
 	if sigType == signatureRSAPSS {
 		signOpts = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: sigHash}
 	}
@@ -863,7 +863,7 @@ func (c *Conn) handleNewSessionTicket(msg *newSessionTicketMsgTLS13) error {
 		return errors.New("tls: received new session ticket from a client")
 	}
 
-	if c.config.SessionTicketsDisabled || c.config.ClientSessionCache == nil {
+	if c.config.SessionTicketsDisabled || c.config.ClientSessionCache == nil || hasSLHPath(c.peerCertificates) {
 		return nil
 	}
 

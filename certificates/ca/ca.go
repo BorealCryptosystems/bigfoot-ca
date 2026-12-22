@@ -183,6 +183,7 @@ type CA struct {
 	auth                     *authority.Authority
 	config                   *config.Config
 	acmePublicURL            string
+	listenerSecurity         listenerSecurity
 	role                     authorityRole
 	srv                      *server.Server
 	acmeSrv                  *server.Server
@@ -244,9 +245,16 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		return nil, err
 	}
 	ca.acmePublicURL = cfg.ACMEPublicURL
-	if cfg.PQClientTLSProfile && !cfg.RequireClientCertificate {
-		return nil, errors.New("PQ client TLS profile requires strict HTTPS client authentication")
+	listenerPolicy, err := cfg.ResolveListenerTLS()
+	if err != nil {
+		return nil, err
 	}
+	if listenerPolicy.Explicit && (role.isMTC() || ca.opts.tlsConfig != nil) {
+		return nil, errors.New("listener TLS policy requires CA-managed HTTPS")
+	}
+	ca.listenerSecurity = snapshotListenerSecurity(cfg.TLS, listenerPolicy)
+	// Resolve the mode before any storage, SCEP, version or request-gate checks.
+	cfg.RequireClientCertificate = listenerPolicy.ClientAuth == tls.RequireAndVerifyClientCert
 	if cfg.RequireClientCertificate {
 		if role.isMTC() {
 			return nil, errors.New("strict HTTPS client authentication is unavailable for an MTC authority")
@@ -640,6 +648,13 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	ca.acmeSrv.RequireHTTPS = true
 	ca.acmeSrv.RequireTLS = cfg.RequireClientCertificate
 	ca.acmeSrv.RequirePQProfile = cfg.PQClientTLSProfile
+	if !role.isMTC() && ca.opts.tlsConfig == nil {
+		for _, listener := range []*server.Server{ca.srv, ca.acmeSrv} {
+			if err := listener.ConfigureListenerTLS(listenerPolicy, auth.GetRootCertificates()); err != nil {
+				return nil, fmt.Errorf("invalid HTTPS listener policy: %w", err)
+			}
+		}
+	}
 	ca.acmeSrv.BaseContext = func(net.Listener) context.Context {
 		return baseContext
 	}
@@ -1019,7 +1034,15 @@ func (ca *CA) Reload() (reloadErr error) {
 	if newRole != ca.role {
 		return errors.New("error reloading ca: authority role cannot change")
 	}
-	if ca.srv.RequireTLS && !cfg.RequireClientCertificate {
+	nextPolicy, err := cfg.ResolveListenerTLS()
+	if err != nil {
+		return fmt.Errorf("invalid replacement HTTPS policy: %w", err)
+	}
+	if ca.listenerSecurity.policy.Explicit &&
+		!reflect.DeepEqual(ca.listenerSecurity, snapshotListenerSecurity(cfg.TLS, nextPolicy)) {
+		return errors.New("error reloading ca: changing explicit TLS policy requires restart")
+	}
+	if ca.srv.RequireTLS && nextPolicy.ClientAuth != tls.RequireAndVerifyClientCert {
 		return errors.New("error reloading ca: strict HTTPS client authentication cannot be disabled by reload")
 	}
 	if ca.srv.RequirePQProfile && !cfg.PQClientTLSProfile {
@@ -1128,6 +1151,7 @@ func (ca *CA) Reload() (reloadErr error) {
 	ca.auth = newCA.auth
 	ca.config = newCA.config
 	ca.acmePublicURL = newCA.acmePublicURL
+	ca.listenerSecurity = newCA.listenerSecurity
 	ca.role = newCA.role
 	ca.opts = newCA.opts
 	ca.renewer = newCA.renewer
@@ -1287,6 +1311,11 @@ func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config,
 	// do mTLS but don't send an intermediate to successfully connect. The intermediates
 	// added here are used when building a certificate chain.
 	intermediates := tlsCrt.Certificate[1:]
+	if ca.config.AuthorityConfig != nil && capability.IsSLH(ca.config.AuthorityConfig.X509Profile) {
+		// A dedicated service identity is unrelated to the issuance hierarchy.
+		intermediates = nil
+		clientTLSConfig.GetClientCertificate = nil
+	}
 	for _, certBytes := range intermediates {
 		cert, err := x509.ParseCertificate(certBytes)
 		if err != nil {

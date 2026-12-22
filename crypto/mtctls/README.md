@@ -5,6 +5,27 @@ key exchange and authentication policy changes, for TLS 1.3 trust anchor
 identifier negotiation. It lives in the Bigfoot CA `crypto` module and uses
 the draft `trust_anchors` wire format. It adds no uTLS fingerprinting API.
 
+The CA also uses this package for its managed, non-MTC HTTPS listeners.
+See [listener configuration](../../certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings)
+for the fifteen default TLS 1.3 PQ schemes, exact names and peer limits.
+`Config.CipherSuitesTLS13`, `ServerSignatureAlgorithms`,
+`ClientSignatureAlgorithms` and `ClientCertificateSignatureAlgorithms`
+restrict independent choices on a server. A nil list keeps the implementation
+defaults. An empty non-nil signature list has no usable scheme. Call
+`ValidateServerPolicy` with the service identity before accepting traffic.
+For a TLS 1.3 CertificateRequest the verified path policy determines
+extension 50 independently of extension 13. Equal lists need only extension 13.
+
+Use immutable `ClientPathAnchors` (server) or `ServerPathAnchors` (client)
+along with the corresponding conventional pools to verify SLH-DSA paths.
+Supply the complete ordered intermediate chain. The verifier checks the
+path and usage with bounded work. Revocation remains a separate application
+check. Never carry session keys across trust or authorization changes.
+Explicit signature restrictions are bound into TLS 1.3 server tickets.
+A custom ticket wrapper must authenticate and preserve `SessionState.Extra`.
+The CA's HTTP adapter exposes the public TLS state to handlers. The private
+Go keying-material exporter is unavailable on that projected state.
+
 The default TLS 1.3 ClientHello offers `X25519MLKEM768` and a P-384 key
 share. `GODEBUG=tlsdemote256ecc=0` restores the earlier X25519 fallback and
 classical curve order. The inherited `tlsmlkem=0` and `tlssecpmlkem=0` settings
@@ -60,10 +81,9 @@ ECH keys or a key callback can process a parsed outer offer such as ECH
 GREASE (RFC 9849, Section 6.2.1). It uses only the outer ClientHello and
 does not accept an inner identity. Session tickets are suppressed
 when either side negotiates trust anchor IDs, so resumption cannot bypass full
-certificate validation. The package is experimental. It is for applications
-that negotiate and validate MTC certificates issued by Bigfoot CA. The CA and
-ACME HTTPS endpoints retain their separate classical service TLS identity;
-they do not serve an MTC TLS identity.
+certificate validation. Trust anchor negotiation is experimental.
+MTC authorities retain their own transport and service identity. Their API
+and ACME HTTPS listeners do not present an MTC TLS identity.
 
 For a completed TLS 1.3 handshake, `ConnectionState.LocalCertificateMessageBytes`
 reports the exact serialized length of the `Certificate` Handshake message

@@ -14,6 +14,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"hash"
 	"io"
 	"slices"
@@ -45,6 +46,14 @@ func verifyHandshakeSignature(sigType uint8, pubkey crypto.PublicKey, hashFunc c
 		}
 		if !ed25519.Verify(pubKey, signed, sig) {
 			return errors.New("Ed25519 verification failure")
+		}
+	case signatureSLHDSA:
+		key, ok := pubkey.(*slhdsa.PublicKey)
+		if !ok || key == nil || key.Profile().Mode() != slhdsa.Pure {
+			return errors.New("tls: expected a pure SLH-DSA public key")
+		}
+		if err := slhdsa.Verify(key, key.Profile(), signed, sig); err != nil {
+			return errors.New("tls: invalid SLH-DSA signature")
 		}
 	case signatureMLDSA:
 		pubKey, ok := pubkey.(*mldsa.PublicKey)
@@ -133,6 +142,9 @@ func signedMessage(context string, transcript hash.Hash) []byte {
 // typeAndHashFromSignatureScheme returns the corresponding signature type and
 // crypto.Hash for a given TLS SignatureScheme.
 func typeAndHashFromSignatureScheme(signatureAlgorithm SignatureScheme) (sigType uint8, hash crypto.Hash, err error) {
+	if _, ok := slhProfile(signatureAlgorithm); ok {
+		return signatureSLHDSA, directSigning, nil
+	}
 	switch signatureAlgorithm {
 	case PKCS1WithSHA1, PKCS1WithSHA256, PKCS1WithSHA384, PKCS1WithSHA512:
 		sigType = signaturePKCS1v15
@@ -239,6 +251,13 @@ func signatureSchemesForPublicKey(version uint16, pub crypto.PublicKey) []Signat
 		return sigAlgs
 	case ed25519.PublicKey:
 		return []SignatureScheme{Ed25519}
+	case *slhdsa.PublicKey:
+		if version == VersionTLS13 && pub != nil {
+			if scheme, ok := slhScheme(pub.Profile()); ok {
+				return []SignatureScheme{scheme}
+			}
+		}
+		return nil
 	case *mldsa.PublicKey:
 		switch pub.Parameters() {
 		case mldsa.MLDSA44():

@@ -177,13 +177,7 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
 	hs.hello.sessionId = hs.clientHello.sessionId
 	hs.hello.compressionMethod = compressionNone
 
-	preferenceList := defaultCipherSuitesTLS13
-	if !hasAESGCMHardwareSupport || !isAESGCMPreferred(hs.clientHello.cipherSuites) {
-		preferenceList = defaultCipherSuitesTLS13NoAES
-	}
-	if fips140tls.Required() {
-		preferenceList = allowedCipherSuitesTLS13FIPS
-	}
+	preferenceList := c.config.serverSuitesTLS13(hasAESGCMHardwareSupport && isAESGCMPreferred(hs.clientHello.cipherSuites))
 	for _, suiteID := range preferenceList {
 		hs.suite = mutualCipherSuiteTLS13(hs.clientHello.cipherSuites, suiteID)
 		if hs.suite != nil {
@@ -290,6 +284,17 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
 	return nil
 }
 
+func (c *Config) serverSuitesTLS13(preferAES bool) []uint16 {
+	suites := defaultCipherSuitesTLS13
+	if !preferAES {
+		suites = defaultCipherSuitesTLS13NoAES
+	}
+	if fips140tls.Required() {
+		suites = allowedCipherSuitesTLS13FIPS
+	}
+	return restrict(suites, c.CipherSuitesTLS13)
+}
+
 func (hs *serverHandshakeStateTLS13) checkForResumption() error {
 	c := hs.c
 
@@ -361,6 +366,13 @@ func (hs *serverHandshakeStateTLS13) checkForResumption() error {
 		// PSK connections don't re-establish client certificates, but carry
 		// them over in the session ticket. Ensure the presence of client certs
 		// in the ticket is consistent with the configured requirements.
+		if binding := c.config.signaturePolicyBinding(); binding != nil &&
+			!slices.ContainsFunc(sessionState.Extra, func(b []byte) bool { return bytes.Equal(b, binding) }) {
+			continue
+		}
+		if hasSLHPath(sessionState.peerCertificates) {
+			continue
+		}
 		sessionHasClientCerts := len(sessionState.peerCertificates) != 0
 		needClientCerts := requiresClientCert(c.config.ClientAuth)
 		if needClientCerts && !sessionHasClientCerts {
@@ -510,7 +522,8 @@ func (hs *serverHandshakeStateTLS13) pickCertificate() error {
 				trustAnchorMatches(hs.clientHello.trustAnchorIDs, certificate)
 		}
 	}
-	hs.sigAlg, err = selectSignatureScheme(c.vers, certificate, hs.clientHello.supportedSignatureAlgorithms)
+	offers := restrict(hs.clientHello.supportedSignatureAlgorithms, c.config.ServerSignatureAlgorithms)
+	hs.sigAlg, err = selectSignatureScheme(c.vers, certificate, offers)
 	if err != nil {
 		// getCertificate returned a certificate that is unsupported or
 		// incompatible with the client's signature algorithms.
@@ -861,8 +874,15 @@ func (hs *serverHandshakeStateTLS13) sendServerCertificate() error {
 		certReq := new(certificateRequestMsgTLS13)
 		certReq.ocspStapling = true
 		certReq.scts = true
-		certReq.supportedSignatureAlgorithms = supportedSignatureAlgorithms(c.vers, c.vers)
-		certReq.supportedSignatureAlgorithmsCert = supportedSignatureAlgorithmsCert(c.vers, c.vers)
+		cv, cert := c.config.clientSchemes()
+		if len(cv) == 0 || len(cert) == 0 {
+			c.sendAlert(alertHandshakeFailure)
+			return errors.New("tls: empty client authentication policy")
+		}
+		certReq.supportedSignatureAlgorithms = cv
+		if !slices.Equal(cv, cert) {
+			certReq.supportedSignatureAlgorithmsCert = cert
+		}
 		if c.config.ClientCAs != nil {
 			certReq.certificateAuthorities = c.config.ClientCAs.Subjects()
 		}
@@ -898,7 +918,7 @@ func (hs *serverHandshakeStateTLS13) sendServerCertificate() error {
 	}
 
 	signed := signedMessage(serverSignatureContext, hs.transcript)
-	signOpts := crypto.SignerOpts(sigHash)
+	signOpts := signatureOptions(hs.sigAlg, sigHash)
 	if sigType == signatureRSAPSS {
 		signOpts = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: sigHash}
 	}
@@ -971,7 +991,10 @@ func (hs *serverHandshakeStateTLS13) sendServerFinished() error {
 }
 
 func (hs *serverHandshakeStateTLS13) shouldSendSessionTickets() bool {
-	if hs.c.config.SessionTicketsDisabled || hs.clientHello.trustAnchorsPresent ||
+	if _, slh := slhProfile(hs.sigAlg); slh || hs.cert != nil && hs.cert.Leaf != nil && hasSLHPath([]*x509.Certificate{hs.cert.Leaf}) {
+		return false
+	}
+	if hasSLHPath(hs.c.peerCertificates) || hs.c.config.SessionTicketsDisabled || hs.clientHello.trustAnchorsPresent ||
 		hs.c.config.RequestedClientTrustAnchorIDs != nil {
 		return false
 	}
@@ -1020,6 +1043,9 @@ func (c *Conn) sendSessionTicket(earlyData bool, extra [][]byte) error {
 	state.secret = psk
 	state.EarlyData = earlyData
 	state.Extra = extra
+	if binding := c.config.signaturePolicyBinding(); binding != nil {
+		state.Extra = append(slices.Clone(extra), binding)
+	}
 	if c.config.WrapSession != nil {
 		var err error
 		m.label, err = c.config.WrapSession(c.connectionStateLocked(), state)
@@ -1126,9 +1152,8 @@ func (hs *serverHandshakeStateTLS13) readClientCertificate() error {
 		}
 
 		// See RFC 8446, Section 4.4.3.
-		// We don't use certReq.supportedSignatureAlgorithms because it would
-		// require keeping the certificateRequestMsgTLS13 around in the hs.
-		if !isSupportedSignatureAlgorithm(certVerify.signatureAlgorithm, supportedSignatureAlgorithms(c.vers, c.vers)) ||
+		cv, _ := c.config.clientSchemes()
+		if !isSupportedSignatureAlgorithm(certVerify.signatureAlgorithm, cv) ||
 			!isSupportedSignatureAlgorithm(certVerify.signatureAlgorithm, signatureSchemesForPublicKey(c.vers, c.peerCertificates[0].PublicKey)) {
 			c.sendAlert(alertIllegalParameter)
 			return errors.New("tls: client certificate used with invalid signature algorithm")
