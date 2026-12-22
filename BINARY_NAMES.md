@@ -53,8 +53,9 @@ compatibility. They are not executable names or configuration search paths.
 and tags in the values before installing. The GoReleaser configurations for
 both applications retain local Bigfoot builds and disable external releases
 and Cosign signing. GoReleaser leaves the DEB and RPM packages unsigned;
-the approved release procedure adds detached `.asc` signatures to the exact
-artifacts and signs `SHA256SUMS` with the Boreal release key. The release
+the approved release procedure adds an integrated OpenPGP `origin` signature
+to each DEB and a native OpenPGP signature to each RPM, then signs the final
+`SHA256SUMS` as `SHA256SUMS.asc` with the Bigfoot CA package signing key. The release
 configurations have no upstream package, bucket, WinGet or Scoop destination.
 A future release pipeline requires an explicitly configured Bigfoot
 destination and signing policy, with qualification before use.

@@ -23,7 +23,7 @@ Features based on Internet-Drafts or otherwise identified as experimental are in
 
 The [capability matrix](CAPABILITIES.md) is the authoritative reference for the capabilities actually available in each build, including supported operations, protocols, key providers, qualification status and reasons for refusal.
 
-## Version 1.0 capabilities
+## Planned version 1.0 capabilities
 
 The following table describes the intended functional scope of version 1.0. Actual availability and qualification are determined by the capability matrix for the released binaries.
 
@@ -196,7 +196,7 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 ## Installation and building
 
-The 0.3.0 distribution candidate comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
+The 0.3.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
 The initial package target is Linux amd64. The release-specific qualification
 record and signed manifest identify which artifacts have been admitted.

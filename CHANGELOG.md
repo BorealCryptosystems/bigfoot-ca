@@ -2,7 +2,7 @@
 
 This is the changelog for the Bigfoot CA repository as a product. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
 
-## 0.3.0 — first public distribution candidate
+## 0.3.0 — first public distribution
 
 The items below describe source capabilities and packaging configured in this repository. Availability depends on the selected build, authority profile, provider and durable schema. The [capability matrix](CAPABILITIES.md) records those conditions; inclusion here is not a claim of final-artifact qualification, universal interoperability or production certification.
 

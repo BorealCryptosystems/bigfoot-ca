@@ -1,6 +1,6 @@
 # Install and operate Bigfoot CA on Linux
 
-This guide describes the Linux amd64 distribution configured in this source tree. It is not an announcement that a public release or package repository exists. Before using a release artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
+This guide describes the Linux amd64 distribution configured in this source tree. Before using a published artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
 
 ## Platforms, artifacts and dependencies
 
