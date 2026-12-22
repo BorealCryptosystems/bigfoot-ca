@@ -4,6 +4,7 @@ This is the changelog for the Bigfoot CA repository as a product. The historical
 
 ## 0.3.1 — TLS client certificate interoperability
 
+- Preserved cancellation and deadline errors when a generic ACME client finishes reading a JSON response, including a partial body ending at EOF.
 - Corrected the signature algorithms advertised in TLS 1.3 certificate requests on the managed API and ACME listeners. A compatible client can present an ML-DSA-44, ML-DSA-65 or ML-DSA-87 chain when the active policy allows it.
 - Enabled all three ML-DSA and twelve pure SLH-DSA schemes by default alongside classical schemes. SLH-DSA in TLS is experimental. HashSLH-DSA remains limited to other operations such as X.509 signing.
 - Separated the settings for client and server handshake signatures, client certificate signatures, key exchange, cipher suites, protocol versions, client authentication and session tickets. The legacy strict ML-DSA-87 configuration remains supported.

@@ -218,6 +218,13 @@ func readStrictACMEJSONWithMediaType(response *http.Response, target any,
 		return errors.New("ACME response is not UTF-8 JSON")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+	// Cancellation can race with a clean EOF, even for a partial body.
+	// Check before decoding and before Close stops the HTTP client timer.
+	if response.Request != nil {
+		if ctxErr := response.Request.Context().Err(); ctxErr != nil {
+			return ctxErr
+		}
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err

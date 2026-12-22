@@ -129,6 +129,91 @@ func TestGenericACMEContextCancelsDirectoryBodyRead(t *testing.T) {
 	}
 }
 
+func TestGenericACMEJSONCancellationAtEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		problem bool
+	}{
+		{name: "truncated directory", body: `{"newNonce":"`},
+		{name: "complete directory", body: `{"newNonce":"https://ca.example/nonce"}`},
+		{name: "truncated problem", body: `{"type":"urn:ietf:params:acme:error:badNonce"`, problem: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reader, writer := io.Pipe()
+			defer reader.Close()
+			done := make(chan error, 1)
+			go func() {
+				_, err := io.WriteString(writer, tc.body)
+				// A clean EOF can win the transport race with cancellation.
+				cancel()
+				done <- errors.Join(err, writer.Close())
+			}()
+			closed := false
+			resp := &http.Response{
+				Request: httptest.NewRequestWithContext(ctx, http.MethodGet, "/directory", nil),
+				Header:  make(http.Header),
+				Body:    &contextTestBody{Reader: reader, closed: &closed},
+			}
+			var err error
+			var dir api.Directory
+			if tc.problem {
+				resp.StatusCode = http.StatusBadRequest
+				resp.Header.Set("Content-Type", "application/problem+json")
+				err = new(ACMEClient).readGenericACMEProblem(resp)
+			} else {
+				resp.Header.Set("Content-Type", "application/json")
+				err = readStrictACMEJSON(resp, &dir)
+			}
+			if !closed || !errors.Is(err, context.Canceled) || dir.NewNonce != "" {
+				t.Fatalf("canceled response: closed=%t, decoded=%t, err=%v", closed, dir.NewNonce != "", err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestGenericACMEJSONReadContext(t *testing.T) {
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		body string
+		want error
+	}{
+		{name: "deadline", ctx: expired, body: `{}`, want: context.DeadlineExceeded},
+		{name: "active", ctx: t.Context(), body: `{}`},
+		{name: "no request", body: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				Header: http.Header{"Content-Type": {"application/json"}},
+				Body:   io.NopCloser(strings.NewReader(tc.body)),
+			}
+			if tc.ctx != nil {
+				resp.Request = httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/directory", nil)
+			}
+			if err := readStrictACMEJSON(resp, &api.Directory{}); !errors.Is(err, tc.want) {
+				t.Fatalf("read error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	resp := &http.Response{
+		Request: httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/directory", nil),
+		Header:  http.Header{"Content-Type": {"application/json"}},
+		Body:    io.NopCloser(strings.NewReader(`{"newNonce":"`)),
+	}
+	if err := readStrictACMEJSON(resp, &api.Directory{}); err == nil ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("truncated JSON on a live request returned %v", err)
+	}
+}
+
 func TestGenericACMEContextCancelsProblemBodyRead(t *testing.T) {
 	headersSent := make(chan struct{}, 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

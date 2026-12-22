@@ -41,6 +41,13 @@ another mutation. Existing methods use `context.Background()` for callers
 that do not supply a context. The configured HTTP timeout still applies to
 each request. Waiting for another account operation to release its lock is
 cancelable for the `WithContext` operations.
+When a strict ACME JSON or problem response finishes reading, the client
+checks the attached HTTP request context before decoding. If cancellation
+or a deadline has already occurred, use `errors.Is` to recognize
+`context.Canceled` or `context.DeadlineExceeded`, even if the body ended
+with a clean EOF. A truncated JSON response on a live request remains a
+protocol error. Cancellation does not establish whether a signed POST took
+effect.
 
 `RegisterGenericACMEAccount` sends one account creation request. The caller
 must persist its account key first. `AgreedTermsURL` must equal the directory's
