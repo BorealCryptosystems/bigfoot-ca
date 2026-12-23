@@ -20,6 +20,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/internal/cryptoutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 )
 
 type slhProofV1SignRequest struct {
@@ -179,7 +180,7 @@ func slhProofV1SignAuth(ctx *cli.Context, maxBytes int64) (
 		if !slhLifecycleCertificateOID(chain[0]) {
 			return nil, nil, false, nil
 		}
-		leaf, loadErr = composite.ParseSLHCertificate(chain[0],
+		leaf, loadErr = jose.ParseProofV1Certificate(chain[0],
 			utils.SLHDERLimits(maxBytes))
 		if loadErr != nil {
 			return nil, nil, true, errors.New("SLH proof X5C KMS certificate is invalid")

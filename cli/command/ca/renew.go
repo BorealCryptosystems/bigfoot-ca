@@ -75,7 +75,8 @@ or when the server is a StepCAS RA for an upstream step-ca server.
 For these scenarios, use **--mtls=false** to force a flow that uses X5C
 token-based authentication.
 
-Online renewal of an SLH-DSA certificate uses a versioned proof in the POST
+Online renewal of an SLH-DSA certificate or a non-composite subject
+issued by a composite CA uses a versioned proof in the POST
 body, signed by the certificate key. Set **--authority-id** and
 **--provisioner-id** to the stable IDs configured on the CA. **--root** trusts
 the service TLS endpoint; **--ca-root** trusts the X.509 issuer. The
@@ -257,8 +258,8 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for KEM, composite or SLH certificate validation."},
-			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
-			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online SLH proof."},
+			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
+			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH certificate already indexed by the CA instead of presenting its chain."},
 			cli.Int64Flag{Name: "slh-proof-max-jws-bytes", Usage: "Maximum encoded SLH proof JWS size in bytes."},
 			cli.Int64Flag{Name: "slh-proof-max-csr-bytes", Usage: "Maximum DER size of an SLH proof CSR in bytes."},

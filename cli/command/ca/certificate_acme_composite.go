@@ -130,7 +130,7 @@ func submitACMECompositeCSR(ctx *cli.Context, provisioner string, request *compo
 		return err
 	}
 	limits := utils.CompositeDERLimits(maxBytes)
-	if _, err := composite.ValidateTrustAnchor(anchor, time.Now(), limits); err != nil {
+	if err := composite.ValidateMixedTrustAnchor(anchor, time.Now(), limits); err != nil {
 		return errors.New("invalid composite ACME signing anchor")
 	}
 	chain, err := cautils.ACMECompositeCertificate(ctx, provisioner, request, roots, maxBytes)
@@ -148,7 +148,7 @@ func submitACMECompositeCSR(ctx *cli.Context, provisioner string, request *compo
 		Time: time.Now(), DERLimits: limits, Purpose: x509.ExtKeyUsageServerAuth,
 		MaxCertificates: len(path) + 1, MaxCRLs: 1, MaxPolicyWork: 10000, MaxNameWork: 10000,
 	}
-	if _, err := composite.VerifyChainWithoutRevocation(anchor, path, options); err != nil {
+	if _, err := composite.VerifyMixedChainWithoutRevocation(anchor, path, options); err != nil {
 		return errors.New("invalid composite ACME server certificate path")
 	}
 	var output bytes.Buffer

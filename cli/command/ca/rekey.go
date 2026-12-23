@@ -65,7 +65,8 @@ refused before the rekey request. The returned chain must validate against
 the selected root before either output is replaced. The **--daemon** flag is
 not supported for ML-DSA certificates.
 
-Online rekey of an SLH-DSA certificate uses a versioned proof in the POST
+Online rekey of an SLH-DSA certificate or a non-composite subject
+issued by a composite CA uses a versioned proof in the POST
 body, signed by the old certificate key. Set **--authority-id** and
 **--provisioner-id** to the stable IDs configured on the CA. The CSR is
 signed by the new key and bound to the proof. **--root** trusts the service
@@ -269,8 +270,8 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for KEM, composite or SLH certificate validation."},
-			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
-			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online SLH proof."},
+			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
+			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH certificate already indexed by the CA instead of presenting its chain."},
 			cli.Int64Flag{Name: "slh-proof-max-jws-bytes", Usage: "Maximum encoded SLH proof JWS size in bytes."},
 			cli.Int64Flag{Name: "slh-proof-max-csr-bytes", Usage: "Maximum DER size of an SLH proof CSR in bytes."},

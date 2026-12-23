@@ -38,7 +38,9 @@ func certificateCommand() cli.Command {
 [**--context**=<name>]`,
 		Description: `**bigfoot ca certificate** command generates a new certificate pair
 
-Composite and SLH ACME requests require --acme-account-file. A new encrypted
+Use --ca-root for the signing CA and --root for HTTPS when requesting
+a mixed chain. Set --password-file for a new protected subject key.
+Composite, SLH and pinned ACME requests require --acme-account-file. A new encrypted
 account is saved before ordering. Use a separate --acme-account-password-file
 or enter the password when prompted. The private order URL is recorded
 in --order-file (default <crt-file>.order). Keep these files after an
@@ -198,7 +200,7 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			flags.Root,
 			cli.StringFlag{
 				Name:  "ca-root",
-				Usage: "Trusted signing CA root PEM for KEM, composite or SLH-DSA certificate validation.",
+				Usage: "Trusted signing CA root PEM for native, KEM, composite and SLH-DSA certificates.",
 			},
 			flags.Token,
 			flags.Context,
@@ -266,8 +268,8 @@ func certificateAction(ctx *cli.Context) error {
 		return cautils.ACMEKEMCreateCertFlow(ctx, profile,
 			ctx.String("provisioner"))
 	}
-	if hasSignedACMEFiles(ctx) && !capability.IsComposite(ctx.String("kty")) && !capability.IsSLH(ctx.String("kty")) {
-		return errors.New("ACME account and order files require a composite, SLH or KEM subject")
+	if (hasSignedACMEFiles(ctx) || ctx.IsSet("acme") && ctx.String("ca-root") != "") && !capability.IsComposite(ctx.String("kty")) && !capability.IsSLH(ctx.String("kty")) {
+		return issueProtectedNativeACME(ctx, nil)
 	}
 	if capability.IsComposite(ctx.String("kty")) && !ctx.Bool("offline") {
 		if err := selectCompositeServiceRoot(ctx); err != nil {
@@ -365,7 +367,23 @@ func certificateAction(ctx *cli.Context) error {
 		return errors.New("token is not supported")
 	}
 
-	if err := flow.Sign(ctx, tok, req.CsrPEM, crtFile); err != nil {
+	if ctx.String("ca-root") != "" && !offline && ctx.String("password-file") != "" {
+		if slhLifecyclePathsAlias(crtFile, keyFile) || slhLifecyclePathsAlias(ctx.String("password-file"), keyFile) {
+			return errors.New("signature subject key and certificate paths must differ")
+		}
+		if err := newSignatureOutput(crtFile); err != nil {
+			return err
+		}
+		if err := protectNativeSubjectKey(ctx, keyFile, pk); err != nil {
+			return err
+		}
+		if err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile); err != nil {
+			return err
+		}
+		ui.PrintSelected("Certificate", crtFile)
+		return nil
+	}
+	if err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile); err != nil {
 		return err
 	}
 

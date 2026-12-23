@@ -112,9 +112,20 @@ func compositeInputWithLimit(certPath string, maxBytes int64) ([][]byte, composi
 	}
 	profile, err := composite.ProfileFromOID(subjectKey.Algorithm.Algorithm)
 	if err != nil {
-		if composite.IsRFC10073OID(subjectKey.Algorithm.Algorithm) ||
-			composite.HasRFC10073CertificateSignature(certificate.Raw) {
+		if composite.IsRFC10073OID(subjectKey.Algorithm.Algorithm) {
 			return nil, 0, true, composite.ErrProfile
+		}
+		if composite.HasRFC10073CertificateSignature(certificate.Raw) {
+			if oversized || int64(len(encoded)) > maxBytes {
+				return nil, 0, true, composite.ErrProfile
+			}
+			mixed, err := composite.ParseMixedCertificate(first.Bytes, utils.CompositeDERLimits(maxBytes))
+			if err != nil {
+				return nil, 0, true, composite.ErrProfile
+			}
+			if _, ok := mixed.PublicKey.(*composite.PublicKey); ok {
+				return nil, 0, true, composite.ErrProfile
+			}
 		}
 		return nil, 0, false, nil
 	}
@@ -124,7 +135,7 @@ func compositeInputWithLimit(certPath string, maxBytes int64) ([][]byte, composi
 	if !mldsa.Supported {
 		return nil, 0, true, capability.ToolchainUnavailable()
 	}
-	leaf, err := composite.ParseCertificate(first.Bytes, utils.CompositeDERLimits(maxBytes))
+	leaf, err := composite.ParseCompositeSubject(first.Bytes, utils.CompositeDERLimits(maxBytes))
 	if err != nil {
 		return nil, 0, true, fmt.Errorf("invalid composite certificate: %w", err)
 	}
@@ -176,7 +187,7 @@ func compositeLocalIdentity(ctx *cli.Context, certPath, keyPath string) (
 		return nil, 0, nil, nil, err
 	}
 	limits := utils.CompositeDERLimits(maxBytes)
-	leaf, err := composite.ParseCertificate(chain[0], limits)
+	leaf, err := composite.ParseCompositeSubject(chain[0], limits)
 	if err != nil {
 		clear(password)
 		return nil, 0, nil, nil, err
@@ -353,7 +364,7 @@ func compositeRenew(ctx *cli.Context, certPath, keyPath string) error {
 		compositeAPIResponse(chain)); err != nil {
 		return err
 	}
-	leaf, err := composite.ParseCertificate(chain[0], utils.CompositeDERLimits(maxBytes))
+	leaf, err := composite.ParseCompositeSubject(chain[0], utils.CompositeDERLimits(maxBytes))
 	if err != nil {
 		return err
 	}
@@ -424,7 +435,7 @@ func compositeAPIResponse(chain [][]byte) *api.SignResponse {
 // validateCompositeLifecycleIdentity runs after trust-path and SPKI checks.
 // A valid, previously issued response must not be accepted as a renewal.
 func validateCompositeLifecycleIdentity(old *x509.Certificate, der []byte, limits composite.DERLimits) error {
-	leaf, err := composite.ParseCertificate(der, limits)
+	leaf, err := composite.ParseCompositeSubject(der, limits)
 	if err != nil {
 		return err
 	}

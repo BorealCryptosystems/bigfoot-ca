@@ -82,7 +82,7 @@ func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
 		compositeAPIResponse(chain)); err != nil {
 		return err
 	}
-	oldLeaf, err := composite.ParseCertificate(chain[0], limits)
+	oldLeaf, err := composite.ParseCompositeSubject(chain[0], limits)
 	if err != nil {
 		return err
 	}

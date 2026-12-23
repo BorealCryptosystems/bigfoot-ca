@@ -79,16 +79,15 @@ func ACMESLHCertificate(ctx *cli.Context, provisioner string, key *slhdsa.Privat
 	if err != nil {
 		return nil, err
 	}
-	leaf, err := composite.ParseSLHCertificate(chain[0], limits)
-	if err != nil || !bytes.Equal(leaf.SubjectPublicKeyInfoDER(), csr.RawSubjectPublicKeyInfo) {
+	if len(chain) == 0 || composite.CheckTransportChain(chain) != nil {
+		return nil, errors.New("invalid ACME chain")
+	}
+	leaf, err := composite.ParseMixedCertificate(chain[0], limits)
+	if err != nil || !bytes.Equal(leaf.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) {
 		return nil, errors.New("SLH ACME certificate does not match the signed CSR")
 	}
-	metadata, err := leaf.Metadata()
-	if err != nil {
-		return nil, err
-	}
 	expected := &acme.Order{Identifiers: orderRequest.Identifiers}
-	if err := acme.ValidateIssuedOrderIdentifiers(expected, metadata, csr); err != nil {
+	if err := acme.ValidateIssuedOrderIdentifiers(expected, leaf, csr); err != nil {
 		return nil, err
 	}
 	return chain, nil

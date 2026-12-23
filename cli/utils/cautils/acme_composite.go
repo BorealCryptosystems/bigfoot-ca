@@ -54,7 +54,7 @@ func ACMECompositeCertificate(ctx *cli.Context, provisioner string, request *com
 	if len(chain) == 0 || composite.CheckTransportChain(chain) != nil {
 		return nil, errors.New("invalid composite ACME chain size")
 	}
-	leaf, err := composite.ParseCertificate(chain[0], utils.CompositeDERLimits(maxBytes))
+	leaf, err := composite.ParseCompositeSubject(chain[0], utils.CompositeDERLimits(maxBytes))
 	if err != nil {
 		return nil, err
 	}

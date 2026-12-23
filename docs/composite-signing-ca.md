@@ -91,7 +91,7 @@ Checking that direct link does not establish trust or revocation status.
 
 ## Authorize subjects
 
-The default rule permits just the issuer's own profile. For example, write
+A composite CA permits just its own signing profile by default. For example, write
 this complete replacement allowlist to `signature.json` to authorize a
 different profile and exclude the issuer's own profile.
 
@@ -112,12 +112,19 @@ bigfoot-ca "$cfg" --password-file ./ca.pass --initialize-local-store
 ```
 
 The provisioner field is `signaturePolicy.allowedProfiles`. Use one to
-eighteen distinct, exact profile names. A malformed, empty, duplicated or
+48 distinct, exact subject names across all signature families. A malformed, empty, duplicated or
 unavailable selection is rejected. Restrictions on names and usages still
-apply. Removing the field restores the issuer-matching rule. Review the
+apply. Removing the field restores the defaults for that issuer. Review the
 [provisioner administration guide](composite-profiles.md#provisioner-configuration)
 before modifying a running CA. A removed profile can prevent renewal of
 previously issued subjects.
+
+Use the same policy with a classic, ML-DSA or SLH-DSA issuer to authorize a
+composite signing subject. A composite issuer can also sign a native or
+SLH-DSA subject using [these enrollment and proof options](signature-subjects.md).
+A signer is always selected from the authority configuration. Supplying
+a different profile in a request cannot change that signer. Keep the
+service TLS identity separate when an issuer has a composite parent.
 
 ## Request a certificate
 
@@ -177,7 +184,7 @@ an interruption. If the URL is missing, the outcome may be unknown. Do not
 guess an order from its names or automatically resubmit. The KEM-only
 `--retrieve-order` command cannot recover a signed CSR order.
 
-Composite ACME finalization requires the CSR with both signatures. The server derives
+ACME finalization for a composite subject requires the CSR with both signatures. The server derives
 the subject algorithm from the request. The client validates the exact public
 key and the path to the local signing root. The separate
 [KEM enrollment protocol](../cli/docs/ml-kem.md) cannot authorize a
@@ -229,6 +236,14 @@ No general JOSE registration or third-party compatibility is implied.
 For a planned change of the full issuing pair, follow the
 [issuer retirement procedure](issuer-retirement.md) before activating
 the next generation.
+
+For a composite subject under a non-composite issuer, select the signed
+proof handler by sending `Bigfoot-Proof: composite-x5c` on `POST /renew` or
+`POST /rekey`. This header provides no authorization. The service requires
+the old key's signed proof, checks the locally recorded leaf and current
+issuer, and enforces the current JWK provisioner policy. For ACME, use a new
+authorized order. Revoke through the issuing account or an authorized
+provisioner. A composite subject key cannot serve as a revocation JWK.
 
 The Go SDK methods `Client.RenewWithCompositeProof` and
 `Client.RekeyWithCompositeProof` accept a context, the signed proof and a

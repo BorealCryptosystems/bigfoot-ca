@@ -37,7 +37,10 @@ func signCertificateCommand() cli.Command {
 [**--root**=<file>] [**--context**=<name>]`,
 		Description: `**bigfoot ca sign** command signs the given csr and generates a new certificate.
 
-Composite ACME requests require --acme-account-file. A new encrypted
+Composite and SLH ACME requests require --acme-account-file. For a native
+CSR, use --acme-account-file with --acme and --ca-root to verify a mixed
+issuer chain. For direct signing, --ca-root pins the certificate signing
+anchor separately from --root, which verifies the HTTPS service. A new encrypted
 account is saved before ordering. Use a separate --acme-account-password-file
 or enter the password when prompted. The private order URL is recorded
 in --order-file (default <crt-file>.order). Keep these files after an
@@ -218,6 +221,9 @@ func signCertificateAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
+	if selected, err := signSLHSubject(ctx, data, maxBytes); selected || err != nil {
+		return err
+	}
 	csrInt, err := pemutil.Parse(data, pemutil.WithFilename(csrFile))
 	if err != nil {
 		return err
@@ -230,8 +236,8 @@ func signCertificateAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if verified == nil && hasSignedACMEFiles(ctx) {
-		return errors.New("ACME account and order files require a composite signing CSR")
+	if verified == nil && (hasSignedACMEFiles(ctx) || ctx.IsSet("acme") && ctx.String("ca-root") != "") {
+		return issueProtectedNativeACME(ctx, csr)
 	}
 	if verified != nil {
 		if sameCompositePath(csrFile, crtFile) || ctx.String("kms") != "" || ctx.IsSet("acme") && tok != "" {
@@ -304,7 +310,7 @@ func signCertificateAction(ctx *cli.Context) error {
 	}
 
 	// Sign
-	if err := flow.Sign(ctx, tok, api.NewCertificateRequest(csr), crtFile); err != nil {
+	if err := signNativeWithAnchor(ctx, flow, tok, api.NewCertificateRequest(csr), crtFile); err != nil {
 		return err
 	}
 

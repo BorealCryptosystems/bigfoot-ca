@@ -25,6 +25,11 @@ func ACMECreateCertFlow(ctx *cli.Context, provisionerName string) error {
 	if err != nil {
 		return err
 	}
+	for _, cert := range certs {
+		if err := checkNativeTransportCertificate(cert); err != nil {
+			return err
+		}
+	}
 	if err := writeCert(certs, certFile); err != nil {
 		return err
 	}
@@ -53,6 +58,11 @@ func ACMESignCSRFlow(ctx *cli.Context, csr *x509.CertificateRequest, certFile, p
 	certs, err := af.GetCertificate()
 	if err != nil {
 		return err
+	}
+	for _, cert := range certs {
+		if err := checkNativeTransportCertificate(cert); err != nil {
+			return err
+		}
 	}
 	if err := writeCert(certs, certFile); err != nil {
 		return err

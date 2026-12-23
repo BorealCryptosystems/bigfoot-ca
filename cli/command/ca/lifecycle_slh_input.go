@@ -22,6 +22,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/internal/cryptoutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -29,7 +30,7 @@ import (
 )
 
 func slhLifecycleInput(path string, maxBytes int64) (
-	[][]byte, *composite.SLHCertificate, bool, error,
+	[][]byte, jose.ProofV1Certificate, bool, error,
 ) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
@@ -89,7 +90,7 @@ func slhLifecycleInput(path string, maxBytes int64) (
 	if len(chain) == 0 {
 		return nil, nil, true, errors.New("SLH certificate bundle is empty")
 	}
-	leaf, err := composite.ParseSLHCertificate(chain[0],
+	leaf, err := jose.ParseProofV1Certificate(chain[0],
 		utils.SLHDERLimits(maxBytes))
 	if err != nil {
 		return nil, nil, true, errors.New("SLH certificate bundle leaf is invalid")
@@ -98,11 +99,11 @@ func slhLifecycleInput(path string, maxBytes int64) (
 }
 
 func slhLifecycleCertificateOID(der []byte) bool {
-	return utils.SLHCertificateOID(der)
+	return utils.SLHCertificateOID(der) || composite.HasRFC10073CertificateSignature(der)
 }
 
 func slhLifecycleSigner(ctx *cli.Context, keyPath string,
-	leaf *composite.SLHCertificate, maxBytes int64,
+	leaf jose.ProofV1Certificate, maxBytes int64,
 ) (crypto.Signer, []byte, error) {
 	if leaf == nil {
 		return nil, nil, errors.New("SLH certificate is unavailable")
@@ -175,7 +176,7 @@ func slhLifecycleSigner(ctx *cli.Context, keyPath string,
 }
 
 func slhCheckSigner(signer crypto.Signer,
-	leaf *composite.SLHCertificate,
+	leaf jose.ProofV1Certificate,
 ) (crypto.Signer, []byte, error) {
 	if signer == nil || signer.Public() == nil {
 		return nil, nil, errors.New("SLH lifecycle signer is invalid")

@@ -206,6 +206,19 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if err := validateSLHSignResponse(ctx, public, response); err != nil {
 		return err
 	}
+	if composite.HasRFC10073CertificateSignature(response.ServerPEM.Raw) {
+		metadata, err := request.Metadata()
+		if err != nil {
+			return err
+		}
+		issued, err := composite.ParseMixedCertificate(response.ServerPEM.Raw, limits)
+		if err != nil {
+			return err
+		}
+		if err := validateCompositeCSRIdentity(metadata, issued); err != nil {
+			return err
+		}
+	}
 	if localKey != nil {
 		block, err := pemutil.Serialize(localKey, pemutil.WithPassword(password))
 		if err != nil || block.Type != "ENCRYPTED PRIVATE KEY" {
@@ -280,11 +293,23 @@ func validateSLHResponseSPKIAt(ctx *cli.Context, expectedSPKI []byte,
 		len(response.CertChainPEM) > maxCompositeCLIChainCertificates {
 		return errors.New("SLH CA response has an invalid chain length")
 	}
+	if response.ServerPEM.Certificate == nil || response.CaPEM.Certificate == nil {
+		return errors.New("missing certificate or issuer")
+	}
+	for _, cert := range response.CertChainPEM {
+		if cert.Certificate == nil || len(cert.Raw) == 0 {
+			return errors.New("missing chain entry")
+		}
+	}
 	leafDER := response.CertChainPEM[0].Raw
 	issuerDER := response.CertChainPEM[1].Raw
 	if !bytes.Equal(response.ServerPEM.Raw, leafDER) ||
 		!bytes.Equal(response.CaPEM.Raw, issuerDER) {
 		return errors.New("SLH CA response contains inconsistent certificate fields")
+	}
+	if composite.HasRFC10073CertificateSignature(leafDER) {
+		_, err := verifiedNativeResponse(ctx, response, expectedSPKI, maxBytes, at)
+		return err
 	}
 	leaf, slhErr := composite.ParseSLHCertificate(leafDER, limits)
 	var actualSPKI []byte

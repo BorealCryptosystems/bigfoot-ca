@@ -110,15 +110,28 @@ identity. To allow pure KEM subjects set `requireCompositeSubject` to false
 and list their names explicitly. Both objects are required together.
 No algorithm fallback or noncryptographic proof is accepted.
 
-On an authority using a composite issuer, a JWK or ACME provisioner can
-restrict signature subject profiles through a separate `signature.json`.
+A JWK or ACME provisioner can restrict signing keys through a separate
+`signature.json` under any supported issuer. The following policy permits
+only a composite ML-DSA-44 and Ed25519 subject.
 
 ```json
 {"allowedProfiles": ["id-MLDSA44-Ed25519-SHA512"]}
 ```
 
-An explicit list replaces the default rule matching the issuer profile.
-Include the issuer's own profile when it should remain permitted.
+An explicit list replaces the defaults. Include every permitted subject.
+Use `RSA`, `ECDSA`, `Ed25519`, `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`,
+one of the 24 exact X.509 names in the [SLH registry](../crypto/slhdsa/profile.go)
+or a supported RFC 10073 name. For example, a CA with a composite signing
+key can explicitly allow `{"allowedProfiles":["Ed25519","SLH-DSA-SHA2-128f"]}`.
+This excludes the CA's own profile. Algorithm-specific key validation,
+proof, name and key usage checks continue to apply.
+
+Without a list, a composite CA accepts only its own signature subject
+profile. Other CAs require an explicit list to issue a composite subject.
+The native ML-DSA path keeps its same-parameter requirement for non-SLH
+requests. The default ACME SLH path requires the matching SLH issuer.
+See [subject selection and lifecycle](signature-subjects.md) for native
+keys and [composite issuance](composite-signing-ca.md) for paired keys.
 The corresponding declarative field is `signaturePolicy`. Add it alongside
 `kemEnrollment` and `kemPolicy` inside an ACME provisioner, or by itself
 inside a JWK provisioner. Existing name policies still apply. Each CLI policy

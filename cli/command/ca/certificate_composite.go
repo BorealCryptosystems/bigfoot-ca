@@ -182,7 +182,7 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 	if err != nil {
 		return err
 	}
-	leaf, err := composite.ParseCertificate(response.CertChainPEM[0].Raw, utils.CompositeDERLimits(maxBytes))
+	leaf, err := composite.ParseCompositeSubject(response.CertChainPEM[0].Raw, utils.CompositeDERLimits(maxBytes))
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 	if err := composite.CheckTransportChain(transportChain); err != nil {
 		return err
 	}
-	leaf, err := composite.ParseCertificate(leafDER, limits)
+	leaf, err := composite.ParseCompositeSubject(leafDER, limits)
 	if err != nil || leaf.SubjectPublicKey().Profile() != profile ||
 		publicKey == nil || publicKey.Profile() != profile || !bytes.Equal(leaf.SubjectPublicKey().Bytes(), publicKey.Bytes()) {
 		return errors.New("composite CA response has an invalid subject key")
@@ -247,7 +247,7 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 	if err != nil {
 		return err
 	}
-	if _, err := composite.ValidateTrustAnchor(rootDER, time.Now(), limits); err != nil {
+	if err := composite.ValidateMixedTrustAnchor(rootDER, time.Now(), limits); err != nil {
 		return errors.New("composite CA response is not bound to the trusted root")
 	}
 	path := make([][]byte, 0, len(response.CertChainPEM))
@@ -288,7 +288,7 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 		}
 		seen[purpose] = true
 		options.Purpose = purpose
-		if _, err := composite.VerifyChainWithoutRevocation(rootDER, path, options); err != nil {
+		if _, err := composite.VerifyMixedChainWithoutRevocation(rootDER, path, options); err != nil {
 			return errors.New("composite CA response has an invalid certification path")
 		}
 	}

@@ -118,6 +118,7 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 		ACMEPublicURL:    "https://127.0.0.1:9001",
 		DNSNames:         []string{"127.0.0.1"},
 		AuthorityConfig: &config.AuthConfig{
+			AuthorityID:  "test-" + rand.Text(),
 			X509Profile:  profile.String(),
 			Provisioners: provisioner.List{&provisioner.ACME{Type: "ACME", Name: "test"}},
 		},
@@ -131,7 +132,7 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 			DataSource: filepath.Join(dir, "ca.db"),
 		},
 	}
-	server, site, webroot := newSignedACMEServer(t, cfg, password)
+	server, site, webroot := newACMEIssuanceServer(t, cfg, password, false)
 	folder := t.TempDir()
 	certPath, keyPath := filepath.Join(folder, "cert.pem"), filepath.Join(folder, "key.pem")
 	accountPath := filepath.Join(folder, "account.jwe")
@@ -250,6 +251,12 @@ func TestACMESLHRejectsIncompatibleOptions(t *testing.T) {
 // store and HTTP-01 challenge server, entirely over loopback.
 func newSignedACMEServer(t *testing.T, cfg *config.Config, password []byte, configure ...func(*httptest.Server)) (*httptest.Server, *httptest.Server, string) {
 	t.Helper()
+	return newACMEIssuanceServer(t, cfg, password, true, configure...)
+}
+
+func newACMEIssuanceServer(t *testing.T, cfg *config.Config, password []byte, lifecycle bool,
+	configure ...func(*httptest.Server)) (*httptest.Server, *httptest.Server, string) {
+	t.Helper()
 	cfg.Init()
 	a, err := authority.New(cfg, authority.WithPassword(password))
 	if err != nil {
@@ -260,6 +267,13 @@ func newSignedACMEServer(t *testing.T, cfg *config.Config, password []byte, conf
 			t.Error(err)
 		}
 	})
+	// The standalone ACME fixture also covers stores that cannot run the
+	// HTTP proof protocol. Only mount the CA lifecycle API when requested.
+	if lifecycle && cfg.SLHProofActive() {
+		if err := a.ConfigureSLHProofHTTP(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	identity, err := a.GetTLSCertificate()
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +293,9 @@ func newSignedACMEServer(t *testing.T, cfg *config.Config, password []byte, conf
 	base := authority.NewContext(t.Context(), a)
 	base = acme.NewContext(base, store, acme.NewClient(), acme.NewLinker("", "acme"), nil)
 	router := chi.NewRouter()
-	caapi.Route(router)
+	if lifecycle {
+		caapi.Route(router)
+	}
 	router.Route("/acme", func(r chi.Router) { acmeapi.Route(r) })
 	server := httptest.NewUnstartedServer(router)
 	server.Config.BaseContext = func(net.Listener) context.Context { return base }

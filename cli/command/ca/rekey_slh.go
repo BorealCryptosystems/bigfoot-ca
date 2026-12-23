@@ -6,7 +6,10 @@ package ca
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -15,6 +18,7 @@ import (
 	"github.com/urfave/cli"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
@@ -71,12 +75,6 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		slhLifecyclePathsAlias(outKey, certPath) {
 		return errors.New("SLH rekey output paths alias certificate or key")
 	}
-	if (sameCompositePath(outCert, certPath) || sameCompositePath(outKey, keyPath)) && !ctx.Bool("force") {
-		confirmed, err := ui.PromptYesNo("Would you like to overwrite the certificate and key")
-		if err != nil || !confirmed {
-			return errors.New("SLH certificate and key were not overwritten")
-		}
-	}
 	chain, leaf, selected, err := slhLifecycleInput(certPath, maxBytes)
 	if err != nil {
 		return err
@@ -92,6 +90,18 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	oldMetadata, err := leaf.Metadata()
 	if err != nil {
 		return err
+	}
+	mixed := composite.HasRFC10073CertificateSignature(oldMetadata.Raw)
+	if mixed {
+		if ctx.Bool("offline") || ctx.Bool("daemon") || newSignatureOutput(outCert) != nil ||
+			givenPrivate == "" && newSignatureOutput(outKey) != nil {
+			return errors.New("mixed rekey requires an online request and new certificate and key output paths")
+		}
+	} else if (sameCompositePath(outCert, certPath) || sameCompositePath(outKey, keyPath)) && !ctx.Bool("force") {
+		confirmed, err := ui.PromptYesNo("Would you like to overwrite the certificate and key")
+		if err != nil || !confirmed {
+			return errors.New("SLH certificate and key were not overwritten")
+		}
 	}
 	if oldMetadata.NotAfter.Before(time.Now()) {
 		return errors.New("cannot rekey an expired certificate")
@@ -123,7 +133,7 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 			return errors.New("SLH rekey does not accept curve or size")
 		}
 	}
-	if isSLHSubject && givenPrivate == "" && len(password) == 0 {
+	if (isSLHSubject || mixed) && givenPrivate == "" && len(password) == 0 {
 		return errors.New("SLH rekey requires --password-file for a new local key")
 	}
 	var newKey crypto.Signer
@@ -143,6 +153,16 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 			return typeErr
 		} else if mldsaType != "" {
 			keyType = mldsaType
+		}
+		if mixed && !ctx.IsSet("kty") && !ctx.IsSet("curve") && !ctx.IsSet("size") {
+			switch old := oldSigner.Public().(type) {
+			case ed25519.PublicKey:
+				keyType, curve, size = "OKP", "Ed25519", 0
+			case *ecdsa.PublicKey:
+				keyType, curve, size = "EC", old.Curve.Params().Name, 0
+			case *rsa.PublicKey:
+				keyType, curve, size = "RSA", "", old.N.BitLen()
+			}
 		}
 		newKey, err = keyutil.GenerateSigner(keyType, curve, size)
 	}
@@ -200,6 +220,31 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if err != nil {
 		return err
 	}
+	if mixed {
+		previous, err := provisioner.SignatureSubjectName(oldSigner.Public())
+		if err != nil {
+			return err
+		}
+		next, err := provisioner.SignatureSubjectName(newKey.Public())
+		if err != nil || previous != next {
+			return errors.New("mixed rekey must preserve the subject profile")
+		}
+		// An unavailable response must not destroy the only copy of the
+		// replacement key. Reopen the encrypted output before the POST.
+		if givenPrivate == "" {
+			if err := protectNativeSubjectKey(ctx, outKey, newKey); err != nil {
+				return err
+			}
+			reopened, err := slhExistingRekeySigner(ctx, outKey, maxBytes, false)
+			if err != nil {
+				return err
+			}
+			public, ok := newKey.Public().(interface{ Equal(crypto.PublicKey) bool })
+			if !ok || !public.Equal(reopened.Public()) {
+				return errors.New("encrypted replacement key check failed")
+			}
+		}
+	}
 	var response *api.SignResponse
 	if offline != nil {
 		response, err = offline.RenewSLH(chain, oldSigner,
@@ -223,6 +268,9 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if err := validateSLHResponseSPKI(ctx, newSPKI, response); err != nil {
 		return err
 	}
+	if err := checkMixedRenewalIdentity(oldMetadata, response); err != nil {
+		return err
+	}
 	newMetadata, err := x509.ParseCertificate(response.CertChainPEM[0].Raw)
 	if err != nil || !bytes.Equal(newMetadata.RawSubject, oldMetadata.RawSubject) ||
 		!equalStrings(newMetadata.DNSNames, oldMetadata.DNSNames) ||
@@ -230,6 +278,16 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		!equalIPs(newMetadata.IPAddresses, oldMetadata.IPAddresses) ||
 		!equalURIs(newMetadata.URIs, oldMetadata.URIs) {
 		return errors.New("SLH rekey response changed certificate identity")
+	}
+	if mixed {
+		if givenPrivate != "" {
+			outKey = outCert
+		}
+		if err := installCompositeRekey(outCert, outKey, compositeBundle(response.CertChainPEM)); err != nil {
+			return err
+		}
+		ui.PrintSelected("Certificate", outCert)
+		return afterRekey()
 	}
 	if givenPrivate == "" {
 		block, err := pemutil.Serialize(newKey, pemutil.WithPassword(password))

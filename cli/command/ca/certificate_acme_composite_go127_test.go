@@ -49,6 +49,14 @@ func (w truncatedOrderBody) Write(b []byte) (int, error) {
 }
 
 func TestACMECompositeMixedCLI(t *testing.T) {
+	exerciseCompositeCLI(t, false)
+}
+
+func TestACMECompositeSubjectUnderEd25519CLI(t *testing.T) {
+	exerciseCompositeCLI(t, true)
+}
+
+func exerciseCompositeCLI(t *testing.T, classic bool) {
 	dir := t.TempDir()
 	password := []byte(rand.Text())
 	defer clear(password)
@@ -87,6 +95,24 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 	root, err := issuer.CreateCertificate(template, nil, issuer.PublicKey(), limits)
 	if err != nil {
 		t.Fatal(err)
+	}
+	expectedProfile := issuerProfile
+	if classic {
+		issuerName = "classic"
+		expectedProfile = 0
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err = x509.CreateCertificate(rand.Reader, template, template, pub, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := pemutil.Serialize(priv, pemutil.WithPassword(password))
+		if err != nil {
+			t.Fatal(err)
+		}
+		issuerKeyPath = write("classic.key", pem.EncodeToMemory(block))
 	}
 	issuerPath := writeCert("issuer.crt", root)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -127,6 +153,25 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 		},
 		ServiceTLS: &config.ServiceTLSConfig{Cert: servicePath, Key: write("service.key", pem.EncodeToMemory(protected)), Root: servicePath},
 		DB:         &db.Config{Type: "bbolt", DataSource: filepath.Join(dir, "ca.db")},
+	}
+	if classic {
+		cfg.ServiceTLS = nil
+		servicePath = issuerPath
+	} else {
+		cfg.AuthorityConfig.AuthorityID = "mixed-" + rand.Text()
+		cfg.AuthorityConfig.SLHProof = &config.SLHProofOptions{Enabled: true}
+		for _, p := range cfg.AuthorityConfig.Provisioners {
+			var policy *provisioner.SignaturePolicy
+			switch v := p.(type) {
+			case *provisioner.JWK:
+				policy = v.SignaturePolicy
+			case *provisioner.ACME:
+				policy = v.SignaturePolicy
+			default:
+				t.Fatal("unexpected provisioner")
+			}
+			policy.AllowedProfiles = append(policy.AllowedProfiles, "Ed25519", "SLH-DSA-SHA2-128f")
+		}
 	}
 	invoke := runCompositeCLI(t, buildCompositeCLI(t, dir), dir)
 	monitor := newHybridObserver(t, "X25519MLKEM768", nil)
@@ -173,9 +218,9 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 		if block == nil {
 			t.Fatal("missing certificate")
 		}
-		leaf, err := composite.ParseCertificate(block.Bytes, limits)
-		if err != nil || leaf.Profile() != issuerProfile || leaf.SubjectPublicKey().Profile() != subjectProfile ||
-			leaf.VerifySignature(issuer.PublicKey()) != nil {
+		leaf, err := composite.ParseCompositeSubject(block.Bytes, limits)
+		if err != nil || leaf.Profile() != expectedProfile || leaf.SubjectPublicKey().Profile() != subjectProfile ||
+			composite.CheckMixedIssuer(block.Bytes, root, limits) != nil || !classic && leaf.VerifySignature(issuer.PublicKey()) != nil {
 			t.Fatalf("wrong mixed certificate or signature: %v", err)
 		}
 		return leaf
@@ -268,6 +313,54 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 				"--root=" + servicePath, "--ca-root=" + issuerPath, "--password-file=" + filepath.Join(dir, "pass"),
 			}, args...)...)
 		}
+		if !classic {
+			for _, subject := range []string{"Ed25519", "SLH-DSA-SHA2-128f"} {
+				t.Run("mixed-"+subject, func(t *testing.T) {
+					args := []string{"--kty=" + subject}
+					if subject == "Ed25519" {
+						args = []string{"--kty=OKP", "--curve=Ed25519"}
+					}
+					for _, method := range []string{"acme", "jwk"} {
+						t.Run(method, func(t *testing.T) {
+							path := filepath.Join(dir, subject+"-"+method)
+							certPath, keyPath := path+".pem", path+".key"
+							passwordPath := filepath.Join(dir, "pass")
+							options := append([]string{}, args...)
+							issue := native
+							if method == "acme" {
+								issue = run
+								options = append(options, "--password-file="+passwordPath)
+							} else {
+								options = append(options, "--token="+oneTimeToken())
+							}
+							options = append(options, "127.0.0.1", certPath, keyPath)
+							if err := issue("certificate", options...); err != nil {
+								t.Fatal(err)
+							}
+							data, err := os.ReadFile(certPath)
+							if err != nil {
+								t.Fatal(err)
+							}
+							block, _ := pem.Decode(data)
+							if block == nil || composite.CheckMixedIssuer(block.Bytes, root, limits) != nil {
+								t.Fatal("invalid mixed issuer")
+							}
+							cert, err := composite.ParseMixedCertificate(block.Bytes, limits)
+							if err != nil {
+								t.Fatal(err)
+							}
+							actual, err := provisioner.SignatureSubjectName(cert.PublicKey)
+							if err != nil || actual != subject {
+								t.Fatal("mixed subject mismatch")
+							}
+							if method == "jwk" {
+								exerciseNativeMixedLifecycle(t, server.URL, servicePath, issuerPath, certPath, keyPath, passwordPath, cfg.AuthorityConfig.AuthorityID, cfg.AuthorityConfig.Provisioners[1].GetID())
+							}
+						})
+					}
+				})
+			}
+		}
 		target := filepath.Join(dir, "native.pem")
 		if err := native("sign", "--token="+oneTimeToken(), requestPath, target); err != nil {
 			t.Fatal(err)
@@ -310,8 +403,8 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 			if block == nil {
 				t.Fatal("missing native certificate")
 			}
-			leaf, err := composite.ParseCertificate(block.Bytes, limits)
-			if err != nil || leaf.VerifySignature(issuer.PublicKey()) != nil {
+			leaf, err := composite.ParseCompositeSubject(block.Bytes, limits)
+			if err != nil || leaf.Profile() != expectedProfile || composite.CheckMixedIssuer(block.Bytes, root, limits) != nil || !classic && leaf.VerifySignature(issuer.PublicKey()) != nil {
 				t.Fatal("native signature invalid")
 			}
 			spki, err := composite.MarshalSubjectPublicKeyInfo(leaf.SubjectPublicKey(), limits)

@@ -25,6 +25,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshpop"
@@ -295,11 +296,17 @@ func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.Certificate
 		return err
 	}
 
+	if resp == nil {
+		return errors.New("missing certificate response")
+	}
 	if len(resp.CertChainPEM) == 0 {
 		resp.CertChainPEM = []api.Certificate{resp.ServerPEM, resp.CaPEM}
 	}
 	var data []byte
 	for _, certPEM := range resp.CertChainPEM {
+		if err := checkNativeTransportCertificate(certPEM.Certificate); err != nil {
+			return err
+		}
 		pemblk, err := pemutil.Serialize(certPEM.Certificate)
 		if err != nil {
 			return errors.Wrap(err, "error serializing from bigfoot-ca API response")
@@ -307,6 +314,19 @@ func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.Certificate
 		data = append(data, pem.EncodeToMemory(pemblk)...)
 	}
 	return fileutil.WriteFile(crtFile, data, 0o600)
+}
+
+// The unpinned native flow cannot authenticate mixed certificate paths.
+// Refuse the response before writing any PEM and do not resubmit the CSR.
+func checkNativeTransportCertificate(cert *x509.Certificate) error {
+	if cert == nil || len(cert.Raw) == 0 {
+		return errors.New("missing certificate")
+	}
+	if composite.HasRFC10073CertificateSignature(cert.Raw) || utils.SLHCertificateOID(cert.Raw) ||
+		cert.SignatureAlgorithm == x509.UnknownSignatureAlgorithm || cert.PublicKeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
+		return errors.New("received a non-native certificate without a verified path; use --ca-root for mixed issuance")
+	}
+	return nil
 }
 
 // CreateSignRequest is a helper function that given an x509 OTT returns a

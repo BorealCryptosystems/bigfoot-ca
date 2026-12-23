@@ -132,7 +132,10 @@ func verifySLHACMEPath(root []byte, chain [][]byte, limits composite.DERLimits) 
 		MaxPolicyWork:   10000,
 		MaxNameWork:     10000,
 	}
-	if _, err := composite.VerifySLHChainWithoutRevocation(root, path, opts); err != nil {
+	if composite.ValidateMixedTrustAnchor(root, opts.Time, limits) != nil {
+		return errors.New("invalid ACME signing anchor")
+	}
+	if _, err := composite.VerifyMixedChainWithoutRevocation(root, path, opts); err != nil {
 		return errors.New("invalid SLH ACME server certificate path")
 	}
 	return nil

@@ -31,7 +31,7 @@ var (
 	kemPolicyFlag              = cli.StringFlag{Name: "kem-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set ACME kemEnrollment and kemPolicy from a JSON <file>."}
 	signaturePolicyFlag        = cli.StringFlag{Name: "signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set ACME or JWK signaturePolicy from a JSON <file> containing allowedProfiles."}
 	disableKEMFlag             = cli.BoolFlag{Name: "disable-kem", EnvVar: step.IgnoreEnvVar, Usage: "Remove both KEM controls and disable KEM enrollment."}
-	disableSignaturePolicyFlag = cli.BoolFlag{Name: "disable-signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Remove the subject profile allowlist and restore the issuer-matching rule."}
+	disableSignaturePolicyFlag = cli.BoolFlag{Name: "disable-signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Remove the subject profile allowlist and restore the default subject restrictions."}
 )
 
 // Fifteen KEM or eighteen signature names fit comfortably within this limit.
