@@ -468,22 +468,20 @@ func GetChallenge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if payload.isPostAsGet {
-		// Reading a challenge must not trigger validation.
-	} else if ch.Type == acme.POP01 {
+	if ch.Type == acme.POP01 {
 		prov, err := provisionerFromContext(ctx)
 		if err != nil {
 			render.Error(w, r, err)
 			return
 		}
-		ch, err = validatePoPChallenge(ctx, db, acc, prov.GetID(),
-			prov.GetName(),
-			azID, ch, payload.value)
+		// POST-as-GET checks ownership with an empty payload, without
+		// validating a proof or changing the challenge.
+		ch, err = validatePoPChallenge(ctx, db, acc, prov.GetID(), azID, ch, payload.value)
 		if err != nil {
 			render.Error(w, r, err)
 			return
 		}
-	} else {
+	} else if !payload.isPostAsGet {
 		jwk, err := jwkFromContext(ctx)
 		if err != nil {
 			render.Error(w, r, err)
@@ -538,6 +536,24 @@ func GetCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.HasPrefix(certID, "pop-") {
+		prov, err := provisionerFromContext(ctx)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
+		order, err := loadOwnedOrder(ctx, db, cert.OrderID, acc, prov)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
+		if order.PoP == nil || order.Status != acme.StatusValid ||
+			certID != "pop-"+order.ID || order.CertificateID != certID || cert.ID != certID {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+				"PoP certificate order does not match account"))
+			return
+		}
+	}
 	intermediates := cert.Intermediates
 	var certBytes []byte
 	contentType := "application/pem-certificate-chain"

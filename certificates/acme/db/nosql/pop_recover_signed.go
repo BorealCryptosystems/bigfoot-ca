@@ -28,9 +28,11 @@ func (db *DB) RecoverSignedPoPBatch(ctx context.Context, now time.Time,
 	start, count int,
 	confirm func(context.Context, string, []*x509.Certificate) error,
 ) error {
-	if db == nil || ctx == nil || ctx.Err() != nil || now.IsZero() ||
-		confirm == nil || count <= 0 {
+	if db == nil || ctx == nil || now.IsZero() || confirm == nil || count <= 0 {
 		return errors.New("invalid ACME PoP signed recovery request")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	db.popMu.Lock()
 	capacity := db.popCapacity
@@ -39,71 +41,99 @@ func (db *DB) RecoverSignedPoPBatch(ctx context.Context, now time.Time,
 	if !ready || start < 0 || start >= capacity || count > capacity {
 		return errors.New("ACME PoP reconciliation is required")
 	}
+	// An unresolved order keeps its own slot and must still fail startup.
+	// Keep only the first failure, so a full batch of blocked orders cannot
+	// grow the error or prevent later independent orders from making progress.
+	var firstErr error
 	for offset := 0; offset < count; offset++ {
 		if err := ctx.Err(); err != nil {
-			return err
-		}
-		slot := (start + offset) % capacity
-		ref, err := db.readPoPSlot(slot)
-		if nosql.IsErrNotFound(err) {
-			continue
-		}
-		if err != nil || ref.Version != 1 || ref.OrderID == "" {
-			return errors.New("ACME PoP recovery slot is corrupt")
-		}
-		trace, err := db.readPoPTrace(ref.OrderID)
-		if nosql.IsErrNotFound(err) {
-			// ReconcilePoP validates the state of slots without a trace.
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if trace.Phase != popTraceSigned && trace.Phase != popTraceStored {
-			continue
+			return errors.Join(firstErr, err)
 		}
 		db.popMu.Lock()
-		owned := db.popFinalizers[ref.OrderID] != ""
+		ready = db.popReady && !db.popPoisoned && capacity == db.popCapacity
 		db.popMu.Unlock()
-		if owned {
-			continue
+		if !ready {
+			return errors.Join(firstErr, errors.New("ACME PoP reconciliation is required"))
 		}
-		order, err := db.getPoPDBOrder(ctx, ref.OrderID)
-		if err != nil || order.PoP == nil || !order.PoP.Valid() ||
-			order.Status != acme.StatusProcessing ||
-			trace.Slot != slot || trace.AccountID != order.AccountID ||
-			trace.ProvisionerID != order.ProvisionerID ||
-			!now.Before(order.ExpiresAt) {
-			return errors.New("ACME PoP signed order requires incident repair")
-		}
-		account, err := db.getPoPDBAccount(ctx, order.AccountID)
-		if err != nil || account.Status != acme.StatusValid ||
-			!accountMatchesPoPProvisioner(account, order.ProvisionerID,
-				order.PoP) {
-			return errors.New("ACME PoP signed account is no longer authorized")
-		}
-		chain, err := db.readPoPSignedChain(ref.OrderID, trace, order)
-		if err != nil {
-			return err
-		}
-		if err := confirm(ctx, order.ProvisionerID, chain); err != nil {
-			return err
-		}
-		if err := db.stageStoredPoPOrder(ctx, order.AccountID,
-			order.ProvisionerID, order.ID, "", chain, true); err != nil {
-			return err
-		}
-		_, err = db.publishPoPCertificate(ctx,
-			order.AccountID, order.ProvisionerID, order.ID, "",
-			&acme.Certificate{
-				AccountID: order.AccountID, OrderID: order.ID,
-				Leaf: chain[0], Intermediates: chain[1:],
-			}, true)
-		if err != nil {
-			return err
+		slot := (start + offset) % capacity
+		if err := db.recoverSignedPoPSlot(ctx, now, slot, confirm); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
-	return nil
+	if err := ctx.Err(); err != nil {
+		return errors.Join(firstErr, err)
+	}
+	return firstErr
+}
+
+func (db *DB) recoverSignedPoPSlot(ctx context.Context, now time.Time,
+	slot int, confirm func(context.Context, string, []*x509.Certificate) error,
+) error {
+	ref, err := db.readPoPSlot(slot)
+	if nosql.IsErrNotFound(err) {
+		return nil
+	}
+	if err != nil || ref.Version != 1 || ref.OrderID == "" {
+		return errors.New("ACME PoP recovery slot is corrupt")
+	}
+	trace, err := db.readPoPTrace(ref.OrderID)
+	if nosql.IsErrNotFound(err) {
+		// ReconcilePoP validates the state of slots without a trace.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if trace.Phase != popTraceSigned && trace.Phase != popTraceStored {
+		return nil
+	}
+	db.popMu.Lock()
+	owned := db.popFinalizers[ref.OrderID] != ""
+	db.popMu.Unlock()
+	if owned {
+		return nil
+	}
+	order, err := db.getPoPDBOrder(ctx, ref.OrderID)
+	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+		order.Status != acme.StatusProcessing ||
+		trace.Slot != slot || trace.AccountID != order.AccountID ||
+		trace.ProvisionerID != order.ProvisionerID ||
+		!now.Before(order.ExpiresAt) {
+		return errors.New("ACME PoP signed order requires incident repair")
+	}
+	account, err := db.getPoPDBAccount(ctx, order.AccountID)
+	if err != nil || account.Status != acme.StatusValid ||
+		!accountMatchesPoPProvisioner(account, order.ProvisionerID,
+			order.PoP) {
+		return errors.New("ACME PoP signed account is no longer authorized")
+	}
+	chain, err := db.readPoPSignedChain(ref.OrderID, trace, order)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !db.PoPReady() {
+		return errors.New("ACME PoP reconciliation is required")
+	}
+	if err := confirm(ctx, order.ProvisionerID, chain); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := db.stageStoredPoPOrder(ctx, order.AccountID,
+		order.ProvisionerID, order.ID, "", chain, true); err != nil {
+		return err
+	}
+	_, err = db.publishPoPCertificate(ctx,
+		order.AccountID, order.ProvisionerID, order.ID, "",
+		&acme.Certificate{
+			AccountID: order.AccountID, OrderID: order.ID,
+			Leaf: chain[0], Intermediates: chain[1:],
+		}, true)
+	return err
 }
 
 func (db *DB) readPoPSignedChain(orderID string, trace *popTrace,

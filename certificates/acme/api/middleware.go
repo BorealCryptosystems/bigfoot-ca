@@ -410,6 +410,15 @@ func lookupJWK(next nextHTTP) nextHTTP {
 				return
 			}
 
+			// A matching location or display name cannot bind an account to a
+			// PoP directory. This includes reads, authorizations and key changes.
+			if p, ok := acme.ProvisionerFromContext(ctx); ok {
+				if ap, ok := p.(*provisioner.ACME); ok && ap.PoPEnabled() && !poPAccountScope(acc, ap.GetID()) {
+					render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+						"PoP account does not belong to this provisioner"))
+					return
+				}
+			}
 			if storedLocation := acc.GetLocation(); storedLocation != "" {
 				if kid != storedLocation {
 					// ACME accounts should have a stored location equivalent to the

@@ -244,7 +244,7 @@ var (
 		ErrorOrderNotReadyType: {
 			typ:     officialACMEPrefix + ErrorOrderNotReadyType.String(),
 			details: "The request attempted to finalize an order that is not ready to be finalized",
-			status:  400,
+			status:  http.StatusForbidden, // RFC 8555, section 7.4.
 		},
 		ErrorRateLimitedType: {
 			typ:     officialACMEPrefix + ErrorRateLimitedType.String(),

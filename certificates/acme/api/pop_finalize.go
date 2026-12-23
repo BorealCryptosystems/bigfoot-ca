@@ -24,6 +24,25 @@ func finalizePoP(w http.ResponseWriter, r *http.Request, db acme.DB,
 			"PoP finalization requires an empty JSON object"))
 		return
 	}
+	if order.Status == acme.StatusReady || order.Status == acme.StatusPending {
+		account, err := accountFromContext(ctx)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
+		if !poPAccountScope(account, prov.GetID()) || account.Key == nil ||
+			account.KeyGeneration != order.PoP.AccountKeyGeneration {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+				"PoP account key changed"))
+			return
+		}
+		id, err := acme.KeyToID(account.Key)
+		if err != nil || id != order.PoP.AccountKeyID {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+				"PoP account key changed"))
+			return
+		}
+	}
 	if order.Status != acme.StatusValid {
 		ap, ok := prov.(*provisioner.ACME)
 		if !ok || !ap.PoPEnabled() || !ap.AllowsPoPProfile(string(order.PoP.Profile)) {

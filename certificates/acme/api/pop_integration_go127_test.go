@@ -701,8 +701,8 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		}
 		persisted, err := acmeDB.GetOrder(context.Background(), order.ID)
 		if err != nil || persisted.CertificateID != "" ||
-			persisted.Status == acme.StatusValid {
-			t.Fatalf("unauthorized template left a valid order: %v", err)
+			persisted.Status != acme.StatusReady {
+			t.Fatalf("unauthorized template crossed the reservation boundary: %v", err)
 		}
 		return
 	}

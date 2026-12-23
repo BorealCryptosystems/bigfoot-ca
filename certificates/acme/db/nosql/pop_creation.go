@@ -438,9 +438,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	defer db.clearPoPSQLGeneration()
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx,
 		order.AccountID)
-	if err != nil || account.Status != acme.StatusValid ||
-		!accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) ||
-		!matchesPoPAccountKey(account.Key, account.KeyGeneration, order.PoP) {
+	if err != nil || !poPAccountMaySign(account, order.ProvisionerID, order.PoP) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive or belongs to another provisioner")
 	}

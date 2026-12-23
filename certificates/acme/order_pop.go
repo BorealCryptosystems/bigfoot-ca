@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"net"
-	"net/http"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
@@ -17,12 +16,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 )
 
-// RFC 8555 section 7.4 requires a forbidden response on premature
-// finalization. Preserve the problem type used by other ACME resources.
 func popOrderNotReady() *Error {
-	err := NewError(ErrorOrderNotReadyType, "KEM PoP order is not ready")
-	err.Status = http.StatusForbidden
-	return err
+	return NewError(ErrorOrderNotReadyType, "KEM PoP order is not ready")
 }
 
 // FinalizePoP uses the authorized newOrder identifiers and exact PoP SPKI.

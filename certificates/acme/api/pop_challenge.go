@@ -12,20 +12,23 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 )
 
+func poPAccountScope(account *acme.Account, provisionerID string) bool {
+	return account != nil && account.ID != "" && provisionerID != "" &&
+		account.ProvisionerID == provisionerID
+}
+
 func validatePoPChallenge(ctx context.Context, db acme.DB,
-	authenticated *acme.Account, provisionerID, provisionerName, authorizationID string,
+	authenticated *acme.Account, provisionerID, authorizationID string,
 	challenge *acme.Challenge, payload []byte,
 ) (*acme.Challenge, error) {
-	if authenticated == nil || challenge == nil || challenge.Type != acme.POP01 ||
+	if !poPAccountScope(authenticated, provisionerID) || challenge == nil || challenge.Type != acme.POP01 ||
 		challenge.AccountID != authenticated.ID {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP challenge is not owned by this account")
 	}
 	account, err := db.GetAccount(ctx, authenticated.ID)
-	if err != nil || account == nil || account.Status != acme.StatusValid ||
-		!(account.ProvisionerID == provisionerID ||
-			account.ProvisionerID == "" &&
-				account.ProvisionerName == provisionerName) {
+	if err != nil || !poPAccountScope(account, provisionerID) ||
+		account.ID != authenticated.ID || account.Status != acme.StatusValid {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive or belongs to another provisioner")
 	}

@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
@@ -27,13 +30,13 @@ const maxPoPTransactionReadbackBytes = 32 << 20
 // PoP gate; no compensating write is inferred from an ambiguous return.
 // The caller holds popMu while this method runs.
 func (db *DB) updatePoPAtomic(tx *database.Tx) error {
-	return db.updatePoPAtomicWithGeneration(tx, true)
+	return db.updatePoPAtomicWithGeneration(tx, true, time.Time{})
 }
 
 // Account deactivation and exact post-effect trace preservation may proceed
 // without the damaged PoP generation/index. They do not admit new issuance.
 func (db *DB) updatePoPAtomicNoGeneration(tx *database.Tx) error {
-	return db.updatePoPAtomicWithGeneration(tx, false)
+	return db.updatePoPAtomicWithGeneration(tx, false, time.Time{})
 }
 
 // A signer that already holds a durable claim may preserve its exact result
@@ -59,8 +62,26 @@ func (db *DB) poPTracePreservationQuarantined() (bool, error) {
 	return true, nil
 }
 
+// Creation binds every authorization to the same expiry as the order.
+// SQL checks its own clock after all row comparisons. Embedded stores have
+// no shared server clock: under accountMu and popMu, check local time again
+// immediately before submitting the atomic write, after all read-back work.
+func (db *DB) updatePoPBeforeSigning(tx *database.Tx, deadline time.Time) error {
+	if deadline.IsZero() {
+		return acme.NewError(acme.ErrorOrderNotReadyType, "PoP order has no expiry")
+	}
+	if db.sqlShared {
+		tx.AssertBeforeServerTime(deadline)
+	}
+	err := db.updatePoPAtomicWithGeneration(tx, true, deadline)
+	if errors.Is(err, database.ErrTimeConditionFailed) {
+		return acme.NewError(acme.ErrorOrderNotReadyType, "PoP order is expired")
+	}
+	return err
+}
+
 func (db *DB) updatePoPAtomicWithGeneration(tx *database.Tx,
-	advanceGeneration bool,
+	advanceGeneration bool, deadline time.Time,
 ) error {
 	if tx == nil || len(tx.Operations) == 0 {
 		return errors.New("ACME PoP transaction is empty")
@@ -141,6 +162,9 @@ func (db *DB) updatePoPAtomicWithGeneration(tx *database.Tx,
 		if err := normalizePoPTimeGuardTx(tx); err != nil {
 			return err
 		}
+	}
+	if !db.sqlShared && !deadline.IsZero() && !time.Now().Before(deadline) {
+		return database.ErrTimeConditionFailed
 	}
 	if err := db.db.Update(tx); err == nil {
 		return nil

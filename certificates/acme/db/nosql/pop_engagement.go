@@ -61,7 +61,7 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 		order.ProvisionerID != provisionerID ||
 		order.Status != acme.StatusProcessing ||
 		!clock.Now().Before(order.ExpiresAt) ||
-		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) {
+		!poPAccountMaySign(account, provisionerID, order.PoP) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is ineligible for signing")
 	}
@@ -103,5 +103,5 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 		return err
 	}
 	tx.Set(popTraceTable, []byte(orderID), encoded)
-	return db.updatePoPAtomic(tx)
+	return db.updatePoPBeforeSigning(tx, order.ExpiresAt)
 }

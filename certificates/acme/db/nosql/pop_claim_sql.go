@@ -51,7 +51,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		order.AccountID != accountID || order.ProvisionerID != provisionerID ||
 		order.Status != acme.StatusProcessing || order.CertificateID != "" ||
 		order.ExpiresAt.IsZero() ||
-		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
+		!poPAccountMaySign(account, provisionerID, order.PoP) ||
 		len(order.AuthorizationIDs) == 0 ||
 		len(order.AuthorizationIDs) > acme.MaxPoPIdentifiers {
 		return acme.NewError(acme.ErrorUnauthorizedType,
@@ -95,12 +95,9 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 			authorization.AccountID != accountID ||
 			authorization.PoPOrderID != orderID ||
 			authorization.Status != acme.StatusValid ||
-			authorization.ExpiresAt.IsZero() {
+			!authorization.ExpiresAt.Equal(order.ExpiresAt) {
 			return acme.NewError(acme.ErrorOrderNotReadyType,
 				"PoP order authorizations are incomplete")
-		}
-		if authorization.ExpiresAt.Before(deadline) {
-			deadline = authorization.ExpiresAt
 		}
 		if err := compare(authzTable, []byte(authorizationID),
 			authorizationRaw); err != nil {
@@ -194,7 +191,6 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 	if err != nil || len(encoded) > 2048 {
 		return errors.New("PoP signing trace exceeds its bound")
 	}
-	tx.AssertBeforeServerTime(deadline)
 	if err := db.fencePoPRevision(tx, trace); err != nil {
 		return err
 	}
@@ -202,14 +198,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return err
 	}
 	tx.Set(popTraceTable, []byte(orderID), encoded)
-	if err := db.updatePoPAtomic(tx); err != nil {
-		if errors.Is(err, database.ErrTimeConditionFailed) {
-			return acme.NewError(acme.ErrorOrderNotReadyType,
-				"PoP order is expired")
-		}
-		return err
-	}
-	return nil
+	return db.updatePoPBeforeSigning(tx, deadline)
 }
 
 func (db *DB) readPoPSQLClaimOrder(ctx context.Context, orderID string,

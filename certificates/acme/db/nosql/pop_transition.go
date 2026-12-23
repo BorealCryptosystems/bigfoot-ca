@@ -82,10 +82,9 @@ func (db *DB) verifyPoPChallengeOnce(ctx context.Context, authenticated *acme.Ac
 		return nil, acme.NewErrorISE("ACME PoP state linkage is corrupt")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || account.Status != acme.StatusValid ||
-		!accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) ||
-		!matchesPoPAccountKey(authenticated.Key, authenticated.KeyGeneration, order.PoP) ||
-		!matchesPoPAccountKey(account.Key, account.KeyGeneration, order.PoP) {
+	if err != nil || !poPAccountMaySign(account, order.ProvisionerID, order.PoP) ||
+		authenticated.ProvisionerID != order.ProvisionerID ||
+		!matchesPoPAccountKey(authenticated.Key, authenticated.KeyGeneration, order.PoP) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"ACME PoP account or key is no longer authorized")
 	}

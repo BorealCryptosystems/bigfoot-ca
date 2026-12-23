@@ -19,18 +19,20 @@ func matchesPoPAccountKey(key *jose.JSONWebKey, generation uint64, binding *acme
 	return err == nil && fingerprint == binding.AccountKeyID
 }
 
-// accountMatchesPoPProvisioner preserves the ACME account identity accepted
-// by the existing middleware. Older accounts can have only a provisioner name.
+// A name is routing metadata, not an identity. Never let a new provisioner
+// with a reused name inherit an account's order.
 func accountMatchesPoPProvisioner(account *dbAccount, provisionerID string,
 	binding *acme.PoPOrderBinding,
 ) bool {
-	if account == nil || binding == nil ||
-		provisionerID == "" || binding.ProvisionerName == "" {
-		return false
-	}
-	if account.ProvisionerID != "" {
-		return account.ProvisionerID == provisionerID
-	}
-	return account.ProvisionerName != "" &&
-		account.ProvisionerName == binding.ProvisionerName
+	return account != nil && binding != nil && binding.ProvisionerName != "" &&
+		provisionerID != "" && account.ProvisionerID == provisionerID
+}
+
+// A rollover cannot transfer an unclaimed proof to another key or generation.
+// Once claimed, result preservation and observation use the account identity:
+// rotating a valid key must not discard a signature or permit another one.
+func poPAccountMaySign(account *dbAccount, provisionerID string, binding *acme.PoPOrderBinding) bool {
+	return accountMatchesPoPProvisioner(account, provisionerID, binding) &&
+		account.Status == acme.StatusValid &&
+		matchesPoPAccountKey(account.Key, account.KeyGeneration, binding)
 }

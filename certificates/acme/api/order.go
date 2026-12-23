@@ -292,6 +292,11 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if nor.popPublicKey != nil {
+		if !poPAccountScope(acc, prov.GetID()) {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
+				"PoP account does not belong to this provisioner"))
+			return
+		}
 		if issuer, ok := acme.MTCOrderIssuerFromContext(ctx); ok &&
 			issuer.ProvisionerID() == prov.GetID() {
 			render.Error(w, r, acme.NewError(acme.ErrorNotImplementedType,
@@ -672,7 +677,7 @@ func GetOrder(w http.ResponseWriter, r *http.Request) {
 			"account '%s' does not own order '%s'", acc.ID, o.ID))
 		return
 	}
-	if prov.GetID() != o.ProvisionerID {
+	if prov.GetID() != o.ProvisionerID || o.PoP != nil && !poPAccountScope(acc, o.ProvisionerID) {
 		render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType,
 			"provisioner '%s' does not own order '%s'", prov.GetID(), o.ID))
 		return
@@ -873,7 +878,7 @@ func loadOwnedOrder(ctx context.Context, db acme.DB, orderID string,
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"account '%s' does not own order '%s'", account.ID, order.ID)
 	}
-	if prov.GetID() != order.ProvisionerID {
+	if prov.GetID() != order.ProvisionerID || order.PoP != nil && !poPAccountScope(account, order.ProvisionerID) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"provisioner '%s' does not own order '%s'", prov.GetID(), order.ID)
 	}

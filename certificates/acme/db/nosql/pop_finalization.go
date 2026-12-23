@@ -94,6 +94,10 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 		return nil, acme.NewError(acme.ErrorMalformedType,
 			"invalid PoP order reservation")
 	}
+	// Keep account key rollover and deactivation outside the reservation.
+	// Shared SQL handles additionally compare the complete account row.
+	db.accountMu.Lock()
+	defer db.accountMu.Unlock()
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
 	if !db.poPFinalizerOwns(orderID, token) {
@@ -129,10 +133,9 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 			"PoP order is not ready for issuance")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || account.Status != acme.StatusValid ||
-		!accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) {
+	if err != nil || !poPAccountMaySign(account, order.ProvisionerID, order.PoP) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
-			"PoP account is inactive")
+			"PoP account or key is no longer authorized")
 	}
 	challenge, slot, err := db.activePoPChallenge(ctx, order)
 	if err != nil || challenge.Status != acme.StatusValid ||
@@ -186,10 +189,7 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 	}
 	tx.Cmp(popTraceTable, []byte(orderID), nil)
 	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
-	if db.sqlShared {
-		tx.AssertBeforeServerTime(order.ExpiresAt)
-	}
-	if err := db.updatePoPAtomic(tx); err != nil {
+	if err := db.updatePoPBeforeSigning(tx, order.ExpiresAt); err != nil {
 		return nil, err
 	}
 	return db.getPoPOrder(ctx, orderID)

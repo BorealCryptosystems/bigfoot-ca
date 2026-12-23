@@ -265,7 +265,7 @@ for the required keys, credentials and configuration.
   `{}` to the order's `finalize` URL. JSON whitespace is allowed. An empty
   byte string, `{"pop":true}`, any member including `csr`, or trailing data
   is `malformed`. Before authorization completes, a premature `{}` returns
-  `orderNotReady`. Repeating `{}` on a valid order returns its recorded
+  HTTP 403 with `orderNotReady`. Repeating `{}` on a valid order returns its recorded
   result. Check the exact subject SPKI, authorized names, issuer chain and
   `keyEncipherment` usage on the certificate.
 

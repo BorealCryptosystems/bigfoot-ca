@@ -26,6 +26,9 @@ func TestValidateKEMOrderIdentity(t *testing.T) {
 		{"other DNS name", func(c *x509.Certificate) {
 			c.DNSNames = []string{"other.test"}
 		}, true},
+		{"extra mailbox", func(c *x509.Certificate) {
+			c.EmailAddresses = []string{"unexpected@example.test"}
+		}, true},
 		{"extra URI", func(c *x509.Certificate) {
 			c.URIs = []*url.URL{{Scheme: "spiffe", Host: "other.test"}}
 		}, true},
