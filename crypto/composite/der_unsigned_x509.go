@@ -18,7 +18,20 @@ import (
 func MarshalUnsignedX509Template(template *x509.Certificate, issuerName, subjectSPKI,
 	algorithm []byte, serial uint64, limits DERLimits,
 ) ([]byte, error) {
-	if template == nil || serial == 0 || limits.check(0) != nil ||
+	if serial == 0 {
+		return nil, ErrDER
+	}
+	serialDER, err := asn1.Marshal(new(big.Int).SetUint64(serial))
+	if err != nil {
+		return nil, ErrDER
+	}
+	return marshalUnsignedTemplate(template, issuerName, subjectSPKI, algorithm, serialDER, limits)
+}
+
+func marshalUnsignedTemplate(template *x509.Certificate, issuerName, subjectSPKI,
+	algorithm, serialDER []byte, limits DERLimits,
+) ([]byte, error) {
+	if template == nil || limits.check(0) != nil ||
 		len(issuerName) == 0 || len(subjectSPKI) == 0 || len(algorithm) == 0 ||
 		validateDER(issuerName, limits) != nil || validateName(issuerName) != nil ||
 		validateDER(subjectSPKI, limits) != nil ||
@@ -56,10 +69,6 @@ func MarshalUnsignedX509Template(template *x509.Certificate, issuerName, subject
 		subjectKeyID, template.AuthorityKeyId, limits)
 	if err != nil {
 		return nil, err
-	}
-	serialDER, err := asn1.Marshal(new(big.Int).SetUint64(serial))
-	if err != nil {
-		return nil, ErrDER
 	}
 	parts := [][]byte{
 		{0xa0, 0x03, 0x02, 0x01, 0x02},

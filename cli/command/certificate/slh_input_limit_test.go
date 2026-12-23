@@ -69,7 +69,7 @@ func TestSLHCertificateInputLimits(t *testing.T) {
 			if err := os.WriteFile(path, encoded, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if kind := classifyCertificateInput(encoded); kind != "slh" {
+			if kind := boundedCertificateKind(encoded, 1<<20, 1<<20); kind != "slh" {
 				t.Fatalf("classified as %q", kind)
 			}
 			if _, err := readCertificateInputWithSLHLimit(path, 1, int64(len(encoded))); err != nil {
@@ -153,7 +153,7 @@ func TestSLHCertificateInputLimits(t *testing.T) {
 	}), pem.EncodeToMemory(&pem.Block{
 		Type: "CERTIFICATE", Bytes: certificateDER,
 	})...)
-	if kind := classifyCertificateBundleInput(bundle); kind != "slh" {
+	if kind := boundedCertificateKind(bundle, 1<<20, 1<<20); kind != "slh" {
 		t.Fatalf("mixed chain classified as %q", kind)
 	}
 	path := filepath.Join(t.TempDir(), "classical-leaf-slh-issuer.pem")

@@ -48,6 +48,7 @@ type RevocationSet struct {
 }
 
 type revocationBudget struct {
+	mixed        bool
 	certificates int
 	crls         int
 	nameWork     int
@@ -111,7 +112,7 @@ func verifyRevocationPathCore(anchorDER []byte, pathDER [][]byte,
 		pathOptions.InhibitPolicyMapping = false
 		pathOptions.InhibitAnyPolicy = false
 	}
-	return verifyPathCore(anchorDER, pathDER, pathOptions, role, allowSLH, func(
+	return verifyPathNodes(anchorDER, pathDER, pathOptions, role, allowSLH, budget.mixed, func(
 		i int, certificates []pathSignedCertificate, views []pathCertificate,
 	) error {
 		return checkRevocationSetCore(anchorDER, certificates[i], revocation[i-1],
@@ -184,18 +185,24 @@ func checkRevocationSetCore(anchorDER []byte, childCertificate pathSignedCertifi
 				return ErrChain
 			}
 		}
-		base, err := readPathCRLForMode(complete, options, allowSLH)
+		// The authenticated CRL signer key selects the parser independently
+		// of the signature on its own certificate and of the leaf profile.
+		parseNative := allowSLH
+		if budget.mixed {
+			parseNative = keyCertificate.subjectProfile() == 0
+		}
+		base, err := readPathCRLForMode(complete, options, parseNative)
 		if err != nil || base.deltaBase != nil {
 			return ErrChain
 		}
-		if !pathCRLSignerMatchesForMode(base, keyCertificate, keyView, indirect, allowSLH) {
+		if !pathCRLSignerMatchesForMode(base, keyCertificate, keyView, indirect, parseNative) {
 			return ErrChain
 		}
 		var update *pathCRLView
 		if len(delta) != 0 {
-			candidate, err := readPathCRLForMode(delta, options, allowSLH)
+			candidate, err := readPathCRLForMode(delta, options, parseNative)
 			if err != nil || !pathCRLDeltaMatches(base, candidate) ||
-				!pathCRLSignerMatchesForMode(candidate, keyCertificate, keyView, indirect, allowSLH) {
+				!pathCRLSignerMatchesForMode(candidate, keyCertificate, keyView, indirect, parseNative) {
 				return ErrChain
 			}
 			update = &candidate

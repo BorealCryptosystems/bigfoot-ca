@@ -38,6 +38,13 @@ validation algorithm for x.509 certificates defined in RFC 5280. If the
 certificate is valid this command will return '0'. If validation fails, or if
 an error occurs, this command will produce a non-zero return value.
 
+For a chain containing an RFC 10073 subject key or issuer signature,
+supply the leaf first, followed by its intermediates and **--roots**.
+The issuer and subject algorithms may differ at each level. Use **--host**
+to match the server name. **--verify-crl** checks the leaf against a complete
+direct CRL. Supply **--crl-file** for offline use. OCSP is unavailable for
+these chains.
+
 ## POSITIONAL ARGUMENTS
 
 <crt-file>
@@ -227,11 +234,7 @@ func verifyAction(ctx *cli.Context) error {
 				if err != nil {
 					return errors.WithStack(err)
 				}
-				_, compositeLeaf, err = compositeProfileOID(cert.RawSubjectPublicKeyInfo)
-				if err != nil {
-					return err
-				}
-				compositeLeaf = compositeLeaf || kemSubject(cert.RawSubjectPublicKeyInfo)
+				compositeLeaf = certificateHasComposite(cert) || kemSubject(cert.RawSubjectPublicKeyInfo)
 			} else {
 				if compositeLeaf && len(chainDER) >= 32 {
 					return errors.New("composite certificate chain exceeds 33 certificates")

@@ -31,7 +31,7 @@ import (
 // nesting levels, and parsed elements. Errors are ErrSLHIssuance for invalid
 // input, unsupported issuer, failed signing or verification, and exceeded
 // limits. The caller remains responsible for issuer trust and authorization.
-// A composite issuer is outside the homogeneous composite chain contract.
+// Use CreateMixedCertificate for an issuer with a composite public key.
 func CreateSLHSubjectCertificateFromIssuer(template *x509.Certificate,
 	issuerDER []byte, subject *slhdsa.PublicKey, signer crypto.Signer,
 	limits DERLimits,
@@ -46,8 +46,8 @@ func CreateSLHSubjectCertificateFromIssuer(template *x509.Certificate,
 	if _, ok := signer.Public().(*slhdsa.PublicKey); ok {
 		return nil, ErrSLHIssuance
 	}
-	issuer, err := parsePathSignedCertificate(issuerDER, limits, true)
-	if err != nil || issuer.composite != nil {
+	issuer, err := parseMixedNode(issuerDER, limits)
+	if err != nil {
 		return nil, ErrSLHIssuance
 	}
 	issuerMetadata := issuer.classical

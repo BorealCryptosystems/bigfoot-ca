@@ -5,47 +5,46 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
-// readCertificateInput preserves the inherited classical reader when a
-// file exceeds the composite bound. A valid composite first object fits
-// within the bounded prefix, so oversized composite input is refused there.
-func readCertificateInput(name string, maxBytes int64) ([]byte, error) {
-	return utils.ReadFileWithCompositeLimit(name, maxBytes, func(prefix []byte) bool {
-		return classifyCertificateInput(prefix) == "composite"
-	})
-}
+// A conventional-only input retains its existing reader. For mixed chains
+// both profile ceilings apply, including to the complete PEM bundle.
 
 func readCertificateInputWithSLHLimit(name string, compositeMax, slhMax int64) ([]byte, error) {
-	return utils.ReadFileWithProfileLimits(name, compositeMax, slhMax,
-		classifyCertificateBundleInput)
-}
-
-func classifyCertificateInput(prefix []byte) string {
-	prefix = utils.StripBOMPrefix(prefix)
-	block, _ := pem.Decode(prefix)
-	if block == nil {
-		return ""
+	classify := func(prefix []byte) string {
+		return boundedCertificateKind(prefix, compositeMax, slhMax)
 	}
-	return classifyCertificateBlock(block)
+	data, err := utils.ReadFileWithProfileLimits(name, compositeMax, slhMax, classify)
+	if err != nil {
+		return nil, err
+	}
+	// A later issuer can introduce another profile outside the first probe.
+	// Its stricter limit applies to the complete PEM bundle as well.
+	if int64(len(data)) > min(compositeMax, slhMax) {
+		kind := classify(data)
+		if kind == "composite" && int64(len(data)) > compositeMax || kind == "slh" && int64(len(data)) > slhMax {
+			return nil, errors.New("certificate bundle exceeds the configured input limit")
+		}
+	}
+	return data, nil
 }
 
 func classifyCertificateBlock(block *pem.Block) string {
 	switch block.Type {
 	case "CERTIFICATE":
-		if certificateHasSLH(block.Bytes) {
-			return "slh"
-		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
 			return ""
 		}
-		_, selected, _ := compositeProfileOID(cert.RawSubjectPublicKeyInfo)
-		if selected || kemSubject(cert.RawSubjectPublicKeyInfo) || composite.HasRFC10073CertificateSignature(cert.Raw) {
+		if certificateHasComposite(cert) || kemSubject(cert.RawSubjectPublicKeyInfo) {
 			return "composite"
+		}
+		if certificateHasSLH(block.Bytes) {
+			return "slh"
 		}
 	case "CERTIFICATE REQUEST":
 		csr, err := x509.ParseCertificateRequest(block.Bytes)
@@ -63,20 +62,45 @@ func classifyCertificateBlock(block *pem.Block) string {
 	return ""
 }
 
+func certificateHasComposite(cert *x509.Certificate) bool {
+	if cert == nil {
+		return false
+	}
+	_, selected, _ := compositeProfileOID(cert.RawSubjectPublicKeyInfo)
+	return selected || composite.HasRFC10073CertificateSignature(cert.Raw)
+}
+
 // The first certificate can be classical while a later issuer is SLH.
 // Inspect every complete PEM object in the bounded probe before reading
 // the rest of a selected PQC input.
-func classifyCertificateBundleInput(prefix []byte) string {
+func boundedCertificateKind(prefix []byte, compositeMax, slhMax int64) string {
 	prefix = utils.StripBOMPrefix(prefix)
+	var combined, slh bool
 	for len(prefix) > 0 {
 		block, rest := pem.Decode(prefix)
 		if block == nil {
-			return ""
+			break
 		}
-		if kind := classifyCertificateBlock(block); kind != "" {
-			return kind
+		switch classifyCertificateBlock(block) {
+		case "composite":
+			combined = true
+			slh = slh || block.Type == "CERTIFICATE" && certificateHasSLH(block.Bytes)
+		case "slh":
+			slh = true
+		}
+		if combined && compositeMax <= slhMax {
+			return "composite"
+		}
+		if slh && slhMax <= compositeMax {
+			return "slh"
 		}
 		prefix = rest
+	}
+	if combined {
+		return "composite"
+	}
+	if slh {
+		return "slh"
 	}
 	return ""
 }

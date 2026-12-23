@@ -14,8 +14,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
-// parseIssuanceNode separates the SPKI and the outer signature. It is used
-// only by KEM paths, so a KEM can never become a TLS authentication key.
+// parseIssuanceNode separates the SPKI and the outer signature. Only a KEM
+// leaf is decoded with leaf=true. Other positions require a signing key.
 func parseIssuanceNode(raw []byte, limits DERLimits, leaf bool) (pathSignedCertificate, error) {
 	var node pathSignedCertificate
 	if validateDER(raw, limits) != nil {

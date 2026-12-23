@@ -3,6 +3,8 @@
 package certificate
 
 import (
+	"bytes"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -63,27 +65,52 @@ func compositeCertificateInspection(cert *x509.Certificate, maxBytes int64) (boo
 		return true, value, err
 	}
 	profile, selected, err := compositeProfileFromSPKI(cert.RawSubjectPublicKeyInfo, maxBytes)
-	if !selected {
-		if composite.HasRFC10073CertificateSignature(cert.Raw) {
-			return true, nil, composite.ErrProfile
-		}
-		return false, nil, nil
-	}
 	if err != nil {
 		return true, nil, fmt.Errorf("invalid composite subject key: %w", err)
 	}
-	parsed, err := composite.ParseCertificate(cert.Raw, utils.CompositeDERLimits(maxBytes))
-	if err != nil {
-		return true, nil, fmt.Errorf("invalid composite certificate: %w", err)
+	if !selected && !composite.HasRFC10073CertificateSignature(cert.Raw) {
+		return false, nil, nil
 	}
-	if parsed.SubjectPublicKey().Profile() != profile {
+	limits := utils.CompositeDERLimits(maxBytes)
+	parsed, err := composite.ParseMixedCertificate(cert.Raw, limits)
+	if err != nil || !bytes.Equal(parsed.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo) {
 		return true, nil, composite.ErrProfile
 	}
-	keyAlgorithm, err := compositeAlgorithm(parsed.SubjectPublicKey().Profile())
+	cert = parsed
+	var keyAlgorithm, signatureAlgorithm inspectedAlgorithm
+	if selected {
+		keyAlgorithm, err = compositeAlgorithm(profile)
+	} else if key, ok := parsed.PublicKey.(*mldsa.PublicKey); ok {
+		keyAlgorithm, err = inspectedMLDSA(key.Parameters().String())
+	} else {
+		info, e := slhSPKIAlgorithm(parsed.RawSubjectPublicKeyInfo)
+		if e != nil {
+			return true, nil, e
+		}
+		keyAlgorithm = inspectedAlgorithm(info)
+		if parsed.PublicKeyAlgorithm != x509.UnknownPublicKeyAlgorithm {
+			keyAlgorithm.Name = parsed.PublicKeyAlgorithm.String()
+		}
+	}
 	if err != nil {
 		return true, nil, err
 	}
-	signatureAlgorithm, err := compositeAlgorithm(parsed.Profile())
+	if composite.HasRFC10073CertificateSignature(cert.Raw) {
+		p, e := composite.CertificateSignatureProfile(cert.Raw, limits)
+		if e != nil {
+			return true, nil, e
+		}
+		signatureAlgorithm, err = compositeAlgorithm(p)
+	} else {
+		info, e := slhSignedAlgorithm(cert.Raw)
+		if e != nil {
+			return true, nil, e
+		}
+		signatureAlgorithm = inspectedAlgorithm(info)
+		if cert.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
+			signatureAlgorithm.Name = cert.SignatureAlgorithm.String()
+		}
+	}
 	if err != nil {
 		return true, nil, err
 	}

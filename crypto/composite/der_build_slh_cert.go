@@ -84,7 +84,7 @@ func createSLHCertificateFromIssuer(template *x509.Certificate,
 			return nil, ErrSLHIssuance
 		}
 	} else {
-		issuer, err := parsePathSignedCertificate(issuerDER, limits, true)
+		issuer, err := parseMixedNode(issuerDER, limits)
 		if err != nil {
 			return nil, ErrSLHIssuance
 		}

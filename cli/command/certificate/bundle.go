@@ -1,7 +1,6 @@
 package certificate
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 
@@ -64,7 +63,11 @@ func bundleAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	crtBytes, err := readCertificateInput(crtFile, maxBytes)
+	slhMax, err := utils.SLHMaxBytes(ctx)
+	if err != nil {
+		return err
+	}
+	crtBytes, err := readCertificateInputWithSLHLimit(crtFile, maxBytes, slhMax)
 	if err != nil {
 		return errs.FileError(err, crtFile)
 	}
@@ -74,7 +77,7 @@ func bundleAction(ctx *cli.Context) error {
 	}
 
 	caFile := ctx.Args().Get(1)
-	caBytes, err := readCertificateInput(caFile, maxBytes)
+	caBytes, err := readCertificateInputWithSLHLimit(caFile, maxBytes, slhMax)
 	if err != nil {
 		return errs.FileError(err, caFile)
 	}
@@ -85,6 +88,9 @@ func bundleAction(ctx *cli.Context) error {
 
 	chainFile := ctx.Args().Get(2)
 	if classifyCertificateBlock(crtBlock) == "composite" || classifyCertificateBlock(caBlock) == "composite" {
+		if certificateHasSLH(crtBlock.Bytes) || certificateHasSLH(caBlock.Bytes) {
+			maxBytes = min(maxBytes, slhMax)
+		}
 		if int64(len(crtBytes)) > maxBytes || int64(len(caBytes)) > maxBytes ||
 			!singleCompositeObject(crtBytes, "CERTIFICATE", crtBlock.Bytes) || !singleCompositeObject(caBytes, "CERTIFICATE", caBlock.Bytes) ||
 			compositeCSRPathAliasesKey(crtFile, chainFile) || compositeCSRPathAliasesKey(caFile, chainFile) {
@@ -104,15 +110,10 @@ func bundleAction(ctx *cli.Context) error {
 			}
 		} else {
 			limits := utils.CompositeDERLimits(maxBytes)
-			leaf, err := composite.ParseCertificate(crtBlock.Bytes, limits)
-			if err != nil {
-				return err
-			}
-			issuer, err := composite.ParseCertificate(caBlock.Bytes, limits)
-			if err != nil || !bytes.Equal(leaf.IssuerDER(), issuer.SubjectDER()) || leaf.VerifySignature(issuer.SubjectPublicKey()) != nil {
+			if composite.CheckMixedIssuer(crtBlock.Bytes, caBlock.Bytes, limits) != nil {
 				return errors.New("composite bundle issuer does not match the certificate")
 			}
-			parent, err := issuer.Metadata()
+			parent, err := composite.ParseMixedCertificate(caBlock.Bytes, limits)
 			profile := profileLeaf
 			if cert.IsCA {
 				profile = profileIntermediateCA

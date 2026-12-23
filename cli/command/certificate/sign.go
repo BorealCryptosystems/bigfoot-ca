@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhx509"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
@@ -60,8 +61,9 @@ func signCommand() cli.Command {
 		Description: `**bigfoot certificate sign** generates a signed
 certificate from a certificate signing request (CSR).
 
-For RFC 10073, supply a signed composite CSR, one trusted composite issuer
+For RFC 10073 on either side, supply one signed CSR, one trusted issuer
 certificate, its encrypted local PKCS#8 file and **--password-file**.
+The other key may be RSA, ECDSA, Ed25519, ML-DSA or SLH-DSA.
 Use **leaf** or **intermediate-ca**. Offline signing does not register
 issuance with the online CA and cannot apply provisioner policies.
 
@@ -257,7 +259,11 @@ func signAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	input, err := readCertificateInput(csrFile, maxBytes)
+	slhMax, err := utils.SLHMaxBytes(ctx)
+	if err != nil {
+		return err
+	}
+	input, err := readCertificateInputWithSLHLimit(csrFile, maxBytes, slhMax)
 	if err != nil {
 		return err
 	}
@@ -265,7 +271,8 @@ func signAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, selected, _ := compositeProfileOID(csr.RawSubjectPublicKeyInfo); selected || hasRFC10073RequestSignature(csr.Raw) {
+	if _, selected, _ := compositeProfileOID(csr.RawSubjectPublicKeyInfo); selected || hasRFC10073RequestSignature(csr.Raw) ||
+		slhSPKI(csr.RawSubjectPublicKeyInfo) || hasRFC9909RequestSignature(csr.Raw) || localCompositeIssuer(crtFile) {
 		return signLocalComposite(ctx, input, csr, crtFile, keyFile, maxBytes)
 	}
 	if err = csr.CheckSignature(); err != nil {
@@ -276,6 +283,12 @@ func signAction(ctx *cli.Context) error {
 	issuers, err := cryptoutil.LoadCertificate(kms, crtFile)
 	if err != nil {
 		return err
+	}
+	if len(issuers) == 0 {
+		return errors.New("issuance requires a certificate")
+	}
+	if _, selected, _ := compositeProfileOID(issuers[0].RawSubjectPublicKeyInfo); selected {
+		return errors.New("composite signing requires a single bounded local issuer")
 	}
 	opts := []pemutil.Options{}
 	passFile := ctx.String("password-file")
@@ -300,7 +313,7 @@ func signAction(ctx *cli.Context) error {
 		return err
 	}
 
-	certTpl, err := signingTemplate(ctx, csr, issuers[0], nil)
+	certTpl, err := signingTemplate(ctx, csr, issuers[0], nil, nil)
 	if err != nil {
 		return err
 	}
@@ -334,7 +347,7 @@ func signAction(ctx *cli.Context) error {
 	return nil
 }
 
-func signingTemplate(ctx *cli.Context, csr *x509.CertificateRequest, issuer *x509.Certificate, request *composite.CertificateRequest) (*x509.Certificate, error) {
+func signingTemplate(ctx *cli.Context, csr *x509.CertificateRequest, issuer *x509.Certificate, request *composite.CertificateRequest, slh *slhx509.Request) (*x509.Certificate, error) {
 	// Profile flag
 	profile := ctx.String("profile")
 	if profile != profileLeaf && profile != profileIntermediateCA && profile != profileCSR {
@@ -417,6 +430,8 @@ func signingTemplate(ctx *cli.Context, csr *x509.CertificateRequest, issuer *x50
 	var err error
 	if request != nil {
 		tpl, err = x509util.NewCertificateFromCompositeRequest(request, x509util.WithTemplate(template, data))
+	} else if slh != nil {
+		tpl, err = x509util.NewCertificateFromSLHRequest(slh, x509util.WithTemplate(template, data))
 	} else {
 		tpl, err = x509util.NewCertificate(csr, x509util.WithTemplate(template, data))
 	}

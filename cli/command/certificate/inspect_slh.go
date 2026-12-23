@@ -37,6 +37,12 @@ func inspectSLHCertificate(cert *x509.Certificate, maxBytes int64) (bool, slhCer
 	if cert == nil || kemSubject(cert.RawSubjectPublicKeyInfo) || !certificateHasSLH(cert.Raw) {
 		return false, slhCertificateInspection{}, nil
 	}
+	if certificateHasComposite(cert) {
+		if int64(len(cert.Raw)) > maxBytes {
+			return true, slhCertificateInspection{}, composite.ErrSLHPath
+		}
+		return false, slhCertificateInspection{}, nil
+	}
 	parsed, err := composite.ParseSLHCertificate(cert.Raw, utils.SLHDERLimits(maxBytes))
 	if err != nil {
 		return true, slhCertificateInspection{}, err

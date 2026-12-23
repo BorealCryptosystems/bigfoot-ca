@@ -16,6 +16,13 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 	role pathTerminalRole, allowSLH bool,
 	checkRevocation func(int, []pathSignedCertificate, []pathCertificate) error,
 ) ([]pathSignedCertificate, error) {
+	return verifyPathNodes(anchorDER, pathDER, options, role, allowSLH, false, checkRevocation)
+}
+
+func verifyPathNodes(anchorDER []byte, pathDER [][]byte, options ChainOptions,
+	role pathTerminalRole, allowSLH, mixed bool,
+	checkRevocation func(int, []pathSignedCertificate, []pathCertificate) error,
+) ([]pathSignedCertificate, error) {
 	kemPath := role == pathKEM || role == pathKEMIssuer
 	unscopedKEM := role == pathKEM && options.Purpose == x509.ExtKeyUsageAny
 	if role == pathKEMIssuer {
@@ -55,7 +62,9 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		seen[id] = struct{}{}
 		var certificate pathSignedCertificate
 		var err error
-		if kemPath {
+		if mixed {
+			certificate, err = parseMixedNode(encoded, options.DERLimits)
+		} else if kemPath {
 			certificate, err = parseIssuanceNode(encoded, options.DERLimits, role == pathEndEntity && i == len(pathDER))
 		} else {
 			certificate, err = parsePathSignedCertificate(encoded, options.DERLimits, allowSLH)
@@ -65,13 +74,15 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		}
 		view, err := readPathCertificate(certificate, options.DERLimits)
 		if err != nil || !view.validAt(options.Time) ||
-			len(view.constraints) != 0 && !view.isCA {
+			len(view.constraints) != 0 && !view.isCA ||
+			mixed && (view.isCA && !view.keyUsagePresent || !view.isCA && view.canSignCert) {
 			return nil, fmt.Errorf("chain certificate %d: %w", i, ErrChain)
 		}
 		certificates = append(certificates, certificate)
 		views = append(views, view)
 	}
 	if !pathDNEqual(views[0].subject, views[0].issuer) ||
+		mixed && !views[0].issuerKeyMatches(views[0]) ||
 		certificates[0].verifySignature(certificates[0]) != nil {
 		return nil, ErrChain
 	}
@@ -131,7 +142,7 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 	switch role {
 	case pathEndEntity:
 		if !terminal.allowsPurpose(usageOID) ||
-			!allowSLH && (terminal.isCA || !terminal.canAuthenticate()) {
+			(!allowSLH || mixed) && (terminal.isCA || !terminal.canAuthenticate()) {
 			return nil, ErrChain
 		}
 	case pathCRLSigner:
@@ -145,7 +156,7 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 			return nil, ErrChain
 		}
 	case pathRenewal:
-		if options.Purpose != x509.ExtKeyUsageAny {
+		if options.Purpose != x509.ExtKeyUsageAny || mixed && (terminal.isCA || !terminal.canAuthenticate()) {
 			return nil, ErrChain
 		}
 	default:

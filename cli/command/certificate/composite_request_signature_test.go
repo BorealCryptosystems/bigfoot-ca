@@ -61,7 +61,7 @@ func TestClassicalCSRWithRFC10073SignatureIsRefused(t *testing.T) {
 	if err := os.WriteFile(path, encoded, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readCertificateInput(path, 8); err == nil ||
+	if _, err := readCertificateInputWithSLHLimit(path, 8, 1<<20); err == nil ||
 		!strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversized CSR was not selected and bounded: %v", err)
 	}

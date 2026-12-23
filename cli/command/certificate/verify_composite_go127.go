@@ -44,28 +44,51 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 	if kemSubject(cert.RawSubjectPublicKeyInfo) {
 		return true, verifyKEMCertificate(ctx, cert, chainDER, maxBytes)
 	}
+	_, selected, err := compositeProfileFromSPKI(cert.RawSubjectPublicKeyInfo, maxBytes)
+	if err != nil {
+		return true, err
+	}
+	selected = selected || composite.HasRFC10073CertificateSignature(cert.Raw)
+	hasSLH := certificateHasSLH(cert.Raw)
+	for _, der := range chainDER {
+		parent, e := x509.ParseCertificate(der)
+		if e != nil {
+			return true, composite.ErrChain
+		}
+		selected = selected || certificateHasComposite(parent)
+		hasSLH = hasSLH || certificateHasSLH(der)
+	}
+	if !selected {
+		return false, nil
+	}
+	if hasSLH {
+		bound, e := utils.SLHMaxBytes(ctx)
+		if e != nil {
+			return true, e
+		}
+		maxBytes = min(maxBytes, bound)
+	}
 	limits := utils.CompositeDERLimits(maxBytes)
-	profile, selected, err := compositeProfileFromSPKI(cert.RawSubjectPublicKeyInfo, maxBytes)
-	if !selected && composite.HasRFC10073CertificateSignature(cert.Raw) {
+	parsed, err := composite.ParseMixedCertificate(cert.Raw, limits)
+	if err != nil || !bytes.Equal(parsed.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo) {
 		return true, composite.ErrProfile
 	}
-	if !selected || err != nil {
-		return selected, err
-	}
+	cert = parsed
 	if err := composite.CheckTransportChain(append([][]byte{cert.Raw}, chainDER...)); err != nil {
 		return true, err
 	}
-	parsed, err := composite.ParseCertificate(cert.Raw, limits)
-	if err != nil || parsed.SubjectPublicKey().Profile() != profile {
-		return true, errors.New("invalid composite certificate")
+	for _, der := range chainDER {
+		if len(der) > limits.MaxBytes {
+			return true, composite.ErrChain
+		}
 	}
-	if ctx.Bool("verify-ocsp") {
+	if ctx.Bool("verify-ocsp") || ctx.String("ocsp-endpoint") != "" || ctx.String("issuing-ca") != "" {
 		return true, errors.New("composite OCSP verification is unavailable")
 	}
 	if ctx.String("roots") == "" {
 		return true, errors.New("composite verification requires --roots")
 	}
-	if ctx.String("crl-file") != "" && !ctx.Bool("verify-crl") {
+	if (ctx.String("crl-file") != "" || ctx.String("crl-endpoint") != "") && !ctx.Bool("verify-crl") {
 		return true, errors.New("--crl-file requires --verify-crl")
 	}
 	if ctx.String("crl-file") != "" && ctx.String("crl-endpoint") != "" {
@@ -79,12 +102,6 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 		return true, err
 	}
 	var crlDER []byte
-	if ctx.Bool("verify-crl") {
-		crlDER, err = readCompositeLeafCRL(ctx, cert, compositeCRLLimit(ctx, maxBytes))
-		if err != nil {
-			return true, err
-		}
-	}
 	purposes := []x509.ExtKeyUsage{
 		x509.ExtKeyUsageServerAuth,
 		x509.ExtKeyUsageClientAuth,
@@ -123,18 +140,28 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 			MaxPolicyWork:   10000,
 			MaxNameWork:     10000,
 		}
-		if ctx.Bool("verify-crl") {
-			options.DERLimits.MaxBytes = int(compositeCRLLimit(ctx, maxBytes))
-		}
 		for _, purpose := range purposes {
 			options.Purpose = purpose
-			if ctx.Bool("verify-crl") {
-				_, err = composite.VerifyChainWithLeafCRL(rootDER, path, crlDER, options)
-			} else {
-				_, err = composite.VerifyChainWithoutRevocation(rootDER, path, options)
-			}
+			_, err = composite.VerifyMixedChainWithoutRevocation(rootDER, path, options)
 			if err == nil && ctx.String("host") != "" {
 				err = cert.VerifyHostname(ctx.String("host"))
+			}
+			if err == nil && ctx.Bool("verify-crl") {
+				// The certificate's distribution point is usable only after
+				// establishing issuer trust and the requested hostname.
+				bound := compositeCRLLimit(ctx, maxBytes)
+				if hasSLH && ctx.GlobalIsSet("slh-max-bytes") {
+					bound = min(bound, maxBytes)
+				}
+				if crlDER == nil {
+					crlDER, err = readCompositeLeafCRL(ctx, cert, bound)
+					if err != nil {
+						return true, err
+					}
+				}
+				withCRL := options
+				withCRL.DERLimits.MaxBytes = int(bound)
+				_, err = composite.VerifyMixedChainWithLeafCRL(rootDER, path, crlDER, withCRL)
 			}
 			if err == nil {
 				if ctx.Bool("verbose") {
@@ -201,8 +228,7 @@ func readCompositeRoots(spec string, maxBytes int64) ([][]byte, error) {
 			if block.Type != "CERTIFICATE" {
 				continue
 			}
-			root, err := composite.ParseCertificate(block.Bytes, utils.CompositeDERLimits(maxBytes))
-			if err != nil || root.VerifySignature(root.SubjectPublicKey()) != nil {
+			if composite.ValidateMixedTrustAnchor(block.Bytes, time.Now(), utils.CompositeDERLimits(maxBytes)) != nil {
 				return nil, fmt.Errorf("invalid composite root in %q", path)
 			}
 			roots = append(roots, block.Bytes)

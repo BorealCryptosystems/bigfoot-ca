@@ -25,7 +25,7 @@ func CreateSLHRevocationListFromIssuer(template *x509.RevocationList,
 	if !ok || issuerKey == nil {
 		return nil, ErrSLHIssuance
 	}
-	issuer, err := parsePathSignedCertificate(issuerDER, limits, true)
+	issuer, err := parseMixedNode(issuerDER, limits)
 	if err != nil {
 		return nil, ErrSLHIssuance
 	}

@@ -46,7 +46,7 @@ func TestLargeClassicalCertificateInputKeepsLegacyReader(t *testing.T) {
 	if err := os.WriteFile(path, input, 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := readCertificateInput(path, int64(len(encodedPEM)+1))
+	got, err := readCertificateInputWithSLHLimit(path, int64(len(encodedPEM)+1), utils.DefaultSLHMaxBytes)
 	if err != nil || !bytes.Equal(got, input) {
 		t.Fatalf("classical file changed: bytes=%d, err=%v", len(got), err)
 	}
@@ -81,8 +81,8 @@ func TestMalformedCompositeSPKIIsRefused(t *testing.T) {
 		}
 	}
 
-	// A classical subject key with an RFC 10073 issuer signature is also
-	// refused before either generic inspection or verification.
+	// A malformed classical SPKI and empty TBS must be refused even when
+	// the envelope declares a supported RFC 10073 issuer signature.
 	classicalSPKI, err := asn1.Marshal(struct {
 		Algorithm pkix.AlgorithmIdentifier
 		Key       asn1.BitString
@@ -151,7 +151,7 @@ func TestInspectCompositeAlgorithms(t *testing.T) {
 			if err := os.WriteFile(oversizedPath, append(bytes.Clone(encodedPEM), []byte("extra data")...), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readCertificateInput(oversizedPath, int64(len(encodedPEM)+1)); err == nil || !strings.Contains(err.Error(), "exceeds") {
+			if _, err := readCertificateInputWithSLHLimit(oversizedPath, int64(len(encodedPEM)+1), utils.DefaultSLHMaxBytes); err == nil || !strings.Contains(err.Error(), "exceeds") {
 				t.Fatalf("oversized composite input accepted: %v", err)
 			}
 			handled, value, err := compositeCertificateInspection(cert, utils.DefaultCompositeMaxBytes)
