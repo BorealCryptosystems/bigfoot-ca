@@ -52,6 +52,19 @@ func (db *DB) verifyMTCSQLCRLFreshness(stored *persistedCRL) error {
 	}
 	controller := db.mtcSQLContinuity.Load()
 	if controller == nil {
+		if db.SQLSchemaValidationOnly() && db.authorityFence.Load() == nil && normalizedCRLWriter(stored.Writer) == classicCRLWriter {
+			// SQL validation-only is shared by both roles. Require positive evidence
+			// of the classical role before accepting a CRL without MTC continuity.
+			raw, err := db.GetBounded([]byte("bigfoot_authority_role_v1"), []byte("authority"), 4096)
+			var role struct {
+				Version int    `json:"version"`
+				Role    string `json:"role"`
+				CAID    []byte `json:"caId"`
+			}
+			if err == nil && json.Unmarshal(raw, &role) == nil && role.Version == 3 && role.Role == "classic" && len(role.CAID) == 36 {
+				return nil
+			}
+		}
 		if db.SQLSchemaValidationOnly() || db.authorityFence.Load() != nil {
 			return errors.New("MTC SQL CRL continuity is unavailable")
 		}

@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -41,6 +42,7 @@ func TestRAOperations(t *testing.T) {
 
 func runRA(t *testing.T, backend string) {
 	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
 	cfg, e := config.LoadConfiguration("testdata/ca.json")
 	require.NoError(t, e)
 	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
@@ -226,7 +228,31 @@ func runRA(t *testing.T, backend string) {
 	send(read, req, 400)
 	send(read, message("HEAD", ra.ReadPath, id, digest(id, r), nil), 405)
 	send(read, message("GET", ra.ReadPath+"?x=1", id, digest(id, r), nil), 400)
-	issued := send(write, post(id, r, nil), 201)
+	for _, wire := range []string{`{"action":"ISSUE","action":"ISSUE"}`, `{"Action":"ISSUE"}`, `{"unknown":true}`, `{"action":null}`, `{}{}`, string(bytes.Repeat([]byte("x"), ra.MaxRequest+1))} {
+		malformed := message("POST", ra.SignPath, id, digest(id, r), []byte(wire))
+		malformed.Header.Set("Content-Type", "application/json")
+		send(write, malformed, 400)
+	}
+	otherModule := r
+	otherModule.Module = "outside"
+	send(write, post(id, otherModule, nil), 403)
+	send(write, post(id, r, func(c map[string]any) { c["cnf"] = map[string]string{"x5rt#S256": randomID()} }), 403)
+	send(write, post(id, r, func(c map[string]any) { c["exp"] = time.Now().Unix() + 1000 }), 403)
+	send(write, post(id, r, func(c map[string]any) { c["owner"] = "tenant-B" }), 403)
+	send(write, post(id, r, func(c map[string]any) { c["operationID"] = randomID() }), 403)
+	send(write, post(id, r, func(c map[string]any) { c["requestSHA256"] = randomID() }), 403)
+	send(read, get(id, r), 404)
+	// This valid token reaches the native CSR SAN validator. Its refusal must
+	// close the reservation, even with a completely fresh token on a duplicate.
+	refused := randomID()
+	send(write, post(refused, r, func(c map[string]any) { c["sans"] = []string{"other.example.test"} }), 403)
+	require.Equal(t, "REJECTED", send(read, get(refused, r), 200).State)
+	send(write, post(refused, r, nil), 409)
+	jti := randomID()
+	issued := send(write, post(id, r, func(c map[string]any) { c["jti"] = jti }), 201)
+	duplicateJTI := randomID()
+	send(write, post(duplicateJTI, r, func(c map[string]any) { c["jti"] = jti }), 409)
+	send(read, get(duplicateJTI, r), 404)
 	require.Equal(t, "ISSUED", issued.State)
 	require.GreaterOrEqual(t, len(issued.Chain), 2)
 	require.Equal(t, enc.EncodeToString(issuer.Raw), issued.Chain[1])
@@ -241,16 +267,71 @@ func runRA(t *testing.T, backend string) {
 	send(write, post(id, r, nil), 409)
 	send(write, post(id, request(moduleKey), nil), 409)
 	send(client(foreign), get(id, r), 404)
-	send(client(missing), get(id, r), 503)
+	send(client(missing), get(id, r), 403)
 	send(read, message("GET", ra.ReadPath, id, randomID(), nil), 404)
 	require.NoError(t, ca.Stop())
 	ca = nil
 	start()
 	require.Equal(t, issued, send(read, get(id, r), 200))
+	observer := ra.Observer{Origin: origin, Root: ca.auth.GetRootCertificates()[0], Credential: reader}
+	_, e = observer.Observe(t.Context(), scope, id, r, nil)
+	require.Error(t, e, "subject defaults require an explicit expected subject")
+	defaults := cfg.AuthorityConfig.Template
+	expectedName := pkix.Name{CommonName: name, Country: []string{defaults.Country}, Locality: []string{defaults.Locality}, Organization: []string{defaults.Organization}}
+	expectedDER, e := asn1.Marshal(expectedName.ToRDNSequence())
+	require.NoError(t, e)
+	require.Equal(t, expectedDER, leaf.RawSubject)
+	observer.ExpectedSubjectDER = expectedDER
+	verified, e := observer.Observe(t.Context(), scope, id, r, nil)
+	require.NoError(t, e)
+	require.Equal(t, issued, *verified)
+	// Two simultaneous submissions use separate tokens and a single operation.
+	concurrent := randomID()
+	barrier := make(chan struct{})
+	results := make(chan int, 2)
+	for range 2 {
+		q := post(concurrent, r, nil)
+		go func() {
+			<-barrier
+			res, e := write.Do(q)
+			if e != nil {
+				results <- 0
+				return
+			}
+			defer res.Body.Close()
+			results <- res.StatusCode
+		}()
+	}
+	close(barrier)
+	require.ElementsMatch(t, []int{201, 409}, []int{<-results, <-results})
+	require.Equal(t, "ISSUED", send(read, get(concurrent, r), 200).State)
+	// The RA deliberately discards a committed response. Only a GET may follow.
+	lost := randomID()
+	response, e := write.Do(post(lost, r, nil))
+	require.NoError(t, e)
+	require.Equal(t, 201, response.StatusCode)
+	require.NoError(t, response.Body.Close())
+	require.NoError(t, ca.Stop())
+	ca = nil
+	require.Error(t, CloseRAReservation(cfg, lost, scope.Owner, digest(lost, r)))
+	start()
+	observer.Origin = origin
+	found, e := observer.Observe(t.Context(), scope, lost, r, nil)
+	require.NoError(t, e)
+	require.Equal(t, "ISSUED", found.State)
+	require.NotEqual(t, issued.Serial, found.Serial)
+	require.Equal(t, "REJECTED", send(read, get(refused, r), 200).State)
 	replace := request(moduleKey)
 	replace.Action = "REPLACE"
 	replace.Previous = issued.Leaf
 	replace.Serial = issued.Serial
+	historical := replace
+	historical.Serial = writer.Leaf.SerialNumber.String()
+	historical.Previous = ra.Fingerprint(writer.Leaf.Raw)
+	send(write, post(randomID(), historical, nil), 403)
+	other := replace
+	other.Previous = randomID()
+	send(write, post(randomID(), other, nil), 403)
 	rid := randomID()
 	replaced := send(write, post(rid, replace, nil), 201)
 	require.NotEqual(t, issued.Serial, replaced.Serial)
@@ -282,6 +363,22 @@ func runRA(t *testing.T, backend string) {
 	send(read, get(id, r), 403)
 	require.NoError(t, ca.Stop())
 	ca = nil
+	// Corruption or a restored primary generation must not be mistaken for
+	// a clean initial state. Restore the original bytes between independent cases.
+	for _, key := range []string{"ra1:head", "ra1:o:" + id} {
+		store, e := db.OpenForRole(cfg.DB)
+		require.NoError(t, e)
+		raw, e := store.Get(authorityRoleTable, []byte(key))
+		require.NoError(t, e)
+		require.NoError(t, store.Set(authorityRoleTable, []byte(key), []byte("{}")))
+		require.NoError(t, store.Close())
+		_, e = New(cfg, WithQuiet(true))
+		require.Error(t, e)
+		store, e = db.OpenForRole(cfg.DB)
+		require.NoError(t, e)
+		require.NoError(t, store.Set(authorityRoleTable, []byte(key), raw))
+		require.NoError(t, store.Close())
+	}
 	require.NoError(t, os.Rename(cfg.RAOperations.Witness, cfg.RAOperations.Witness+".saved"))
 	_, e = New(cfg, WithQuiet(true))
 	require.Error(t, e)

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/smallstep/nosql/database"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/rajson"
 )
 
@@ -94,18 +94,19 @@ func Initialize(store *db.DB, cfg *config.Config, previous, next []byte) error {
 		return errUnavailable
 	}
 	path := cfg.RAOperations.Witness
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil || parent != filepath.Dir(path) {
+	parent, err := maintenancecli.PrivateOutputParent(path)
+	if err != nil {
 		return errUnavailable
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return errUnavailable
 	}
-	if f.Close() != nil {
+	private := maintenancecli.PrivateOpenFile(f)
+	if f.Close() != nil || !private || !maintenancecli.SamePrivateOutputParent(path, parent) {
 		return errUnavailable
 	}
-	w, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second})
+	w, err := openWitness(path, true, true)
 	if err != nil {
 		return errUnavailable
 	}
@@ -136,18 +137,7 @@ func Initialize(store *db.DB, cfg *config.Config, previous, next []byte) error {
 // Open only the existing, owner-private file. A read-only observer never
 // initializes a witness, repairs a pending transition or extends a reservation.
 func (j *journal) withWitness(write bool, fn func(*bolt.DB) error) (out error) {
-	path := j.cfg.Witness
-	stat, err := os.Lstat(path)
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() == 0 || stat.Mode().Perm()&0077 != 0 {
-		return errUnavailable
-	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil || path != real {
-		return errUnavailable
-	}
-	w, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: !write, Timeout: time.Second, OpenFile: func(name string, flags int, mode os.FileMode) (*os.File, error) {
-		return os.OpenFile(name, flags&^os.O_CREATE, mode)
-	}})
+	w, err := openWitness(j.cfg.Witness, write, false)
 	if err != nil {
 		return errUnavailable
 	}
@@ -157,6 +147,32 @@ func (j *journal) withWitness(write bool, fn func(*bolt.DB) error) (out error) {
 		}
 	}()
 	return fn(w)
+}
+
+func openWitness(path string, write, creating bool) (*bolt.DB, error) {
+	parent, err := maintenancecli.PrivateOutputParent(path)
+	if err != nil {
+		return nil, errUnavailable
+	}
+	stat, err := os.Lstat(path)
+	if err != nil || !stat.Mode().IsRegular() || (!creating && stat.Size() == 0) {
+		return nil, errUnavailable
+	}
+	w, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: !write, Timeout: time.Second, OpenFile: func(name string, flags int, mode os.FileMode) (*os.File, error) {
+		f, e := os.OpenFile(name, flags&^os.O_CREATE, mode)
+		if e != nil {
+			return nil, errUnavailable
+		}
+		opened, e := f.Stat()
+		if e != nil || !os.SameFile(stat, opened) || !maintenancecli.PrivateOpenFile(f) || !maintenancecli.SamePrivateOutputParent(path, parent) {
+			return nil, errors.Join(errUnavailable, f.Close())
+		}
+		return f, nil
+	}})
+	if err != nil {
+		return nil, errUnavailable
+	}
+	return w, nil
 }
 
 func (j *journal) check(b *bolt.Bucket) (head, *intent, error) {
@@ -329,4 +345,42 @@ func (j *journal) move(old *record, next record, apply transaction) error {
 			return finish(b, committed)
 		})
 	})
+}
+
+// CloseReservation only closes the first revision, before any engagement.
+// Callers must hold offline operator authority and name the exact intention.
+func CloseReservation(store *db.DB, cfg *config.Config, id, owner, digest string) error {
+	if cfg == nil || cfg.RAOperations == nil || cfg.ValidateRAOperations() != nil || store == nil {
+		return errDenied
+	}
+	if _, e := octets(id); e != nil {
+		return errRequest
+	}
+	if _, e := octets(digest); e != nil {
+		return errRequest
+	}
+	role, e := store.GetBounded(table, roleKey, 4096)
+	if e != nil {
+		return errUnavailable
+	}
+	j := journal{store: store, cfg: cfg.RAOperations, identity: cfg.AuthorityConfig.AuthorityID, role: role, local: cfg.DB.Type == "bbolt"}
+	if e = j.audit(); e != nil {
+		return errUnavailable
+	}
+	r, e := j.read(id)
+	if e != nil {
+		return e
+	}
+	if r.Phase != reserved || r.Receipt.State != "PENDING" || r.Receipt.Revision != 1 ||
+		r.Receipt.Owner != owner || r.Receipt.Digest != digest || r.Receipt.Provisioner != j.cfg.Provisioner {
+		return errDenied
+	}
+	if e = j.reject(r); e != nil {
+		return e
+	}
+	out, e := j.read(id)
+	if e != nil || out.Receipt.State != "REJECTED" || out.Receipt.Revision != 2 {
+		return errUnavailable
+	}
+	return nil
 }

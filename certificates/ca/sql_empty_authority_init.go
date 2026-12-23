@@ -111,6 +111,11 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 	tx.Cmp(authorityRoleTable, authorityEABIndexKey, nil)
 	tx.Set(authorityRoleTable, authorityEABIndexKey,
 		authorityEABIndexComplete)
+	if role.Role == string(classicAuthorityRole) {
+		if err := acmeNoSQL.AppendInitialClassicSQLBarrier(tx); err != nil {
+			return err
+		}
+	}
 	var mtcGenesis []byte
 	if role.Role == string(mtcAuthorityRole) {
 		if cfg.MTC == nil || cfg.MTC.MaxCRLBytes < 0 ||
@@ -212,6 +217,11 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 	if err := acmeNoSQL.VerifyEmptyOrdersV3Publication(ctx, session,
 		authorityRoleTable, authorityRoleKey, roleWire, policy); err != nil {
 		return err
+	}
+	if role.Role == string(classicAuthorityRole) {
+		if err := acmeNoSQL.CheckInitialClassicSQLBarrier(ctx, session); err != nil {
+			return err
+		}
 	}
 	eab, err := session.GetBounded(ctx, authorityRoleTable,
 		authorityEABIndexKey, len(authorityEABIndexComplete))

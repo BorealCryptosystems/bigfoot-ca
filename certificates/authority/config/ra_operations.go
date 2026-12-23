@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -68,10 +69,20 @@ var raName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 var errRAConfig = errors.New("invalid or unsupported RA operations configuration")
 
 func (r *RAOperationsConfig) VerificationKey() (*jose.JSONWebKey, error) {
+	if r == nil {
+		return nil, errRAConfig
+	}
 	raw, err := json.Marshal(r.Key)
 	var k jose.JSONWebKey
 	if err != nil || json.Unmarshal(raw, &k) != nil || !k.Valid() || !k.IsPublic() || !raName.MatchString(k.KeyID) ||
 		(k.Use != "" && k.Use != "sig") {
+		return nil, errRAConfig
+	}
+	// Re-encode the accepted key to reject unused coordinates, alternate
+	// encodings and ignored fields from a different JWK family.
+	canonical, err := json.Marshal(k)
+	var public RAPublicKey
+	if err != nil || json.Unmarshal(canonical, &public) != nil || public != r.Key {
 		return nil, errRAConfig
 	}
 	switch r.Key.Type {
@@ -127,7 +138,7 @@ func (c *Config) ValidateRAOperations() error {
 		return errRAConfig
 	}
 	for _, p := range a.Provisioners {
-		if p == nil {
+		if p == nil || reflect.ValueOf(p).Kind() == reflect.Pointer && reflect.ValueOf(p).IsNil() {
 			return errRAConfig
 		}
 		if jwk, ok := p.(*provisioner.JWK); ok {

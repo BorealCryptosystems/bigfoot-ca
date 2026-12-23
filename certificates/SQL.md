@@ -86,7 +86,13 @@ and transaction through table creation and publication. MySQL holds one
 session and a durable pending marker because DDL commits implicitly. Both
 drivers require the exact expected table inventory, value capacity and an
 empty schema before publishing role v3, ACME order v3, EAB index and applicable
-MTC continuity markers. For the MTC role, it also creates the
+MTC continuity markers. Classical SQL initialization publishes the initial
+ACME finalizer barrier in this same transaction and verifies it before the
+runtime account can start. Never manufacture a missing barrier at startup
+or reset an existing owner generation. A database initialized without this
+row must remain offline pending inspection of its existing owners and work.
+See [RA operations](../docs/RA_OPERATIONS.md) for the separate, explicit
+upgrade of a stopped, initialized classical authority. For the MTC role, it also creates the
 `bigfoot_mtc_journal_v1` table with a CAS-protected genesis state and an
 empty published head bound to the configured log origin, plus the separate
 `bigfoot_mtc_acme_order_v1` table for bounded order locators and their

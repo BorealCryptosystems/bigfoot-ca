@@ -121,6 +121,34 @@ func validClassicSQLOwnerLabel(label string) bool {
 	return true
 }
 
+// AppendInitialClassicSQLBarrier publishes the finalizer state in the same
+// transaction as the empty SQL schema. Never recreate it on service startup.
+func AppendInitialClassicSQLBarrier(tx *database.Tx) error {
+	if tx == nil {
+		return errors.New("empty SQL transaction is absent")
+	}
+	encoded, err := json.Marshal(classicSQLBarrier{Version: 1, Mode: "normal", Generation: 1})
+	if err != nil {
+		return err
+	}
+	tx.Cmp(classicFinalizationBarrierTable, classicFinalizationBarrierKey, nil)
+	tx.Set(classicFinalizationBarrierTable, classicFinalizationBarrierKey, encoded)
+	return nil
+}
+
+// CheckInitialClassicSQLBarrier verifies the initial, unowned generation
+// before the initializer releases the excluded runtime principal.
+func CheckInitialClassicSQLBarrier(ctx context.Context, reader interface {
+	GetBounded(context.Context, []byte, []byte, int) ([]byte, error)
+}) error {
+	data, err := reader.GetBounded(ctx, classicFinalizationBarrierTable, classicFinalizationBarrierKey, classicBarrierRecordLimit)
+	var state classicSQLBarrier
+	if err != nil || canonicalClassicSQLRecord(data, &state) != nil || state != (classicSQLBarrier{Version: 1, Mode: "normal", Generation: 1}) {
+		return errors.New("initial SQL finalizer barrier is absent or inconsistent")
+	}
+	return nil
+}
+
 // InitializeClassicSQLBarrier is an offline schema migration step. The role
 // marker must be changed only after all F4 tables and this singleton exist.
 func (db *DB) InitializeClassicSQLBarrier(ctx context.Context) error {
@@ -131,15 +159,10 @@ func (db *DB) InitializeClassicSQLBarrier(ctx context.Context) error {
 		return errors.New("classic SQL barrier requires offline initialization")
 	}
 	state := classicSQLBarrier{Version: 1, Mode: "normal", Generation: 1}
-	encoded, err := json.Marshal(state)
-	if err != nil {
+	tx := new(database.Tx)
+	if err := AppendInitialClassicSQLBarrier(tx); err != nil {
 		return err
 	}
-	tx := new(database.Tx)
-	tx.Cmp(classicFinalizationBarrierTable,
-		classicFinalizationBarrierKey, nil)
-	tx.Set(classicFinalizationBarrierTable,
-		classicFinalizationBarrierKey, encoded)
 	if err := db.db.Update(tx); err != nil {
 		// A lost commit response is resolved by reading the exact canonical
 		// singleton. A different record never counts as this migration.

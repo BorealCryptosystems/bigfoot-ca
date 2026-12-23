@@ -257,6 +257,10 @@ boundaries. PKCS #11 requires a CGO-enabled build and an explicitly selected
 token and mechanism; [provider restrictions](crypto/kms/pkcs11/PQ_PROFILES.md)
 apply. None of these settings is inferred from the binary name.
 
+See [HTTP API migration](docs/HTTP_API_MIGRATION.md) for the removed aliases
+and [RA operations](docs/RA_OPERATIONS.md) for the opt-in registration
+authority API, its storage requirements and recovery procedure.
+
 Related projects maintained separately are [Boreal Chromium](https://github.com/BorealCryptosystems/boreal-chromium),
 [Boreal ACME](https://github.com/BorealCryptosystems/boreal-acme), and
 [mtc-https](https://github.com/BorealCryptosystems/mtc-https). They are not

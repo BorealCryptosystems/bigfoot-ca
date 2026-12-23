@@ -15,7 +15,21 @@ import (
 
 // InitializeRAOperations upgrades an already initialized classical store
 // offline. The normal start path never synthesizes a missing journal.
-func InitializeRAOperations(cfg *config.Config) (out error) {
+func InitializeRAOperations(cfg *config.Config) error {
+	return offlineRA(cfg, nil)
+}
+
+// CloseRAReservation refuses every operation whose signer may have run.
+func CloseRAReservation(cfg *config.Config, id, owner, digest string) error {
+	return offlineRA(cfg, func(store *db.DB) error {
+		if e := ensureAuthorityRole(store, cfg, &options{}); e != nil {
+			return e
+		}
+		return ra.CloseReservation(store, cfg, id, owner, digest)
+	})
+}
+
+func offlineRA(cfg *config.Config, closeReservation func(*db.DB) error) (out error) {
 	if cfg == nil || cfg.RAOperations == nil || cfg.ValidateRAOperations() != nil {
 		return errors.New("RA configuration required")
 	}
@@ -30,6 +44,9 @@ func InitializeRAOperations(cfg *config.Config) (out error) {
 		return errors.New("cannot open RA authority")
 	}
 	defer func() { out = errors.Join(out, store.Close()) }()
+	if closeReservation != nil {
+		return closeReservation(store)
+	}
 	previous, e := store.GetBounded(authorityRoleTable, authorityRoleKey, 4096)
 	if e != nil {
 		return errors.New("existing authority required")

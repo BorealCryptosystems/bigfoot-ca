@@ -476,6 +476,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		return nil, err
 	}
 
+	var raService *ra.Service
 	if cfg.RAOperations != nil {
 		service, e := ra.New(auth, cfg)
 		if e != nil {
@@ -484,7 +485,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		apiMux.Method(http.MethodPost, ra.SignPath, service)
 		apiMux.Method(http.MethodPost, ra.RevokePath, service)
 		apiMux.Method(http.MethodGet, ra.ReadPath, service)
-		apiHandler = service.Guard(apiHandler)
+		raService = service
 	}
 
 	// Mount the CRL to the insecure mux
@@ -639,6 +640,9 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		acmeHandler = requireIssuedTLSClient(strictClientStore, acmeHandler)
 	}
 	apiHandler = ca.listenerGate.wrap(apiHandler, false, cfg.RequireClientCertificate)
+	if raService != nil {
+		apiHandler = raService.Guard(apiHandler)
+	}
 	acmeHandler = ca.listenerGate.wrap(acmeHandler, true, cfg.RequireClientCertificate)
 	acmeHandler = requireCanonicalACMEHost(cfg.ACMEPublicURL, acmeHandler)
 	insecureHandler = ca.listenerGate.wrapWithoutLiveness(insecureHandler)

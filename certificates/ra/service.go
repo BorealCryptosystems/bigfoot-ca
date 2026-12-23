@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smallstep/nosql/database"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
@@ -156,11 +157,14 @@ func (s *Service) peer(r *http.Request) (*x509.Certificate, error) {
 	if _, e := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); e != nil {
 		return nil, errDenied
 	}
-	ok, e := s.store.HasExactIssuedClientCertificate(leaf)
+	stored, e := s.store.GetBounded(certificates, []byte(leaf.SerialNumber.String()), database.MaxBoundedGetValueBytes)
+	if database.IsErrNotFound(e) {
+		return nil, errDenied
+	}
 	if e != nil {
 		return nil, errUnavailable
 	}
-	if !ok {
+	if !bytes.Equal(stored, leaf.Raw) {
 		return nil, errDenied
 	}
 	bad, e := s.store.IsClientCertificateRevoked(leaf.SerialNumber.String())
