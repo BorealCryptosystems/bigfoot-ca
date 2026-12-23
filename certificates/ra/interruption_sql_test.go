@@ -5,11 +5,13 @@ package ra
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/smallstep/nosql"
@@ -85,3 +87,36 @@ func (s *interruptionStore) commit(tx *database.Tx) error {
 // The same before/after checks intercept native SQL transactions and
 // explicitly clocked bbolt transactions, never a simulated commit.
 func (s *interruptionStore) Update(tx *database.Tx) error { return s.UpdateWithClock(tx) }
+
+// Hold the first compared SQL row from another session. The clock assertion
+// must run after this lock is released. bbolt evaluates the same predicate
+// inside its local write transaction after a deliberately delayed handoff.
+func blockUntilExpiry(t *testing.T, cfg *db.Config, expiry time.Time) {
+	t.Helper()
+	if cfg.Type == "bbolt" {
+		time.Sleep(time.Until(expiry))
+		return
+	}
+	driver, query := "pgx", "SELECT nvalue FROM bigfoot_authority_role_v1 WHERE nkey = $1 FOR UPDATE"
+	if cfg.Type == "mysql" {
+		driver, query = "mysql", "SELECT nvalue FROM bigfoot_authority_role_v1 WHERE nkey = ? FOR UPDATE"
+	}
+	conn, e := sql.Open(driver, cfg.DataSource)
+	if e != nil {
+		t.Fatal("cannot open SQL lock fixture")
+	}
+	tx, e := conn.BeginTx(t.Context(), nil)
+	if e != nil {
+		t.Fatal("cannot begin SQL lock fixture")
+	}
+	var role []byte
+	if e = tx.QueryRowContext(t.Context(), query, roleKey).Scan(&role); e != nil || string(role) != "active" || !time.Now().Before(expiry) {
+		t.Fatal("cannot prove live SQL contention before token expiry")
+	}
+	go func() {
+		time.Sleep(time.Until(expiry))
+		if tx.Rollback() != nil || conn.Close() != nil {
+			os.Exit(92)
+		}
+	}()
+}

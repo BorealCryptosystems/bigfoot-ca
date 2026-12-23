@@ -16,6 +16,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"math/big"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +88,8 @@ func runRA(t *testing.T, backend string) {
 	reader := makePeer(765002, true)
 	foreign := makePeer(765003, true)
 	missing := makePeer(765004, false)
+	rotated := makePeer(765005, true)
+	root := ca.auth.GetRootCertificates()[0]
 	require.NoError(t, ca.Stop())
 	ca = nil
 	public, signer, e := ed25519.GenerateKey(rand.Reader)
@@ -107,6 +111,8 @@ func runRA(t *testing.T, backend string) {
 	_, e = New(cfg, WithQuiet(true))
 	require.Error(t, e)
 	require.NoError(t, InitializeRAOperations(cfg))
+	genesis, e := os.ReadFile(cfg.RAOperations.Witness)
+	require.NoError(t, e)
 	require.Error(t, InitializeRAOperations(cfg))
 	legacy := *cfg
 	legacy.RAOperations = nil
@@ -242,6 +248,25 @@ func runRA(t *testing.T, backend string) {
 	send(write, post(id, r, func(c map[string]any) { c["owner"] = "tenant-B" }), 403)
 	send(write, post(id, r, func(c map[string]any) { c["operationID"] = randomID() }), 403)
 	send(write, post(id, r, func(c map[string]any) { c["requestSHA256"] = randomID() }), 403)
+	send(read, get(id, r), 404)
+	// A dedicated token, even without RA headers, cannot enter the legacy API.
+	rawCSR, e := enc.DecodeString(r.CSR)
+	require.NoError(t, e)
+	dedicated := strings.TrimPrefix(post(id, r, nil).Header.Get("Authorization"), "Bearer ")
+	oldBody, e := json.Marshal(map[string]string{"csr": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: rawCSR})), "ott": dedicated})
+	require.NoError(t, e)
+	for _, path := range []string{"/sign", "/1.0/sign"} {
+		q, e := http.NewRequestWithContext(t.Context(), "POST", origin+path, bytes.NewReader(oldBody))
+		require.NoError(t, e)
+		q.Header.Set("Content-Type", "application/json")
+		resp, e := write.Do(q)
+		require.NoError(t, e)
+		body, e := io.ReadAll(io.LimitReader(resp.Body, ra.MaxReceipt+1))
+		require.NoError(t, e)
+		require.NoError(t, resp.Body.Close())
+		require.Contains(t, []int{401, 403}, resp.StatusCode)
+		require.False(t, bytes.Contains(body, []byte(dedicated)))
+	}
 	send(read, get(id, r), 404)
 	// This valid token reaches the native CSR SAN validator. Its refusal must
 	// close the reservation, even with a completely fresh token on a duplicate.
@@ -400,6 +425,37 @@ func runRA(t *testing.T, backend string) {
 	send(read, get(id, r), 403)
 	require.NoError(t, ca.Stop())
 	ca = nil
+	// Rotate the reader and replace the active intermediate with a freshly
+	// signed certificate under the same root. The original chain is immutable.
+	cfg.RAOperations.Grants[1].Peer = ra.Fingerprint(rotated.Leaf.Raw)
+	rootKey, e := pemutil.Read("testdata/secrets/root_ca_key", pemutil.WithPassword([]byte(cfg.Password)))
+	require.NoError(t, e)
+	nextIssuer := *issuer
+	nextIssuer.SerialNumber = big.NewInt(765006)
+	nextDER, e := x509.CreateCertificate(rand.Reader, &nextIssuer, root, issuer.PublicKey, rootKey)
+	require.NoError(t, e)
+	cfg.IntermediateCert = filepath.Join(dir, "rotated.crt")
+	require.NoError(t, os.WriteFile(cfg.IntermediateCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: nextDER}), 0600))
+	start()
+	require.NotEqual(t, scope.Issuer, ra.Fingerprint(ca.auth.GetIntermediateCertificate().Raw))
+	replacementReader := client(rotated)
+	require.Equal(t, issued, send(replacementReader, get(id, r), 200))
+	observer.Credential = rotated
+	observer.Origin = origin
+	archived, e := observer.Observe(t.Context(), scope, id, r, &issued)
+	require.NoError(t, e)
+	require.Equal(t, issued, *archived)
+	send(read, get(id, r), 403)
+	require.NoError(t, ca.Stop())
+	ca = nil
+	// Restoring a witness from before issuance must block startup, even
+	// though every serialized value in that backup is individually valid.
+	latest, e := os.ReadFile(cfg.RAOperations.Witness)
+	require.NoError(t, e)
+	require.NoError(t, os.WriteFile(cfg.RAOperations.Witness, genesis, 0600))
+	_, e = New(cfg, WithQuiet(true))
+	require.Error(t, e)
+	require.NoError(t, os.WriteFile(cfg.RAOperations.Witness, latest, 0600))
 	// Corruption or a restored primary generation must not be mistaken for
 	// a clean initial state. Restore the original bytes between independent cases.
 	for _, key := range []string{"ra1:head", "ra1:o:" + id} {

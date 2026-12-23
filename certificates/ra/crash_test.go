@@ -88,9 +88,10 @@ func (p recoveryProof) config(t *testing.T, dir string) *config.Config {
 // the durable witness preparation, primary commit and witness confirmation.
 type interruptionStore struct {
 	nosql.DB
-	point            string
-	hit              bool
-	afterReservation func()
+	point             string
+	hit               bool
+	afterReservation  func()
+	beforeReservation func()
 }
 
 func (s *interruptionStore) UpdateWithClock(tx *database.Tx) error {
@@ -109,6 +110,9 @@ func (s *interruptionStore) UpdateWithClock(tx *database.Tx) error {
 	}
 	if stage == "" {
 		return s.commit(tx)
+	}
+	if stage == string(reserved) && s.beforeReservation != nil {
+		s.beforeReservation()
 	}
 	switch s.point {
 	case "before-" + stage:
@@ -199,6 +203,8 @@ func TestRAInterruption(t *testing.T) {
 		signatures int
 	}{
 		{"before-reserved", "UNKNOWN", "", 0},
+		{"expired-at-take", "UNKNOWN", "", 0},
+		{"retired-grant", "REJECTED", complete, 0},
 		{"after-reserved", "PENDING", reserved, 0},
 		{"before-engaged", "PENDING", reserved, 0},
 		{"after-engaged", "PENDING", engaged, 0},
@@ -327,6 +333,14 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 			claims["sans"] = []string{dns}
 			claims["cnf"] = map[string]string{"x5rt#S256": Fingerprint(requestDER)}
 		}
+		if cut.Point == "expired-at-take" {
+			exp := time.Now().Unix() + 2
+			claims["exp"] = exp
+			trace.beforeReservation = func() {
+				trace.hit = true
+				blockUntilExpiry(t, cfg.DB, time.Unix(exp, 0))
+			}
+		}
 		claims["aud"] = []string{cfg.RAOperations.Origin + path}
 		payload, err := json.Marshal(claims)
 		require.NoError(t, err)
@@ -362,6 +376,11 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 		return service.submit(ctx, peer, prepared, scope, req, a, opts)
 	}
 	closure := make(chan error, 1)
+	if cut.Point == "retired-grant" {
+		trace.afterReservation = func() {
+			service.cfg.Grants[0].Actions = []string{"READ"}
+		}
+	}
 	if cut.Point == "cancel-before-engagement" {
 		trace.afterReservation = cancel
 	}
@@ -394,7 +413,10 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 		}
 	case "signer-error":
 		require.ErrorIs(t, err, errUnavailable)
-	case "invalid-template", "cancel-before-engagement":
+	case "expired-at-take":
+		require.True(t, trace.hit)
+		require.ErrorIs(t, err, errDenied)
+	case "invalid-template", "cancel-before-engagement", "retired-grant":
 		require.ErrorIs(t, err, errDenied)
 	case "lost-ISSUED", "cancel-at-sign", "cancel-after-sign", "lost-REVOKED":
 		require.NoError(t, err)
