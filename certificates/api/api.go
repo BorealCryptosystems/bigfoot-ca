@@ -361,11 +361,6 @@ func Route(r Router) {
 	r.MethodFunc("POST", "/ssh/check-host", SSHCheckHost)
 	r.MethodFunc("GET", "/ssh/hosts", SSHGetHosts)
 	r.MethodFunc("POST", "/ssh/bastion", SSHBastion)
-
-	// For compatibility with old code:
-	r.MethodFunc("POST", "/re-sign", Renew)
-	r.MethodFunc("POST", "/sign-ssh", SSHSign)
-	r.MethodFunc("GET", "/ssh/get-hosts", SSHGetHosts)
 }
 
 // Version is an HTTP handler that returns the version of the server.
@@ -450,9 +445,9 @@ func Roots(w http.ResponseWriter, r *http.Request) {
 		certs[i] = Certificate{roots[i]}
 	}
 
-	render.JSONStatus(w, r, &RootsResponse{
+	render.JSON(w, r, &RootsResponse{
 		Certificates: certs,
-	}, http.StatusCreated)
+	})
 }
 
 // RootsPEM returns all the root certificates for the CA in PEM format.
@@ -491,9 +486,9 @@ func Intermediates(w http.ResponseWriter, r *http.Request) {
 		certs[i] = Certificate{intermediates[i]}
 	}
 
-	render.JSONStatus(w, r, &IntermediatesResponse{
+	render.JSON(w, r, &IntermediatesResponse{
 		Certificates: certs,
-	}, http.StatusCreated)
+	})
 }
 
 // IntermediatesPEM returns all the intermediate certificates for the CA in PEM format.
@@ -532,9 +527,9 @@ func Federation(w http.ResponseWriter, r *http.Request) {
 		certs[i] = Certificate{federated[i]}
 	}
 
-	render.JSONStatus(w, r, &FederationResponse{
+	render.JSON(w, r, &FederationResponse{
 		Certificates: certs,
-	}, http.StatusCreated)
+	})
 }
 
 var oidStepProvisioner = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 37476, 9000, 64, 1}

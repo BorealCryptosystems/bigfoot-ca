@@ -142,13 +142,10 @@ func TestAuthorityRoleRoutes(t *testing.T) {
 		{"POST", "/ssh/config/host"},
 		{"POST", "/ssh/check-host"},
 		{"POST", "/ssh/bastion"},
-		{"POST", "/re-sign"},
-		{"POST", "/sign-ssh"},
 		{"GET", "/provisioners/kid/encrypted-key"},
 		{"GET", "/ssh/roots"},
 		{"GET", "/ssh/federation"},
 		{"GET", "/ssh/hosts"},
-		{"GET", "/ssh/get-hosts"},
 	}
 	commonRead := []string{
 		"/version", "/health", "/root/sha", "/crl", "/provisioners",
@@ -161,6 +158,18 @@ func TestAuthorityRoleRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, prefix := range []string{"", "/1.0"} {
+			for _, removed := range []struct {
+				method string
+				path   string
+			}{
+				{"POST", "/re-sign"},
+				{"POST", "/sign-ssh"},
+				{"GET", "/ssh/get-hosts"},
+			} {
+				if router.Match(chi.NewRouteContext(), removed.method, prefix+removed.path) {
+					t.Errorf("role %q exposes removed route %s %s", role, removed.method, prefix+removed.path)
+				}
+			}
 			for _, entry := range classicOnly {
 				path := prefix + entry.path
 				matched := router.Match(chi.NewRouteContext(), entry.method, path)

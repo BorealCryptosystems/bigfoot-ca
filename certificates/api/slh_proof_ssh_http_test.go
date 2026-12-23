@@ -131,15 +131,18 @@ func testSLHProofV1HTTPSSHSign(t *testing.T, client *http.Client,
 	}
 	input.PresentedDER = nil
 	input.Now = time.Now().UTC()
-	alias, err := BuildSLHProofV1Envelope(input)
+	fingerprintProof, err := BuildSLHProofV1Envelope(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(alias) >= len(body) {
+	if len(fingerprintProof) >= len(body) {
 		t.Fatal("fingerprint-only SSH proof is not smaller")
 	}
-	if status, _ := post("/sign-ssh", alias); status != http.StatusCreated {
-		t.Fatalf("SSH alias refused fresh v1 proof: %d", status)
+	if status, _ := post("/sign-ssh", fingerprintProof); status != http.StatusNotFound {
+		t.Fatalf("removed SSH route returned %d", status)
+	}
+	if status, _ := post("/ssh/sign", fingerprintProof); status != http.StatusCreated {
+		t.Fatalf("SSH signing refused fresh fingerprint-only proof: %d", status)
 	}
 	addUserPublic, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

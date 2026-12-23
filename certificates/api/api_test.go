@@ -1350,8 +1350,8 @@ func Test_Roots(t *testing.T) {
 		err        error
 		statusCode int
 	}{
-		{"ok", cs, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusCreated},
-		{"no peer certificates", &tls.ConnectionState{}, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusCreated},
+		{"ok", cs, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusOK},
+		{"no peer certificates", &tls.ConnectionState{}, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusOK},
 		{"fail", cs, nil, nil, fmt.Errorf("an error"), http.StatusForbidden},
 	}
 
@@ -1436,8 +1436,8 @@ func Test_Federation(t *testing.T) {
 		err        error
 		statusCode int
 	}{
-		{"ok", cs, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusCreated},
-		{"no peer certificates", &tls.ConnectionState{}, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusCreated},
+		{"ok", cs, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusOK},
+		{"no peer certificates", &tls.ConnectionState{}, parseCertificate(certPEM), parseCertificate(rootPEM), nil, http.StatusOK},
 		{"fail", cs, nil, nil, fmt.Errorf("an error"), http.StatusForbidden},
 	}
 
@@ -1704,10 +1704,10 @@ func TestIntermediates(t *testing.T) {
 		wantStatusCode int
 		wantBody       []byte
 	}{
-		{"ok", args{[]*x509.Certificate{ca.Intermediate}}, http.StatusCreated, mustJSON(t, IntermediatesResponse{
+		{"ok", args{[]*x509.Certificate{ca.Intermediate}}, http.StatusOK, mustJSON(t, IntermediatesResponse{
 			Certificates: []Certificate{{ca.Intermediate}},
 		})},
-		{"ok multiple", args{[]*x509.Certificate{ca.Root, ca.Intermediate}}, http.StatusCreated, mustJSON(t, IntermediatesResponse{
+		{"ok multiple", args{[]*x509.Certificate{ca.Root, ca.Intermediate}}, http.StatusOK, mustJSON(t, IntermediatesResponse{
 			Certificates: []Certificate{{ca.Root}, {ca.Intermediate}},
 		})},
 		{"fail", args{}, http.StatusNotImplemented, mustJSON(t, errs.NotImplemented("not implemented"))},

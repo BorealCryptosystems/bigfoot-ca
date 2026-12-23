@@ -18,6 +18,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/log"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/scep"
@@ -32,6 +33,11 @@ const (
 )
 
 const maxPayloadSize = 2 << 20
+
+var (
+	errMalformedMessage = errors.New("invalid SCEP message")
+	errPayloadTooLarge  = errors.New("SCEP message too large")
+)
 
 // request is a SCEP server request.
 type request struct {
@@ -97,7 +103,7 @@ func route(r api.Router, middleware func(next http.HandlerFunc) http.HandlerFunc
 func Get(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeRequest(r)
 	if err != nil {
-		fail(w, r, fmt.Errorf("invalid scep get request: %w", err))
+		rejectRequest(w, r, err)
 		return
 	}
 
@@ -112,11 +118,11 @@ func Get(w http.ResponseWriter, r *http.Request) {
 	case opnPKIOperation:
 		res, err = PKIOperation(ctx, req)
 	default:
-		err = fmt.Errorf("unknown operation: %s", req.Operation)
+		err = errMalformedMessage
 	}
 
 	if err != nil {
-		fail(w, r, fmt.Errorf("scep get request failed: %w", err))
+		fail(w, r, err)
 		return
 	}
 
@@ -127,20 +133,13 @@ func Get(w http.ResponseWriter, r *http.Request) {
 func Post(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeRequest(r)
 	if err != nil {
-		fail(w, r, fmt.Errorf("invalid scep post request: %w", err))
+		rejectRequest(w, r, err)
 		return
 	}
 
-	var res Response
-	switch req.Operation {
-	case opnPKIOperation:
-		res, err = PKIOperation(r.Context(), req)
-	default:
-		err = fmt.Errorf("unknown operation: %s", req.Operation)
-	}
-
+	res, err := PKIOperation(r.Context(), req)
 	if err != nil {
-		fail(w, r, fmt.Errorf("scep post request failed: %w", err))
+		fail(w, r, err)
 		return
 	}
 
@@ -157,8 +156,8 @@ func decodeRequest(r *http.Request) (request, error) {
 	}
 
 	operation := query.Get("operation")
-	if operation == "" {
-		return request{}, errors.New("no operation provided")
+	if len(query["operation"]) != 1 || operation == "" || len(query["message"]) > 1 {
+		return request{}, errMalformedMessage
 	}
 
 	switch method {
@@ -171,9 +170,18 @@ func decodeRequest(r *http.Request) (request, error) {
 			}, nil
 		case opnPKIOperation:
 			message := query.Get("message")
+			if len(message) > base64.StdEncoding.EncodedLen(maxPayloadSize) {
+				return request{}, errPayloadTooLarge
+			}
 			decodedMessage, err := decodeMessage(message, r)
 			if err != nil {
 				return request{}, fmt.Errorf("failed decoding message: %w", err)
+			}
+			if len(decodedMessage) == 0 {
+				return request{}, errMalformedMessage
+			}
+			if len(decodedMessage) > maxPayloadSize {
+				return request{}, errPayloadTooLarge
 			}
 			return request{
 				Operation: operation,
@@ -183,9 +191,18 @@ func decodeRequest(r *http.Request) (request, error) {
 			return request{}, fmt.Errorf("unsupported operation: %s", operation)
 		}
 	case http.MethodPost:
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxPayloadSize))
+		if operation != opnPKIOperation || query.Has("message") {
+			return request{}, errMalformedMessage
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxPayloadSize+1))
 		if err != nil {
 			return request{}, fmt.Errorf("failed reading request body: %w", err)
+		}
+		if len(body) == 0 {
+			return request{}, errMalformedMessage
+		}
+		if len(body) > maxPayloadSize {
+			return request{}, errPayloadTooLarge
 		}
 		return request{
 			Operation: operation,
@@ -273,7 +290,7 @@ func lookupProvisioner(next http.HandlerFunc) http.HandlerFunc {
 		name := chi.URLParam(r, "provisionerName")
 		provisionerName, err := url.PathUnescape(name)
 		if err != nil {
-			fail(w, r, fmt.Errorf("error url unescaping provisioner name '%s'", name))
+			rejectRequest(w, r, errMalformedMessage)
 			return
 		}
 
@@ -281,13 +298,17 @@ func lookupProvisioner(next http.HandlerFunc) http.HandlerFunc {
 		auth := authority.MustFromContext(ctx)
 		p, err := auth.LoadProvisionerByName(provisionerName)
 		if err != nil {
+			if status, ok := errors.AsType[render.StatusCodedError](err); ok && status.StatusCode() == http.StatusNotFound {
+				http.NotFound(w, r)
+				return
+			}
 			fail(w, r, err)
 			return
 		}
 
 		prov, ok := p.(*provisioner.SCEP)
 		if !ok {
-			fail(w, r, errors.New("provisioner must be of type SCEP"))
+			http.NotFound(w, r)
 			return
 		}
 
@@ -346,9 +367,8 @@ func GetCACaps(ctx context.Context) (Response, error) {
 func PKIOperation(ctx context.Context, req request) (Response, error) {
 	// parse the message using smallscep implementation
 	microMsg, err := smallscep.ParsePKIMessage(req.Message)
-	if err != nil {
-		// return the error, because we can't use the msg for creating a CertRep
-		return Response{}, fmt.Errorf("failed parsing SCEP request: %w", err)
+	if err != nil || (microMsg.MessageType != smallscep.PKCSReq && microMsg.MessageType != smallscep.RenewalReq) {
+		return Response{}, errMalformedMessage
 	}
 
 	// this is essentially doing the same as smallscep.ParsePKIMessage, but
@@ -356,7 +376,7 @@ func PKIOperation(ctx context.Context, req request) (Response, error) {
 	// wrapper for the smallscep implementation.
 	p7, err := pkcs7.Parse(microMsg.Raw)
 	if err != nil {
-		return Response{}, err
+		return Response{}, errMalformedMessage
 	}
 
 	// copy over properties to our internal PKIMessage
@@ -370,7 +390,11 @@ func PKIOperation(ctx context.Context, req request) (Response, error) {
 
 	auth := scep.MustFromContext(ctx)
 	if err := auth.DecryptPKIEnvelope(ctx, msg); err != nil {
-		return Response{}, err
+		if errors.Is(err, scep.ErrDecrypterUnavailable) {
+			return Response{}, err
+		}
+		// Avoid distinguishing failed decryption from a malformed inner CSR.
+		return Response{}, errMalformedMessage
 	}
 
 	// NOTE: at this point we have sufficient information for returning nicely signed CertReps
@@ -383,21 +407,12 @@ func PKIOperation(ctx context.Context, req request) (Response, error) {
 	// even if using the renewal flow as described in the README.md. MicroMDM SCEP client also only does PKCSreq by default, unless
 	// a certificate exists; then it will use RenewalReq. Adding the challenge check here may be a small breaking change for clients.
 	// We'll have to see how it works out.
-	var signCSROpts []provisioner.SignCSROption
-	if msg.MessageType == smallscep.PKCSReq || msg.MessageType == smallscep.RenewalReq {
-		challengeOptions, err := auth.ValidateChallenge(ctx, csr, challengePassword, transactionID)
-		if err != nil {
-			if errors.Is(err, provisioner.ErrSCEPChallengeInvalid) {
-				return createFailureResponse(ctx, csr, msg, smallscep.BadRequest, err.Error(), err)
-			}
-			// Keep the client-facing infoText fixed, but pass the real error
-			// as failError so writeResponse logs the actual cause.
-			return createFailureResponse(ctx, csr, msg, smallscep.BadRequest, "failed validating challenge password", err)
+	signCSROpts, err := auth.ValidateChallenge(ctx, csr, challengePassword, transactionID)
+	if err != nil {
+		if errors.Is(err, provisioner.ErrSCEPChallengeInvalid) {
+			return createFailureResponse(ctx, csr, msg, smallscep.BadRequest, provisioner.ErrSCEPChallengeInvalid.Error(), err)
 		}
-		signCSROpts = append(signCSROpts, challengeOptions...)
-	} else {
-		scepErr := fmt.Errorf("unexpected message type: (%s)", string(msg.MessageType))
-		return createFailureResponse(ctx, csr, msg, smallscep.BadRequest, scepErr.Error(), scepErr)
+		return createFailureResponse(ctx, csr, msg, smallscep.BadRequest, "failed validating challenge password", err)
 	}
 
 	// TODO: authorize renewal: we can authorize renewals with the challenge password (if reusable secrets are used).
@@ -438,7 +453,8 @@ func formatCapabilities(caps []string) []byte {
 // writeResponse writes a SCEP response back to the SCEP client.
 func writeResponse(w http.ResponseWriter, r *http.Request, res Response) {
 	if res.Error != nil {
-		log.Error(w, r, res.Error)
+		// Upstream errors may include webhook URLs or challenge data.
+		log.Error(w, r, errors.New("SCEP request rejected with a signed failure response"))
 	}
 
 	if res.Certificate != nil {
@@ -449,10 +465,24 @@ func writeResponse(w http.ResponseWriter, r *http.Request, res Response) {
 	_, _ = w.Write(res.Data)
 }
 
-func fail(w http.ResponseWriter, r *http.Request, err error) {
-	log.Error(w, r, err)
+func rejectRequest(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errPayloadTooLarge) {
+		log.Error(w, r, errPayloadTooLarge)
+		http.Error(w, errPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
+	log.Error(w, r, errMalformedMessage)
+	http.Error(w, errMalformedMessage.Error(), http.StatusBadRequest)
+}
 
-	http.Error(w, err.Error(), http.StatusInternalServerError)
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errMalformedMessage) {
+		rejectRequest(w, r, err)
+		return
+	}
+	const message = "SCEP service error"
+	log.Error(w, r, errors.New(message))
+	http.Error(w, message, http.StatusInternalServerError)
 }
 
 func createFailureResponse(ctx context.Context, csr *x509.CertificateRequest, msg *scep.PKIMessage, info smallscep.FailInfo, infoText string, failError error) (Response, error) {

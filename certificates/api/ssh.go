@@ -5,11 +5,13 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"golang.org/x/crypto/ssh"
@@ -412,16 +414,49 @@ func SSHFederation(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, resp)
 }
 
-// SSHConfig is an HTTP handler that returns rendered templates for ssh clients
-// and servers.
+// A second selector must not shadow the first one, even if the JSON keys
+// differ only in case. Keep this wire check local to the server.
+type sshConfigSelector struct {
+	value *string
+}
+
+func (s *sshConfigSelector) UnmarshalJSON(data []byte) error {
+	if s.value != nil || json.Unmarshal(data, &s.value) != nil || s.value == nil {
+		return errors.New("expected a single SSH configuration type")
+	}
+	return nil
+}
+
+// SSHConfig returns rendered templates for clients and servers. A route
+// selector supplies the type when the body omits it. If both specify a type
+// they must agree before the authority receives the template data.
 func SSHConfig(w http.ResponseWriter, r *http.Request) {
-	var body SSHConfigRequest
-	if err := read.JSON(r.Body, &body); err != nil {
-		render.Error(w, r, errs.BadRequestErr(err, "error reading request body"))
+	var payload *struct {
+		Type sshConfigSelector `json:"type"`
+		Data map[string]string `json:"data"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, config.MaxConfigurationFileSize))
+	if err := decoder.Decode(&payload); err != nil || payload == nil {
+		render.Error(w, r, errs.BadRequest("invalid SSH configuration request"))
 		return
 	}
+	if _, err := decoder.Token(); err != io.EOF {
+		render.Error(w, r, errs.BadRequest("unexpected data after SSH configuration request"))
+		return
+	}
+	body := SSHConfigRequest{
+		Type: chi.URLParam(r, "type"),
+		Data: payload.Data,
+	}
+	if payload.Type.value != nil {
+		if body.Type != "" && body.Type != *payload.Type.value {
+			render.Error(w, r, errs.BadRequest("SSH configuration types disagree"))
+			return
+		}
+		body.Type = *payload.Type.value
+	}
 	if err := body.Validate(); err != nil {
-		render.Error(w, r, err)
+		render.Error(w, r, errs.BadRequest("invalid SSH configuration type"))
 		return
 	}
 

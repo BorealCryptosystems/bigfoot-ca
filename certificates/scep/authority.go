@@ -186,7 +186,10 @@ func (a *Authority) GetCACertificates(ctx context.Context) (certs []*x509.Certif
 	return certs, nil
 }
 
-// DecryptPKIEnvelope decrypts an enveloped message
+// ErrDecrypterUnavailable identifies a missing server-side prerequisite.
+var ErrDecrypterUnavailable = errors.New("SCEP decrypter unavailable")
+
+// DecryptPKIEnvelope decrypts an enveloped message.
 func (a *Authority) DecryptPKIEnvelope(ctx context.Context, msg *PKIMessage) error {
 	p7c, err := pkcs7.Parse(msg.P7.Content)
 	if err != nil {
@@ -195,7 +198,10 @@ func (a *Authority) DecryptPKIEnvelope(ctx context.Context, msg *PKIMessage) err
 
 	cert, decrypter, err := a.selectDecrypter(ctx)
 	if err != nil {
-		return fmt.Errorf("failed selecting decrypter: %w", err)
+		return fmt.Errorf("%w: %w", ErrDecrypterUnavailable, err)
+	}
+	if cert == nil || decrypter == nil {
+		return ErrDecrypterUnavailable
 	}
 
 	envelope, err := p7c.Decrypt(cert, decrypter)
