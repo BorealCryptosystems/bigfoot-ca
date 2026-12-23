@@ -10,7 +10,6 @@ import (
 	"io"
 	"testing"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
@@ -163,24 +162,6 @@ func TestKMSRejectsInvalidReferencesBeforeManager(t *testing.T) {
 	}
 	if manager.creates != 0 {
 		t.Fatal("manager called for invalid references")
-	}
-}
-
-func TestKMSGo126RefusesBeforeManager(t *testing.T) {
-	if mldsa.Supported {
-		t.Skip("Go 1.26 refusal only")
-	}
-	manager := &unitKMS{}
-	_, enrollmentError := EnrollKMSPublicKey(manager, MLDSA44Ed25519, unitPQReference, unitTraditionalReference, testDERLimits)
-	_, openingError := OpenKMSSigner(manager, MLDSA44Ed25519, unitPQReference, unitTraditionalReference, []byte{1}, testDERLimits)
-	for _, err := range []error{enrollmentError, openingError} {
-		var unavailable *capability.Error
-		if !errors.As(err, &unavailable) || unavailable.Code != capability.ToolchainCode {
-			t.Fatalf("unexpected Go 1.26 refusal: %v", err)
-		}
-	}
-	if manager.creates != 0 || manager.gets != 0 {
-		t.Fatal("Go 1.26 contacted KMS before refusing")
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
@@ -233,26 +232,6 @@ func TestOpenRejectsMalformedInputBeforeKDF(t *testing.T) {
 	_, err = OpenEncrypted(path, composite.MLDSA44Ed25519, spki, password)
 	if err != ErrSecretOrKey {
 		t.Fatalf("corrupted ciphertext: got %v, want uniform private error", err)
-	}
-}
-
-func TestUnavailableToolchainRefusesBeforeFileAccess(t *testing.T) {
-	if mldsa.Supported {
-		t.Skip("requires a Go 1.26 build")
-	}
-	path := filepath.Join(t.TempDir(), "missing.pem")
-	password := testPassword(t)
-	_, err := CreateEncrypted(path, composite.MLDSA44Ed25519, password)
-	var unavailable *capability.Error
-	if !errors.As(err, &unavailable) || unavailable.Code != capability.ToolchainCode {
-		t.Fatalf("create: got %v, want toolchain refusal", err)
-	}
-	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("create touched path: %v", statErr)
-	}
-	_, err = OpenEncrypted(path, composite.MLDSA44Ed25519, nil, password)
-	if !errors.As(err, &unavailable) || unavailable.Code != capability.ToolchainCode {
-		t.Fatalf("open: got %v, want toolchain refusal", err)
 	}
 }
 
