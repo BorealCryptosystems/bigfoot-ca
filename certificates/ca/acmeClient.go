@@ -850,7 +850,7 @@ func (c *ACMEClient) GetCertificate(url string) (*x509.Certificate, []*x509.Cert
 func parseACMECertificatePEM(bodyBytes []byte) (*x509.Certificate, []*x509.Certificate, error) {
 	chain, err := decodeSLHACMEChain(bodyBytes)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.Wrap(err, "failed to parse any certificates from response")
 	}
 	return parseACMECertificateDER(chain)
 }

@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -13,9 +14,9 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/smallstep/assert"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/smallstep/assert"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
@@ -1358,7 +1359,7 @@ func TestACMEClient_GetCertificate(t *testing.T) {
 	leaf, err := pemutil.ReadCertificate("../authority/testdata/certs/foo.crt")
 	assert.FatalError(t, err)
 	leafb := pem.EncodeToMemory(&pem.Block{
-		Type:  "Certificate",
+		Type:  "CERTIFICATE",
 		Bytes: leaf.Raw,
 	})
 	//nolint:gocritic
@@ -1403,6 +1404,22 @@ func TestACMEClient_GetCertificate(t *testing.T) {
 				r2:  "foo",
 				rc2: 200,
 				err: errors.New("failed to parse any certificates from response"),
+			}
+		},
+		"fail/mixed-case-label": func(t *testing.T) test {
+			return test{
+				r1:        []byte{},
+				rc1:       200,
+				certBytes: pem.EncodeToMemory(&pem.Block{Type: "Certificate", Bytes: leaf.Raw}),
+				err:       errors.New("failed to parse any certificates from response"),
+			}
+		},
+		"fail/truncated-chain": func(t *testing.T) test {
+			return test{
+				r1:        []byte{},
+				rc1:       200,
+				certBytes: append(bytes.Clone(leafb), []byte("-----BEGIN CERTIFICATE-----\n")...),
+				err:       errors.New("failed to parse any certificates from response"),
 			}
 		},
 		"ok": func(t *testing.T) test {
