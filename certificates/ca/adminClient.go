@@ -22,6 +22,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 	"github.com/smallstep/linkedca"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	adminAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
@@ -596,6 +597,9 @@ func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
 		return errors.Wrapf(err, "create DELETE %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
+	if o.ProfileRevision != "" {
+		req.Header.Set("If-Match", strconv.Quote(o.ProfileRevision))
+	}
 retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -608,7 +612,7 @@ retry:
 		}
 		return readAdminError(resp.Body)
 	}
-	return nil
+	return resp.Body.Close()
 }
 
 // CreateProvisioner performs the POST /admin/provisioners request to the CA.
@@ -644,6 +648,9 @@ retry:
 	if err := readProtoJSON(resp.Body, nuProv); err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", u)
 	}
+	if err := verifyProfileResponse(prov, nuProv); err != nil {
+		return nil, err
+	}
 	return nuProv, nil
 }
 
@@ -676,6 +683,17 @@ retry:
 		}
 		return readAdminError(resp.Body)
 	}
+	if !admin.HasProfileControls(prov) {
+		return resp.Body.Close()
+	}
+	updated := new(linkedca.Provisioner)
+	if err := readProtoJSON(resp.Body, updated); err != nil {
+		return errors.Wrap(err, "cannot verify profile policy response")
+	}
+	if err := verifyProfileResponse(prov, updated); err != nil {
+		return err
+	}
+	prov.Details = updated.Details
 	return nil
 }
 

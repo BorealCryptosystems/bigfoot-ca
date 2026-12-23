@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -16,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"time"
@@ -25,6 +23,7 @@ import (
 	"github.com/urfave/cli"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
@@ -35,7 +34,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
 type compositeProofSigner struct {
@@ -65,10 +63,6 @@ type compositeLifecycleClaims struct {
 
 // The CA can return one leaf plus its 32 configured issuer certificates.
 const maxCompositeCLIChainCertificates = composite.MaxTransportCertificates
-
-// Keep compact proofs comfortably below Go's default one MiB header limit.
-// Larger proofs use the composite JSON body instead.
-const maxCompositeHeaderProofBytes = composite.GoHTTPHeaderBytes / 2
 
 func compositeInput(certPath string) ([][]byte, composite.Profile, bool, error) {
 	return compositeInputWithLimit(certPath, utils.DefaultCompositeMaxBytes)
@@ -134,7 +128,7 @@ func compositeInputWithLimit(certPath string, maxBytes int64) ([][]byte, composi
 	if err != nil {
 		return nil, 0, true, fmt.Errorf("invalid composite certificate: %w", err)
 	}
-	if leaf.Profile() != profile {
+	if leaf.SubjectPublicKey().Profile() != profile {
 		return nil, 0, true, errors.New("composite certificate profile mismatch")
 	}
 	chain := [][]byte{first.Bytes}
@@ -156,7 +150,7 @@ func compositeInputWithLimit(certPath string, maxBytes int64) ([][]byte, composi
 	if err := composite.CheckTransportChain(chain); err != nil {
 		return nil, 0, true, err
 	}
-	return chain, leaf.Profile(), true, nil
+	return chain, leaf.SubjectPublicKey().Profile(), true, nil
 }
 
 func compositeLocalIdentity(ctx *cli.Context, certPath, keyPath string) (
@@ -278,100 +272,35 @@ func compositeOfflineClient(ctx *cli.Context) (*cautils.OfflineCA, error) {
 	return cautils.NewOfflineCA(ctx, configPath)
 }
 
-func compositePost(ctx *cli.Context, caURL, path, proof string, body map[string]any) (*api.SignResponse, error) {
+func compositePost(ctx *cli.Context, caURL, proof string, csrDER []byte) (*api.SignResponse, error) {
 	maxBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return lifecyclePostWithLimit(ctx, caURL, path, proof, body,
-		maxBytes, "composite")
-}
-
-func lifecyclePostWithLimit(ctx *cli.Context, caURL, path, proof string,
-	body map[string]any, maxBytes int64, name string,
-) (*api.SignResponse, error) {
 	rootPath := ctx.String("root")
 	if rootPath == "" {
-		return nil, fmt.Errorf("%s CA requires a trusted service TLS root", name)
+		return nil, errors.New("composite CA requires a trusted service TLS root")
 	}
 	root, err := os.Open(rootPath)
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	rootPEM, err := io.ReadAll(io.LimitReader(root, 2<<20+1))
-	if err != nil {
+	rootPEM, readErr := io.ReadAll(io.LimitReader(root, 2<<20+1))
+	if err := errors.Join(readErr, root.Close()); err != nil {
 		return nil, err
 	}
 	if len(rootPEM) > 2<<20 {
 		return nil, errors.New("service TLS root exceeds 2 MiB")
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(rootPEM) {
-		return nil, errors.New("service TLS root is invalid")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	client := &http.Client{
-		Transport: transport, Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("composite CA redirect is not allowed")
-		},
-	}
-	defer transport.CloseIdleConnections()
-	encoded, bodyProof, err := compositeRequestBody(proof, body)
+	client, err := ca.NewClient(caURL, ca.WithCABundle(rootPEM), ca.WithNoDefaultIdentity(), ca.WithTimeout(30*time.Second))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(encoded)) > maxBytes {
-		return nil, fmt.Errorf("%s CA request exceeds the configured input limit", name)
+	defer client.CloseIdleConnections()
+	if csrDER == nil {
+		return client.RenewWithCompositeProof(context.Background(), proof, maxBytes)
 	}
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
-		caURL+path, bytes.NewReader(encoded))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if !bodyProof {
-		request.Header.Set("Authorization", "Bearer "+proof)
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%s CA response exceeds the configured input limit", name)
-	}
-	if response.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("%s CA returned HTTP %d", name, response.StatusCode)
-	}
-	var signed api.SignResponse
-	if err := json.Unmarshal(data, &signed); err != nil {
-		return nil, err
-	}
-	return &signed, nil
-}
-
-func compositeRequestBody(proof string, body map[string]any) ([]byte, bool, error) {
-	bodyProof := len(proof) > maxCompositeHeaderProofBytes
-	if bodyProof {
-		copyBody := make(map[string]any, len(body)+1)
-		for key, value := range body {
-			copyBody[key] = value
-		}
-		copyBody["token"] = proof
-		body = copyBody
-	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return nil, false, err
-	}
-	return encoded, bodyProof, nil
+	return client.RekeyWithCompositeProof(context.Background(), proof, csrDER, maxBytes)
 }
 
 func compositeOutput(ctx *cli.Context, original, output string, chain []api.Certificate) error {
@@ -457,12 +386,15 @@ func compositeRenew(ctx *cli.Context, certPath, keyPath string) error {
 	if offline != nil {
 		response, err = offline.RenewComposite(proof, nil)
 	} else {
-		response, err = compositePost(ctx, caURL, "/renew", proof, map[string]any{})
+		response, err = compositePost(ctx, caURL, proof, nil)
 	}
 	if err != nil {
 		return err
 	}
 	if err := validateCompositeSignResponse(ctx, profile, signer.PublicKey(), response); err != nil {
+		return err
+	}
+	if err := validateCompositeLifecycleIdentity(metadata, response.CertChainPEM[0].Raw, utils.CompositeDERLimits(maxBytes)); err != nil {
 		return err
 	}
 	if err := compositeOutput(ctx, certPath, output, response.CertChainPEM); err != nil {
@@ -489,20 +421,19 @@ func compositeAPIResponse(chain [][]byte) *api.SignResponse {
 	}
 }
 
-// Encrypt one new key in process memory. No persistent copy or stage file is
-// created; the selected key path is overwritten directly after CA validation.
-func compositeEncryptedKey(key *composite.PrivateKey, password []byte) ([]byte, error) {
-	privateDER, err := composite.MarshalPKCS8PrivateKey(key, composite.DERLimits{
-		MaxBytes: 115, MaxDepth: 8, MaxElements: 32,
-	})
+// validateCompositeLifecycleIdentity runs after trust-path and SPKI checks.
+// A valid, previously issued response must not be accepted as a renewal.
+func validateCompositeLifecycleIdentity(old *x509.Certificate, der []byte, limits composite.DERLimits) error {
+	leaf, err := composite.ParseCertificate(der, limits)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer clear(privateDER)
-	block, err := pemutil.EncryptPKCS8PrivateKey(rand.Reader, privateDER,
-		password, x509.PEMCipherAES256)
-	if err != nil {
-		return nil, err
+	issued, err := leaf.Metadata()
+	if err != nil || old == nil || old.SerialNumber == nil || issued.SerialNumber == nil ||
+		issued.SerialNumber.Cmp(old.SerialNumber) == 0 || !bytes.Equal(issued.RawSubject, old.RawSubject) ||
+		!equalStrings(issued.DNSNames, old.DNSNames) || !equalStrings(issued.EmailAddresses, old.EmailAddresses) ||
+		!equalIPs(issued.IPAddresses, old.IPAddresses) || !equalURIs(issued.URIs, old.URIs) {
+		return errors.New("composite lifecycle response reused the serial or changed the certificate identity")
 	}
-	return pem.EncodeToMemory(block), nil
+	return nil
 }

@@ -121,7 +121,17 @@ func (r Request) certificateRequest() (*x509.CertificateRequest, error) {
 		return nil, errRequest
 	}
 	csr, e := x509.ParseCertificateRequest(b)
-	if e != nil || !bytes.Equal(csr.Raw, b) || csr.CheckSignature() != nil {
+	if e != nil || !bytes.Equal(csr.Raw, b) {
+		return nil, errRequest
+	}
+	// The RA contract admits classical subject signatures only. Newly
+	// supported X.509 algorithms must not implicitly widen the RA service.
+	switch csr.PublicKeyAlgorithm {
+	case x509.RSA, x509.ECDSA, x509.Ed25519:
+	default:
+		return nil, errRequest
+	}
+	if csr.CheckSignature() != nil {
 		return nil, errRequest
 	}
 	return csr, nil
@@ -131,7 +141,7 @@ func (r Request) certificateRequest() (*x509.CertificateRequest, error) {
 // All fields are separately length-prefixed. Optional fields carry a presence byte.
 func (s Scope) Digest(id string, r Request) (string, error) {
 	raw, e := octets(id)
-	if e != nil || s.Authority == "" || s.Owner == "" || s.Provisioner == "" || s.Profile == "" || r.Module == "" {
+	if e != nil || s.Authority == "" || s.Owner == "" || s.Provisioner == "" || s.Profile != "classic" || r.Module == "" {
 		return "", errRequest
 	}
 	issuer, e := octets(s.Issuer)

@@ -52,7 +52,7 @@ func TestLargeClassicalCertificateInputKeepsLegacyReader(t *testing.T) {
 	}
 }
 
-func TestUnsupportedCompositeOIDIsRefused(t *testing.T) {
+func TestMalformedCompositeSPKIIsRefused(t *testing.T) {
 	spki, err := asn1.Marshal(struct {
 		Algorithm pkix.AlgorithmIdentifier
 		Key       asn1.BitString
@@ -64,11 +64,11 @@ func TestUnsupportedCompositeOIDIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert := &x509.Certificate{RawSubjectPublicKeyInfo: spki}
-	if handled, _, err := compositeCertificateInspection(cert, utils.DefaultCompositeMaxBytes); !handled || !errors.Is(err, composite.ErrProfile) {
+	if handled, _, err := compositeCertificateInspection(cert, utils.DefaultCompositeMaxBytes); !handled || !errors.Is(err, composite.ErrDER) {
 		t.Fatalf("inspect selected=%v, err=%v", handled, err)
 	}
 	ctx := cli.NewContext(cli.NewApp(), flag.NewFlagSet("verify", flag.ContinueOnError), nil)
-	if handled, err := verifyCompositeIfSelected(ctx, cert, nil); !handled || !errors.Is(err, composite.ErrProfile) {
+	if handled, err := verifyCompositeIfSelected(ctx, cert, nil); !handled || !errors.Is(err, composite.ErrDER) {
 		t.Fatalf("verify selected=%v, err=%v", handled, err)
 	}
 	for _, format := range []string{"text", "json", "pem"} {
@@ -76,7 +76,7 @@ func TestUnsupportedCompositeOIDIsRefused(t *testing.T) {
 		set.String("format", format, "")
 		inspectCtx := cli.NewContext(cli.NewApp(), set, nil)
 		var output bytes.Buffer
-		if err := inspectCertificates(inspectCtx, []*x509.Certificate{cert}, &output); !errors.Is(err, composite.ErrProfile) || output.Len() != 0 {
+		if err := inspectCertificates(inspectCtx, []*x509.Certificate{cert}, &output); !errors.Is(err, composite.ErrDER) || output.Len() != 0 {
 			t.Fatalf("inspect %s fallback: output=%q, err=%v", format, output.String(), err)
 		}
 	}
@@ -115,11 +115,10 @@ func TestUnsupportedCompositeOIDIsRefused(t *testing.T) {
 }
 
 func TestInspectCompositeAlgorithms(t *testing.T) {
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			continue
+		}
 		name, _ := profile.Name()
 		t.Run(name, func(t *testing.T) {
 			key, err := composite.Generate(profile)

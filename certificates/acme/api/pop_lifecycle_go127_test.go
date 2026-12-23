@@ -138,7 +138,7 @@ func testPoPCertificateLifecycle(t *testing.T, client *http.Client,
 			t.Fatalf("lifecycle HTTP-01: %d, %v, %s", response.StatusCode, decodeErr, nameResult.Status)
 		}
 		response = signedMTCRequest(t, client, accountKey, nonceURL,
-			accountURL, order.FinalizeURL, []byte(`{"pop":true}`), "")
+			accountURL, order.FinalizeURL, []byte(`{}`), "")
 		var issued acme.Order
 		decodeErr = json.NewDecoder(response.Body).Decode(&issued)
 		response.Body.Close()

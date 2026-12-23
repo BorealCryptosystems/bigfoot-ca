@@ -108,6 +108,11 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 	if err != nil {
 		return err
 	}
+	if cfg.ACMEPoP != nil {
+		if err := acmeNoSQL.AppendInitialPoPMetadata(tx, cfg.ACMEPoP, true); err != nil {
+			return err
+		}
+	}
 	tx.Cmp(authorityRoleTable, authorityEABIndexKey, nil)
 	tx.Set(authorityRoleTable, authorityEABIndexKey,
 		authorityEABIndexComplete)
@@ -220,6 +225,11 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 	}
 	if role.Role == string(classicAuthorityRole) {
 		if err := acmeNoSQL.CheckInitialClassicSQLBarrier(ctx, session); err != nil {
+			return err
+		}
+	}
+	if cfg.ACMEPoP != nil {
+		if err := acmeNoSQL.VerifyInitialSQLPoP(ctx, session, cfg.ACMEPoP); err != nil {
 			return err
 		}
 	}

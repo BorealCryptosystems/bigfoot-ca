@@ -135,6 +135,9 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 			return err
 		}
 		popChallenge.PoPVerifier = nil
+		if popChallenge.Status == acme.StatusPending {
+			popChallenge.Status = acme.StatusInvalid
+		}
 		return db.commitPoPTransitionWithGuard(slot, nextChallenge,
 			nextAuthorization, nextOrder, popChallenge, true, "", guard)
 	}

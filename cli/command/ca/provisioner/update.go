@@ -16,10 +16,10 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/smallstep/linkedca"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/internal/cast"
@@ -141,6 +141,10 @@ SCEP
 			// Nebula provisioner flags
 			nebulaRootFlag,
 
+			kemPolicyFlag,
+			signaturePolicyFlag,
+			disableKEMFlag,
+			disableSignaturePolicyFlag,
 			// ACME provisioner flags
 			requireEABFlag,              // ACME
 			forceCNFlag,                 // ACME + SCEP
@@ -212,7 +216,7 @@ SCEP
 			flags.CaURL,
 			flags.Root,
 			flags.Context,
-			flags.CaConfig,
+			offlineConfigFlag(),
 		},
 		Description: `**bigfoot ca provisioner update** updates a provisioner in the CA configuration.
 
@@ -381,6 +385,9 @@ func updateAction(ctx *cli.Context) (err error) {
 		return err
 	}
 
+	if err := applyProfileFlags(ctx, p); err != nil {
+		return err
+	}
 	return client.UpdateProvisioner(name, p)
 }
 

@@ -19,7 +19,7 @@ DESTDIR?=/usr/local/bin
 GOOS_OVERRIDE?=
 
 # Native Linux amd64 distribution builds include the software Brainpool backend.
-CGO_OVERRIDE?=CGO_ENABLED=$(if $(filter linux-amd64,$(shell go env GOOS)-$(shell go env GOARCH)),1,0)
+CGO_OVERRIDE?=CGO_ENABLED=$(if $(filter linux-amd64,$(shell $(GOOS_OVERRIDE) go env GOOS)-$(shell $(GOOS_OVERRIDE) go env GOARCH)),1,0)
 
 # which build id in .goreleaser.yml to build
 GORELEASER_BUILD_ID?=default

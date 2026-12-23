@@ -51,7 +51,7 @@ func initCommand() cli.Command {
 [**--kms-uri**=<uri>] [**--kms-root**=<uri>] [**--kms-intermediate**=<uri>]
 [**--kms-root-traditional**=<uri>] [**--kms-intermediate-traditional**=<uri>]
 [**--with-ca-url**=<url>] [**--no-db**] [**--remote-management**]
-[**--acme**] [**--x509-profile**=<name>] [**--context**=<name>]
+[**--acme**] [**--x509-profile**=<name>] [**--root-x509-profile**=<name>] [**--context**=<name>]
 [**--profile**=<name>] [**--authority**=<name>]
 
 **bigfoot ca init** **--mtc-ca-certificate**=<file> **--root**=<file>
@@ -146,14 +146,21 @@ func initCommand() cli.Command {
 				Usage: "The <name> of the new PKI.",
 			},
 			cli.StringFlag{
+				Name:  "root-x509-profile",
+				Usage: "RFC 10073 profile for a new root. Requires a composite --x509-profile for the intermediate. Incompatible with root import.",
+			},
+			cli.StringFlag{
 				Name: "x509-profile",
 				Usage: `The X.509 CA algorithm profile: classic, ML-DSA-44,
-ML-DSA-65, ML-DSA-87, one of the three RFC 10073 composite profiles,
+ML-DSA-65, ML-DSA-87, one of the 18 RFC 10073 composite profiles,
 or one of the 24 RFC 9909 SLH-DSA profiles. Omission retains the classical
 default. ML-DSA and composite require Go 1.27; SLH-DSA works with the
 supported Go toolchains. These profiles use standalone softkms by default,
-a local database and a JWK provisioner. ML-DSA, SLH-DSA and composite
-profile may use PKCS #11 with --kms, --kms-uri and explicit component key URIs.
+a local database and a JWK provisioner. Brainpool requires the OpenSSL 3 software backend.
+Use bigfoot capabilities to check this binary before selecting a profile.
+ML-DSA, SLH-DSA and supported composite profiles may use PKCS #11 with --kms,
+--kms-uri and explicit component key URIs. Composite PKCS #11 support is limited
+to RFC 10073 OIDs ending in .39, .45 or .49 and requires a compatible token.
 The classic profile may also use PKCS #11 with distinct root and intermediate
 key URIs. The module must support the selected ECDSA key generation and signing
 mechanisms.
@@ -309,6 +316,9 @@ func initAction(ctx *cli.Context) (err error) {
 		return err
 	}
 	if ctx.IsSet("mtc-ca-certificate") {
+		if ctx.IsSet("root-x509-profile") {
+			return errs.IncompatibleFlagWithFlag(ctx, "root-x509-profile", "mtc-ca-certificate")
+		}
 		return initMTCCACertificate(ctx)
 	}
 	for _, name := range []string{"mtc-ca-public", "mtc-ca-id",
@@ -900,7 +910,12 @@ func initAction(ctx *cli.Context) (err error) {
 			compositeRoot.Password = pass
 		}
 		ui.Print("Generating composite CA hierarchy... ")
-		if err := p.GenerateCompositeHierarchy(name, org, pass, compositeRoot); err != nil {
+		if ctx.IsSet("root-x509-profile") {
+			err = p.GenerateCompositeHierarchyWithRootProfile(name, org, pass, ctx.String("root-x509-profile"))
+		} else {
+			err = p.GenerateCompositeHierarchy(name, org, pass, compositeRoot)
+		}
+		if err != nil {
 			return err
 		}
 		ui.Println("done!")

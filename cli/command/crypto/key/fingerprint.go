@@ -15,7 +15,9 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/fingerprint"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
@@ -178,14 +180,7 @@ func fingerprintAction(ctx *cli.Context) error {
 	var key any
 	switch {
 	case bytes.HasPrefix(b, []byte("-----BEGIN ")): // PEM format:
-		opts := []pemutil.Options{
-			pemutil.WithFilename(name),
-			pemutil.WithFirstBlock(),
-		}
-		if passFile := ctx.String("password-file"); passFile != "" {
-			opts = append(opts, pemutil.WithPasswordFile(passFile))
-		}
-		if key, err = pemutil.ParseKey(b, opts...); err != nil {
+		if key, err = parseLocalPEM(ctx, name, b, true); err != nil {
 			return err
 		}
 	case isSSHPublicKey(b):
@@ -197,11 +192,19 @@ func fingerprintAction(ctx *cli.Context) error {
 			return err
 		}
 	default: // assuming DER format
-		if key, err = pemutil.ParseDER(b); err != nil {
+		if key, err = parseLocalDER(ctx, name, b); err != nil {
 			return err
 		}
 	}
 
+	defer destroyLocal(key)
+	switch key.(type) {
+	case *mlkem.PrivateKey, *localkey.Signer:
+		key, err = publicFromLocal(key)
+		if err != nil {
+			return err
+		}
+	}
 	if k, ok := key.(interface{ Public() crypto.PublicKey }); ok {
 		key = k.Public()
 	}
@@ -239,6 +242,9 @@ type subjectPublicKeyInfo struct {
 }
 
 func pkixFingerprintBytes(pub crypto.PublicKey) ([]byte, error) {
+	if der, handled, err := profileSPKI(pub); handled {
+		return der, err
+	}
 	b, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling public key")

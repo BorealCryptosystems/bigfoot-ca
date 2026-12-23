@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
 )
 
@@ -27,15 +29,17 @@ const (
 // popTrace is deliberately small. The exact signed chain has a separate,
 // immutable record so account deactivation never rewrites certificate DER.
 type popTrace struct {
-	Version       int               `json:"version"`
-	Phase         popTracePhase     `json:"phase"`
-	OrderID       string            `json:"orderID"`
-	AccountID     string            `json:"accountID"`
-	ProvisionerID string            `json:"provisionerID"`
-	FinalizerID   string            `json:"finalizerID"`
-	Slot          int               `json:"slot"`
-	Serial        string            `json:"serial,omitempty"`
-	DERHash       [sha256.Size]byte `json:"derHash,omitempty"`
+	Request       popTraceRequest            `json:"request"`
+	Decision      casapi.KEMIssuanceDecision `json:"decision"`
+	Version       int                        `json:"version"`
+	Phase         popTracePhase              `json:"phase"`
+	OrderID       string                     `json:"orderID"`
+	AccountID     string                     `json:"accountID"`
+	ProvisionerID string                     `json:"provisionerID"`
+	FinalizerID   string                     `json:"finalizerID"`
+	Slot          int                        `json:"slot"`
+	Serial        string                     `json:"serial,omitempty"`
+	DERHash       [sha256.Size]byte          `json:"derHash,omitempty"`
 	// StoredAt marks a durable authority-store observation carried into an
 	// incident. Transaction order, not wall-clock comparison, is causal.
 	StoredAt  time.Time `json:"storedAt,omitempty"`
@@ -59,7 +63,8 @@ func decodePoPTrace(orderID string, data []byte) (*popTrace, error) {
 	if err := canonicalOrderJSON(data, &trace, 2048); err != nil {
 		return nil, err
 	}
-	if trace.Version != 3 || trace.OrderID != orderID ||
+	if !trace.Request.valid() || !trace.Decision.Valid() || trace.Serial != "" && trace.Serial != trace.Decision.Serial ||
+		trace.Version != 3 || trace.OrderID != orderID ||
 		trace.AccountID == "" || trace.ProvisionerID == "" ||
 		trace.FinalizerID == "" || trace.Slot < 0 ||
 		trace.UpdatedAt.IsZero() {
@@ -87,12 +92,9 @@ func decodePoPTrace(orderID string, data []byte) (*popTrace, error) {
 			return nil, errors.New("ACME PoP signed trace carries stored data")
 		}
 	case popTraceIncident:
-		if trace.Serial != "" && trace.DERHash == [sha256.Size]byte{} {
-			return nil, errors.New("ACME PoP incident trace lacks DER hash")
-		}
-		if !trace.Engaged &&
-			(trace.Serial != "" || !trace.StoredAt.IsZero()) {
-			return nil, errors.New("ACME PoP incident lacks engagement")
+		if !trace.Engaged || (trace.Serial == "") != (trace.DERHash == [sha256.Size]byte{}) ||
+			trace.Serial == "" && !trace.StoredAt.IsZero() {
+			return nil, errors.New("ACME PoP incident trace is inconsistent")
 		}
 	default:
 		return nil, errors.New("ACME PoP trace phase is invalid")
@@ -227,4 +229,37 @@ func (db *DB) ensurePoPTraceAbsent(orderID string) error {
 		return err
 	}
 	return errors.New("ACME PoP order already has a trace")
+}
+
+// The method and profile revisions are explicit because both a final
+// specification and an experimental draft can be in use in the same CA.
+type popTraceRequest struct {
+	Method          string            `json:"method"`
+	MethodRevision  string            `json:"methodRevision"`
+	Profile         mlkem.Profile     `json:"profile"`
+	ProfileRevision string            `json:"profileRevision"`
+	Payload         [sha256.Size]byte `json:"payload"`
+}
+
+func poPRequestIdentity(profile mlkem.Profile, payload [sha256.Size]byte) popTraceRequest {
+	revision := "RFC 9935"
+	if profile.IsComposite() {
+		revision = "draft-ietf-lamps-pq-composite-kem-24"
+	}
+	return popTraceRequest{
+		Method:          "acme-pop-01",
+		MethodRevision:  "draft-ietf-acme-pop-01",
+		Profile:         profile,
+		ProfileRevision: revision,
+		Payload:         payload,
+	}
+}
+
+func (r popTraceRequest) valid() bool {
+	return r.Profile.Available() && r.Payload != [sha256.Size]byte{} &&
+		r == poPRequestIdentity(r.Profile, r.Payload)
+}
+
+func (r popTraceRequest) matches(o *dbOrder) bool {
+	return o != nil && o.PoP != nil && r == poPRequestIdentity(o.PoP.Profile, o.PoP.OrderPayload)
 }

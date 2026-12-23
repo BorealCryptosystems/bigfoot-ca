@@ -58,6 +58,10 @@ func compositeCertificateInspection(cert *x509.Certificate, maxBytes int64) (boo
 	if cert == nil {
 		return false, nil, nil
 	}
+	if kemSubject(cert.RawSubjectPublicKeyInfo) {
+		value, err := inspectKEMCertificate(cert, maxBytes)
+		return true, value, err
+	}
 	profile, selected, err := compositeProfileFromSPKI(cert.RawSubjectPublicKeyInfo, maxBytes)
 	if !selected {
 		if composite.HasRFC10073CertificateSignature(cert.Raw) {
@@ -72,7 +76,7 @@ func compositeCertificateInspection(cert *x509.Certificate, maxBytes int64) (boo
 	if err != nil {
 		return true, nil, fmt.Errorf("invalid composite certificate: %w", err)
 	}
-	if parsed.Profile() != profile {
+	if parsed.SubjectPublicKey().Profile() != profile {
 		return true, nil, composite.ErrProfile
 	}
 	keyAlgorithm, err := compositeAlgorithm(parsed.SubjectPublicKey().Profile())

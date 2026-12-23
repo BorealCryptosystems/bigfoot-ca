@@ -31,10 +31,10 @@ The following table describes the intended functional scope of version 1.0. Actu
 | --- | --- | --- |
 | Classical X.509 | RSA, ECDSA and Ed25519, according to configuration | Conventional certificate issuance and lifecycle management retained for classical clients. |
 | ML-DSA X.509 | ML-DSA-44, ML-DSA-65, ML-DSA-87 | Fully post-quantum root and intermediate CAs, end-entity certificates, CSRs, CRLs and local CA lifecycle operations. |
-| Composite X.509 | `id-MLDSA44-Ed25519-SHA512`, `id-MLDSA65-ECDSA-P256-SHA512`, `id-MLDSA87-ECDSA-P384-SHA512` | Certificate chains and CRLs following [RFC 10073](https://www.rfc-editor.org/info/rfc10073), with both signature components required and verified. |
+| Composite X.509 | 18 [RFC 10073](https://www.rfc-editor.org/info/rfc10073) profiles | Both signatures are required. See [issuer and subject policies](docs/COMPOSITE_SIGNATURES.md) and the software build requirements. |
 | SLH-DSA in X.509 | 12 pure SLH-DSA and 12 HashSLH-DSA (pre-hash) profiles | Bigfoot uses the [RFC 9909](https://www.rfc-editor.org/info/rfc9909) algorithm identifiers for certificates, CSRs and CRLs. |
 | Post-quantum signatures in TLS 1.3 | 3 ML-DSA schemes and 12 pure SLH-DSA schemes | [API and ACME listeners](#tls-13). SLH-DSA in TLS is experimental. HashSLH-DSA is excluded. |
-| ML-KEM certificates | ML-KEM-512, ML-KEM-768, ML-KEM-1024 | X.509 subject keys and usages under [RFC 9935](https://www.rfc-editor.org/info/rfc9935); issuance through the experimental ACME proof-of-possession workflow only. |
+| KEM certificates | Three [RFC 9935](https://www.rfc-editor.org/info/rfc9935) ML-KEM profiles and [12 composite KEM profiles](docs/composite-profiles.md) | Experimental ACME PoP-01 enrollment. The subject and issuer profiles are selected independently. |
 | Composite SSH certificates | `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384` | Host and user certificates for compatible SSH clients; SSHPOP renewal and rekeying of host certificates. |
 | Hybrid TLS 1.3 | X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024 | Hybrid key establishment when the client and server successfully negotiate a common supported group. |
 | Merkle Tree Certificates (experimental) | Standalone and landmark-relative | Merkle log-based issuance, cosignatures, proof distribution, revocation and independent validation. |
@@ -134,6 +134,8 @@ the issuer must use the same [X.509 profile](#slh-dsa-parameter-sets),
 including the signing mode. The ACME account uses a separate ES256 or
 ML-DSA key. See the [ACME account and order model](certificates/ACME_ACCOUNT_ORDERS.md)
 and [capability matrix](CAPABILITIES.md) for storage and lifecycle limits.
+
+The 0.4 source targets fresh authorities with a new KEM storage schema. Use the [configuration and recovery guide](cli/docs/ml-kem.md) before enabling enrollment. The two Brainpool profiles in each composite family require the optional OpenSSL 3 software build. No hardware provider is required.
 
 An ML-KEM key cannot sign an ordinary CSR. Consequently, ML-KEM certificate issuance is restricted to the experimental ACME PoP-01 workflow, including its proof-of-possession checks. Other issuance paths reject ML-KEM keys. Bigfoot CA does not claim literal conformance to ACME PoP-01; deviations are documented as part of its qualification.
 

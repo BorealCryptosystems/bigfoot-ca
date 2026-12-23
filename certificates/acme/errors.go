@@ -69,6 +69,12 @@ const (
 	ErrorAlreadyReplacedType
 	// ErrorInvalidProfileType the requested ACME certificate profile is unavailable
 	ErrorInvalidProfileType
+	// ErrorBadPopKeyType indicates a malformed or unsupported PoP subject key.
+	ErrorBadPopKeyType
+	// ErrorPopKeyRejectedByPolicyType indicates a valid but disallowed key.
+	ErrorPopKeyRejectedByPolicyType
+	// ErrorBadPoPType is attached only to a cryptographically invalid challenge.
+	ErrorBadPoPType
 )
 
 // String returns the string representation of the acme problem type,
@@ -127,6 +133,12 @@ func (ap ProblemType) String() string {
 		return "notImplemented"
 	case ErrorAlreadyReplacedType:
 		return "alreadyReplaced"
+	case ErrorBadPopKeyType:
+		return "badPopKey"
+	case ErrorPopKeyRejectedByPolicyType:
+		return "popKeyRejectedByPolicy"
+	case ErrorBadPoPType:
+		return "badPoP"
 	case ErrorInvalidProfileType:
 		return "invalidProfile"
 	default:
@@ -253,6 +265,21 @@ var (
 			typ:     officialACMEPrefix + ErrorAlreadyReplacedType.String(),
 			details: "The certificate already has a replacement order",
 			status:  http.StatusConflict,
+		},
+		ErrorBadPopKeyType: {
+			typ:     officialACMEPrefix + ErrorBadPopKeyType.String(),
+			details: "The PoP key is invalid or unsupported",
+			status:  http.StatusBadRequest,
+		},
+		ErrorPopKeyRejectedByPolicyType: {
+			typ:     officialACMEPrefix + ErrorPopKeyRejectedByPolicyType.String(),
+			details: "The PoP key is not permitted for this request",
+			status:  http.StatusBadRequest,
+		},
+		ErrorBadPoPType: {
+			typ:     officialACMEPrefix + ErrorBadPoPType.String(),
+			details: "Proof of possession failed",
+			status:  http.StatusBadRequest,
 		},
 		ErrorInvalidProfileType: {
 			typ:     officialACMEPrefix + ErrorInvalidProfileType.String(),

@@ -28,6 +28,8 @@ $ bigfoot crypto key format foo-key.pem
 			fingerprintCommand(),
 			signCommand(),
 			verifyCommand(),
+			encapsulateCommand(),
+			decapsulateCommand(),
 		},
 	}
 }

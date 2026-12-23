@@ -17,10 +17,10 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/smallstep/linkedca"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/internal/cast"
@@ -146,6 +146,8 @@ SCEP
 			// Nebula provisioner flags
 			nebulaRootFlag,
 
+			kemPolicyFlag,
+			signaturePolicyFlag,
 			// ACME provisioner flags
 			requireEABFlag,        // ACME
 			forceCNFlag,           // ACME + SCEP
@@ -209,7 +211,7 @@ SCEP
 			flags.CaURL,
 			flags.Root,
 			flags.Context,
-			flags.CaConfig,
+			offlineConfigFlag(),
 		},
 		Description: `**bigfoot ca provisioner add** adds a provisioner to the CA configuration.
 
@@ -456,6 +458,9 @@ func addAction(ctx *cli.Context) (err error) {
 		return err
 	}
 
+	if err := applyProfileFlags(ctx, p); err != nil {
+		return err
+	}
 	client, err := newCRUDClient(ctx, ctx.String("ca-config"))
 	if err != nil {
 		return err

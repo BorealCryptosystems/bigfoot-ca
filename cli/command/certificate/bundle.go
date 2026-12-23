@@ -1,8 +1,9 @@
 package certificate
 
 import (
+	"bytes"
+	"crypto/x509"
 	"encoding/pem"
-	"os"
 
 	"github.com/pkg/errors"
 	"github.com/urfave/cli"
@@ -13,6 +14,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
 func bundleCommand() cli.Command {
@@ -57,7 +60,11 @@ func bundleAction(ctx *cli.Context) error {
 	}
 
 	crtFile := ctx.Args().Get(0)
-	crtBytes, err := os.ReadFile(crtFile)
+	maxBytes, err := utils.CompositeMaxBytes(ctx)
+	if err != nil {
+		return err
+	}
+	crtBytes, err := readCertificateInput(crtFile, maxBytes)
 	if err != nil {
 		return errs.FileError(err, crtFile)
 	}
@@ -67,7 +74,7 @@ func bundleAction(ctx *cli.Context) error {
 	}
 
 	caFile := ctx.Args().Get(1)
-	caBytes, err := os.ReadFile(caFile)
+	caBytes, err := readCertificateInput(caFile, maxBytes)
 	if err != nil {
 		return errs.FileError(err, caFile)
 	}
@@ -77,6 +84,44 @@ func bundleAction(ctx *cli.Context) error {
 	}
 
 	chainFile := ctx.Args().Get(2)
+	if classifyCertificateBlock(crtBlock) == "composite" || classifyCertificateBlock(caBlock) == "composite" {
+		if int64(len(crtBytes)) > maxBytes || int64(len(caBytes)) > maxBytes ||
+			!singleCompositeObject(crtBytes, "CERTIFICATE", crtBlock.Bytes) || !singleCompositeObject(caBytes, "CERTIFICATE", caBlock.Bytes) ||
+			compositeCSRPathAliasesKey(crtFile, chainFile) || compositeCSRPathAliasesKey(caFile, chainFile) {
+			return errors.New("a composite bundle requires two single certificates and a distinct output")
+		}
+		if err := composite.CheckTransportChain([][]byte{crtBlock.Bytes, caBlock.Bytes}); err != nil {
+			return err
+		}
+		cert, err := x509.ParseCertificate(crtBlock.Bytes)
+		if err != nil {
+			return err
+		}
+		if kemSubject(cert.RawSubjectPublicKeyInfo) {
+			parent, err := x509.ParseCertificate(caBlock.Bytes)
+			if err != nil || composite.CheckKEMIssuer(cert, parent) != nil {
+				return errors.New("KEM bundle issuer does not match the certificate")
+			}
+		} else {
+			limits := utils.CompositeDERLimits(maxBytes)
+			leaf, err := composite.ParseCertificate(crtBlock.Bytes, limits)
+			if err != nil {
+				return err
+			}
+			issuer, err := composite.ParseCertificate(caBlock.Bytes, limits)
+			if err != nil || !bytes.Equal(leaf.IssuerDER(), issuer.SubjectDER()) || leaf.VerifySignature(issuer.SubjectPublicKey()) != nil {
+				return errors.New("composite bundle issuer does not match the certificate")
+			}
+			parent, err := issuer.Metadata()
+			profile := profileLeaf
+			if cert.IsCA {
+				profile = profileIntermediateCA
+			}
+			if err != nil || validateIssuer(parent, profile, cert.MaxPathLen) != nil {
+				return errors.New("composite bundle requires a CA certificate")
+			}
+		}
+	}
 	if err := fileutil.WriteFile(chainFile,
 		append(pem.EncodeToMemory(crtBlock), pem.EncodeToMemory(caBlock)...), 0o600); err != nil {
 		return err

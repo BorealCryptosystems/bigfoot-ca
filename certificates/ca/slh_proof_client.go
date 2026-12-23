@@ -119,20 +119,11 @@ func (c *Client) sendSLHProofV1(ctx context.Context, path string, body []byte,
 	request.Header.Set("Content-Type", api.SLHProofV1MediaType)
 	request.Header.Set("User-Agent", UserAgent)
 	enforceRequestID(request)
-	httpClient := *c.client.Client
-	transport, ok := httpClient.Transport.(*http.Transport)
-	if !ok || transport.TLSClientConfig == nil {
-		return nil, errors.New("SLH proof requires a TLS service transport")
+	httpClient, err := c.isolatedProofClient("SLH")
+	if err != nil {
+		return nil, err
 	}
-	isolated := transport.Clone()
-	isolated.TLSClientConfig = transport.TLSClientConfig.Clone()
-	isolated.TLSClientConfig.Certificates = nil
-	isolated.TLSClientConfig.GetClientCertificate = nil
-	httpClient.Transport = isolated
-	defer isolated.CloseIdleConnections()
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("SLH proof redirect is not allowed")
-	}
+	defer httpClient.CloseIdleConnections()
 	response, err := httpClient.Do(request)
 	if err != nil {
 		return nil, clientError(err)

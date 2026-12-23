@@ -21,6 +21,9 @@ func (a *Authority) RenewCompositeWithToken(
 	token string,
 	replacement *casapi.X509Request,
 ) ([]casapi.X509Certificate, error) {
+	if a.retiredIssuer != nil {
+		return nil, errs.Forbidden("issuer retired")
+	}
 	if a.mtcRole {
 		return nil, errs.Forbidden("classical renewal is unavailable in an MTC authority")
 	}
@@ -53,6 +56,9 @@ func (a *Authority) renewComposite(
 	oldValue casapi.X509Certificate,
 	replacement *casapi.X509Request,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	if a.retiredIssuer != nil {
+		return nil, nil, errs.Forbidden("issuer retired")
+	}
 	old, err := oldValue.Composite()
 	if err != nil {
 		return nil, nil, errs.BadRequest("invalid old composite certificate")
@@ -74,6 +80,9 @@ func (a *Authority) renewComposite(
 	if err := validateRenewalProvisionerProfile(name, prov); err != nil {
 		return nil, prov, err
 	}
+	if !a.permitsCompositeSubject(prov, profile, old.SubjectPublicKey().Profile()) {
+		return nil, prov, errs.Forbidden("composite subject profile is not authorized")
+	}
 	store, ok := a.db.(db.CompositeCertificateStorer)
 	if !ok {
 		return nil, prov, errs.InternalServer("composite renewal database is unavailable")
@@ -81,12 +90,12 @@ func (a *Authority) renewComposite(
 	var newKey *composite.PublicKey
 	if replacement != nil {
 		request, err := replacement.Composite()
-		if err != nil || request.Profile() != profile {
+		if err != nil || request.Profile() != old.SubjectPublicKey().Profile() {
 			return nil, prov, errs.BadRequest("invalid composite replacement CSR")
 		}
 		newKey = request.SubjectPublicKey()
-		if bytes.Equal(newKey.Bytes(), old.SubjectPublicKey().Bytes()) {
-			return nil, prov, errs.BadRequest("composite replacement key is unchanged")
+		if !newKey.Replaces(old.SubjectPublicKey()) {
+			return nil, prov, errs.BadRequest("both composite replacement key components must change")
 		}
 	} else {
 		newKey = old.SubjectPublicKey()
@@ -124,6 +133,9 @@ func (a *Authority) renewComposite(
 	if !ok {
 		return nil, prov, errs.InternalServer("composite renewal CAS is unavailable")
 	}
+	if !a.permitsCompositeSubject(prov, profile, newKey.Profile()) {
+		return nil, prov, errs.Forbidden("composite provisioner has changed")
+	}
 	response, err := service.RenewCompositeCertificate(&casapi.RenewCompositeCertificateRequest{
 		Template: &template, OldCertificate: oldValue, NewCSR: replacement,
 		Lifetime: lifetime, Backdate: backdate,
@@ -132,7 +144,7 @@ func (a *Authority) renewComposite(
 		return nil, prov, errs.InternalServer("composite renewal CAS failed")
 	}
 	issued, err := response.Certificate.Composite()
-	if err != nil || issued.Profile() != profile ||
+	if err != nil || issued.Profile() != profile || issued.SubjectPublicKey().Profile() != newKey.Profile() ||
 		!bytes.Equal(issued.SubjectPublicKey().Bytes(), newKey.Bytes()) {
 		return nil, prov, errs.InternalServer("renewed composite certificate is invalid")
 	}

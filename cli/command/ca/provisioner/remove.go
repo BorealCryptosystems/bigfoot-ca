@@ -3,6 +3,7 @@ package provisioner
 import (
 	"github.com/urfave/cli"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 
@@ -27,7 +28,7 @@ func removeCommand() cli.Command {
 			flags.CaURL,
 			flags.Root,
 			flags.Context,
-			flags.CaConfig,
+			offlineConfigFlag(),
 		},
 		Description: `**bigfoot ca provisioner remove** removes a provisioner from the CA configuration.
 
@@ -58,5 +59,13 @@ func removeAction(ctx *cli.Context) (err error) {
 		return err
 	}
 
-	return client.RemoveProvisioner(ca.WithProvisionerName(name))
+	options := []ca.ProvisionerOption{ca.WithProvisionerName(name)}
+	p, err := client.GetProvisioner(options...)
+	if err != nil {
+		return err
+	}
+	if revision := admin.ProfileRevision(p); revision != "" {
+		options = append(options, ca.WithProvisionerRevision(revision))
+	}
+	return client.RemoveProvisioner(options...)
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -204,6 +205,7 @@ type AuthConfig struct {
 	EnableAdmin                       bool                  `json:"enableAdmin,omitempty"`
 	ExclusiveSQLAdmin                 bool                  `json:"exclusiveSQLAdmin,omitempty"`
 	DisableGetSSHHosts                bool                  `json:"disableGetSSHHosts,omitempty"`
+	RevocationOnlyIssuerSHA256        string                `json:"revocationOnlyIssuerSHA256,omitempty"`
 	X509Profile                       string                `json:"x509Profile,omitempty"`
 	CompositeRequestLimitBytes        *int64                `json:"compositeRequestLimitBytes,omitempty"`
 	SLHRequestLimitBytes              *int64                `json:"slhRequestLimitBytes,omitempty"`
@@ -517,6 +519,12 @@ func (c *Config) ValidateX509Profile() error {
 	}
 	if c.AuthorityConfig == nil {
 		return nil
+	}
+	if digest := c.AuthorityConfig.RevocationOnlyIssuerSHA256; digest != "" {
+		binary, err := hex.DecodeString(digest)
+		if err != nil || len(binary) != 32 || hex.EncodeToString(binary) != digest || !capability.IsComposite(c.AuthorityConfig.X509Profile) || !c.CRL.IsEnabled() || c.DB == nil || c.MTC != nil || c.RAOperations != nil {
+			return errors.New("revocation-only mode requires a pinned composite issuer, persistent database and enabled CRL")
+		}
 	}
 	if err := c.ACMEPoP.Validate(); err != nil {
 		return err

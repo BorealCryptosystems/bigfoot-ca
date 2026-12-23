@@ -18,8 +18,8 @@ outside the JWS. Other ACME routes reject queries.
 
 The server scans at most 16 index entries per page, newest first by the
 persisted creation second and then order ID. It includes unexpired
-`pending` and `ready` orders, `processing` orders while their outcome is
-being reconciled even after expiry, and retained `valid` orders. It omits
+`pending` and `ready` orders, orders still recorded as `processing`, and
+retained `valid` orders. It omits
 `invalid` orders. An empty page may still have a `next` link. A full page
 may also have a `next` link whose successor is empty: detecting the end by
 looking ahead would exceed the scan bound. The list does not change order
@@ -34,8 +34,9 @@ decision, and its durable reservation checks the deadline again inside the
 SQL transaction. Expiry transitions and a new `pending` to `ready` transition
 recheck the relevant deadlines inside the SQL transaction after comparing
 the account, order and authorizations. A `ready` order becomes `invalid`
-when a previously valid authorization expires; `valid` orders retain their
-historical result, and `processing` orders remain under reconciliation.
+when a previously valid authorization expires. Published `valid` orders retain
+their historical result. Unresolved issuance can outlive ACME authorization,
+as described below.
 Embedded stores retain the injectable process clock. Published `valid`
 orders derive their retention timestamp from the SQL server clock.
 For shared SQL stores, terminal order cleanup also requires a versioned
@@ -147,7 +148,7 @@ remaining writer and recovery work is integrated.
 
 ## Issuance recovery after expiry or account deactivation
 
-An order in `processing` retains its one-use signing claim while the result
+A classic or SLH order retains its one-use signing claim while the result
 is uncertain. If the exact complete certificate and its authority-store
 record are verified, recovery may publish the historical result as `valid`
 without another signature. An expired order cannot acquire a new claim, and
@@ -163,16 +164,9 @@ observation after signing; it is not a new authorization decision. Older
 in-flight proof records are not promoted automatically. Stop writers and
 investigate them offline before repair; do not repeat the signing call.
 
-PoP issuance uses a version 3 trace. Its durable `engaged` transition is
-the one-use signing claim immediately before the signer call. The exact
-signed chain is recorded before authority storage. An order that expires or
-whose account is deactivated after that claim remains `processing` until the
-exact certificate and authority record can be verified. Authority storage
-after the claim is not classified by whether it finished before expiry.
-Only the verified historical result may become `valid`; no new signing claim
-is granted. An incident without a confirmed authority certificate remains
-under reconciliation. Older version 2 PoP traces require offline diagnosis
-and are not promoted automatically.
+For KEM issuance, the rules below separate the ACME order state from
+the outcome of the signing operation. They apply to both ML-KEM and
+composite KEM subjects.
 
 For MTC on shared SQL, reserving a new order requires a v3 order state,
 an active account and valid authorizations, all compared in the same
@@ -232,3 +226,95 @@ MTC revocation on shared SQL requires an active continuity controller and
 authority lease before changing the revocation record. The record and
 continuity state are committed under the pinned lease; CRL publication is
 a separate fenced operation and may need reconciliation after an error.
+
+## KEM enrollment with ACME PoP-01
+
+Bigfoot 0.4 uses one ACME directory per provisioner and one experimental
+wire protocol, [draft-ietf-acme-pop-01](https://www.ietf.org/archive/id/draft-ietf-acme-pop-01.html).
+There is no second directory for an older dialect. Use a fresh 0.4 KEM
+store. The service does not resume orders or convert records from prior
+releases. See the [client and provisioning guide](../cli/docs/ml-kem.md)
+for the required keys, credentials and configuration.
+
+* Discover `meta.popSupported: true` on the selected ACME directory. This
+  requires explicit provisioner policy, a ready PoP store and a KEM issuer.
+  The MTC provisioner does not provide this capability. The flag does not
+  grant use of every profile.
+* Sign a `newOrder` payload with the account key. Include DNS or IP identifiers,
+  exactly one `{"type":"pop","value":""}` identifier and a `popKey` string
+  containing the complete DER SubjectPublicKeyInfo in unpadded base64url.
+  The service determines the profile from this key. It refuses a reused
+  account key, an unsupported key (`badPopKey`) or a disallowed profile
+  (`popKeyRejectedByPolicy`). Null, duplicate or ambiguous method fields
+  cannot turn the request into a conventional CSR order.
+* Retain the exact signed payload bytes and the validated order URL. Use
+  authenticated POST-as-GET for observation. A lost response does not
+  authorize another order. Before decapsulation, match the challenge
+  `key` to the requested key and validate `challenge_ciphertext` against
+  the selected profile. The proof covers the hash of the original payload,
+  including whitespace. Never reconstruct it from a parsed object.
+* Send the `proof` string in a signed JSON object to the challenge URL.
+  Extra members are ignored. A syntactically invalid proof is `malformed`.
+  A well-formed but incorrect proof returns HTTP 200 with an `invalid`
+  challenge and `badPoP`. Inspect the challenge status before proceeding.
+  The server retains a SHA-256 verifier of the expected proof instead of
+  retaining the MAC key. The first cryptographic check consumes the verifier
+  on success or failure. A rollover before consumption invalidates the
+  pending proof, even if the old account key is subsequently restored.
+* Once every authorization is valid, POST a JWS whose decoded payload is
+  `{}` to the order's `finalize` URL. JSON whitespace is allowed. An empty
+  byte string, `{"pop":true}`, any member including `csr`, or trailing data
+  is `malformed`. Before authorization completes, a premature `{}` returns
+  `orderNotReady`. Repeating `{}` on a valid order returns its recorded
+  result. Check the exact subject SPKI, authorized names, issuer chain and
+  `keyEncipherment` usage on the certificate.
+
+There is no RFC 9883, CMP, or offline KEM enrollment operation. Neither
+`/kem/enroll`, `/kem/operations/{id}` nor `/kem/cmp` is mounted, including
+under `/1.0`. The native `POST /sign` and `POST /1.0/sign` JSON signing
+envelopes accept only `csr`, `ott`, `notBefore`, `notAfter` and
+`templateData`. Unknown or duplicate envelope members and trailing data
+are rejected before token authorization. The classic JSON path is limited
+to 36 MiB. Composite and SLH paths use their configured limits. Adding
+an enrollment selector to a valid signing request is an error.
+A KEM subject cannot sign a CSR.
+
+## KEM recovery and offline diagnosis
+
+A 0.4 trace records the request, profile and method revisions, issuer,
+serial reservation and policy decision. A reservation does not authorize
+a signature. The atomic `engaged-v3` transition authorizes one signer call.
+The exact signed chain is recorded before authority storage. Before
+engagement, invalidation can release the reservation without allowing its
+old owner to sign. After engagement, expiration or deactivation can make
+the order `invalid` while the PKI result is still uncertain. An inactive
+account cannot read the order. An unresolved incident retains capacity.
+An invalid order never becomes valid through offline repair.
+
+Stop all writers, including other CA processes. Keep database paths and
+their ancestors under exclusive operator control. Use a local SoftCAS
+and software KMS, a private CA configuration and a bbolt or Badger v1/v2
+store. Badger requires file I/O mode. Supply fresh backup and report paths
+in private directories. Run the tool under the approved maintenance
+identity. For example, with values set by the operator, run
+
+```sh
+bigfoot-pop-repair --config "$CONFIG" --order "$ORDER_ID" \
+  --backup "$BACKUP" --report "$REPORT" --operator "$OPERATOR"
+```
+
+Use `--password-file` if recovery needs a protected issuer password file.
+The tool backs up the store, displays the local diagnosis and requires
+the displayed confirmation digest in the same session for a mutation.
+It checks the state again before acting.
+
+| Action | Meaning |
+| --- | --- |
+| `invalidate-reserved` | Invalidate an unengaged reservation and fence its original owner. |
+| `recover-signed` | Verify and recover the exact signed DER for a still eligible order without a new signature. |
+| `resolve-incident` | Verify the same DER, authority provenance and revocation state, archive the receipt and release incident capacity. The serial stays reserved. No ACME certificate is published. |
+| `conserve` | No automatic mutation is allowed. The tool reports this condition and exits with an error. A `resolved-v3` receipt identifies an already reconciled authority-only result. |
+
+If an operation is interrupted, obtain a new diagnosis before any action.
+An absent record, an unreadable store or a restored backup alone cannot
+prove that no signature was made. Do not reissue on that basis.

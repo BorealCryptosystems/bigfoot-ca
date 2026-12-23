@@ -76,7 +76,10 @@ func GetKeyDetailsFromCLI(ctx *cli.Context, insecure bool, ktyKey, curveKey, siz
 			if err := capability.CheckKeyGeneration(kty, "softkms"); err != nil {
 				return kty, crv, size, err
 			}
-		case "id-MLDSA44-Ed25519-SHA512", "id-MLDSA65-ECDSA-P256-SHA512", "id-MLDSA87-ECDSA-P384-SHA512":
+		default:
+			if !capability.IsComposite(kty) {
+				return kty, crv, size, errs.InvalidFlagValue(ctx, ktyKey, kty, "RSA, EC, OKP, ML-DSA-44, ML-DSA-65, ML-DSA-87, and RFC 10073 composite profiles")
+			}
 			if ctx.IsSet(sizeKey) {
 				return kty, crv, size, errs.IncompatibleFlagValue(ctx, sizeKey, ktyKey, kty)
 			}
@@ -86,8 +89,6 @@ func GetKeyDetailsFromCLI(ctx *cli.Context, insecure bool, ktyKey, curveKey, siz
 			if err := capability.CheckX509Profile(kty, "softkms"); err != nil {
 				return kty, crv, size, err
 			}
-		default:
-			return kty, crv, size, errs.InvalidFlagValue(ctx, ktyKey, kty, "RSA, EC, OKP, ML-DSA-44, ML-DSA-65, ML-DSA-87, and RFC 10073 composite profiles")
 		}
 	} else {
 		if ctx.IsSet(curveKey) {

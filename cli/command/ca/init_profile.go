@@ -16,6 +16,10 @@ import (
 // initX509Profile validates an explicit CA algorithm before init reads keys,
 // creates a context, or writes PKI files. The context profile is unrelated.
 func initX509Profile(ctx *cli.Context) (string, error) {
+	if ctx.IsSet("root-x509-profile") && (!capability.IsComposite(ctx.String("x509-profile")) ||
+		!capability.IsComposite(ctx.String("root-x509-profile")) || ctx.IsSet("root") || ctx.IsSet("key")) {
+		return "", errors.New("root-x509-profile requires two composite profiles and a newly generated root")
+	}
 	if !ctx.IsSet("x509-profile") {
 		return "", nil
 	}
@@ -26,6 +30,11 @@ func initX509Profile(ctx *cli.Context) (string, error) {
 	provider := "softkms"
 	if strings.EqualFold(ctx.String("kms"), "pkcs11") {
 		provider = "pkcs11"
+	}
+	if ctx.IsSet("root-x509-profile") {
+		if err := capability.CheckX509Profile(ctx.String("root-x509-profile"), provider); err != nil {
+			return "", err
+		}
 	}
 	if err := capability.CheckX509Profile(profile, provider); err != nil {
 		return "", err

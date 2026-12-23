@@ -235,6 +235,7 @@ func GetNonce(w http.ResponseWriter, r *http.Request) {
 }
 
 type Meta struct {
+	PopSupported            bool                    `json:"popSupported,omitempty"`
 	TermsOfService          string                  `json:"termsOfService,omitempty"`
 	Website                 string                  `json:"website,omitempty"`
 	CaaIdentities           []string                `json:"caaIdentities,omitempty"`
@@ -300,6 +301,21 @@ func GetDirectory(w http.ResponseWriter, r *http.Request) {
 				meta.BigfootMTCLifecycle = &MTCLifecycleCapability{
 					Version: 1, Operations: []string{"renew", "rekey"},
 				}
+			}
+		}
+	}
+	if acmeProv.PoPEnabled() {
+		issuer, mtc := acme.MTCOrderIssuerFromContext(ctx)
+		db, _ := acme.DatabaseFromContext(ctx)
+		ready, supported := db.(interface{ PoPReady() bool })
+		_, canStore := db.(acme.PoPOrderStore)
+		if (!mtc || issuer.ProvisionerID() != acmeProv.GetID()) &&
+			canStore && supported && ready.PoPReady() {
+			if _, canIssue := mustAuthority(ctx).(acme.KEMCertificateAuthority); canIssue {
+				if meta == nil {
+					meta = &Meta{}
+				}
+				meta.PopSupported = true
 			}
 		}
 	}
@@ -460,7 +476,7 @@ func GetChallenge(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, err)
 			return
 		}
-		ch, err = validatePoPChallenge(ctx, db, acc.ID, prov.GetID(),
+		ch, err = validatePoPChallenge(ctx, db, acc, prov.GetID(),
 			prov.GetName(),
 			azID, ch, payload.value)
 		if err != nil {

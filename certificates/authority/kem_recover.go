@@ -13,6 +13,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/smallstep/nosql"
 )
 
@@ -59,25 +60,13 @@ func (a *Authority) ConfirmKEMPoPStored(ctx context.Context,
 	if err != nil || p == nil || p.GetID() != provisionerID {
 		return errors.New("ML-KEM PoP provisioner is no longer available")
 	}
-	roots := x509.NewCertPool()
-	for _, root := range a.GetRootCertificates() {
-		if root != nil {
-			roots.AddCert(root)
-		}
+	if err := composite.VerifyKEMChain(chain, a.GetRootCertificates(), time.Now()); err != nil {
+		return errors.New("KEM PoP recovery chain is not trusted")
 	}
-	intermediates := x509.NewCertPool()
-	for _, issuer := range chain[1:] {
-		if issuer == nil {
-			return errors.New("ML-KEM PoP recovery chain is incomplete")
-		}
-		intermediates.AddCert(issuer)
-	}
-	if _, err := chain[0].Verify(x509.VerifyOptions{
-		Roots: roots, Intermediates: intermediates,
-		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-		CurrentTime: time.Now(),
-	}); err != nil {
-		return errors.New("ML-KEM PoP recovery chain is not trusted")
+	_, key, err := composite.ParseKEMSubjectCertificate(chain[0].Raw, issuerDERLimits)
+	acmeProv, ok := p.(*provisioner.ACME)
+	if err != nil || !ok || !acmeProv.AllowsPoPProfile(string(key.Profile())) {
+		return errors.New("KEM PoP recovery profile is not authorized")
 	}
 	store, ok := a.db.(*db.DB)
 	if !ok || store == nil || !a.KEMPoPRecoveryAvailable() {

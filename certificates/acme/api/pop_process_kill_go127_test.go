@@ -23,7 +23,6 @@ import (
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/poprepair"
@@ -83,10 +82,20 @@ func (s *k04CrashDB) StageSignedPoPOrder(ctx context.Context,
 	chain []*x509.Certificate,
 ) error {
 	s.signal("before-trace", orderID, chain[0])
+	if s.phase == "late-signature" {
+		if err := s.DB.SweepPoP(ctx, time.Now().Add(48*time.Hour)); err != nil {
+			return err
+		}
+		if err := s.DB.StageSignedPoPOrder(ctx, accountID, provisionerID, orderID, token, chain); err == nil {
+			return errors.New("late signature allowed authority publication")
+		}
+		s.signal("late-signature", orderID, chain[0])
+	}
 	if err := s.DB.StageSignedPoPOrder(ctx, accountID,
 		provisionerID, orderID, token, chain); err != nil {
 		return err
 	}
+	s.signal("mixed-signed", orderID, chain[0])
 	s.signal("signed", orderID, chain[0])
 	return nil
 }
@@ -96,6 +105,15 @@ func (s *k04CrashDB) StageStoredPoPOrder(ctx context.Context,
 	chain []*x509.Certificate,
 ) error {
 	s.signal("before-stored", orderID, chain[0])
+	if s.phase == "late-storage" {
+		if err := s.DB.SweepPoP(ctx, time.Now().Add(48*time.Hour)); err != nil {
+			return err
+		}
+		if err := s.DB.StageStoredPoPOrder(ctx, accountID, provisionerID, orderID, token, chain); err == nil {
+			return errors.New("late storage allowed ACME publication")
+		}
+		s.signal("late-storage", orderID, chain[0])
+	}
 	if err := s.DB.StageStoredPoPOrder(ctx, accountID,
 		provisionerID, orderID, token, chain); err != nil {
 		return err
@@ -125,7 +143,11 @@ func TestK04ProcessKillChild(t *testing.T) {
 	if driver != "bbolt" && driver != "badgerv1" && driver != "badgerv2" {
 		t.Fatal("invalid crash driver")
 	}
-	testPoPRealACMEIssuance(t, driver, mlkem.MLKEM512,
+	profile := mlkem.MLKEM512
+	if os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") == "mixed-signed" {
+		profile = mixedPoPKEM
+	}
+	testPoPRealACMEIssuance(t, driver, profile,
 		false, false, false, false, false, false)
 	t.Fatal("child completed without reaching the selected crash phase")
 }
@@ -134,7 +156,7 @@ func TestK04RealProcessKillAcrossIssuancePhases(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 		for _, phase := range []string{
 			"before-reserved", "reserved", "before-trace", "signed", "before-stored",
-			"stored", "before-published", "published",
+			"stored", "before-published", "published", "late-signature", "late-storage", "mixed-signed",
 		} {
 			t.Run(driver+"/"+phase, func(t *testing.T) {
 				directory := t.TempDir()
@@ -217,9 +239,16 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 	configuration.IntermediateCert = filepath.Join(secrets, "intermediate_ca.crt")
 	configuration.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
 	configuration.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
+	profile := mlkem.MLKEM512
+	if phase == "mixed-signed" {
+		profile = mixedPoPKEM
+		// Only the previous public root survives this issuer change. The
+		// recovery authority has no access to the earlier signing secret.
+		configuration.Root = append(configuration.Root, filepath.Join(directory, "mixed-root.crt"))
+	}
 	configuration.AuthorityConfig.Provisioners = append(
 		configuration.AuthorityConfig.Provisioners,
-		&provisioner.ACME{Name: "pop-acme", Type: "ACME"},
+		poPIssuanceProvisioner(profile),
 	)
 	authorityConfig := &db.Config{
 		Type: driver, DataSource: filepath.Join(directory, "authority.db"),
@@ -252,7 +281,11 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 		t.Fatal(err)
 	}
 	wantAction := "recover-signed"
-	if phase == "reserved" {
+	if phase == "late-signature" {
+		wantAction = "conserve"
+	} else if phase == "late-storage" {
+		wantAction = "resolve-incident"
+	} else if phase == "reserved" {
 		wantAction = "invalidate-reserved"
 	} else if phase == "before-reserved" || phase == "before-trace" ||
 		phase == "published" {
@@ -262,7 +295,13 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 		t.Fatalf("offline diagnosis action at %s = %s, want %s",
 			phase, diagnosis.State.Action, wantAction)
 	}
-	if phase == "signed" {
+	if phase == "late-signature" || phase == "late-storage" {
+		if diagnosis.State.OrderStatus != acme.StatusInvalid || diagnosis.State.DERHash == [sha256.Size]byte{} ||
+			diagnosis.State.Serial != marker.Serial || diagnosis.State.ACMEPublished || diagnosis.State.AuthorityStored != (phase == "late-storage") {
+			t.Fatal("late signing result lost or published an ACME certificate")
+		}
+	}
+	if phase == "signed" || phase == "mixed-signed" {
 		if _, err := authorityStore.GetCertificate(marker.Serial); !nosql.IsErrNotFound(err) {
 			t.Fatalf("certificate was stored before the authority stage: %v", err)
 		}
@@ -285,6 +324,36 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 	order, err := acmeDB.GetOrder(context.Background(), marker.OrderID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if phase == "late-signature" || phase == "late-storage" {
+		if order.Status != acme.StatusInvalid || order.CertificateID != "" {
+			t.Fatal("offline repair revived an invalid order")
+		}
+		if _, err := acmeDB.GetCertificate(context.Background(), "pop-"+order.ID); err == nil {
+			t.Fatal("offline repair published late DER")
+		}
+		if _, err := store.Get([]byte("acme_pop_trace_der"), []byte("serial/"+marker.Serial)); err != nil {
+			t.Fatal("offline repair lost the serial reservation")
+		}
+		if _, err := store.Get([]byte("acme_pop_trace_der"), []byte(order.ID)); err != nil {
+			t.Fatal("offline repair lost the signed DER")
+		}
+		if phase == "late-storage" {
+			if _, err := store.Get([]byte("acme_pop_trace_der"), []byte("resolved/"+order.ID)); err != nil {
+				t.Fatal("offline repair lost the incident receipt")
+			}
+			archived, err := session.Diagnose(t.Context(), marker.OrderID, time.Now())
+			if err != nil || archived.State.Phase != "resolved-v3" || archived.State.Action != "conserve" ||
+				archived.State.DERHash != diagnosis.State.DERHash || archived.State.Serial != marker.Serial ||
+				!archived.State.AuthorityStored || archived.State.ACMEPublished ||
+				archived.State.OrderStatus != acme.StatusInvalid {
+				t.Fatalf("resolved receipt does not establish the authority-only result: %v", err)
+			}
+			if err := session.Apply(t.Context(), marker.OrderID, diagnosis.Confirmation, time.Now(), a.ConfirmKEMPoPStored); err == nil {
+				t.Fatal("replayed incident resolution")
+			}
+		}
+		return
 	}
 	if phase == "before-reserved" {
 		if order.Status != acme.StatusReady || order.CertificateID != "" {

@@ -151,7 +151,7 @@ $ bigfoot ca sign foo.csr foo.crt \
 			flags.CaConfig,
 			flags.CaURL,
 			flags.Root,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for validating an SLH proof issuance response."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for validating a composite or SLH issuance response."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable X5C provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH X5C certificate already indexed by the CA instead of presenting its chain."},
@@ -196,7 +196,15 @@ func signCertificateAction(ctx *cli.Context) error {
 	tok := ctx.String("token")
 	offline := ctx.Bool("offline")
 
-	csrInt, err := pemutil.Read(csrFile)
+	maxBytes, err := utils.CompositeMaxBytes(ctx)
+	if err != nil {
+		return err
+	}
+	data, err := utils.ReadFileWithCompositeLimit(csrFile, maxBytes, compositeCSRPrefix)
+	if err != nil {
+		return err
+	}
+	csrInt, err := pemutil.Parse(data, pemutil.WithFilename(csrFile))
 	if err != nil {
 		return err
 	}
@@ -204,8 +212,19 @@ func signCertificateAction(ctx *cli.Context) error {
 	if !ok {
 		return errors.Errorf("error parsing %s: file is not a certificate request", csrFile)
 	}
-	if err = csr.CheckSignature(); err != nil {
-		return errors.Wrapf(err, "csr has invalid signature")
+	verified, err := verifySigningCSR(csr, data, maxBytes)
+	if err != nil {
+		return err
+	}
+	if verified != nil {
+		if sameCompositePath(csrFile, crtFile) || ctx.String("kms") != "" || ctx.IsSet("acme") && tok != "" {
+			return errors.New("composite signing requires distinct paths and one authorization method")
+		}
+		if !offline {
+			if err := selectCompositeServiceRoot(ctx); err != nil {
+				return err
+			}
+		}
 	}
 
 	// offline and token are incompatible because the token is generated before
@@ -223,6 +242,9 @@ func signCertificateAction(ctx *cli.Context) error {
 	if tok == "" {
 		// Use the ACME protocol with a different certificate authority.
 		if ctx.IsSet("acme") {
+			if verified != nil {
+				return submitACMECompositeCSR(ctx, "", verified, crtFile)
+			}
 			return cautils.ACMESignCSRFlow(ctx, csr, crtFile, "")
 		}
 		sans := ctx.StringSlice("san")
@@ -230,6 +252,9 @@ func signCertificateAction(ctx *cli.Context) error {
 		if tok, err = flow.GenerateToken(ctx, csr.Subject.CommonName, sans); err != nil {
 			var acmeTokenErr *cautils.ACMETokenError
 			if errors.As(err, &acmeTokenErr) {
+				if verified != nil {
+					return submitACMECompositeCSR(ctx, acmeTokenErr.Name, verified, crtFile)
+				}
 				return cautils.ACMESignCSRFlow(ctx, csr, crtFile, acmeTokenErr.Name)
 			}
 			return err
@@ -252,6 +277,10 @@ func signCertificateAction(ctx *cli.Context) error {
 		if !strings.EqualFold(jwt.Payload.Subject, csr.Subject.CommonName) {
 			return errors.Errorf("token subject '%s' and CSR CommonName '%s' do not match", jwt.Payload.Subject, csr.Subject.CommonName)
 		}
+	}
+
+	if verified != nil {
+		return submitCompositeCSR(ctx, flow, tok, verified, crtFile)
 	}
 
 	// Sign

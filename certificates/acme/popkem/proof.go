@@ -1,7 +1,7 @@
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-// Package popkem computes the ML-KEM proof used by Bigfoot CA's experimental
+// Package popkem computes the ML-KEM or composite KEM proof for the experimental
 // ACME pop-01 flow. It does not authorize or persist an ACME order.
 package popkem
 
@@ -31,7 +31,7 @@ type Challenge struct {
 	Verifier   [sha256.Size]byte
 }
 
-// NewChallenge encapsulates to a validated ML-KEM key and binds the proof to
+// NewChallenge encapsulates to a validated KEM key and binds the proof to
 // the exact decoded JWS payload bytes of newOrder. A new invocation produces
 // a fresh ciphertext; its verifier must never be reused for another order.
 func NewChallenge(key *mlkem.PublicKey, rawNewOrder []byte) (Challenge, error) {

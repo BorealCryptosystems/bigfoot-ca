@@ -8,10 +8,10 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/smallstep/linkedca"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/cast"
@@ -37,6 +37,8 @@ type cnfPayload struct {
 // JWK is the default provisioner, an entity that can sign tokens necessary for
 // signature requests.
 type JWK struct {
+	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
+	PolicyRevision  string           `json:"policyRevision,omitempty"`
 	*base
 	ID           string           `json:"-"`
 	Type         string           `json:"type"`
@@ -107,6 +109,9 @@ func (p *JWK) Init(config Config) (err error) {
 		return errors.New("provisioner key cannot be empty")
 	}
 
+	if err := p.SignaturePolicy.Validate(config.CompositeIssuer); err != nil {
+		return err
+	}
 	p.ctl, err = NewController(p, p.Claims, config, p.Options)
 	return
 }

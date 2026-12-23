@@ -76,13 +76,11 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite HTTP cycle requires Go 1.27")
 	}
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, suite := range compositeHTTPProfiles() {
+		profile := suite.issuer
 		name, _ := profile.Name()
-		t.Run(name, func(t *testing.T) {
+		subjectName, _ := suite.subject.Name()
+		t.Run(name+"/subject-"+subjectName, func(t *testing.T) {
 			folder := t.TempDir()
 			passwordBytes := make([]byte, 32)
 			if _, err := rand.Read(passwordBytes); err != nil {
@@ -100,7 +98,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rootKey, err := composite.Generate(profile)
+			rootKey, err := composite.Generate(suite.root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +194,8 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 					X509Profile:                name,
 					CompositeRequestLimitBytes: &compositeRequestLimit,
 					Provisioners: provisioner.List{&provisioner.JWK{
-						Type: "JWK", Name: "test", Key: &jose.JSONWebKey{
+						SignaturePolicy: suite.policy(),
+						Type:            "JWK", Name: "test", Key: &jose.JSONWebKey{
 							Key: jwkPublic, KeyID: "test", Algorithm: string(jose.EdDSA), Use: "sig",
 						},
 					}},
@@ -243,6 +242,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 					t.Fatal(err)
 				}
 				cfg.Address = listener.Addr().String()
+				cfg.CRL.IDPurl = "https://" + cfg.Address + "/1.0/crl"
 				if err := listener.Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -332,7 +332,6 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 					t.Fatal("step-ca binary did not become ready")
 				}
 			}
-			now := time.Now().UTC()
 			jwkSigner, err := gojose.NewSigner(gojose.SigningKey{
 				Algorithm: gojose.EdDSA, Key: jwkPrivate,
 			}, new(gojose.SignerOptions).WithType("JWT").WithHeader("kid", "test"))
@@ -341,6 +340,8 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			}
 			jwkToken := func(id, subject, audience string) string {
 				t.Helper()
+				// A token used after retirement must postdate the new process.
+				now := time.Now().UTC()
 				claims := jose.Claims{
 					ID: id, Issuer: "test", Subject: subject,
 					Audience:  []string{audience},
@@ -525,7 +526,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				}
 				return output.ServerPEM.Raw
 			}
-			key, err := composite.Generate(profile)
+			key, err := composite.Generate(suite.subject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -540,7 +541,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			checkJSONLimit("/sign", string(csrPEM))
 			checkConcurrentLimit("/sign", string(csrPEM))
 			wrongProfile := composite.MLDSA44Ed25519
-			if wrongProfile == profile {
+			if wrongProfile == suite.subject {
 				wrongProfile = composite.MLDSA65P256
 			}
 			wrongKey, err := composite.Generate(wrongProfile)
@@ -560,7 +561,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				"csr": wrongCSRPEM,
 				"ott": jwkToken("wrong-sign", "subject.example.invalid", cfg.GetAudiences().Sign[0]),
 			}, "")
-			if response.StatusCode != http.StatusBadRequest {
+			if response.StatusCode != http.StatusForbidden {
 				t.Fatalf("cross-profile sign status %d", response.StatusCode)
 			}
 			signOTT := jwkToken("sign", "subject.example.invalid", cfg.GetAudiences().Sign[0])
@@ -570,7 +571,8 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			}, "")
 			issuedDER := checkSigned(response, data)
 			issued, err := composite.ParseCertificate(issuedDER, limits)
-			if err != nil || issued.VerifySignature(issuerKey.PublicKey()) != nil {
+			if err != nil || issued.Profile() != profile || issued.SubjectPublicKey().Profile() != suite.subject ||
+				issued.VerifySignature(issuerKey.PublicKey()) != nil {
 				t.Fatalf("HTTP issued composite certificate: %v", err)
 			}
 			issuedMetadata, err := issued.Metadata()
@@ -612,7 +614,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				[][]byte{rootCRL, initialCRLData}, pathOptions); err != nil || len(chain) != 3 {
 				t.Fatalf("issued composite chain with CRL: %v", err)
 			}
-			alg, err := jose.CompositeSignatureAlgorithm(profile)
+			alg, err := jose.CompositeSignatureAlgorithm(suite.subject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -761,7 +763,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				response, data = postJSON("/renew", map[string]any{}, signProof(name, nil, change))
 				checkUnauthorized(name+" renewal proof", response, data)
 			}
-			otherKey, err := composite.Generate(profile)
+			otherKey, err := composite.Generate(suite.subject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -860,7 +862,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			if err != nil || !bytes.Equal(renewed.SubjectPublicKey().Bytes(), issued.SubjectPublicKey().Bytes()) {
 				t.Fatalf("HTTP composite renewal: %v", err)
 			}
-			newKey, err := composite.Generate(profile)
+			newKey, err := composite.Generate(suite.subject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -936,7 +938,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			response, _ = postJSON("/rekey", map[string]any{
 				"csr": wrongCSRPEM,
 			}, renewToken("wrong-rekey", newCSR))
-			if response.StatusCode != http.StatusBadRequest {
+			if response.StatusCode != http.StatusUnauthorized {
 				t.Fatalf("cross-profile rekey status %d", response.StatusCode)
 			}
 			rekeyProof := renewToken("rekey", newCSR)
@@ -1003,6 +1005,9 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				}
 			} else {
 				stopBinary()
+				if suite.issuer == composite.MLDSA44Ed25519 && suite.issuer == suite.subject {
+					testRetiredGeneration(t, binary, configurationPath, client, issuerDER, renewedDER, crlBody.Bytes(), rootCert, rootKey, profile, limits, jwkToken, string(csrPEM))
+				}
 				if logFormat != "" {
 					gotOTT := strings.Contains(binaryLog.String(), signOTT)
 					wantOTT := strings.HasPrefix(logFormat, "audit-")

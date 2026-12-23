@@ -36,6 +36,13 @@ func popSlotKey(slot int) []byte {
 	return []byte(strconv.Itoa(slot))
 }
 
+// PoPReady reports local admission state without modifying the store.
+func (db *DB) PoPReady() bool {
+	db.popMu.Lock()
+	defer db.popMu.Unlock()
+	return db.popSupported && db.popReady && !db.popPoisoned && db.popCapacity > 0
+}
+
 // ConfigurePoP selects operator-provided bounds before PoP is served. A
 // reduction cannot hide active slots created under a previous configuration.
 // This method does not begin serving PoP; callers must reconcile first.
@@ -149,8 +156,9 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 			[]byte(order.AccountID), maxClassicSQLAccountRecordBytes)
 		var account dbAccount
 		if readErr != nil || json.Unmarshal(storedAccount, &account) != nil ||
-			account.ID != order.AccountID || account.Status != acme.StatusValid {
-			return errors.New("ACME PoP active slot references an inactive account")
+			account.ID != order.AccountID ||
+			account.Status != acme.StatusValid && account.Status != acme.StatusDeactivated {
+			return errors.New("ACME PoP active slot references an invalid account")
 		}
 		activePerAccount[order.AccountID]++
 		if activeOrders[ref.OrderID] {
@@ -378,6 +386,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		if authorization == nil || authorization.ID != "" ||
 			authorization.AccountID != order.AccountID ||
 			!matchesPoPOrderIdentifier(order.Identifiers[index], authorization) ||
+			!authorization.ExpiresAt.Equal(order.ExpiresAt) ||
 			authorization.Status != acme.StatusPending ||
 			len(authorization.Challenges) == 0 ||
 			len(authorization.Challenges) > acme.MaxPoPIdentifiers {
@@ -405,7 +414,11 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	}
 	if popChallenge == nil || popChallenge.Key !=
 		base64.RawURLEncoding.EncodeToString(order.PoP.SubjectSPKI) ||
-		popChallenge.ChallengeCiphertext == "" {
+		len(popChallenge.ChallengeCiphertext) != base64.RawURLEncoding.EncodedLen(order.PoP.Profile.CiphertextSize()) {
+		return acme.NewError(acme.ErrorMalformedType, "PoP challenge key or ciphertext size is invalid")
+	}
+	ciphertext, err := base64.RawURLEncoding.Strict().DecodeString(popChallenge.ChallengeCiphertext)
+	if err != nil || len(ciphertext) != order.PoP.Profile.CiphertextSize() {
 		return acme.NewError(acme.ErrorMalformedType, "PoP challenge key or ciphertext is invalid")
 	}
 
@@ -426,7 +439,8 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx,
 		order.AccountID)
 	if err != nil || account.Status != acme.StatusValid ||
-		!accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) {
+		!accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) ||
+		!matchesPoPAccountKey(account.Key, account.KeyGeneration, order.PoP) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive or belongs to another provisioner")
 	}

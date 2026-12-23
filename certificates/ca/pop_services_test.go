@@ -213,6 +213,10 @@ func testPoPWorkerExpiresOrderWithoutClientAccess(t *testing.T,
 		t.Fatal(err)
 	}
 	expires := time.Now().Add(4 * time.Second)
+	fingerprint, err := acme.KeyToID(account.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	order := &acme.Order{
 		AccountID: account.ID, ProvisionerID: "provisioner",
 		Status: acme.StatusPending, ExpiresAt: expires,
@@ -221,7 +225,8 @@ func testPoPWorkerExpiresOrderWithoutClientAccess(t *testing.T,
 			{Type: acme.PoP, Value: ""},
 		},
 		PoP: &acme.PoPOrderBinding{
-			SubjectSPKI: spki, Profile: mlkem.MLKEM512,
+			AccountKeyID: fingerprint,
+			SubjectSPKI:  spki, Profile: mlkem.MLKEM512,
 			ProvisionerName: "provisioner",
 			OrderPayload:    sha256.Sum256(payload),
 		},

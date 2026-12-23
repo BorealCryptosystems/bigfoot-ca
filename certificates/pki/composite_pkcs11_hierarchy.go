@@ -21,8 +21,8 @@ import (
 )
 
 func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
-	password []byte, imported *CompositeRootImport, profile composite.Profile,
-) error {
+	password []byte, imported *CompositeRootImport, rootProfile, profile composite.Profile,
+) (result error) {
 	manager, ok := p.keyManager.(*pkcs11.PKCS11)
 	if !ok || manager == nil || imported != nil ||
 		!p.casOptions.Is(casapi.SoftCAS) || p.Kms != nil ||
@@ -54,10 +54,11 @@ func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
 			}
 		}
 	}
+	rootName, _ := rootProfile.Name()
 	profileName, _ := profile.Name()
 	rootManifest, err := composite.MarshalTokenKeyManifest(composite.TokenKeyManifest{
-		Profile: profileName, MLDSA: rootPQ, Traditional: rootTraditional,
-	}, profile)
+		Profile: rootName, MLDSA: rootPQ, Traditional: rootTraditional,
+	}, rootProfile)
 	if err != nil {
 		return err
 	}
@@ -75,7 +76,12 @@ func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
 	if err != nil {
 		return err
 	}
-	createPair := func(pqURI, traditionalURI string) (*composite.KMSSigner, error) {
+	closePair := func(signer *composite.KMSSigner, result *error) {
+		if err := signer.Close(); err != nil {
+			*result = errors.Join(*result, errors.New("composite token signer close failed"))
+		}
+	}
+	createPair := func(profile composite.Profile, pqURI, traditionalURI string) (*composite.KMSSigner, error) {
 		pqAlgorithm, traditionalAlgorithm := compositeTokenAlgorithms(profile)
 		if _, err := manager.CreateKey(&kmsapi.CreateKeyRequest{
 			Name: pqURI, SignatureAlgorithm: pqAlgorithm,
@@ -101,17 +107,22 @@ func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
 		}
 		var challenge [32]byte
 		if _, err := rand.Read(challenge[:]); err != nil {
-			return nil, errors.New("cannot verify composite token keys; keys may remain")
+			err = errors.New("cannot verify composite token keys; keys may remain")
+			closePair(signer, &err)
+			return nil, err
 		}
 		if _, err := signer.Sign(challenge[:], nil); err != nil {
-			return nil, errors.New("composite token key proof failed; keys may remain")
+			err = errors.New("composite token key proof failed; keys may remain")
+			closePair(signer, &err)
+			return nil, err
 		}
 		return signer, nil
 	}
-	rootSigner, err := createPair(rootPQ, rootTraditional)
+	rootSigner, err := createPair(rootProfile, rootPQ, rootTraditional)
 	if err != nil {
 		return err
 	}
+	defer closePair(rootSigner, &result)
 	rootPublic, err := rootSigner.PublicKey()
 	if err != nil {
 		return err
@@ -130,13 +141,17 @@ func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
 		return errors.New("composite root certificate failed; token keys may remain")
 	}
 	root, err := composite.ValidateTrustAnchor(rootDER, now, hierarchyDERLimits)
-	if err != nil || root.Profile() != profile {
+	if err != nil || root.Profile() != rootProfile {
 		return errors.New("composite root certificate is invalid; token keys may remain")
 	}
-	issuerSigner, err := createPair(issuerPQ, issuerTraditional)
+	if err := casapi.ProveCompositeIssuer(root, rootSigner); err != nil {
+		return err
+	}
+	issuerSigner, err := createPair(profile, issuerPQ, issuerTraditional)
 	if err != nil {
 		return err
 	}
+	defer closePair(issuerSigner, &result)
 	issuerPublic, err := issuerSigner.PublicKey()
 	if err != nil {
 		return err
@@ -154,9 +169,12 @@ func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
 		return errors.New("composite issuer certificate failed; token keys may remain")
 	}
 	issuer, err := composite.ParseCertificate(issuerDER, hierarchyDERLimits)
-	if err != nil || issuer.Profile() != profile ||
+	if err != nil || issuer.Profile() != rootProfile || issuer.SubjectPublicKey().Profile() != profile ||
 		issuer.VerifySignature(root.SubjectPublicKey()) != nil {
 		return errors.New("composite issuer certificate is invalid; token keys may remain")
+	}
+	if err := casapi.ProveCompositeIssuer(issuer, issuerSigner); err != nil {
+		return err
 	}
 	if err := p.generatePQCServiceTLS(name, password,
 		filepath.Join(filepath.Dir(p.Intermediate), "service_tls.crt"),

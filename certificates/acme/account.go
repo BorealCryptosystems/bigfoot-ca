@@ -14,6 +14,9 @@ import (
 // Account is a subset of the internal account type containing only those
 // attributes required for responses in the ACME protocol.
 type Account struct {
+	// KeyGeneration increases at every key rollover, including a return to
+	// a previously used account key. It is never provided by the client.
+	KeyGeneration          uint64           `json:"-"`
 	ID                     string           `json:"-"`
 	Key                    *jose.JSONWebKey `json:"-"`
 	Contact                []string         `json:"contact,omitempty"`

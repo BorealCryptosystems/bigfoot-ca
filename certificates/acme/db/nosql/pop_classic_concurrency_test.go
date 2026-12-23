@@ -57,6 +57,7 @@ func TestK04ClassicOrderAndPoPContention(t *testing.T) {
 				popOrders[index].order, popOrders[index].authorizations,
 					popOrders[index].verifier = prepareK04MaintenanceOrder(t,
 					account.ID, time.Now().Add(time.Hour))
+				popOrders[index].order.PoP.AccountKeyID = poPKeyID(t, account.Key)
 			}
 			started := make(chan struct{})
 			var wg sync.WaitGroup

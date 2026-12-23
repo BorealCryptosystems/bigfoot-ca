@@ -32,6 +32,7 @@ var authorityEABIndexKey = []byte("eab-account-index-v1")
 var authorityEABIndexComplete = []byte("complete")
 
 type authorityRoleRecord struct {
+	KEMSchema                  string `json:"kemSchema,omitempty"`
 	Version                    int    `json:"version"`
 	RAIdentity                 string `json:"raIdentity,omitempty"`
 	ExclusiveSQLAdmin          bool   `json:"exclusiveSQLAdmin,omitempty"`
@@ -73,6 +74,17 @@ func configuredAuthorityRole(cfg *config.Config,
 		record.ExclusiveSQLAdmin = true
 	}
 	if !role.isMTC() {
+		if cfg.ACMEPoP != nil {
+			if cfg.AuthorityConfig == nil {
+				return authorityRoleRecord{}, errors.New("KEM store requires an authority identifier")
+			}
+			id, parseErr := uuid.Parse(cfg.AuthorityConfig.AuthorityID)
+			if parseErr != nil || id == uuid.Nil || id.String() != cfg.AuthorityConfig.AuthorityID {
+				return authorityRoleRecord{}, errors.New("KEM store requires a stable canonical authority UUID")
+			}
+			record.KEMSchema = "bigfoot-kem-1"
+			record.CAID = []byte(id.String())
+		}
 		if cfg.RAOperations != nil {
 			record.RAIdentity = cfg.AuthorityConfig.AuthorityID
 		}
@@ -188,6 +200,9 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 	} else {
 		previous, err = store.Get(authorityRoleTable, authorityRoleKey)
 		if database.IsErrNotFound(err) {
+			if cfg.ACMEPoP != nil && !options.initializeKEMStore {
+				return errors.New("KEM store is not initialized")
+			}
 			if cfg.RAOperations != nil {
 				return errors.New("RA operations require offline initialization")
 			}
@@ -213,6 +228,9 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 		}
 	}
 	if err == nil {
+		if options.initializeKEMStore {
+			return errors.New("KEM store is already initialized")
+		}
 		if isSQLAuthorityStore(cfg.DB) && want.Role == string(mtcAuthorityRole) {
 			ids, decodeErr := decodeMTCSQLDomainIDs(previous,
 				cfg.MTC.Lifecycle != nil)
@@ -231,6 +249,11 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 		}
 		if !bytes.Equal(previous, v3Encoded) {
 			return errors.New("configured authority role or MTC identity differs from durable role")
+		}
+		if cfg.ACMEPoP != nil {
+			if err := acmeNoSQL.CheckPoPMetadata(store); err != nil {
+				return err
+			}
 		}
 		if !isSQLAuthorityStore(cfg.DB) {
 			if err := ensureExistingLocalAuthorityTables(store,
@@ -329,8 +352,7 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 		return initializeEmptyLocalMTCAuthority(store, initialLimits,
 			authorityRoleTable, authorityRoleKey, v3Encoded, want.Origin)
 	}
-	return acmeStore.InitializeEmptyOrdersV3(context.Background(),
-		initialLimits, authorityRoleTable, authorityRoleKey, v3Encoded)
+	return acmeStore.InitializeEmptyAuthorityOrders(context.Background(), initialLimits, authorityRoleTable, authorityRoleKey, v3Encoded, cfg.ACMEPoP)
 }
 
 func decodeMTCSQLDomainIDs(encoded []byte,

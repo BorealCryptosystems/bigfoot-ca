@@ -66,7 +66,7 @@ LDFLAGS := -ldflags='-w -X "main.Version=$(VERSION)" -X "main.BuildTime=$(DATE)"
 # so that go doesn't silently fall back on
 # non-cgo when gcc is not found.
 ifeq (,$(findstring CGO_ENABLED,$(GO_ENVS)))
-	ifeq ($(shell go env GOOS)-$(shell go env GOARCH),linux-amd64)
+	ifeq ($(shell $(GOOS_OVERRIDE) $(GO_ENVS) go env GOOS)-$(shell $(GOOS_OVERRIDE) $(GO_ENVS) go env GOARCH),linux-amd64)
 		GO_ENVS := $(GO_ENVS) CGO_ENABLED=1
 	else ifneq ($(origin GOFLAGS),undefined)
 		# This section is for backward compatibility with

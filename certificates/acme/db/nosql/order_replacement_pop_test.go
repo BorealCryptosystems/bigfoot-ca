@@ -25,8 +25,10 @@ func TestPoPReplacementReservesPredecessorAtomically(t *testing.T) {
 	if err := db.ReconcilePoP(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	accountPublic := newPoPAccountKey(t)
 	accountWire, err := json.Marshal(dbAccount{
-		ID: "account", Status: acme.StatusValid,
+		Key: accountPublic,
+		ID:  "account", Status: acme.StatusValid,
 		ProvisionerID: "provisioner",
 	})
 	if err != nil {
@@ -63,7 +65,8 @@ func TestPoPReplacementReservesPredecessorAtomically(t *testing.T) {
 			Status: acme.StatusPending, Replaces: "AQ.AQ",
 			Identifiers: identifiers, ExpiresAt: time.Now().Add(time.Hour),
 			PoP: &acme.PoPOrderBinding{
-				SubjectSPKI: spki, Profile: mlkem.MLKEM512,
+				AccountKeyID: poPKeyID(t, accountPublic),
+				SubjectSPKI:  spki, Profile: mlkem.MLKEM512,
 				ProvisionerName: "provisioner",
 				OrderPayload:    sha256.Sum256(payload),
 			},

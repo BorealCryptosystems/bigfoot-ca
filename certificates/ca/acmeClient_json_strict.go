@@ -48,7 +48,7 @@ func acmeJSONFieldSchema(schema acmeJSONObjectSchema, key string) (acmeJSONObjec
 	case acmeDirectoryObject:
 		fields = []string{"newNonce", "newAccount", "newOrder", "newAuthz", "revokeCert", "keyChange", "renewalInfo", "meta"}
 	case acmeDirectoryMetaObject:
-		fields = []string{"termsOfService", "website", "caaIdentities", "externalAccountRequired", "bigfootMtcLifecycle"}
+		fields = []string{"termsOfService", "website", "caaIdentities", "externalAccountRequired", "bigfootMtcLifecycle", "popSupported"}
 	case acmeLifecycleObject:
 		fields = []string{"version", "operations"}
 	case acmeAccountObject:
@@ -78,6 +78,8 @@ func acmeJSONFieldSchema(schema acmeJSONObjectSchema, key string) (acmeJSONObjec
 				return acmeProblemObject, nil
 			case schema == acmeDirectoryObject && key == "meta":
 				return acmeDirectoryMetaObject, nil
+			case schema == acmeDirectoryMetaObject && key == "popSupported":
+				return acmeBooleanValue, nil
 			case schema == acmeDirectoryMetaObject && key == "bigfootMtcLifecycle":
 				return acmeLifecycleObject, nil
 			case schema == acmeOrderObject && key == "identifiers":
@@ -188,7 +190,7 @@ func validACMEOrderSnapshot(order *acme.Order) bool {
 
 func validACMEAuthorizationResponse(authorization *acme.Authorization) bool {
 	if authorization == nil || authorization.Identifier.Type == "" ||
-		authorization.Identifier.Value == "" {
+		(authorization.Identifier.Value == "") != (authorization.Identifier.Type == acme.PoP) {
 		return false
 	}
 	switch authorization.Status {

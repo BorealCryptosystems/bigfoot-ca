@@ -13,6 +13,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/smallstep/linkedca"
 
@@ -206,6 +207,7 @@ func (a *Authority) generateProvisionerConfig(ctx context.Context) (provisioner.
 		return provisioner.Config{}, err
 	}
 	return provisioner.Config{
+		CompositeIssuer:                   capability.IsComposite(a.config.AuthorityConfig.X509Profile),
 		SSHCompositeCertificateLimitBytes: a.config.MaxSSHCompositeCertificateBytes(),
 		SLHX5cLimitBytes:                  a.config.MaxCompositeLifecycleBytes(),
 		Claims:                            claimer.Claims(),
@@ -230,6 +232,9 @@ func (a *Authority) StoreProvisioner(ctx context.Context, prov *linkedca.Provisi
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 
+	if err := a.checkProfileStore(ctx, prov); err != nil {
+		return err
+	}
 	certProv, err := ProvisionerToCertificates(prov)
 	if err != nil {
 		return admin.WrapErrorISE(err,
@@ -296,6 +301,16 @@ func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisio
 		}
 	}
 
+	if err := a.checkProfileStore(ctx, nu); err != nil {
+		return err
+	}
+	if store, ok := a.adminDB.(profileStore); ok {
+		var prepareErr error
+		ctx, prepareErr = store.PrepareProfileUpdate(ctx, nu)
+		if prepareErr != nil {
+			return prepareErr
+		}
+	}
 	certProv, err := ProvisionerToCertificates(nu)
 	if err != nil {
 		return admin.WrapErrorISE(err,
@@ -312,7 +327,7 @@ func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisio
 	}
 
 	if err := certProv.Init(provisionerConfig); err != nil {
-		return admin.WrapErrorISE(err, "error initializing provisioner %s", nu.Name)
+		return admin.WrapError(admin.ErrorBadRequestType, err, "error initializing provisioner %s", nu.Name)
 	}
 
 	if err := a.provisioners.Update(certProv); err != nil {
@@ -340,6 +355,9 @@ func (a *Authority) RemoveProvisioner(ctx context.Context, id string) error {
 
 	provName, provID := p.GetName(), p.GetID()
 	if a.IsAdminAPIEnabled() {
+		if err := admin.CheckProfileDelete(ctx, cachedProfileRevision(p)); err != nil {
+			return err
+		}
 		// Validate
 		//  - Check that there will be SUPER_ADMINs that remain after we
 		//    remove this provisioner.
@@ -866,18 +884,23 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 
 	switch d := details.(type) {
 	case *linkedca.ProvisionerDetails_JWK:
+		if d.JWK == nil || p.Type != linkedca.Provisioner_JWK {
+			return nil, errors.New("invalid JWK provisioner details")
+		}
 		jwk := new(jose.JSONWebKey)
 		if err := json.Unmarshal(d.JWK.PublicKey, &jwk); err != nil {
 			return nil, errors.Wrap(err, "error unmarshaling public key")
 		}
 		return &provisioner.JWK{
-			ID:           p.Id,
-			Type:         p.Type.String(),
-			Name:         p.Name,
-			Key:          jwk,
-			EncryptedKey: string(d.JWK.EncryptedPrivateKey),
-			Claims:       claims,
-			Options:      options,
+			ID:              p.Id,
+			Type:            p.Type.String(),
+			Name:            p.Name,
+			Key:             jwk,
+			EncryptedKey:    string(d.JWK.EncryptedPrivateKey),
+			SignaturePolicy: signatureToCertificates(d.JWK.SignaturePolicy),
+			PolicyRevision:  d.JWK.PolicyRevision,
+			Claims:          claims,
+			Options:         options,
 		}, nil
 	case *linkedca.ProvisionerDetails_X5C:
 		var roots []byte
@@ -920,7 +943,15 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 		}, nil
 	case *linkedca.ProvisionerDetails_ACME:
 		cfg := d.ACME
+		if cfg == nil || p.Type != linkedca.Provisioner_ACME {
+			return nil, errors.New("invalid ACME provisioner details")
+		}
 		return &provisioner.ACME{
+			KEMEnrollment:      enrollmentToCertificates(cfg.KemEnrollment),
+			KEMPolicy:          kemToCertificates(cfg.KemPolicy),
+			KEMRevision:        cfg.KemRevision,
+			SignaturePolicy:    signatureToCertificates(cfg.SignaturePolicy),
+			PublicDNSOnly:      cfg.PublicDnsOnly,
 			ID:                 p.Id,
 			Type:               p.Type.String(),
 			Name:               p.Name,
@@ -1074,6 +1105,8 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 					JWK: &linkedca.JWKProvisioner{
 						PublicKey:           publicKey,
 						EncryptedPrivateKey: []byte(p.EncryptedKey),
+						SignaturePolicy:     signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:      p.PolicyRevision,
 					},
 				},
 			},
@@ -1203,6 +1236,11 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_ACME{
 					ACME: &linkedca.ACMEProvisioner{
+						KemEnrollment:      enrollmentToLinkedca(p.KEMEnrollment),
+						KemPolicy:          kemToLinkedca(p.KEMPolicy),
+						KemRevision:        p.KEMRevision,
+						SignaturePolicy:    signatureToLinkedca(p.SignaturePolicy),
+						PublicDnsOnly:      p.PublicDNSOnly,
 						ForceCn:            p.ForceCN,
 						TermsOfService:     p.TermsOfService,
 						Website:            p.Website,

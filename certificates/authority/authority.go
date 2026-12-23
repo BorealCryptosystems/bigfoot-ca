@@ -63,7 +63,9 @@ type Authority struct {
 	// X509 CA
 	password              []byte
 	issuerPassword        []byte
+	retiredIssuer         *x509.Certificate
 	x509CAService         cas.CertificateAuthorityService
+	compositeKMS          *composite.KMSSigner
 	rootX509Certs         []*x509.Certificate
 	rootX509CertPool      *x509.CertPool
 	federatedX509Certs    []*x509.Certificate
@@ -176,6 +178,11 @@ func (a *Authority) ReloadAdminResources(ctx context.Context) (result error) {
 		if err != nil {
 			return admin.WrapErrorISE(err, "error getting provisioners to initialize authority")
 		}
+		for _, p := range provs {
+			if err := a.validateStoredProfile(p); err != nil {
+				return err
+			}
+		}
 		provList, err = provisionerListToCertificates(provs)
 		if err != nil {
 			return admin.WrapErrorISE(err, "error converting provisioner list to certificates")
@@ -277,6 +284,9 @@ func (a *Authority) init() (err error) {
 	defer func() {
 		if err == nil {
 			return
+		}
+		if closeErr := a.compositeKMS.Close(); closeErr != nil {
+			err = fmt.Errorf("%w, composite signer cleanup failed", err)
 		}
 		if ownedKeyManager {
 			if closeErr := a.keyManager.Close(); closeErr != nil {
@@ -420,8 +430,12 @@ func (a *Authority) init() (err error) {
 				if err != nil {
 					return err
 				}
+				a.compositeKMS, _ = signer.(*composite.KMSSigner)
 				options.CompositeCertificateChain = chain
-				options.CompositeSigner = signer
+				options.CompositeSigner, err = a.restrictIssuer(chain, signer)
+				if err != nil {
+					return err
+				}
 				// SoftCAS uses this same limit for issued certificates and CRLs.
 				// Certificate output is checked against the Go transport bound
 				// before persistence; CRLs retain their independent size bound.
@@ -683,6 +697,9 @@ func (a *Authority) init() (err error) {
 						return admin.WrapErrorISE(err, "error transforming provisioner %q while migrating", p.GetName())
 					}
 
+					if err := a.checkProfileBackend(lp); err != nil {
+						return err
+					}
 					// Store the provisioner to be migrated
 					if err := a.adminDB.CreateProvisioner(ctx, lp); err != nil {
 						return admin.WrapErrorISE(err, "error creating provisioner %q while migrating", p.GetName())
@@ -964,6 +981,7 @@ func (a *Authority) IsAdminAPIEnabled() bool {
 
 // Shutdown safely shuts down any clients, databases, etc. held by the Authority.
 func (a *Authority) Shutdown() error {
+	signerErr := a.compositeKMS.Close()
 	if a.crlTicker != nil {
 		a.crlTicker.Stop()
 		close(a.crlStopper)
@@ -972,11 +990,17 @@ func (a *Authority) Shutdown() error {
 	if err := a.keyManager.Close(); err != nil {
 		log.Printf("error closing the key manager: %v", err)
 	}
-	return a.db.Shutdown()
+	if err := a.db.Shutdown(); err != nil {
+		return err
+	}
+	return signerErr
 }
 
 // CloseForReload closes internal services, to allow a safe reload.
 func (a *Authority) CloseForReload() {
+	if err := a.compositeKMS.Close(); err != nil {
+		log.Print("composite signer cleanup failed")
+	}
 	if a.crlTicker != nil {
 		a.crlTicker.Stop()
 		close(a.crlStopper)

@@ -149,6 +149,21 @@ func TestSignCompositeWithContext(t *testing.T) {
 				provisioner.SignOptions{}); err == nil {
 				t.Fatal("missing provisioner accepted")
 			}
+			stale := append([]provisioner.SignOption(nil), signOptions...)
+			replaced := false
+			for i, option := range stale {
+				if p, ok := option.(*provisioner.JWK); ok {
+					copy := *p
+					stale[i] = &copy
+					replaced = true
+				}
+			}
+			if !replaced {
+				t.Fatal("expected a JWK provisioner")
+			}
+			if _, err := a.SignCompositeWithContext(ctx, csr, provisioner.SignOptions{}, stale...); err == nil {
+				t.Fatal("inactive provisioner with the correct ID accepted")
+			}
 			chain, err := a.SignCompositeWithContext(ctx, csr,
 				provisioner.SignOptions{}, signOptions...)
 			if err != nil {

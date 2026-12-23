@@ -44,7 +44,7 @@ func classifyCertificateBlock(block *pem.Block) string {
 			return ""
 		}
 		_, selected, _ := compositeProfileOID(cert.RawSubjectPublicKeyInfo)
-		if selected || composite.HasRFC10073CertificateSignature(cert.Raw) {
+		if selected || kemSubject(cert.RawSubjectPublicKeyInfo) || composite.HasRFC10073CertificateSignature(cert.Raw) {
 			return "composite"
 		}
 	case "CERTIFICATE REQUEST":

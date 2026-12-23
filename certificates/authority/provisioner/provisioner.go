@@ -257,6 +257,8 @@ type SCEPKeyManager interface {
 // Config defines the default parameters used in the initialization of
 // provisioners.
 type Config struct {
+	// CompositeIssuer indicates the active authority signs with a composite key.
+	CompositeIssuer bool
 	// SSHCompositeCertificateLimitBytes bounds composite SSHPOP certificates
 	// and derives the maximum token size.
 	SSHCompositeCertificateLimitBytes int64

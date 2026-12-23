@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
@@ -55,10 +56,14 @@ func compositePEM(t *testing.T, encoded []byte) []byte {
 }
 
 func TestGenerateCompositeHierarchy(t *testing.T) {
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519, composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			name, _ := profile.Name()
+			if err := capability.CheckX509Profile(name, "softkms"); err == nil {
+				t.Fatal("unavailable profile accepted")
+			}
+			continue
+		}
 		name, _ := profile.Name()
 		t.Run(name, func(t *testing.T) {
 			p := newCompositeTestPKI(t, profile)
@@ -122,6 +127,16 @@ func TestImportCompositeRootKeepsOneKey(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(GetSecretsPath(), "root_ca_key")); !os.IsNotExist(err) {
 		t.Fatalf("root key was copied: %v", err)
+	}
+	mixed := newCompositeTestPKI(t, composite.MLDSA65P256)
+	if err := mixed.GenerateCompositeHierarchy("mixed", "mixed", password,
+		&CompositeRootImport{CertificateDER: root, KeyPath: externalKey, Password: password}); err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := composite.ParseCertificate(compositePEM(t, mixed.Files[mixed.Intermediate]), hierarchyDERLimits)
+	if err != nil || issuer.Profile() != profile || issuer.SubjectPublicKey().Profile() != composite.MLDSA65P256 ||
+		mixed.RootKey[0] != externalKey {
+		t.Fatal("imported root profile incorrectly replaced the active issuer profile")
 	}
 	other := newCompositeTestPKI(t, profile)
 	if err := other.GenerateCompositeHierarchy("test", "test", password,

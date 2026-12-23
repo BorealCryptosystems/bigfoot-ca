@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/popkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
 )
@@ -40,8 +41,10 @@ func TestPoPStoredOrderLimitRejectsBeforePersistence(t *testing.T) {
 			if err := db.ReconcilePoP(context.Background(), time.Now()); err != nil {
 				t.Fatal(err)
 			}
+			accountPublic := newPoPAccountKey(t)
 			account, err := json.Marshal(dbAccount{
-				ID: "account", Status: acme.StatusValid,
+				Key: accountPublic,
+				ID:  "account", Status: acme.StatusValid,
 				ProvisionerID: "provisioner",
 			})
 			if err != nil {
@@ -72,20 +75,25 @@ func TestPoPStoredOrderLimitRejectsBeforePersistence(t *testing.T) {
 					{Type: acme.PoP, Value: ""},
 				},
 				PoP: &acme.PoPOrderBinding{
-					SubjectSPKI: spki, Profile: mlkem.MLKEM1024,
+					AccountKeyID: poPKeyID(t, accountPublic),
+					SubjectSPKI:  spki, Profile: mlkem.MLKEM1024,
 					ProvisionerName: "provisioner",
 					OrderPayload:    sha256.Sum256([]byte("order-payload")),
 				},
+			}
+			proof, err := popkem.NewChallenge(publicKey, []byte("order-payload"))
+			if err != nil {
+				t.Fatal(err)
 			}
 			popChallenge := &acme.Challenge{
 				AccountID: "account", Type: acme.POP01,
 				Status:              acme.StatusPending,
 				Key:                 base64.RawURLEncoding.EncodeToString(spki),
-				ChallengeCiphertext: "test-ciphertext",
+				ChallengeCiphertext: base64.RawURLEncoding.EncodeToString(proof.Ciphertext),
 			}
 			authorizations := []*acme.Authorization{
 				{
-					AccountID: "account", Identifier: order.Identifiers[0],
+					AccountID: "account", Identifier: order.Identifiers[0], ExpiresAt: order.ExpiresAt,
 					Status: acme.StatusPending,
 					Challenges: []*acme.Challenge{{
 						AccountID: "account", Type: acme.DNS01,
@@ -93,7 +101,7 @@ func TestPoPStoredOrderLimitRejectsBeforePersistence(t *testing.T) {
 					}},
 				},
 				{
-					AccountID: "account", Identifier: order.Identifiers[1],
+					AccountID: "account", Identifier: order.Identifiers[1], ExpiresAt: order.ExpiresAt,
 					Status:     acme.StatusPending,
 					Challenges: []*acme.Challenge{popChallenge},
 				},
@@ -109,7 +117,7 @@ func TestPoPStoredOrderLimitRejectsBeforePersistence(t *testing.T) {
 				t.Fatal("PoP order with too many identifiers was stored")
 			}
 			err = db.CreatePoPOrder(context.Background(), order,
-				authorizations, sha256.Sum256([]byte("proof")))
+				authorizations, proof.Verifier)
 			if err == nil || !strings.Contains(err.Error(), "stored size") {
 				t.Fatalf("oversized order result = %v", err)
 			}

@@ -24,6 +24,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	cas "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	_ "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -143,6 +144,9 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 		return errors.New("CA database parent changed during open")
 	}
 	authorityStore := &authoritydb.DB{DB: store}
+	if err := ca.CheckKEMStore(authorityStore, cfg); err != nil {
+		return err
+	}
 	session, err := poprepair.Start(store, store, authorityStore,
 		cfg.DB.Type, dbPath, dbPath, o.backupPath,
 		cfg.ACMEPoP.MaxActiveOrders,

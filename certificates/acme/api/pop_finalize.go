@@ -4,60 +4,51 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
-
-	"github.com/go-chi/chi/v5"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
 
-// finalizeMarkedPoP handles only the explicit experimental PoP marker.
-// A classic malformed CSR retains the existing parser and error mapping.
-func finalizeMarkedPoP(w http.ResponseWriter, r *http.Request,
-	db acme.DB, account *acme.Account, prov acme.Provisioner,
-	payload []byte,
-) bool {
-	if _, ok := db.(acme.PoPOrderStore); !ok {
-		return false
-	}
-	fields, err := decodeUniqueJSONObject(payload)
-	if err != nil || len(fields) != 1 {
-		return false
-	}
-	var selected bool
-	if err := json.Unmarshal(fields["pop"], &selected); err != nil || !selected {
-		return false
-	}
+// finalizePoP receives an order already bound to this account and provisioner.
+// The decoded JWS payload is an object with no members (ACME PoP §6.1).
+// A zero-length payload is POST-as-GET and cannot request issuance.
+func finalizePoP(w http.ResponseWriter, r *http.Request, db acme.DB,
+	order *acme.Order, prov acme.Provisioner, payload []byte,
+) {
 	ctx := r.Context()
-	order, err := loadOwnedOrder(ctx, db,
-		chi.URLParam(r, "ordID"), account, prov)
-	if err != nil {
-		render.Error(w, r, err)
-		return true
+	fields, err := decodeUniqueJSONObject(payload)
+	if err != nil || len(fields) != 0 {
+		render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
+			"PoP finalization requires an empty JSON object"))
+		return
 	}
-	if order.PoP == nil {
-		return false
+	if order.Status != acme.StatusValid {
+		ap, ok := prov.(*provisioner.ACME)
+		if !ok || !ap.PoPEnabled() || !ap.AllowsPoPProfile(string(order.PoP.Profile)) {
+			render.Error(w, r, acme.NewError(acme.ErrorPopKeyRejectedByPolicyType,
+				"PoP is not allowed for this key"))
+			return
+		}
 	}
 	if err := validateFinalizationPolicies(ctx, db, prov, order); err != nil {
 		render.Error(w, r, err)
-		return true
+		return
 	}
 	authority, ok := mustAuthority(ctx).(acme.KEMCertificateAuthority)
 	if !ok {
 		render.Error(w, r, acme.NewError(acme.ErrorNotImplementedType,
 			"ML-KEM certificate issuer is unavailable"))
-		return true
+		return
 	}
 	if err := order.FinalizePoP(ctx, db, authority, prov); err != nil {
 		render.Error(w, r, err)
-		return true
+		return
 	}
 	linker := acme.MustLinkerFromContext(ctx)
 	linker.LinkOrder(ctx, order)
 	w.Header().Set("Location", linker.GetLink(ctx, acme.OrderLinkType,
 		order.ID))
 	render.JSON(w, r, order)
-	return true
 }

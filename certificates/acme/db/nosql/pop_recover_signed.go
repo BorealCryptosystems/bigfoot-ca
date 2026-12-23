@@ -135,14 +135,23 @@ func (db *DB) readPoPSignedChain(orderID string, trace *popTrace,
 		}
 		chain = append(chain, cert)
 	}
+	binding, err := trace.serialBinding()
+	if err != nil {
+		return nil, err
+	}
+	stored, err := db.getPoPBounded(popTraceDERTable, trace.serialKey(), sha256.Size)
+	if err != nil || !bytes.Equal(binding, stored) {
+		return nil, errors.New("ACME PoP serial reservation changed")
+	}
 	leaf := chain[0]
 	key, err := mlkem.ParseSPKI(leaf.RawSubjectPublicKeyInfo)
-	if err != nil || key.Profile() != order.PoP.Profile ||
+	if err != nil || !trace.Request.matches(order) || key.Profile() != order.PoP.Profile ||
 		!bytes.Equal(leaf.RawSubjectPublicKeyInfo, order.PoP.SubjectSPKI) ||
 		leaf.SerialNumber == nil || leaf.SerialNumber.String() != trace.Serial ||
-		leaf.IsCA || leaf.KeyUsage != 0 &&
+		trace.Decision.IssuerFingerprint != sha256.Sum256(chain[1].Raw) ||
+		leaf.IsCA ||
 		leaf.KeyUsage != x509.KeyUsageKeyEncipherment ||
-		leaf.CheckSignatureFrom(chain[1]) != nil ||
+		composite.CheckKEMIssuer(leaf, chain[1]) != nil ||
 		!popRecoveryIdentityMatches(order, leaf) {
 		return nil, errors.New("ACME PoP signed certificate changed its order binding")
 	}

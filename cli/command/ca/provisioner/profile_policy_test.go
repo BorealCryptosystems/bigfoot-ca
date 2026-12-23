@@ -1,0 +1,98 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package provisioner
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/urfave/cli"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
+)
+
+const examplePolicy = `{"kemEnrollment":{"allowedMethods":["acme-pop-01"],"defaultMethod":"acme-pop-01","requireCryptographicProof":true},"kemPolicy":{"allowedProfiles":["ML-KEM-768"],"requireCompositeSubject":false,"requireCompositeIssuer":false,"allowAlgorithmFallback":false}}`
+
+func TestProfileFileLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "ca.json")
+	policy := filepath.Join(dir, "policy.json")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(cfg, `{"authority":{"provisioners":[{"type":"ACME","name":"baseline"}]}}`)
+	write(policy, examplePolicy)
+	run := func(ok bool, args ...string) {
+		t.Helper()
+		app := cli.NewApp()
+		app.Commands = []cli.Command{Command()}
+		app.ExitErrHandler = func(*cli.Context, error) {}
+		argv := []string{"bigfoot", "provisioner", args[0], "--ca-config", cfg}
+		err := app.Run(append(argv, args[1:]...))
+		if (err == nil) != ok {
+			t.Fatalf("%s: success=%t, error=%v", args[0], ok, err)
+		}
+	}
+	load := func() *caConfigClient {
+		t.Helper()
+		client, err := openConfigClient(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	run(true, "add", "--type", "ACME", "--kem-policy", policy, "proof")
+	run(true, "list")
+	stale := load()
+	selected := ca.WithProvisionerName("proof")
+	p, err := stale.GetProvisioner(selected)
+	if err != nil || p.GetDetails().GetACME().GetKemEnrollment().GetDefaultMethod() != "acme-pop-01" {
+		t.Fatalf("policy not persisted: %v", err)
+	}
+	write(policy, strings.ReplaceAll(examplePolicy, "ML-KEM-768", "ML-KEM-1024"))
+	run(true, "update", "--kem-policy", policy, "proof")
+	if err := stale.UpdateProvisioner("proof", p); err == nil {
+		t.Fatal("stale writer accepted")
+	}
+	run(true, "update", "--force-cn", "proof")
+	p, err = load().GetProvisioner(selected)
+	if err != nil || !p.GetDetails().GetACME().GetForceCn() || p.GetDetails().GetACME().GetKemPolicy().GetAllowedProfiles()[0] != "ML-KEM-1024" {
+		t.Fatalf("updated policy lost: %v", err)
+	}
+	for _, bad := range []string{
+		`{}`, `{"kemEnrollment":null,"kemPolicy":{}}`, strings.Replace(examplePolicy, "false", "true", 1),
+		strings.Replace(examplePolicy, "kemEnrollment", `kemEnrollment":{},"kemEnrollment`, 1),
+		strings.Replace(examplePolicy, "ML-KEM-768", "unknown", 1), strings.Repeat(" ", maxPolicyBytes+1),
+	} {
+		write(policy, bad)
+		run(false, "update", "--kem-policy", policy, "proof")
+	}
+	write(policy, examplePolicy)
+	run(false, "update", "--kem-policy", policy, "--disable-kem", "proof")
+	run(true, "update", "--disable-kem", "proof")
+	p, err = load().GetProvisioner(selected)
+	if err != nil || p.GetDetails().GetACME().GetKemEnrollment() != nil || p.GetDetails().GetACME().GetKemPolicy() != nil {
+		t.Fatalf("disable not durable: %v", err)
+	}
+	run(false, "update", "--disable-kem", "proof")
+	run(true, "remove", "proof")
+	if _, err := load().GetProvisioner(selected); err == nil {
+		t.Fatal("removed provisioner persisted")
+	}
+	write(policy, `{"allowedProfiles":["id-MLDSA44-Ed25519-SHA512"]}`)
+	run(false, "update", "--signature-policy", policy, "baseline")
+	write(cfg, `{"authority":{"x509Profile":"id-MLDSA44-Ed25519-SHA512","provisioners":[{"type":"ACME","name":"baseline"}]}}`)
+	run(true, "update", "--signature-policy", policy, "baseline")
+	baseline, err := load().GetProvisioner(ca.WithProvisionerName("baseline"))
+	if err != nil || len(baseline.GetDetails().GetACME().GetSignaturePolicy().GetAllowedProfiles()) != 1 {
+		t.Fatalf("signature profile lost: %v", err)
+	}
+	run(true, "update", "--disable-signature-policy", "baseline")
+	run(false, "update", "--disable-signature-policy", "baseline")
+}

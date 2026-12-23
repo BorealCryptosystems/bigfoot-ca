@@ -240,11 +240,16 @@ func (db *DB) updateAuthorizationOnce(ctx context.Context,
 		return acme.NewErrorISE("invalid authorization")
 	}
 	db.authzIndexMu.Lock()
-	defer db.authzIndexMu.Unlock()
 	old, err := db.getDBAuthz(ctx, az.ID)
 	if err != nil {
+		db.authzIndexMu.Unlock()
 		return err
 	}
+	if old.PoPOrderID != "" {
+		db.authzIndexMu.Unlock()
+		return db.terminatePoPAuthorization(ctx, az, kind)
+	}
+	defer db.authzIndexMu.Unlock()
 	switch old.Status {
 	case acme.StatusPending:
 		if az.Status == acme.StatusValid && kind != authorizationUpdateValidated {
@@ -266,9 +271,6 @@ func (db *DB) updateAuthorizationOnce(ctx context.Context,
 		acme.StatusDeactivated, acme.StatusRevoked:
 	default:
 		return acme.NewErrorISE("authorization status is invalid")
-	}
-	if old.PoPOrderID != "" {
-		return acme.NewErrorISE("PoP authorization requires an atomic transition")
 	}
 	if kind == authorizationUpdateExpired && old.Status != acme.StatusPending &&
 		old.Status != acme.StatusValid {

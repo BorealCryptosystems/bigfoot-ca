@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -58,6 +59,7 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 		MaxStoredOrderBytes: 32 << 10,
 		SweepBatchSize:      1, SweepIntervalSeconds: 30,
 	}
+	cfg.AuthorityConfig.AuthorityID = "4b06747d-cb33-498e-88ed-c38c660bcb8a"
 	path := filepath.Join(t.TempDir(), "ca.json")
 	write := func() {
 		t.Helper()
@@ -74,7 +76,7 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance, err := New(initial, WithConfigFile(path))
+	instance, err := New(initial, WithConfigFile(path), WithKEMStoreInitialization(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,13 +127,38 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 		if strings.HasPrefix(route, "/acme/") {
 			address = acmeListener.Addr().String()
 		}
-		response, err := client.Get("https://" + address + route)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+address+route, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(route, "/acme/") {
+			req.Host = strings.TrimPrefix(cfg.ACMEPublicURL, "https://")
+		}
+		response, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer response.Body.Close()
-		if response.StatusCode == http.StatusNotFound || response.StatusCode >= 500 {
+		if response.StatusCode != http.StatusOK {
 			t.Fatalf("live route %s = %d", route, response.StatusCode)
+		}
+	}
+	sdk, err := NewClient("https://"+listener.Addr().String(), WithRootFile(cfg.Root[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(rootPEM)
+	trusted, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, asPEM := range []bool{false, true} {
+		chain, err := sdk.IntermediatesWithContext(t.Context(), []*x509.Certificate{trusted}, asPEM)
+		if err != nil || len(chain.Certificates) != 1 || !chain.Certificates[0].Equal(instance.auth.GetIntermediateCertificates()[0]) {
+			t.Fatalf("live intermediate PEM=%t: %v", asPEM, err)
+		}
+		if _, err := sdk.IntermediatesWithContext(t.Context(), []*x509.Certificate{chain.Certificates[0].Certificate}, asPEM); err == nil {
+			t.Fatal("intermediate supplied as root")
 		}
 	}
 	before := instance.auth
@@ -153,10 +180,17 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 		}
 		req := httptest.NewRequest(method, "https://localhost"+route,
 			strings.NewReader(body))
+		if selected == instance.acmeSrv {
+			req.Host = strings.TrimPrefix(cfg.ACMEPublicURL, "https://")
+		}
 		req = req.WithContext(selected.BaseContext(nil))
 		response := httptest.NewRecorder()
 		selected.Handler.ServeHTTP(response, req)
-		if response.Code == http.StatusNotFound || response.Code >= 500 {
+		want := http.StatusBadRequest
+		if method == http.MethodGet {
+			want = http.StatusOK
+		}
+		if response.Code != want {
 			t.Fatalf("route %s after reload = %d", route, response.Code)
 		}
 	}
@@ -202,6 +236,7 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkDeferredKEMRoutes(t, client, listener.Addr().String(), acmeListener.Addr().String(), instance, body)
 		request := httptest.NewRequest(http.MethodPost,
 			"https://127.0.0.1:0/sign", strings.NewReader(string(body)))
 		request = request.WithContext(instance.srv.BaseContext(nil))
@@ -235,12 +270,21 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	liveRoute("/acme/pop-reload-test/directory")
 	signClassic()
 	cfg.ACMEPoP.MaxActiveOrders--
-	cfg.AuthorityConfig.SLHProof = &config.SLHProofOptions{Enabled: true}
+	// The PoP store requires a stable UUID before the SLH identity check.
 	cfg.AuthorityConfig.AuthorityID = ""
 	write()
-	if err := instance.Reload(); err == nil ||
-		!strings.Contains(err.Error(), "authority.authorityId") {
-		t.Fatalf("expected failure at SLH HTTP gate, got %v", err)
+	if err := instance.Reload(); err == nil || !strings.Contains(err.Error(), "KEM store requires a stable canonical authority UUID") {
+		t.Fatalf("missing store identity was not rejected: %v", err)
+	}
+	if instance.auth != before || instance.pop != beforeWorker {
+		t.Fatal("identity rejection replaced active services")
+	}
+	cfg.AuthorityConfig.AuthorityID = initial.AuthorityConfig.AuthorityID
+	invalidLimit := int64(0)
+	cfg.AuthorityConfig.SLHProof = &config.SLHProofOptions{Enabled: true, MaxBodyBytes: &invalidLimit}
+	write()
+	if err := instance.Reload(); err == nil || !strings.Contains(err.Error(), "authority.slhProof byte limits") {
+		t.Fatalf("expected SLH proof policy refusal, got %v", err)
 	}
 	if instance.auth != before || instance.pop != beforeWorker {
 		t.Fatal("failed reload replaced active services")
@@ -253,6 +297,7 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	liveRoute("/acme/pop-reload-test/directory")
 	signClassic()
 	cfg.AuthorityConfig.SLHProof = nil
+	cfg.AuthorityConfig.AuthorityID = initial.AuthorityConfig.AuthorityID
 	write()
 	if err := instance.Reload(); err != nil {
 		t.Fatalf("unchanged PoP configuration reload failed: %v", err)
@@ -275,11 +320,13 @@ func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
 	}
 	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners,
 		&provisioner.ACME{Name: "pop-reduction-test", Type: "ACME"})
+	cfg.AuthorityConfig.AuthorityID = "4b06747d-cb33-498e-88ed-c38c660bcb8a"
+	cfg.ACMEPoP = &config.ACMEPoPConfig{MaxActiveOrders: 2, MaxActivePerAccount: 2, MaxStoredOrderBytes: 32 << 10, SweepBatchSize: 1, SweepIntervalSeconds: 30}
 	initialStore, err := db.OpenForRole(cfg.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureAuthorityRole(initialStore, cfg, &options{}); err != nil {
+	if err := ensureAuthorityRole(initialStore, cfg, &options{initializeKEMStore: true}); err != nil {
 		t.Fatal(err)
 	}
 	backend := initialStore
@@ -327,6 +374,10 @@ func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
 			t.Fatal(err)
 		}
 		expires := time.Now().Add(time.Hour)
+		fingerprint, err := acme.KeyToID(account.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
 		order := &acme.Order{
 			AccountID:     account.ID,
 			ProvisionerID: account.ProvisionerID,
@@ -337,6 +388,7 @@ func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
 				{Type: acme.PoP, Value: ""},
 			},
 			PoP: &acme.PoPOrderBinding{
+				AccountKeyID:    fingerprint,
 				SubjectSPKI:     spki,
 				Profile:         mlkem.MLKEM512,
 				ProvisionerName: account.ProvisionerName,
@@ -424,7 +476,8 @@ func TestPoPStartsOnQualifiedAuthorityStores(t *testing.T) {
 				MaxStoredOrderBytes: 32 << 10,
 				SweepBatchSize:      1, SweepIntervalSeconds: 30,
 			}
-			instance, err := New(cfg)
+			cfg.AuthorityConfig.AuthorityID = "4b06747d-cb33-498e-88ed-c38c660bcb8a"
+			instance, err := New(cfg, WithKEMStoreInitialization(true))
 			if err != nil {
 				t.Fatal(err)
 			}

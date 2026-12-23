@@ -1,6 +1,7 @@
 package key
 
 import (
+	"bytes"
 	"encoding/pem"
 	"os"
 
@@ -10,7 +11,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
@@ -79,16 +79,17 @@ func publicAction(ctx *cli.Context) error {
 		return err
 	}
 
-	opts := []pemutil.Options{pemutil.WithFilename(name), pemutil.WithFirstBlock()}
-	if ctx.IsSet("password-file") {
-		opts = append(opts, pemutil.WithPasswordFile(ctx.String("password-file")))
+	var k any
+	if bytes.HasPrefix(b, []byte("-----BEGIN ")) {
+		k, err = parseLocalPEM(ctx, name, b, true)
+	} else {
+		k, err = parseLocalDER(ctx, name, b)
 	}
-	k, err := pemutil.ParseKey(b, opts...)
 	if err != nil {
 		return err
 	}
-
-	pub, err := keyutil.PublicKey(k)
+	defer destroyLocal(k)
+	pub, err := publicFromLocal(k)
 	if err != nil {
 		return err
 	}
@@ -99,6 +100,12 @@ func publicAction(ctx *cli.Context) error {
 	}
 
 	if out := ctx.String("out"); out != "" {
+		if _, handled, e := profileSPKI(pub); handled {
+			if e != nil {
+				return e
+			}
+			return writeExclusive(out, pem.EncodeToMemory(block))
+		}
 		if err := fileutil.WriteFile(out, pem.EncodeToMemory(block), 0o600); err != nil {
 			return err
 		}

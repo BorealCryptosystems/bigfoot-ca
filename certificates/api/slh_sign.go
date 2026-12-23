@@ -41,14 +41,9 @@ func signSLHIfSelected(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, signer.MaxSLHRequestBytes())
-	var body struct {
-		CSR          string          `json:"csr"`
-		OTT          string          `json:"ott"`
-		NotBefore    TimeDuration    `json:"notBefore"`
-		NotAfter     TimeDuration    `json:"notAfter"`
-		TemplateData json.RawMessage `json:"templateData,omitempty"`
-	}
-	if err := readCompositeJSON(r.Body, &body); err != nil {
+	var body SignRequest
+	var rawCSR string
+	if err := readSignRequest(r.Body, &body, &rawCSR); err != nil {
 		render.Error(w, r, errs.BadRequestErr(err, "error reading SLH sign request"))
 		return true
 	}
@@ -56,7 +51,7 @@ func signSLHIfSelected(w http.ResponseWriter, r *http.Request) bool {
 		render.Error(w, r, errs.BadRequest("missing ott"))
 		return true
 	}
-	block, trailing := pem.Decode([]byte(body.CSR))
+	block, trailing := pem.Decode([]byte(rawCSR))
 	if block == nil || block.Type != "CERTIFICATE REQUEST" ||
 		len(block.Headers) != 0 || len(bytes.TrimSpace(trailing)) != 0 {
 		render.Error(w, r, errs.BadRequest("invalid csr PEM"))

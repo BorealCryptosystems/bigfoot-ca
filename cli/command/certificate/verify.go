@@ -140,7 +140,7 @@ authenticity of the remote server.
 			},
 			cli.StringFlag{
 				Name:  "crl-file",
-				Usage: "Read a composite leaf CRL from a local DER file when --verify-crl is set.",
+				Usage: "Read a composite, SLH or KEM leaf CRL from a local DER file when --verify-crl is set.",
 			},
 			cli.BoolFlag{
 				Name:  "verbose, v",
@@ -231,6 +231,7 @@ func verifyAction(ctx *cli.Context) error {
 				if err != nil {
 					return err
 				}
+				compositeLeaf = compositeLeaf || kemSubject(cert.RawSubjectPublicKeyInfo)
 			} else {
 				if compositeLeaf && len(chainDER) >= 32 {
 					return errors.New("composite certificate chain exceeds 33 certificates")
@@ -253,7 +254,7 @@ func verifyAction(ctx *cli.Context) error {
 		return err
 	}
 	if ctx.String("crl-file") != "" {
-		return errors.New("--crl-file requires a composite or SLH certificate")
+		return errors.New("--crl-file requires a composite, SLH or KEM certificate")
 	}
 
 	if roots != "" {

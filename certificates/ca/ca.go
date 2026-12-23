@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -49,21 +50,22 @@ import (
 )
 
 type options struct {
-	configFile      string
-	linkedCAToken   string
-	quiet           bool
-	password        []byte
-	issuerPassword  []byte
-	sshHostPassword []byte
-	sshUserPassword []byte
-	database        db.AuthDB
-	acmeDatabase    acme.DB
-	popWorker       *popServices
-	x509CAService   apiv1.CertificateAuthorityService
-	tlsConfig       *tls.Config
-	mtc             *mtcOptions
-	listenerGate    *listenerRequestGate
-	deferTLSRenewer bool
+	initializeKEMStore bool
+	configFile         string
+	linkedCAToken      string
+	quiet              bool
+	password           []byte
+	issuerPassword     []byte
+	sshHostPassword    []byte
+	sshUserPassword    []byte
+	database           db.AuthDB
+	acmeDatabase       acme.DB
+	popWorker          *popServices
+	x509CAService      apiv1.CertificateAuthorityService
+	tlsConfig          *tls.Config
+	mtc                *mtcOptions
+	listenerGate       *listenerRequestGate
+	deferTLSRenewer    bool
 }
 
 func (o *options) apply(opts []Option) {
@@ -306,6 +308,33 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			return nil, errors.New("MTC authority requires persistent database configuration")
 		}
 	}
+	if err := cfg.ValidateSLHProofIdentity(); err != nil {
+		return nil, err
+	}
+	if cfg.ACMEPoP == nil && cfg.AuthorityConfig != nil {
+		for _, item := range cfg.AuthorityConfig.Provisioners {
+			if p, ok := item.(*provisioner.ACME); ok && p != nil &&
+				(p.KEMEnrollment != nil || p.KEMPolicy != nil) {
+				return nil, errors.New("KEM enrollment requires a configured acmePoP service")
+			}
+		}
+	}
+	if ca.opts.initializeKEMStore && (cfg.ACMEPoP == nil || cfg.DB == nil || isSQLAuthorityStore(cfg.DB) || role.isMTC() || cfg.RAOperations != nil) {
+		return nil, errors.New("KEM initialization requires a new local ACME PoP authority")
+	}
+	if cfg.ACMEPoP != nil {
+		if cfg.DB == nil {
+			return nil, errors.New("ACME PoP requires a persistent database")
+		}
+		if _, err := configuredAuthorityRole(cfg, ca.opts); err != nil {
+			return nil, err
+		}
+		if !ca.opts.initializeKEMStore && ca.opts.database == nil && !isSQLAuthorityStore(cfg.DB) {
+			if _, err := os.Stat(cfg.DB.DataSource); err != nil {
+				return nil, errors.New("KEM store is absent or inaccessible")
+			}
+		}
+	}
 	if cfg.DB != nil {
 		if ca.opts.database == nil {
 			var err error
@@ -317,7 +346,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		}
 		roleDB, ok := ca.opts.database.(*db.DB)
 		if !ok {
-			if isSQLAuthorityStore(cfg.DB) || role.isMTC() {
+			if cfg.ACMEPoP != nil || isSQLAuthorityStore(cfg.DB) || role.isMTC() {
 				return nil, errors.New("authority role requires a qualified persistent store")
 			}
 		} else {
@@ -485,6 +514,11 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		insecureMux.Use(guard)
 	}
 
+	if cfg.AuthorityConfig.RevocationOnlyIssuerSHA256 != "" {
+		apiMux.Use(restrictRetiredRoutes)
+		acmeMux.Use(restrictRetiredRoutes)
+		insecureMux.Use(restrictRetiredRoutes)
+	}
 	// Add HEAD middleware
 	apiMux.Use(middleware.GetHead)
 	acmeMux.Use(middleware.GetHead)
@@ -1110,6 +1144,9 @@ func (ca *CA) Reload() (reloadErr error) {
 	if !reflect.DeepEqual(ca.config.DB, cfg.DB) {
 		logContinue("Reload failed because the database configuration has changed.")
 		return errors.New("error reloading ca: database configuration cannot change")
+	}
+	if ca.config.AuthorityConfig != nil && cfg.AuthorityConfig != nil && ca.config.AuthorityConfig.RevocationOnlyIssuerSHA256 != cfg.AuthorityConfig.RevocationOnlyIssuerSHA256 {
+		return errors.New("issuer retirement requires all writers to be stopped")
 	}
 	if !reflect.DeepEqual(ca.config.ACMEPoP, cfg.ACMEPoP) {
 		logContinue("Reload failed because ACME PoP configuration changed; restart required.")

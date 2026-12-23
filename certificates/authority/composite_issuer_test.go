@@ -115,7 +115,7 @@ func TestLoadCompositeIssuer(t *testing.T) {
 				if err := os.WriteFile(issuerPath, crlf, 0600); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := readCompositeCertificateBundle(issuerPath, profile); err != nil {
+				if _, err := readCompositeCertificateBundle(issuerPath); err != nil {
 					t.Fatalf("large CRLF issuer PEM rejected before headroom check: %v", err)
 				}
 				if _, _, err := loadCompositeIssuer(cfg, password, profile); err == nil ||

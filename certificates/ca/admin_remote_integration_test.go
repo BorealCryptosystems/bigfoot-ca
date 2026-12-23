@@ -104,6 +104,27 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 	check("admin key", err)
 	c, err := NewAdminClient(url, WithRootFile(root), WithAdminX5C(chain, k, pw))
 	check("admin client", err)
+	// A standalone administration database alone does not activate the
+	// KEM service. A refusal must leave no provisioner in the cache or store.
+	disabled := &linkedca.Provisioner{
+		Name: "missing-kem-service", Type: linkedca.Provisioner_ACME,
+		Details: &linkedca.ProvisionerDetails{Data: &linkedca.ProvisionerDetails_ACME{
+			ACME: &linkedca.ACMEProvisioner{
+				KemPolicy: &linkedca.KEMPolicy{AllowedProfiles: []string{"ML-KEM-768"}},
+				KemEnrollment: &linkedca.KEMEnrollment{
+					AllowedMethods:            []string{"acme-pop-01"},
+					DefaultMethod:             "acme-pop-01",
+					RequireCryptographicProof: true,
+				},
+			},
+		}},
+	}
+	if _, err := c.CreateProvisioner(disabled); err == nil {
+		t.Fatal("KEM policy accepted without the service")
+	}
+	if _, err := c.GetProvisioner(WithProvisionerName(disabled.Name)); err == nil {
+		t.Fatal("refused KEM policy persisted")
+	}
 	list, err := c.GetAdmins()
 	check("list admins", err)
 	if len(list) != 1 || list[0].Subject != subject {

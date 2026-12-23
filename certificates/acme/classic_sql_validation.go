@@ -143,8 +143,6 @@ func ValidateClassicSQLRecoveredResult(result ClassicSQLRecoveredResult) error {
 			issuer, issuerErr := composite.ParseCertificate(
 				result.ChainDER[index+1], limits)
 			if childErr != nil || issuerErr != nil ||
-				child.Profile() != csr.Profile ||
-				issuer.Profile() != csr.Profile ||
 				child.VerifySignature(issuer.SubjectPublicKey()) != nil {
 				return errors.New("classic SQL recovery composite chain signature differs")
 			}

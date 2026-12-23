@@ -13,16 +13,16 @@ import (
 )
 
 func validatePoPChallenge(ctx context.Context, db acme.DB,
-	accountID, provisionerID, provisionerName, authorizationID string,
+	authenticated *acme.Account, provisionerID, provisionerName, authorizationID string,
 	challenge *acme.Challenge, payload []byte,
 ) (*acme.Challenge, error) {
-	if challenge == nil || challenge.Type != acme.POP01 ||
-		challenge.AccountID != accountID {
+	if authenticated == nil || challenge == nil || challenge.Type != acme.POP01 ||
+		challenge.AccountID != authenticated.ID {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP challenge is not owned by this account")
 	}
-	account, err := db.GetAccount(ctx, accountID)
-	if err != nil || account.Status != acme.StatusValid ||
+	account, err := db.GetAccount(ctx, authenticated.ID)
+	if err != nil || account == nil || account.Status != acme.StatusValid ||
 		!(account.ProvisionerID == provisionerID ||
 			account.ProvisionerID == "" &&
 				account.ProvisionerName == provisionerName) {
@@ -33,9 +33,9 @@ func validatePoPChallenge(ctx context.Context, db acme.DB,
 		return challenge, nil
 	}
 	fields, err := decodeUniqueJSONObject(payload)
-	if err != nil || len(fields) != 1 {
+	if err != nil {
 		return nil, acme.NewError(acme.ErrorMalformedType,
-			"PoP challenge expects one proof field")
+			"PoP challenge expects a JSON object")
 	}
 	raw, ok := fields["proof"]
 	if !ok {
@@ -43,7 +43,7 @@ func validatePoPChallenge(ctx context.Context, db acme.DB,
 			"PoP challenge proof is missing")
 	}
 	var encoded string
-	if err := json.Unmarshal(raw, &encoded); err != nil || encoded == "" {
+	if err := json.Unmarshal(raw, &encoded); err != nil || len(encoded) != base64.RawURLEncoding.EncodedLen(32) {
 		return nil, acme.NewError(acme.ErrorMalformedType,
 			"PoP challenge proof is invalid")
 	}
@@ -58,7 +58,7 @@ func validatePoPChallenge(ctx context.Context, db acme.DB,
 		return nil, acme.NewError(acme.ErrorNotImplementedType,
 			"ACME PoP storage is unavailable")
 	}
-	verified, err := store.VerifyPoPChallenge(ctx, accountID,
+	verified, err := store.VerifyPoPChallenge(ctx, authenticated,
 		authorizationID, challenge.ID, proof)
 	if err != nil {
 		return nil, err

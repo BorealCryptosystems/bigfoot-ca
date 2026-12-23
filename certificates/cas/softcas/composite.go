@@ -21,7 +21,7 @@ func (c *SoftCAS) CreateCompositeCRL(req *apiv1.CreateCRLRequest) (*apiv1.Create
 		return nil, errors.New("composite CRL issuer is not configured")
 	}
 	issuer, err := c.CompositeCertificateChain[0].Composite()
-	if err != nil || issuer.Profile() != c.CompositeSigner.Profile() {
+	if err != nil || issuer.SubjectPublicKey().Profile() != c.CompositeSigner.Profile() {
 		return nil, errors.New("composite CRL issuer profile is invalid")
 	}
 	der, err := c.CompositeSigner.CreateRevocationListFromIssuer(
@@ -70,7 +70,7 @@ func (c *SoftCAS) RenewCompositeCertificate(req *apiv1.RenewCompositeCertificate
 		return nil, errors.New("composite issuer is not configured")
 	}
 	issuer, err := c.CompositeCertificateChain[0].Composite()
-	if err != nil || old.Profile() != issuer.Profile() ||
+	if err != nil || old.Profile() != issuer.SubjectPublicKey().Profile() ||
 		!bytes.Equal(old.IssuerDER(), issuer.SubjectDER()) ||
 		old.VerifySignature(issuer.SubjectPublicKey()) != nil {
 		return nil, errors.New("old composite certificate does not match issuer")
@@ -78,12 +78,12 @@ func (c *SoftCAS) RenewCompositeCertificate(req *apiv1.RenewCompositeCertificate
 	subject := old.SubjectPublicKey()
 	if req.NewCSR != nil {
 		request, err := req.NewCSR.Composite()
-		if err != nil || request.Profile() != old.Profile() {
+		if err != nil || !request.SubjectPublicKey().Replaces(subject) {
 			return nil, errors.New("invalid composite rekey CSR")
 		}
 		subject = request.SubjectPublicKey()
 	}
-	return c.signCompositeCertificate(req.Template, subject, old.Profile(), req.Lifetime, req.Backdate)
+	return c.signCompositeCertificate(req.Template, subject, subject.Profile(), req.Lifetime, req.Backdate)
 }
 
 func (c *SoftCAS) signCompositeCertificate(templateInput *x509.Certificate, subject *composite.PublicKey, profile composite.Profile, lifetime, backdate time.Duration) (*apiv1.CreateCompositeCertificateResponse, error) {
@@ -98,8 +98,8 @@ func (c *SoftCAS) signCompositeCertificate(templateInput *x509.Certificate, subj
 		return nil, errors.New("classical and composite issuers cannot be combined")
 	}
 	issuer, err := c.CompositeCertificateChain[0].Composite()
-	if err != nil || issuer.Profile() != c.CompositeSigner.Profile() || profile != issuer.Profile() || subject == nil {
-		return nil, errors.New("composite issuer and subject profiles differ")
+	if err != nil || issuer.SubjectPublicKey().Profile() != c.CompositeSigner.Profile() || subject == nil {
+		return nil, errors.New("composite issuer or subject is invalid")
 	}
 	if subject.Profile() != profile {
 		return nil, errors.New("composite subject key profile differs")
@@ -118,12 +118,14 @@ func (c *SoftCAS) signCompositeCertificate(templateInput *x509.Certificate, subj
 	if err != nil {
 		return nil, errors.Wrap(err, "sign composite certificate")
 	}
-	certificate, err := apiv1.ParseCompositeCertificate(der, issuer.Profile(), c.CompositeDERLimits)
+	certificate, err := apiv1.ParseCompositeCertificate(der, issuer.SubjectPublicKey().Profile(), c.CompositeDERLimits)
 	if err != nil {
 		return nil, errors.Wrap(err, "parse signed composite certificate")
 	}
 	parsed, err := certificate.Composite()
-	if err != nil || parsed.VerifySignature(issuer.SubjectPublicKey()) != nil {
+	if err != nil || parsed.SubjectPublicKey().Profile() != profile ||
+		!bytes.Equal(parsed.SubjectPublicKey().Bytes(), subject.Bytes()) ||
+		parsed.VerifySignature(issuer.SubjectPublicKey()) != nil {
 		return nil, errors.New("composite certificate signature invalid")
 	}
 	return &apiv1.CreateCompositeCertificateResponse{

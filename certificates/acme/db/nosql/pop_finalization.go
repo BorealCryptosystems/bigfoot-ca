@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
@@ -152,11 +153,21 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 		}
 		return nil, err
 	}
-	encodedTrace, err := json.Marshal(popTrace{
-		Version: 3, Phase: popTraceReserved, OrderID: orderID,
+	decision, ok := casapi.KEMIssuanceDecisionFromContext(ctx)
+	if !ok {
+		return nil, acme.NewErrorISE("PoP issuance decision is unavailable")
+	}
+	trace := popTrace{
+		Decision: decision,
+		Request:  poPRequestIdentity(order.PoP.Profile, order.PoP.OrderPayload),
+		Version:  3, Phase: popTraceReserved, OrderID: orderID,
 		AccountID: accountID, ProvisionerID: provisionerID,
 		FinalizerID: token, Slot: slot, UpdatedAt: now.UTC(),
-	})
+	}
+	encodedTrace, err := json.Marshal(trace)
+	if len(encodedTrace) > 2048 {
+		return nil, acme.NewErrorISE("PoP issuance trace exceeds its bound")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +178,13 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 	if err := db.putPoPOrderTransitionTx(tx, next, nil); err != nil {
 		return nil, err
 	}
+	if err := db.fencePoPRevision(tx, &trace); err != nil {
+		return nil, err
+	}
+	if err := trace.reserveSerial(tx); err != nil {
+		return nil, err
+	}
+	tx.Cmp(popTraceTable, []byte(orderID), nil)
 	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
 	if db.sqlShared {
 		tx.AssertBeforeServerTime(order.ExpiresAt)

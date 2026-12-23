@@ -18,10 +18,10 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/poprepair"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
 )
 
@@ -192,7 +192,7 @@ func openK04RecoveryAuthority(t *testing.T, store *db.DB) *authority.Authority {
 	cfg.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
 	cfg.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
 	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners,
-		&provisioner.ACME{Name: "pop-acme", Type: "ACME"})
+		poPIssuanceProvisioner(mlkem.MLKEM512))
 	a, err := authority.New(cfg, authority.WithDatabase(store))
 	if err != nil {
 		t.Fatal(err)

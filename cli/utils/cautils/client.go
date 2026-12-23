@@ -131,7 +131,11 @@ func NewAdminClient(ctx *cli.Context, opts ...ca.ClientOption) (*ca.AdminClient,
 		if err != nil {
 			return nil, errors.Wrap(err, "error reading admin certificate")
 		}
-		adminKey, err = pemutil.Read(adminKeyFile)
+		var keyOptions []pemutil.Options
+		if passwordFile := ctx.String("admin-password-file"); passwordFile != "" {
+			keyOptions = append(keyOptions, pemutil.WithPasswordFile(passwordFile))
+		}
+		adminKey, err = pemutil.Read(adminKeyFile, keyOptions...)
 		if err != nil {
 			return nil, errors.Wrap(err, "error reading admin key")
 		}

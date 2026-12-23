@@ -257,8 +257,17 @@ func TestSoftCASCompositeIssuance(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.CSR = otherCSR
-			if _, err := ca.CreateCompositeCertificate(request); err == nil {
-				t.Fatal("foreign composite profile accepted")
+			mixed, err := ca.CreateCompositeCertificate(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			child, err := mixed.Certificate.Composite()
+			if err != nil || child.Profile() != profile || child.SubjectPublicKey().Profile() != otherProfile ||
+				child.VerifySignature(issuerKey.PublicKey()) != nil {
+				t.Fatalf("mixed profiles were not bound to their proper roles: %v", err)
+			}
+			if _, err := apiv1.ParseCompositeRequest(otherDER, profile, limits); err == nil {
+				t.Fatal("CSR accepted under an incorrect subject algorithm")
 			}
 			renew.NewCSR = &otherCSR
 			if _, err := ca.RenewCompositeCertificate(renew); err == nil {

@@ -26,6 +26,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	caapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -130,50 +131,7 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 			DataSource: filepath.Join(dir, "ca.db"),
 		},
 	}
-	cfg.Init()
-	a, err := authority.New(cfg, authority.WithPassword(password))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := a.Shutdown(); err != nil {
-			t.Error(err)
-		}
-	})
-	identity, err := a.GetTLSCertificate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := a.GetDatabase().(nosql.DB)
-	store, err := acmeNoSQL.New(backend)
-	if err != nil {
-		t.Fatal(err)
-	}
-	role := []byte("test_acme_authority_role")
-	if err := backend.CreateTable(role); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.InitializeEmptyOrdersV3(t.Context(), acmeNoSQL.OrderV3Limits{}, role, []byte("role"), []byte("test")); err != nil {
-		t.Fatal(err)
-	}
-	base := authority.NewContext(t.Context(), a)
-	base = acme.NewContext(base, store, acme.NewClient(), acme.NewLinker("", "acme"), nil)
-	router := chi.NewRouter()
-	router.Route("/acme", func(r chi.Router) { acmeapi.Route(r) })
-	server := httptest.NewUnstartedServer(router)
-	server.Config.BaseContext = func(net.Listener) context.Context { return base }
-	server.TLS = &tls.Config{
-		Certificates: []tls.Certificate{*identity},
-		MinVersion:   tls.VersionTLS12,
-	}
-	server.StartTLS()
-	t.Cleanup(server.Close)
-	webroot := t.TempDir()
-	site := httptest.NewServer(http.FileServer(http.Dir(webroot)))
-	t.Cleanup(site.Close)
-	previous := acme.InsecurePortHTTP01
-	acme.InsecurePortHTTP01 = site.Listener.Addr().(*net.TCPAddr).Port
-	defer func() { acme.InsecurePortHTTP01 = previous }()
+	server, site, webroot := newSignedACMEServer(t, cfg, password)
 	folder := t.TempDir()
 	certPath, keyPath := filepath.Join(folder, "cert.pem"), filepath.Join(folder, "key.pem")
 	app := cli.NewApp()
@@ -277,4 +235,59 @@ func TestACMESLHRejectsIncompatibleOptions(t *testing.T) {
 	if err := writeSLHACMEOutput(path, []byte("second")); !errors.Is(err, os.ErrExist) {
 		t.Fatal("output was replaced")
 	}
+}
+
+// newSignedACMEServer exercises the real authority, ACME API, persistent
+// store and HTTP-01 challenge server, entirely over loopback.
+func newSignedACMEServer(t *testing.T, cfg *config.Config, password []byte, configure ...func(*httptest.Server)) (*httptest.Server, *httptest.Server, string) {
+	t.Helper()
+	cfg.Init()
+	a, err := authority.New(cfg, authority.WithPassword(password))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := a.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	identity, err := a.GetTLSCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := a.GetDatabase().(nosql.DB)
+	store, err := acmeNoSQL.New(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := []byte("test_acme_authority_role")
+	if err := backend.CreateTable(role); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InitializeEmptyOrdersV3(t.Context(), acmeNoSQL.OrderV3Limits{}, role, []byte("role"), []byte("test")); err != nil {
+		t.Fatal(err)
+	}
+	base := authority.NewContext(t.Context(), a)
+	base = acme.NewContext(base, store, acme.NewClient(), acme.NewLinker("", "acme"), nil)
+	router := chi.NewRouter()
+	caapi.Route(router)
+	router.Route("/acme", func(r chi.Router) { acmeapi.Route(r) })
+	server := httptest.NewUnstartedServer(router)
+	server.Config.BaseContext = func(net.Listener) context.Context { return base }
+	server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{*identity},
+		MinVersion:   tls.VersionTLS12,
+	}
+	for _, option := range configure {
+		option(server)
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	webroot := t.TempDir()
+	site := httptest.NewServer(http.FileServer(http.Dir(webroot)))
+	t.Cleanup(site.Close)
+	previous := acme.InsecurePortHTTP01
+	acme.InsecurePortHTTP01 = site.Listener.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() { acme.InsecurePortHTTP01 = previous })
+	return server, site, webroot
 }

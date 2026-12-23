@@ -43,7 +43,7 @@ func signCompositeIfSelected(w http.ResponseWriter, r *http.Request) bool {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, signer.MaxCompositeRequestBytes())
 	var body SignRequest
-	if err := readCompositeJSON(r.Body, &body); err != nil {
+	if err := readSignRequest(r.Body, &body, &body.CsrPEM); err != nil {
 		render.Error(w, r, errs.BadRequestErr(err, "error reading composite sign request"))
 		return true
 	}
@@ -126,7 +126,10 @@ func writeCompositeSignResponse(w http.ResponseWriter, r *http.Request, a Author
 }
 
 func parseCompositeSignCSR(der []byte, profile composite.Profile) (casapi.X509Request, error) {
-	return casapi.ParseCompositeRequest(der, profile, composite.DERLimits{
+	if !profile.Available() {
+		return casapi.X509Request{}, composite.ErrProfile
+	}
+	return casapi.ParseCompositeSubjectRequest(der, composite.DERLimits{
 		MaxBytes:    composite.MaxTransportChainDERBytes,
 		MaxDepth:    32,
 		MaxElements: 10000,

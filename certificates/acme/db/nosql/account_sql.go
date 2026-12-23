@@ -63,7 +63,9 @@ func (db *DB) rotateSQLAccount(ctx context.Context, accountID string,
 	if err != nil || currentID != oldID {
 		return acme.ErrAccountKeyChanged
 	}
-	current.Key = newKey
+	if err := current.rotateKey(newKey); err != nil {
+		return err
+	}
 	encoded, err := json.Marshal(&current)
 	if err != nil {
 		return err

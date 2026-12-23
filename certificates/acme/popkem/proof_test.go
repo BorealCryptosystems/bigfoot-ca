@@ -10,6 +10,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
@@ -28,7 +29,7 @@ func TestProofKnownAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(proof, want) {
-		t.Fatalf("unexpected ACME PoP proof: %x", proof)
+		t.Fatal("ACME PoP proof differs from the known answer")
 	}
 	verifier := sha256.Sum256(proof)
 	if !VerifyProof(verifier, want) {
@@ -37,11 +38,13 @@ func TestProofKnownAnswer(t *testing.T) {
 }
 
 func TestChallengeProofAllProfiles(t *testing.T) {
-	for _, profile := range []mlkem.Profile{
-		mlkem.MLKEM512,
-		mlkem.MLKEM768,
-		mlkem.MLKEM1024,
-	} {
+	profiles := []mlkem.Profile{mlkem.MLKEM512, mlkem.MLKEM768, mlkem.MLKEM1024}
+	for _, profile := range compositekem.Profiles() {
+		if profile.Available() {
+			profiles = append(profiles, mlkem.Profile(profile))
+		}
+	}
+	for _, profile := range profiles {
 		t.Run(string(profile), func(t *testing.T) {
 			privateKey, err := mlkem.Generate(profile)
 			if err != nil {
@@ -56,6 +59,12 @@ func TestChallengeProofAllProfiles(t *testing.T) {
 			challenge, err := NewChallenge(publicKey, rawOrder)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(challenge.Ciphertext) != profile.CiphertextSize() {
+				t.Fatal("unexpected challenge ciphertext length")
+			}
+			if result, err := ClientProof(privateKey, challenge.Ciphertext[:len(challenge.Ciphertext)-1], rawOrder); !errors.Is(err, ErrInput) || result != nil {
+				t.Fatal("truncated ciphertext did not fail closed")
 			}
 			proof, err := ClientProof(privateKey, challenge.Ciphertext, rawOrder)
 			if err != nil {
@@ -90,10 +99,19 @@ func TestChallengeProofAllProfiles(t *testing.T) {
 			}
 			defer otherKey.Destroy()
 			wrongKeyProof, err := ClientProof(otherKey, challenge.Ciphertext, rawOrder)
-			if err != nil {
-				t.Fatal(err)
-			}
 			defer clear(wrongKeyProof)
+			switch compositekem.Profile(profile) {
+			case compositekem.MLKEM768RSA2048, compositekem.MLKEM768RSA3072,
+				compositekem.MLKEM768RSA4096, compositekem.MLKEM1024RSA3072:
+				// RSA-OAEP rejects the wrong private key during decapsulation.
+				if !errors.Is(err, ErrInput) || wrongKeyProof != nil {
+					t.Fatal("wrong RSA private key did not fail closed")
+				}
+			default:
+				if err != nil || len(wrongKeyProof) != proofSize {
+					t.Fatal("expected a nonmatching proof from the unrelated key")
+				}
+			}
 			if VerifyProof(challenge.Verifier, wrongKeyProof) {
 				t.Fatal("different ML-KEM key accepted")
 			}

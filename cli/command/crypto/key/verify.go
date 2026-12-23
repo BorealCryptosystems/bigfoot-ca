@@ -14,6 +14,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
@@ -116,6 +117,7 @@ func verifyAction(ctx *cli.Context) error {
 		return err
 	}
 
+	defer destroyLocal(key)
 	printAndReturn := func(b bool) error {
 		if b {
 			fmt.Println(b)
@@ -126,6 +128,11 @@ func verifyAction(ctx *cli.Context) error {
 
 	var digest []byte
 	switch k := key.(type) {
+	case *composite.PublicKey:
+		if ctx.IsSet("alg") || ctx.IsSet("pss") {
+			return errors.New("composite signatures fix both algorithms")
+		}
+		return printAndReturn(composite.Verify(k, b, sig, nil) == nil)
 	case *ecdsa.PublicKey:
 		switch k.Curve {
 		case elliptic.P224():

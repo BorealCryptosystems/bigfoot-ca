@@ -17,8 +17,8 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 )
@@ -70,7 +70,7 @@ For an RSA key, the resulting signature is either a PKCS #1 v1.5 or PSS
 signature. For an (EC)DSA key, it is a DER-serialized, ASN.1 signature
 structure.
 ML-DSA keys, including imported expanded-only keys, sign the unhashed
-message. The output is base64 unless --raw is set.
+message. RFC 10073 signs both components over the complete message with an empty context. KEM keys cannot sign. The output is base64 unless --raw is set.
 
 ## POSITIONAL ARGUMENTS
 
@@ -150,11 +150,27 @@ func signAction(ctx *cli.Context) error {
 		return errs.FileError(err, input)
 	}
 
-	key, err := pemutil.Read(keyFile)
+	rawKey, err := utils.ReadFile(keyFile)
+	if err != nil {
+		return err
+	}
+	defer clear(rawKey)
+	key, err := parseLocalPEM(ctx, keyFile, rawKey, false)
 	if err != nil {
 		return err
 	}
 
+	defer destroyLocal(key)
+	if k, ok := key.(*localkey.Signer); ok {
+		if ctx.IsSet("alg") || ctx.IsSet("pss") {
+			return errors.New("composite signatures fix both algorithms")
+		}
+		sig, err := k.Sign(b, nil)
+		if err != nil {
+			return err
+		}
+		return writeSignature(ctx, sig)
+	}
 	signer, ok := key.(crypto.Signer)
 	if !ok {
 		return errors.Errorf("key %s is not a signer", keyFile)
@@ -195,13 +211,16 @@ func signAction(ctx *cli.Context) error {
 		return errors.Wrap(err, "error signing message")
 	}
 
-	if ctx.Bool("raw") {
-		os.Stdout.Write(sig)
-	} else {
-		fmt.Println(base64.StdEncoding.EncodeToString(sig))
-	}
+	return writeSignature(ctx, sig)
+}
 
-	return nil
+func writeSignature(ctx *cli.Context, sig []byte) error {
+	if ctx.Bool("raw") {
+		_, err := os.Stdout.Write(sig)
+		return err
+	}
+	_, err := fmt.Println(base64.StdEncoding.EncodeToString(sig))
+	return err
 }
 
 func hash(h crypto.Hash, data []byte) []byte {

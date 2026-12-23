@@ -6,10 +6,9 @@ package ca
 import "github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 
 func certificateKEMProfile(name string) (mlkem.Profile, bool) {
-	switch mlkem.Profile(name) {
-	case mlkem.MLKEM512, mlkem.MLKEM768, mlkem.MLKEM1024:
-		return mlkem.Profile(name), true
-	default:
-		return "", false
+	p := mlkem.Profile(name)
+	if p.Available() || p.IsComposite() {
+		return p, true
 	}
+	return "", false
 }

@@ -14,6 +14,7 @@ import (
 
 // dbAccount represents an ACME account.
 type dbAccount struct {
+	KeyGeneration   uint64           `json:"keyGeneration,omitempty"`
 	ID              string           `json:"id"`
 	Key             *jose.JSONWebKey `json:"key"`
 	Contact         []string         `json:"contact,omitempty"`
@@ -23,6 +24,15 @@ type dbAccount struct {
 	ProvisionerName string           `json:"provisionerName"`
 	CreatedAt       time.Time        `json:"createdAt"`
 	DeactivatedAt   time.Time        `json:"deactivatedAt"`
+}
+
+func (dba *dbAccount) rotateKey(key *jose.JSONWebKey) error {
+	if dba.KeyGeneration == ^uint64(0) {
+		return errors.New("ACME account key generation is exhausted")
+	}
+	dba.Key = key
+	dba.KeyGeneration++
+	return nil
 }
 
 func (dba *dbAccount) clone() *dbAccount {
@@ -73,6 +83,7 @@ func (db *DB) GetAccount(ctx context.Context, id string) (*acme.Account, error) 
 	}
 
 	return &acme.Account{
+		KeyGeneration:   dbacc.KeyGeneration,
 		Status:          dbacc.Status,
 		Contact:         dbacc.Contact,
 		Key:             dbacc.Key,
@@ -166,7 +177,9 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 	}
 
 	nu := old.clone()
-	nu.Key = newKey
+	if err := nu.rotateKey(newKey); err != nil {
+		return err
+	}
 	encoded, err := json.Marshal(nu)
 	if err != nil {
 		return errors.Wrap(err, "error marshaling account for key change")

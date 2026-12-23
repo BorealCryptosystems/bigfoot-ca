@@ -96,9 +96,8 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		order.Status != acme.StatusProcessing ||
 		!bytes.Equal(cert.Leaf.RawSubjectPublicKeyInfo,
 			order.PoP.SubjectSPKI) || cert.Leaf.IsCA ||
-		cert.Leaf.KeyUsage != 0 &&
-			cert.Leaf.KeyUsage != x509.KeyUsageKeyEncipherment ||
-		cert.Leaf.CheckSignatureFrom(cert.Intermediates[0]) != nil ||
+		cert.Leaf.KeyUsage != x509.KeyUsageKeyEncipherment ||
+		composite.CheckKEMIssuer(cert.Leaf, cert.Intermediates[0]) != nil ||
 		!popRecoveryIdentityMatches(order, cert.Leaf) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP certificate is no longer authorized")
@@ -108,12 +107,13 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		return nil, acme.NewErrorISE("PoP certificate subject key changed")
 	}
 	trace, err := db.readPoPTrace(orderID)
-	if err != nil || trace.Phase != popTraceStored ||
+	if err != nil || !trace.Request.matches(order) || trace.Phase != popTraceStored ||
 		!trace.Engaged || trace.StoredAt.IsZero() ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		(!recovery && trace.FinalizerID != token) ||
 		trace.Serial != cert.Leaf.SerialNumber.String() ||
+		trace.Decision.IssuerFingerprint != sha256.Sum256(cert.Intermediates[0].Raw) ||
 		trace.DERHash != sha256.Sum256(encodedDER) {
 		return nil, acme.NewErrorISE("PoP signed trace does not match certificate")
 	}
@@ -134,6 +134,20 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 			return nil, acme.NewErrorISE("PoP certificate serial already exists")
 		}
 		return nil, err
+	}
+	now, err := db.orderNow(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !now.Before(order.ExpiresAt) {
+		if err := db.reconcilePoPSlot(ctx, slot, now, false); err != nil {
+			return nil, err
+		}
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType, "PoP order expired before publication")
+	}
+	ready, err := db.poPAuthorizationsReady(ctx, order, nil)
+	if err != nil || !ready {
+		return nil, acme.NewError(acme.ErrorOrderNotReadyType, "PoP authorization unavailable before publication")
 	}
 	cert.ID = "pop-" + orderID
 	if _, err := db.getPoPBounded(certTable, []byte(cert.ID), 1); !nosql.IsErrNotFound(err) {
@@ -164,8 +178,14 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		Intermediates: intermediatePEM,
 	}
 	tx := new(database.Tx)
+	tx.Cmp(certTable, []byte(cert.ID), nil)
+	tx.Cmp(certBySerialTable, []byte(trace.Serial), nil)
+	if err := db.fencePoPRevision(tx, trace); err != nil {
+		return nil, err
+	}
 	if db.sqlShared {
 		tx.Cmp(accountTable, []byte(accountID), accountRaw)
+		tx.AssertBeforeServerTime(order.ExpiresAt)
 	}
 	for _, record := range []struct {
 		table []byte
@@ -186,6 +206,9 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	}
 	if err := db.putPoPOrderTransitionTxWithContext(ctx, tx,
 		next, cert); err != nil {
+		return nil, err
+	}
+	if err := trace.compareSerial(tx); err != nil {
 		return nil, err
 	}
 	tx.Del(popActiveTable, popSlotKey(slot))

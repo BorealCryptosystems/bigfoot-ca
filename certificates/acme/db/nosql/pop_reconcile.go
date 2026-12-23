@@ -223,12 +223,9 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 		if nosql.IsErrNotFound(traceErr) {
 			return acme.NewErrorISE("ACME PoP processing order has no issuance trace")
 		}
-		if traceErr != nil || trace.AccountID != order.AccountID ||
+		if traceErr != nil || !trace.Request.matches(order) || trace.AccountID != order.AccountID ||
 			trace.ProvisionerID != order.ProvisionerID || trace.Slot != slot {
 			return acme.NewErrorISE("ACME PoP processing trace is corrupt")
-		}
-		if db.poPFinalizerOwns(order.ID, trace.FinalizerID) {
-			return nil
 		}
 		if trace.Phase == popTraceEngaged ||
 			trace.Phase == popTraceSigned ||
@@ -255,14 +252,23 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 		if trace.Phase != popTraceReserved {
 			return acme.NewErrorISE("ACME PoP trace phase is invalid")
 		}
-		// No authority storage can precede a signed trace in v2. An
-		// abandoned reserved-only order can therefore be invalidated.
+		// The old owner loses its claim atomically on expiration. SQL
+		// owners on other processes are not observable through this handle.
+		var guard *poPTimeGuard
+		if account.Status == acme.StatusValid && accountMatchesPoPProvisioner(account, order.ProvisionerID, order.PoP) {
+			if now.Before(order.ExpiresAt) && (db.poPFinalizerOwns(order.ID, trace.FinalizerID) || db.sqlShared) {
+				return nil
+			}
+			if db.sqlShared {
+				guard = &poPTimeGuard{deadline: order.ExpiresAt}
+			}
+		}
 		nextOrder := order.clone()
 		nextOrder.Status = acme.StatusInvalid
 		nextOrder.Error = acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP finalizer ended before recording a signed certificate")
-		return db.commitPoPTransitionWithExtra(slot, nil, nil,
-			nextOrder, nil, true, order.ID)
+		return db.commitPoPTransitionWithGuard(slot, nil, nil,
+			nextOrder, nil, true, order.ID, guard)
 	}
 	terminal := order.Status == acme.StatusValid ||
 		order.Status == acme.StatusInvalid

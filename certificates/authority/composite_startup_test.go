@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -27,11 +31,10 @@ func TestCompositeAuthorityStartupFromConfiguration(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite authority requires Go 1.27")
 	}
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			continue
+		}
 		name, _ := profile.Name()
 		t.Run(name, func(t *testing.T) {
 			folder := t.TempDir()
@@ -126,10 +129,10 @@ func TestCompositeAuthorityStartupFromConfiguration(t *testing.T) {
 			cfg := &config.Config{
 				Root:             []string{issuerCertPath},
 				IntermediateCert: issuerCertPath, IntermediateKey: issuerKeyPath,
-				Address:       "127.0.0.1:0",
-				ACMEAddress:   "127.0.0.1:0",
-				ACMEPublicURL: "https://ca.example.invalid:8443",
-				DNSNames:      []string{"ca.example.invalid"},
+				Address:         "127.0.0.1:0",
+				ACMEAddress:     "127.0.0.1:0",
+				ACMEPublicURL:   "https://ca.example.invalid:8443",
+				DNSNames:        []string{"ca.example.invalid"},
 				Password:        password,
 				AuthorityConfig: &config.AuthConfig{X509Profile: name},
 				ServiceTLS: &config.ServiceTLSConfig{
@@ -150,7 +153,11 @@ func TestCompositeAuthorityStartupFromConfiguration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("composite authority startup: %v", err)
 			}
-			t.Cleanup(func() { _ = a.Shutdown() })
+			t.Cleanup(func() {
+				if a != nil {
+					_ = a.Shutdown()
+				}
+			})
 			if got, ok := a.CompositeX509Profile(); !ok || got != name {
 				t.Fatalf("active profile: %q, %v", got, ok)
 			}
@@ -158,6 +165,110 @@ func TestCompositeAuthorityStartupFromConfiguration(t *testing.T) {
 			if err != nil || identity.Leaf.PublicKeyAlgorithm != x509.Ed25519 ||
 				bytes.Equal(identity.Leaf.Raw, rootDER) {
 				t.Fatalf("service TLS identity was not separate: %v", err)
+			}
+			parent, err := composite.ParseCertificate(rootDER, issuerDERLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject, err := composite.Generate(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub, err := subject.PublicKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			template := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "outgoing.example"},
+				CRLDistributionPoints: []string{"https://ca.example.invalid/crl"},
+				DNSNames:              []string{"outgoing.example"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
+			der, err := issuerKey.CreateCertificateFromIssuer(template, parent, pub, issuerDERLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf, err := composite.ParseCertificate(der, issuerDERLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial := a.db.(*db.DB)
+			if err := initial.StoreCompositeCertificateChain(nil, leaf); err != nil {
+				t.Fatal(err)
+			}
+			if err := initial.StoreCompositeCertificateChain(nil, leaf); err == nil {
+				t.Fatal("serial reused")
+			}
+			loaded.CRL = &config.CRLConfig{Enabled: true, GenerateOnRevoke: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}, IDPurl: "https://ca.example.invalid/crl"}
+			if err := a.GenerateCertificateRevocationList(); err != nil {
+				t.Fatal(err)
+			}
+			first, err := initial.GetCRL()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			a = nil
+			loaded.AuthorityConfig.RevocationOnlyIssuerSHA256 = strings.Repeat("a", 64)
+			if invalid, err := New(loaded); err == nil {
+				_ = invalid.Shutdown()
+				t.Fatal("wrong retirement identity accepted")
+			}
+			digest := sha256.Sum256(rootDER)
+			loaded.AuthorityConfig.RevocationOnlyIssuerSHA256 = hex.EncodeToString(digest[:])
+			loaded.CRL.IDPurl = "https://wrong.example/crl"
+			if invalid, err := New(loaded); err == nil {
+				_ = invalid.Shutdown()
+				t.Fatal("foreign CRL location accepted")
+			}
+			loaded.CRL.IDPurl = "https://ca.example.invalid/crl"
+			a, err = New(loaded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signer := a.x509CAService.(*softcas.SoftCAS).CompositeSigner
+			if _, ok := signer.(composite.CompositeCertificateSigner); ok {
+				t.Fatal("retired key exposed for raw signing")
+			}
+			if _, err := signer.CreateCertificateFromIssuer(template, parent, pub, issuerDERLimits); err == nil {
+				t.Fatal("retired key issued a certificate")
+			}
+			if _, err := a.RenewCompositeWithToken(t.Context(), "", nil); err == nil {
+				t.Fatal("retired authority renewed certificate")
+			}
+			if err := a.Revoke(t.Context(), &RevokeOptions{Serial: "4", ACME: true, PassiveOnly: true}); err == nil {
+				t.Fatal("foreign serial accepted")
+			}
+			target, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Revoke(t.Context(), &RevokeOptions{Serial: "3", Crt: target, ACME: true, PassiveOnly: true}); err != nil {
+				t.Fatal(err)
+			}
+			retiredStore := a.db.(*db.DB)
+			current, err := retiredStore.GetCRL()
+			if err != nil || current.Number <= first.Number {
+				t.Fatalf("missing CRL progression: %v", err)
+			}
+			list, err := composite.ParseRevocationList(current.DER, issuerDERLimits)
+			if err != nil || list.VerifySignature(parent.SubjectPublicKey()) != nil {
+				t.Fatal("retired CRL signature invalid")
+			}
+			meta, err := list.Metadata()
+			if err != nil || len(meta.RevokedCertificateEntries) != 1 || meta.RevokedCertificateEntries[0].SerialNumber.Cmp(template.SerialNumber) != 0 || !meta.NextUpdate.After(time.Now()) {
+				t.Fatalf("wrong revocation or validity: %v", err)
+			}
+			if err := retiredStore.StoreCRL(first); err == nil {
+				t.Fatal("stale CRL replaced a newer CRL")
+			}
+			if err := a.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			a = nil
+			loaded.AuthorityConfig.RevocationOnlyIssuerSHA256 = ""
+			if active, err := New(loaded); err == nil {
+				_ = active.Shutdown()
+				t.Fatal("removing the pin reactivated the retired issuer")
 			}
 		})
 	}

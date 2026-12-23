@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
@@ -16,20 +17,28 @@ import (
 // records. The PoP identifier itself counts toward this limit.
 const MaxPoPIdentifiers = 128
 
-// PoPOrderBinding fixes the exact RFC 9935 subject key and the newOrder
+// PoPOrderBinding fixes the exact KEM subject key and the newOrder
 // payload for one ACME PoP issuance. Neither value is an authorization on
 // its own: the account, challenge, and identifier authorizations are required.
 type PoPOrderBinding struct {
-	SubjectSPKI     []byte            `json:"subjectSPKI"`
-	Profile         mlkem.Profile     `json:"profile"`
-	ProvisionerName string            `json:"provisionerName"`
-	OrderPayload    [sha256.Size]byte `json:"orderPayload"`
+	AccountKeyID         string            `json:"accountKeyID"`
+	AccountKeyGeneration uint64            `json:"accountKeyGeneration"`
+	SubjectSPKI          []byte            `json:"subjectSPKI"`
+	Profile              mlkem.Profile     `json:"profile"`
+	ProvisionerName      string            `json:"provisionerName"`
+	OrderPayload         [sha256.Size]byte `json:"orderPayload"`
 }
 
 // Valid verifies that the stored profile agrees with the exact SPKI.
 func (b *PoPOrderBinding) Valid() bool {
 	if b == nil || b.OrderPayload == [sha256.Size]byte{} ||
 		b.ProvisionerName == "" {
+		return false
+	}
+	if len(b.AccountKeyID) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return false
+	}
+	if fingerprint, err := base64.RawURLEncoding.Strict().DecodeString(b.AccountKeyID); err != nil || len(fingerprint) != sha256.Size {
 		return false
 	}
 	key, err := mlkem.ParseSPKI(b.SubjectSPKI)
@@ -42,7 +51,7 @@ func (b *PoPOrderBinding) Valid() bool {
 type PoPOrderStore interface {
 	CreatePoPOrder(ctx context.Context, order *Order,
 		authorizations []*Authorization, verifier [sha256.Size]byte) error
-	VerifyPoPChallenge(ctx context.Context, accountID, authorizationID,
+	VerifyPoPChallenge(ctx context.Context, authenticated *Account, authorizationID,
 		challengeID string, proof []byte) (*Challenge, error)
 	BeginPoPFinalizer(ctx context.Context, orderID string) (string, error)
 	EndPoPFinalizer(orderID, token string)

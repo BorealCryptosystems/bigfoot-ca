@@ -1,0 +1,272 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ca
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/smallstep/linkedca"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+)
+
+func TestProfileAdminLifecycleIntegration(t *testing.T) {
+	cli, server := os.Getenv("BIGFOOT_CLI_BIN"), os.Getenv("BIGFOOT_CA_BIN")
+	if cli == "" || server == "" {
+		t.Skip("set BIGFOOT_CLI_BIN and BIGFOOT_CA_BIN for the integration test")
+	}
+	check := func(stage string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", stage, err)
+		}
+	}
+	reserve := func() net.Listener {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		check("reserve listener", err)
+		return l
+	}
+	l1, l2 := reserve(), reserve()
+	addr, acmeAddr := l1.Addr().String(), l2.Addr().String()
+	check("release listener", l1.Close())
+	check("release ACME listener", l2.Close())
+	home := t.TempDir()
+	t.Setenv("BIGFOOTPATH", home)
+	root := filepath.Join(home, "certs", "root_ca.crt")
+	configFile := filepath.Join(home, "config", "ca.json")
+	pw := filepath.Join(home, "password")
+	check("create password", os.WriteFile(pw, []byte(rand.Text()), 0600))
+	run := func(stage string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), cli, args...)
+		check(stage, cmd.Run())
+	}
+	run("initialize", "ca", "init", "--deployment-type=standalone", "--name=profile-test",
+		"--dns=127.0.0.1", "--address="+addr, "--acme-address="+acmeAddr,
+		"--acme-public-url=https://"+acmeAddr, "--provisioner=baseline",
+		"--password-file="+pw, "--provisioner-password-file="+pw, "--acme")
+	cfg, err := config.LoadConfiguration(configFile)
+	check("load configuration", err)
+	cfg.AuthorityConfig.EnableAdmin = true
+	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
+	cfg.ACMEPoP = &config.ACMEPoPConfig{
+		MaxActiveOrders: 8, MaxActivePerAccount: 2, MaxStoredOrderBytes: 65536,
+		SweepBatchSize: 2, SweepIntervalSeconds: 60,
+	}
+	check("select KEM storage", cfg.Save(configFile))
+	roots, err := pemutil.ReadCertificateBundle(root)
+	check("read root", err)
+	pool := x509.NewCertPool()
+	pool.AddCert(roots[0])
+	hc := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+	}
+	defer hc.CloseIdleConnections()
+	url := "https://" + addr
+	start := func(initialize bool) func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		args := []string{configFile, "--password-file=" + pw}
+		if initialize {
+			args = append(args, "--initialize-kem-store")
+		}
+		cmd := exec.CommandContext(ctx, server, args...)
+		if err := cmd.Start(); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		stop := func() { cancel(); <-done; hc.CloseIdleConnections() }
+		// Same supervision window as TestAdminRemoteManagementIntegration.
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case err := <-done:
+				cancel()
+				t.Fatalf("server exited during startup: %v", err)
+			default:
+			}
+			res, err := hc.Get(url + "/health")
+			if err == nil {
+				check("health", res.Body.Close())
+				if res.StatusCode == http.StatusOK {
+					return stop
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		stop()
+		t.Fatal("server readiness deadline")
+		return nil
+	}
+	stop := start(true)
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+	for _, test := range []struct {
+		command string
+		pem     bool
+	}{
+		{command: "roots"},
+		{command: "roots", pem: true},
+		{command: "federation"},
+	} {
+		out := filepath.Join(t.TempDir(), "roots.pem")
+		args := []string{"ca", test.command, "--ca-url=" + url, "--root=" + root}
+		if test.pem {
+			args = append(args, "--pem")
+		}
+		run(test.command, append(args, out)...)
+		downloaded, err := pemutil.ReadCertificateBundle(out)
+		check("read downloaded roots", err)
+		if len(roots) == 0 || len(downloaded) != len(roots) {
+			t.Fatalf("%s root count mismatch", test.command)
+		}
+		for i := range downloaded {
+			if !bytes.Equal(downloaded[i].Raw, roots[i].Raw) {
+				t.Fatalf("%s returned a different root", test.command)
+			}
+		}
+	}
+	jsonPath := filepath.Join(home, "issuer-from-json.pem")
+	pemPath := filepath.Join(home, "issuer-from-pem.pem")
+	run("issuer JSON", "ca", "intermediates", "--ca-url="+url, "--root="+root, "--ca-root="+root, jsonPath)
+	run("issuer PEM", "ca", "intermediates", "--ca-url="+url, "--root="+root, "--ca-root="+root, "--pem", pemPath)
+	jsonBundle, err := os.ReadFile(jsonPath)
+	check("read JSON issuer", err)
+	pemBundle, err := os.ReadFile(pemPath)
+	check("read PEM issuer", err)
+	for _, invalid := range []struct {
+		wire string
+		pem  bool
+	}{
+		{wire: `{"crts":[]}`},
+		{wire: `{"crts":[],"crts":[]}`},
+		{wire: `{"crts":[` + strconv.Quote(string(pemBundle)) + `],"other":[]}`},
+		{wire: string(pemBundle) + string(pemBundle), pem: true},
+		{wire: "prefix" + string(pemBundle), pem: true},
+		{wire: string(pemBundle) + "suffix", pem: true},
+	} {
+		if _, err := parseCABundle([]byte(invalid.wire), invalid.pem); err == nil {
+			t.Fatal("accepted an ambiguous CA bundle")
+		}
+	}
+	if !bytes.Equal(jsonBundle, pemBundle) {
+		t.Fatal("issuer endpoints returned different certificates")
+	}
+	active, err := pemutil.ReadCertificateBundle(cfg.IntermediateCert)
+	check("read active issuer", err)
+	received, err := pemutil.ReadCertificateBundle(jsonPath)
+	check("parse downloaded issuer", err)
+	if len(received) == 0 || len(received) != len(active) {
+		t.Fatal("issuer count mismatch")
+	}
+	for i := range received {
+		if !received[i].Equal(active[i]) {
+			t.Fatal("downloaded issuer differs from configured certificate")
+		}
+	}
+	crt, key := filepath.Join(home, "admin.crt"), filepath.Join(home, "admin.key")
+	run("issue administrator certificate", "ca", "certificate", "bigfoot", crt, key,
+		"--ca-url="+url, "--root="+root, "--issuer=baseline", "--provisioner-password-file="+pw, "--password-file="+pw)
+	chain, err := pemutil.ReadCertificateBundle(crt)
+	check("admin chain", err)
+	k, err := pemutil.Read(key, pemutil.WithPasswordFile(pw))
+	check("admin key", err)
+	client, err := NewAdminClient(url, WithRootFile(root), WithAdminX5C(chain, k, pw))
+	check("admin client", err)
+	command := func(action string, args ...string) {
+		t.Helper()
+		argv := []string{"ca", "provisioner", action, "--ca-url=" + url, "--root=" + root,
+			"--admin-cert=" + crt, "--admin-key=" + key, "--admin-password-file=" + pw}
+		run(action, append(argv, args...)...)
+	}
+	policy := filepath.Join(home, "policy.json")
+	const body = `{"kemEnrollment":{"allowedMethods":["acme-pop-01"],"defaultMethod":"acme-pop-01","requireCryptographicProof":true},"kemPolicy":{"allowedProfiles":["ML-KEM-768"]}}`
+	check("policy file", os.WriteFile(policy, []byte(body), 0600))
+	const name = "proof"
+	command("add", "--type=ACME", "--kem-policy="+policy, name)
+	command("list", "--admin")
+	selected := WithProvisionerName(name)
+	read := func(profile string) *linkedca.Provisioner {
+		t.Helper()
+		p, err := client.GetProvisioner(selected)
+		check("read provisioner", err)
+		ac := p.GetDetails().GetACME()
+		names := ac.GetKemPolicy().GetAllowedProfiles()
+		if ac.GetKemRevision() == "" || len(names) != 1 || names[0] != profile || !ac.GetKemEnrollment().GetRequireCryptographicProof() {
+			t.Fatal("administrative read lost the configured policy")
+		}
+		return p
+	}
+	old := read("ML-KEM-768")
+	lost := proto.Clone(old).(*linkedca.Provisioner)
+	lost.Details.GetACME().KemPolicy = nil
+	lost.Details.GetACME().KemEnrollment = nil
+	if err := client.UpdateProvisioner(name, lost); err == nil {
+		t.Fatal("field loss was accepted")
+	}
+	check("new policy file", os.WriteFile(policy, []byte(strings.ReplaceAll(body, "768", "1024")), 0600))
+	command("update", "--kem-policy="+policy, name)
+	current := read("ML-KEM-1024")
+	if old.Details.GetACME().KemRevision == current.Details.GetACME().KemRevision {
+		t.Fatal("unchanged revision")
+	}
+	if err := client.UpdateProvisioner(name, old); err == nil {
+		t.Fatal("stale write accepted")
+	}
+	if err := client.RemoveProvisioner(selected, WithProvisionerRevision(old.Details.GetACME().KemRevision)); err == nil {
+		t.Fatal("stale deletion accepted")
+	}
+	if err := client.RemoveProvisioner(selected); err == nil {
+		t.Fatal("unconditional deletion accepted")
+	}
+	current.Details.GetACME().ForceCn = true
+	check("authenticated conditional update", client.UpdateProvisioner(name, current))
+	stop()
+	stop = nil
+	stop = start(false)
+	reloaded := read("ML-KEM-1024")
+	if !proto.Equal(reloaded.Details, current.Details) {
+		t.Fatal("restart lost policy or revision")
+	}
+	command("update", "--disable-kem", name)
+	disabled, err := client.GetProvisioner(selected)
+	check("disabled record", err)
+	if ac := disabled.GetDetails().GetACME(); ac.GetKemRevision() == "" || ac.GetKemPolicy() != nil || ac.GetKemEnrollment() != nil || ac.GetDisableKem() {
+		t.Fatal("disable was not durable")
+	}
+	command("remove", name)
+	if _, err := client.GetProvisioner(selected); err == nil {
+		t.Fatal("removed provisioner still returned")
+	}
+	if res, err := hc.Get(url + "/admin/provisioners/baseline"); err != nil {
+		t.Fatal(err)
+	} else {
+		check("unsigned read", res.Body.Close())
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatal("unsigned access status " + strconv.Itoa(res.StatusCode))
+		}
+	}
+}

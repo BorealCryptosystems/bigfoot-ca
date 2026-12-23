@@ -8,11 +8,14 @@ import (
 	"context"
 	"crypto/x509"
 	"net/http"
+	"slices"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
@@ -51,6 +54,9 @@ func (a *Authority) signKEM(ctx context.Context,
 		reserve == nil || beforeStore == nil ||
 		a.x509CAService == nil {
 		return nil, nil, errs.BadRequest("invalid ML-KEM signing context")
+	}
+	if a.retiredIssuer != nil {
+		return nil, nil, errs.Forbidden("issuer retired")
 	}
 	if !a.KEMPoPRecoveryAvailable() {
 		return nil, nil, errs.InternalServer(
@@ -167,10 +173,25 @@ func (a *Authority) signKEM(ctx context.Context,
 		return nil, prov, errs.ForbiddenErr(err,
 			"ML-KEM template changes authorized identity")
 	}
-	if leaf.IsCA || leaf.KeyUsage != 0 &&
+	if leaf.IsCA ||
 		leaf.KeyUsage != x509.KeyUsageKeyEncipherment {
 		return nil, prov, errs.Forbidden(
 			"RFC 9935 ML-KEM leaf requires only keyEncipherment")
+	}
+	var distributionPoint string
+	if a.config.CRL.IsEnabled() {
+		distributionPoint = a.config.CRL.IDPurl
+		if distributionPoint == "" {
+			distributionPoint = a.config.Audience("/1.0/crl")[0]
+		}
+		for _, extension := range leaf.ExtraExtensions {
+			if extension.Id.Equal([]int{2, 5, 29, 31}) {
+				return nil, prov, errs.Forbidden("KEM template overrides CRL distribution")
+			}
+		}
+		if !slices.Contains(leaf.CRLDistributionPoints, distributionPoint) {
+			leaf.CRLDistributionPoints = append(leaf.CRLDistributionPoints, distributionPoint)
+		}
 	}
 	if err := a.isAllowedToSignX509Certificate(leaf); err != nil {
 		return nil, prov, errs.ForbiddenErr(err,
@@ -181,14 +202,27 @@ func (a *Authority) signKEM(ctx context.Context,
 		return nil, prov, errs.ForbiddenErr(err,
 			"error authorizing ML-KEM certificate")
 	}
-	if err := reserve(ctx); err != nil {
+	selected, ok := prov.(*provisioner.ACME)
+	if !ok || !selected.AllowsPoPProfile(string(subject.Profile())) ||
+		selected.ValidateKEMPolicy(capability.IsComposite(profile)) != nil {
+		return nil, prov, errs.Forbidden("KEM subject is unavailable for this provisioner")
+	}
+	current, err := a.LoadProvisionerByID(selected.GetID())
+	if err != nil || current != selected {
+		return nil, prov, errs.Forbidden("KEM provisioner changed before signing")
+	}
+	decision, err := a.bindKEMDecision(selected, leaf, spki)
+	if err != nil {
+		return nil, prov, errs.ForbiddenErr(err, "cannot bind KEM issuance")
+	}
+	if err := reserve(casapi.WithKEMIssuanceDecision(ctx, decision)); err != nil {
 		return nil, prov, errs.ForbiddenErr(err,
 			"ML-KEM PoP order reservation failed")
 	}
 	lifetime := leaf.NotAfter.Sub(leaf.NotBefore.Add(signOpts.Backdate))
 	response, err := service.CreateKEMCertificate(
 		&casapi.CreateKEMCertificateRequest{
-			Template: leaf, Subject: subject,
+			Template: leaf, Subject: subject, Decision: &decision,
 			Lifetime: lifetime, Backdate: signOpts.Backdate,
 			Provisioner: pInfo,
 			Limits: composite.DERLimits{
@@ -206,10 +240,10 @@ func (a *Authority) signKEM(ctx context.Context,
 	}
 	issuedDER := response.Certificate.RawDER()
 	issued, err := x509.ParseCertificate(issuedDER)
-	if err != nil || issued.IsCA ||
+	if err != nil || issued.IsCA || issued.SerialNumber == nil || issued.SerialNumber.String() != decision.Serial ||
 		!bytes.Equal(issued.RawSubjectPublicKeyInfo, spki) ||
-		issued.KeyUsage != 0 &&
-			issued.KeyUsage != x509.KeyUsageKeyEncipherment {
+		issued.KeyUsage != x509.KeyUsageKeyEncipherment ||
+		distributionPoint != "" && !slices.Contains(issued.CRLDistributionPoints, distributionPoint) {
 		return nil, prov, errs.InternalServer("signed ML-KEM certificate is invalid")
 	}
 	if err := validateKEMOrderIdentity(template, issued); err != nil {
@@ -225,7 +259,7 @@ func (a *Authority) signKEM(ctx context.Context,
 		}
 		chain = append(chain, certificate)
 	}
-	if err := issued.CheckSignatureFrom(chain[1]); err != nil {
+	if err := composite.VerifyKEMChain(chain, a.GetRootCertificates(), time.Now()); err != nil {
 		return nil, prov, errs.InternalServerErr(err,
 			errs.WithMessage("ML-KEM issuer signature is invalid"))
 	}

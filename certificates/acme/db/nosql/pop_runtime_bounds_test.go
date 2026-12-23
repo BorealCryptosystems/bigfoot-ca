@@ -55,7 +55,9 @@ func TestPoPRuntimeReadsRejectOversizedRecords(t *testing.T) {
 func TestPoPRuntimeReadsAvoidUnboundedGet(t *testing.T) {
 	db := newEABAccountTestDB(t)
 	trace, err := json.Marshal(popTrace{
-		Version: 3, Phase: popTraceReserved, OrderID: "order",
+		Request:  testPoPRequest(),
+		Decision: testPoPDecision(),
+		Version:  3, Phase: popTraceReserved, OrderID: "order",
 		AccountID: "account", ProvisionerID: "provisioner",
 		FinalizerID: "finalizer", UpdatedAt: time.Now().UTC(),
 	})
@@ -131,12 +133,14 @@ func TestSQLProcessingPoPOrderSkipsClassicIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	accountPublic := newPoPAccountKey(t)
 	order := dbOrder{
 		ID: "pop-order", AccountID: "account", ProvisionerID: "provisioner",
 		Status: acme.StatusProcessing, CreatedAt: time.Now().UTC(),
 		ExpiresAt: time.Now().UTC().Add(time.Hour),
 		PoP: &acme.PoPOrderBinding{
-			SubjectSPKI: spki, Profile: mlkem.MLKEM512,
+			AccountKeyID: poPKeyID(t, accountPublic),
+			SubjectSPKI:  spki, Profile: mlkem.MLKEM512,
 			ProvisionerName: "provisioner",
 			OrderPayload:    sha256.Sum256([]byte("payload")),
 		},

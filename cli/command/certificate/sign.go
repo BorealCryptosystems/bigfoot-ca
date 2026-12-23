@@ -16,6 +16,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
@@ -58,6 +59,11 @@ func signCommand() cli.Command {
 [**--bundle**]`,
 		Description: `**bigfoot certificate sign** generates a signed
 certificate from a certificate signing request (CSR).
+
+For RFC 10073, supply a signed composite CSR, one trusted composite issuer
+certificate, its encrypted local PKCS#8 file and **--password-file**.
+Use **leaf** or **intermediate-ca**. Offline signing does not register
+issuance with the online CA and cannot apply provisioner policies.
 
 ## POSITIONAL ARGUMENTS
 
@@ -247,9 +253,20 @@ func signAction(ctx *cli.Context) error {
 	kms := ctx.String("kms")
 
 	// Parse certificate request
-	csr, err := pemutil.ReadCertificateRequest(csrFile)
+	maxBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
 		return err
+	}
+	input, err := readCertificateInput(csrFile, maxBytes)
+	if err != nil {
+		return err
+	}
+	csr, err := pemutil.ParseCertificateRequest(input)
+	if err != nil {
+		return err
+	}
+	if _, selected, _ := compositeProfileOID(csr.RawSubjectPublicKeyInfo); selected || hasRFC10073RequestSignature(csr.Raw) {
+		return signLocalComposite(ctx, input, csr, crtFile, keyFile, maxBytes)
 	}
 	if err = csr.CheckSignature(); err != nil {
 		return errors.Wrapf(err, "certificate request has invalid signature")
@@ -283,91 +300,10 @@ func signAction(ctx *cli.Context) error {
 		return err
 	}
 
-	// Profile flag
-	profile := ctx.String("profile")
-	if profile != profileLeaf && profile != profileIntermediateCA && profile != profileCSR {
-		return errs.InvalidFlagValue(ctx, "profile", profile, "leaf, intermediate-ca, csr")
-	}
-
-	// Template flag
-	templateFile := ctx.String("template")
-	if ctx.IsSet("profile") && templateFile != "" {
-		return errs.IncompatibleFlagWithFlag(ctx, "profile", "template")
-	}
-
-	// Read template if passed. If not use a template depending on the profile.
-	var template string
-	var userData map[string]any
-	if templateFile != "" {
-		b, err := utils.ReadFile(templateFile)
-		if err != nil {
-			return err
-		}
-		template = string(b)
-
-		// Parse --set and --set-file
-		userData, err = flags.GetTemplateData(ctx)
-		if err != nil {
-			return err
-		}
-	} else {
-		switch profile {
-		case profileLeaf:
-			template = customLeafTemplate
-		case profileIntermediateCA:
-			template = customIntermediateTemplate
-		case profileCSR:
-			template = x509util.CertificateRequestTemplate
-		default:
-			return errors.Errorf("unknown profile %s: this is not expected", profile)
-		}
-	}
-
-	// pathLenConstraint
-	maxPathLen := ctx.Int("path-len")
-	if -1 > maxPathLen {
-		return errs.InvalidFlagValueMsg(ctx, "path-len", strconv.Itoa(maxPathLen), "path-len must be -1 or greater")
-	}
-
-	// Make sure the issuer can sign the profile
-	if err := validateIssuer(issuers[0], profile, maxPathLen); err != nil {
-		return err
-	}
-
-	// NotBefore and NotAfter flags.
-	notBefore, ok := flags.ParseTimeOrDuration(ctx.String("not-before"))
-	if !ok {
-		return errs.InvalidFlagValue(ctx, "not-before", ctx.String("not-before"), "")
-	}
-	if notBefore.IsZero() {
-		notBefore = time.Now()
-	}
-
-	notAfter, ok := flags.ParseTimeOrDuration(ctx.String("not-after"))
-	if !ok {
-		return errs.InvalidFlagValue(ctx, "not-after", ctx.String("not-after"), "")
-	}
-	if !notAfter.IsZero() && !notBefore.IsZero() && notBefore.After(notAfter) {
-		return errs.IncompatibleFlagValues(ctx, "not-before", ctx.String("not-before"), "not-after", ctx.String("not-after"))
-	}
-	if notAfter.IsZero() {
-		if profile == profileIntermediateCA {
-			notAfter = notBefore.Add(defaultIntermediateValidity)
-		} else {
-			notAfter = notBefore.Add(defaultLeafValidity)
-		}
-	}
-
-	// Create certificate template from csr.
-	data := createTemplateData(csr, maxPathLen, ctx.Bool("omit-cn-san"))
-	data.SetUserData(userData)
-	tpl, err := x509util.NewCertificate(csr, x509util.WithTemplate(template, data))
+	certTpl, err := signingTemplate(ctx, csr, issuers[0], nil)
 	if err != nil {
 		return err
 	}
-	certTpl := tpl.GetCertificate()
-	certTpl.NotBefore = notBefore
-	certTpl.NotAfter = notAfter
 
 	// Sign certificate
 	cert, err := x509util.CreateCertificate(certTpl, issuers[0], certTpl.PublicKey, signer)
@@ -396,6 +332,101 @@ func signAction(ctx *cli.Context) error {
 	fmt.Print(string(pubBytes))
 
 	return nil
+}
+
+func signingTemplate(ctx *cli.Context, csr *x509.CertificateRequest, issuer *x509.Certificate, request *composite.CertificateRequest) (*x509.Certificate, error) {
+	// Profile flag
+	profile := ctx.String("profile")
+	if profile != profileLeaf && profile != profileIntermediateCA && profile != profileCSR {
+		return nil, errs.InvalidFlagValue(ctx, "profile", profile, "leaf, intermediate-ca, csr")
+	}
+
+	// Template flag
+	templateFile := ctx.String("template")
+	if ctx.IsSet("profile") && templateFile != "" {
+		return nil, errs.IncompatibleFlagWithFlag(ctx, "profile", "template")
+	}
+
+	// Read template if passed. If not use a template depending on the profile.
+	var template string
+	var userData map[string]any
+	if templateFile != "" {
+		b, err := utils.ReadFile(templateFile)
+		if err != nil {
+			return nil, err
+		}
+		template = string(b)
+
+		// Parse --set and --set-file
+		userData, err = flags.GetTemplateData(ctx)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		switch profile {
+		case profileLeaf:
+			template = customLeafTemplate
+		case profileIntermediateCA:
+			template = customIntermediateTemplate
+		case profileCSR:
+			template = x509util.CertificateRequestTemplate
+		default:
+			return nil, errors.Errorf("unknown profile %s: this is not expected", profile)
+		}
+	}
+
+	// pathLenConstraint
+	maxPathLen := ctx.Int("path-len")
+	if -1 > maxPathLen {
+		return nil, errs.InvalidFlagValueMsg(ctx, "path-len", strconv.Itoa(maxPathLen), "path-len must be -1 or greater")
+	}
+
+	// Make sure the issuer can sign the profile
+	if err := validateIssuer(issuer, profile, maxPathLen); err != nil {
+		return nil, err
+	}
+
+	// NotBefore and NotAfter flags.
+	notBefore, ok := flags.ParseTimeOrDuration(ctx.String("not-before"))
+	if !ok {
+		return nil, errs.InvalidFlagValue(ctx, "not-before", ctx.String("not-before"), "")
+	}
+	if notBefore.IsZero() {
+		notBefore = time.Now()
+	}
+
+	notAfter, ok := flags.ParseTimeOrDuration(ctx.String("not-after"))
+	if !ok {
+		return nil, errs.InvalidFlagValue(ctx, "not-after", ctx.String("not-after"), "")
+	}
+	if !notAfter.IsZero() && !notBefore.IsZero() && notBefore.After(notAfter) {
+		return nil, errs.IncompatibleFlagValues(ctx, "not-before", ctx.String("not-before"), "not-after", ctx.String("not-after"))
+	}
+	if notAfter.IsZero() {
+		if profile == profileIntermediateCA {
+			notAfter = notBefore.Add(defaultIntermediateValidity)
+		} else {
+			notAfter = notBefore.Add(defaultLeafValidity)
+		}
+	}
+
+	// Create certificate template from csr.
+	data := createTemplateData(csr, maxPathLen, ctx.Bool("omit-cn-san"))
+	data.SetUserData(userData)
+	var tpl *x509util.Certificate
+	var err error
+	if request != nil {
+		tpl, err = x509util.NewCertificateFromCompositeRequest(request, x509util.WithTemplate(template, data))
+	} else {
+		tpl, err = x509util.NewCertificate(csr, x509util.WithTemplate(template, data))
+	}
+	if err != nil {
+		return nil, err
+	}
+	certTpl := tpl.GetCertificate()
+	certTpl.NotBefore = notBefore
+	certTpl.NotAfter = notAfter
+	return certTpl, nil
 }
 
 // validateIssuerKey makes sure the issuer and key matches.

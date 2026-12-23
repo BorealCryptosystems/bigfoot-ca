@@ -258,7 +258,7 @@ func (db *DB) storeOwnedCRL(info *CertificateRevocationListInfo,
 		if normalizedCRLWriter(prior.Writer) != writer {
 			return ErrCRLOwnerConflict
 		}
-		if writer != classicCRLWriter && info.Number <= prior.Number {
+		if info.Number <= prior.Number {
 			return ErrCRLConcurrentWrite
 		}
 	}

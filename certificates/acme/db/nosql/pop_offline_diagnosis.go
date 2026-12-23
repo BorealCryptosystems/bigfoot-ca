@@ -41,7 +41,7 @@ type OfflinePoPDiagnosis struct {
 // DiagnoseOfflinePoP makes no mutation. Its caller must already own the
 // physical ACME and authority databases exclusively; it must not infer an
 // absent certificate from an unreadable store. An incident without a proven
-// published certificate is deliberately diagnostic only.
+// authority record is deliberately diagnostic only.
 func (db *DB) DiagnoseOfflinePoP(ctx context.Context, authority *authoritydb.DB,
 	orderID string, now time.Time,
 ) (*OfflinePoPDiagnosis, error) {
@@ -151,18 +151,42 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 	if traceErr != nil && !nosql.IsErrNotFound(traceErr) {
 		return nil, traceErr
 	}
+	// Resolved incidents leave the live capacity index but their immutable
+	// receipt remains observable without scheduling another repair.
+	receipt, archived, err := db.hashOfflineRecord(h, popTraceDERTable, "resolved/"+orderID)
+	if err != nil {
+		return nil, err
+	}
+	if archived {
+		if traceErr == nil || order.Status != acme.StatusInvalid || order.CertificateID != "" {
+			return nil, errors.New("offline PoP archive conflicts with live state")
+		}
+		trace, traceErr = decodePoPTrace(orderID, receipt)
+		if traceErr != nil || trace.Phase != popTraceIncident || trace.Serial == "" {
+			return nil, errors.New("offline PoP incident receipt is invalid")
+		}
+	}
 	if traceErr == nil {
-		if trace.AccountID != order.AccountID ||
+		if !trace.Request.matches(order) || trace.AccountID != order.AccountID ||
 			trace.ProvisionerID != order.ProvisionerID ||
-			trace.Slot >= db.popCapacity {
+			!archived && trace.Slot >= db.popCapacity {
 			return nil, errors.New("offline PoP trace ownership is inconsistent")
 		}
-		result.Phase = string(trace.Phase)
-		result.Serial = trace.Serial
-		result.DERHash = trace.DERHash
-		if _, _, err := db.hashOfflineRecord(h, popActiveTable,
-			string(popSlotKey(trace.Slot))); err != nil {
+		serial, exists, err := db.hashOfflineRecord(h, popTraceDERTable, string(trace.serialKey()))
+		if err != nil {
 			return nil, err
+		}
+		expected, err := trace.serialBinding()
+		if err != nil || !exists || !bytes.Equal(serial, expected) {
+			return nil, errors.New("offline PoP serial reservation changed")
+		}
+		result.Phase = string(trace.Phase)
+		result.Serial = trace.Decision.Serial
+		result.DERHash = trace.DERHash
+		if !archived {
+			if _, _, err := db.hashOfflineRecord(h, popActiveTable, string(popSlotKey(trace.Slot))); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if _, _, err := db.hashOfflineRecord(h, popAccountActiveTable,
@@ -243,7 +267,12 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 			hashOfflineBytes(h, []byte("authority-revoked"), []byte{0})
 		}
 	}
-	if trace != nil {
+	if archived {
+		if !result.AuthorityStored || result.ACMEPublished {
+			return nil, errors.New("offline PoP incident receipt has no matching authority-only result")
+		}
+		result.Phase = "resolved-v3"
+	} else if trace != nil {
 		switch trace.Phase {
 		case popTraceReserved:
 			if order.Status == acme.StatusProcessing &&
@@ -258,15 +287,14 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 				result.Action = "recover-signed"
 			}
 		case popTraceIncident:
-			if order.Status == acme.StatusProcessing &&
-				trace.Engaged &&
+			if order.Status == acme.StatusInvalid && order.CertificateID == "" &&
+				trace.Engaged && trace.Serial != "" && !result.ACMEPublished &&
 				(account.Status == acme.StatusDeactivated ||
 					account.Status == acme.StatusValid &&
 						accountMatchesPoPProvisioner(account,
 							order.ProvisionerID, order.PoP)) &&
-				result.AuthorityStored &&
-				!result.AuthorityRevoked {
-				result.Action = "publish-historical-incident"
+				result.AuthorityStored {
+				result.Action = "resolve-incident"
 			}
 		}
 	}

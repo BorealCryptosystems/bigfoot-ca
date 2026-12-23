@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"context"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -25,6 +26,7 @@ type flowType int
 const (
 	rootsFlow flowType = iota
 	federationFlow
+	intermediatesFlow
 )
 
 func rootsCommand() cli.Command {
@@ -32,10 +34,11 @@ func rootsCommand() cli.Command {
 		Name:   "roots",
 		Action: command.ActionFunc(rootsAction),
 		Usage:  "download all the root certificates",
-		UsageText: `**bigfoot ca roots** [<roots-file>]
+		UsageText: `**bigfoot ca roots** [--pem] [<roots-file>]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]`,
 		Description: `**bigfoot ca roots** downloads a certificate bundle with all the root
-certificates.
+certificates. The --pem flag requests /roots.pem instead of /roots. Both formats
+produce PEM output. Verify each downloaded root independently before trusting it.
 
 ## POSITIONAL ARGUMENTS
 
@@ -65,7 +68,20 @@ $ bigfoot ca roots
 			flags.Force,
 			flags.Root,
 			flags.Context,
+			cli.BoolFlag{Name: "pem", Usage: "Read /roots.pem instead of /roots."},
 		},
+	}
+}
+
+func intermediatesCommand() cli.Command {
+	return cli.Command{
+		Name:      "intermediates",
+		Usage:     "verify the issuer chain against local CA roots and write it as PEM",
+		UsageText: "bigfoot ca intermediates [--ca-url URL] [--root TLS-ROOT] --ca-root CA-ROOT [--pem] [output]",
+		Flags: []cli.Flag{flags.CaURL, flags.Root, flags.Context, flags.Force,
+			cli.StringFlag{Name: "ca-root", Usage: "Approved signing root bundle (required)."},
+			cli.BoolFlag{Name: "pem", Usage: "Read /intermediates.pem instead of /intermediates."}},
+		Action: command.ActionFunc(func(ctx *cli.Context) error { return rootsAndFederationFlow(ctx, intermediatesFlow) }),
 	}
 }
 
@@ -77,7 +93,7 @@ func federationCommand() cli.Command {
 		UsageText: `**bigfoot ca federation** [<federation-file>]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]`,
 		Description: `**bigfoot ca federation** downloads a certificate bundle with all the root
-certificates in the federation.
+certificates in the federation. Verify each root independently before trusting it.
 
 ## POSITIONAL ARGUMENTS
 
@@ -144,14 +160,27 @@ func rootsAndFederationFlow(ctx *cli.Context, typ flowType) error {
 
 	var certs []api.Certificate
 	switch typ {
+	case intermediatesFlow:
+		if ctx.String("ca-root") == "" {
+			return errs.RequiredFlag(ctx, "ca-root")
+		}
+		trust, err := pemutil.ReadCertificateBundle(ctx.String("ca-root"))
+		if err != nil {
+			return err
+		}
+		result, err := client.IntermediatesWithContext(context.Background(), trust, ctx.Bool("pem"))
+		if err != nil {
+			return err
+		}
+		certs = result.Certificates
 	case rootsFlow:
-		roots, err := client.Roots()
+		roots, err := client.RootsBundleWithContext(context.Background(), ctx.Bool("pem"))
 		if err != nil {
 			return err
 		}
 		certs = roots.Certificates
 	case federationFlow:
-		federation, err := client.Federation()
+		federation, err := client.FederationBundleWithContext(context.Background())
 		if err != nil {
 			return err
 		}
@@ -175,6 +204,8 @@ func rootsAndFederationFlow(ctx *cli.Context, typ flowType) error {
 		}
 
 		switch typ {
+		case intermediatesFlow:
+			ui.Printf("Verified intermediate certificates saved in %s.\n", outFile)
 		case rootsFlow:
 			ui.Printf("The root certificate bundle has been saved in %s.\n", outFile)
 		case federationFlow:

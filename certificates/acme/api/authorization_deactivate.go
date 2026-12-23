@@ -60,6 +60,13 @@ func GetOrDeactivateAuthorization(w http.ResponseWriter, r *http.Request) {
 				"error deactivating authorization"))
 			return
 		}
+		if authorization.Identifier.Type == acme.PoP {
+			authorization, err = db.GetAuthorization(ctx, authorization.ID)
+			if err != nil || authorization == nil || authorization.AccountID != account.ID || authorization.Status != acme.StatusDeactivated {
+				render.Error(w, r, acme.NewErrorISE("PoP deactivation could not be confirmed"))
+				return
+			}
+		}
 	case acme.StatusDeactivated:
 		// Repeating the same request does not restore an authorization.
 	default:

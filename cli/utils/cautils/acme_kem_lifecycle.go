@@ -101,8 +101,8 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	}
 	old := chain[0]
 	oldPublic, err := mlkem.ParseSPKI(old.RawSubjectPublicKeyInfo)
-	if err != nil {
-		return errors.New("certificate does not contain an ML-KEM subject key")
+	if err != nil || old.KeyUsage != x509.KeyUsageKeyEncipherment || old.IsCA {
+		return errors.New("certificate does not contain a valid KEM subject key and usage")
 	}
 	password, err := utils.ReadPasswordFromFile(keyPasswordPath)
 	if err != nil {
@@ -147,7 +147,7 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil {
 		return err
 	}
-	if operation == "rekey" && bytes.Equal(spki, old.RawSubjectPublicKeyInfo) {
+	if operation == "rekey" && (bytes.Equal(spki, old.RawSubjectPublicKeyInfo) || publicKey.SharesComponent(oldPublic)) {
 		return errors.New("ML-KEM rekey generated the existing subject key")
 	}
 	var options []ca.ClientOption
@@ -180,7 +180,21 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil {
 		return err
 	}
-	order, err := client.NewOrder(payload)
+	refFile, err := prepareOrderReference(ctx, certOutput, keyOutput, keyPath, certPath, accountPath)
+	if err != nil {
+		return err
+	}
+	if operation == "rekey" {
+		block, err := pemutil.Serialize(selectedKey,
+			pemutil.WithPassword(password))
+		if err != nil || block == nil || block.Type != "ENCRYPTED PRIVATE KEY" {
+			return errors.New("ML-KEM rekey output encryption failed")
+		}
+		if err := writeEncryptedKEMKey(keyOutput, block); err != nil {
+			return err
+		}
+	}
+	order, err := submitKEMOrder(refFile, client, endpoint, payload)
 	if err != nil {
 		return err
 	}
@@ -215,16 +229,6 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err := verifyKEMLifecycleCertificate(old, leaf, issuers, spki,
 		caRootPath); err != nil {
 		return err
-	}
-	if operation == "rekey" {
-		block, err := pemutil.Serialize(selectedKey,
-			pemutil.WithPassword(password))
-		if err != nil || block == nil || block.Type != "ENCRYPTED PRIVATE KEY" {
-			return errors.New("ML-KEM rekey output encryption failed")
-		}
-		if err := writeEncryptedKEMKey(keyOutput, block); err != nil {
-			return err
-		}
 	}
 	if err := writeKEMCertificateExclusive(certOutput,
 		append([]*x509.Certificate{leaf}, issuers...)); err != nil {
@@ -293,23 +297,11 @@ func verifyKEMLifecycleCertificate(old, leaf *x509.Certificate,
 		!equalKEMIPs(leaf.IPAddresses, old.IPAddresses) {
 		return errors.New("issued ML-KEM certificate changed identity, key or usage")
 	}
-	rootPEM, err := os.ReadFile(rootPath)
+	roots, err := readKEMCertificateBundle(rootPath)
 	if err != nil {
 		return err
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(rootPEM) {
-		return errors.New("ML-KEM CA root is invalid")
-	}
-	intermediates := x509.NewCertPool()
-	for _, issuer := range issuers {
-		intermediates.AddCert(issuer)
-	}
-	_, err = leaf.Verify(x509.VerifyOptions{
-		Roots: roots, Intermediates: intermediates,
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	})
-	return err
+	return verifyKEMResult(leaf, issuers, roots, expectedSPKI, old.DNSNames, old.IPAddresses)
 }
 
 func equalKEMIPs(left, right []net.IP) bool {

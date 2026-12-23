@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -21,6 +22,11 @@ import (
 func (db *DB) InitializeEmptyOrdersV3(ctx context.Context,
 	limits OrderV3Limits, roleTable, roleKey, role []byte,
 ) error {
+	return db.InitializeEmptyAuthorityOrders(ctx, limits, roleTable, roleKey, role, nil)
+}
+
+// InitializeEmptyAuthorityOrders includes PoP capacity when enabled.
+func (db *DB) InitializeEmptyAuthorityOrders(ctx context.Context, limits OrderV3Limits, roleTable, roleKey, role []byte, pop *config.ACMEPoPConfig) error {
 	if !orderV3WritersIntegrated {
 		return ErrOrderV3Unavailable
 	}
@@ -32,6 +38,11 @@ func (db *DB) InitializeEmptyOrdersV3(ctx context.Context,
 		roleTable, roleKey, role)
 	if err != nil {
 		return err
+	}
+	if pop != nil {
+		if err := AppendInitialPoPMetadata(tx, pop, false); err != nil {
+			return err
+		}
 	}
 	inspector, ok := db.db.(interface {
 		HasAny([]byte) (bool, error)
@@ -52,6 +63,9 @@ func (db *DB) InitializeEmptyOrdersV3(ctx context.Context,
 		return err
 	}
 	if err := db.db.Update(tx); err != nil {
+		if pop != nil {
+			return errors.New("initial KEM schema publication not confirmed, inspect before restart")
+		}
 		storedRole, roleErr := db.boundedValue(roleTable, roleKey, 4096)
 		marker, markerErr := db.boundedValue(orderV3MetaTable,
 			orderV3CompleteKey, len(orderV3CompleteValue))

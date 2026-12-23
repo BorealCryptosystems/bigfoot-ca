@@ -140,7 +140,12 @@ func DeleteProvisioner(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := auth.RemoveProvisioner(r.Context(), p.GetID()); err != nil {
+	if len(r.Header.Values("If-Match")) > 1 {
+		render.Error(w, r, admin.NewError(admin.ErrorBadRequestType, "expected a single If-Match value"))
+		return
+	}
+	ctx := admin.WithProfileDeleteMatch(r.Context(), r.Header.Get("If-Match"))
+	if err := auth.RemoveProvisioner(ctx, p.GetID()); err != nil {
 		render.Error(w, r, admin.WrapErrorISE(err, "error removing provisioner %s", p.GetName()))
 		return
 	}

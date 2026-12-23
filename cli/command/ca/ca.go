@@ -78,6 +78,7 @@ $ bigfoot ca renew internal.crt internal.key \
 			signCertificateCommand(),
 			rootCommand(),
 			rootsCommand(),
+			intermediatesCommand(),
 			federationCommand(),
 			acme.Command(),
 			policy.Command(),

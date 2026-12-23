@@ -4,6 +4,8 @@ The initial binary distribution has two packages: `bigfoot-ca` for the server
 and its five offline maintenance commands, and `bigfoot-cli` for the `bigfoot`
 client. Each package is built for Linux amd64 with CGO enabled. The binaries
 use `libcrypto.so.3` from OpenSSL 3 for the four Brainpool profiles.
+The minimum ABI is 3.0. The development tests used 3.5.10. Verify the
+actual runtime version and all four profiles for each planned distribution.
 Install `libssl3` or its equivalent provider on Debian-family systems and
 `openssl-libs` on RPM-family systems. The packages also
 use `libpcsclite.so.1` for the PC/SC integration; DEB packages depend on

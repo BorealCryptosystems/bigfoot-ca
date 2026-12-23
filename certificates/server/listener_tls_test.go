@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,7 +72,7 @@ func TestListenerTLSHTTPAndReload(t *testing.T) {
 	}
 	defer ln.Close()
 	addr := ln.Addr().String()
-	makeServer := func(code int) *Server {
+	makeServer := func(code int, identity tls.Certificate, groups ...tls.CurveID) *Server {
 		t.Helper()
 		s := New(addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			state := r.TLS
@@ -85,14 +86,14 @@ func TestListenerTLSHTTPAndReload(t *testing.T) {
 			w.WriteHeader(code)
 		}), &tls.Config{
 			MinVersion:     tls.VersionTLS13,
-			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverID, nil },
+			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &identity, nil },
 			ClientAuth:     tls.RequireAndVerifyClientCert,
 			ClientCAs:      pool,
 		})
 		s.RequireTLS = true
 		policy := config.ListenerTLS{
 			CipherSuitesTLS13:                    []uint16{tls.TLS_AES_256_GCM_SHA384},
-			SupportedGroups:                      []tls.CurveID{tls.SecP384r1MLKEM1024},
+			SupportedGroups:                      groups,
 			ServerSignatureAlgorithms:            []uint16{uint16(tls.Ed25519)},
 			ClientSignatureAlgorithms:            []uint16{uint16(tls.Ed25519)},
 			ClientCertificateSignatureAlgorithms: []uint16{uint16(tls.Ed25519)},
@@ -103,7 +104,7 @@ func TestListenerTLSHTTPAndReload(t *testing.T) {
 		}
 		return s
 	}
-	srv := makeServer(http.StatusNoContent)
+	srv := makeServer(http.StatusNoContent, serverID, tls.SecP384r1MLKEM1024, tls.X25519MLKEM768)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {
@@ -119,7 +120,8 @@ func TestListenerTLSHTTPAndReload(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	check := func(major, status int, present bool) {
+	cache := tls.NewLRUClientSessionCache(2)
+	check := func(major, status int, present, resumed bool, serial int64) {
 		t.Helper()
 		cfg := &tls.Config{
 			MinVersion:       tls.VersionTLS13,
@@ -129,6 +131,7 @@ func TestListenerTLSHTTPAndReload(t *testing.T) {
 		}
 		if present {
 			cfg.Certificates = []tls.Certificate{clientID}
+			cfg.ClientSessionCache = cache
 		}
 		transport := &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: major == 2}
 		defer transport.CloseIdleConnections()
@@ -141,16 +144,44 @@ func TestListenerTLSHTTPAndReload(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
+		state := resp.TLS
+		if state == nil || !state.HandshakeComplete || state.Version != tls.VersionTLS13 ||
+			state.DidResume != resumed || state.CurveID != tls.SecP384r1MLKEM1024 ||
+			state.CipherSuite != tls.TLS_AES_256_GCM_SHA384 || len(state.VerifiedChains) != 1 ||
+			len(state.PeerCertificates) != 1 || state.PeerCertificates[0].SerialNumber.Int64() != serial ||
+			!state.PeerCertificates[0].Equal(state.VerifiedChains[0][0]) {
+			t.Fatal("client observed unexpected TLS acceptance, session or service identity")
+		}
+		t.Logf("version=%x group=%s suite=%s resumed=%t serverCertificateSignature=%s",
+			state.Version, state.CurveID, tls.CipherSuiteName(state.CipherSuite), state.DidResume, state.PeerCertificates[0].SignatureAlgorithm)
 		if !present || resp.StatusCode != status || resp.ProtoMajor != major {
 			t.Fatalf("unexpected response %v %v", resp.Proto, resp.StatusCode)
 		}
 	}
-	check(1, http.StatusNoContent, true)
-	check(2, http.StatusNoContent, true)
-	check(1, 0, false)
-	if err := srv.Reload(makeServer(http.StatusAccepted)); err != nil {
+	check(1, http.StatusNoContent, true, false, 2)
+	check(2, http.StatusNoContent, true, true, 2)
+	check(1, 0, false, false, 0)
+	// Keep the same client cache and trust root. A more restrictive policy
+	// and a renewed service credential must invalidate old resumption keys.
+	renewed := identity(4, x509.ExtKeyUsageServerAuth)
+	if err := srv.Reload(makeServer(http.StatusAccepted, renewed, tls.SecP384r1MLKEM1024)); err != nil {
 		t.Fatal(err)
 	}
-	check(2, http.StatusAccepted, true)
-	check(1, 0, false)
+	check(2, http.StatusAccepted, true, false, 4)
+	check(1, http.StatusAccepted, true, true, 4)
+	check(1, 0, false, false, 0)
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: srv.ReadTimeout}, "tcp4", addr, &tls.Config{
+		RootCAs:          pool,
+		ServerName:       "test.example.invalid",
+		MinVersion:       tls.VersionTLS13,
+		Certificates:     []tls.Certificate{clientID},
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+	})
+	if err == nil {
+		conn.Close()
+		t.Fatal("disallowed group negotiated after reload")
+	}
+	if !strings.Contains(err.Error(), "handshake failure") {
+		t.Fatalf("expected TLS alert when no group is shared: %v", err)
+	}
 }

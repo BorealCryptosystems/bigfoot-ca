@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/pkg/errors"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
+	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
 	"github.com/smallstep/nosql"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -162,6 +162,9 @@ func (db *DB) GetProvisioners(_ context.Context) ([]*linkedca.Provisioner, error
 
 // CreateProvisioner stores a new provisioner to the database.
 func (db *DB) CreateProvisioner(ctx context.Context, prov *linkedca.Provisioner) error {
+	if err := db.createProfileRevision(prov); err != nil {
+		return err
+	}
 	var err error
 	prov.Id, err = randID()
 	if err != nil {
@@ -206,6 +209,9 @@ func (db *DB) UpdateProvisioner(ctx context.Context, prov *linkedca.Provisioner)
 	if old.Type != prov.Type {
 		return admin.NewError(admin.ErrorBadRequestType, "cannot update provisioner type")
 	}
+	if err := checkProfileWrite(ctx, old, prov); err != nil {
+		return err
+	}
 	nu.Name = prov.Name
 	nu.Claims = prov.Claims
 	nu.Details, err = json.Marshal(prov.Details.GetData())
@@ -228,6 +234,9 @@ func (db *DB) DeleteProvisioner(ctx context.Context, id string) error {
 	}
 
 	nu := old.clone()
+	if err := db.checkProfileDelete(ctx, old); err != nil {
+		return err
+	}
 	nu.DeletedAt = clock.Now()
 
 	return db.save(ctx, old.ID, nu, old, "provisioner", provisionersTable)

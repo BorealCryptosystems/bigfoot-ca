@@ -62,7 +62,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return fmt.Errorf("read PoP signing trace: %w", err)
 	}
 	trace, err := decodePoPTrace(orderID, traceRaw)
-	if err != nil || trace.AccountID != accountID ||
+	if err != nil || !trace.checkDecision(ctx) || !trace.Request.matches(order) || trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token || trace.Phase != popTraceReserved {
 		return acme.NewError(acme.ErrorOrderNotReadyType,
@@ -195,6 +195,12 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return errors.New("PoP signing trace exceeds its bound")
 	}
 	tx.AssertBeforeServerTime(deadline)
+	if err := db.fencePoPRevision(tx, trace); err != nil {
+		return err
+	}
+	if err := trace.compareSerial(tx); err != nil {
+		return err
+	}
 	tx.Set(popTraceTable, []byte(orderID), encoded)
 	if err := db.updatePoPAtomic(tx); err != nil {
 		if errors.Is(err, database.ErrTimeConditionFailed) {

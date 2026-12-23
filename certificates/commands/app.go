@@ -34,6 +34,7 @@ var AppCommand = cli.Command{
 [**--ssh-host-password-file**=<file>] [**--ssh-user-password-file**=<file>]
 [**--issuer-password-file**=<file>] [**--pidfile**=<file>] [**--resolver**=<addr>]`,
 	Flags: []cli.Flag{
+		cli.BoolFlag{Name: "initialize-kem-store", Usage: "Initialize a new empty local PoP store once before serving. Refuse an existing store."},
 		cli.StringFlag{
 			Name: "password-file",
 			Usage: `path to the <file> containing the password to decrypt the
@@ -269,6 +270,7 @@ then start 'bigfoot-ca' using the '--token' flag.
 	}
 
 	srv, err := ca.New(cfg,
+		ca.WithKEMStoreInitialization(ctx.Bool("initialize-kem-store")),
 		ca.WithConfigFile(configFile),
 		ca.WithPassword(password),
 		ca.WithSSHHostPassword(sshHostPassword),

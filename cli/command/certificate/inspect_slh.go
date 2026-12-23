@@ -34,7 +34,7 @@ type slhCertificateInspection struct {
 }
 
 func inspectSLHCertificate(cert *x509.Certificate, maxBytes int64) (bool, slhCertificateInspection, error) {
-	if cert == nil || !certificateHasSLH(cert.Raw) {
+	if cert == nil || kemSubject(cert.RawSubjectPublicKeyInfo) || !certificateHasSLH(cert.Raw) {
 		return false, slhCertificateInspection{}, nil
 	}
 	parsed, err := composite.ParseSLHCertificate(cert.Raw, utils.SLHDERLimits(maxBytes))

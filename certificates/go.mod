@@ -184,3 +184,5 @@ replace github.com/smallstep/nosql v0.8.0 => ../third_party/nosql
 replace github.com/BorealCryptosystems/bigfoot-ca/cli-utils v0.0.0-j0.2 => ../cli-utils
 
 replace github.com/BorealCryptosystems/bigfoot-ca/crypto v0.0.0-p07.1 => ../crypto
+
+replace github.com/smallstep/linkedca v0.26.0 => ../third_party/linkedca

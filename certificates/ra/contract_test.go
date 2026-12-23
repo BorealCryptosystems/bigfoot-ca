@@ -30,6 +30,13 @@ func TestRARevocationVector(t *testing.T) {
 		Passive:  true,
 		Reason:   1,
 	}
+	for _, name := range []string{"", "ML-KEM-768", "id-MLDSA44-Ed25519-SHA512", "classic "} {
+		invalid := scope
+		invalid.Profile = name
+		if _, err := invalid.Digest(id, request); err == nil {
+			t.Fatal("unsupported RA scope")
+		}
+	}
 	const expected = "Ifb8ucAsR3vUtvtqSNY_irFZsO475LHMcLhSRczuwQA"
 	got, e := scope.Digest(id, request)
 	if e != nil || got != expected {
@@ -53,7 +60,7 @@ func TestRARevocationVector(t *testing.T) {
 		func(s *Scope, _ *Request) { s.Authority += "x" },
 		func(s *Scope, _ *Request) { s.Owner += "x" },
 		func(s *Scope, _ *Request) { s.Provisioner += "x" },
-		func(s *Scope, _ *Request) { s.Profile += "x" },
+		// The sole admitted profile is checked separately above.
 		func(s *Scope, _ *Request) { s.Issuer = id },
 		func(_ *Scope, r *Request) { r.Module += "x" },
 		func(_ *Scope, r *Request) { r.Reason = 5 },

@@ -509,10 +509,11 @@ type ProvisionerOption func(o *ProvisionerOptions) error
 
 // ProvisionerOptions stores options for the provisioner CRUD API.
 type ProvisionerOptions struct {
-	Cursor string
-	Limit  int
-	ID     string
-	Name   string
+	ProfileRevision string
+	Cursor          string
+	Limit           int
+	ID              string
+	Name            string
 }
 
 // Apply caches provisioner options on a struct for later use.
@@ -540,6 +541,17 @@ func (o *ProvisionerOptions) rawQuery() string {
 		v.Set("name", o.Name)
 	}
 	return v.Encode()
+}
+
+// WithProvisionerRevision requires the observed revision when deleting a protected provisioner.
+func WithProvisionerRevision(revision string) ProvisionerOption {
+	return func(o *ProvisionerOptions) error {
+		if len(revision) == 0 || len(revision) > 128 {
+			return errors.New("invalid profile revision")
+		}
+		o.ProfileRevision = revision
+		return nil
+	}
 }
 
 // WithProvisionerCursor will request the provisioners starting with the given cursor.

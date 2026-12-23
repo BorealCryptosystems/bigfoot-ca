@@ -43,6 +43,24 @@ type CompositeRootImport struct {
 func (p *PKI) GenerateCompositeHierarchy(name, organization string,
 	password []byte, imported *CompositeRootImport,
 ) error {
+	return p.generateCompositeHierarchy(name, organization, password, imported, "")
+}
+
+// GenerateCompositeHierarchyWithRootProfile generates a fresh RFC 10073
+// root with an explicit profile. WithX509Profile selects the intermediate.
+// Both profiles must be available with the same provider before key creation.
+func (p *PKI) GenerateCompositeHierarchyWithRootProfile(name, organization string,
+	password []byte, rootProfile string,
+) error {
+	if rootProfile == "" {
+		return errors.New("a composite root profile is required")
+	}
+	return p.generateCompositeHierarchy(name, organization, password, nil, rootProfile)
+}
+
+func (p *PKI) generateCompositeHierarchy(name, organization string,
+	password []byte, imported *CompositeRootImport, rootName string,
+) error {
 	if p == nil || p.options == nil {
 		return errors.New("composite PKI is unavailable")
 	}
@@ -50,12 +68,25 @@ func (p *PKI) GenerateCompositeHierarchy(name, organization string,
 	if err != nil {
 		return err
 	}
-	if p.options.kmsURI != "" {
-		return p.generatePKCS11CompositeHierarchy(name, organization,
-			password, imported, profile)
+	if rootName == "" {
+		rootName = p.options.x509Profile
 	}
-	if err := capability.CheckX509Profile(p.options.x509Profile, "softkms"); err != nil {
+	rootProfile, err := composite.ProfileFromName(rootName)
+	if err != nil {
 		return err
+	}
+	provider := "softkms"
+	if p.options.kmsURI != "" {
+		provider = "pkcs11"
+	}
+	for _, name := range []string{rootName, p.options.x509Profile} {
+		if err := capability.CheckX509Profile(name, provider); err != nil {
+			return err
+		}
+	}
+	if provider == "pkcs11" {
+		return p.generatePKCS11CompositeHierarchy(name, organization,
+			password, imported, rootProfile, profile)
 	}
 	if !p.casOptions.Is(apiv1.SoftCAS) || p.casOptions.KeyManager != nil ||
 		p.Kms != nil || p.options.rootKeyURI != "" ||
@@ -82,24 +113,24 @@ func (p *PKI) GenerateCompositeHierarchy(name, organization string,
 		}
 		rootDER = append([]byte(nil), imported.CertificateDER...)
 		root, err := composite.ValidateTrustAnchor(rootDER, time.Now(), hierarchyDERLimits)
-		if err != nil || root.Profile() != profile {
-			return errors.New("imported composite root does not match the profile")
+		if err != nil || !root.SubjectPublicKey().Profile().Available() {
+			return errors.New("imported composite root is invalid or unavailable")
 		}
 		spki, err := composite.MarshalSubjectPublicKeyInfo(root.SubjectPublicKey(), hierarchyDERLimits)
 		if err != nil {
 			return err
 		}
-		rootSigner, err = localkey.OpenEncrypted(imported.KeyPath, profile, spki, imported.Password)
+		rootSigner, err = localkey.OpenEncrypted(imported.KeyPath, root.SubjectPublicKey().Profile(), spki, imported.Password)
 		if err != nil {
 			return err
 		}
 		p.RootKey[0] = imported.KeyPath
 	} else {
-		spki, err := localkey.CreateEncrypted(p.RootKey[0], profile, password)
+		spki, err := localkey.CreateEncrypted(p.RootKey[0], rootProfile, password)
 		if err != nil {
 			return err
 		}
-		rootSigner, err = localkey.OpenEncrypted(p.RootKey[0], profile, spki, password)
+		rootSigner, err = localkey.OpenEncrypted(p.RootKey[0], rootProfile, spki, password)
 		if err != nil {
 			return err
 		}
@@ -126,8 +157,11 @@ func (p *PKI) GenerateCompositeHierarchy(name, organization string,
 		}
 	}
 	root, err := composite.ValidateTrustAnchor(rootDER, time.Now(), hierarchyDERLimits)
-	if err != nil || root.Profile() != profile {
+	if err != nil || root.SubjectPublicKey().Profile() != rootSigner.Profile() {
 		return errors.New("composite root is invalid")
+	}
+	if err := apiv1.ProveCompositeIssuer(root, rootSigner); err != nil {
+		return err
 	}
 	issuerSPKI, err := localkey.CreateEncrypted(p.IntermediateKey, profile, password)
 	if err != nil {
@@ -159,9 +193,12 @@ func (p *PKI) GenerateCompositeHierarchy(name, organization string,
 		return err
 	}
 	issuer, err := composite.ParseCertificate(issuerDER, hierarchyDERLimits)
-	if err != nil || issuer.Profile() != profile ||
+	if err != nil || issuer.SubjectPublicKey().Profile() != profile || issuer.Profile() != rootSigner.Profile() ||
 		issuer.VerifySignature(root.SubjectPublicKey()) != nil {
 		return errors.New("composite intermediate is invalid")
+	}
+	if err := apiv1.ProveCompositeIssuer(issuer, issuerSigner); err != nil {
+		return err
 	}
 	p.Files[p.Root[0]] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
 	p.Files[p.Intermediate] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER})

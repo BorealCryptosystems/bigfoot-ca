@@ -115,7 +115,7 @@ func TestK04PoPMaintenanceAndClassicAtCapacity(t *testing.T) {
 				t.Fatalf("expired PoP proof was not consumed: %v", err)
 			}
 			if _, err := db.VerifyPoPChallenge(context.Background(),
-				account.ID, firstAuthz.ID, firstChallenge.ID,
+				account, firstAuthz.ID, firstChallenge.ID,
 				[]byte("late proof")); err == nil {
 				t.Fatal("late PoP proof was accepted after expiration")
 			}
@@ -303,7 +303,13 @@ func createK04MaintenanceOrder(t *testing.T, db *DB, accountID string,
 	t.Helper()
 	order, authorizations, verifier := prepareK04MaintenanceOrder(t,
 		accountID, expires)
-	err := db.CreatePoPOrder(context.Background(), order,
+	account, err := db.GetAccount(context.Background(), accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order.PoP.AccountKeyID = poPKeyID(t, account.Key)
+	order.PoP.AccountKeyGeneration = account.KeyGeneration
+	err = db.CreatePoPOrder(context.Background(), order,
 		authorizations, verifier)
 	return order, err
 }

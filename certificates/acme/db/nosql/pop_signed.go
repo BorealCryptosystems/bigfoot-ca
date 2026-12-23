@@ -51,9 +51,8 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 		der = append(der, certificate.Raw)
 	}
 	if chain[0].SerialNumber == nil || chain[0].IsCA ||
-		chain[0].KeyUsage != 0 &&
-			chain[0].KeyUsage != x509.KeyUsageKeyEncipherment ||
-		chain[0].CheckSignatureFrom(chain[1]) != nil {
+		chain[0].KeyUsage != x509.KeyUsageKeyEncipherment ||
+		composite.CheckKEMIssuer(chain[0], chain[1]) != nil {
 		return acme.NewErrorISE("signed PoP certificate is invalid")
 	}
 	if _, err := mlkem.ParseSPKI(chain[0].RawSubjectPublicKeyInfo); err != nil {
@@ -89,7 +88,7 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
 		order.AccountID != accountID ||
 		order.ProvisionerID != provisionerID ||
-		order.Status != acme.StatusProcessing ||
+		order.Status != acme.StatusProcessing && order.Status != acme.StatusInvalid ||
 		!bytes.Equal(chain[0].RawSubjectPublicKeyInfo, order.PoP.SubjectSPKI) ||
 		!popRecoveryIdentityMatches(order, chain[0]) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
@@ -104,6 +103,10 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 		(trace.Phase != popTraceEngaged &&
 			!(trace.Phase == popTraceIncident && trace.Serial == "" &&
 				trace.Engaged)) ||
+		(order.Status == acme.StatusInvalid && trace.Phase != popTraceIncident) ||
+		!trace.Request.matches(order) ||
+		trace.Decision.Serial != chain[0].SerialNumber.String() ||
+		trace.Decision.IssuerFingerprint != sha256.Sum256(chain[1].Raw) ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token {
@@ -121,10 +124,8 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 		}
 		return err
 	}
-	blocked := account.Status == acme.StatusValid &&
-		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
-		account.Status != acme.StatusValid &&
-			(account.Status != acme.StatusDeactivated || !trace.Engaged)
+	blocked := quarantined || trace.Phase == popTraceIncident || account.Status != acme.StatusValid ||
+		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP)
 	if trace.Phase != popTraceIncident {
 		trace.Phase = popTraceSigned
 	}
@@ -134,6 +135,7 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 	if err != nil {
 		return err
 	}
+	blocked = blocked || !observedAt.Before(order.ExpiresAt)
 	trace.UpdatedAt = observedAt.UTC()
 	encodedTrace, err := json.Marshal(trace)
 	if err != nil {
@@ -143,8 +145,12 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 	if db.sqlShared {
 		tx.Cmp(accountTable, []byte(accountID), accountRaw)
 	}
+	if err := trace.compareSerial(tx); err != nil {
+		return err
+	}
 	tx.Cmp(popTraceTable, []byte(orderID), traceRaw)
 	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
+	tx.Cmp(popTraceDERTable, []byte(orderID), nil)
 	tx.Set(popTraceDERTable, []byte(orderID), encodedDER)
 	update := db.updatePoPAtomic
 	if quarantined {

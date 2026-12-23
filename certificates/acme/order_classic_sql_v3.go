@@ -53,12 +53,13 @@ func classicCSRForReservation(prepared *authority.PreparedPreauthorizedSign,
 	}
 	profileName, enabled := compositeAuth.CompositeX509Profile()
 	profile, err := composite.ProfileFromName(profileName)
-	if !enabled || err != nil || len(request.RawDER()) == 0 {
+	subject, subjectErr := request.Composite()
+	if !enabled || err != nil || !profile.Available() || subjectErr != nil {
 		return nil, NewError(ErrorBadCSRType, "composite request profile is unavailable")
 	}
 	return ClassicCompositeCSR{
 		DER:     request.RawDER(),
-		Profile: profile,
+		Profile: subject.Profile(),
 	}, nil
 }
 

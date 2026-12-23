@@ -7,6 +7,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/command/crypto/key"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -27,6 +28,10 @@ func createKeyPairCommand() cli.Command {
 private keypair in PEM format. These keys can be used by other operations
 to sign and encrypt data, and the public key can be bound to an identity
 in a CSR and signed by a CA to produce a certificate.
+
+Use the exact --kty profile name for ML-KEM, composite KEM or RFC 10073
+signatures. These profiles require a password and two new files. KEM keys
+support encapsulation only. A signing key must never be shared with a CA.
 
 Private keys are encrypted using a password. You'll be prompted for this
 password automatically when the key is used.
@@ -103,6 +108,10 @@ func createAction(ctx *cli.Context) (err error) {
 	privFile := ctx.Args().Get(1)
 	if pubFile == privFile {
 		return errs.EqualArguments(ctx, "PUB_FILE", "PRIV_FILE")
+	}
+
+	if handled, err := key.CreateProfilePair(ctx, pubFile, privFile); handled {
+		return err
 	}
 
 	insecureMode := ctx.Bool("insecure")

@@ -26,6 +26,7 @@ FIELDS = (
     "notice_preserved",
 )
 MODULES = (
+    ("third_party/linkedca", "3c240f010c1bee40dde20487f26e615a2237d270", "Apache-2.0"),
     ("third_party/xcrypto", "988db5b9fb6ef97414c924ef49936378bcf0ca9c", "BSD-3-Clause"),
     ("third_party/nosql", "94ac97cb831706d7277a98e398a0d9115d040eb4", "Apache-2.0"),
     ("crypto/internal/slhcore", "15ed0951bd833dd5699dcceddaf614826e3fcb14", "BSD-3-Clause"),

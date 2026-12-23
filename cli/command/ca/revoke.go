@@ -223,7 +223,8 @@ attribute certificate have been compromised (reasonCode=10).
 			acmeFlag,
 			acmeAccountFileFlag,
 			acmeAccountPasswordFileFlag,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted X.509 root PEM for an online SLH proof."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trusted X.509 root PEM for an SLH proof or a KEM certificate."},
+			cli.BoolFlag{Name: "check-crl", Usage: "After ACME KEM revocation, check the serial in a verified CRL from --ca-url."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable X5C provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH X5C certificate already indexed by the CA instead of presenting its chain."},
@@ -275,9 +276,11 @@ func revokeCertificateAction(ctx *cli.Context) error {
 				serial, reasonCode); err != nil {
 				return err
 			}
-			ui.Printf("Certificate has been revoked.\n")
 			return nil
 		}
+	}
+	if ctx.Bool("check-crl") {
+		return errors.New("--check-crl requires an ACME KEM certificate")
 	}
 	if selected, err := slhRevokeV1(ctx, certFile, keyFile); selected || err != nil {
 		if err != nil {

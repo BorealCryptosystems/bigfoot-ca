@@ -63,15 +63,25 @@ func ParseClassicCertificate(der []byte) (X509Certificate, error) {
 // the original DER. The caller must verify its signature and chain against
 // the intended issuer before trusting its contents.
 func ParseCompositeCertificate(der []byte, profile composite.Profile, limits composite.DERLimits) (X509Certificate, error) {
+	certificate, err := ParseCompositeChainMember(der, limits)
+	if err != nil {
+		return X509Certificate{}, err
+	}
+	if certificate.variant.(compositeCertificate).profile != profile {
+		return X509Certificate{}, ErrX509Variant
+	}
+	return certificate, nil
+}
+
+// ParseCompositeChainMember retains the certificate's own signature profile.
+// The issuer is authenticated separately against the next validated SPKI.
+func ParseCompositeChainMember(der []byte, limits composite.DERLimits) (X509Certificate, error) {
 	parsed, err := composite.ParseCertificate(der, limits)
 	if err != nil {
 		return X509Certificate{}, fmt.Errorf("%w: %w", ErrX509Variant, err)
 	}
-	if parsed.Profile() != profile {
-		return X509Certificate{}, ErrX509Variant
-	}
 	return X509Certificate{
-		variant: compositeCertificate{profile: profile, limits: limits},
+		variant: compositeCertificate{profile: parsed.Profile(), limits: limits},
 		rawDER:  bytes.Clone(der),
 	}, nil
 }
@@ -178,16 +188,28 @@ func ParseClassicRequest(der []byte) (X509Request, error) {
 // ParseCompositeRequest verifies both signature components and the exact
 // profile before the request can enter an issuance path.
 func ParseCompositeRequest(der []byte, profile composite.Profile, limits composite.DERLimits) (X509Request, error) {
+	request, err := ParseCompositeSubjectRequest(der, limits)
+	if err != nil {
+		return X509Request{}, err
+	}
+	if request.variant.(compositeRequest).profile != profile {
+		return X509Request{}, ErrX509Variant
+	}
+	return request, nil
+}
+
+// ParseCompositeSubjectRequest derives the subject profile exclusively from
+// the CSR and verifies both signatures. The provisioner must still authorize it.
+func ParseCompositeSubjectRequest(der []byte, limits composite.DERLimits) (X509Request, error) {
 	parsed, err := composite.ParseCertificateRequest(der, limits)
 	if err != nil {
 		return X509Request{}, fmt.Errorf("%w: %w", ErrX509Variant, err)
 	}
-	if parsed.Profile() != profile ||
-		parsed.VerifySignature(parsed.SubjectPublicKey()) != nil {
+	if parsed.VerifySignature(parsed.SubjectPublicKey()) != nil {
 		return X509Request{}, ErrX509Variant
 	}
 	return X509Request{
-		variant: compositeRequest{profile: profile, limits: limits},
+		variant: compositeRequest{profile: parsed.Profile(), limits: limits},
 		rawDER:  bytes.Clone(der),
 	}, nil
 }

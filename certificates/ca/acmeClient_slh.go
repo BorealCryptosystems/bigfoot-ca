@@ -18,10 +18,27 @@ import (
 // authenticate the chain and check the subject key and identifiers before use.
 // maxBytes bounds the PEM response in addition to the client-wide ceiling.
 func (c *ACMEClient) GetSLHCertificateChain(endpoint string, maxBytes int64) ([][]byte, error) {
-	if maxBytes <= 0 || c.validateResourceURL(endpoint) != nil {
-		return nil, errors.New("invalid SLH ACME certificate request")
+	return c.GetSignedCertificateChain(endpoint, maxBytes)
+}
+
+// GetSignedCertificateChain fetches the untrusted, leaf-first DER via
+// authenticated POST-as-GET for a signed CSR. The caller must verify the
+// exact key, identifiers and trust path before storing the result. maxBytes
+// bounds the entire encoded PEM response within the client-wide ceiling.
+func (c *ACMEClient) GetSignedCertificateChain(endpoint string, maxBytes int64) ([][]byte, error) {
+	return c.GetSignedCertificateChainContext(context.Background(), endpoint, maxBytes)
+}
+
+// GetSignedCertificateChainContext is the cancelable form of GetSignedCertificateChain.
+// The returned DER has the same ordering, size and trust requirements.
+func (c *ACMEClient) GetSignedCertificateChainContext(ctx context.Context, endpoint string, maxBytes int64) ([][]byte, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
 	}
-	response, err := c.postWithAcceptContext(context.Background(), nil, endpoint,
+	if c == nil || maxBytes <= 0 || c.validateResourceURL(endpoint) != nil {
+		return nil, errors.New("invalid ACME certificate request")
+	}
+	response, err := c.postWithAcceptContext(ctx, nil, endpoint,
 		"application/pem-certificate-chain", withKid(c))
 	if err != nil {
 		return nil, err
@@ -31,7 +48,7 @@ func (c *ACMEClient) GetSLHCertificateChain(endpoint string, maxBytes int64) ([]
 		return nil, c.readACMEProblemResponse(response)
 	}
 	if !validACMECertificateResponse(response) {
-		return nil, errors.New("invalid SLH ACME certificate response")
+		return nil, errors.New("invalid ACME certificate response")
 	}
 	body, err := readLimitedClientBody(response.Body, min(maxBytes, maxClientResponseBytes))
 	if err != nil {
@@ -42,7 +59,7 @@ func (c *ACMEClient) GetSLHCertificateChain(endpoint string, maxBytes int64) ([]
 
 func decodeSLHACMEChain(body []byte) ([][]byte, error) {
 	var chain [][]byte
-	invalid := errors.New("invalid SLH ACME certificate chain framing")
+	invalid := errors.New("invalid ACME certificate chain framing")
 	for rest := bytes.TrimSpace(body); len(rest) > 0; {
 		if len(chain) >= composite.MaxTransportCertificates || !bytes.HasPrefix(rest, []byte("-----BEGIN CERTIFICATE-----")) {
 			return nil, invalid

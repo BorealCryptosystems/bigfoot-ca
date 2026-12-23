@@ -152,6 +152,15 @@ archives:
       - src: release-notices/MTCTLS-PROVENANCE.tsv
         dst: licenses/MTCTLS-PROVENANCE.tsv
         info: *ARCHIVE_DOC
+      - src: release-notices/LINKEDCA-LICENSE
+        dst: licenses/LINKEDCA-LICENSE
+        info: *ARCHIVE_DOC
+      - src: release-notices/LINKEDCA-PROVENANCE.tsv
+        dst: licenses/LINKEDCA-PROVENANCE.tsv
+        info: *ARCHIVE_DOC
+      - src: release-notices/LINKEDCA-ADAPTATIONS.md
+        dst: licenses/LINKEDCA-ADAPTATIONS.md
+        info: *ARCHIVE_DOC
       - src: release-notices/NOSQL-LICENSE
         dst: licenses/NOSQL-LICENSE
         info: *ARCHIVE_DOC
@@ -222,12 +231,12 @@ nfpms:
       deb:
         dependencies:
           - libpcsclite1
-          - libssl3
+          - libssl3 (>= 3.0)
           - systemd
       rpm:
         dependencies:
           - pcsc-lite-libs
-          - openssl-libs
+          - openssl-libs >= 3.0
           - shadow-utils
           - systemd
     contents:
@@ -273,6 +282,15 @@ nfpms:
         file_info: *DOC_MODE
       - src: ../crypto/mtctls/PROVENANCE.tsv
         dst: /usr/share/doc/bigfoot-ca/licenses/MTCTLS-PROVENANCE.tsv
+        file_info: *DOC_MODE
+      - src: ../third_party/linkedca/LICENSE
+        dst: /usr/share/doc/bigfoot-ca/licenses/LINKEDCA-LICENSE
+        file_info: *DOC_MODE
+      - src: ../third_party/linkedca/PROVENANCE.tsv
+        dst: /usr/share/doc/bigfoot-ca/licenses/LINKEDCA-PROVENANCE.tsv
+        file_info: *DOC_MODE
+      - src: ../third_party/linkedca/BIGFOOT_ADAPTATIONS.md
+        dst: /usr/share/doc/bigfoot-ca/licenses/LINKEDCA-ADAPTATIONS.md
         file_info: *DOC_MODE
       - src: ../third_party/nosql/LICENSE
         dst: /usr/share/doc/bigfoot-ca/licenses/NOSQL-LICENSE

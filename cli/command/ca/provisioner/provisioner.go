@@ -1,7 +1,6 @@
 package provisioner
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"time"
@@ -10,7 +9,6 @@ import (
 	nebula "github.com/slackhq/nebula/cert"
 	"github.com/urfave/cli"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
@@ -103,6 +101,9 @@ type crudClient interface {
 }
 
 func newCRUDClient(cliCtx *cli.Context, cfgFile string) (crudClient, error) {
+	if cliCtx.IsSet("ca-config") {
+		return openConfigClient(cfgFile)
+	}
 	unauthAdminClient, err := cautils.NewUnauthenticatedAdminClient(cliCtx)
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin client: %w", err)
@@ -113,17 +114,12 @@ func newCRUDClient(cliCtx *cli.Context, cfgFile string) (crudClient, error) {
 	err = unauthAdminClient.IsEnabled()
 	switch {
 	case errors.As(err, &netErr) || errors.Is(err, ca.ErrAdminAPINotImplemented):
-		ui.PrintSelected("CA Configuration", cfgFile)
-		cfg, err := config.LoadConfiguration(cfgFile)
-		if err != nil {
-			return nil, fmt.Errorf("error loading configuration: %w", err)
+		if cliCtx.IsSet("kem-policy") || cliCtx.IsSet("signature-policy") || cliCtx.Bool("disable-kem") ||
+			cliCtx.Bool("disable-signature-policy") || cliCtx.IsSet("admin-cert") || cliCtx.IsSet("admin-key") {
+			return nil, errors.New("administration unavailable, use --ca-config explicitly for local profile changes")
 		}
-		// Assume the ca.json is already valid to avoid enabling all the
-		// features present in step-ca just to modify the provisioners.
-		cfg.SkipValidation = true
-
-		ui.Println()
-		return newCaConfigClient(context.Background(), cfg, cfgFile)
+		ui.PrintSelected("CA Configuration", cfgFile)
+		return openConfigClient(cfgFile)
 	case errors.Is(err, ca.ErrAdminAPINotAuthorized):
 		return cautils.NewAdminClient(cliCtx)
 	default:

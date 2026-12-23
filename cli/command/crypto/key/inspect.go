@@ -78,14 +78,7 @@ func inspectAction(ctx *cli.Context) error {
 	var key any
 	switch {
 	case bytes.HasPrefix(b, []byte("-----BEGIN ")):
-		opts := []pemutil.Options{
-			pemutil.WithFilename(name),
-			pemutil.WithFirstBlock(),
-		}
-		if passFile := ctx.String("password-file"); passFile != "" {
-			opts = append(opts, pemutil.WithPasswordFile(passFile))
-		}
-		if key, err = pemutil.ParseKey(b, opts...); err != nil {
+		if key, err = parseLocalPEM(ctx, name, b, true); err != nil {
 			return err
 		}
 	case isSSHPublicKey(b):
@@ -97,11 +90,15 @@ func inspectAction(ctx *cli.Context) error {
 			return err
 		}
 	default: // assume DER format
-		if key, err = pemutil.ParseDER(b); err != nil {
+		if key, err = parseLocalDER(ctx, name, b); err != nil {
 			return err
 		}
 	}
 
+	defer destroyLocal(key)
+	if handled, err := inspectProfile(key); handled {
+		return err
+	}
 	switch k := key.(type) {
 	case *rsa.PublicKey:
 		fmt.Printf("RSA Public-Key: (%d bit)\n", k.Size()*8)

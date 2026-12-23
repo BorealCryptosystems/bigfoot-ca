@@ -2,7 +2,6 @@ package authority
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
@@ -49,7 +48,7 @@ func compositeConstraintCertificates(chain []casapi.X509Certificate) ([]*x509.Ce
 	return projections, nil
 }
 
-func readCompositeCertificateBundle(path string, profile composite.Profile) ([]casapi.X509Certificate, error) {
+func readCompositeCertificateBundle(path string) ([]casapi.X509Certificate, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -87,7 +86,7 @@ func readCompositeCertificateBundle(path string, profile composite.Profile) ([]c
 		if totalDER > composite.MaxTransportChainDERBytes {
 			return nil, errors.New("composite certificate bundle exceeds the transport limit")
 		}
-		certificate, err := casapi.ParseCompositeCertificate(der, profile, issuerDERLimits)
+		certificate, err := casapi.ParseCompositeChainMember(der, issuerDERLimits)
 		if err != nil {
 			return nil, err
 		}
@@ -171,7 +170,7 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	if err != nil {
 		return nil, nil, err
 	}
-	chain, err := readCompositeCertificateBundle(cfg.IntermediateCert, profile)
+	chain, err := readCompositeCertificateBundle(cfg.IntermediateCert)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -193,6 +192,9 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 		}
 		parsed = append(parsed, certificate)
 	}
+	if parsed[0].SubjectPublicKey().Profile() != profile {
+		return nil, nil, errors.New("composite issuer public key does not match the configured profile")
+	}
 	for i := 0; i+1 < len(parsed); i++ {
 		if !bytes.Equal(parsed[i].IssuerDER(), parsed[i+1].SubjectDER()) ||
 			parsed[i].VerifySignature(parsed[i+1].SubjectPublicKey()) != nil {
@@ -202,7 +204,7 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	trusted := false
 	last := parsed[len(parsed)-1]
 	for _, path := range cfg.Root {
-		roots, err := readCompositeCertificateBundle(path, profile)
+		roots, err := readCompositeCertificateBundle(path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -252,17 +254,19 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 		if err != nil {
 			return nil, nil, errors.New("composite PKCS #11 issuer keys do not match certificate")
 		}
-		var challenge [32]byte
-		if _, err := rand.Read(challenge[:]); err != nil {
-			return nil, nil, errors.New("cannot verify composite PKCS #11 issuer")
-		}
-		if _, err := signer.Sign(challenge[:], nil); err != nil {
-			return nil, nil, errors.New("composite PKCS #11 issuer proof failed")
+		if err := casapi.ProveCompositeIssuer(parsed[0], signer); err != nil {
+			if closeErr := signer.Close(); closeErr != nil {
+				err = errors.Join(err, errors.New("composite PKCS #11 issuer close failed"))
+			}
+			return nil, nil, err
 		}
 		return chain, signer, nil
 	}
 	signer, err := localkey.OpenEncrypted(cfg.IntermediateKey, profile, issuerPublicDER, password)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := casapi.ProveCompositeIssuer(parsed[0], signer); err != nil {
 		return nil, nil, err
 	}
 	return chain, signer, nil

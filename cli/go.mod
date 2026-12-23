@@ -357,3 +357,5 @@ replace github.com/BorealCryptosystems/bigfoot-ca/certificates v0.0.0-p07.2 => .
 replace github.com/BorealCryptosystems/bigfoot-ca/cli-utils v0.0.0-j0.2 => ../cli-utils
 
 replace github.com/BorealCryptosystems/bigfoot-ca/crypto v0.0.0-p07.1 => ../crypto
+
+replace github.com/smallstep/linkedca v0.26.0 => ../third_party/linkedca

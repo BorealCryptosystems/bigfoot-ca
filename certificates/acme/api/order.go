@@ -98,16 +98,21 @@ func (n *NewOrderRequest) Validate() error {
 					"ML-KEM PoP orders support DNS and IP identifiers")
 			}
 		}
+		// All supported KEM public keys, including composite keys,
+		// fit in 4 KiB DER. Enforce a bound before base64 allocation.
+		const maxPoPSPKIBytes = 4 << 10
+		if len(n.PopKey) > base64.RawURLEncoding.EncodedLen(maxPoPSPKIBytes) ||
+			strings.ContainsAny(n.PopKey, "\r\n") {
+			return acme.NewError(acme.ErrorBadPopKeyType, "invalid PoP subject key")
+		}
 		var err error
 		n.popSPKI, err = base64.RawURLEncoding.Strict().DecodeString(n.PopKey)
 		if err != nil {
-			return acme.WrapError(acme.ErrorMalformedType, err,
-				"invalid PoP subject key encoding")
+			return acme.NewError(acme.ErrorBadPopKeyType, "invalid PoP subject key encoding")
 		}
 		n.popPublicKey, err = mlkem.ParseSPKI(n.popSPKI)
 		if err != nil {
-			return acme.WrapError(acme.ErrorMalformedType, err,
-				"invalid RFC 9935 PoP subject key")
+			return acme.NewError(acme.ErrorBadPopKeyType, "invalid PoP subject key")
 		}
 	}
 
@@ -218,11 +223,15 @@ func (f *FinalizeRequest) Validate() error {
 // DER for the composite CA. The X.509 projection is used only by ACME's
 // existing identifier and template checks.
 func (f *FinalizeRequest) ValidateComposite(profile composite.Profile) error {
+	return f.validateCompositePolicy(profile, nil)
+}
+
+func (f *FinalizeRequest) validateCompositePolicy(issuer composite.Profile, policy *provisioner.SignaturePolicy) error {
 	csrBytes, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(f.CSR, "="))
 	if err != nil {
 		return acme.WrapError(acme.ErrorMalformedType, err, "error base64url decoding csr")
 	}
-	request, err := casapi.ParseCompositeRequest(csrBytes, profile, composite.DERLimits{
+	request, err := casapi.ParseCompositeSubjectRequest(csrBytes, composite.DERLimits{
 		MaxBytes:    composite.MaxTransportChainDERBytes,
 		MaxDepth:    32,
 		MaxElements: 10000,
@@ -233,6 +242,9 @@ func (f *FinalizeRequest) ValidateComposite(profile composite.Profile) error {
 	typedCSR, err := request.Composite()
 	if err != nil {
 		return acme.WrapError(acme.ErrorBadCSRType, err, "invalid composite csr")
+	}
+	if !policy.Allows(issuer, typedCSR.Profile()) {
+		return acme.NewError(acme.ErrorBadCSRType, "composite subject profile is not authorized")
 	}
 	projection, err := typedCSR.Metadata()
 	if err != nil {
@@ -270,23 +282,16 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var nor NewOrderRequest
-	if err := json.Unmarshal(payload.value, &nor); err != nil {
-		render.Error(w, r, acme.WrapError(acme.ErrorMalformedType, err,
-			"failed to unmarshal new-order request payload"))
+	nor, err := DecodeNewOrderRequest(payload.value)
+	if err != nil {
+		render.Error(w, r, err)
 		return
 	}
-
 	if err := nor.Validate(); err != nil {
 		render.Error(w, r, err)
 		return
 	}
 	if nor.popPublicKey != nil {
-		if err := validatePoPOrderPayload(payload.value); err != nil {
-			render.Error(w, r, acme.WrapError(acme.ErrorMalformedType,
-				err, "invalid PoP order payload"))
-			return
-		}
 		if issuer, ok := acme.MTCOrderIssuerFromContext(ctx); ok &&
 			issuer.ProvisionerID() == prov.GetID() {
 			render.Error(w, r, acme.NewError(acme.ErrorNotImplementedType,
@@ -301,6 +306,20 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		render.Error(w, r, err)
 		return
+	}
+	if nor.popPublicKey != nil {
+		if acc.Key == nil || !acc.Key.Valid() || !acc.Key.IsPublic() {
+			render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType, "missing authenticated account key"))
+			return
+		}
+		if nor.popPublicKey.ContainsPublicKey(acc.Key.Key) {
+			render.Error(w, r, acme.NewError(acme.ErrorBadPopKeyType, "PoP key reuses the account key"))
+			return
+		}
+		if !acmeProv.PoPEnabled() || !acmeProv.AllowsPoPProfile(string(nor.popPublicKey.Profile())) {
+			render.Error(w, r, acme.NewError(acme.ErrorPopKeyRejectedByPolicyType, "PoP is not allowed for this key"))
+			return
+		}
 	}
 	selectedProfile, profileErr := selectOrderProfile(ctx, acmeProv.GetID(),
 		nor.Profile, payload.value)
@@ -329,13 +348,13 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, identifier := range nor.Identifiers {
+		if identifier.Type == acme.PoP {
+			continue
+		}
 		if acmeProv.PublicDNSOnly && (identifier.Type != acme.DNS ||
 			!acme.PublicDNSName(strings.TrimPrefix(identifier.Value, "*."))) {
 			render.Error(w, r, acme.NewError(acme.ErrorRejectedIdentifierType, "public DNS identifier required"))
 			return
-		}
-		if identifier.Type == acme.PoP {
-			continue
 		}
 		// evaluate the ACME account level policy
 		if err = isIdentifierAllowed(acmePolicy, identifier); err != nil {
@@ -418,6 +437,11 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 	var poPVerifier [sha256.Size]byte
 	var poPCiphertext []byte
 	if nor.popPublicKey != nil {
+		fingerprint, err := acme.KeyToID(acc.Key)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
 		challenge, err := popkem.NewChallenge(nor.popPublicKey, payload.value)
 		if err != nil {
 			render.Error(w, r, acme.WrapErrorISE(err, "error creating PoP challenge"))
@@ -426,10 +450,12 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		poPVerifier = challenge.Verifier
 		poPCiphertext = challenge.Ciphertext
 		o.PoP = &acme.PoPOrderBinding{
-			SubjectSPKI:     nor.popSPKI,
-			Profile:         nor.popPublicKey.Profile(),
-			ProvisionerName: prov.GetName(),
-			OrderPayload:    sha256.Sum256(payload.value),
+			AccountKeyID:         fingerprint,
+			AccountKeyGeneration: acc.KeyGeneration,
+			SubjectSPKI:          nor.popSPKI,
+			Profile:              nor.popPublicKey.Profile(),
+			ProvisionerName:      prov.GetName(),
+			OrderPayload:         sha256.Sum256(payload.value),
 		}
 		o.PopKey = nor.PopKey
 	}
@@ -686,11 +712,25 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 	ca := mustAuthority(ctx)
 	mtcIssuer, mtcAvailable := acme.MTCOrderIssuerFromContext(ctx)
 	mtcSelected := mtcAvailable && mtcIssuer.ProvisionerID() == prov.GetID()
+	// The authenticated order determines its finalization grammar. Do not
+	// interpret a CSR or a client-supplied marker as a method selector.
+	var o *acme.Order
+	if _, supportsPoP := db.(acme.PoPOrderStore); supportsPoP && !mtcSelected {
+		o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
+		if o.PoP != nil {
+			finalizePoP(w, r, db, o, prov, payload.value)
+			return
+		}
+	}
 	var fr FinalizeRequest
 	if mtcSelected {
 		fr, err = parseMTCFinalizePayload(payload.value)
 	} else {
-		err = json.Unmarshal(payload.value, &fr)
+		err = parseCSRFinalizePayload(payload.value, &fr)
 	}
 	if err != nil {
 		render.Error(w, r, acme.WrapError(acme.ErrorMalformedType, err,
@@ -702,16 +742,10 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			"mtcLifecycle requires the selected MTC provisioner"))
 		return
 	}
-	if !mtcSelected && fr.CSR == "" {
-		if finalizeMarkedPoP(w, r, db, acc, prov, payload.value) {
-			return
-		}
-	}
 	compositeAuthority, compositeCapable := ca.(acme.CompositeCertificateAuthority)
 	compositeSelected := false
 	slhAuthority, slhCapable := ca.(acme.SLHCertificateAuthority)
 	slhSelected := false
-	var o *acme.Order
 	if mtcSelected {
 		o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
 		if err != nil {
@@ -723,10 +757,12 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 		name, selected := slhAuthority.SLHX509Profile()
 		if selected {
 			slhSelected = true
-			o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
-			if err != nil {
-				render.Error(w, r, err)
-				return
+			if o == nil {
+				o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
+				if err != nil {
+					render.Error(w, r, err)
+					return
+				}
 			}
 			err = fr.ValidateSLH(name)
 		}
@@ -740,12 +776,19 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			compositeSelected = true
-			o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
-			if err != nil {
-				render.Error(w, r, err)
+			if o == nil {
+				o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
+				if err != nil {
+					render.Error(w, r, err)
+					return
+				}
+			}
+			configured, configErr := acmeProvisionerFromContext(ctx)
+			if configErr != nil {
+				render.Error(w, r, configErr)
 				return
 			}
-			err = fr.ValidateComposite(profile)
+			err = fr.validateCompositePolicy(profile, configured.SignaturePolicy)
 		}
 	}
 	if !compositeSelected && !slhSelected {
@@ -756,7 +799,7 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !compositeSelected && !slhSelected && !mtcSelected {
+	if o == nil {
 		o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
 		if err != nil {
 			render.Error(w, r, err)

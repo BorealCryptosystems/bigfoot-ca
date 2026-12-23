@@ -66,7 +66,7 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 			"PoP order is ineligible for signing")
 	}
 	trace, err := db.readPoPTrace(orderID)
-	if err != nil || trace.AccountID != accountID ||
+	if err != nil || !trace.checkDecision(ctx) || !trace.Request.matches(order) || trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token ||
 		(trace.Phase != popTraceReserved &&
@@ -96,6 +96,12 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 		return err
 	}
 	tx := new(database.Tx)
+	if err := db.fencePoPRevision(tx, trace); err != nil {
+		return err
+	}
+	if err := trace.compareSerial(tx); err != nil {
+		return err
+	}
 	tx.Set(popTraceTable, []byte(orderID), encoded)
 	return db.updatePoPAtomic(tx)
 }

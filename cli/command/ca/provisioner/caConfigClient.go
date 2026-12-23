@@ -80,6 +80,7 @@ func (n *nodb) DeleteAuthorityPolicy(context.Context) error {
 }
 
 type caConfigClient struct {
+	snapshot   [32]byte
 	configFile string
 	ctx        context.Context
 	auth       *authority.Authority
@@ -211,7 +212,7 @@ func (client *caConfigClient) write() error {
 	}
 	cfg := client.auth.GetConfig()
 	cfg.AuthorityConfig.Provisioners = provs
-	if err := cfg.Save(client.configFile); err != nil {
+	if err := client.saveSnapshot(cfg); err != nil {
 		return err
 	}
 

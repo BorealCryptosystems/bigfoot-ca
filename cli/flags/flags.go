@@ -57,8 +57,12 @@ If unset, default is EC.
     **HashSLH-DSA-SHA2-128s** through **HashSLH-DSA-SHAKE-256f**
     :  Create a HashSLH-DSA key pair using one of the 12 RFC 9909 profiles.
 
-    **id-MLDSA44-Ed25519-SHA512**, **id-MLDSA65-ECDSA-P256-SHA512**, **id-MLDSA87-ECDSA-P384-SHA512**
-    :  Create a composite RFC 10073 key pair for supported CA certificate flows.`,
+    **id-MLDSA...**
+    :  Use an exact RFC 10073 signature name from bigfoot capabilities (18 profiles).
+
+    **id-MLKEM...**
+    :  Use an exact composite KEM name from bigfoot capabilities (12 experimental
+    profiles). Brainpool profiles require the OpenSSL 3 software backend.`,
 	}
 
 	// Size is the flag to set the key size.

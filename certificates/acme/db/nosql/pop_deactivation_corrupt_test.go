@@ -57,15 +57,18 @@ func TestCorruptPoPAccountDeactivationBlocksReservedFinalization(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			accountPublic := newPoPAccountKey(t)
 			put(accountTable, "account", dbAccount{
-				ID: "account", Status: acme.StatusValid,
+				Key: accountPublic,
+				ID:  "account", Status: acme.StatusValid,
 				ProvisionerID: "provisioner",
 			})
 			put(orderCoreV3Table, "order", dbOrder{
 				ID: "order", AccountID: "account",
 				ProvisionerID: "provisioner", Status: acme.StatusProcessing,
 				PoP: &acme.PoPOrderBinding{
-					SubjectSPKI: spki, Profile: mlkem.MLKEM512,
+					AccountKeyID: poPKeyID(t, accountPublic),
+					SubjectSPKI:  spki, Profile: mlkem.MLKEM512,
 					ProvisionerName: "provisioner",
 					OrderPayload:    sha256.Sum256([]byte("order")),
 				},

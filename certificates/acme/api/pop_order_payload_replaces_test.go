@@ -13,7 +13,7 @@ func TestPoPOrderPayloadReplacementField(t *testing.T) {
 		body    string
 		wantErr bool
 	}{
-		{name: "legacy", body: prefix + `}`},
+		{name: "initial", body: prefix + `}`},
 		{name: "replacement", body: prefix + `,"replaces":"AQ.AQ"}`},
 		{name: "null", body: prefix + `,"replaces":null}`, wantErr: true},
 		{name: "empty", body: prefix + `,"replaces":""}`, wantErr: true},
@@ -26,5 +26,17 @@ func TestPoPOrderPayloadReplacementField(t *testing.T) {
 				t.Fatalf("validatePoPOrderPayload() = %v, wantErr %t", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestPoPRejectMarkersOnCSROrders(t *testing.T) {
+	for _, raw := range []string{`{"csr":"AQ","pop":true}`, `{"csr":"AQ","popKey":"AQ"}`, `{"csr":"AQ","kemEnrollment":"rfc9883"}`, `{"csr":"AQ","kemMethod":"cmp"}`, `{"csr":"AQ","csr":"Ag"}`, `{"csr":"AQ","CSR":"Ag"}`} {
+		if err := parseCSRFinalizePayload([]byte(raw), &FinalizeRequest{}); err == nil {
+			t.Fatal("ambiguous CSR finalization accepted")
+		}
+	}
+	var request FinalizeRequest
+	if err := parseCSRFinalizePayload([]byte(`{"csr":"AQ","extension":"allowed"}`), &request); err != nil || request.CSR != "AQ" {
+		t.Fatalf("ordinary CSR finalization rejected: %v", err)
 	}
 }

@@ -19,11 +19,10 @@ import (
 )
 
 func TestVerifyCompositeCLI(t *testing.T) {
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			continue
+		}
 		name, _ := profile.Name()
 		t.Run(name, func(t *testing.T) {
 			folder := t.TempDir()

@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"time"
 
@@ -69,8 +68,8 @@ func (db *DB) RepairOfflinePoP(ctx context.Context,
 	switch expectedAction {
 	case "invalidate-reserved":
 		err = db.invalidateOfflineReserved(ctx, diagnosis)
-	case "publish-historical-incident":
-		err = db.publishOfflineHistoricalIncident(ctx, authority, diagnosis)
+	case "resolve-incident":
+		err = db.resolveOfflineIncident(ctx, authority, diagnosis)
 	default:
 		return errors.New("offline PoP repair action is unknown")
 	}
@@ -78,11 +77,7 @@ func (db *DB) RepairOfflinePoP(ctx context.Context,
 		return err
 	}
 	updated, err := db.getPoPDBOrder(ctx, orderID)
-	expectedStatus := acme.StatusInvalid
-	if expectedAction == "publish-historical-incident" {
-		expectedStatus = acme.StatusValid
-	}
-	if err != nil || updated.Status != expectedStatus {
+	if err != nil || updated.Status != acme.StatusInvalid || updated.CertificateID != "" {
 		return errors.New("offline PoP repair read-back failed")
 	}
 	if _, err := db.readPoPTrace(orderID); !nosql.IsErrNotFound(err) {
@@ -117,7 +112,7 @@ func (db *DB) invalidateOfflineReserved(ctx context.Context,
 		next, nil, true, order.ID)
 }
 
-func (db *DB) publishOfflineHistoricalIncident(ctx context.Context,
+func (db *DB) resolveOfflineIncident(ctx context.Context,
 	authority *authoritydb.DB, diagnosis *OfflinePoPDiagnosis,
 ) error {
 	trace, err := db.readPoPTrace(diagnosis.OrderID)
@@ -125,9 +120,9 @@ func (db *DB) publishOfflineHistoricalIncident(ctx context.Context,
 		trace.Serial != diagnosis.Serial ||
 		trace.DERHash != diagnosis.DERHash ||
 		!trace.Engaged {
-		return errors.New("offline published incident changed")
+		return errors.New("offline signed incident changed")
 	}
-	if _, err := db.readPoPSlot(trace.Slot); !nosql.IsErrNotFound(err) {
+	if ref, err := db.readPoPSlot(trace.Slot); err == nil && ref.OrderID == trace.OrderID || err != nil && !nosql.IsErrNotFound(err) {
 		return errors.New("offline incident still has an active slot")
 	}
 	index, err := db.readPoPCapacityIndex()
@@ -140,7 +135,7 @@ func (db *DB) publishOfflineHistoricalIncident(ctx context.Context,
 		return errors.New("offline incident capacity index changed")
 	}
 	order, err := db.getPoPDBOrder(ctx, diagnosis.OrderID)
-	if err != nil || order.Status != acme.StatusProcessing ||
+	if err != nil || order.Status != acme.StatusInvalid || order.CertificateID != "" || diagnosis.ACMEPublished ||
 		order.AccountID != member.AccountID ||
 		order.AccountID != trace.AccountID ||
 		order.ProvisionerID != trace.ProvisionerID {
@@ -161,72 +156,35 @@ func (db *DB) publishOfflineHistoricalIncident(ctx context.Context,
 		return errors.New("offline incident authority provenance changed")
 	}
 	revoked, err := authority.IsRevoked(trace.Serial)
-	if err != nil || revoked {
+	if err != nil || revoked != diagnosis.AuthorityRevoked {
 		return errors.New("offline incident revocation state changed")
 	}
-	certificate := &acme.Certificate{
-		ID:            "pop-" + order.ID,
-		AccountID:     order.AccountID,
-		OrderID:       order.ID,
-		Leaf:          chain[0],
-		Intermediates: chain[1:],
-	}
-	next := order.clone()
-	next.Status = acme.StatusValid
-	next.CertificateID = certificate.ID
+	// Archive the evidence outside the bounded live trace index. Nothing
+	// here creates an ACME certificate or returns an order to service.
 	tx := new(database.Tx)
-	if diagnosis.ACMEPublished {
-		current, err := db.getPoPCertificate(ctx, certificate.ID)
-		if err != nil || current == nil || current.Leaf == nil ||
-			!bytes.Equal(current.Leaf.Raw, chain[0].Raw) ||
-			len(current.Intermediates) != len(chain)-1 {
-			return errors.New("offline incident published certificate changed")
-		}
-		for i, issuer := range current.Intermediates {
-			if issuer == nil || !bytes.Equal(issuer.Raw, chain[i+1].Raw) {
-				return errors.New("offline incident published chain changed")
-			}
-		}
-	} else {
-		intermediatePEM := make([]byte, 0)
-		for _, issuer := range chain[1:] {
-			intermediatePEM = append(intermediatePEM,
-				pem.EncodeToMemory(&pem.Block{
-					Type: "CERTIFICATE", Bytes: issuer.Raw,
-				})...)
-		}
-		record := dbCert{
-			ID:        certificate.ID,
-			CreatedAt: clock.Now().UTC(),
-			AccountID: order.AccountID,
-			OrderID:   order.ID,
-			Leaf: pem.EncodeToMemory(&pem.Block{
-				Type: "CERTIFICATE", Bytes: chain[0].Raw,
-			}),
-			Intermediates: intermediatePEM,
-		}
-		encodedCert, err := json.Marshal(record)
-		if err != nil {
-			return err
-		}
-		encodedSerial, err := json.Marshal(dbSerial{
-			Serial: trace.Serial, CertificateID: certificate.ID,
-		})
-		if err != nil {
-			return err
-		}
-		tx.Cmp(certTable, []byte(certificate.ID), nil)
-		tx.Cmp(certBySerialTable, []byte(trace.Serial), nil)
-		tx.Set(certTable, []byte(certificate.ID), encodedCert)
-		tx.Set(certBySerialTable, []byte(trace.Serial), encodedSerial)
-	}
-	if err := db.putPoPOrderTransitionTxWithContext(ctx, tx,
-		next, certificate); err != nil {
+	archived, err := json.Marshal(trace)
+	if err != nil {
 		return err
 	}
+	key := []byte("resolved/" + order.ID)
+	tx.Cmp(popTraceTable, []byte(order.ID), archived)
+	tx.Cmp(popTraceDERTable, key, nil)
+	tx.Cmp(certTable, []byte("pop-"+order.ID), nil)
+	tx.Cmp(certBySerialTable, []byte(trace.Serial), nil)
+	if err := trace.compareSerial(tx); err != nil {
+		return err
+	}
+	tx.Set(popTraceDERTable, key, archived)
 	tx.Del(popTraceTable, []byte(order.ID))
-	tx.Del(popTraceDERTable, []byte(order.ID))
-	return db.updatePoPAtomic(tx)
+	if err := db.updatePoPAtomic(tx); err != nil {
+		return err
+	}
+	record, err := db.getPoPBounded(popTraceDERTable, key, 2048)
+	if err != nil || !bytes.Equal(record, archived) {
+		return errors.New("offline PoP incident archive read-back failed")
+	}
+	_, err = db.readPoPSignedChain(order.ID, trace, order)
+	return err
 }
 
 func (db *DB) recoverOfflineSigned(ctx context.Context,

@@ -52,8 +52,7 @@ func (c *SoftCAS) PreparePreauthorizedIssuer() (
 		chain := make([]apiv1.X509Certificate, 0,
 			len(c.CompositeCertificateChain))
 		for _, item := range c.CompositeCertificateChain {
-			parsed, err := apiv1.ParseCompositeCertificate(item.RawDER(),
-				c.CompositeSigner.Profile(), c.CompositeDERLimits)
+			parsed, err := apiv1.ParseCompositeChainMember(item.RawDER(), c.CompositeDERLimits)
 			if err != nil {
 				return nil, errors.New("composite issuer chain is invalid")
 			}
@@ -187,11 +186,11 @@ func (p *preparedPreauthorizedIssuer) CreateCompositeCertificate(
 		return nil, errors.New("invalid preauthorized composite certificate request")
 	}
 	request, err := req.CSR.Composite()
-	if err != nil || request.Profile() != p.compositeSign.Profile() {
+	if err != nil || !request.Profile().Available() {
 		return nil, errors.New("preauthorized composite CSR is invalid")
 	}
 	issuer, err := p.compositeChain[0].Composite()
-	if err != nil || issuer.Profile() != request.Profile() {
+	if err != nil || issuer.SubjectPublicKey().Profile() != p.compositeSign.Profile() {
 		return nil, errors.New("preauthorized composite issuer differs")
 	}
 	template := *req.Template
@@ -229,12 +228,14 @@ func (p *preparedPreauthorizedIssuer) CreateCompositeCertificate(
 		return nil, err
 	}
 	certificate, err := apiv1.ParseCompositeCertificate(der,
-		issuer.Profile(), p.compositeLimit)
+		issuer.SubjectPublicKey().Profile(), p.compositeLimit)
 	if err != nil {
 		return nil, errors.New("preauthorized composite result is invalid")
 	}
 	parsed, err := certificate.Composite()
-	if err != nil || parsed.VerifySignature(issuer.SubjectPublicKey()) != nil {
+	if err != nil || parsed.SubjectPublicKey().Profile() != request.Profile() ||
+		!bytes.Equal(parsed.SubjectPublicKey().Bytes(), request.SubjectPublicKey().Bytes()) ||
+		parsed.VerifySignature(issuer.SubjectPublicKey()) != nil {
 		return nil, errors.New("preauthorized composite result differs")
 	}
 	metadata, err := parsed.Metadata()

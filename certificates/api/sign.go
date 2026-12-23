@@ -3,9 +3,9 @@ package api
 import (
 	"crypto/tls"
 	"encoding/json"
+	"io"
 	"net/http"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/read"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -46,6 +46,43 @@ type SignResponse struct {
 	TLS          *tls.ConnectionState `json:"-"`
 }
 
+// readSignRequest accepts only the signing envelope. Ignoring an enrollment
+// selector could consume an OTT and sign the supplied fallback CSR instead.
+// The SLH path needs the PEM string before choosing its CSR parser.
+func readSignRequest(r io.Reader, dst *SignRequest, csr any) error {
+	decoder := json.NewDecoder(r)
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') {
+		return errs.BadRequest("expected a sign request object")
+	}
+	fields := map[string]any{
+		"csr":          csr,
+		"ott":          &dst.OTT,
+		"notBefore":    &dst.NotBefore,
+		"notAfter":     &dst.NotAfter,
+		"templateData": &dst.TemplateData,
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		target := fields[name]
+		if err != nil || !ok || target == nil {
+			return errs.BadRequest("unknown or duplicate sign request field")
+		}
+		delete(fields, name)
+		if err := decoder.Decode(target); err != nil {
+			return err
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return errs.BadRequest("incomplete sign request")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errs.BadRequest("unexpected data after sign request")
+	}
+	return nil
+}
+
 // Sign is an HTTP handler that reads a certificate request and an
 // one-time-token (ott) from the body and creates a new certificate with the
 // information in the certificate request.
@@ -60,7 +97,8 @@ func Sign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body SignRequest
-	if err := read.JSON(r.Body, &body); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, config.MaxConfigurationFileSize)
+	if err := readSignRequest(r.Body, &body, &body.CsrPEM); err != nil {
 		render.Error(w, r, errs.BadRequestErr(err, "error reading request body"))
 		return
 	}

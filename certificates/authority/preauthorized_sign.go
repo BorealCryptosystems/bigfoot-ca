@@ -50,7 +50,7 @@ type preauthorizedCompositeSign struct {
 func (a *Authority) PreparePreauthorizedSign() (
 	*PreparedPreauthorizedSign, error,
 ) {
-	if a == nil || a.mtcRole || a.x509CAService == nil ||
+	if a == nil || a.mtcRole || a.retiredIssuer != nil || a.x509CAService == nil ||
 		casapi.TypeOf(a.x509CAService) != casapi.SoftCAS {
 		return nil, errors.New("preauthorized signing is unavailable")
 	}
@@ -250,6 +250,9 @@ func (p *PreparedPreauthorizedSign) SignComposite(ctx context.Context,
 	callbacks PreauthorizedSignCallbacks,
 	extraOpts ...provisioner.SignOption,
 ) ([]casapi.X509Certificate, error) {
+	if p == nil || p.authority == nil || p.authority.retiredIssuer != nil || p.authority.config != nil && p.authority.config.RAOperations != nil {
+		return nil, errors.New("composite preauthorization is unavailable in this authority")
+	}
 	claim, serial, err := p.claim(ctx, callbacks, request.RawDER())
 	if err != nil {
 		return nil, err

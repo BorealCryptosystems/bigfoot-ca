@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -68,8 +69,9 @@ func (a *Authority) authorizeCompositeRenewToken(
 	if err != nil {
 		return casapi.X509Certificate{}, errs.Unauthorized("invalid composite renewal certificate")
 	}
-	provisioner, err := a.LoadProvisionerByCertificate(metadata)
-	if err != nil || validateRenewalProvisionerProfile(name, provisioner) != nil {
+	prov, err := a.LoadProvisionerByCertificate(metadata)
+	if err != nil || validateRenewalProvisionerProfile(name, prov) != nil ||
+		!provisioner.AllowsCompositeSubject(prov, profile, leaf.SubjectPublicKey().Profile()) {
 		return casapi.X509Certificate{}, errs.Unauthorized("composite renewal provisioner is invalid")
 	}
 	now := time.Now().UTC()
@@ -83,7 +85,7 @@ func (a *Authority) authorizeCompositeRenewToken(
 			Subject: metadata.Subject.CommonName,
 			Time:    now,
 		}, 0) != nil ||
-		claims.Issuer != "step-ca-client/1.0" && claims.Issuer != provisioner.GetName() {
+		claims.Issuer != "step-ca-client/1.0" && claims.Issuer != prov.GetName() {
 		return casapi.X509Certificate{}, errs.Unauthorized("invalid composite renewal claims")
 	}
 	renewAudiences := a.config.GetAudiences().Renew
@@ -104,6 +106,10 @@ func (a *Authority) authorizeCompositeRenewToken(
 			!matchesAudience(claims.Audience, rekeyAudiences) ||
 			matchesAudience(claims.Audience, renewAudiences) {
 			return casapi.X509Certificate{}, errs.Unauthorized("invalid composite rekey claims")
+		}
+		request, err := replacement.Composite()
+		if err != nil || !request.SubjectPublicKey().Replaces(leaf.SubjectPublicKey()) {
+			return casapi.X509Certificate{}, errs.Unauthorized("invalid composite replacement key")
 		}
 		csr, err := x509.ParseCertificateRequest(replacement.RawDER())
 		if err != nil || !bytes.Equal(csr.RawSubject, metadata.RawSubject) {

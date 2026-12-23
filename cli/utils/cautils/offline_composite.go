@@ -32,10 +32,10 @@ func (c *OfflineCA) SignComposite(req *api.SignRequest) (*api.SignResponse, erro
 	}
 	name, selected := c.authority.CompositeX509Profile()
 	profile, err := composite.ProfileFromName(name)
-	if !selected || err != nil {
+	if !selected || err != nil || !profile.Available() {
 		return nil, errors.New("offline CA is not configured for composite X.509")
 	}
-	request, err := casapi.ParseCompositeRequest(req.CsrPEM.Raw, profile, composite.DERLimits{
+	request, err := casapi.ParseCompositeSubjectRequest(req.CsrPEM.Raw, composite.DERLimits{
 		MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000,
 	})
 	if err != nil {
@@ -65,12 +65,12 @@ func (c *OfflineCA) RenewComposite(token string, replacementDER []byte) (*api.Si
 	}
 	name, selected := c.authority.CompositeX509Profile()
 	profile, err := composite.ProfileFromName(name)
-	if !selected || err != nil {
+	if !selected || err != nil || !profile.Available() {
 		return nil, errors.New("offline CA is not configured for composite X.509")
 	}
 	var replacement *casapi.X509Request
 	if replacementDER != nil {
-		parsed, err := casapi.ParseCompositeRequest(replacementDER, profile, composite.DERLimits{
+		parsed, err := casapi.ParseCompositeSubjectRequest(replacementDER, composite.DERLimits{
 			MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000,
 		})
 		if err != nil {

@@ -4,7 +4,6 @@
 package cautils
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -21,7 +20,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/popkem"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
@@ -34,7 +33,9 @@ import (
 func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	provisionerName string,
 ) error {
-	if ctx == nil || ctx.NArg() != 3 || ctx.Bool("offline") ||
+	if ctx == nil || !profile.Available() || ctx.NArg() != 3 || ctx.Bool("offline") ||
+		ctx.IsSet("kem-enrollment") && ctx.String("kem-enrollment") != "acme-pop-01" ||
+		ctx.IsSet("acme") && provisionerName != "" && !strings.HasSuffix(ctx.String("acme"), "/"+provisionerName+"/directory") ||
 		ctx.String("token") != "" || ctx.String("kms") != "" ||
 		ctx.Bool("no-password") || ctx.String("attestation-uri") != "" ||
 		ctx.IsSet("curve") || ctx.IsSet("size") ||
@@ -79,7 +80,7 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if err != nil {
 		return err
 	}
-	request, _, _, err := createNewOrderRequest(ctx, aflow.acmeDir,
+	request, dns, ips, err := createNewOrderRequest(ctx, aflow.acmeDir,
 		subject, aflow.sans)
 	if err != nil {
 		return err
@@ -87,6 +88,14 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	orderRequest, ok := request.(acmeapi.NewOrderRequest)
 	if !ok {
 		return errors.New("ACME endpoint does not support ML-KEM PoP orders")
+	}
+	roots, err := readKEMCertificateBundle(ctx.String("ca-root"))
+	if err != nil {
+		return errors.New("KEM issuance requires --ca-root with a trusted signing CA")
+	}
+	refFile, err := prepareOrderReference(ctx, certPath, keyPath, accountPath, passwordPath, accountPasswordPath)
+	if err != nil {
+		return err
 	}
 	key, err := mlkem.Generate(profile)
 	if err != nil {
@@ -129,7 +138,7 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if err := writeEncryptedKEMKey(keyPath, block); err != nil {
 		return err
 	}
-	order, err := client.NewOrder(payload)
+	order, err := submitKEMOrder(refFile, client, aflow.acmeDir, payload)
 	if err != nil {
 		return err
 	}
@@ -157,8 +166,8 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if err != nil {
 		return err
 	}
-	if leaf == nil || !bytes.Equal(leaf.RawSubjectPublicKeyInfo, spki) {
-		return errors.New("issued ML-KEM certificate has another subject key")
+	if err := verifyKEMResult(leaf, chain, roots, spki, dns, ips); err != nil {
+		return err
 	}
 	if err := writeKEMCertificateExclusive(certPath,
 		append([]*x509.Certificate{leaf}, chain...)); err != nil {
@@ -200,30 +209,12 @@ func authorizeKEMOrder(ctx *cli.Context, client *ca.ACMEClient,
 		}
 		if authorization.Identifier.Type == acme.PoP {
 			if proved || len(authorization.Challenges) != 1 ||
-				authorization.Challenges[0].Type != acme.POP01 {
+				authorization.Challenges[0] == nil || authorization.Challenges[0].Type != acme.POP01 {
 				return errors.New("ML-KEM order PoP challenge is ambiguous")
 			}
 			challenge := authorization.Challenges[0]
-			ciphertext, err := base64.RawURLEncoding.Strict().DecodeString(
-				challenge.ChallengeCiphertext)
-			if err != nil {
+			if err := client.ValidateKEMChallenge(challenge, key, payload); err != nil {
 				return err
-			}
-			proof, err := popkem.ClientProof(key, ciphertext, payload)
-			if err != nil {
-				return err
-			}
-			encoded, err := json.Marshal(struct {
-				Proof string `json:"proof"`
-			}{Proof: base64.RawURLEncoding.EncodeToString(proof)})
-			clear(proof)
-			if err != nil {
-				return err
-			}
-			requestErr := client.ValidateWithPayload(challenge.URL, encoded)
-			clear(encoded)
-			if requestErr != nil {
-				return requestErr
 			}
 			proved = true
 			continue

@@ -92,7 +92,7 @@ func verifySLHIfSelected(ctx *cli.Context, cert *x509.Certificate,
 	if ctx.Bool("verify-crl") && ctx.Bool("insecure") {
 		return true, errors.New("SLH CRL verification cannot skip the signature")
 	}
-	roots, err := readSLHRoots(ctx.String("roots"), maxBytes)
+	roots, err := readProfileRoots(ctx.String("roots"), maxBytes)
 	if err != nil {
 		return true, err
 	}
@@ -155,12 +155,12 @@ func verifySLHIfSelected(ctx *cli.Context, cert *x509.Certificate,
 	return true, fmt.Errorf("failed to verify SLH certificate: %w", composite.ErrSLHPath)
 }
 
-func readSLHRoots(spec string, maxBytes int64) ([][]byte, error) {
+func readProfileRoots(spec string, maxBytes int64) ([][]byte, error) {
 	var paths []string
 	for _, item := range strings.Split(spec, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
-			return nil, errors.New("empty SLH root path")
+			return nil, errors.New("empty profile root path")
 		}
 		info, err := os.Stat(item)
 		if err != nil {
@@ -177,7 +177,7 @@ func readSLHRoots(spec string, maxBytes int64) ([][]byte, error) {
 				return nil, errors.Join(readErr, closeErr)
 			}
 			if len(entries) > maxSLHRootFiles {
-				return nil, errors.New("too many SLH root files")
+				return nil, errors.New("too many profile root files")
 			}
 			for _, entry := range entries {
 				if !entry.IsDir() {
@@ -189,7 +189,7 @@ func readSLHRoots(spec string, maxBytes int64) ([][]byte, error) {
 		}
 	}
 	if len(paths) == 0 || len(paths) > maxSLHRootFiles {
-		return nil, errors.New("invalid number of SLH root files")
+		return nil, errors.New("invalid number of profile root files")
 	}
 	var roots [][]byte
 	for _, path := range paths {
@@ -200,7 +200,7 @@ func readSLHRoots(spec string, maxBytes int64) ([][]byte, error) {
 		for len(content) > 0 {
 			block, rest := pem.Decode(content)
 			if block == nil {
-				return nil, fmt.Errorf("invalid PEM in SLH root file %q", path)
+				return nil, fmt.Errorf("invalid PEM in profile root file %q", path)
 			}
 			content = bytes.TrimSpace(rest)
 			if block.Type != "CERTIFICATE" {
@@ -208,12 +208,12 @@ func readSLHRoots(spec string, maxBytes int64) ([][]byte, error) {
 			}
 			roots = append(roots, block.Bytes)
 			if len(roots) > maxSLHRootFiles {
-				return nil, errors.New("too many SLH trust anchors")
+				return nil, errors.New("too many profile trust anchors")
 			}
 		}
 	}
 	if len(roots) == 0 {
-		return nil, errors.New("no SLH trust anchors found")
+		return nil, errors.New("no profile trust anchors found")
 	}
 	return roots, nil
 }

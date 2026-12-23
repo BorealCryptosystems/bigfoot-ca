@@ -67,6 +67,7 @@ func TestK04PoPWriteBudgetNearMaximum(t *testing.T) {
 			for index := 0; index < config.MaxPoPAccountOrders; index++ {
 				order, authorizations, verifier := prepareK04LargeOrder(t,
 					mlkem.MLKEM1024, account.ID, expires, storedOrderLimit)
+				order.PoP.AccountKeyID = poPKeyID(t, account.Key)
 				if err := database.CreatePoPOrder(context.Background(), order,
 					authorizations, verifier); err != nil {
 					t.Fatalf("large order %d: %v", index, err)
@@ -126,6 +127,7 @@ func TestK04PoPWriteBudgetNearMaximum(t *testing.T) {
 				}
 				large, authorizations, verifier := prepareK04LargeOrder(t,
 					profile, other.ID, expires, storedOrderLimit)
+				large.PoP.AccountKeyID = poPKeyID(t, other.Key)
 				if err := database.CreatePoPOrder(context.Background(), large,
 					authorizations, verifier); err != nil {
 					t.Fatalf("profile %s near-limit order: %v", profile, err)

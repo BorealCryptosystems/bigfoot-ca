@@ -213,11 +213,7 @@ func formatAction(ctx *cli.Context) error {
 
 	switch {
 	case bytes.HasPrefix(b, []byte("-----BEGIN ")): // PEM format:
-		opts := []pemutil.Options{pemutil.WithFilename(keyFile)}
-		if passFile := ctx.String("password-file"); passFile != "" {
-			opts = append(opts, pemutil.WithPasswordFile(passFile))
-		}
-		if key, err = pemutil.Parse(b, opts...); err != nil {
+		if key, err = parseLocalPEM(ctx, keyFile, b, false); err != nil {
 			return err
 		}
 		// convert to DER if not specified
@@ -241,13 +237,18 @@ func formatAction(ctx *cli.Context) error {
 			toPEM = true
 		}
 	default: // assuming DER format
-		if key, err = pemutil.ParseDER(b); err != nil {
+		if key, err = parseLocalDER(ctx, keyFile, b); err != nil {
 			return err
 		}
 		// convert to PEM if not specified
 		if !toPEM && !toDER && !toSSH && !toJWK {
 			toPEM = true
 		}
+	}
+
+	defer destroyLocal(key)
+	if handled, err := formatProfile(ctx, key, b, toPEM, toDER); handled {
+		return err
 	}
 
 	// If it's a certificate grab it's public key

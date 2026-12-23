@@ -27,6 +27,9 @@ func reservation(id string) []byte { return []byte("ra1:reserved:" + id) }
 
 func (j *journal) verifyEvidence(rec record) error {
 	r := rec.Receipt
+	if r.Profile != "classic" {
+		return errUnavailable
+	}
 	serial := []byte(r.Serial)
 	switch r.State {
 	case "ISSUED":
@@ -195,6 +198,14 @@ func (s *Service) submit(ctx context.Context, peer *x509.Certificate, p *authori
 }
 
 func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, p *authority.PreparedPreauthorizedSign, scope Scope, req Request, a *authorization, opts []provisioner.SignOption, serial *big.Int) (*Receipt, int, error) {
+	if scope.Profile != "classic" || p == nil || s == nil || s.auth == nil || s.cfg == nil || a == nil || peer == nil ||
+		scope.Authority != s.identity || scope.Provisioner != s.cfg.Provisioner {
+		return nil, 0, errDenied
+	}
+	issuer := p.IssuerFingerprint()
+	if issuer == [32]byte{} || scope.Issuer != encoding.EncodeToString(issuer[:]) {
+		return nil, 0, errDenied
+	}
 	var csr *x509.CertificateRequest
 	var e error
 	if req.Action != "REVOKE" {

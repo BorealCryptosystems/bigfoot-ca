@@ -23,6 +23,17 @@ func (db *DB) incidentPoPOrder(order *dbOrder, challenge *dbChallenge,
 			trace.Phase != popTraceIncident) {
 		return acme.NewErrorISE("invalid PoP incident transition")
 	}
+	return db.finishPoPIncident(order, challenge, slot, trace, nil, guard)
+}
+
+func (db *DB) finishPoPIncident(order *dbOrder, challenge *dbChallenge,
+	slot int, trace *popTrace, authorization *dbAuthz, guard *poPTimeGuard,
+) error {
+	if trace == nil || !trace.Engaged || trace.AccountID != order.AccountID ||
+		trace.OrderID != order.ID || trace.ProvisionerID != order.ProvisionerID ||
+		trace.Slot != slot || order.Status != acme.StatusProcessing {
+		return acme.NewErrorISE("invalid PoP incident ownership")
+	}
 	accountSlots, err := db.readPoPAccountSlots(order.AccountID,
 		db.popCapacity)
 	if err != nil {
@@ -34,11 +45,29 @@ func (db *DB) incidentPoPOrder(order *dbOrder, challenge *dbChallenge,
 	if err != nil {
 		return err
 	}
-	// The signed outcome is unresolved. The order remains processing until
-	// reconciliation can prove a complete certificate or no emission.
+	// The order is terminal even when the signer has not returned yet.
+	// Preserve the exclusive claim and its quota independently of ACME status.
+	before, err := json.Marshal(trace)
+	if err != nil {
+		return err
+	}
 	trace.Phase = popTraceIncident
 	trace.UpdatedAt = clock.Now().UTC()
 	tx := new(database.Tx)
+	tx.Cmp(popTraceTable, []byte(order.ID), before)
+	next := order.clone()
+	next.Status = acme.StatusInvalid
+	next.Error = acme.NewError(acme.ErrorOrderNotReadyType, "PoP order is no longer eligible for publication")
+	if err := db.putPoPOrderTransitionTx(tx, next, nil); err != nil {
+		return err
+	}
+	if authorization != nil {
+		db.authzIndexMu.Lock()
+		defer db.authzIndexMu.Unlock()
+		if err := db.stagePoPAuthorization(tx, authorization); err != nil {
+			return err
+		}
+	}
 	for _, record := range []struct {
 		table []byte
 		key   string

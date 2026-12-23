@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -109,6 +108,22 @@ func TestCompositeResponseValidation(t *testing.T) {
 				t.Fatal(err)
 			}
 			wrong := *response
+			wrong.ServerPEM = api.Certificate{}
+			if err := validateCompositeSignResponse(ctx, profile, public, &wrong); err == nil {
+				t.Fatal("missing leaf accepted")
+			}
+			wrong = *response
+			wrong.CaPEM = api.Certificate{}
+			if err := validateCompositeSignResponse(ctx, profile, public, &wrong); err == nil {
+				t.Fatal("missing issuer accepted")
+			}
+			wrong = *response
+			wrong.CertChainPEM = append([]api.Certificate(nil), response.CertChainPEM...)
+			wrong.CertChainPEM[1] = api.Certificate{}
+			if err := validateCompositeSignResponse(ctx, profile, public, &wrong); err == nil {
+				t.Fatal("empty chain entry accepted")
+			}
+			wrong = *response
 			wrong.ServerPEM = response.CaPEM
 			if err := validateCompositeSignResponse(ctx, profile, public, &wrong); err == nil {
 				t.Fatal("inconsistent response fields accepted")
@@ -442,7 +457,9 @@ func TestUnsupportedCompositeProfileDoesNotFallBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldOID, _ := asn1.Marshal(asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 39})
-	newOID, _ := asn1.Marshal(asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 40})
+	// Arc 40 is a supported RFC 10073 signature. Arc 55 is a KEM,
+	// which must never be accepted as the subject signing key here.
+	newOID, _ := asn1.Marshal(asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 55})
 	spki := bytes.Replace(certificate.RawSubjectPublicKeyInfo, oldOID, newOID, 1)
 	if bytes.Equal(spki, certificate.RawSubjectPublicKeyInfo) {
 		t.Fatal("subject key algorithm not found")
@@ -828,26 +845,5 @@ func TestCompositeInputMalformedKeyDoesNotFallBack(t *testing.T) {
 				t.Fatal("private key changed on refusal")
 			}
 		})
-	}
-}
-
-func TestCompositeRequestBodyTransport(t *testing.T) {
-	input := map[string]any{"csr": "request"}
-	for _, size := range []int{maxCompositeHeaderProofBytes, maxCompositeHeaderProofBytes + 1} {
-		proof := strings.Repeat("x", size)
-		encoded, bodyProof, err := compositeRequestBody(proof, input)
-		if err != nil || bodyProof != (size > maxCompositeHeaderProofBytes) {
-			t.Fatalf("transport selection at %d bytes: body=%v, err=%v", size, bodyProof, err)
-		}
-		var decoded map[string]string
-		if err := json.Unmarshal(encoded, &decoded); err != nil || decoded["csr"] != "request" {
-			t.Fatalf("request body changed at %d bytes: %v", size, err)
-		}
-		if bodyProof && decoded["token"] != proof || !bodyProof && decoded["token"] != "" {
-			t.Fatalf("proof location at %d bytes is incorrect", size)
-		}
-		if _, exists := input["token"]; exists {
-			t.Fatal("input request map was mutated")
-		}
 	}
 }

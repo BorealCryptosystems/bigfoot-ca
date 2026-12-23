@@ -35,6 +35,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
@@ -50,6 +51,21 @@ func TestPoPRealACMEIssuance(t *testing.T) {
 					false, false, false, false, false, false)
 			})
 		}
+	}
+}
+
+func TestPoPCompositeKEMLifecycle(t *testing.T) {
+	for _, profile := range compositekem.Profiles() {
+		t.Run(string(profile), func(t *testing.T) {
+			if !profile.Available() {
+				if poPIssuanceProvisioner(mlkem.Profile(profile)).PoPEnabled() {
+					t.Fatal("unavailable profile was advertised")
+				}
+				t.Log("provider unavailable on this build, checked admission refusal only")
+				return
+			}
+			testPoPRealACMEIssuance(t, "bbolt", mlkem.Profile(profile), false, false, false, false, false, true)
+		})
 	}
 }
 
@@ -195,7 +211,7 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	cfg.IntermediateCert = filepath.Join(secrets, "intermediate_ca.crt")
 	cfg.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
 	cfg.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
-	provider := &provisioner.ACME{Name: "pop-acme", Type: "ACME"}
+	provider := poPIssuanceProvisioner(profile)
 	if unauthorizedTemplate {
 		provider.Options = &provisioner.Options{X509: &provisioner.X509Options{
 			Template: `{"subject":{"commonName":"evil.example"},"dnsNames":["evil.example"],"keyUsage":["keyEncipherment"]}`,
@@ -205,6 +221,13 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		provider)
 	authConfig := &db.Config{
 		Type: driver, DataSource: filepath.Join(dir, "authority.db"),
+	}
+	sqlStore := driver == "mysql" || driver == "postgresql"
+	if sqlStore {
+		if storeMode != sharedAuthorityFixtureStore {
+			t.Fatal("SQL PoP requires the shared authority store")
+		}
+		authConfig = sqlPoPTestConfig(t, driver, cfg)
 	}
 	var acmeOptions []nosql.Option
 	if os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") != "" && driver != "bbolt" {
@@ -217,8 +240,11 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = authStore.Shutdown() })
-	authorityInstance, err := authority.New(cfg,
-		authority.WithDatabase(authStore))
+	options := []authority.Option{authority.WithDatabase(authStore)}
+	if os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") == "mixed-signed" {
+		options = append(options, configureMixedPoPIssuer(t, cfg, dir))
+	}
+	authorityInstance, err := authority.New(cfg, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +267,28 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	initializeEmptyACMEOrdersV3Test(t, store, acmeDB)
+	if sqlStore {
+		service := store.(*db.DB)
+		if !service.ACMETransactionalSQL() || !service.SQLSchemaValidationOnly() || !service.ACMEPoPSupported() {
+			t.Fatal("PoP fixture requires a validation-only SQL authority connection")
+		}
+		if err := acmeNoSQL.CheckOrderV3Marker(service); err != nil {
+			t.Fatal(err)
+		}
+		if err := acmeNoSQL.CheckPoPMetadata(service); err != nil {
+			t.Fatal(err)
+		}
+		if err := acmeDB.SetPoPSQLConflictRetries(cfg.ACMEPoP.SQLConflictRetries); err != nil {
+			t.Fatal(err)
+		}
+		release, err := acmeDB.AcquirePoPLease()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+	} else {
+		initializeEmptyACMEOrdersV3Test(t, store, acmeDB)
+	}
 	if err := acmeDB.ConfigurePoP(4, 4, 32<<10); err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +388,17 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	client := server.Client()
 	endpoint := server.URL + "/acme/pop-acme"
 	nonceURL := endpoint + "/new-nonce"
+	directoryResponse, err := client.Get(endpoint + "/directory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var directory Directory
+	directoryErr := json.NewDecoder(directoryResponse.Body).Decode(&directory)
+	directoryResponse.Body.Close()
+	if directoryErr != nil || directoryResponse.StatusCode != http.StatusOK ||
+		directory.Meta == nil || !directory.Meta.PopSupported {
+		t.Fatalf("missing PoP-01 directory capability: %d, %v", directoryResponse.StatusCode, directoryErr)
+	}
 	accountKey, err := jose.GenerateJWK("EC", "P-256", jose.ES256,
 		"sig", "", 0)
 	if err != nil {
@@ -393,6 +451,9 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	if ambiguousResponse.StatusCode < http.StatusBadRequest {
 		t.Fatal("ambiguous PoP newOrder JSON was accepted")
 	}
+	if profile == mlkem.MLKEM512 && driver == "bbolt" && os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") == "" {
+		checkPoPAdmissionErrors(t, client, accountKey, nonceURL, accountLocation, endpoint)
+	}
 	badOrderResponse := signedMTCRequest(t, client, accountKey,
 		nonceURL, accountLocation, endpoint+"/new-order",
 		orderPayload, "")
@@ -438,7 +499,8 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		&badProofResult)
 	badProofResponse.Body.Close()
 	if badProofResponse.StatusCode != http.StatusOK ||
-		badProofDecodeErr != nil || badProofResult.Status != acme.StatusInvalid {
+		badProofDecodeErr != nil || badProofResult.Status != acme.StatusInvalid ||
+		badProofResult.Error == nil || badProofResult.Error.Type != "urn:ietf:params:acme:error:badPoP" {
 		t.Fatalf("invalid proof not rejected: %d, %v, %s",
 			badProofResponse.StatusCode, badProofDecodeErr,
 			badProofResult.Status)
@@ -466,6 +528,16 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		len(order.AuthorizationURLs) != 2 {
 		t.Fatalf("PoP order creation: %d, %+v, %v, %s",
 			orderResponse.StatusCode, order, orderDecodeErr, orderBody)
+	}
+	if order.PopKey != base64.RawURLEncoding.EncodeToString(spki) {
+		t.Fatal("order lost the canonical PoP key")
+	}
+	premature := signedMTCRequest(t, client, accountKey, nonceURL, accountLocation, order.FinalizeURL, []byte("{}"), "")
+	var prematureProblem acme.Error
+	prematureErr := json.NewDecoder(premature.Body).Decode(&prematureProblem)
+	premature.Body.Close()
+	if premature.StatusCode != http.StatusForbidden || prematureErr != nil || prematureProblem.Type != "urn:ietf:params:acme:error:orderNotReady" {
+		t.Fatalf("premature finalization: %d %s %v", premature.StatusCode, prematureProblem.Type, prematureErr)
 	}
 	var proofChallenge, nameChallenge *acme.Challenge
 	for _, authorizationURL := range order.AuthorizationURLs {
@@ -513,6 +585,15 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	if foreignProof.StatusCode < http.StatusBadRequest {
 		t.Fatal("another account accessed the PoP proof challenge")
 	}
+	for _, invalid := range []string{`{}`, `{"proof":"AQ"}`, `{"proof":"AQ","proof":"AQ"}`} {
+		malformed := signedMTCRequest(t, client, accountKey, nonceURL, accountLocation, proofChallenge.URL, []byte(invalid), "")
+		var problem acme.Error
+		decodeErr := json.NewDecoder(malformed.Body).Decode(&problem)
+		malformed.Body.Close()
+		if decodeErr != nil || malformed.StatusCode != http.StatusBadRequest || problem.Type != "urn:ietf:params:acme:error:malformed" {
+			t.Fatalf("malformed proof response: %d %s %v", malformed.StatusCode, problem.Type, decodeErr)
+		}
+	}
 	proofCiphertext, err := base64.RawURLEncoding.Strict().DecodeString(
 		proofChallenge.ChallengeCiphertext)
 	if err != nil {
@@ -524,7 +605,8 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		t.Fatal(err)
 	}
 	proofPayload, err := json.Marshal(map[string]string{
-		"proof": base64.RawURLEncoding.EncodeToString(proof),
+		"proof":     base64.RawURLEncoding.EncodeToString(proof),
+		"extension": "ignored",
 	})
 	clear(proof)
 	if err != nil {
@@ -588,9 +670,23 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		t.Fatalf("PoP order readiness: %d, %+v, %v",
 			statusResponse.StatusCode, ready, statusDecodeErr)
 	}
+	for _, malformed := range []string{`{"pop":true}`, `{"csr":"AA"}`, `{"x":1,"x":2}`, "null", "", "{} []"} {
+		rejected := signedMTCRequest(t, client, accountKey, nonceURL, accountLocation, order.FinalizeURL, []byte(malformed), "")
+		var problem acme.Error
+		decodeErr := json.NewDecoder(rejected.Body).Decode(&problem)
+		rejected.Body.Close()
+		if rejected.StatusCode != http.StatusBadRequest || decodeErr != nil ||
+			problem.Type != "urn:ietf:params:acme:error:malformed" {
+			t.Fatalf("PoP finalization %q was not malformed: %d %s %v", malformed, rejected.StatusCode, problem.Type, decodeErr)
+		}
+		current, err := acmeDB.GetOrder(context.Background(), order.ID)
+		if err != nil || current.Status != acme.StatusReady || current.CertificateID != "" {
+			t.Fatalf("malformed finalize changed the order: %v", err)
+		}
+	}
 	finalizeResponse := signedMTCRequest(t, client, accountKey,
 		nonceURL, accountLocation, order.FinalizeURL,
-		[]byte(`{"pop":true}`), "")
+		[]byte(` { } `), "")
 	var finished acme.Order
 	finalizeBody, readErr := io.ReadAll(finalizeResponse.Body)
 	if readErr != nil {
@@ -616,8 +712,8 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 				finalizeResponse.StatusCode, finalizeBody)
 		}
 		persisted, err := acmeDB.GetOrder(context.Background(), order.ID)
-		if err != nil || persisted.Status == acme.StatusValid {
-			t.Fatalf("deactivated account retained a valid order: %v", err)
+		if err != nil || persisted.Status != acme.StatusInvalid || persisted.CertificateID != "" {
+			t.Fatalf("deactivated account retained a nonterminal order: %v", err)
 		}
 		response := signedMTCRequest(t, client, accountKey,
 			nonceURL, accountLocation, orderURL, nil, "")
@@ -687,7 +783,7 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	}
 	if finalizeResponse.StatusCode != http.StatusOK ||
 		finalizeDecodeErr != nil || finished.Status != acme.StatusValid ||
-		finished.CertificateURL == "" {
+		finished.CertificateURL == "" || finished.PopKey != order.PopKey {
 		t.Fatalf("PoP finalize: %d, %+v, %v, %s",
 			finalizeResponse.StatusCode, finished, finalizeDecodeErr,
 			finalizeBody)
@@ -765,6 +861,13 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 		}
 	}
 	if lifecycle {
+		replay := signedMTCRequest(t, client, accountKey, nonceURL, accountLocation, order.FinalizeURL, []byte("{}"), "")
+		var original acme.Order
+		decodeErr := json.NewDecoder(replay.Body).Decode(&original)
+		replay.Body.Close()
+		if decodeErr != nil || replay.StatusCode != http.StatusOK || original.Status != acme.StatusValid || original.CertificateURL != finished.CertificateURL {
+			t.Fatalf("repeat finalization returned another result: %d, %v", replay.StatusCode, decodeErr)
+		}
 		testPoPCertificateLifecycle(t, client, accountKey, nonceURL,
 			accountLocation, endpoint, order.ID, chain[0], privateKey,
 			profile, authStore, acmeDB, func(value string) {
@@ -772,5 +875,67 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 				keyAuthorization = value
 				responseMu.Unlock()
 			}, otherKey, otherAccountLocation)
+	}
+}
+
+func checkPoPAdmissionErrors(t *testing.T, client *http.Client, account *jose.JSONWebKey, nonce, kid, endpoint string) {
+	t.Helper()
+	for _, extra := range []string{`"pop":true`, `"kemEnrollment":"rfc9883"`, `"kemMethod":"cmp"`, `"popKey":null`, `"popKey":""`} {
+		payload := []byte(`{"identifiers":[{"type":"dns","value":"example.test"}],` + extra + `}`)
+		response := signedMTCRequest(t, client, account, nonce, kid, endpoint+"/new-order", payload, "")
+		var problem acme.Error
+		err := json.NewDecoder(response.Body).Decode(&problem)
+		response.Body.Close()
+		code := "malformed"
+		if strings.HasPrefix(extra, `"popKey"`) {
+			code = "badPopKey"
+		}
+		if err != nil || response.StatusCode != http.StatusBadRequest || response.Header.Get("Location") != "" || problem.Type != "urn:ietf:params:acme:error:"+code {
+			t.Fatalf("unsupported enrollment selector: %d %s %v", response.StatusCode, problem.Type, err)
+		}
+	}
+	disallowed, err := mlkem.Generate(mlkem.MLKEM768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disallowed.Destroy()
+	public, err := disallowed.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := mlkem.MarshalSPKI(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ key, code string }{
+		{"AA", "badPopKey"},
+		{base64.RawURLEncoding.EncodeToString(spki), "popKeyRejectedByPolicy"},
+	} {
+		raw, err := json.Marshal(NewOrderRequest{
+			Identifiers: []acme.Identifier{{Type: acme.IP, Value: "127.0.0.1"}, {Type: acme.PoP}},
+			PopKey:      tc.key,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := signedMTCRequest(t, client, account, nonce, kid, endpoint+"/new-order", raw, "")
+		var problem acme.Error
+		decodeErr := json.NewDecoder(resp.Body).Decode(&problem)
+		resp.Body.Close()
+		if resp.StatusCode < 400 || decodeErr != nil || problem.Type != "urn:ietf:params:acme:error:"+tc.code || resp.Header.Get("Location") != "" {
+			t.Fatalf("invalid PoP admission %s: %d %s %v", tc.code, resp.StatusCode, problem.Type, decodeErr)
+		}
+	}
+}
+
+func poPIssuanceProvisioner(profile mlkem.Profile) *provisioner.ACME {
+	return &provisioner.ACME{
+		Name: "pop-acme", Type: "ACME",
+		KEMEnrollment: &provisioner.KEMEnrollment{
+			AllowedMethods:            []string{"acme-pop-01"},
+			DefaultMethod:             "acme-pop-01",
+			RequireCryptographicProof: true,
+		},
+		KEMPolicy: &provisioner.KEMPolicy{AllowedProfiles: []string{string(profile)}},
 	}
 }

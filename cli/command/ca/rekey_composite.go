@@ -20,6 +20,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 )
 
 func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
@@ -100,10 +101,16 @@ func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
 		return err
 	}
 	parsedCSR, err := composite.ParseCertificateRequest(csrDER, limits)
-	if err != nil || parsedCSR.VerifySignature(parsedCSR.SubjectPublicKey()) != nil ||
+	if err != nil || !newPublic.Replaces(oldLeaf.SubjectPublicKey()) ||
+		parsedCSR.VerifySignature(parsedCSR.SubjectPublicKey()) != nil ||
 		!bytes.Equal(parsedCSR.SubjectPublicKey().Bytes(), newPublic.Bytes()) {
 		return errors.New("new composite CSR is invalid")
 	}
+	newKeyPEM, err := localkey.MarshalEncrypted(newKey, password)
+	if err != nil {
+		return err
+	}
+	defer clear(newKeyPEM)
 	var audience string
 	var offline *cautils.OfflineCA
 	var caURL string
@@ -129,9 +136,7 @@ func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
 	if offline != nil {
 		response, err = offline.RenewComposite(proof, csrDER)
 	} else {
-		csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
-		response, err = compositePost(ctx, caURL, "/rekey", proof,
-			map[string]any{"csr": string(csrPEM)})
+		response, err = compositePost(ctx, caURL, proof, csrDER)
 	}
 	if err != nil {
 		return err
@@ -139,20 +144,7 @@ func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
 	if err := validateCompositeSignResponse(ctx, profile, newPublic, response); err != nil {
 		return err
 	}
-	newLeaf, err := composite.ParseCertificate(response.CertChainPEM[0].Raw, limits)
-	if err != nil {
-		return err
-	}
-	newMetadata, err := newLeaf.Metadata()
-	if err != nil || !bytes.Equal(newMetadata.RawSubject, oldMetadata.RawSubject) ||
-		!equalStrings(newMetadata.DNSNames, oldMetadata.DNSNames) ||
-		!equalStrings(newMetadata.EmailAddresses, oldMetadata.EmailAddresses) ||
-		!equalIPs(newMetadata.IPAddresses, oldMetadata.IPAddresses) ||
-		!equalURIs(newMetadata.URIs, oldMetadata.URIs) {
-		return errors.New("rekey response changed certificate identity")
-	}
-	newKeyPEM, err := compositeEncryptedKey(newKey, password)
-	if err != nil {
+	if err := validateCompositeLifecycleIdentity(oldMetadata, response.CertChainPEM[0].Raw, limits); err != nil {
 		return err
 	}
 	if err := fileutil.WriteFile(outKey, newKeyPEM, 0600); err != nil {

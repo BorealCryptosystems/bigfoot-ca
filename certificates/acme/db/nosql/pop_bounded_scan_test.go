@@ -89,7 +89,9 @@ func TestPoPIncidentCountStopsAtCapacity(t *testing.T) {
 	for index := 0; index < 100; index++ {
 		id := fmt.Sprintf("order-%03d", index)
 		wire, err := json.Marshal(popTrace{
-			Version: 3, Phase: popTraceIncident, OrderID: id,
+			Request:  testPoPRequest(),
+			Decision: testPoPDecision(),
+			Version:  3, Phase: popTraceIncident, Engaged: true, OrderID: id,
 			AccountID: "account", ProvisionerID: "provisioner",
 			FinalizerID: "finalizer", UpdatedAt: time.Now().UTC(),
 		})
@@ -113,8 +115,10 @@ func TestPoPIncidentCountStopsAtCapacity(t *testing.T) {
 func TestPoPIncidentCountUsesBoundedPageValue(t *testing.T) {
 	db := newEABAccountTestDB(t)
 	trace, err := json.Marshal(popTrace{
-		Version:       3,
-		Phase:         popTraceIncident,
+		Request:  testPoPRequest(),
+		Decision: testPoPDecision(),
+		Version:  3,
+		Phase:    popTraceIncident, Engaged: true,
 		OrderID:       "incident-order",
 		AccountID:     "account",
 		ProvisionerID: "provisioner",

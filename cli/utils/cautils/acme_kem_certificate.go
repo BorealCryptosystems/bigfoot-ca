@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -40,33 +41,27 @@ func readKEMCertificateBundle(path string) (certificates []*x509.Certificate,
 	return certificates, nil
 }
 
-// writeKEMCertificateExclusive creates a certificate bundle only at an unused
-// path. O_EXCL closes the race between the preflight check and ACME issuance.
-func writeKEMCertificateExclusive(path string, chain []*x509.Certificate) error {
+// Publish only a complete bundle. Link is atomic and never replaces an
+// existing destination, including when two readers recover the same order.
+func writeKEMCertificateExclusive(path string, chain []*x509.Certificate) (result error) {
 	if len(chain) == 0 {
-		return errors.New("ML-KEM certificate chain is empty")
+		return errors.New("KEM certificate chain is empty")
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.CreateTemp(filepath.Dir(path), ".bigfoot-cert-*")
 	if err != nil {
 		return err
 	}
-	var writeErr error
-	for _, certificate := range chain {
-		if certificate == nil || len(certificate.Raw) == 0 {
-			writeErr = errors.New("ML-KEM certificate chain contains an empty certificate")
-			break
+	defer func() { result = errors.Join(result, os.Remove(file.Name())) }()
+	for _, cert := range chain {
+		if cert == nil || len(cert.Raw) == 0 {
+			return errors.Join(errors.New("empty KEM certificate"), file.Close())
 		}
-		if err := pem.Encode(file, &pem.Block{
-			Type: "CERTIFICATE", Bytes: certificate.Raw,
-		}); err != nil {
-			writeErr = err
-			break
+		if err := pem.Encode(file, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}); err != nil {
+			return errors.Join(err, file.Close())
 		}
 	}
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
-		_ = os.Remove(path)
-		return errors.Join(writeErr, closeErr)
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return err
 	}
-	return nil
+	return os.Link(file.Name(), path)
 }

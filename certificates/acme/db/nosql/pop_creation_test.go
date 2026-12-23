@@ -45,8 +45,10 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 				if err := db.ReconcilePoP(context.Background(), time.Now()); err != nil {
 					t.Fatal(err)
 				}
+				accountPublic := newPoPAccountKey(t)
 				account, err := json.Marshal(dbAccount{
-					ID: "account", Status: acme.StatusValid,
+					Key: accountPublic,
+					ID:  "account", Status: acme.StatusValid,
 					ProvisionerID: "provisioner",
 				})
 				if err != nil {
@@ -82,7 +84,8 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 					},
 					ExpiresAt: time.Now().Add(time.Hour),
 					PoP: &acme.PoPOrderBinding{
-						SubjectSPKI: spki, Profile: profile,
+						AccountKeyID: poPKeyID(t, accountPublic),
+						SubjectSPKI:  spki, Profile: profile,
 						ProvisionerName: "provisioner",
 						OrderPayload:    sha256.Sum256(payload),
 					},
@@ -172,6 +175,10 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				authenticated, err := db.GetAccount(context.Background(), "account")
+				if err != nil {
+					t.Fatal(err)
+				}
 				var attempts [2]struct {
 					challenge *acme.Challenge
 					err       error
@@ -183,7 +190,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 						defer group.Done()
 						attempts[i].challenge, attempts[i].err =
 							db.VerifyPoPChallenge(context.Background(),
-								"account", authorizations[1].ID,
+								authenticated, authorizations[1].ID,
 								challenge.ID, clientProof)
 					}(i)
 				}
@@ -199,7 +206,7 @@ func TestPoPOrderCreationIsAtomicOnSupportedStores(t *testing.T) {
 					t.Fatalf("concurrent PoP proofs succeeded %d times", successes)
 				}
 				if _, err := db.VerifyPoPChallenge(context.Background(),
-					"account", authorizations[1].ID, challenge.ID,
+					authenticated, authorizations[1].ID, challenge.ID,
 					[]byte("replayed proof")); err == nil {
 					t.Fatal("consumed PoP challenge accepted a replay")
 				}

@@ -57,8 +57,15 @@ func TestParseCompositeHTTPSignCSR(t *testing.T) {
 		if profile == wrong {
 			wrong = composite.MLDSA65P256
 		}
-		if _, err := parseCompositeSignCSR(der, wrong); err == nil {
-			t.Fatal("wrong composite HTTP profile accepted")
+		mixed, err := parseCompositeSignCSR(der, wrong)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verified, err := mixed.Composite(); err != nil || verified.Profile() != profile {
+			t.Fatal("issuer profile replaced verified HTTP subject profile")
+		}
+		if _, err := parseCompositeSignCSR(der, 0); err == nil {
+			t.Fatal("unknown issuer profile accepted")
 		}
 		encodedRequest, err := composite.ParseCertificateRequest(der, limits)
 		if err != nil {

@@ -669,6 +669,9 @@ func (a *Authority) Revoke(ctx context.Context, revokeOpts *RevokeOptions) error
 func (a *Authority) revokeWithCRL(ctx context.Context, revokeOpts *RevokeOptions,
 	generateCRL func() error,
 ) error {
+	if a.retiredIssuer != nil && a.checkRetiredTarget(revokeOpts) != nil {
+		return errs.Forbidden("revocation target is outside the retired issuer scope")
+	}
 	if revokeOpts != nil && revokeOpts.MTLS {
 		if revokeOpts.Crt == nil || revokeOpts.Crt.SerialNumber == nil ||
 			revokeOpts.Serial != revokeOpts.Crt.SerialNumber.String() ||

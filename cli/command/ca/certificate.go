@@ -190,7 +190,7 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			flags.Root,
 			cli.StringFlag{
 				Name:  "ca-root",
-				Usage: "Trusted CA root PEM for composite or SLH-DSA certificate validation.",
+				Usage: "Trusted signing CA root PEM for KEM, composite or SLH-DSA certificate validation.",
 			},
 			flags.Token,
 			flags.Context,
@@ -213,6 +213,11 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			flags.NebulaCert,
 			flags.NebulaKey,
 			acmeFlag,
+			cli.BoolFlag{Name: "retrieve-order", Usage: "Read an existing KEM order from a protected order file without issuing."},
+			cli.StringFlag{Name: "kem-enrollment", Usage: "KEM enrollment method. Only acme-pop-01 is available."},
+			cli.StringFlag{Name: "order-file", Usage: "Private file to record or read the authenticated KEM order URL."},
+			cli.StringFlag{Name: "previous-certificate", Usage: "Previous certificate for recovery of a KEM replacement order."},
+			cli.BoolFlag{Name: "order-json", Usage: "Report order retrieval status as JSON."},
 			acmeStandaloneFlag,
 			acmeWebrootFlag,
 			acmeContactFlag,
@@ -238,6 +243,22 @@ func certificateAction(ctx *cli.Context) error {
 	args := ctx.Args()
 	subject := args.Get(0)
 	crtFile, keyFile := args.Get(1), args.Get(2)
+	if ctx.IsSet("kem-enrollment") {
+		if _, ok := certificateKEMProfile(ctx.String("kty")); !ok || ctx.Bool("retrieve-order") || ctx.String("kem-enrollment") != "acme-pop-01" {
+			return errors.New("only acme-pop-01 is available for a new KEM order")
+		}
+	}
+	if ctx.Bool("retrieve-order") {
+		return cautils.RetrieveKEMOrder(ctx)
+	}
+	if ctx.IsSet("previous-certificate") || ctx.Bool("order-json") {
+		return errors.New("order recovery options require --retrieve-order")
+	}
+	if ctx.IsSet("order-file") {
+		if _, ok := certificateKEMProfile(ctx.String("kty")); !ok {
+			return errors.New("--order-file requires a KEM subject")
+		}
+	}
 	if profile, ok := certificateKEMProfile(ctx.String("kty")); ok {
 		return cautils.ACMEKEMCreateCertFlow(ctx, profile,
 			ctx.String("provisioner"))
@@ -246,6 +267,9 @@ func certificateAction(ctx *cli.Context) error {
 		if err := selectCompositeServiceRoot(ctx); err != nil {
 			return err
 		}
+	}
+	if capability.IsComposite(ctx.String("kty")) && ctx.IsSet("acme") {
+		return issueACMECompositeCertificate(ctx, "")
 	}
 	if capability.IsSLH(ctx.String("kty")) && ctx.IsSet("acme") {
 		return issueACMESLHCertificate(ctx, "")
@@ -286,6 +310,9 @@ func certificateAction(ctx *cli.Context) error {
 		if tok, err = flow.GenerateToken(ctx, subject, sans); err != nil {
 			var acmeTokenErr *cautils.ACMETokenError
 			if errors.As(err, &acmeTokenErr) {
+				if capability.IsComposite(ctx.String("kty")) {
+					return issueACMECompositeCertificate(ctx, acmeTokenErr.Name)
+				}
 				if capability.IsSLH(ctx.String("kty")) {
 					return issueACMESLHCertificate(ctx, acmeTokenErr.Name)
 				}

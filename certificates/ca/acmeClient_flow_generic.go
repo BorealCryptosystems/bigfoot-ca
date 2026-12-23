@@ -4,12 +4,10 @@
 package ca
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"net/http"
 	"strings"
@@ -193,54 +191,46 @@ func (c *ACMEClient) GetGenericChallengeContext(ctx context.Context,
 func (c *ACMEClient) GetGenericCertificateContext(ctx context.Context,
 	endpoint string,
 ) (*x509.Certificate, []*x509.Certificate, error) {
-	if err := c.requireGenericAuthorizationAccount(ctx); err != nil {
+	chain, err := c.GetGenericCertificateChainContext(ctx, endpoint)
+	if err != nil {
 		return nil, nil, err
+	}
+	// Preserve the existing certificate-count ceiling of the classical adapter.
+	if len(chain) > 16 {
+		return nil, nil, errors.New("ACME certificate chain exceeds the classical adapter limit")
+	}
+	return parseACMECertificateDER(chain)
+}
+
+// GetGenericCertificateChainContext retrieves the exact untrusted DER for a
+// selected ACME account, leaf first. The caller must authenticate the chain,
+// subject key and identifiers with the appropriate profile before installation.
+// The request is bounded by the client response and chain transport limits.
+func (c *ACMEClient) GetGenericCertificateChainContext(ctx context.Context, endpoint string) ([][]byte, error) {
+	if err := c.requireGenericAuthorizationAccount(ctx); err != nil {
+		return nil, err
 	}
 	defer c.accountOperationMu.Unlock()
 	if err := c.validateResourceURL(endpoint); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	response, err := c.postWithAcceptContext(ctx, nil, endpoint,
 		"application/pem-certificate-chain", withKid(c))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusBadRequest {
-		return nil, nil, c.readGenericACMEProblem(response)
+		return nil, c.readGenericACMEProblem(response)
 	}
 	if !validACMECertificateResponse(response) {
-		return nil, nil, errors.New("ACME certificate response is invalid")
+		return nil, errors.New("ACME certificate response is invalid")
 	}
 	body, err := readLimitedClientBody(response.Body, maxClientResponseBytes)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if !validGenericPEMChainFraming(body) {
-		return nil, nil, errors.New("ACME certificate chain framing is invalid")
-	}
-	return parseACMECertificatePEM(body)
-}
-
-func validGenericPEMChainFraming(body []byte) bool {
-	remaining := bytes.TrimSpace(body)
-	count := 0
-	for len(remaining) != 0 {
-		if !bytes.HasPrefix(remaining, []byte("-----BEGIN CERTIFICATE-----")) {
-			return false
-		}
-		block, rest := pem.Decode(remaining)
-		if block == nil || block.Type != "CERTIFICATE" ||
-			len(block.Headers) != 0 || len(block.Bytes) == 0 {
-			return false
-		}
-		count++
-		if count > 16 {
-			return false
-		}
-		remaining = bytes.TrimSpace(rest)
-	}
-	return count > 0
+	return decodeSLHACMEChain(body)
 }
 
 func (c *ACMEClient) ActivateGenericChallengeContext(ctx context.Context,

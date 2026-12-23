@@ -23,6 +23,9 @@ for module in certificates cli; do
     check "$module/release-notices/MTCTLS-LICENSE" crypto/mtctls/LICENSE
     check "$module/release-notices/LICENSE-UTLS" crypto/mtctls/LICENSE-UTLS
     check "$module/release-notices/MTCTLS-PROVENANCE.tsv" crypto/mtctls/PROVENANCE.tsv
+    check "$module/release-notices/LINKEDCA-LICENSE" third_party/linkedca/LICENSE
+    check "$module/release-notices/LINKEDCA-PROVENANCE.tsv" third_party/linkedca/PROVENANCE.tsv
+    check "$module/release-notices/LINKEDCA-ADAPTATIONS.md" third_party/linkedca/BIGFOOT_ADAPTATIONS.md
     check "$module/release-notices/NOSQL-LICENSE" third_party/nosql/LICENSE
     check "$module/release-notices/NOSQL-PROVENANCE.tsv" third_party/nosql/PROVENANCE.tsv
     check "$module/release-notices/XCRYPTO-LICENSE" third_party/xcrypto/LICENSE

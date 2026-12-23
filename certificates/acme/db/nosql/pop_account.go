@@ -4,6 +4,7 @@
 package nosql
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
@@ -14,7 +15,8 @@ import (
 // deactivatePoPAccount makes the account status authoritative before inspecting
 // any PoP index. The caller holds accountMu; the signing claim takes the same
 // lock locally and compares this account row in its SQL transaction. Existing
-// slots are reclaimed by the bounded PoP sweep and startup reconciliation.
+// slots are reconciled synchronously. The inactive row also fences further
+// use if a crash or corrupt index interrupts cleanup before the next sweep.
 func (db *DB) deactivatePoPAccount(old, next *dbAccount) error {
 	if db == nil || old == nil || next == nil ||
 		old.ID != next.ID || old.Status != acme.StatusValid ||
@@ -34,5 +36,46 @@ func (db *DB) deactivatePoPAccount(old, next *dbAccount) error {
 	tx.Set(accountTable, []byte(old.ID), encoded)
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	return db.updatePoPAtomicNoGeneration(tx)
+	if err := db.updatePoPAtomicNoGeneration(tx); err != nil {
+		return err
+	}
+	if db.popCapacity > 0 {
+		if err := db.reconcileDeactivatedAccount(old.ID); err != nil {
+			// Deactivation has committed. Never undo it or touch an unverified
+			// slot. Require reconciliation before allowing any new PoP order.
+			db.popReady = false
+		}
+	}
+	return nil
+}
+
+func (db *DB) reconcileDeactivatedAccount(accountID string) error {
+	refs, err := db.readPoPAccountSlots(accountID, db.popCapacity)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	for _, ref := range refs {
+		if err := db.capturePoPSQLGeneration(); err != nil {
+			return err
+		}
+		err := db.reconcileDeactivatedSlot(ctx, accountID, ref)
+		db.clearPoPSQLGeneration()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (db *DB) reconcileDeactivatedSlot(ctx context.Context, accountID string, ref popAccountRef) error {
+	active, err := db.readPoPSlot(ref.Slot)
+	if err != nil || active.OrderID != ref.OrderID || active.ChallengeID != ref.ChallengeID {
+		return errors.New("PoP deactivation slot changed")
+	}
+	order, err := db.getPoPDBOrder(ctx, ref.OrderID)
+	if err != nil || order.AccountID != accountID {
+		return errors.New("PoP deactivation account mismatch")
+	}
+	return db.reconcilePoPSlot(ctx, ref.Slot, clock.Now(), false)
 }

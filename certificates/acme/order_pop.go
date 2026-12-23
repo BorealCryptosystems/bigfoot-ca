@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"net"
+	"net/http"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
@@ -16,8 +17,16 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 )
 
+// RFC 8555 section 7.4 requires a forbidden response on premature
+// finalization. Preserve the problem type used by other ACME resources.
+func popOrderNotReady() *Error {
+	err := NewError(ErrorOrderNotReadyType, "KEM PoP order is not ready")
+	err.Status = http.StatusForbidden
+	return err
+}
+
 // FinalizePoP uses the authorized newOrder identifiers and exact PoP SPKI.
-// ML-KEM cannot sign a CSR; the finalize payload is {"pop":true}.
+// A PoP order uses an empty JSON object instead of a CSR.
 func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	auth KEMCertificateAuthority, p Provisioner,
 ) error {
@@ -37,14 +46,14 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 		return nil
 	}
 	if o.Status != StatusReady {
-		return NewError(ErrorOrderNotReadyType, "ML-KEM PoP order is not ready")
+		return popOrderNotReady()
 	}
 	now, err := acmeDecisionNow(ctx, db)
 	if err != nil {
 		return WrapErrorISE(err, "error reading ACME decision clock")
 	}
 	if !now.Before(o.ExpiresAt) {
-		return NewError(ErrorOrderNotReadyType, "ML-KEM PoP order is not ready")
+		return popOrderNotReady()
 	}
 	subject, err := mlkem.ParseSPKI(o.PoP.SubjectSPKI)
 	if err != nil || subject.Profile() != o.PoP.Profile {
@@ -174,10 +183,11 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 		return abortReserved(err)
 	}
 	if len(chain) < 2 || chain[0] == nil ||
+		chain[0].KeyUsage != x509.KeyUsageKeyEncipherment ||
 		!bytes.Equal(chain[0].RawSubjectPublicKeyInfo,
 			o.PoP.SubjectSPKI) {
 		return abortReserved(NewErrorISE(
-			"signed ML-KEM certificate has another subject key"))
+			"signed KEM certificate does not match the expected key and usage"))
 	}
 	if err := store.StageStoredPoPOrder(context.WithoutCancel(ctx),
 		o.AccountID, o.ProvisionerID, o.ID, finalizerToken, chain); err != nil {

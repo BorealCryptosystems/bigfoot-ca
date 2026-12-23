@@ -15,6 +15,8 @@ import (
 // authorized ACME PoP order and the CA-approved certificate template. It is
 // not a CSR. Only the ACME PoP issuance path may construct this request.
 type CreateKEMCertificateRequest struct {
+	// Decision, when present, pins the issuer and serial reserved by ACME.
+	Decision    *KEMIssuanceDecision
 	Template    *x509.Certificate
 	Subject     *mlkem.PublicKey
 	Lifetime    time.Duration

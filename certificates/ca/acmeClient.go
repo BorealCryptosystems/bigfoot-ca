@@ -1,11 +1,11 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"io"
 	"net/http"
 	"net/url"
@@ -582,24 +582,29 @@ func validateACMERequestContext(ctx context.Context) error {
 
 // NewOrder creates and returns the information for a new ACME order.
 func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
+	popRequest, err := c.checkPoPNewOrder(payload)
+	if err != nil {
+		return nil, err
+	}
+	trackOrder := c.strictResources || popRequest != nil
 	resp, err := c.post(payload, c.dir.NewOrder, withKid(c))
 	if err != nil {
 		var uncertain *ACMEMutationOutcomeUncertainError
-		if c.strictResources && errors.As(err, &uncertain) {
+		if trackOrder && errors.As(err, &uncertain) {
 			return nil, &ACMEOrderCreationUncertainError{cause: err}
 		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	knownOrderURL := ""
-	if c.strictResources && len(resp.Header.Values("Location")) == 1 {
+	if trackOrder && len(resp.Header.Values("Location")) == 1 {
 		knownOrderURL, _ = c.resolveACMEResourceReference(c.dir.NewOrder,
 			resp.Header.Get("Location"))
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		responseErr := c.readACMEMutationProblemResponse(resp)
 		var uncertain *ACMEMutationOutcomeUncertainError
-		if c.strictResources && errors.As(responseErr, &uncertain) {
+		if trackOrder && errors.As(responseErr, &uncertain) {
 			return nil, &ACMEOrderCreationUncertainError{
 				OrderURL: knownOrderURL,
 				cause:    responseErr,
@@ -609,8 +614,13 @@ func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
 	}
 
 	var o acme.Order
-	if err := c.readACMESuccessJSON(resp, http.StatusCreated, &o); err != nil {
-		if c.strictResources {
+	if popRequest != nil {
+		err = readPoPOrderResponse(resp, http.StatusCreated, &o)
+	} else {
+		err = c.readACMESuccessJSON(resp, http.StatusCreated, &o)
+	}
+	if err != nil {
+		if trackOrder {
 			return nil, &ACMEOrderCreationUncertainError{
 				OrderURL: knownOrderURL,
 				cause:    err,
@@ -618,11 +628,15 @@ func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
 		}
 		return nil, errors.Wrapf(err, "error reading %s", c.dir.NewOrder)
 	}
+	if popRequest != nil && !matchesPoPNewOrder(popRequest, &o) {
+		return nil, &ACMEOrderCreationUncertainError{OrderURL: knownOrderURL,
+			cause: errors.New("ACME order did not retain the requested PoP key or identifiers")}
+	}
 	if c.strictResources && !validACMENewOrderResponse(&o) {
 		return nil, &ACMEOrderCreationUncertainError{OrderURL: knownOrderURL}
 	}
 	o.ID = resp.Header.Get("Location")
-	if c.strictResources {
+	if trackOrder {
 		if knownOrderURL == "" {
 			return nil, &ACMEOrderCreationUncertainError{}
 		}
@@ -789,7 +803,10 @@ func (c *ACMEClient) FinalizePoPOrder(url string) error {
 	if c == nil || url == "" {
 		return errors.New("ML-KEM PoP finalize URL is missing")
 	}
-	resp, err := c.post([]byte(`{"pop":true}`), url, withKid(c))
+	if !c.supportsPoP() {
+		return errors.New("ACME directory does not advertise PoP-01")
+	}
+	resp, err := c.post([]byte(`{}`), url, withKid(c))
 	if err != nil {
 		return err
 	}
@@ -797,14 +814,15 @@ func (c *ACMEClient) FinalizePoPOrder(url string) error {
 	if resp.StatusCode >= 400 {
 		return c.readACMEMutationProblemResponse(resp)
 	}
-	if c.strictResources {
-		var order acme.Order
-		if err := c.readACMESuccessJSON(resp, http.StatusOK, &order); err != nil {
-			return &ACMEMutationOutcomeUncertainError{cause: err}
-		}
-		if !validACMEOrderSnapshot(&order) {
-			return &ACMEMutationOutcomeUncertainError{}
-		}
+	var order acme.Order
+	if err := readPoPOrderResponse(resp, http.StatusOK, &order); err != nil {
+		return &ACMEMutationOutcomeUncertainError{cause: err}
+	}
+	if !validACMEOrderSnapshot(&order) || order.PopKey == "" {
+		return &ACMEMutationOutcomeUncertainError{}
+	}
+	if order.Status == acme.StatusInvalid {
+		return errors.New("ACME PoP order is invalid")
 	}
 	return nil
 }
@@ -830,24 +848,33 @@ func (c *ACMEClient) GetCertificate(url string) (*x509.Certificate, []*x509.Cert
 }
 
 func parseACMECertificatePEM(bodyBytes []byte) (*x509.Certificate, []*x509.Certificate, error) {
-	var certs []*x509.Certificate
-
-	block, rest := pem.Decode(bodyBytes)
-	if block == nil {
-		return nil, nil, errors.New("failed to parse any certificates from response")
+	chain, err := decodeSLHACMEChain(bodyBytes)
+	if err != nil {
+		return nil, nil, err
 	}
-	for block != nil {
-		if mtccert.HasMTCProofAlgorithm(block.Bytes) {
+	return parseACMECertificateDER(chain)
+}
+
+// Metadata for non-native algorithms is useful only together with the original
+// signed bytes. Never reconstruct a certificate from the parsed public key.
+func parseACMECertificateDER(chain [][]byte) (*x509.Certificate, []*x509.Certificate, error) {
+	if len(chain) == 0 {
+		return nil, nil, errors.New("empty ACME certificate chain")
+	}
+	certs := make([]*x509.Certificate, len(chain))
+	for i, der := range chain {
+		if mtccert.HasMTCProofAlgorithm(der) {
 			return nil, nil, errors.New("MTC certificate requires an independent MTC trust policy")
 		}
-		cert, err := x509.ParseCertificate(block.Bytes)
+		cert, err := x509.ParseCertificate(der)
 		if err != nil {
-			return nil, nil, errors.Wrap(err, "error parsing certificate pem response")
+			return nil, nil, errors.Wrap(err, "error parsing certificate DER")
 		}
-		certs = append(certs, cert)
-		block, rest = pem.Decode(rest)
+		if !bytes.Equal(cert.Raw, der) || len(cert.RawSubjectPublicKeyInfo) == 0 || len(cert.RawTBSCertificate) == 0 {
+			return nil, nil, errors.New("ACME certificate cannot be represented without loss")
+		}
+		certs[i] = cert
 	}
-
 	return certs[0], certs[1:], nil
 }
 

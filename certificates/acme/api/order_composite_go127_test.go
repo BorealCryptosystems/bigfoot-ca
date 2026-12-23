@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 )
@@ -64,6 +65,26 @@ func TestFinalizeCompositeRequest(t *testing.T) {
 
 			other := profiles[(index+1)%len(profiles)]
 			assertBadCompositeCSR(t, csrDER, other)
+			name, err := profile.Name()
+			if err != nil {
+				t.Fatal(err)
+			}
+			allowed := &provisioner.SignaturePolicy{AllowedProfiles: []string{name}}
+			mixed := &FinalizeRequest{CSR: request.CSR}
+			if err := mixed.validateCompositePolicy(other, allowed); err != nil {
+				t.Fatal(err)
+			}
+			if typed, err := mixed.compositeRequest.Composite(); err != nil || typed.Profile() != profile {
+				t.Fatal("ACME issuer profile replaced the subject")
+			}
+			otherName, err := other.Name()
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocked := &FinalizeRequest{CSR: request.CSR}
+			if err := blocked.validateCompositePolicy(profile, &provisioner.SignaturePolicy{AllowedProfiles: []string{otherName}}); err == nil || blocked.csr != nil {
+				t.Fatal("explicit override did not restrict the default subject")
+			}
 		})
 	}
 }

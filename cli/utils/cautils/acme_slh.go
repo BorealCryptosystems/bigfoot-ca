@@ -72,32 +72,7 @@ func ACMESLHCertificate(ctx *cli.Context, provisioner string, key *slhdsa.Privat
 	}
 	// FinalizeOrder sends csr.Raw. Never serialize the metadata projection.
 	csr.Raw = der
-	encoded, err := json.Marshal(orderRequest)
-	if err != nil {
-		return nil, err
-	}
-	algorithm := ctx.String("acme-account-algorithm")
-	if algorithm == "" && !ctx.IsSet("acme-account-algorithm") {
-		algorithm = "ES256"
-	}
-	// Match the generic ACME client request ceiling, including signing time.
-	client, err := ca.NewACMEClientWithAccountAlgorithm(flow.acmeDir, ctx.StringSlice("contact"), algorithm,
-		ca.WithNoDefaultIdentity(), ca.WithCABundle(serviceRoots), ca.WithTimeout(10*time.Minute))
-	if err != nil {
-		return nil, err
-	}
-	order, err := client.NewOrder(encoded)
-	if err != nil {
-		return nil, err
-	}
-	if err := authorizeSLHOrder(ctx, client, order, orderRequest.Identifiers); err != nil {
-		return nil, err
-	}
-	issued, err := finalizeOrder(client, order, csr)
-	if err != nil {
-		return nil, err
-	}
-	chain, err := client.GetSLHCertificateChain(issued.CertificateURL, maxBytes)
+	chain, err := requestSignedACMEChain(ctx, flow, orderRequest, csr, serviceRoots, maxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -116,14 +91,47 @@ func ACMESLHCertificate(ctx *cli.Context, provisioner string, key *slhdsa.Privat
 	return chain, nil
 }
 
+// Both signed-CSR families use the same bounded transport, fresh ACME
+// account, validated authorization URLs and one finalization of the raw CSR.
+func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmeapi.NewOrderRequest,
+	csr *x509.CertificateRequest, serviceRoots []byte, maxBytes int64,
+) ([][]byte, error) {
+	encoded, err := json.Marshal(orderRequest)
+	if err != nil {
+		return nil, err
+	}
+	algorithm := ctx.String("acme-account-algorithm")
+	if algorithm == "" && !ctx.IsSet("acme-account-algorithm") {
+		algorithm = "ES256"
+	}
+	// Match the generic ACME client request ceiling, including signing time.
+	client, err := ca.NewACMEClientWithAccountAlgorithm(flow.acmeDir, ctx.StringSlice("contact"), algorithm,
+		ca.WithNoDefaultIdentity(), ca.WithCABundle(serviceRoots), ca.WithTimeout(10*time.Minute))
+	if err != nil {
+		return nil, err
+	}
+	order, err := client.NewOrder(encoded)
+	if err != nil {
+		return nil, err
+	}
+	if err := authorizeSignedOrder(ctx, client, order, orderRequest.Identifiers); err != nil {
+		return nil, err
+	}
+	issued, err := finalizeOrder(client, order, csr)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetSignedCertificateChain(issued.CertificateURL, maxBytes)
+}
+
 // Only expose challenges for identifiers requested by this invocation.
-func authorizeSLHOrder(ctx *cli.Context, client *ca.ACMEClient, order *acme.Order, identifiers []acme.Identifier) error {
+func authorizeSignedOrder(ctx *cli.Context, client *ca.ACMEClient, order *acme.Order, identifiers []acme.Identifier) error {
 	pending := make(map[acme.Identifier]bool, len(identifiers))
 	for _, id := range identifiers {
 		pending[id] = true
 	}
 	if order == nil || len(pending) == 0 || len(order.AuthorizationURLs) != len(pending) {
-		return errors.New("unexpected SLH ACME authorization count")
+		return errors.New("unexpected ACME authorization count")
 	}
 	for _, endpoint := range order.AuthorizationURLs {
 		auth, err := client.GetAuthz(endpoint)
@@ -131,14 +139,14 @@ func authorizeSLHOrder(ctx *cli.Context, client *ca.ACMEClient, order *acme.Orde
 			return err
 		}
 		if auth == nil || auth.Wildcard || !pending[auth.Identifier] {
-			return errors.New("unexpected SLH ACME authorization")
+			return errors.New("unexpected ACME authorization")
 		}
 		delete(pending, auth.Identifier)
 		if auth.Status == acme.StatusValid {
 			continue
 		}
 		if auth.Status != acme.StatusPending {
-			return errors.New("SLH ACME authorization is not pending")
+			return errors.New("ACME authorization is not pending")
 		}
 		var selected *acme.Challenge
 		for _, ch := range auth.Challenges {
@@ -148,7 +156,7 @@ func authorizeSLHOrder(ctx *cli.Context, client *ca.ACMEClient, order *acme.Orde
 			}
 		}
 		if selected == nil || selected.URL == "" || !validSLHACMEToken(selected.Token) {
-			return errors.New("missing or invalid SLH ACME HTTP-01 challenge")
+			return errors.New("missing or invalid ACME HTTP-01 challenge")
 		}
 		if err := validateSLHHTTPChallenge(ctx, client, selected); err != nil {
 			return err

@@ -76,7 +76,7 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 			account.Status != acme.StatusDeactivated) ||
 		(account.Status == acme.StatusValid &&
 			!accountMatchesPoPProvisioner(account, provisionerID, order.PoP)) ||
-		order.Status != acme.StatusProcessing {
+		order.Status != acme.StatusProcessing && order.Status != acme.StatusInvalid {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is no longer eligible for publication")
 	}
@@ -85,7 +85,7 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 		return acme.NewErrorISE("PoP signed trace is unavailable")
 	}
 	trace, err := decodePoPTrace(orderID, traceRaw)
-	if err != nil || trace.AccountID != accountID ||
+	if err != nil || order.Status == acme.StatusInvalid && trace.Phase != popTraceIncident || trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		(!recovery && trace.FinalizerID != token) ||
 		trace.Serial != chain[0].SerialNumber.String() ||

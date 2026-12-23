@@ -113,6 +113,22 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 		csr.VerifySignature(csr.SubjectPublicKey()) != nil {
 		return errors.New("generated composite CSR is invalid")
 	}
+	if err := submitCompositeCSR(ctx, flow, ott, csr, certPath); err != nil {
+		return err
+	}
+	ui.PrintSelected("Private Key", keyPath)
+	return nil
+}
+
+func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr *composite.CertificateRequest, certPath string) error {
+	maxBytes, err := utils.CompositeMaxBytes(ctx)
+	if err != nil {
+		return err
+	}
+	jwt, err := token.ParseInsecure(ott)
+	if err != nil {
+		return err
+	}
 	notBefore, notAfter, err := flags.ParseTimeDuration(ctx)
 	if err != nil {
 		return err
@@ -122,7 +138,7 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 		return err
 	}
 	signRequest := &api.SignRequest{
-		CsrPEM: api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csrDER}},
+		CsrPEM: api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csr.RawDER()}},
 		OTT:    ott, NotBefore: notBefore, NotAfter: notAfter,
 		TemplateData: templateData,
 	}
@@ -159,7 +175,7 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if err != nil {
 		return err
 	}
-	if err := validateCompositeSignResponse(ctx, profile, signer.PublicKey(), response); err != nil {
+	if err := validateCompositeSignResponse(ctx, csr.Profile(), csr.SubjectPublicKey(), response); err != nil {
 		return err
 	}
 	var encoded []byte
@@ -172,7 +188,6 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 		return err
 	}
 	ui.PrintSelected("Certificate", certPath)
-	ui.PrintSelected("Private Key", keyPath)
 	return nil
 }
 
@@ -188,6 +203,14 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 		len(response.CertChainPEM) > maxCompositeCLIChainCertificates {
 		return errors.New("composite CA response must contain a bounded leaf and issuer chain")
 	}
+	if response.ServerPEM.Certificate == nil || response.CaPEM.Certificate == nil {
+		return errors.New("composite CA response has missing certificate fields")
+	}
+	for _, item := range response.CertChainPEM {
+		if item.Certificate == nil {
+			return errors.New("composite CA response has an empty chain entry")
+		}
+	}
 	leafDER := response.CertChainPEM[0].Raw
 	issuerDER := response.CertChainPEM[1].Raw
 	if !bytes.Equal(response.ServerPEM.Raw, leafDER) ||
@@ -202,8 +225,8 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 		return err
 	}
 	leaf, err := composite.ParseCertificate(leafDER, limits)
-	if err != nil || leaf.Profile() != profile ||
-		publicKey == nil || !bytes.Equal(leaf.SubjectPublicKey().Bytes(), publicKey.Bytes()) {
+	if err != nil || leaf.SubjectPublicKey().Profile() != profile ||
+		publicKey == nil || publicKey.Profile() != profile || !bytes.Equal(leaf.SubjectPublicKey().Bytes(), publicKey.Bytes()) {
 		return errors.New("composite CA response has an invalid subject key")
 	}
 	rootPath := ctx.String("ca-root")
@@ -214,8 +237,7 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 	if err != nil {
 		return err
 	}
-	root, err := composite.ValidateTrustAnchor(rootDER, time.Now(), limits)
-	if err != nil || root.Profile() != profile {
+	if _, err := composite.ValidateTrustAnchor(rootDER, time.Now(), limits); err != nil {
 		return errors.New("composite CA response is not bound to the trusted root")
 	}
 	path := make([][]byte, 0, len(response.CertChainPEM))

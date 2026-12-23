@@ -73,6 +73,24 @@ func (a *Authority) MaxCompositeLifecycleBytes() int64 {
 	return a.config.MaxCompositeLifecycleBytes()
 }
 
+// Authorization options must come from the active provisioner. A replacement
+// keeps its ID, so matching the ID or checking the former policy is insufficient.
+func (a *Authority) permitsCompositeSubject(prov provisioner.Interface, issuer, subject composite.Profile) bool {
+	if a == nil || !provisioner.AllowsCompositeSubject(prov, issuer, subject) {
+		return false
+	}
+	if jwk, ok := prov.(*provisioner.JWK); ok && jwk.Key == nil {
+		return false
+	}
+	a.adminMutex.RLock()
+	defer a.adminMutex.RUnlock()
+	if a.provisioners == nil {
+		return false
+	}
+	current, ok := a.provisioners.Load(prov.GetID())
+	return ok && current == prov
+}
+
 func (a *Authority) signComposite(
 	ctx context.Context,
 	request casapi.X509Request,
@@ -96,12 +114,15 @@ func (a *Authority) signCompositeWithPrepared(
 			Code: capability.NotIntegratedCode, Reason: capability.CompositeIssuerReason,
 		}
 	}
+	if a.retiredIssuer != nil {
+		return nil, nil, errs.Forbidden("issuer retired")
+	}
 	profile, err := composite.ProfileFromName(a.config.AuthorityConfig.X509Profile)
 	if err != nil {
 		return nil, nil, err
 	}
 	csr, err := request.Composite()
-	if err != nil || csr.Profile() != profile {
+	if err != nil || !csr.Profile().Available() {
 		return nil, nil, errs.BadRequest("invalid composite certificate request")
 	}
 	projectedCSR, err := csr.Metadata()
@@ -150,6 +171,9 @@ func (a *Authority) signCompositeWithPrepared(
 	}
 	if err := a.validateIssuanceProvisionerProfile(a.config.AuthorityConfig.X509Profile, prov); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "X.509 profile is not available for this provisioner")
+	}
+	if !a.permitsCompositeSubject(prov, profile, csr.Profile()) {
+		return nil, prov, errs.Forbidden("composite subject profile is not authorized")
 	}
 	if err := a.callEnrichingWebhooksX509(ctx, prov, webhookCtl, attData, projectedCSR); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "error enriching composite certificate")
@@ -207,6 +231,11 @@ func (a *Authority) signCompositeWithPrepared(
 	if err := a.callAuthorizingWebhooksX509(ctx, prov, webhookCtl, model, leaf, attData); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "error authorizing composite certificate")
 	}
+	// An authorizing webhook may have run while the operator replaced the
+	// provisioner. Re-check before handing the request to the signer.
+	if !a.permitsCompositeSubject(prov, profile, csr.Profile()) {
+		return nil, prov, errs.Forbidden("composite provisioner has changed")
+	}
 	lifetime := leaf.NotAfter.Sub(leaf.NotBefore.Add(signOpts.Backdate))
 	signRequest := &casapi.CreateCompositeCertificateRequest{
 		Template: leaf, CSR: request, Lifetime: lifetime, Backdate: signOpts.Backdate,
@@ -237,7 +266,7 @@ func (a *Authority) signCompositeWithPrepared(
 		return nil, prov, errs.InternalServer("composite CA response is incomplete")
 	}
 	issued, err := response.Certificate.Composite()
-	if err != nil || issued.Profile() != profile ||
+	if err != nil || issued.Profile() != profile || issued.SubjectPublicKey().Profile() != csr.Profile() ||
 		!bytes.Equal(issued.SubjectPublicKey().Bytes(), csr.SubjectPublicKey().Bytes()) {
 		return nil, prov, errs.InternalServer("signed composite certificate is invalid")
 	}

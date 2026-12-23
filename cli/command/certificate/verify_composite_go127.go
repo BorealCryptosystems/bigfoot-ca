@@ -41,6 +41,9 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 	if err != nil {
 		return true, err
 	}
+	if kemSubject(cert.RawSubjectPublicKeyInfo) {
+		return true, verifyKEMCertificate(ctx, cert, chainDER, maxBytes)
+	}
 	limits := utils.CompositeDERLimits(maxBytes)
 	profile, selected, err := compositeProfileFromSPKI(cert.RawSubjectPublicKeyInfo, maxBytes)
 	if !selected && composite.HasRFC10073CertificateSignature(cert.Raw) {
@@ -53,7 +56,7 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 		return true, err
 	}
 	parsed, err := composite.ParseCertificate(cert.Raw, limits)
-	if err != nil || parsed.Profile() != profile {
+	if err != nil || parsed.SubjectPublicKey().Profile() != profile {
 		return true, errors.New("invalid composite certificate")
 	}
 	if ctx.Bool("verify-ocsp") {

@@ -392,12 +392,24 @@ func runRA(t *testing.T, backend string) {
 	require.Equal(t, ra.Fingerprint(currentCRL.DER), revoked.CRL.Digest)
 	// Re-present the earlier signed document, then a damaged copy and a
 	// freshly signed but expired list. GET must never regenerate any of them.
-	require.NoError(t, native.StoreCRL(priorCRL))
+	require.ErrorIs(t, native.StoreCRL(priorCRL), db.ErrCRLConcurrentWrite)
+	// Simulate out-of-band rollback or corruption on this isolated store.
+	// The production writer rejects stale numbers, including equal versions.
+	injectCRL := func(info *db.CertificateRevocationListInfo) {
+		t.Helper()
+		data, err := json.Marshal(struct {
+			*db.CertificateRevocationListInfo
+			Writer string `json:"writer"`
+		}{info, "classic"})
+		require.NoError(t, err)
+		require.NoError(t, native.Set([]byte("x509_crl"), []byte("crl"), data))
+	}
+	injectCRL(priorCRL)
 	require.Equal(t, "NOT_LISTED", send(read, get(vid, rev), 200).CRL.State)
 	bad := *currentCRL
 	bad.DER = bytes.Clone(currentCRL.DER)
 	bad.DER[len(bad.DER)-1] ^= 1
-	require.NoError(t, native.StoreCRL(&bad))
+	injectCRL(&bad)
 	require.Equal(t, "UNAVAILABLE", send(read, get(vid, rev), 200).CRL.State)
 	previousList, e := x509.ParseRevocationList(currentCRL.DER)
 	require.NoError(t, e)
@@ -409,12 +421,12 @@ func runRA(t *testing.T, backend string) {
 	}
 	bad.DER, e = x509.CreateRevocationList(rand.Reader, stale, issuer, key.(crypto.Signer))
 	require.NoError(t, e)
-	require.NoError(t, native.StoreCRL(&bad))
+	injectCRL(&bad)
 	require.Equal(t, "STALE", send(read, get(vid, rev), 200).CRL.State)
 	after, e := native.GetCRL()
 	require.NoError(t, e)
 	require.Equal(t, bad.DER, after.DER)
-	require.NoError(t, native.StoreCRL(currentCRL))
+	injectCRL(currentCRL)
 	require.NoError(t, ca.Stop())
 	ca = nil
 	start()

@@ -198,6 +198,14 @@ func TestRASerialCollision(t *testing.T) {
 		Profile:     "classic",
 		Issuer:      Fingerprint(issuer.Raw),
 	}
+	prepared, err := auth.PreparePreauthorizedSign()
+	require.NoError(t, err)
+	for _, bad := range []string{"", "ML-KEM-512", "id-MLDSA44-Ed25519-SHA512"} {
+		foreign := scope
+		foreign.Profile = bad
+		_, _, err := s.submitWithSerial(t.Context(), peer, prepared, foreign, Request{Action: "ISSUE"}, &authorization{}, nil, big.NewInt(2))
+		require.ErrorIs(t, err, errDenied)
+	}
 	serial := big.NewInt(2)
 	attempts := []serialAttempt{
 		prepareSerialAttempt(t, s, peer, secret, scope, cfg.RAOperations.Grants[0].Module, serial),

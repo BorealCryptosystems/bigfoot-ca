@@ -12,11 +12,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,16 +30,30 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/smallstep/nosql"
 )
 
 func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
+	testKEMLifecycleServer(t, "", nil)
+}
+
+func TestACMEKEMBinary(t *testing.T) {
+	cli := os.Getenv("BIGFOOT_CLI_BIN")
+	if cli == "" {
+		t.Skip("set BIGFOOT_CLI_BIN to exercise the compiled CLI")
+	}
+	testKEMLifecycleServer(t, cli, nil)
+}
+
+func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterruption) {
 	dir := t.TempDir()
 	cfg, err := config.LoadConfiguration("../../../certificates/ca/testdata/ca.json")
 	if err != nil {
@@ -50,8 +67,26 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 	cfg.IntermediateCert = filepath.Join(secrets, "intermediate_ca.crt")
 	cfg.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
 	cfg.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
+	cfg.CRL = &config.CRLConfig{
+		Enabled:          true,
+		GenerateOnRevoke: true,
+		CacheDuration:    &provisioner.Duration{Duration: time.Hour},
+	}
+	profiles := []mlkem.Profile{mlkem.MLKEM512, mlkem.MLKEM768, mlkem.MLKEM1024}
+	for _, p := range compositekem.Profiles() {
+		if p.Available() {
+			profiles = append(profiles, mlkem.Profile(p))
+		}
+	}
+	var allowed []string
+	for _, p := range profiles {
+		allowed = append(allowed, string(p))
+	}
 	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners,
-		&provisioner.ACME{Name: "pop-acme", Type: "ACME"})
+		&provisioner.ACME{Name: "pop-acme", Type: "ACME",
+			KEMEnrollment: &provisioner.KEMEnrollment{AllowedMethods: []string{"acme-pop-01"}, DefaultMethod: "acme-pop-01", RequireCryptographicProof: true},
+			KEMPolicy:     &provisioner.KEMPolicy{AllowedProfiles: allowed},
+		})
 	authorityDB, err := db.New(&db.Config{
 		Type: "bbolt", DataSource: filepath.Join(dir, "authority.db"),
 	})
@@ -90,15 +125,34 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := authority.NewContext(context.Background(), authorityInstance)
-	base = acme.NewContext(base, acmeDB, acme.NewClient(),
+	var serving acme.DB = acmeDB
+	if interruption != nil {
+		interruption.DB = acmeDB
+		serving = interruption
+	}
+	base = acme.NewContext(base, serving, acme.NewClient(),
 		acme.NewLinker("", "acme"), nil)
 	router := chi.NewRouter()
+	router.Get("/crl", api.CRL)
 	router.Route("/acme", func(r chi.Router) { acmeapi.Route(r) })
-	var requests atomic.Int64
+	var requests, unexpected atomic.Int64
+	var reading atomic.Bool
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,
 		r *http.Request,
 	) {
 		requests.Add(1)
+		if interruption != nil {
+			interruption.inspect(r, reading.Load())
+		}
+		if reading.Load() {
+			route := strings.TrimPrefix(r.URL.Path, "/acme/pop-acme/")
+			switch {
+			case r.Method == "GET" && route == "directory", (r.Method == "HEAD" || r.Method == "GET") && route == "new-nonce":
+			case r.Method == "POST" && strings.Count(route, "/") == 1 && (strings.HasPrefix(route, "order/") || strings.HasPrefix(route, "certificate/")):
+			default:
+				unexpected.Add(1)
+			}
+		}
 		router.ServeHTTP(w, r)
 	}))
 	server.Config.BaseContext = func(net.Listener) context.Context { return base }
@@ -136,15 +190,71 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	accountFile := filepath.Join(dir, "account.jwe")
-	for _, profile := range []mlkem.Profile{
-		mlkem.MLKEM512, mlkem.MLKEM768, mlkem.MLKEM1024,
-	} {
+	if binary != "" {
+		t.Setenv("BIGFOOTPATH", dir)
+		common := []string{"--acme", server.URL + "/acme/pop-acme/directory", "--root", rootFile, "--acme-account-file", accountFile, "--acme-account-password-file", accountPasswordFile}
+		trusted := append(append([]string{}, common...), "--ca-root", cfg.Root[0], "--password-file", passwordFile)
+		if interruption != nil {
+			fixture := kemObservationFixture{
+				binary: binary, dir: dir, webroot: webroot, directory: server.URL + "/acme/pop-acme/directory",
+				account: accountFile, accountPassword: accountPasswordFile, tlsRoot: rootFile,
+				trusted: trusted, store: store, gate: interruption, reading: &reading, unexpected: &unexpected,
+			}
+			fixture.exercise(t)
+			return
+		}
+		for i, p := range profiles {
+			t.Run(string(p), func(t *testing.T) {
+				path := filepath.Join(dir, fmt.Sprint(i))
+				cert, key := path+".crt", path+".key"
+				run := func(sub string, opts []string, args ...string) {
+					t.Helper()
+					command := append([]string{"ca", sub}, opts...)
+					command = append(command, args...)
+					cmd := exec.CommandContext(t.Context(), binary, command...)
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("CLI %s failed: %v %.340s", sub, err, out)
+					}
+					if sub == "revoke" && !bytes.Contains(out, []byte("CRL publication: serial present.")) {
+						t.Fatal("no verified publication of the revoked serial")
+					}
+				}
+				run("certificate", trusted, "--kem-enrollment", "acme-pop-01", "--provisioner", "pop-acme", "--kty", string(p), "--webroot", webroot, "127.0.0.1", cert, key)
+				reading.Store(true)
+				run("certificate", trusted, "--retrieve-order", "--order-file", cert+".order", "--provisioner", "pop-acme", "--kty", string(p), "127.0.0.1", cert+".copy", key)
+				reading.Store(false)
+				expected, err := os.ReadFile(cert)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(cert + ".copy")
+				if err != nil || !bytes.Equal(got, expected) || unexpected.Load() != 0 {
+					t.Fatal("unexpected recovery result")
+				}
+				run("renew", trusted, "--webroot", webroot, "--out", cert+".renew", cert, key)
+				run("rekey", trusted, "--webroot", webroot, "--out-cert", cert+".rekey", "--out-key", key+".rekey", cert+".renew", key)
+				run("revoke", common, "--cert", cert+".rekey", "--ca-root", cfg.Root[0], "--check-crl", "--ca-url", server.URL)
+				chain, err := readKEMCertificateBundle(cert + ".rekey")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if revoked, err := authorityDB.IsRevoked(chain[0].SerialNumber.String()); err != nil || !revoked {
+					t.Fatal("revocation not recorded")
+				}
+			})
+		}
+		return
+	}
+	for _, profile := range profiles {
 		t.Run(string(profile), func(t *testing.T) {
 			certFile := filepath.Join(dir, string(profile)+".crt")
 			keyFile := filepath.Join(dir, string(profile)+".key")
 			flags := flag.NewFlagSet("kem", flag.ContinueOnError)
 			flags.String("acme", server.URL+"/acme/pop-acme/directory", "")
 			flags.String("root", rootFile, "")
+			flags.String("ca-root", cfg.Root[0], "")
+			flags.String("order-file", certFile+".order", "")
 			flags.String("password-file", passwordFile, "")
 			flags.String("acme-account-file", accountFile, "")
 			flags.String("acme-account-password-file", accountPasswordFile, "")
@@ -200,6 +310,53 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 			if err := ACMEKEMCreateCertFlow(ctx, profile, "pop-acme"); err != nil {
 				t.Fatal(err)
 			}
+			readOnly := func(out, key, subject, prior, ref string) error {
+				set := flag.NewFlagSet("recover", flag.ContinueOnError)
+				for _, name := range []string{"acme", "provisioner", "ca-root", "root", "password-file", "acme-account-file", "acme-account-password-file", "kty", "order-file", "previous-certificate"} {
+					set.String(name, "", "")
+				}
+				set.Bool("retrieve-order", false, "")
+				if err := set.Parse([]string{"--retrieve-order", "--acme", server.URL + "/acme/pop-acme/directory", "--provisioner", "pop-acme", "--ca-root", cfg.Root[0], "--root", rootFile, "--password-file", passwordFile, "--acme-account-file", accountFile, "--acme-account-password-file", accountPasswordFile, "--kty", string(profile), "--order-file", ref, "--previous-certificate", prior, subject, out, key}); err != nil {
+					return err
+				}
+				app := cli.NewApp()
+				app.Writer = new(bytes.Buffer)
+				return RetrieveKEMOrder(cli.NewContext(app, set, nil))
+			}
+			checkRead := func(cert, key, prior string) {
+				t.Helper()
+				reading.Store(true)
+				defer reading.Store(false)
+				out := cert + ".recovered"
+				result := make(chan error, 2)
+				for range 2 {
+					go func() { result <- readOnly(out, key, "127.0.0.1", prior, cert+".order") }()
+				}
+				first, second := <-result, <-result
+				if first != nil || second != nil {
+					t.Fatalf("concurrent reads: %v, %v", first, second)
+				}
+				expected, err := os.ReadFile(cert)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(out)
+				if err != nil || !bytes.Equal(got, expected) {
+					t.Fatal("recovery differs from issuance")
+				}
+				if profile == mlkem.MLKEM512 {
+					if err := readOnly(out+".wrong", key, "127.0.0.2", prior, cert+".order"); err == nil {
+						t.Fatal("foreign identity accepted")
+					}
+					if _, err := os.Lstat(out + ".wrong"); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("foreign certificate installed")
+					}
+				}
+				if unexpected.Load() != 0 {
+					t.Fatal("recovery attempted a non-read endpoint")
+				}
+			}
+			checkRead(certFile, keyFile, "")
 			parsed, err := pemutil.Read(keyFile,
 				pemutil.WithPassword([]byte("test-only-password")))
 			if err != nil {
@@ -251,6 +408,8 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 				priorOrder.Status != acme.StatusValid {
 				t.Fatal("initial PoP certificate and ACME order are not linked")
 			}
+			checkACMEDERReaders(t, server.URL+"/acme/pop-acme/directory", accountFile,
+				accountPasswordFile, certFile+".order", rootFile, server.Certificate(), certificates)
 			lifecycleFlags := flag.NewFlagSet("kem-lifecycle", flag.ContinueOnError)
 			lifecycleFlags.String("acme", "", "")
 			lifecycleFlags.String("root", "", "")
@@ -283,6 +442,7 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 				keyFile, renewedCert, ""); err != nil {
 				t.Fatal(err)
 			}
+			checkRead(renewedCert, keyFile, certFile)
 			renewed, err := pemutil.ReadCertificateBundle(renewedCert)
 			if err != nil || len(renewed) < 2 ||
 				renewed[0].SerialNumber.Cmp(leaf.SerialNumber) == 0 ||
@@ -296,6 +456,7 @@ func TestACMEKEMCreateCertFlowRealServer(t *testing.T) {
 				keyFile, rekeyCert, rekeyKey); err != nil {
 				t.Fatal(err)
 			}
+			checkRead(rekeyCert, rekeyKey, renewedCert)
 			rekeyed, err := pemutil.ReadCertificateBundle(rekeyCert)
 			if err != nil || len(rekeyed) < 2 ||
 				rekeyed[0].SerialNumber.Cmp(renewed[0].SerialNumber) == 0 ||
