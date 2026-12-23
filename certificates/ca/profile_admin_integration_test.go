@@ -6,9 +6,12 @@ package ca
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -21,9 +24,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/smallstep/linkedca"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -242,8 +248,42 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	if err := client.RemoveProvisioner(selected); err == nil {
 		t.Fatal("unconditional deletion accepted")
 	}
+	requireProfileRevisionConflicts(t, client, current, admin.ProfileRevision(old), "active")
 	current.Details.GetACME().ForceCn = true
 	check("authenticated conditional update", client.UpdateProvisioner(name, current))
+	// Use a dedicated public JWK. The bootstrap provisioner must remain
+	// available throughout the test, including across the restart.
+	const jwkName = "signature-proof"
+	jwkSelected := WithProvisionerName(jwkName)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	check("generate public JWK", err)
+	clear(private)
+	encoded, err := json.Marshal(&jose.JSONWebKey{Key: public, KeyID: uuid.NewString(), Use: "sig", Algorithm: "EdDSA"})
+	check("marshal public JWK", err)
+	jwkPath := filepath.Join(home, "signature.jwk")
+	check("write public JWK", os.WriteFile(jwkPath, encoded, 0600))
+	signaturePath := filepath.Join(home, "signature-policy.json")
+	check("initial signature policy", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["ML-DSA-44"]}`), 0600))
+	command("add", "--type=JWK", "--public-key="+jwkPath, "--signature-policy="+signaturePath, jwkName)
+	readJWK := func(profile string) *linkedca.Provisioner {
+		t.Helper()
+		p, e := client.GetProvisioner(jwkSelected)
+		check("read JWK provisioner", e)
+		details := p.GetDetails().GetJWK()
+		allowed := details.GetSignaturePolicy().GetAllowedProfiles()
+		if details.GetPolicyRevision() == "" || details.GetDisableSignaturePolicy() ||
+			len(allowed) != 1 || allowed[0] != profile {
+			t.Fatal("JWK profile policy or revision lost")
+		}
+		return p
+	}
+	previousJWK := readJWK("ML-DSA-44")
+	check("replace signature policy", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["id-MLDSA65-ECDSA-P256-SHA512"]}`), 0600))
+	command("update", "--signature-policy="+signaturePath, jwkName)
+	currentJWK := readJWK("id-MLDSA65-ECDSA-P256-SHA512")
+	requireProfileRevisionConflicts(t, client, currentJWK, admin.ProfileRevision(previousJWK), "active")
+	currentJWK.Details.GetJWK().SignaturePolicy.AllowedProfiles = []string{"Ed25519"}
+	check("authenticated JWK conditional update", client.UpdateProvisioner(jwkName, currentJWK))
 	stop()
 	stop = nil
 	stop = start(false)
@@ -251,12 +291,27 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	if !proto.Equal(reloaded.Details, current.Details) {
 		t.Fatal("restart lost policy or revision")
 	}
+	if !proto.Equal(readJWK("Ed25519"), currentJWK) {
+		t.Fatal("restart lost JWK policy or revision")
+	}
+	command("update", "--disable-signature-policy", jwkName)
+	disabledJWK, err := client.GetProvisioner(jwkSelected)
+	check("read disabled JWK record", err)
+	if jwk := disabledJWK.GetDetails().GetJWK(); jwk == nil || jwk.SignaturePolicy != nil || jwk.DisableSignaturePolicy {
+		t.Fatal("JWK disable action was not durable")
+	}
+	requireProfileRevisionConflicts(t, client, disabledJWK, admin.ProfileRevision(currentJWK), "disabled")
+	command("remove", jwkName)
+	if _, err := client.GetProvisioner(jwkSelected); err == nil {
+		t.Fatal("removed JWK still returned")
+	}
 	command("update", "--disable-kem", name)
 	disabled, err := client.GetProvisioner(selected)
 	check("disabled record", err)
 	if ac := disabled.GetDetails().GetACME(); ac.GetKemRevision() == "" || ac.GetKemPolicy() != nil || ac.GetKemEnrollment() != nil || ac.GetDisableKem() {
 		t.Fatal("disable was not durable")
 	}
+	requireProfileRevisionConflicts(t, client, disabled, admin.ProfileRevision(reloaded), "disabled")
 	command("remove", name)
 	if _, err := client.GetProvisioner(selected); err == nil {
 		t.Fatal("removed provisioner still returned")
@@ -267,6 +322,93 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 		check("unsigned read", res.Body.Close())
 		if res.StatusCode != http.StatusUnauthorized {
 			t.Fatal("unsigned access status " + strconv.Itoa(res.StatusCode))
+		}
+	}
+}
+
+// Exercise the HTTP preconditions directly. A transport failure, a client-side
+// receipt mismatch or an authorization failure must not count as a conflict.
+func requireProfileRevisionConflicts(t *testing.T, client *AdminClient, current *linkedca.Provisioner, stale, state string) {
+	t.Helper()
+	revision := admin.ProfileRevision(current)
+	if revision == "" || stale == "" || stale == revision {
+		t.Fatal("expected two distinct stored revisions")
+	}
+	family := current.Type.String()
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		for _, test := range []struct {
+			name  string
+			value string
+		}{
+			{name: "absent"},
+			{name: "stale", value: stale},
+		} {
+			if !t.Run(family+"/"+state+"/"+method+"/"+test.name, func(t *testing.T) {
+				target := client.endpoint.JoinPath("admin", "provisioners", current.Name)
+				var input []byte
+				var err error
+				if method == http.MethodPut {
+					proposal := proto.Clone(current).(*linkedca.Provisioner)
+					field := "kemRevision"
+					if ac := proposal.Details.GetACME(); ac != nil {
+						ac.ForceCn = !ac.ForceCn
+						ac.KemRevision = test.value
+					} else {
+						field = "policyRevision"
+						jwk := proposal.Details.GetJWK()
+						jwk.SignaturePolicy = &linkedca.SignaturePolicy{AllowedProfiles: []string{"Ed25519"}}
+						jwk.PolicyRevision = test.value
+					}
+					input, err = protojson.Marshal(proposal)
+					if err != nil {
+						t.Fatal("marshal profile update")
+					}
+					// Check omission in the actual JSON, including after the
+					// policy has been disabled and only its revision remains.
+					var body struct {
+						Details map[string]map[string]json.RawMessage
+					}
+					if err = json.Unmarshal(input, &body); err != nil || body.Details[family] == nil {
+						t.Fatal("unexpected profile update representation")
+					}
+					raw, present := body.Details[family][field]
+					var sent string
+					if present != (test.value != "") || present && (json.Unmarshal(raw, &sent) != nil || sent != test.value) {
+						t.Fatal("unexpected PUT revision")
+					}
+				}
+				req, err := http.NewRequestWithContext(t.Context(), method, target.String(), bytes.NewReader(input))
+				if err != nil {
+					t.Fatal("prepare profile write")
+				}
+				if method == http.MethodPut {
+					req.Header.Set("Content-Type", "application/json")
+				} else if test.value != "" {
+					req.Header.Set("If-Match", strconv.Quote(test.value))
+				}
+				token, err := client.generateAdminToken(target)
+				if err != nil {
+					t.Fatal("authorize profile write")
+				}
+				req.Header.Set("Authorization", token)
+				resp, err := client.client.Do(req)
+				if err != nil {
+					t.Fatal("admin request did not reach the server")
+				}
+				var problem *AdminClientError
+				responseErr := readAdminError(resp.Body)
+				if resp.StatusCode != http.StatusConflict || !errors.As(responseErr, &problem) ||
+					problem.Type != admin.ErrorConflictType.String() || !strings.Contains(problem.Message, "revision") {
+					t.Fatalf("expected revision conflict, got HTTP %d", resp.StatusCode)
+				}
+				got, err := client.GetProvisioner(WithProvisionerName(current.Name))
+				if err != nil || !proto.Equal(got, current) {
+					t.Fatal("rejected write changed the stored provisioner or revision")
+				}
+				t.Log("HTTP 409 revision conflict, authenticated read unchanged")
+			}) {
+				t.FailNow()
+			}
 		}
 	}
 }
