@@ -8,9 +8,9 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"flag"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -145,6 +145,11 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 	if _, err := newAdminClient(adminInput).CreateAdmin(createAdmin); err == nil {
 		t.Fatal("ordinary SLH admin created another admin")
 	}
+	if _, err := newAdminClient(adminInput).GetProvisionerPolicy("test"); err == nil {
+		t.Fatal("ordinary SLH admin could read a scoped policy")
+	} else if problem, ok := errors.AsType[*clientca.AdminClientError](err); !ok || problem.Type != "unauthorized" {
+		t.Fatalf("expected permission refusal for an ordinary SLH admin, got %T", err)
+	}
 	if _, err := a.UpdateAdmin(context.Background(),
 		registeredAdmin.GetId(), &linkedca.Admin{
 			Type: linkedca.Admin_SUPER_ADMIN,
@@ -218,32 +223,20 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 	if err := newAdminClient(adminInput).RemoveAuthorityPolicy(); err != nil {
 		t.Fatalf("SLH admin authority policy DELETE: %v", err)
 	}
-	for _, attempt := range []struct {
-		name string
-		run  func() error
-	}{
-		{"GET", func() error {
-			_, err := newAdminClient(adminInput).GetProvisionerPolicy("test")
-			return err
-		}},
-		{"POST", func() error {
-			_, err := newAdminClient(adminInput).CreateProvisionerPolicy("test", policy)
-			return err
-		}},
-		{"PUT", func() error {
-			_, err := newAdminClient(adminInput).UpdateProvisionerPolicy("test", policy)
-			return err
-		}},
-		{"DELETE", func() error {
-			return newAdminClient(adminInput).RemoveProvisionerPolicy("test")
-		}},
-	} {
-		if err := attempt.run(); err == nil ||
-			!strings.Contains(err.Error(), "operation not supported in standalone mode") {
-			t.Fatalf("SLH admin provisioner policy %s changed the standalone contract: %v",
-				attempt.name, err)
-		}
-	}
+	provisionerClient := newAdminClient(adminInput)
+	testSLHScopedPolicy(t,
+		func() (*linkedca.Policy, error) {
+			return provisionerClient.GetProvisionerPolicy("test")
+		},
+		func(p *linkedca.Policy) (*linkedca.Policy, error) {
+			return provisionerClient.CreateProvisionerPolicy("test", p)
+		},
+		func(p *linkedca.Policy) (*linkedca.Policy, error) {
+			return provisionerClient.UpdateProvisionerPolicy("test", p)
+		},
+		func() error {
+			return provisionerClient.RemoveProvisionerPolicy("test")
+		})
 	webhook := &linkedca.Webhook{
 		Name: "slh-test-webhook", Url: serverURL + "/webhook",
 		Kind: linkedca.Webhook_ENRICHING,
@@ -277,6 +270,27 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 			len(listed.EAKs[0].GetHmacKey()) != 0 {
 			t.Fatalf("SLH admin EAB list/reference differs or leaks secret: %v", err)
 		}
+	}
+	for _, selector := range []struct {
+		reference string
+		keyID     string
+	}{
+		{reference: "slh-admin-test"},
+		{keyID: createdEAB.GetId()},
+	} {
+		testSLHScopedPolicy(t,
+			func() (*linkedca.Policy, error) {
+				return eabClient.GetACMEPolicy("acme-test", selector.reference, selector.keyID)
+			},
+			func(p *linkedca.Policy) (*linkedca.Policy, error) {
+				return eabClient.CreateACMEPolicy("acme-test", selector.reference, selector.keyID, p)
+			},
+			func(p *linkedca.Policy) (*linkedca.Policy, error) {
+				return eabClient.UpdateACMEPolicy("acme-test", selector.reference, selector.keyID, p)
+			},
+			func() error {
+				return eabClient.RemoveACMEPolicy("acme-test", selector.reference, selector.keyID)
+			})
 	}
 	if err := eabClient.RemoveExternalAccountKey("acme-test",
 		createdEAB.GetId()); err != nil {
@@ -358,4 +372,38 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 		t.Fatalf("removed admin used outstanding handle: %d", status)
 	}
 	return adminProvisioner.GetID()
+}
+
+// Exercise each scoped endpoint through the same proof transport used by the CLI.
+func testSLHScopedPolicy(t *testing.T,
+	read func() (*linkedca.Policy, error),
+	create, update func(*linkedca.Policy) (*linkedca.Policy, error),
+	remove func() error,
+) {
+	t.Helper()
+	apply := func(write func(*linkedca.Policy) (*linkedca.Policy, error), name string) {
+		t.Helper()
+		policy := &linkedca.Policy{
+			X509: &linkedca.X509Policy{
+				Deny: &linkedca.X509Names{Dns: []string{name}},
+			},
+		}
+		if _, err := write(policy); err != nil {
+			t.Fatalf("SLH policy write failed: %T", err)
+		}
+		got, err := read()
+		names := got.GetX509().GetDeny().GetDns()
+		if err != nil || len(names) != 1 || names[0] != name {
+			t.Fatalf("SLH policy readback mismatch: %T", err)
+		}
+	}
+	apply(create, "first.invalid")
+	apply(update, "second.invalid")
+	if err := remove(); err != nil {
+		t.Fatalf("SLH policy deletion failed: %T", err)
+	}
+	_, err := read()
+	if problem, ok := errors.AsType[*clientca.AdminClientError](err); !ok || problem.Type != "notFound" {
+		t.Fatalf("expected a missing policy after deletion, got %T", err)
+	}
 }
