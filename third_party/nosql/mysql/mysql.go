@@ -430,8 +430,6 @@ func (db *DB) cmpAndSwap(ctx context.Context, sqlTx *sql.Tx, bucket, key, oldVal
 		default:
 			return nil, false, errors.New("unexpected conditional insert row count")
 		}
-		// A present row never matches the absent-value precondition.
-		return nil, false, nil
 	}
 	current, err := db.readForUpdate(ctx, sqlTx, bucket, key)
 
