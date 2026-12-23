@@ -99,14 +99,16 @@ different profile and exclude the issuer's own profile.
 {"allowedProfiles":["id-MLDSA65-ECDSA-P256-SHA512"]}
 ```
 
-Before starting this file-managed CA, apply the rule separately to each
-intended provisioner.
+For the new file-managed CA above, apply the rule separately to each
+intended provisioner before the first start. The last command requires an
+empty, reserved local store. On subsequent starts, omit
+`--initialize-local-store` and open the original store.
 
 ```sh
 cfg="$BIGFOOTPATH/config/ca.json"
 bigfoot ca provisioner update --ca-config "$cfg" --signature-policy signature.json example-jwk
 bigfoot ca provisioner update --ca-config "$cfg" --signature-policy signature.json acme
-bigfoot-ca "$cfg" --password-file ./ca.pass
+bigfoot-ca "$cfg" --password-file ./ca.pass --initialize-local-store
 ```
 
 The provisioner field is `signaturePolicy.allowedProfiles`. Use one to
