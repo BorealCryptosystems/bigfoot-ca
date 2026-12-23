@@ -149,6 +149,15 @@ func TestSignCompositeWithContext(t *testing.T) {
 				provisioner.SignOptions{}); err == nil {
 				t.Fatal("missing provisioner accepted")
 			}
+			// The fixture still trusts the unrelated default authority.
+			if _, err := a.SignCompositeWithContext(ctx, csr, provisioner.SignOptions{}, signOptions...); err == nil {
+				t.Fatal("issuer outside the configured trust anchors accepted")
+			}
+			rootProjection, err := x509.ParseCertificate(rootDER)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.rootX509Certs = []*x509.Certificate{rootProjection}
 			stale := append([]provisioner.SignOption(nil), signOptions...)
 			replaced := false
 			for i, option := range stale {
@@ -186,11 +195,6 @@ func TestSignCompositeWithContext(t *testing.T) {
 			if err != nil || !bytes.Equal(loaded.RawDER(), issued.RawDER()) {
 				t.Fatalf("composite DER persistence: %v", err)
 			}
-			rootProjection, err := x509.ParseCertificate(rootDER)
-			if err != nil {
-				t.Fatal(err)
-			}
-			a.rootX509Certs = []*x509.Certificate{rootProjection}
 			algorithm, err := jose.CompositeSignatureAlgorithm(profile)
 			if err != nil {
 				t.Fatal(err)
