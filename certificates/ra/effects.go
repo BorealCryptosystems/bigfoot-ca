@@ -30,22 +30,8 @@ func (j *journal) verifyEvidence(rec record) error {
 	serial := []byte(r.Serial)
 	switch r.State {
 	case "ISSUED":
-		if rec.Phase != complete || len(r.Chain) < 2 || !validSerial(r.Serial) {
-			return errUnavailable
-		}
-		leaf, e := j.store.GetBounded(certificates, serial, MaxReceipt)
-		if e != nil || Fingerprint(leaf) != r.Leaf || encoding.EncodeToString(leaf) != r.Chain[0] {
-			return errUnavailable
-		}
-		data, e := j.store.GetBounded(attribution, serial, MaxReceipt)
-		var info db.CertificateData
-		if e != nil || json.Unmarshal(data, &info) != nil || info.Provisioner == nil || info.Provisioner.ID != r.Provisioner {
-			return errUnavailable
-		}
-		id, e := j.store.GetBounded(table, owner(r.Serial), 128)
-		if e != nil || string(id) != r.ID {
-			return errUnavailable
-		}
+		_, err := j.issuedEvidence(rec)
+		return err
 	case "REVOKED":
 		if rec.Phase != complete || !validSerial(r.Serial) {
 			return errUnavailable
@@ -77,9 +63,35 @@ func (j *journal) verifyEvidence(rec record) error {
 	return nil
 }
 
+// Return the same attribution bytes that were checked, so a later update
+// can compare them under lock without taking a second, unverified snapshot.
+func (j *journal) issuedEvidence(rec record) ([]byte, error) {
+	r := rec.Receipt
+	serial := []byte(r.Serial)
+	if rec.Phase != complete || len(r.Chain) < 2 || !validSerial(r.Serial) {
+		return nil, errUnavailable
+	}
+	leaf, e := j.store.GetBounded(certificates, serial, MaxReceipt)
+	if e != nil || Fingerprint(leaf) != r.Leaf || encoding.EncodeToString(leaf) != r.Chain[0] {
+		return nil, errUnavailable
+	}
+	data, e := j.store.GetBounded(attribution, serial, MaxReceipt)
+	var info db.CertificateData
+	if e != nil || json.Unmarshal(data, &info) != nil || info.Provisioner == nil || info.Provisioner.ID != r.Provisioner {
+		return nil, errUnavailable
+	}
+	id, e := j.store.GetBounded(table, owner(r.Serial), 128)
+	if e != nil || string(id) != r.ID {
+		return nil, errUnavailable
+	}
+	return data, nil
+}
+
 type previous struct {
-	id   string
-	cert *x509.Certificate
+	receipt  []byte
+	metadata []byte
+	id       string
+	cert     *x509.Certificate
 }
 
 func (s *Service) previous(scope Scope, req Request, csr *x509.CertificateRequest) (*previous, error) {
@@ -94,7 +106,15 @@ func (s *Service) previous(scope Scope, req Request, csr *x509.CertificateReques
 		return nil, errUnavailable
 	}
 	rec, e := s.read(string(id))
-	if e != nil || s.verifyEvidence(rec) != nil {
+	if e != nil {
+		return nil, errUnavailable
+	}
+	metadata, e := s.issuedEvidence(rec)
+	if e != nil {
+		return nil, e
+	}
+	raw, e := encode(rec)
+	if e != nil {
 		return nil, errUnavailable
 	}
 	r := rec.Receipt
@@ -125,7 +145,12 @@ func (s *Service) previous(scope Scope, req Request, csr *x509.CertificateReques
 			return nil, errDenied
 		}
 	}
-	return &previous{id: string(id), cert: leaf}, nil
+	return &previous{
+		id:       string(id),
+		cert:     leaf,
+		receipt:  raw,
+		metadata: metadata,
+	}, nil
 }
 
 func checkPeer(tx *database.Tx, peer *x509.Certificate, prev *previous) {
@@ -135,6 +160,8 @@ func checkPeer(tx *database.Tx, peer *x509.Certificate, prev *previous) {
 	if prev != nil {
 		serial := prev.cert.SerialNumber.String()
 		tx.Cmp(table, owner(serial), []byte(prev.id))
+		tx.Cmp(table, operation(prev.id), prev.receipt)
+		tx.Cmp(attribution, []byte(serial), prev.metadata)
 		tx.Cmp(certificates, []byte(serial), prev.cert.Raw)
 		tx.Cmp(revoked, []byte(serial), nil)
 	}
@@ -143,24 +170,31 @@ func checkPeer(tx *database.Tx, peer *x509.Certificate, prev *previous) {
 func (s *Service) take(tx *database.Tx, peer *x509.Certificate, prev *previous, a *authorization, rec record) {
 	checkPeer(tx, peer, prev)
 	tx.Cmp(table, used(rec.TokenHash), nil)
-	now := time.Now()
 	skew := time.Duration(s.cfg.MaxClockSkewSeconds) * time.Second
 	start, end := time.Unix(a.Start, 0), time.Unix(a.End, 0)
-	if limit := now.Add(-skew); start.Before(limit) {
-		start = limit
+	if peer.NotBefore.After(start) {
+		start = peer.NotBefore
 	}
-	if limit := now.Add(skew); end.After(limit) {
-		end = limit
-	}
-	if end.After(peer.NotAfter) {
+	if peer.NotAfter.Before(end) {
 		end = peer.NotAfter
 	}
-	tx.AssertAtOrAfterServerTime(start)
-	tx.AssertBeforeServerTime(end)
+	tx.AssertServerTimeWindow(start, end, skew)
 	tx.Set(table, used(rec.TokenHash), []byte(a.ID))
 }
 
 func (s *Service) submit(ctx context.Context, peer *x509.Certificate, p *authority.PreparedPreauthorizedSign, scope Scope, req Request, a *authorization, opts []provisioner.SignOption) (*Receipt, int, error) {
+	var serial *big.Int
+	if req.Action != "REVOKE" {
+		var e error
+		serial, e = rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 159))
+		if e != nil {
+			return nil, 0, errUnavailable
+		}
+	}
+	return s.submitWithSerial(ctx, peer, p, scope, req, a, opts, serial)
+}
+
+func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, p *authority.PreparedPreauthorizedSign, scope Scope, req Request, a *authorization, opts []provisioner.SignOption, serial *big.Int) (*Receipt, int, error) {
 	var csr *x509.CertificateRequest
 	var e error
 	if req.Action != "REVOKE" {
@@ -189,8 +223,7 @@ func (s *Service) submit(ctx context.Context, peer *x509.Certificate, p *authori
 	if req.Action == "REVOKE" {
 		return s.revoke(peer, prev, req, a, rec)
 	}
-	serial, e := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 159))
-	if e != nil || serial.Sign() <= 0 {
+	if serial == nil || serial.Sign() <= 0 || serial.BitLen() > 159 {
 		return nil, 0, errUnavailable
 	}
 	rec.Reservation = serial.String()

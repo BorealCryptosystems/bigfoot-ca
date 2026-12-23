@@ -206,6 +206,7 @@ func TestRAInterruption(t *testing.T) {
 	}{
 		{"before-reserved", "UNKNOWN", "", 0},
 		{"expired-at-take", "UNKNOWN", "", 0},
+		{"valid-after-lock", "ISSUED", complete, 1},
 		{"retired-grant", "REJECTED", complete, 0},
 		{"after-reserved", "PENDING", reserved, 0},
 		{"before-engaged", "PENDING", reserved, 0},
@@ -222,6 +223,8 @@ func TestRAInterruption(t *testing.T) {
 		{"cancel-after-sign", "ISSUED", complete, 1},
 		{"invalid-template", "REJECTED", complete, 0},
 		{"closure-race", "ISSUED", complete, 1},
+		{"prior-receipt-REVOKED", "UNKNOWN", "", 1},
+		{"prior-attribution-REVOKED", "UNKNOWN", "", 1},
 		{"before-REVOKED", "UNKNOWN", "", 1},
 		{"abort-REVOKED", "UNKNOWN", "", 1},
 		{"after-REVOKED", "REVOKED", complete, 1},
@@ -291,6 +294,9 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 	}
 	cfg := proof.config(t, cut.Directory)
 	cfg.RAOperations.AuthorizationWebhook = cut.Hook
+	if cut.Point == "valid-after-lock" {
+		cfg.RAOperations.MaxClockSkewSeconds = 1
+	}
 	require.NoError(t, cfg.Validate())
 	raw, err := db.New(cfg.DB)
 	require.NoError(t, err)
@@ -340,12 +346,18 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 			claims["sans"] = []string{dns}
 			claims["cnf"] = map[string]string{"x5rt#S256": Fingerprint(requestDER)}
 		}
+		if cut.Point == "valid-after-lock" {
+			trace.beforeReservation = func() {
+				trace.hit = true
+				blockUntilRelease(t, cfg.DB, time.Now().Add(1500*time.Millisecond))
+			}
+		}
 		if cut.Point == "expired-at-take" {
 			exp := time.Now().Unix() + 2
 			claims["exp"] = exp
 			trace.beforeReservation = func() {
 				trace.hit = true
-				blockUntilExpiry(t, cfg.DB, time.Unix(exp, 0))
+				blockUntilRelease(t, cfg.DB, time.Unix(exp, 0))
 			}
 		}
 		claims["aud"] = []string{cfg.RAOperations.Origin + path}
@@ -375,6 +387,19 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 					Profile: scope.Profile, Issuer: scope.Issuer, Action: req.Action,
 				},
 				Phase: reserved, TokenHash: Fingerprint([]byte(a.Token)),
+			}
+			if strings.HasPrefix(cut.Point, "prior-") {
+				// Lose one piece of ownership evidence after validation, keeping
+				// the head, certificate, serial index and revocation state intact.
+				bucket, key := table, operation(prev.id)
+				if cut.Point == "prior-attribution-REVOKED" {
+					bucket, key = attribution, []byte(req.Serial)
+				}
+				original, err := store.Get(bucket, key)
+				require.NoError(t, err)
+				require.NoError(t, store.Set(bucket, key, []byte("{}")))
+				defer func() { require.NoError(t, store.Set(bucket, key, original)) }()
+				trace.hit = true
 			}
 			return service.revoke(peer, prev, req, a, rec)
 		}
@@ -406,6 +431,15 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 		result, status, err = submit(Request{Action: "REVOKE", Module: "server", Previous: result.Leaf, Serial: result.Serial, Passive: true, Reason: 1})
 	}
 	switch cut.Point {
+	case "prior-receipt-REVOKED", "prior-attribution-REVOKED":
+		require.True(t, trace.hit)
+		require.ErrorIs(t, err, errConflict)
+		require.Nil(t, result)
+	case "valid-after-lock":
+		require.True(t, trace.hit)
+		require.NoError(t, err)
+		require.Equal(t, 201, status)
+		require.Equal(t, proof.ID, result.ID)
 	case "hook-allow":
 		require.NoError(t, err)
 		require.Equal(t, 201, status)

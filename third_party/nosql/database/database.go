@@ -158,6 +158,9 @@ const (
 	// AtOrAfterServerTime checks the SQL server clock within a transaction,
 	// after preceding row comparisons have acquired their locks.
 	AtOrAfterServerTime
+	// ServerTimeWindow checks one authoritative clock reading against both
+	// signed validity bounds and the contemporaneous local clock.
+	ServerTimeWindow
 )
 
 // String implements the fmt.Stringer interface on TxCmd.
@@ -181,6 +184,8 @@ func (o TxCmd) String() string {
 		return "before-server-time"
 	case AtOrAfterServerTime:
 		return "at-or-after-server-time"
+	case ServerTimeWindow:
+		return "server-time-window"
 	default:
 		return fmt.Sprintf("unknown(%d)", o)
 	}
@@ -256,6 +261,43 @@ func (tx *Tx) Cmp(bucket, key, value []byte) {
 	})
 }
 
+// AssertServerTimeWindow samples time after preceding comparisons have locked
+// their rows. No pre-lock timestamp may enter the skew calculation.
+func (tx *Tx) AssertServerTimeWindow(start, end time.Time, skew time.Duration) {
+	tx.Operations = append(tx.Operations, &TxEntry{
+		Cmd:          ServerTimeWindow,
+		TimeStart:    start,
+		TimeBoundary: end,
+		MaxClockSkew: skew,
+	})
+}
+
+// TimeCondition holds for one server reading bracketed by local samples.
+// Require the full uncertainty interval to fit within the allowed skew.
+// Both clocks must also remain within the half-open validity window.
+func (q *TxEntry) TimeCondition(before, server, after time.Time) bool {
+	if server.IsZero() || q.TimeBoundary.IsZero() {
+		return false
+	}
+	switch q.Cmd {
+	case BeforeServerTime:
+		return server.Before(q.TimeBoundary)
+	case AtOrAfterServerTime:
+		return !server.Before(q.TimeBoundary)
+	case ServerTimeWindow:
+		// Strip the monotonic component to detect a wall-clock reversal.
+		before, after = before.UTC(), after.UTC()
+		if q.TimeStart.IsZero() || q.MaxClockSkew <= 0 || after.Before(before) || before.IsZero() {
+			return false
+		}
+		return !before.Before(q.TimeStart) && after.Before(q.TimeBoundary) &&
+			!server.Before(q.TimeStart) && server.Before(q.TimeBoundary) &&
+			!server.Before(after.Add(-q.MaxClockSkew)) && !server.After(before.Add(q.MaxClockSkew))
+	default:
+		return false
+	}
+}
+
 // AssertBeforeServerTime requires the SQL server clock to be strictly before
 // deadline. It must follow all comparisons that protect the decision and
 // precede the first write. Local drivers reject this SQL-only operation.
@@ -284,6 +326,8 @@ type TxEntry struct {
 	Value        []byte
 	CmpValue     []byte
 	TimeBoundary time.Time
+	TimeStart    time.Time
+	MaxClockSkew time.Duration
 	// Where the result of Get or CmpAndSwap txns is stored.
 	Result  []byte
 	Cmd     TxCmd

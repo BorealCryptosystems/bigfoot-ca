@@ -270,9 +270,9 @@ func (db *DB) update(tx *database.Tx, localClock bool) error {
 	return db.db.Update(func(boltTx *bolt.Tx) (err error) {
 		var b *bolt.Bucket
 		for _, q := range tx.Operations {
-			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime) {
+			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime || q.Cmd == database.ServerTimeWindow) {
 				now := time.Now()
-				if q.TimeBoundary.IsZero() || (q.Cmd == database.BeforeServerTime) != now.Before(q.TimeBoundary) {
+				if !q.TimeCondition(now, now, now) {
 					return database.ErrTimeConditionFailed
 				}
 				continue

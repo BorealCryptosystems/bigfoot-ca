@@ -574,18 +574,15 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 			if readErr != nil {
 				return rollback(readErr)
 			}
-		case database.BeforeServerTime, database.AtOrAfterServerTime:
-			if q.TimeBoundary.IsZero() {
-				return rollback(database.ErrTimeConditionFailed)
-			}
+		case database.BeforeServerTime, database.AtOrAfterServerTime, database.ServerTimeWindow:
+			before := time.Now()
 			var micros int64
 			const query = "SELECT TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(6))"
 			if err := sqlTx.QueryRowContext(ctx, query).Scan(&micros); err != nil {
 				return rollback(errors.Wrap(err, "MySQL transaction clock read failed"))
 			}
 			now := time.UnixMicro(micros)
-			if q.Cmd == database.BeforeServerTime && !now.Before(q.TimeBoundary) ||
-				q.Cmd == database.AtOrAfterServerTime && now.Before(q.TimeBoundary) {
+			if !q.TimeCondition(before, now, time.Now()) {
 				return rollback(database.ErrTimeConditionFailed)
 			}
 		default:

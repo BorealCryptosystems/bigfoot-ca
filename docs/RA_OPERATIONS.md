@@ -50,6 +50,10 @@ bigfoot-ca ra-init /etc/bigfoot-ca/ca.json
 
 Restart normally. Initialization is a one-way transition. A missing or inconsistent witness, an old writer, a mismatched authority or a configuration omitting RA after activation must fail closed. Preserve the primary store, the independent witness and the configuration together. Use the primary SQL endpoint and a single writer installation. Never start a clone with a copied witness. Reconcile divergent backups offline before restoring write access. A failure during activation requires inspection of both stores. Do not recreate the witness by deleting a file.
 
+### Clock checks during reservation
+
+The validity interval includes its start and excludes its end. The CA checks it again after acquiring the transaction locks. For SQL, it samples its clock immediately before and after reading the database clock. Both samples and the database time must be valid. The server time must be within `maxClockSkewSeconds` of both samples. Lock wait time does not count as clock drift. A slow clock query, a backwards local clock step during that query or expiry before reservation can therefore prevent a reservation. Synchronize and monitor both systems. bbolt uses the local clock inside its write transaction.
+
 ## Optional authorization before signing
 
 Omit `raOperations.authorizationWebhook` to keep all decisions local. To require a second decision for ISSUE, REPLACE and REKEY, set this object inside `raOperations`.

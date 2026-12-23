@@ -631,16 +631,13 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 			if readErr != nil {
 				return rollback(readErr)
 			}
-		case database.BeforeServerTime, database.AtOrAfterServerTime:
-			if q.TimeBoundary.IsZero() {
-				return rollback(database.ErrTimeConditionFailed)
-			}
+		case database.BeforeServerTime, database.AtOrAfterServerTime, database.ServerTimeWindow:
+			before := time.Now()
 			var now time.Time
 			if err := sqlTx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 				return rollback(errors.Wrap(err, "PostgreSQL transaction clock read failed"))
 			}
-			if q.Cmd == database.BeforeServerTime && !now.Before(q.TimeBoundary) ||
-				q.Cmd == database.AtOrAfterServerTime && now.Before(q.TimeBoundary) {
+			if !q.TimeCondition(before, now, time.Now()) {
 				return rollback(database.ErrTimeConditionFailed)
 			}
 		default:

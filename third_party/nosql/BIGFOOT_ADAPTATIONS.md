@@ -4,8 +4,8 @@
 
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 [`PROVENANCE.tsv`](PROVENANCE.tsv) records upstream revision
-`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 48 Go files.
-Eight files match the published module, eight are adapted and 32 are local additions.
+`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 49 Go files.
+Eight files match the published module, eight are adapted and 33 are local additions.
 Added files have no upstream hash. The global Apache-2.0 licence matches the
 published module; local files retain their own notices where present.
 The automated manifest check verifies local integrity, not SQL semantics.
@@ -13,6 +13,10 @@ The automated manifest check verifies local integrity, not SQL semantics.
 The bbolt adapter exposes `UpdateWithClock` for transactions that explicitly
 trust the local writer clock. It checks time predicates inside the exclusive
 write transaction. Ordinary `Update` still rejects those predicates.
+For operation reservations, `AssertServerTimeWindow` checks both signed
+bounds against one store time after lock acquisition. SQL also bounds clock
+drift against fresh local readings bracketing the database query. A retry
+obtains a fresh sample inside its own transaction.
 
 The SQL adapters support an offline transition to exclusive administration.
 The transition checks the active authority identity and the ACME coordination
