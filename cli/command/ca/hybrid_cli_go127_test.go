@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 
 	caapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	casdk "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
@@ -189,6 +191,41 @@ func verifyHybridHealth(t *testing.T, main *httptest.Server, invoke func(...stri
 				t.Fatal(err)
 			}
 			observer.check(t, "/health")
+			identity, err := tls.LoadX509KeyPair(clientPath, keyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sdk, err := casdk.NewClient(server.URL, casdk.WithRootFile(root), casdk.WithCertificate(identity))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Read the connection used by this exact SDK request, including
+			// when the transport obtains an already open connection.
+			state := make(chan tls.ConnectionState, 1)
+			trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+				if conn, ok := info.Conn.(*tls.Conn); ok {
+					select {
+					case state <- conn.ConnectionState():
+					default:
+					}
+				}
+			}}
+			health, err := sdk.HealthWithContext(httptrace.WithClientTrace(t.Context(), trace))
+			if err != nil || health.Status != "ok" {
+				t.Fatalf("health request failed: %v", err)
+			}
+			select {
+			case negotiated := <-state:
+				if !negotiated.HandshakeComplete || negotiated.Version != tls.VersionTLS13 ||
+					negotiated.CurveID != observer.policy.SupportedGroups[0] ||
+					len(negotiated.VerifiedChains) == 0 || len(negotiated.PeerCertificates) == 0 ||
+					!bytes.Equal(negotiated.PeerCertificates[0].Raw, server.Certificate().Raw) {
+					t.Fatal("unexpected TLS state at the client")
+				}
+				t.Logf("client /health TLS=%x group=%s verified=true", negotiated.Version, negotiated.CurveID)
+			default:
+				t.Fatal("no client TLS state for /health")
+			}
 			args[2] = "--root=" + clientPath
 			if invoke(args...) == nil {
 				t.Fatal("untrusted TLS server accepted")

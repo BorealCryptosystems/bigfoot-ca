@@ -123,6 +123,11 @@ func TestPoPClientUncertainNewOrder(t *testing.T) {
 			if !errors.As(err, &uncertain) || uncertain.OrderURL != sample.want || posts != 1 {
 				t.Fatalf("strict=%v, uncertain Location mismatch after %d posts: %v", strict, posts, err)
 			}
+			posts = 0
+			_, err = client.NewTrackedOrderContext(t.Context(), []byte(`{"identifiers":[{"type":"dns","value":"example.test"}]}`))
+			if !errors.As(err, &uncertain) || uncertain.OrderURL != sample.want || posts != 1 || client.strictResources != strict {
+				t.Fatalf("strict=%v, tracked CSR order not recoverable after %d posts: %v", strict, posts, err)
+			}
 		}
 	}
 }

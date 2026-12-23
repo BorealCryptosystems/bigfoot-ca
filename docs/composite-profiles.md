@@ -167,7 +167,18 @@ revision in double quotes. The CLI obtains it automatically. A stale write,
 missing revision or silent policy loss is refused. After a conflict or an
 uncertain response, read the record again before choosing the next action.
 A revision does not grant permission. Orders remain subject to the current
-policy when signing is reserved.
+policy both at reservation and immediately before the signing claim. The
+authority publishes updated policy in the cache only after confirming the
+write. A failed update leaves the last confirmed policy in memory. An
+unconfirmed exclusive SQL owner stops serving until recovery.
+
+## Client request boundaries
+
+The CA client refuses redirects, including for signing, renewal, rekey and
+revocation over a caller-supplied transport. Configure the final HTTPS
+endpoint directly. A redirect or interrupted response cannot establish
+that a mutation had no effect. Check the recorded outcome before acting.
+For ACME orders, see [cancellation and recovery](../certificates/ACME_ACCOUNT_ORDERS.md#cancellation-and-recovery-in-the-go-client).
 
 ## Certificate inspection and verification
 

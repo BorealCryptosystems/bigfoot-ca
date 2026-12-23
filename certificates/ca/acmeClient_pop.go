@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -84,6 +85,14 @@ func matchesPoPNewOrder(request *acmeAPI.NewOrderRequest, order *acme.Order) boo
 // payload and the challenge. An HTTP 200 with an invalid challenge is a
 // failed proof, not a transport failure or permission to try again.
 func (c *ACMEClient) ValidateKEMChallenge(ch *acme.Challenge, key *mlkem.PrivateKey, rawNewOrder []byte) error {
+	return c.ValidateKEMChallengeContext(context.Background(), ch, key, rawNewOrder)
+}
+
+// ValidateKEMChallengeContext runs ValidateKEMChallenge with cancellation covering nonce acquisition and the signed request.
+func (c *ACMEClient) ValidateKEMChallengeContext(ctx context.Context, ch *acme.Challenge, key *mlkem.PrivateKey, rawNewOrder []byte) error {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return err
+	}
 	if !c.supportsPoP() || ch == nil || ch.Type != acme.POP01 ||
 		ch.Status != acme.StatusPending || ch.URL == "" || key == nil {
 		return errors.New("invalid ACME PoP challenge")
@@ -118,7 +127,7 @@ func (c *ACMEClient) ValidateKEMChallenge(ch *acme.Challenge, key *mlkem.Private
 	payload = base64.RawURLEncoding.AppendEncode(payload, proof)
 	payload = append(payload, '"', '}')
 	defer clear(payload)
-	response, err := c.post(payload, ch.URL, withKid(c))
+	response, err := c.postWithAcceptContext(ctx, payload, ch.URL, "", withKid(c))
 	if err != nil {
 		return err
 	}

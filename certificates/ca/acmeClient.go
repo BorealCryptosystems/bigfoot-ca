@@ -494,6 +494,13 @@ func (c *ACMEClient) postWithSignerContext(ctx context.Context, payload []byte,
 	url, accept string, signingKey *jose.JSONWebKey,
 	headerOps ...withHeaderOption,
 ) (*http.Response, error) {
+	return c.postSignedACMERequest(ctx, payload, url, accept, signingKey, false, headerOps...)
+}
+
+func (c *ACMEClient) postSignedACMERequest(ctx context.Context, payload []byte,
+	url, accept string, signingKey *jose.JSONWebKey, track bool,
+	headerOps ...withHeaderOption,
+) (*http.Response, error) {
 	if err := validateACMERequestContext(ctx); err != nil {
 		return nil, err
 	}
@@ -557,7 +564,7 @@ func (c *ACMEClient) postWithSignerContext(ctx context.Context, payload []byte,
 	enforceRequestID(req)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		if c.strictResources {
+		if track || c.strictResources {
 			return nil, &ACMEMutationOutcomeUncertainError{cause: err}
 		}
 		return nil, errors.Wrap(err, "ACME signed POST failed")
@@ -565,7 +572,7 @@ func (c *ACMEClient) postWithSignerContext(ctx context.Context, payload []byte,
 	if resp.StatusCode >= http.StatusMultipleChoices &&
 		resp.StatusCode < http.StatusBadRequest {
 		_ = resp.Body.Close()
-		if c.strictResources {
+		if track || c.strictResources {
 			return nil, &ACMEMutationOutcomeUncertainError{}
 		}
 		return nil, errors.New("ACME signed request redirect refused")
@@ -582,12 +589,34 @@ func validateACMERequestContext(ctx context.Context) error {
 
 // NewOrder creates and returns the information for a new ACME order.
 func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
+	return c.NewOrderContext(context.Background(), payload)
+}
+
+// NewOrderContext runs NewOrder with cancellation covering nonce acquisition and the signed request.
+func (c *ACMEClient) NewOrderContext(ctx context.Context, payload []byte) (*acme.Order, error) {
+	return c.newOrderContext(ctx, payload, false)
+}
+
+// NewTrackedOrderContext requires a validated Location and preserves it in
+// ACMEOrderCreationUncertainError if the order response cannot be read.
+// It does not change resource policy for other operations on the client.
+func (c *ACMEClient) NewTrackedOrderContext(ctx context.Context, payload []byte) (*acme.Order, error) {
+	return c.newOrderContext(ctx, payload, true)
+}
+
+func (c *ACMEClient) newOrderContext(ctx context.Context, payload []byte, track bool) (*acme.Order, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil || c.dir == nil {
+		return nil, errors.New("ACME client is not initialized")
+	}
 	popRequest, err := c.checkPoPNewOrder(payload)
 	if err != nil {
 		return nil, err
 	}
-	trackOrder := c.strictResources || popRequest != nil
-	resp, err := c.post(payload, c.dir.NewOrder, withKid(c))
+	trackOrder := track || c.strictResources || popRequest != nil
+	resp, err := c.postSignedACMERequest(ctx, payload, c.dir.NewOrder, "", c.Key, trackOrder, withKid(c))
 	if err != nil {
 		var uncertain *ACMEMutationOutcomeUncertainError
 		if trackOrder && errors.As(err, &uncertain) {
@@ -602,7 +631,7 @@ func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
 			resp.Header.Get("Location"))
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		responseErr := c.readACMEMutationProblemResponse(resp)
+		responseErr := c.readOrderMutationProblem(resp, trackOrder)
 		var uncertain *ACMEMutationOutcomeUncertainError
 		if trackOrder && errors.As(responseErr, &uncertain) {
 			return nil, &ACMEOrderCreationUncertainError{
@@ -616,6 +645,11 @@ func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
 	var o acme.Order
 	if popRequest != nil {
 		err = readPoPOrderResponse(resp, http.StatusCreated, &o)
+	} else if track {
+		if resp.StatusCode != http.StatusCreated {
+			return nil, &ACMEOrderCreationUncertainError{OrderURL: knownOrderURL}
+		}
+		err = readStrictACMEJSON(resp, &o)
 	} else {
 		err = c.readACMESuccessJSON(resp, http.StatusCreated, &o)
 	}
@@ -632,7 +666,7 @@ func (c *ACMEClient) NewOrder(payload []byte) (*acme.Order, error) {
 		return nil, &ACMEOrderCreationUncertainError{OrderURL: knownOrderURL,
 			cause: errors.New("ACME order did not retain the requested PoP key or identifiers")}
 	}
-	if c.strictResources && !validACMENewOrderResponse(&o) {
+	if (track || c.strictResources) && !validACMENewOrderResponse(&o) {
 		return nil, &ACMEOrderCreationUncertainError{OrderURL: knownOrderURL}
 	}
 	o.ID = resp.Header.Get("Location")
@@ -744,7 +778,15 @@ func (c *ACMEClient) GetAuthz(url string) (*acme.Authorization, error) {
 
 // GetOrder returns the Order at the given path.
 func (c *ACMEClient) GetOrder(url string) (*acme.Order, error) {
-	resp, err := c.post(nil, url, withKid(c))
+	return c.GetOrderContext(context.Background(), url)
+}
+
+// GetOrderContext runs GetOrder with cancellation covering nonce acquisition and the signed request.
+func (c *ACMEClient) GetOrderContext(ctx context.Context, url string) (*acme.Order, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
+	}
+	resp, err := c.postWithAcceptContext(ctx, nil, url, "", withKid(c))
 	if err != nil {
 		return nil, err
 	}
@@ -800,13 +842,21 @@ func (c *ACMEClient) FinalizeOrder(url string, csr *x509.CertificateRequest) err
 // FinalizePoPOrder finalizes an ML-KEM order after its PoP and identifier
 // authorizations have succeeded. ML-KEM cannot sign an X.509 CSR.
 func (c *ACMEClient) FinalizePoPOrder(url string) error {
+	return c.FinalizePoPOrderContext(context.Background(), url)
+}
+
+// FinalizePoPOrderContext runs FinalizePoPOrder with cancellation covering nonce acquisition and the signed request.
+func (c *ACMEClient) FinalizePoPOrderContext(ctx context.Context, url string) error {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return err
+	}
 	if c == nil || url == "" {
 		return errors.New("ML-KEM PoP finalize URL is missing")
 	}
 	if !c.supportsPoP() {
 		return errors.New("ACME directory does not advertise PoP-01")
 	}
-	resp, err := c.post([]byte(`{}`), url, withKid(c))
+	resp, err := c.postWithAcceptContext(ctx, []byte(`{}`), url, "", withKid(c))
 	if err != nil {
 		return err
 	}
@@ -829,7 +879,15 @@ func (c *ACMEClient) FinalizePoPOrder(url string) error {
 
 // GetCertificate retrieves the certificate along with all intermediates.
 func (c *ACMEClient) GetCertificate(url string) (*x509.Certificate, []*x509.Certificate, error) {
-	resp, err := c.post(nil, url, withKid(c))
+	return c.GetCertificateContext(context.Background(), url)
+}
+
+// GetCertificateContext runs GetCertificate with cancellation covering nonce acquisition and the signed request.
+func (c *ACMEClient) GetCertificateContext(ctx context.Context, url string) (*x509.Certificate, []*x509.Certificate, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, nil, err
+	}
+	resp, err := c.postWithAcceptContext(ctx, nil, url, "", withKid(c))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -53,11 +53,18 @@ type uaClient struct {
 	Client *http.Client
 }
 
+// A CA response cannot authorize a new destination for a credential or a
+// second request. Keep the original response so no redirect URL is logged.
+func rejectCARedirect(_ *http.Request, _ []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 func newClient(transport http.RoundTripper, timeout time.Duration) *uaClient {
 	return &uaClient{
 		Client: &http.Client{
-			Transport: transport,
-			Timeout:   timeout,
+			Transport:     transport,
+			Timeout:       timeout,
+			CheckRedirect: rejectCARedirect,
 		},
 	}
 }
@@ -66,7 +73,8 @@ func newClient(transport http.RoundTripper, timeout time.Duration) *uaClient {
 func newInsecureClient() *uaClient {
 	return &uaClient{
 		Client: &http.Client{
-			Transport: getDefaultTransport(&tls.Config{InsecureSkipVerify: true}),
+			Transport:     getDefaultTransport(&tls.Config{InsecureSkipVerify: true}),
+			CheckRedirect: rejectCARedirect,
 		},
 	}
 }
@@ -142,7 +150,12 @@ func enforceRequestID(r *http.Request) {
 func (c *uaClient) Do(req *http.Request) (*http.Response, error) {
 	req.Header.Set("User-Agent", UserAgent)
 	enforceRequestID(req)
-	return c.Client.Do(req)
+	resp, err := c.Client.Do(req)
+	if err == nil && resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		_ = resp.Body.Close()
+		return nil, errors.New("CA request redirect refused")
+	}
+	return resp, err
 }
 
 // RetryFunc defines the method used to retry a request. If it returns true, the
@@ -816,7 +829,7 @@ func (c *Client) Renew(tr http.RoundTripper) (*api.SignResponse, error) {
 func (c *Client) RenewWithContext(ctx context.Context, tr http.RoundTripper) (*api.SignResponse, error) {
 	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/renew"})
-	httpClient := &http.Client{Transport: tr}
+	httpClient := newClient(tr, c.timeout)
 retry:
 	req, err := http.NewRequestWithContext(ctx, "POST", u.String(), http.NoBody)
 	if err != nil {
@@ -893,7 +906,7 @@ func (c *Client) RekeyWithContext(ctx context.Context, req *api.RekeyRequest, tr
 		return nil, errors.Wrap(err, "error marshaling request")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/rekey"})
-	httpClient := &http.Client{Transport: tr}
+	httpClient := newClient(tr, c.timeout)
 retry:
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(body))
 	if err != nil {

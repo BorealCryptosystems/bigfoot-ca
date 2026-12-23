@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -120,6 +121,36 @@ func testPoPSigningAccountBinding(t *testing.T, db *DB) {
 		trace, err := db.readPoPTrace(state.order.ID)
 		if err != nil || trace.Phase != popTraceEngaged || !trace.Engaged {
 			t.Fatalf("existing signing claim was lost: %v", err)
+		}
+	})
+	t.Run("lost-claim-response", func(t *testing.T) {
+		state := readyPoPSigning(t, db, serial+3, false)
+		if err := state.reserve(db); err != nil {
+			t.Fatal(err)
+		}
+		store := db.db
+		db.db = &transactionReportedAfterCommit{DB: store}
+		err := state.claim(db)
+		db.db = store
+		if err == nil {
+			t.Fatal("lost commit response reported success")
+		}
+		order := state.order
+		if err := db.AbortPoPOrder(state.ctx, state.account.ID, order.ProvisionerID, order.ID, state.token); err == nil {
+			t.Fatal("abort accepted after a committed claim")
+		}
+		var problem *acme.Error
+		if err := state.claim(db); !errors.As(err, &problem) || problem.StatusCode() != http.StatusForbidden ||
+			problem.Type != "urn:ietf:params:acme:error:orderNotReady" {
+			t.Fatalf("unexpected repeated claim result: %v", err)
+		}
+		trace, err := db.readPoPTrace(order.ID)
+		if err != nil || trace.Phase != popTraceEngaged || !trace.Engaged {
+			t.Fatalf("committed claim lost: %v", err)
+		}
+		current, err := db.GetOrder(state.ctx, order.ID)
+		if err != nil || current.Status != acme.StatusProcessing || current.CertificateID != "" {
+			t.Fatalf("order changed after lost reply: %v", err)
 		}
 	})
 	t.Run("expired-before-write", func(t *testing.T) {

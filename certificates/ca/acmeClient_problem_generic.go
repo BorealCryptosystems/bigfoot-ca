@@ -56,7 +56,11 @@ func (c *ACMEClient) readACMEProblemResponse(response *http.Response) error {
 // mutation does not establish that the mutation was refused. The caller must
 // reconcile its durable intent before retrying.
 func (c *ACMEClient) readACMEMutationProblemResponse(response *http.Response) error {
-	if c == nil || !c.strictResources {
+	return c.readOrderMutationProblem(response, false)
+}
+
+func (c *ACMEClient) readOrderMutationProblem(response *http.Response, track bool) error {
+	if c == nil || (!track && !c.strictResources) {
 		return c.readACMEProblemResponse(response)
 	}
 	if response == nil || response.StatusCode == http.StatusRequestTimeout ||
@@ -64,7 +68,7 @@ func (c *ACMEClient) readACMEMutationProblemResponse(response *http.Response) er
 		response.StatusCode >= http.StatusInternalServerError {
 		return &ACMEMutationOutcomeUncertainError{}
 	}
-	err := c.readACMEProblemResponse(response)
+	err := c.readGenericACMEProblem(response)
 	var problem *GenericACMEProblemError
 	if errors.As(err, &problem) {
 		return err

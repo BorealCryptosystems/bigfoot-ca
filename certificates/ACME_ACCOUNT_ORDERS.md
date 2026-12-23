@@ -259,8 +259,11 @@ for the required keys, credentials and configuration.
   challenge and `badPoP`. Inspect the challenge status before proceeding.
   The server retains a SHA-256 verifier of the expected proof instead of
   retaining the MAC key. The first cryptographic check consumes the verifier
-  on success or failure. A rollover before consumption invalidates the
-  pending proof, even if the old account key is subsequently restored.
+  on success or failure. The account must belong to the exact provisioner ID.
+  A key rollover before the signing claim requires a new order and a fresh
+  proof, even if the old account key is subsequently restored. After the
+  claim, a rollover neither authorizes another signature nor erases an
+  existing result. Observe the original order before taking further action.
 * Once every authorization is valid, POST a JWS whose decoded payload is
   `{}` to the order's `finalize` URL. JSON whitespace is allowed. An empty
   byte string, `{"pop":true}`, any member including `csr`, or trailing data
@@ -318,3 +321,18 @@ It checks the state again before acting.
 If an operation is interrupted, obtain a new diagnosis before any action.
 An absent record, an unreadable store or a restored backup alone cannot
 prove that no signature was made. Do not reissue on that basis.
+
+## Cancellation and recovery in the Go client
+
+Use `NewOrderContext`, `ValidateKEMChallengeContext`, `GetOrderContext`,
+`FinalizePoPOrderContext` and `GetCertificateContext` with an explicit
+deadline covering nonce acquisition and the signed request. Use
+`NewTrackedOrderContext` for a CSR order whose validated Location must
+survive an unreadable response. It requires HTTP 201 and a valid order.
+The other operations on the client keep their original resource policy.
+
+A canceled operation may already have reached the server. Check for
+`ACMEOrderCreationUncertainError` before deciding how to handle the
+underlying error. Keep its validated `OrderURL` if available and query
+the order under the same account. A missing URL is inconclusive.
+Never repeat a mutation just because its response was lost.
