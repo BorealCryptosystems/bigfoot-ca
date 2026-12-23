@@ -85,7 +85,13 @@ func (view pathCertificate) issuerKeyMatches(parent pathCertificate) bool {
 type pathCertificateSource interface {
 	TBS() []byte
 	Extensions() []DERExtension
-	Profile() Profile
+	subjectProfile() Profile
+}
+
+// A CRL signer is identified by its own subject key, not by the algorithm
+// used by its parent to certify it.
+func (certificate *Certificate) subjectProfile() Profile {
+	return certificate.SubjectPublicKey().Profile()
 }
 
 func readPathCertificate(certificate pathCertificateSource, limits DERLimits) (pathCertificate, error) {
@@ -93,7 +99,7 @@ func readPathCertificate(certificate pathCertificateSource, limits DERLimits) (p
 	if signed, ok := certificate.(pathSignedCertificate); ok && signed.composite == nil {
 		usageMode = pathUsageClassic
 		switch signed.subjectKey.(type) {
-		case *slhdsa.PublicKey, *mldsa.PublicKey:
+		case *slhdsa.PublicKey, *mldsa.PublicKey, *PublicKey:
 			usageMode = pathUsagePQC
 		}
 	}
@@ -110,7 +116,7 @@ func readPathCertificate(certificate pathCertificateSource, limits DERLimits) (p
 		return pathCertificate{}, err
 	}
 	view := pathCertificate{
-		profile:               certificate.Profile(),
+		profile:               certificate.subjectProfile(),
 		pqcSubject:            usageMode == pathUsagePQC,
 		serial:                bytes.Clone(parts[1].full),
 		issuer:                bytes.Clone(parts[3].full),

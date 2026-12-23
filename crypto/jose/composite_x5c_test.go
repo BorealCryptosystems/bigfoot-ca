@@ -136,11 +136,35 @@ func TestParseCompositeX5cInsecure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		confused := composite.MLDSA87Ed448
+		wrongAlg, err := CompositeSignatureAlgorithm(confused)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The signature is genuine but the protected algorithm names a
+		// different subject key. The x5c binding must reject it.
+		confusingSigner, err := gojose.NewSigner(gojose.SigningKey{
+			Algorithm: wrongAlg, Key: compositeTestSigner{key: leafKey, alg: wrongAlg},
+		}, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrongSigned, err := confusingSigner.Sign([]byte(`{"sub":"subject"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrongToken, err := wrongSigned.CompactSerialize()
+		if err != nil {
+			t.Fatal(err)
+		}
 		pathOptions := composite.ChainOptions{
 			DERLimits: limits, MaxCertificates: 2, MaxCRLs: 1,
 			MaxPolicyWork: 1000, MaxNameWork: 1000,
 		}
 		var claims Claims
+		if _, err := ParseCompositeX5cInsecure(wrongToken, profile, [][]byte{rootDER}, pathOptions, &claims); err == nil {
+			t.Fatal("authenticated token with mismatched algorithm accepted")
+		}
 		leaf, err := ParseCompositeX5cInsecure(token, profile,
 			[][]byte{rootDER}, pathOptions, &claims)
 		if err != nil || claims.Subject != "subject" ||

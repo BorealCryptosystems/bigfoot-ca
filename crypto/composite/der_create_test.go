@@ -16,7 +16,13 @@ func TestCreateCompositePKIXObjects(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite requires Go 1.27")
 	}
-	for _, profile := range []Profile{MLDSA44Ed25519, MLDSA65P256, MLDSA87P384} {
+	for _, profile := range Profiles() {
+		if !profile.Available() {
+			if _, err := Generate(profile); err == nil {
+				t.Fatal("unavailable profile accepted")
+			}
+			continue
+		}
 		t.Run(profileName(profile), func(t *testing.T) {
 			key, err := Generate(profile)
 			if err != nil {

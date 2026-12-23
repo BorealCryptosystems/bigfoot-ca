@@ -214,6 +214,9 @@ func DecryptPKCS8PrivateKey(data, password []byte) ([]byte, error) {
 	iv := encParam.IV
 	salt := kdfParam.Salt
 	iter := kdfParam.IterationCount
+	if iter < 1 {
+		return nil, errors.New("invalid PBKDF2 iteration count")
+	}
 
 	// pbkdf2 hash function
 	keyHash := sha1.New
@@ -251,6 +254,9 @@ func DecryptPKCS8PrivateKey(data, password []byte) ([]byte, error) {
 	defer clear(symkey)
 
 	data = pki.PrivateKey
+	if len(iv) != block.BlockSize() || len(data) == 0 || len(data)%block.BlockSize() != 0 {
+		return nil, errors.New("invalid encrypted private key size")
+	}
 	mode := cipher.NewCBCDecrypter(block, iv)
 	mode.CryptBlocks(data, data)
 
@@ -262,19 +268,19 @@ func DecryptPKCS8PrivateKey(data, password []byte) ([]byte, error) {
 	// If we detect a bad padding, we assume it is an invalid password.
 	blockSize := block.BlockSize()
 	dlen := len(data)
-	if dlen == 0 || dlen%blockSize != 0 {
-		return nil, errors.New("error decrypting PEM: invalid padding")
-	}
 
 	last := int(data[dlen-1])
 	if dlen < last {
+		clear(data)
 		return nil, x509.IncorrectPasswordError
 	}
 	if last == 0 || last > blockSize {
+		clear(data)
 		return nil, x509.IncorrectPasswordError
 	}
 	for _, val := range data[dlen-last:] {
 		if int(val) != last {
+			clear(data)
 			return nil, x509.IncorrectPasswordError
 		}
 	}

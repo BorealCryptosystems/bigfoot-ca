@@ -17,25 +17,35 @@ func checkDirectCRL(encoded []byte, child, issuer pathCertificate, issuerCertifi
 func checkDirectCRLForMode(encoded []byte, child, issuer pathCertificate,
 	issuerCertificate pathSignedCertificate, options ChainOptions, allowSLH bool,
 ) error {
-	if !issuer.keyUsagePresent || !issuer.canSignCRL {
+	status, err := directCRLStatusForMode(encoded, child, issuer, issuerCertificate, options, allowSLH)
+	if err != nil || status != RevocationGood {
 		return ErrChain
+	}
+	return nil
+}
+
+func directCRLStatusForMode(encoded []byte, child, issuer pathCertificate,
+	issuerCertificate pathSignedCertificate, options ChainOptions, allowSLH bool,
+) (RevocationStatus, error) {
+	if !issuer.keyUsagePresent || !issuer.canSignCRL {
+		return RevocationUnknown, ErrChain
 	}
 	view, err := readPathCRLForMode(encoded, options, allowSLH)
 	if err != nil || view.deltaBase != nil ||
 		!allowSLH && view.list.Profile() != issuer.profile ||
 		!pathDNEqual(view.issuer, issuer.subject) ||
 		view.list.verifySignature(issuerCertificate) != nil {
-		return ErrChain
+		return RevocationUnknown, ErrChain
 	}
 	if view.versionTwo && !view.authorityKey.matches(issuer) {
-		return ErrChain
+		return RevocationUnknown, ErrChain
 	}
 	if view.idp != nil &&
 		readPathIssuingDistributionPoint(view.idpDER, child, options.DERLimits) != nil {
-		return ErrChain
+		return RevocationUnknown, ErrChain
 	}
 	if _, revoked := view.hasEntry(view.issuer, child.serial); revoked {
-		return ErrChain
+		return RevocationRevoked, nil
 	}
-	return nil
+	return RevocationGood, nil
 }

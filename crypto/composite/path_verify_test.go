@@ -28,9 +28,14 @@ func newTestPath(t testing.TB, profile Profile) testPath {
 
 func newTestPathWithDNS(t testing.TB, profile Profile, permitted, leafNames []string) testPath {
 	t.Helper()
+	return newProfilePath(t, profile, profile, profile, permitted, leafNames)
+}
+
+func newProfilePath(t testing.TB, rootProfile, issuerProfile, subjectProfile Profile, permitted, leafNames []string) testPath {
+	t.Helper()
 	now := time.Date(2026, time.December, 5, 12, 0, 0, 0, time.UTC)
 	limits := DERLimits{MaxBytes: 1 << 20, MaxDepth: 32, MaxElements: 10000}
-	rootKey, err := Generate(profile)
+	rootKey, err := Generate(rootProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +57,7 @@ func newTestPathWithDNS(t testing.TB, profile Profile, permitted, leafNames []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	intermediateKey, err := Generate(profile)
+	intermediateKey, err := Generate(issuerProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +81,7 @@ func newTestPathWithDNS(t testing.TB, profile Profile, permitted, leafNames []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	leafKey, err := Generate(profile)
+	leafKey, err := Generate(subjectProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +154,28 @@ func TestVerifyCompositeChainAndCRLs(t *testing.T) {
 				t.Fatal("profile lost")
 			}
 		})
+	}
+}
+
+func TestVerifyCompositeMixedProfiles(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("composite requires Go 1.27")
+	}
+	fixture := newProfilePath(t, MLDSA44Ed25519, MLDSA65P256, MLDSA87P384, nil, nil)
+	chain, err := VerifyChain(fixture.anchor, fixture.path, fixture.crls, fixture.options)
+	if err != nil || len(chain) != 3 {
+		t.Fatalf("mixed chain rejected: %v", err)
+	}
+	if chain[1].Profile() != MLDSA44Ed25519 || chain[1].SubjectPublicKey().Profile() != MLDSA65P256 ||
+		chain[2].Profile() != MLDSA65P256 || chain[2].SubjectPublicKey().Profile() != MLDSA87P384 {
+		t.Fatal("signing algorithm confused with subject key")
+	}
+	if chain[2].VerifySignature(chain[0].SubjectPublicKey()) == nil {
+		t.Fatal("leaf accepted under root instead of direct issuer")
+	}
+	foreign := newProfilePath(t, MLDSA44Ed25519, MLDSA65P256, MLDSA87P384, nil, nil)
+	if _, err := VerifyChain(fixture.anchor, fixture.path, [][]byte{fixture.crls[0], foreign.crls[1]}, fixture.options); !errors.Is(err, ErrChain) {
+		t.Fatalf("foreign CRL accepted: %v", err)
 	}
 }
 

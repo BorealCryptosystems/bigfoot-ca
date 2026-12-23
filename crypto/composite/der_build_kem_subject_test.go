@@ -119,8 +119,8 @@ func TestKEMSubjectCertificateRFC9935(t *testing.T) {
 			noUsage := *template
 			noUsage.KeyUsage = 0
 			if _, err := CreateKEMSubjectCertificateFromIssuer(
-				&noUsage, issuerDER, publicKey, signer, limits); err != nil {
-				t.Fatalf("absent key usage rejected: %v", err)
+				&noUsage, issuerDER, publicKey, signer, limits); !errors.Is(err, ErrKEMIssuance) {
+				t.Fatalf("absent key usage accepted: %v", err)
 			}
 			badBasic := *template
 			badBasic.ExtraExtensions = []pkix.Extension{{

@@ -7,6 +7,7 @@ import (
 	"io"
 	"runtime"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/sigprofile"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
@@ -34,11 +35,7 @@ const (
 
 var mldsaAlgorithms = []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
 
-var compositeAlgorithms = []string{
-	"id-MLDSA44-Ed25519-SHA512",
-	"id-MLDSA65-ECDSA-P256-SHA512",
-	"id-MLDSA87-ECDSA-P384-SHA512",
-}
+var compositeAlgorithms = sigprofile.Names()
 
 var sshCompositeAlgorithms = []string{
 	"ssh-mldsa44-ed25519",
@@ -95,12 +92,7 @@ func IsMLDSA(name string) bool {
 
 // IsComposite reports the exact RFC 10073 profiles configured by this fork.
 func IsComposite(name string) bool {
-	for _, algorithm := range compositeAlgorithms {
-		if name == algorithm {
-			return true
-		}
-	}
-	return false
+	return sigprofile.Arc(name) != 0
 }
 
 // IsSLH reports an exact RFC 9909 Pure or Hash profile name. It does not
@@ -129,7 +121,14 @@ func CheckX509Profile(profile, provider string) error {
 		if !mldsaCompiled {
 			return ToolchainUnavailable()
 		}
+		arc := sigprofile.Arc(profile)
+		if provider == "softkms" && !sigprofile.Compiled(arc) {
+			return &Error{Code: NotIntegratedCode, Reason: BrainpoolReason}
+		}
 		if provider == "pkcs11" {
+			if !sigprofile.PKCS11(arc) {
+				return &Error{Code: ProviderUnknownCode, Reason: "composite profile unavailable on this provider"}
+			}
 			if !pkcs11Compiled {
 				return &Error{Code: NotIntegratedCode, Reason: PKCS11DisabledReason}
 			}
@@ -295,6 +294,8 @@ func Current() Matrix {
 			if !mldsaCompiled {
 				reason = ToolchainReason
 				status = Unavailable
+			} else if !sigprofile.Compiled(sigprofile.Arc(algorithm)) {
+				status, reason = Unavailable, BrainpoolReason
 			}
 			matrix.Entries = append(matrix.Entries, Entry{
 				Algorithm: algorithm, Operation: operation.name, Protocol: operation.protocol,
@@ -408,6 +409,7 @@ func Current() Matrix {
 			})
 		}
 	}
+	appendProfileCapabilities(&matrix)
 	return matrix
 }
 

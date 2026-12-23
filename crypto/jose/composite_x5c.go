@@ -12,19 +12,29 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-// CompositeSignatureAlgorithm maps an RFC 10073 certificate profile to the
-// experimental JOSE spelling selected for composite proofs. These names are draft names
-// and are not added to the general JWS allowlist.
+// CompositeSignatureAlgorithm is restricted to Bigfoot x5c renewal proofs.
+// Five names come from draft-ietf-jose-pq-composite-sigs, Table 4. Other
+// profiles use the RFC 10073 OID as a collision-resistant URI (RFC 7515,
+// section 4.1.1). Those URI names are a private Bigfoot protocol convention,
+// not registered JOSE algorithms. None enter the general JWS allowlist.
 func CompositeSignatureAlgorithm(profile composite.Profile) (SignatureAlgorithm, error) {
 	switch profile {
 	case composite.MLDSA44Ed25519:
 		return "ML-DSA-44-Ed25519", nil
+	case composite.MLDSA44P256:
+		return "ML-DSA-44-ES256", nil
+	case composite.MLDSA65P384:
+		return "ML-DSA-65-ES384", nil
 	case composite.MLDSA65P256:
 		return "ML-DSA-65-ES256", nil
 	case composite.MLDSA87P384:
 		return "ML-DSA-87-ES384", nil
 	default:
-		return "", errors.New("unsupported composite JOSE profile")
+		oid, err := profile.OID()
+		if err != nil {
+			return "", errors.New("unsupported composite JOSE profile")
+		}
+		return SignatureAlgorithm("urn:oid:" + oid.String()), nil
 	}
 }
 
@@ -49,8 +59,10 @@ func (v compositeTokenVerifier) VerifyPayload(payload, signature []byte, alg goj
 	return composite.Verify(v.key, payload, signature, nil)
 }
 
-// ParseCompositeX5cInsecure verifies one compact JWS, its exact-profile
-// certificate chain and both signature components. Revocation is deliberately
+// ParseCompositeX5cInsecure verifies one compact JWS, its certificate chain
+// and both signature components. The profile parameter is the required
+// direct issuer signature. The JWS algorithm must match the verified leaf
+// subject key independently. Revocation is deliberately
 // left to the caller's Step-CA certificate database check.
 func ParseCompositeX5cInsecure(
 	token string,
@@ -74,8 +86,7 @@ func ParseCompositeX5cInsecureWithLimit(
 	claims any,
 	maxTokenBytes int64,
 ) (*composite.Certificate, error) {
-	algorithm, err := CompositeSignatureAlgorithm(profile)
-	if err != nil || claims == nil || len(rootsDER) == 0 ||
+	if !profile.Available() || claims == nil || len(rootsDER) == 0 ||
 		options.DERLimits.MaxBytes <= 0 || options.MaxCertificates < 2 ||
 		maxTokenBytes <= 0 {
 		return nil, errors.New("composite renewal token is invalid")
@@ -89,7 +100,18 @@ func ParseCompositeX5cInsecureWithLimit(
 		uint64(len(token)) > maxDER*maxCertificates*2 {
 		return nil, errors.New("composite renewal token is too large")
 	}
-	parsed, err := jwt.ParseSigned(token, []gojose.SignatureAlgorithm{algorithm})
+	var algorithms []gojose.SignatureAlgorithm
+	for _, subject := range composite.Profiles() {
+		if !subject.Available() {
+			continue
+		}
+		alg, err := CompositeSignatureAlgorithm(subject)
+		if err != nil {
+			return nil, err
+		}
+		algorithms = append(algorithms, alg)
+	}
+	parsed, err := jwt.ParseSigned(token, algorithms)
 	if err != nil || len(parsed.Headers) != 1 {
 		return nil, errors.New("composite renewal token header is invalid")
 	}
@@ -115,6 +137,10 @@ func ParseCompositeX5cInsecureWithLimit(
 	leaf, err := composite.ParseCertificate(chain[0], options.DERLimits)
 	if err != nil || leaf.Profile() != profile {
 		return nil, errors.New("composite renewal token leaf profile is invalid")
+	}
+	algorithm, err := CompositeSignatureAlgorithm(leaf.SubjectPublicKey().Profile())
+	if err != nil || parsed.Headers[0].Algorithm != string(algorithm) {
+		return nil, errors.New("composite renewal token algorithm differs from subject key")
 	}
 	metadata, err := leaf.Metadata()
 	if err != nil || metadata.KeyUsage&x509.KeyUsageDigitalSignature == 0 {

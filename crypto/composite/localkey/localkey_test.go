@@ -28,11 +28,13 @@ func TestCreateOpenSignAllProfiles(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite requires Go 1.27")
 	}
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			if _, err := composite.Generate(profile); err == nil {
+				t.Fatal("unavailable software profile accepted")
+			}
+			continue
+		}
 		t.Run(profileName(profile), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "key.pem")
 			password := testPassword(t)
@@ -53,6 +55,10 @@ func TestCreateOpenSignAllProfiles(t *testing.T) {
 			signer, err := OpenEncrypted(path, profile, spki, password)
 			if err != nil {
 				t.Fatal(err)
+			}
+			local, err := ParseEncrypted(encoded, password)
+			if err != nil || local.Profile() != profile || !bytes.Equal(local.PublicKey().Bytes(), signer.PublicKey().Bytes()) {
+				t.Fatal("local identity mismatch", err)
 			}
 			message := []byte("local composite signing round trip")
 			signature, err := signer.Sign(message, nil)

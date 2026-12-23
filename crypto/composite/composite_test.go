@@ -17,7 +17,7 @@ import (
 var profiles = []Profile{MLDSA44Ed25519, MLDSA65P256, MLDSA87P384}
 
 func TestProfiles(t *testing.T) {
-	for _, profile := range profiles {
+	for _, profile := range Profiles() {
 		name, err := profile.Name()
 		if err != nil || name == "" {
 			t.Fatalf("profile %d name: %v", profile, err)
@@ -40,7 +40,7 @@ func TestProfiles(t *testing.T) {
 			t.Fatal("mutable OID registry")
 		}
 	}
-	if _, err := ProfileFromOID(asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 40}); !errors.Is(err, ErrProfile) {
+	if _, err := ProfileFromOID(asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 55}); !errors.Is(err, ErrProfile) {
 		t.Fatalf("unsupported OID: %v", err)
 	}
 	if _, err := ProfileFromName("id-MLDSA44-Ed25519-SHA512 "); !errors.Is(err, ErrProfile) {
@@ -73,7 +73,13 @@ func TestGenerateSignVerify(t *testing.T) {
 		return
 	}
 	message := []byte("C02 composite signature")
-	for _, profile := range profiles {
+	for _, profile := range Profiles() {
+		if !profile.Available() {
+			if key, err := Generate(profile); key != nil || err == nil {
+				t.Fatal("unavailable provider accepted")
+			}
+			continue
+		}
 		t.Run(decimal(profile), func(t *testing.T) {
 			key, err := Generate(profile)
 			if err != nil {
@@ -93,6 +99,22 @@ func TestGenerateSignVerify(t *testing.T) {
 			}
 			if bytes.Equal(public.Bytes(), otherPublic.Bytes()) {
 				t.Fatal("key generation reused a public key")
+			}
+			if !otherPublic.Replaces(public) || public.Replaces(public) || public.Replaces(nil) {
+				t.Fatal("replacement did not require two new key components")
+			}
+			spec, err := profile.spec()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mixed := range [][]byte{
+				append(public.Bytes()[:spec.publicSize], otherPublic.Bytes()[spec.publicSize:]...),
+				append(otherPublic.Bytes()[:spec.publicSize], public.Bytes()[spec.publicSize:]...),
+			} {
+				hybrid, err := ParsePublicKey(profile, mixed)
+				if err != nil || hybrid.Replaces(public) {
+					t.Fatalf("partial replacement was not rejected: %v", err)
+				}
 			}
 			encoded := public.Bytes()
 			parsed, err := ParsePublicKey(profile, encoded)
@@ -157,8 +179,18 @@ func TestGenerateSignVerify(t *testing.T) {
 				t.Fatalf("oversized public key: %v", err)
 			}
 			badKey = public.Bytes()
-			if profile == MLDSA44Ed25519 {
-				spec, _ := profile.spec()
+			switch spec.kind {
+			case tradEd448:
+				clear(badKey[spec.publicSize:])
+				if _, err := ParsePublicKey(profile, badKey); !errors.Is(err, ErrKey) {
+					t.Fatalf("small-order Ed448 key: %v", err)
+				}
+			case tradPSS, tradPKCS15:
+				badKey[len(badKey)-1] ^= 2
+				if _, err := ParsePublicKey(profile, badKey); !errors.Is(err, ErrKey) {
+					t.Fatalf("noncanonical RSA exponent: %v", err)
+				}
+			case tradEd25519:
 				for _, point := range [][]byte{
 					append([]byte{1}, bytes.Repeat([]byte{0}, 31)...),
 					bytes.Repeat([]byte{0}, 32),
@@ -169,8 +201,7 @@ func TestGenerateSignVerify(t *testing.T) {
 						t.Fatalf("small-order or non-canonical Ed25519 key accepted: %v", err)
 					}
 				}
-			} else {
-				spec, _ := profile.spec()
+			case tradBrainpool, tradECDSA:
 				badKey[spec.publicSize] = 0x05
 				if _, err := ParsePublicKey(profile, badKey); !errors.Is(err, ErrKey) {
 					t.Fatalf("malformed elliptic public key: %v", err)
@@ -272,7 +303,8 @@ func TestRFC10073PublicVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
 	}
-	if len(vectors.Tests) != len(profiles) {
+	profiles := Profiles()
+	if len(vectors.Tests) != 18 || len(vectors.Tests) != len(profiles) {
 		t.Fatalf("vector count = %d", len(vectors.Tests))
 	}
 	message, err := base64.StdEncoding.DecodeString(vectors.Message)
@@ -293,6 +325,13 @@ func TestRFC10073PublicVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !profile.Available() {
+			if _, err := ParsePublicKey(profile, publicBytes); err == nil {
+				t.Fatal("unavailable group accepted")
+			}
+			t.Logf("provider unavailable for %s, refusal verified", vector.ID)
+			continue
+		}
 		public, err := ParsePublicKey(profile, publicBytes)
 		if err != nil {
 			t.Fatal(err)
@@ -310,6 +349,26 @@ func TestRFC10073PublicVectors(t *testing.T) {
 			}
 			if err := Verify(public, message, sig, item.context); err != nil {
 				t.Fatalf("RFC vector %s: %v", vector.ID, err)
+			}
+			spec, err := profile.spec()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, offset := range []int{0, spec.sigSize} {
+				broken := bytes.Clone(sig)
+				broken[offset] ^= 1
+				if !errors.Is(Verify(public, message, broken, item.context), ErrSignature) {
+					t.Fatalf("component %d accepted for %s", offset, vector.ID)
+				}
+			}
+			for _, other := range profiles {
+				if other == profile || !other.Available() {
+					continue
+				}
+				substitute, err := ParsePublicKey(other, publicBytes)
+				if err == nil && Verify(substitute, message, sig, item.context) == nil {
+					t.Fatalf("profile %s accepted under %d", vector.ID, other)
+				}
 			}
 			if err := Verify(public, message, sig, []byte("wrong")); !errors.Is(err, ErrSignature) {
 				t.Fatalf("RFC vector wrong context %s: %v", vector.ID, err)

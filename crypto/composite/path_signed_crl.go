@@ -133,8 +133,11 @@ func (list pathSignedCRL) VerifySignature(issuer *PublicKey) error {
 
 func (list pathSignedCRL) verifySignature(issuer pathSignedCertificate) error {
 	if list.composite != nil {
-		if issuer.composite == nil ||
-			list.composite.VerifySignature(issuer.composite.SubjectPublicKey()) != nil {
+		key, _ := issuer.subjectKey.(*PublicKey)
+		if issuer.composite != nil {
+			key = issuer.composite.SubjectPublicKey()
+		}
+		if key == nil || list.composite.VerifySignature(key) != nil {
 			return ErrChain
 		}
 		return nil

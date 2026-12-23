@@ -56,7 +56,7 @@ func createRevocationListFromIssuer(template *x509.RevocationList, certificate *
 		return nil, ErrDER
 	}
 	public, err := issuer.PublicKey()
-	if err != nil || certificate.Profile() != issuer.Profile() ||
+	if err != nil || certificate.SubjectPublicKey().Profile() != issuer.Profile() ||
 		!bytes.Equal(certificate.SubjectPublicKey().Bytes(), public.Bytes()) {
 		return nil, ErrKey
 	}

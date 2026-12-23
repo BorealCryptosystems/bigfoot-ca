@@ -137,7 +137,13 @@ func testCompositeObjects(t *testing.T, profile Profile) ([][]byte, *PrivateKey)
 }
 
 func TestCompositeDERObjects(t *testing.T) {
-	for _, profile := range []Profile{MLDSA44Ed25519, MLDSA65P256, MLDSA87P384} {
+	for _, profile := range Profiles() {
+		if !profile.Available() {
+			if _, err := Generate(profile); err == nil {
+				t.Fatal("unavailable group accepted")
+			}
+			continue
+		}
 		t.Run(profileName(profile), func(t *testing.T) {
 			objects, key := testCompositeObjects(t, profile)
 			parsedKey, err := ParsePKCS8PrivateKey(objects[0], testDERLimits)

@@ -16,11 +16,13 @@ func TestLocalProfileRefusalsAndSingleFile(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("Go 1.27 required")
 	}
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			if _, err := composite.Generate(profile); err == nil {
+				t.Fatal("unavailable software profile accepted")
+			}
+			continue
+		}
 		t.Run(profileName(profile), func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, "issuer.pem")

@@ -13,6 +13,7 @@ import (
 	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/sigprofile"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
@@ -47,8 +48,10 @@ func validKMSReferences(manager apiv1.KeyManager, profile Profile, pq, tradition
 	if manager == nil || interfaceIsNil(manager) {
 		return ErrKey
 	}
-	if _, err := profile.spec(); err != nil {
-		return err
+	// KMS support is qualified per provider and profile. Do not open a
+	// provider simply because a new software profile is registered.
+	if !sigprofile.PKCS11(int(profile)) {
+		return ErrProfile
 	}
 	if pq.Name == "" || traditional.Name == "" || pq.Name == traditional.Name {
 		return ErrKey

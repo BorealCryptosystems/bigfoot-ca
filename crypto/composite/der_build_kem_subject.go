@@ -12,57 +12,129 @@ import (
 	"errors"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
 // ErrKEMIssuance reports an invalid RFC 9935 leaf, issuer or DER encoding.
 var ErrKEMIssuance = errors.New("invalid ML-KEM certificate issuance")
 
-// CreateKEMSubjectCertificateFromIssuer signs an RFC 9935 ML-KEM leaf with
-// an existing RSA, ECDSA, Ed25519 or ML-DSA issuer. The subject key cannot
-// sign; authorization and possession are the caller's responsibility.
-// issuerDER must be the exact issuer certificate bound to signer.Public().
+// CreateKEMSubjectCertificateFromIssuer signs a KEM leaf using the exact
+// issuer key bound to the supplied certificate. The caller establishes PoP.
 func CreateKEMSubjectCertificateFromIssuer(template *x509.Certificate,
-	issuerDER []byte, subject *mlkem.PublicKey, signer crypto.Signer,
-	limits DERLimits,
+	issuerDER []byte, subject *mlkem.PublicKey, signer crypto.Signer, limits DERLimits,
 ) ([]byte, error) {
-	if template == nil || len(issuerDER) == 0 || subject == nil || signer == nil ||
-		template.IsCA || limits.check(0) != nil ||
-		template.KeyUsage != 0 && template.KeyUsage != x509.KeyUsageKeyEncipherment {
+	if signer == nil || template == nil || validateDER(issuerDER, limits) != nil {
 		return nil, ErrKEMIssuance
 	}
-	if ValidateSLHCertificateNames(template, limits) != nil {
-		return nil, ErrKEMIssuance
-	}
-	issuer, err := parsePathSignedCertificate(issuerDER, limits, true)
-	if err != nil || issuer.composite != nil {
-		return nil, ErrKEMIssuance
-	}
-	issuerMetadata := issuer.classical
-	if issuer.slh != nil {
-		issuerMetadata = issuer.slh.metadata
-	}
-	if issuerMetadata == nil {
-		return nil, ErrKEMIssuance
-	}
-	issuerSPKI, err := x509.MarshalPKIXPublicKey(signer.Public())
-	if err != nil || !bytes.Equal(issuerSPKI,
-		issuerMetadata.RawSubjectPublicKeyInfo) {
-		return nil, ErrKEMIssuance
-	}
-	issuerView, err := readPathCertificate(issuer, limits)
-	if err != nil || !issuerView.isCA ||
-		issuerView.keyUsagePresent && !issuerView.canSignCert ||
-		issuerView.pqcSubject && !issuerView.keyUsagePresent {
-		return nil, ErrKEMIssuance
-	}
-	signatureAlgorithm, signOptions, err := slhSubjectIssuerAlgorithm(
-		signer.Public(), template.SignatureAlgorithm)
+	parent, err := x509.ParseCertificate(issuerDER)
 	if err != nil {
 		return nil, ErrKEMIssuance
 	}
-	algorithmDER, err := asn1.Marshal(signatureAlgorithm)
-	if err != nil || limits.check(len(algorithmDER)) != nil {
+	if key, ok := signer.Public().(*slhdsa.PublicKey); ok {
+		bound, err := slhdsa.ParseSPKI(parent.RawSubjectPublicKeyInfo)
+		if err != nil || key == nil || !key.Equal(bound) || template.SignatureAlgorithm != x509.UnknownSignatureAlgorithm ||
+			parent.KeyUsage&x509.KeyUsageCertSign == 0 {
+			return nil, ErrKEMIssuance
+		}
+		alg, err := slhAlgorithmDER(key.Profile())
+		if err != nil {
+			return nil, ErrKEMIssuance
+		}
+		return issueKEM(template, parent, subject, alg, limits, func(tbs []byte) ([]byte, error) {
+			return signSLHTBS(tbs, alg, key, signer, limits)
+		})
+	}
+	issuerSPKI, err := x509.MarshalPKIXPublicKey(signer.Public())
+	if err != nil || !bytes.Equal(issuerSPKI, parent.RawSubjectPublicKeyInfo) {
 		return nil, ErrKEMIssuance
+	}
+	signatureAlgorithm, signOptions, err := slhSubjectIssuerAlgorithm(signer.Public(), template.SignatureAlgorithm)
+	if err != nil {
+		return nil, ErrKEMIssuance
+	}
+	alg, err := asn1.Marshal(signatureAlgorithm)
+	if err != nil {
+		return nil, ErrKEMIssuance
+	}
+	return issueKEM(template, parent, subject, alg, limits, func(tbs []byte) ([]byte, error) {
+		message := tbs
+		if hash := signOptions.HashFunc(); hash != 0 {
+			if !hash.Available() {
+				return nil, ErrKEMIssuance
+			}
+			h := hash.New()
+			if _, err := h.Write(tbs); err != nil {
+				return nil, err
+			}
+			message = h.Sum(nil)
+		}
+		signature, err := signer.Sign(rand.Reader, message, signOptions)
+		if err != nil || limits.check(len(signature)) != nil {
+			return nil, ErrKEMIssuance
+		}
+		return boundedSequence(limits, tbs, alg, bitString(signature))
+	})
+}
+
+// CompositeCertificateSigner keeps both private keys behind one boundary.
+type CompositeCertificateSigner interface {
+	Profile() Profile
+	Sign([]byte, []byte) ([]byte, error)
+	IssuerPublicKey() (*PublicKey, error)
+}
+type certSigner struct{ CompositeCertificateSigner }
+
+func (s certSigner) PublicKey() (*PublicKey, error) { return s.IssuerPublicKey() }
+
+// IssuerPublicKey returns the complete public pair for certificate binding.
+func (k *PrivateKey) IssuerPublicKey() (*PublicKey, error) { return k.PublicKey() }
+
+// IssuerPublicKey returns the public pair from one KMS instance.
+func (s *KMSSigner) IssuerPublicKey() (*PublicKey, error) { return s.PublicKey() }
+
+// CreateCompositeKEMCertificate derives the signature scheme from the
+// issuer SPKI independently of the KEM and of the issuer's own signature.
+func CreateCompositeKEMCertificate(template *x509.Certificate, issuerDER []byte,
+	subject *mlkem.PublicKey, signer CompositeCertificateSigner, limits DERLimits,
+) ([]byte, error) {
+	if signer == nil || template == nil || template.SignatureAlgorithm != x509.UnknownSignatureAlgorithm ||
+		validateDER(issuerDER, limits) != nil {
+		return nil, ErrKEMIssuance
+	}
+	issuer, err := x509.ParseCertificate(issuerDER)
+	if err != nil || issuer.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, ErrKEMIssuance
+	}
+	public, err := ParseSubjectPublicKeyInfo(issuer.RawSubjectPublicKeyInfo, limits)
+	if err != nil || public.Profile() != signer.Profile() {
+		return nil, ErrKEMIssuance
+	}
+	bound, err := signer.IssuerPublicKey()
+	if err != nil || bound == nil || bound.Profile() != public.Profile() || !bytes.Equal(bound.Bytes(), public.Key().Bytes()) {
+		return nil, ErrKEMIssuance
+	}
+	alg, err := algorithmDER(public.Profile())
+	if err != nil {
+		return nil, ErrKEMIssuance
+	}
+	return issueKEM(template, issuer, subject, alg, limits, func(tbs []byte) ([]byte, error) {
+		return signTBS(tbs, certSigner{signer}, limits)
+	})
+}
+
+func issueKEM(template, issuerMetadata *x509.Certificate, subject *mlkem.PublicKey,
+	algorithmDER []byte, limits DERLimits, sign func([]byte) ([]byte, error),
+) ([]byte, error) {
+	if template.IsCA || subject == nil || template.KeyUsage != x509.KeyUsageKeyEncipherment ||
+		!issuerMetadata.IsCA || !issuerMetadata.BasicConstraintsValid ||
+		issuerMetadata.KeyUsage != 0 && issuerMetadata.KeyUsage&x509.KeyUsageCertSign == 0 ||
+		ValidateSLHCertificateNames(template, limits) != nil || limits.check(len(algorithmDER)) != nil {
+		return nil, ErrKEMIssuance
+	}
+	for _, ext := range template.ExtraExtensions {
+		if ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 15}) || ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 19}) {
+			return nil, ErrKEMIssuance
+		}
 	}
 	spki, err := mlkem.MarshalSPKI(subject)
 	if err != nil || validateDER(spki, limits) != nil {
@@ -118,51 +190,35 @@ func CreateKEMSubjectCertificateFromIssuer(template *x509.Certificate,
 	if err != nil {
 		return nil, ErrKEMIssuance
 	}
-	message := tbs
-	if hash := signOptions.HashFunc(); hash != 0 {
-		if !hash.Available() {
-			return nil, ErrKEMIssuance
-		}
-		hasher := hash.New()
-		if _, err := hasher.Write(tbs); err != nil {
-			return nil, ErrKEMIssuance
-		}
-		message = hasher.Sum(nil)
-	}
-	signature, err := signer.Sign(rand.Reader, message, signOptions)
-	if err != nil || limits.check(len(signature)) != nil {
-		return nil, ErrKEMIssuance
-	}
-	signatureDER := wrapDER(0x03, append([]byte{0}, signature...))
-	encoded, err := boundedSequence(limits, tbs, algorithmDER, signatureDER)
+	encoded, err := sign(tbs)
 	if err != nil {
-		return nil, ErrKEMIssuance
+		return nil, err
 	}
 	child, _, err := ParseKEMSubjectCertificate(encoded, limits)
 	if err != nil || !bytes.Equal(child.RawSubjectPublicKeyInfo, spki) ||
-		child.CheckSignatureFrom(issuerMetadata) != nil {
+		CheckKEMIssuer(child, issuerMetadata) != nil {
 		return nil, ErrKEMIssuance
 	}
 	return encoded, nil
 }
 
-// ParseKEMSubjectCertificate bounds and parses a DER certificate with an RFC
-// 9935 ML-KEM subject. Parsing does not establish issuer trust or PoP.
+// ParseKEMSubjectCertificate validates the DER, subject key and signature
+// envelope for a pure or composite KEM. Parsing establishes neither trust nor PoP.
 func ParseKEMSubjectCertificate(der []byte, limits DERLimits) (
 	*x509.Certificate, *mlkem.PublicKey, error,
 ) {
-	if validateDER(der, limits) != nil {
+	node, err := parseIssuanceNode(der, limits, true)
+	key, ok := node.subjectKey.(*mlkem.PublicKey)
+	if err != nil || !ok || key == nil {
 		return nil, nil, ErrKEMIssuance
 	}
-	certificate, err := x509.ParseCertificate(der)
-	if err != nil || certificate.IsCA || !validKEMKeyUsage(certificate) {
+	if node.slh != nil {
+		return node.slh.metadata, key, nil
+	}
+	if node.classical == nil {
 		return nil, nil, ErrKEMIssuance
 	}
-	key, err := mlkem.ParseSPKI(certificate.RawSubjectPublicKeyInfo)
-	if err != nil {
-		return nil, nil, ErrKEMIssuance
-	}
-	return certificate, key, nil
+	return node.classical, key, nil
 }
 
 func validKEMKeyUsage(certificate *x509.Certificate) bool {
@@ -171,5 +227,5 @@ func validKEMKeyUsage(certificate *x509.Certificate) bool {
 			return certificate.KeyUsage == x509.KeyUsageKeyEncipherment
 		}
 	}
-	return true
+	return false
 }

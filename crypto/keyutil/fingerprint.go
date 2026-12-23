@@ -10,6 +10,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/fingerprint"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
 // FingerprintEncoding defines the supported encodings in certificate
@@ -58,7 +59,9 @@ func EncodedFingerprint(pub crypto.PublicKey, encoding FingerprintEncoding) (str
 		b   []byte
 		err error
 	)
-	if key, ok := pub.(*composite.PublicKey); ok {
+	if key, ok := pub.(*mlkem.PublicKey); ok {
+		b, err = mlkem.MarshalSPKI(key)
+	} else if key, ok := pub.(*composite.PublicKey); ok {
 		b, err = composite.MarshalSubjectPublicKeyInfo(key, composite.DERLimits{
 			MaxBytes:    len(key.Bytes()) + 256,
 			MaxDepth:    8,

@@ -15,6 +15,12 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 	role pathTerminalRole, allowSLH bool,
 	checkRevocation func(int, []pathSignedCertificate, []pathCertificate) error,
 ) ([]pathSignedCertificate, error) {
+	kemPath := role == pathKEM || role == pathKEMIssuer
+	if role == pathKEMIssuer {
+		role = pathIssuer
+	} else if kemPath {
+		role = pathEndEntity
+	}
 	if options.Time.IsZero() ||
 		role != pathIssuer && role != pathRenewal &&
 			options.Purpose == x509.ExtKeyUsageAny ||
@@ -39,7 +45,13 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		if len(encoded) > options.DERLimits.MaxBytes {
 			return nil, ErrChain
 		}
-		certificate, err := parsePathSignedCertificate(encoded, options.DERLimits, allowSLH)
+		var certificate pathSignedCertificate
+		var err error
+		if kemPath {
+			certificate, err = parseIssuanceNode(encoded, options.DERLimits, role == pathEndEntity && i == len(pathDER))
+		} else {
+			certificate, err = parsePathSignedCertificate(encoded, options.DERLimits, allowSLH)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("chain certificate %d: %w", i, ErrChain)
 		}
@@ -47,9 +59,6 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		if err != nil || !view.validAt(options.Time) ||
 			len(view.constraints) != 0 && !view.isCA {
 			return nil, fmt.Errorf("chain certificate %d: %w", i, ErrChain)
-		}
-		if !allowSLH && certificate.Profile() != viewsProfile(views, certificate.Profile()) {
-			return nil, ErrChain
 		}
 		certificates = append(certificates, certificate)
 		views = append(views, view)

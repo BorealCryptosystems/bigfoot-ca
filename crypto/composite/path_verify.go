@@ -62,6 +62,8 @@ const (
 	pathCRLSigner
 	pathIssuer
 	pathRenewal
+	pathKEM
+	pathKEMIssuer
 )
 
 // verifyChainCore owns path construction and shared policy checks. Each
@@ -92,11 +94,4 @@ func verifyChainCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		certificates[i] = certificate.composite
 	}
 	return certificates, nil
-}
-
-func viewsProfile(views []pathCertificate, current Profile) Profile {
-	if len(views) == 0 {
-		return current
-	}
-	return views[0].profile
 }

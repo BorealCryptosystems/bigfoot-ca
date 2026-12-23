@@ -17,7 +17,9 @@ import (
 	"github.com/pkg/errors"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x25519"
 )
@@ -60,6 +62,12 @@ func Insecure() (revert func()) {
 // PublicKey extracts a public key from a private key.
 func PublicKey(priv any) (crypto.PublicKey, error) {
 	switch k := priv.(type) {
+	case *mlkem.PrivateKey:
+		return k.PublicKey()
+	case *composite.PrivateKey:
+		return k.PublicKey()
+	case *mlkem.PublicKey, *composite.PublicKey:
+		return k, nil
 	case *rsa.PublicKey, *ecdsa.PublicKey, *mldsa.PublicKey,
 		*slhdsa.PublicKey, ed25519.PublicKey, x25519.PublicKey:
 		return k, nil
@@ -149,6 +157,8 @@ func GenerateSigner(kty, crv string, size int) (crypto.Signer, error) {
 // if a x509.Certificate or x509.CertificateRequest is given.
 func ExtractKey(in any) (any, error) {
 	switch k := in.(type) {
+	case *mlkem.PublicKey, *mlkem.PrivateKey, *composite.PublicKey, *composite.PrivateKey:
+		return in, nil
 	case *rsa.PublicKey, *rsa.PrivateKey,
 		*ecdsa.PublicKey, *ecdsa.PrivateKey,
 		*mldsa.PublicKey, *mldsa.PrivateKey, *mldsa.ExpandedPrivateKey,

@@ -10,8 +10,11 @@ import (
 )
 
 const (
-	maxPEMBytes    = 391
-	maxCipherBytes = 128
+	// MaxPEMBytes bounds the complete, canonical encrypted PEM file.
+	// The largest suite contains a 4096-bit two-prime RSA CRT key.
+	MaxPEMBytes    = 4096
+	maxPEMBytes    = MaxPEMBytes
+	maxCipherBytes = 2560
 	minCipherBytes = 96
 	iterations     = 600000
 )
@@ -82,7 +85,7 @@ func encryptedBlock(input []byte) (*pem.Block, error) {
 }
 
 func validateEncryptedDER(der []byte) error {
-	if len(der) != 199 && len(der) != 215 && len(der) != 232 {
+	if len(der) < 199 || len(der) > maxCipherBytes+106 {
 		return ErrFormat
 	}
 	var encoded encryptedPKCS8
@@ -101,9 +104,7 @@ func validateEncryptedDER(der []byte) error {
 		len(params.Encryption.IV) != 16 {
 		return ErrFormat
 	}
-	switch len(encoded.Ciphertext) {
-	case minCipherBytes, 112, maxCipherBytes:
-	default:
+	if n := len(encoded.Ciphertext); n < minCipherBytes || n > maxCipherBytes || n%16 != 0 {
 		return ErrFormat
 	}
 	canonical, err := asn1.Marshal(encoded)

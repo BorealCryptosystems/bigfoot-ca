@@ -22,6 +22,7 @@ import (
 	"github.com/pkg/errors"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	fileutils "github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/utils/file"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -483,6 +484,9 @@ func Parse(b []byte, opts ...Options) (any, error) {
 
 	switch block.Type {
 	case "PUBLIC KEY":
+		if spki, err := composite.ParseSubjectPublicKeyInfo(block.Bytes, compositePublicLimits()); err == nil {
+			return spki.Key(), nil
+		}
 		if pub, err := mlkem.ParseSPKI(block.Bytes); err == nil {
 			return pub, nil
 		}
@@ -581,6 +585,18 @@ func Serialize(in any, opts ...Options) (*pem.Block, error) {
 		err          error
 	)
 	switch k := in.(type) {
+	case *composite.PublicKey:
+		encoded, err := composite.MarshalSubjectPublicKeyInfo(k, compositePublicLimits())
+		if err != nil {
+			return nil, err
+		}
+		p = &pem.Block{Type: "PUBLIC KEY", Bytes: encoded}
+	case *mlkem.PublicKey:
+		encoded, err := mlkem.MarshalSPKI(k)
+		if err != nil {
+			return nil, err
+		}
+		p = &pem.Block{Type: "PUBLIC KEY", Bytes: encoded}
 	case *rsa.PublicKey, *ecdsa.PublicKey, *mldsa.PublicKey,
 		*slhdsa.PublicKey, ed25519.PublicKey:
 		var b []byte
@@ -741,6 +757,10 @@ func Serialize(in any, opts ...Options) (*pem.Block, error) {
 	return p, nil
 }
 
+func compositePublicLimits() composite.DERLimits {
+	return composite.DERLimits{MaxBytes: 4096, MaxDepth: 8, MaxElements: 32}
+}
+
 // ParseDER parses the given DER-encoded bytes and results the public or private
 // key encoded.
 func ParseDER(b []byte) (any, error) {
@@ -762,6 +782,9 @@ func ParseDER(b []byte) (any, error) {
 
 	// Try public key
 	if err != nil {
+		if spki, parseErr := composite.ParseSubjectPublicKeyInfo(b, compositePublicLimits()); parseErr == nil {
+			return spki.Key(), nil
+		}
 		if kemKey, parseErr := mlkem.ParseSPKI(b); parseErr == nil {
 			return kemKey, nil
 		}

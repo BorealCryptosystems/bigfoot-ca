@@ -9,6 +9,9 @@ import "github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 // entries. It is static build metadata, not a probe of a configured CA or HSM.
 // Unknown fields are additive to the version 1 JSON document.
 type Feature struct {
+	Role           string   `json:"role,omitempty"`
+	Recognized     bool     `json:"recognized,omitempty"`
+	Activation     string   `json:"activation,omitempty"`
 	Name           string   `json:"name"`
 	Algorithm      string   `json:"algorithm"`
 	Provider       string   `json:"provider"`
@@ -29,12 +32,6 @@ func currentFeatures() []Feature {
 			Implementation: "implemented", Build: "compiled", Availability: "conditional",
 			Maturity: "stable", Qualification: "not_verified",
 			Conditions: "configured classical CA and authorized provisioner",
-		},
-		{
-			Name: "acme.pop", Algorithm: "ML-KEM-768", Provider: "softkms",
-			Implementation: "implemented", Build: "compiled", Availability: "conditional",
-			Maturity: "experimental", Qualification: "not_verified",
-			Conditions: "configured PoP owner, capacity, database and ACME provisioner",
 		},
 		{
 			Name: "mlkem.key.generate", Algorithm: "ML-KEM-512/768/1024", Provider: "softkms",
@@ -58,7 +55,7 @@ func currentFeatures() []Feature {
 			Name: "acme.issue", Algorithm: "composite", Provider: "softkms",
 			Implementation: "implemented", Build: compiledMLDSA(), Availability: conditionalMLDSA(),
 			Maturity: "experimental", Qualification: "not_verified",
-			Conditions: "matching composite CA profile, ACME provisioner and challenge",
+			Conditions: "authorized subject profile, active issuer and valid ACME challenge",
 		},
 		{
 			Name: "x509.issue", Algorithm: "ECDSA-P256", Provider: "pkcs11",

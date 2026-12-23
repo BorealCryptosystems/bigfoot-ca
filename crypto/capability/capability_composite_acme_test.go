@@ -14,7 +14,7 @@ func TestCompositeACMEIssuanceCapability(t *testing.T) {
 				t.Errorf("%s ACME entry has wrong protocol/toolchain: %+v", algorithm, entry)
 			}
 			want := Unavailable
-			if mldsaCompiled {
+			if CheckX509Profile(algorithm, "softkms") == nil {
 				want = Available
 			}
 			if entry.Status != want {

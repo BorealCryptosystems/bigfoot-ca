@@ -214,8 +214,25 @@ func TestIssuerProfileAndOutputLimit(t *testing.T) {
 	if _, err := CreateCertificate(parentMetadata, parentMetadata, public45, key45, testDERLimits); !errors.Is(err, ErrKey) {
 		t.Fatalf("public certificate constructor profile error = %v", err)
 	}
-	if _, err := CreateCertificate(parentMetadata, parentMetadata, public45, key44, testDERLimits); !errors.Is(err, ErrDER) {
-		t.Fatalf("subject/issuer profile error = %v", err)
+	mixedDER, err := CreateCertificate(parentMetadata, parentMetadata, public45, key44, testDERLimits)
+	if err != nil {
+		t.Fatalf("mixed subject/issuer profiles: %v", err)
+	}
+	mixed, err := ParseCertificate(mixedDER, testDERLimits)
+	if err != nil || mixed.Profile() != MLDSA44Ed25519 || mixed.SubjectPublicKey().Profile() != MLDSA65P256 ||
+		!bytes.Equal(mixed.SubjectPublicKey().Bytes(), public45.Bytes()) ||
+		mixed.VerifySignature(parent44.SubjectPublicKey()) != nil || mixed.VerifySignature(public45) == nil {
+		t.Fatalf("subject key was substituted for the issuer: %v", err)
+	}
+	wrongSigner, err := Generate(MLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateCertificate(parentMetadata, parentMetadata, public45, wrongSigner, testDERLimits); !errors.Is(err, ErrKey) {
+		t.Fatalf("same-profile wrong issuer error = %v", err)
+	}
+	if _, err := CreateCertificate(parentMetadata, nil, public45, key44, testDERLimits); !errors.Is(err, ErrKey) {
+		t.Fatalf("self-signed certificate with unrelated keys error = %v", err)
 	}
 	if err := requireIssuerKey(parentMetadata, key44, testDERLimits); err != nil {
 		t.Fatalf("matching issuer refused: %v", err)

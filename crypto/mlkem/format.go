@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/asn1"
 	"errors"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 )
 
 // ErrEncoding reports a noncanonical or unsupported RFC 9935 key encoding.
@@ -53,11 +54,16 @@ func (profile Profile) OID() (asn1.ObjectIdentifier, error) {
 	case MLKEM1024:
 		return append(asn1.ObjectIdentifier(nil), oid1024...), nil
 	default:
+		if profile.IsComposite() {
+			return compositekem.Profile(profile).OID()
+		}
 		return nil, ErrProfile
 	}
 }
 
-func profileByOID(oid asn1.ObjectIdentifier) (Profile, error) {
+// ProfileByOID resolves a recognized subject algorithm independently of
+// provider availability. It does not validate the encoded key.
+func ProfileByOID(oid asn1.ObjectIdentifier) (Profile, error) {
 	switch {
 	case oid.Equal(oid512):
 		return MLKEM512, nil
@@ -66,6 +72,9 @@ func profileByOID(oid asn1.ObjectIdentifier) (Profile, error) {
 	case oid.Equal(oid1024):
 		return MLKEM1024, nil
 	default:
+		if p, err := compositekem.ProfileByOID(oid); err == nil {
+			return Profile(p), nil
+		}
 		return "", ErrProfile
 	}
 }
@@ -93,8 +102,8 @@ func MarshalSPKI(key *PublicKey) ([]byte, error) {
 // ParseSPKI accepts only one known OID, absent parameters, a canonical DER
 // envelope, and the exact raw public-key length for its parameter set.
 func ParseSPKI(der []byte) (*PublicKey, error) {
-	// The largest raw key is 1,568 bytes. The SPKI wrapper is less than 64.
-	if len(der) == 0 || len(der) > 1568+64 {
+	// Includes the bounded composite RSA component and the SPKI envelope.
+	if len(der) == 0 || len(der) > 2048+64 {
 		return nil, ErrEncoding
 	}
 	var info subjectPublicKeyInfo
@@ -107,9 +116,15 @@ func ParseSPKI(der []byte) (*PublicKey, error) {
 	if err != nil || !bytes.Equal(canonical, der) {
 		return nil, ErrEncoding
 	}
-	profile, err := profileByOID(info.Algorithm.Algorithm)
+	profile, err := ProfileByOID(info.Algorithm.Algorithm)
 	if err != nil {
 		return nil, err
+	}
+	if profile.IsComposite() {
+		if info.PublicKey.BitLength != len(info.PublicKey.Bytes)*8 {
+			return nil, ErrEncoding
+		}
+		return ParsePublicKey(profile, info.PublicKey.Bytes)
 	}
 	scheme, _ := profile.scheme()
 	if info.PublicKey.BitLength != scheme.PublicKeySize()*8 ||
@@ -128,6 +143,9 @@ func MarshalPKCS8(key *PrivateKey) ([]byte, error) {
 	}
 	key.mu.RLock()
 	defer key.mu.RUnlock()
+	if key.combined != nil {
+		return compositekem.MarshalPKCS8(key.combined)
+	}
 	if key.key == nil {
 		return nil, ErrKey
 	}
@@ -172,9 +190,8 @@ func MarshalPKCS8(key *PrivateKey) ([]byte, error) {
 // an optional outer public key before returning an expanded key. It retains
 // its own seed copy when the imported form contains one.
 func ParsePKCS8(der []byte) (*PrivateKey, error) {
-	// Maximum: 3,168-byte expanded key + 64-byte seed + 1,568-byte public
-	// key + at most 200 bytes of DER envelope, tags, lengths, and OID.
-	if len(der) == 0 || len(der) > 3168+64+1568+200 {
+	// Both private encodings are bounded, including optional public bits.
+	if len(der) == 0 || len(der) > 3072+2048+64 {
 		return nil, ErrEncoding
 	}
 	var info privateKeyInfo
@@ -200,9 +217,16 @@ func ParsePKCS8(der []byte) (*PrivateKey, error) {
 	if err != nil || !bytes.Equal(canonical, der) {
 		return nil, ErrEncoding
 	}
-	profile, err := profileByOID(info.Algorithm.Algorithm)
+	profile, err := ProfileByOID(info.Algorithm.Algorithm)
 	if err != nil {
 		return nil, err
+	}
+	if profile.IsComposite() {
+		k, err := compositekem.ParsePKCS8(der)
+		if err != nil {
+			return nil, ErrEncoding
+		}
+		return &PrivateKey{profile: profile, combined: k}, nil
 	}
 	key, err := parsePrivateChoice(profile, info.PrivateKey)
 	if err != nil {

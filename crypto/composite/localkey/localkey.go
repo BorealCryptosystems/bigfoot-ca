@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	privateLimits = composite.DERLimits{MaxBytes: 115, MaxDepth: 8, MaxElements: 32}
+	privateLimits = composite.DERLimits{MaxBytes: maxCipherBytes - 1, MaxDepth: 8, MaxElements: 32}
 	publicLimits  = composite.DERLimits{MaxBytes: 4096, MaxDepth: 8, MaxElements: 32}
 )
 
@@ -75,19 +75,11 @@ func createEncrypted(path string, profile composite.Profile, password []byte, fi
 	if err != nil {
 		return nil, err
 	}
-	der, err := composite.MarshalPKCS8PrivateKey(key, privateLimits)
+	encoded, err := MarshalEncrypted(key, password)
 	if err != nil {
 		return nil, err
 	}
-	defer clear(der)
-	block, err := pemutil.EncryptPKCS8PrivateKey(rand.Reader, der, password, x509.PEMCipherAES256)
-	if err != nil {
-		return nil, fmt.Errorf("encrypt composite key: %w", err)
-	}
-	encoded := pem.EncodeToMemory(block)
-	if _, err := encryptedBlock(encoded); err != nil {
-		return nil, fmt.Errorf("encrypted composite key output: %w", err)
-	}
+	defer clear(encoded)
 	file, err := files.create(path)
 	if err != nil {
 		return nil, fmt.Errorf("create composite key %q: %w", path, err)
@@ -110,6 +102,29 @@ func createEncrypted(path string, profile composite.Profile, password []byte, fi
 		return nil, fmt.Errorf("sync composite key parent of %q: %w", path, err)
 	}
 	return spki, nil
+}
+
+// MarshalEncrypted returns the canonical encrypted PKCS#8 PEM for an
+// in-memory replacement key. It never writes or copies a key file. The
+// caller owns the ciphertext and the supplied password and must protect both.
+func MarshalEncrypted(key *composite.PrivateKey, password []byte) ([]byte, error) {
+	if len(password) == 0 {
+		return nil, ErrPassword
+	}
+	der, err := composite.MarshalPKCS8PrivateKey(key, privateLimits)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(der)
+	block, err := pemutil.EncryptPKCS8PrivateKey(rand.Reader, der, password, x509.PEMCipherAES256)
+	if err != nil {
+		return nil, fmt.Errorf("encrypt composite key: %w", err)
+	}
+	encoded := pem.EncodeToMemory(block)
+	if _, err := encryptedBlock(encoded); err != nil {
+		return nil, fmt.Errorf("encrypted composite key output: %w", err)
+	}
+	return encoded, nil
 }
 
 // OpenEncrypted loads the encrypted composite key format. profile and expectedSPKI are
@@ -143,6 +158,26 @@ func OpenEncrypted(path string, profile composite.Profile, expectedSPKI, passwor
 	if readErr != nil || closeErr != nil {
 		return nil, fmt.Errorf("read composite key %q: %w", path, errors.Join(readErr, closeErr))
 	}
+	signer, err := ParseEncrypted(input, password)
+	if err != nil {
+		return nil, err
+	}
+	if signer.profile != profile || !bytes.Equal(signer.public.Bytes(), expected.Key().Bytes()) {
+		return nil, ErrSecretOrKey
+	}
+	return signer, nil
+}
+
+// ParseEncrypted reads a canonical encrypted PKCS#8 PEM owned by a local
+// command. It derives the identity from the key. CA activation must instead
+// use OpenEncrypted to require an independently configured profile and SPKI.
+func ParseEncrypted(input, password []byte) (*Signer, error) {
+	if !mldsa.Supported {
+		return nil, capability.ToolchainUnavailable()
+	}
+	if len(password) == 0 {
+		return nil, ErrPassword
+	}
 	block, err := encryptedBlock(input)
 	if err != nil {
 		return nil, err
@@ -153,7 +188,7 @@ func OpenEncrypted(path string, profile composite.Profile, expectedSPKI, passwor
 	}
 	defer clear(der)
 	key, err := composite.ParsePKCS8PrivateKey(der, privateLimits)
-	if err != nil || key.Profile() != profile {
+	if err != nil {
 		return nil, ErrSecretOrKey
 	}
 	canonical, err := composite.MarshalPKCS8PrivateKey(key, privateLimits)
@@ -166,10 +201,10 @@ func OpenEncrypted(path string, profile composite.Profile, expectedSPKI, passwor
 		return nil, ErrSecretOrKey
 	}
 	public, err := key.PublicKey()
-	if err != nil || !bytes.Equal(public.Bytes(), expected.Key().Bytes()) {
+	if err != nil {
 		return nil, ErrSecretOrKey
 	}
-	return &Signer{key: key, public: public, profile: profile}, nil
+	return &Signer{key: key, public: public, profile: key.Profile()}, nil
 }
 
 // Profile returns the complete RFC 10073 profile of the bound key.
@@ -186,6 +221,15 @@ func (signer *Signer) PublicKey() *composite.PublicKey {
 		return nil
 	}
 	return signer.public
+}
+
+// IssuerPublicKey returns the complete local public pair for issuer binding.
+func (signer *Signer) IssuerPublicKey() (*composite.PublicKey, error) {
+	key := signer.PublicKey()
+	if key == nil {
+		return nil, composite.ErrKey
+	}
+	return key, nil
 }
 
 // Sign returns a full verified composite signature or no signature at all.

@@ -50,7 +50,7 @@ func TestCompositeX509ProfilesAndProviderGate(t *testing.T) {
 	}
 	for _, name := range []string{
 		"id-MLDSA44-Ed25519-SHA512 ",
-		"id-MLDSA65-ECDSA-P384-SHA512",
+		"id-MLDSA65-ECDSA-P521-SHA512",
 		"id-MLDSA87-ECDSA-P384-SHA512x",
 	} {
 		if capability.IsComposite(name) {
@@ -73,6 +73,13 @@ func TestCompositeX509MatrixReportsLocalQualification(t *testing.T) {
 		if !mldsa.Supported {
 			want = capability.Unavailable
 			reason = capability.ToolchainReason
+		}
+		p, err := composite.ProfileFromName(entry.Algorithm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mldsa.Supported && !p.Available() {
+			want, reason = capability.Unavailable, capability.BrainpoolReason
 		}
 		protocol := "x509"
 		if entry.Operation == "acme.issue" {

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/cloudflare/circl/kem"
 	"github.com/cloudflare/circl/kem/mlkem/mlkem1024"
 	"github.com/cloudflare/circl/kem/mlkem/mlkem512"
@@ -58,8 +59,9 @@ func (profile Profile) scheme() (kem.Scheme, error) {
 
 // PublicKey is an ML-KEM encapsulation key bound to one parameter set.
 type PublicKey struct {
-	profile Profile
-	key     kem.PublicKey
+	combined *compositekem.PublicKey
+	profile  Profile
+	key      kem.PublicKey
 }
 
 // PrivateKey is an ML-KEM decapsulation key bound to one parameter set.
@@ -68,11 +70,12 @@ type PublicKey struct {
 // not guarantee erasure of their internal copies or the expanded key. A
 // PrivateKey value must not be copied after first use.
 type PrivateKey struct {
-	noCopy  noCopy
-	profile Profile
-	mu      sync.RWMutex
-	key     kem.PrivateKey
-	seed    []byte
+	combined *compositekem.PrivateKey
+	noCopy   noCopy
+	profile  Profile
+	mu       sync.RWMutex
+	key      kem.PrivateKey
+	seed     []byte
 }
 
 // noCopy makes go vet warn about accidental copies of a live key or mutex.
@@ -84,6 +87,13 @@ func (*noCopy) Unlock() {}
 // Generate samples a 64-byte seed from crypto/rand, derives the key pair,
 // and retains the seed for the RFC 9935 preferred PKCS#8 representation.
 func Generate(profile Profile) (*PrivateKey, error) {
+	if profile.IsComposite() {
+		key, err := compositekem.Generate(compositekem.Profile(profile))
+		if err != nil {
+			return nil, err
+		}
+		return &PrivateKey{profile: profile, combined: key}, nil
+	}
 	scheme, err := profile.scheme()
 	if err != nil {
 		return nil, err
@@ -99,6 +109,13 @@ func Generate(profile Profile) (*PrivateKey, error) {
 
 // ParsePublicKey checks the exact raw FIPS 203 encoding and its parameter set.
 func ParsePublicKey(profile Profile, raw []byte) (*PublicKey, error) {
+	if profile.IsComposite() {
+		key, err := compositekem.ParsePublicKey(compositekem.Profile(profile), raw)
+		if err != nil {
+			return nil, ErrKey
+		}
+		return &PublicKey{profile: profile, combined: key}, nil
+	}
 	scheme, err := profile.scheme()
 	if err != nil {
 		return nil, err
@@ -177,6 +194,10 @@ func (key *PrivateKey) Destroy() {
 	}
 	key.mu.Lock()
 	defer key.mu.Unlock()
+	if key.combined != nil {
+		key.combined.Destroy()
+		key.combined = nil
+	}
 	clear(key.seed)
 	key.seed = nil
 	key.key = nil
@@ -202,6 +223,9 @@ func (key *PrivateKey) Profile() Profile {
 
 // Bytes returns a distinct raw public-key encoding. The caller owns it.
 func (key *PublicKey) Bytes() ([]byte, error) {
+	if key != nil && key.combined != nil {
+		return key.combined.Bytes()
+	}
 	if key == nil || key.key == nil {
 		return nil, ErrKey
 	}
@@ -216,6 +240,13 @@ func (key *PrivateKey) PublicKey() (*PublicKey, error) {
 	}
 	key.mu.RLock()
 	defer key.mu.RUnlock()
+	if key.combined != nil {
+		pub, err := key.combined.PublicKey()
+		if err != nil {
+			return nil, ErrKey
+		}
+		return &PublicKey{profile: key.profile, combined: pub}, nil
+	}
 	if key.key == nil {
 		return nil, ErrKey
 	}
@@ -225,6 +256,9 @@ func (key *PrivateKey) PublicKey() (*PublicKey, error) {
 // Encapsulate returns a ciphertext and a new shared secret. The caller owns
 // both returned buffers and should clear the secret as soon as practical.
 func Encapsulate(key *PublicKey) (ciphertext, sharedSecret []byte, err error) {
+	if key != nil && key.combined != nil {
+		return compositekem.Encapsulate(key.combined)
+	}
 	if key == nil || key.key == nil {
 		return nil, nil, ErrKey
 	}
@@ -249,6 +283,9 @@ func Decapsulate(key *PrivateKey, ciphertext []byte) ([]byte, error) {
 	}
 	key.mu.RLock()
 	defer key.mu.RUnlock()
+	if key.combined != nil {
+		return compositekem.Decapsulate(key.combined, ciphertext)
+	}
 	if key.key == nil {
 		return nil, ErrKey
 	}

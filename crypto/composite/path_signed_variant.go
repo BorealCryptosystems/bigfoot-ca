@@ -18,11 +18,12 @@ import (
 // exported composite Certificate remains unchanged; its path entry never
 // selects a plain DER variant.
 type pathSignedCertificate struct {
-	composite  *Certificate
-	slh        *pathSLHSignedCertificate
-	classical  *x509.Certificate
-	subjectKey crypto.PublicKey
-	extensions []DERExtension
+	composite       *Certificate
+	issuerSignature *signedDER
+	slh             *pathSLHSignedCertificate
+	classical       *x509.Certificate
+	subjectKey      crypto.PublicKey
+	extensions      []DERExtension
 }
 
 func parsePathSignedCertificate(der []byte, limits DERLimits, allowSLH bool) (pathSignedCertificate, error) {
@@ -133,9 +134,12 @@ func (certificate pathSignedCertificate) Extensions() []DERExtension {
 	return copyExtensions(certificate.extensions)
 }
 
-func (certificate pathSignedCertificate) Profile() Profile {
+func (certificate pathSignedCertificate) subjectProfile() Profile {
+	if key, ok := certificate.subjectKey.(*PublicKey); ok {
+		return key.Profile()
+	}
 	if certificate.composite != nil {
-		return certificate.composite.Profile()
+		return certificate.composite.subjectProfile()
 	}
 	return 0
 }
@@ -168,6 +172,13 @@ func (certificate pathSignedCertificate) x509SignatureIssuer() *x509.Certificate
 }
 
 func (certificate pathSignedCertificate) verifySignature(issuer pathSignedCertificate) error {
+	if certificate.issuerSignature != nil {
+		key, ok := issuer.subjectKey.(*PublicKey)
+		if !ok || certificate.issuerSignature.VerifySignature(key) != nil {
+			return ErrChain
+		}
+		return nil
+	}
 	if certificate.composite != nil {
 		if issuer.composite == nil ||
 			certificate.composite.VerifySignature(issuer.composite.SubjectPublicKey()) != nil {

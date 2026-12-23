@@ -2,7 +2,7 @@ package composite
 
 import (
 	"bytes"
-	"crypto/elliptic"
+
 	"encoding/asn1"
 	"errors"
 	"fmt"
@@ -376,16 +376,17 @@ func validateSignature(profile Profile, signature []byte) error {
 		return ErrDER
 	}
 	traditional := signature[spec.sigSize:]
-	if profile == MLDSA44Ed25519 {
-		if len(traditional) != 64 {
+	maxBytes := spec.maxTraditionalSignature()
+	if spec.kind != tradECDSA && spec.kind != tradBrainpool {
+		if len(traditional) != maxBytes {
 			return ErrDER
 		}
 		return nil
 	}
-	if len(traditional) > 2*spec.curveBytes+8 {
+	if len(traditional) > maxBytes {
 		return ErrDER
 	}
-	if err := validateDER(traditional, DERLimits{MaxBytes: 2*spec.curveBytes + 8, MaxDepth: 2, MaxElements: 3}); err != nil {
+	if err := validateDER(traditional, DERLimits{MaxBytes: maxBytes, MaxDepth: 2, MaxElements: 3}); err != nil {
 		return ErrDER
 	}
 	var pair struct{ R, S *big.Int }
@@ -394,13 +395,8 @@ func validateSignature(profile Profile, signature []byte) error {
 		pair.R.Sign() <= 0 || pair.S.Sign() <= 0 {
 		return ErrDER
 	}
-	var order *big.Int
-	if profile == MLDSA65P256 {
-		order = elliptic.P256().Params().N
-	} else {
-		order = elliptic.P384().Params().N
-	}
-	if pair.R.Cmp(order) >= 0 || pair.S.Cmp(order) >= 0 {
+	order := spec.order()
+	if order == nil || pair.R.Cmp(order) >= 0 || pair.S.Cmp(order) >= 0 {
 		return ErrDER
 	}
 	return nil

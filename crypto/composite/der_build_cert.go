@@ -77,7 +77,7 @@ func createCertificateFromIssuer(template *x509.Certificate, parent *Certificate
 		return nil, ErrDER
 	}
 	issuerPublic, err := issuer.PublicKey()
-	if err != nil || parent.Profile() != issuer.Profile() ||
+	if err != nil || parent.SubjectPublicKey().Profile() != issuer.Profile() ||
 		!bytes.Equal(parent.SubjectPublicKey().Bytes(), issuerPublic.Bytes()) {
 		return nil, ErrKey
 	}
@@ -99,12 +99,12 @@ func createCertificateWithIssuer(template *x509.Certificate, issuerName, parentS
 	if template == nil || subject == nil || issuer == nil ||
 		template.SignatureAlgorithm != x509.UnknownSignatureAlgorithm ||
 		template.IsCA && !template.BasicConstraintsValid ||
-		subject.Profile() != issuer.Profile() || limits.check(0) != nil {
+		limits.check(0) != nil {
 		return nil, ErrDER
 	}
 	if issuerName == nil {
 		issuerPublic, err := issuer.PublicKey()
-		if err != nil || !bytes.Equal(subject.Bytes(), issuerPublic.Bytes()) {
+		if err != nil || subject.Profile() != issuer.Profile() || !bytes.Equal(subject.Bytes(), issuerPublic.Bytes()) {
 			return nil, ErrKey
 		}
 	}

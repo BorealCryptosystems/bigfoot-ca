@@ -111,12 +111,7 @@ func signTBSWithPreSign(tbs []byte, signer compositeSigner, limits DERLimits,
 	if err != nil {
 		return nil, err
 	}
-	traditionalMax := 64
-	if signer.Profile() != MLDSA44Ed25519 {
-		// ECDSA INTEGER values vary in length. Reserve the maximum DER
-		// encoding of two positive scalars before invoking the signer.
-		traditionalMax = 2*spec.curveBytes + 8
-	}
+	traditionalMax := spec.maxTraditionalSignature()
 	bitStringSize := derTLVSize(1 + spec.sigSize + traditionalMax)
 	if bitStringSize > limits.MaxBytes || len(algorithm) > limits.MaxBytes-bitStringSize ||
 		len(tbs) > limits.MaxBytes-bitStringSize-len(algorithm) ||
@@ -340,7 +335,7 @@ func certificateFields(tbs []byte, limits DERLimits) (Profile, *PublicKey, error
 		return 0, nil, err
 	}
 	spki, err := ParseSubjectPublicKeyInfo(parts[6].full, limits)
-	if err != nil || spki.Profile() != profile {
+	if err != nil {
 		return 0, nil, ErrDER
 	}
 	if err := validateCertificateTail(parts[7:]); err != nil {
