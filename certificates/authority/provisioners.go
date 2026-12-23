@@ -288,7 +288,8 @@ func (a *Authority) StoreProvisioner(ctx context.Context, prov *linkedca.Provisi
 	return nil
 }
 
-// UpdateProvisioner stores an provisioner.Interface to the authority.
+// UpdateProvisioner validates the replacement under the writer lock and
+// publishes it to readers only after the store confirms persistence.
 func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisioner) error {
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
@@ -330,14 +331,32 @@ func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisio
 		return admin.WrapError(admin.ErrorBadRequestType, err, "error initializing provisioner %s", nu.Name)
 	}
 
-	if err := a.provisioners.Update(certProv); err != nil {
-		return admin.WrapErrorISE(err, "error updating provisioner '%s' in authority cache", nu.Name)
+	// Check the collection's uniqueness constraints without exposing a
+	// candidate through any of the live indexes, even temporarily.
+	id := certProv.GetID()
+	if _, ok := a.provisioners.Load(id); !ok {
+		return admin.NewError(admin.ErrorNotFoundType, "provisioner %s not found", id)
+	}
+	if other, ok := a.provisioners.LoadByName(certProv.GetName()); ok && other.GetID() != id {
+		return admin.NewError(admin.ErrorBadRequestType, "provisioner with name %s already exists", certProv.GetName())
+	}
+	if other, ok := a.provisioners.LoadByTokenID(certProv.GetIDForToken()); ok && other.GetID() != id {
+		return admin.NewError(admin.ErrorBadRequestType, "provisioner with token ID %s already exists", certProv.GetIDForToken())
 	}
 	if err := a.adminDB.UpdateProvisioner(ctx, nu); err != nil {
-		if err := a.ReloadAdminResources(ctx); err != nil {
-			return admin.WrapErrorISE(err, "error reloading admin resources on failed provisioner update")
-		}
+		// A write error can also mean an uncertain commit. Keep the last
+		// confirmed cache and fence an exclusive SQL owner until recovery.
+		a.blockUnconfirmedSQLAdmin()
 		return admin.WrapErrorISE(err, "error updating provisioner '%s'", nu.Name)
+	}
+	if err := a.provisioners.Update(certProv); err != nil {
+		// The durable write succeeded. Rebuild all related indexes before
+		// releasing adminMutex. ReloadAdminResources expects its caller to
+		// hold this lock and fences SQL if recovery itself fails.
+		if reloadErr := a.ReloadAdminResources(ctx); reloadErr != nil {
+			return admin.WrapErrorISE(reloadErr, "error reloading admin resources after committed provisioner update")
+		}
+		return admin.WrapErrorISE(err, "error updating provisioner '%s' in authority cache", nu.Name)
 	}
 	return nil
 }

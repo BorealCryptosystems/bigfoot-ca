@@ -134,14 +134,18 @@ func (p *PKI) generatePKCS11SLHHierarchy(name, organization string,
 	if err != nil {
 		return errors.New("SLH PKCS #11 issuer key may remain on token after signer failure")
 	}
+	notBefore, notAfter, err := pqcIntermediateValidity(rootDER, time.Now())
+	if err != nil {
+		return errors.New("root validity is unavailable; token keys may remain")
+	}
 	issuerDER, err := composite.CreateSLHCertificateFromIssuer(&x509.Certificate{
 		SerialNumber: issuerSerial,
 		Subject: pkix.Name{
 			CommonName:   name + " Intermediate CA",
 			Organization: []string{organization},
 		},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		MaxPathLenZero:        true,

@@ -13,8 +13,8 @@ import (
 )
 
 // LoadServiceTLSRoot loads one configured HTTPS trust anchor. Its subject
-// key may be classical, ML-DSA, or pure SLH-DSA. A composite issuer cannot
-// act as this service anchor.
+// key may be classical, ML-DSA, or pure SLH-DSA for a CA. A dedicated
+// self-signed Ed25519 server leaf can instead pin exactly one identity.
 func LoadServiceTLSRoot(path string) (*x509.Certificate, error) {
 	encoded, err := readServiceTLSFile(path)
 	if err != nil {
@@ -25,10 +25,30 @@ func LoadServiceTLSRoot(path string) (*x509.Certificate, error) {
 		return nil, errors.New("service TLS root must contain one certificate")
 	}
 	root, err := serviceCertificate(certificates[0])
-	if err != nil || !root.BasicConstraintsValid || !root.IsCA || root.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return nil, errors.New("service TLS root is not a supported CA")
+	if err != nil || !validServiceAnchor(root, time.Now()) {
+		return nil, errors.New("unsupported service TLS trust anchor")
 	}
 	return root, nil
+}
+
+// A leaf pin grants no signing authority. X.509 verification normally
+// trusts an anchor without verifying its own signature, so check it here.
+func validServiceAnchor(root *x509.Certificate, now time.Time) bool {
+	if root == nil || !root.BasicConstraintsValid {
+		return false
+	}
+	if root.IsCA {
+		return root.KeyUsage&x509.KeyUsageCertSign != 0
+	}
+	return root.PublicKeyAlgorithm == x509.Ed25519 &&
+		root.SignatureAlgorithm == x509.PureEd25519 &&
+		root.KeyUsage == x509.KeyUsageDigitalSignature &&
+		len(root.ExtKeyUsage) == 1 && root.ExtKeyUsage[0] == x509.ExtKeyUsageServerAuth &&
+		len(root.UnknownExtKeyUsage) == 0 && len(root.UnhandledCriticalExtensions) == 0 &&
+		(len(root.DNSNames) != 0 || len(root.IPAddresses) != 0) &&
+		!now.Before(root.NotBefore) && now.Before(root.NotAfter) &&
+		bytes.Equal(root.RawIssuer, root.RawSubject) &&
+		root.CheckSignature(root.SignatureAlgorithm, root.RawTBSCertificate, root.Signature) == nil
 }
 
 // VerifyServiceTLSIdentity checks the service key and leaf-first chain
@@ -36,9 +56,21 @@ func LoadServiceTLSRoot(path string) (*x509.Certificate, error) {
 // advertised DNS name. It does not fetch certificates or check revocation.
 func VerifyServiceTLSIdentity(identity *tls.Certificate, root *x509.Certificate, names []string) error {
 	if identity == nil || identity.Leaf == nil || len(identity.Certificate) == 0 ||
-		root == nil || !root.IsCA || !root.BasicConstraintsValid ||
-		root.KeyUsage&x509.KeyUsageCertSign == 0 || len(names) == 0 {
+		root == nil || len(names) == 0 {
 		return errors.New("service TLS identity, root, or DNS names are absent")
+	}
+	// Classify the anchor from the configured bytes, never mutable CA flags.
+	now := time.Now()
+	parsed, err := x509.ParseCertificate(root.Raw)
+	if err != nil {
+		return errors.New("invalid service TLS trust anchor")
+	}
+	root, err = serviceCertificate(parsed)
+	if err != nil || !validServiceAnchor(root, now) {
+		return errors.New("unsupported service TLS trust anchor")
+	}
+	if !root.IsCA && (len(identity.Certificate) != 1 || !bytes.Equal(root.Raw, identity.Certificate[0])) {
+		return errors.New("service TLS certificate does not match the pinned leaf")
 	}
 	// Verify the key against the transmitted bytes, even if the caller supplied
 	// a separately constructed or modified Leaf cache.
@@ -64,7 +96,6 @@ func VerifyServiceTLSIdentity(identity *tls.Certificate, root *x509.Certificate,
 		intermediates.AddCert(certificate)
 		chain = append(chain, certificate)
 	}
-	now := time.Now()
 	for _, name := range names {
 		if name == "" {
 			return errors.New("service TLS DNS name is absent")

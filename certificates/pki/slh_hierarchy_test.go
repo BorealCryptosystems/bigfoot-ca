@@ -147,6 +147,8 @@ func TestGenerateSLHHierarchy(t *testing.T) {
 			serviceDER := slhCertificatePEM(t, p.Files[cfg.ServiceTLS.Cert])
 			service, err := x509.ParseCertificate(serviceDER)
 			if err != nil || service.PublicKeyAlgorithm != x509.Ed25519 ||
+				service.IsCA || !service.BasicConstraintsValid || service.KeyUsage != x509.KeyUsageDigitalSignature ||
+				len(service.ExtKeyUsage) != 1 || service.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth ||
 				service.VerifyHostname("127.0.0.1") != nil {
 				t.Fatalf("service TLS identity: %v", err)
 			}
@@ -184,6 +186,14 @@ func TestImportSLHRootKeepsOriginalKey(t *testing.T) {
 		len(imported.Files[source.RootKey[0]]) != 0 ||
 		!bytes.Equal(rootDER, slhCertificatePEM(t, imported.Files[imported.Root[0]])) {
 		t.Fatal("imported root key was copied or certificate changed")
+	}
+	root, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := x509.ParseCertificate(slhCertificatePEM(t, imported.Files[imported.Intermediate]))
+	if err != nil || issuer.NotBefore.Before(root.NotBefore) || issuer.NotAfter.After(root.NotAfter) {
+		t.Fatalf("SLH intermediate validity outside the imported root: %v", err)
 	}
 	wrong := newSLHTestPKI(t, profile)
 	wrongPassword := slhTestPassword(t)

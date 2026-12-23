@@ -6,7 +6,11 @@ package db
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"time"
+
 	"github.com/smallstep/nosql"
 )
 
@@ -42,4 +46,32 @@ func (d *DB) CheckIssuerRetirement(cert, spki []byte, retire bool) error {
 		return errors.New("issuer retirement was not confirmed")
 	}
 	return check()
+}
+
+// CheckPublishedRevocations checks a previously verified issuer CRL against
+// the original store. Each listed entry requires a bounded read. A restored
+// database missing even one published revocation cannot take over the CRL.
+func (d *DB) CheckPublishedRevocations(entries []x509.RevocationListEntry) error {
+	if d == nil || d.DB == nil {
+		return errors.New("issuer revocation register unavailable")
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.SerialNumber == nil || entry.SerialNumber.Sign() <= 0 {
+			return errors.New("published revocation has invalid serial")
+		}
+		serial := entry.SerialNumber.String()
+		if seen[serial] {
+			return errors.New("published revocation has duplicate serial")
+		}
+		seen[serial] = true
+		data, err := d.GetBounded(revokedCertsTable, []byte(serial), maxMTCRevocationRecordBytes)
+		var row RevokedCertificateInfo
+		if err != nil || json.Unmarshal(data, &row) != nil || row.Serial != serial ||
+			row.ReasonCode != entry.ReasonCode || row.RevokedAt.IsZero() ||
+			!row.RevokedAt.Truncate(time.Second).Equal(entry.RevocationTime) {
+			return errors.New("published revocation is missing or inconsistent in the issuer store")
+		}
+	}
+	return nil
 }

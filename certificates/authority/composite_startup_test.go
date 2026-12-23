@@ -258,6 +258,32 @@ func TestCompositeAuthorityStartupFromConfiguration(t *testing.T) {
 			if err != nil || len(meta.RevokedCertificateEntries) != 1 || meta.RevokedCertificateEntries[0].SerialNumber.Cmp(template.SerialNumber) != 0 || !meta.NextUpdate.After(time.Now()) {
 				t.Fatalf("wrong revocation or validity: %v", err)
 			}
+			if err := a.verifyRetiringCRL(retiredStore, a.retiredIssuer); err != nil {
+				t.Fatalf("published revocation not recoverable: %v", err)
+			}
+			for _, change := range []string{"missing", "reason", "time", "serial", "duplicate"} {
+				bad := *meta
+				bad.RevokedCertificateEntries = append([]x509.RevocationListEntry(nil), meta.RevokedCertificateEntries...)
+				entry := &bad.RevokedCertificateEntries[0]
+				switch change {
+				case "missing":
+					bad.RevokedCertificateEntries = nil
+				case "reason":
+					entry.ReasonCode++
+				case "time":
+					entry.RevocationTime = entry.RevocationTime.Add(time.Second)
+				case "serial":
+					entry.SerialNumber = big.NewInt(100)
+				case "duplicate":
+					bad.RevokedCertificateEntries = append(bad.RevokedCertificateEntries, *entry)
+				}
+				if retiredCRLMatches(current.DER, a.retiredIssuer, &bad) {
+					t.Fatalf("retired CRL accepted changed snapshot: %s", change)
+				}
+				if change != "missing" && retiredStore.CheckPublishedRevocations(bad.RevokedCertificateEntries) == nil {
+					t.Fatalf("accepted inconsistent prior publication: %s", change)
+				}
+			}
 			if err := retiredStore.StoreCRL(first); err == nil {
 				t.Fatal("stale CRL replaced a newer CRL")
 			}

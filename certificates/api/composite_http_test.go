@@ -400,58 +400,6 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 					t.Fatalf("%s disclosed a different 401 response", label)
 				}
 			}
-			checkJSONLimit := func(path, csr string) {
-				t.Helper()
-				if profile != composite.MLDSA44Ed25519 {
-					return
-				}
-				body, err := json.Marshal(map[string]string{
-					"csr": csr, "ott": "invalid-token",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, extra := range []int{0, 1} {
-					length := int(cfg.MaxCompositeRequestBytes()) + extra
-					request, err := http.NewRequest(http.MethodPost, serverURL+path,
-						io.MultiReader(bytes.NewReader(body),
-							io.LimitReader(compositeHTTPSpaces{}, int64(length-len(body)))))
-					if err != nil {
-						t.Fatal(err)
-					}
-					request.ContentLength = int64(length)
-					request.Header.Set("Content-Type", "application/json")
-					request.Header.Set("Authorization", "Bearer invalid-token")
-					response, err := client.Do(request)
-					if err != nil {
-						t.Fatal(err)
-					}
-					response.Body.Close()
-					want := http.StatusUnauthorized
-					if extra != 0 {
-						want = http.StatusBadRequest
-					}
-					if response.StatusCode != want {
-						t.Fatalf("%s JSON size %d status %d, want %d",
-							path, length, response.StatusCode, want)
-					}
-				}
-				request, err := http.NewRequest(http.MethodPost, serverURL+path,
-					strings.NewReader(string(body)+`{}`))
-				if err != nil {
-					t.Fatal(err)
-				}
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("Authorization", "Bearer invalid-token")
-				response, err := client.Do(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				response.Body.Close()
-				if response.StatusCode != http.StatusBadRequest {
-					t.Fatalf("%s accepted a second JSON object: %d", path, response.StatusCode)
-				}
-			}
 			checkConcurrentLimit := func(path, csr string) {
 				t.Helper()
 				if profile != composite.MLDSA44Ed25519 {
@@ -538,7 +486,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				t.Fatal(err)
 			}
 			csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
-			checkJSONLimit("/sign", string(csrPEM))
+			checkCompositeJSONLimit(t, profile, cfg, client, serverURL, "/sign", string(csrPEM))
 			checkConcurrentLimit("/sign", string(csrPEM))
 			wrongProfile := composite.MLDSA44Ed25519
 			if wrongProfile == suite.subject {
@@ -890,7 +838,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				"token": bodyRekeyProof, "csr": newCSRPEM,
 			}, "")
 			checkUnauthorized("replayed body rekey proof", response, data)
-			checkJSONLimit("/rekey", newCSRPEM)
+			checkCompositeJSONLimit(t, profile, cfg, client, serverURL, "/rekey", newCSRPEM)
 			checkConcurrentLimit("/rekey", newCSRPEM)
 			response, data = postJSON("/rekey", map[string]any{
 				"csr": newCSRPEM,
@@ -1005,7 +953,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 				}
 			} else {
 				stopBinary()
-				if suite.issuer == composite.MLDSA44Ed25519 && suite.issuer == suite.subject {
+				if suite.issuer != suite.subject {
 					testRetiredGeneration(t, binary, configurationPath, client, issuerDER, renewedDER, crlBody.Bytes(), rootCert, rootKey, profile, limits, jwkToken, string(csrPEM))
 				}
 				if logFormat != "" {

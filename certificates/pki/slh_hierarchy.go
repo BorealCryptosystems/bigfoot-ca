@@ -142,14 +142,18 @@ func (p *PKI) GenerateSLHHierarchy(name, organization string,
 	if err != nil {
 		return err
 	}
+	notBefore, notAfter, err := pqcIntermediateValidity(rootDER, time.Now())
+	if err != nil {
+		return err
+	}
 	issuerDER, err := composite.CreateSLHCertificateFromIssuer(&x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   name + " Intermediate CA",
 			Organization: []string{organization},
 		},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		MaxPathLenZero:        true,

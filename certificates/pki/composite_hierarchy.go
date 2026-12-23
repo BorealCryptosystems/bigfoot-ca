@@ -175,15 +175,18 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	notBefore, notAfter, err := pqcIntermediateValidity(rootDER, time.Now())
+	if err != nil {
+		return err
+	}
 	issuerDER, err := rootSigner.CreateCertificateFromIssuer(&x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   name + " Intermediate CA",
 			Organization: []string{organization},
 		},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		MaxPathLenZero:        true,
@@ -211,6 +214,26 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 		}
 	}
 	return nil
+}
+
+// Keep both ends of the intermediate's validity inside the signed root
+// interval, including when the operator imports a recently created or
+// short-lived root. X.509 validity is encoded at whole-second precision.
+func pqcIntermediateValidity(rootDER []byte, now time.Time) (time.Time, time.Time, error) {
+	root, err := x509.ParseCertificate(rootDER)
+	if err != nil || !root.IsCA || !root.BasicConstraintsValid || now.Before(root.NotBefore) || !now.Before(root.NotAfter) {
+		return time.Time{}, time.Time{}, errors.New("no current validity interval for the issuing root")
+	}
+	now = now.UTC().Truncate(time.Second)
+	start := now.Add(-time.Minute)
+	end := now.Add(10 * 365 * 24 * time.Hour)
+	if start.Before(root.NotBefore) {
+		start = root.NotBefore
+	}
+	if end.After(root.NotAfter) {
+		end = root.NotAfter
+	}
+	return start, end, nil
 }
 
 func compositeSerial() (*big.Int, error) {
@@ -242,6 +265,7 @@ func (p *PKI) generatePQCServiceTLS(name string, password []byte,
 	if err != nil {
 		return err
 	}
+	defer clear(private)
 	serial, err := compositeSerial()
 	if err != nil {
 		return err
@@ -252,9 +276,8 @@ func (p *PKI) generatePQCServiceTLS(name string, password []byte,
 		Subject:               pkix.Name{CommonName: name + " Service TLS"},
 		NotBefore:             now.Add(-time.Minute),
 		NotAfter:              now.Add(365 * 24 * time.Hour),
-		IsCA:                  true,
 		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	for _, host := range p.DnsNames {

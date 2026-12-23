@@ -156,12 +156,16 @@ func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
 	if err != nil {
 		return err
 	}
+	notBefore, notAfter, err := pqcIntermediateValidity(rootDER, time.Now())
+	if err != nil {
+		return errors.New("root validity is unavailable; token keys may remain")
+	}
 	issuerDER, err := rootSigner.CreateCertificateFromIssuer(&x509.Certificate{
 		SerialNumber: issuerSerial,
 		Subject: pkix.Name{
 			CommonName: name + " Intermediate CA", Organization: []string{organization},
 		},
-		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(10 * 365 * 24 * time.Hour),
+		NotBefore: notBefore, NotAfter: notAfter,
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}, root, issuerPublic, hierarchyDERLimits)
@@ -187,7 +191,6 @@ func (p *PKI) generatePKCS11CompositeHierarchy(name, organization string,
 	p.Files[p.Intermediate] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER})
 	rootHash := sha256.Sum256(rootDER)
 	p.compositeRootFingerprint = hex.EncodeToString(rootHash[:])
-	p.Defaults.Fingerprint = p.compositeRootFingerprint
 	return nil
 }
 

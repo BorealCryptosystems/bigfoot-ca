@@ -73,6 +73,7 @@ func TestGenerateCompositeHierarchy(t *testing.T) {
 			}
 			rootDER := compositePEM(t, p.Files[p.Root[0]])
 			issuerDER := compositePEM(t, p.Files[p.Intermediate])
+			checkPKIValidity(t, rootDER, issuerDER)
 			root, err := composite.ValidateTrustAnchor(rootDER, time.Now(), hierarchyDERLimits)
 			if err != nil || root.Profile() != profile {
 				t.Fatalf("root validation: %v", err)
@@ -104,6 +105,7 @@ func TestGenerateCompositeHierarchy(t *testing.T) {
 				service.VerifyHostname("127.0.0.1") != nil {
 				t.Fatalf("service TLS identity: %v", err)
 			}
+			checkServiceLeaf(t, p, service)
 		})
 	}
 }

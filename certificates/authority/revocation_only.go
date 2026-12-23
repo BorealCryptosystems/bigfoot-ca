@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -91,6 +92,11 @@ func (a *Authority) verifyRetiringCRL(store *db.DB, issuer *x509.Certificate) er
 		!bytes.Equal(meta.AuthorityKeyId, issuer.SubjectKeyId) {
 		return errors.New(invalid)
 	}
+	// A prior publication is a lower bound. A durable revocation can be
+	// newer than the CRL, for example after interruption of publication.
+	if err := store.CheckPublishedRevocations(meta.RevokedCertificateEntries); err != nil {
+		return err
+	}
 	point := a.config.CRL.IDPurl
 	if point == "" {
 		point = a.config.Audience("/1.0/crl")[0]
@@ -104,6 +110,51 @@ func (a *Authority) verifyRetiringCRL(store *db.DB, issuer *x509.Certificate) er
 		}
 	}
 	return errors.New(invalid)
+}
+
+// The startup publication also covers a revocation committed just before
+// shutdown. Require the complete snapshot before replacing the cached CRL.
+func retiredCRLMatches(der []byte, issuer *x509.Certificate, expected *x509.RevocationList) bool {
+	if issuer == nil || expected == nil || expected.Number == nil {
+		return false
+	}
+	parent, err := composite.ParseCertificate(issuer.Raw, issuerDERLimits)
+	if err != nil {
+		return false
+	}
+	limits := issuerDERLimits
+	limits.MaxBytes = composite.MaxCompositeCRLDERBytes
+	signed, err := composite.ParseRevocationList(der, limits)
+	if err != nil || signed.VerifySignature(parent.SubjectPublicKey()) != nil {
+		return false
+	}
+	actual, err := signed.Metadata()
+	if err != nil || actual.Number == nil || actual.Number.Cmp(expected.Number) != 0 ||
+		!bytes.Equal(actual.RawIssuer, issuer.RawSubject) ||
+		!bytes.Equal(actual.AuthorityKeyId, issuer.SubjectKeyId) ||
+		len(actual.RevokedCertificateEntries) != len(expected.RevokedCertificateEntries) {
+		return false
+	}
+	entries := make(map[string]x509.RevocationListEntry, len(actual.RevokedCertificateEntries))
+	for _, entry := range actual.RevokedCertificateEntries {
+		if entry.SerialNumber == nil || entry.SerialNumber.Sign() <= 0 {
+			return false
+		}
+		entries[entry.SerialNumber.String()] = entry
+	}
+	for _, row := range expected.RevokedCertificateEntries {
+		if row.SerialNumber == nil {
+			return false
+		}
+		serial := row.SerialNumber.String()
+		entry, ok := entries[serial]
+		if !ok || entry.ReasonCode != row.ReasonCode ||
+			!entry.RevocationTime.Equal(row.RevocationTime.Truncate(time.Second)) {
+			return false
+		}
+		delete(entries, serial)
+	}
+	return len(entries) == 0
 }
 
 func (a *Authority) checkRetiredTarget(opts *RevokeOptions) error {

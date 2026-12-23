@@ -24,11 +24,10 @@ func TestLoadCompositeIssuer(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite issuer requires Go 1.27")
 	}
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			continue
+		}
 		name, _ := profile.Name()
 		t.Run(name, func(t *testing.T) {
 			password := make([]byte, 32)
@@ -62,6 +61,7 @@ func TestLoadCompositeIssuer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			testIssuerActivationProof(t, rootCert, rootKey)
 			dir := t.TempDir()
 			rootPath := filepath.Join(dir, "root.crt")
 			issuerPath := filepath.Join(dir, "issuer.crt")

@@ -41,7 +41,11 @@ To use an existing composite root, pass `--root`, `--key` and
 `--key-password-file` to `ca init`. The imported self-signed root can use
 another composite profile. Its public key must match the complete encrypted
 key. Provide the original protected files in place. Keep the root signing
-key offline after initialization.
+key offline after initialization. The intermediate's entire validity
+interval stays within the root's validity, including for imported roots.
+For the first start with a new, empty local database, follow the
+[local authority storage guide](local-authority-store.md) and use
+`--initialize-local-store` once. Never use it to replace a missing store.
 
 Each local CA key is one encrypted PKCS#8 object. Do not keep an additional
 working copy or use an individual component for any other operation. With
@@ -120,7 +124,20 @@ Distribute the public trust anchors through an authenticated channel.
 path. In the example above their source files are
 `certs/service_tls.crt` and `certs/root_ca.crt`. Run the following client
 commands from a separate private directory with the two trusted public
-files. A successful health request checks the connection only. It does
+files. The generated HTTPS certificate is a self-signed Ed25519 server
+leaf. Its key can authenticate the service and has no CA signing rights.
+Clients pin the exact certificate. Distribute a new pin through an
+authenticated channel when replacing this identity, even when reusing the
+same public key. A manually configured HTTPS chain can still use a
+separate TLS CA.
+
+The service key is a separate encrypted PKCS#8 file. The startup password
+also unlocks local CA keys protected with that password. Protect the
+password file separately from the keys and restrict access to the service
+account. Compromise of the shared password affects every accessible key
+file protected with it.
+
+A successful health request checks the connection only. It does
 not exercise issuance. A listener requiring client authentication also
 needs `--client-cert` and `--client-key` on the health command.
 
@@ -129,21 +146,36 @@ bigfoot ca health --ca-url https://127.0.0.1:9000 --root service_tls.crt
 ```
 
 For ACME, select a DNS name under your control and serve the chosen
-webroot on HTTP port 80 for that name. Use an existing protected
-`leaf.pass` file. The two commands below are alternatives. The first
+webroot on HTTP port 80 for that name. Protect the local directory and
+use separate, existing `leaf.pass` and `account.pass` files. The two commands below are alternatives. The first
 generates the encrypted key locally. The second takes a complete, signed
 PKCS#10 request and does not require the subject's private key.
 
 ```sh
 directory=https://127.0.0.1:9001/acme/acme/directory
 bigfoot ca certificate --acme "$directory" --webroot ./www \
+  --acme-account-file account.jwe --acme-account-password-file account.pass \
+  --order-file leaf.order \
   --root service_tls.crt --ca-root root_ca.crt --password-file leaf.pass \
   --kty id-MLDSA65-ECDSA-P256-SHA512 www.example.org leaf.crt leaf.key
 bigfoot ca sign --acme "$directory" --webroot ./www \
+  --acme-account-file account.jwe --acme-account-password-file account.pass \
+  --order-file signed.order \
   --root service_tls.crt --ca-root root_ca.crt request.csr signed.crt
 ```
 
-ACME finalization requires the CSR with both signatures. The server derives
+For a composite CSR or a generated SLH-DSA signing key, the CLI opens the
+encrypted account at `--acme-account-file`, creating it before the first order
+only if absent. An invalid credential never triggers registration of another
+account. Omitting `--acme-account-password-file` prompts for the account
+password. Use a fresh `--order-file` path for each order. Its default is
+`<crt-file>.order`. The CLI saves the validated order URL privately before
+answering challenges. Keep the file, account and encrypted subject key after
+an interruption. If the URL is missing, the outcome may be unknown. Do not
+guess an order from its names or automatically resubmit. The KEM-only
+`--retrieve-order` command cannot recover a signed CSR order.
+
+Composite ACME finalization requires the CSR with both signatures. The server derives
 the subject algorithm from the request. The client validates the exact public
 key and the path to the local signing root. The separate
 [KEM enrollment protocol](../cli/docs/ml-kem.md) cannot authorize a
@@ -153,8 +185,20 @@ Preserve it and investigate the order before making another request.
 The native JWK path uses `POST /sign` with a signed CSR and a provisioner
 token. The CLI commands `ca certificate` and `ca sign` take `--ca-url`
 instead of `--acme` for that path. Keep the one-time credential private.
-For a native JWK-issued certificate, renewal retains the full key and
-rekey replaces **both** components with a fresh key of the same profile.
+Before installing a native composite response, the CLI compares the signed
+subject and SAN encodings, subject key and profile, and verifies the path
+for every declared purpose. Use a signature-only key. Request a specific
+extended key usage in the CSR if the default TLS server or client usages
+are inappropriate. A template that rewrites the requested identity or
+explicit usage is rejected. Renewal retains the full key and rekey replaces
+**both** components with a fresh key of the same profile.
+
+Composite rekey always keeps the original pair. Choose two new output paths.
+The defaults append `.new` to each input name. Existing outputs are rejected
+even with `--force`. The CLI saves the encrypted replacement key before asking
+the CA to rekey. If the response or output fails, retain the replacement key
+and original pair, investigate the issuance outcome and leave the original
+identity in service until both replacements have been verified.
 
 ```sh
 bigfoot ca renew --ca-url https://127.0.0.1:9000 \

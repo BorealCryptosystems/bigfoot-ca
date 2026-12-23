@@ -22,6 +22,12 @@ returns closable handles must give the attempt exclusive ownership of them.
 The synchronous Go signer interface has no cancellation contract. Configure
 finite operation and session limits with the provider before admitting a
 deployment. A blocked device call cannot be cancelled by closing the pair.
+The CA requires a positive `sign-timeout` on a PKCS #11 URI. The PQ backend
+quarantines a timed-out module. At startup the CA additionally rejects a
+completed pair proof at or beyond this duration, including time spent on the
+traditional operation. The driver must bound synchronous native calls.
+An issuing CA and a CRL-only CA use distinct proof domains.
+
 For a composite CA issuer configured with PKCS #11, `kms.type` may be omitted
 when `kms.uri` identifies `pkcs11`; the CA determines the effective provider
 from the URI. It refuses a conflicting explicit type and requires the actual

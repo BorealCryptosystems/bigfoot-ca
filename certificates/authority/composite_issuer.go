@@ -15,6 +15,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/uri"
 )
 
 const maxCompositeIssuerCertificates = composite.MaxTransportCertificates - 1
@@ -230,9 +231,17 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	if err != nil {
 		return nil, nil, err
 	}
+	prove := casapi.ProveCompositeIssuer
+	if cfg.AuthorityConfig != nil && cfg.AuthorityConfig.RevocationOnlyIssuerSHA256 != "" {
+		prove = casapi.ProveCompositeCRLIssuer
+	}
 	if tokenKMS {
 		if manager == nil {
 			return nil, nil, errors.New("composite PKCS #11 issuer manager or profile is invalid")
+		}
+		timeout, err := issuerProofTimeout(cfg.KMS.URI)
+		if err != nil {
+			return nil, nil, err
 		}
 		file, err := os.Open(cfg.IntermediateKey)
 		if err != nil {
@@ -254,7 +263,14 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 		if err != nil {
 			return nil, nil, errors.New("composite PKCS #11 issuer keys do not match certificate")
 		}
-		if err := casapi.ProveCompositeIssuer(parsed[0], signer); err != nil {
+		started := time.Now()
+		err = prove(parsed[0], signer)
+		// The PQ backend enforces its own deadline. Reject late results
+		// from the full pair, including the synchronous traditional leg.
+		if err == nil && time.Since(started) >= timeout {
+			err = errors.New("composite issuer activation deadline exceeded")
+		}
+		if err != nil {
 			if closeErr := signer.Close(); closeErr != nil {
 				err = errors.Join(err, errors.New("composite PKCS #11 issuer close failed"))
 			}
@@ -266,8 +282,18 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := casapi.ProveCompositeIssuer(parsed[0], signer); err != nil {
+	if err := prove(parsed[0], signer); err != nil {
 		return nil, nil, err
 	}
 	return chain, signer, nil
+}
+
+func issuerProofTimeout(value string) (time.Duration, error) {
+	parsed, err := uri.ParseWithScheme("pkcs11", value)
+	if err == nil {
+		if limit, err := time.ParseDuration(parsed.Get("sign-timeout")); err == nil && limit > 0 {
+			return limit, nil
+		}
+	}
+	return 0, errors.New("composite issuer requires a positive PKCS #11 sign-timeout")
 }

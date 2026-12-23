@@ -1063,6 +1063,13 @@ func (a *Authority) GenerateCertificateRevocationList() error {
 		return errors.Wrap(err, "could not create CRL")
 	}
 
+	if a.retiredIssuer != nil {
+		if certificateRevocationList == nil || !retiredCRLMatches(
+			certificateRevocationList.CRL, a.retiredIssuer, &revocationList) {
+			return errors.New("retired issuer CRL does not match the durable revocations")
+		}
+	}
+
 	// Create a new db.CertificateRevocationListInfo, which stores the new Number we just generated, the
 	// expiry time, duration, and the DER-encoded CRL
 	newCRLInfo := db.CertificateRevocationListInfo{
