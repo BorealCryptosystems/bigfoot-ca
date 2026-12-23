@@ -269,7 +269,7 @@ func signAction(ctx *cli.Context) error {
 	}
 	csr, err := pemutil.ParseCertificateRequest(input)
 	if err != nil {
-		return err
+		return fmt.Errorf("error parsing %s: %w", csrFile, err)
 	}
 	if _, selected, _ := compositeProfileOID(csr.RawSubjectPublicKeyInfo); selected || hasRFC10073RequestSignature(csr.Raw) ||
 		slhSPKI(csr.RawSubjectPublicKeyInfo) || hasRFC9909RequestSignature(csr.Raw) || localCompositeIssuer(crtFile) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -56,8 +57,12 @@ func TestLocalProfileRefusalsAndSingleFile(t *testing.T) {
 			if _, err := OpenEncrypted(path, profile, otherSPKI, password); err != ErrSecretOrKey {
 				t.Fatalf("wrong identity: %v", err)
 			}
-			if _, err := OpenEncrypted(root, profile, spki, password); !errors.Is(err, ErrFormat) {
-				t.Fatalf("directory accepted: %v", err)
+			// Windows CreateFile rejects a directory before the handle can be
+			// inspected. Unix opens it and rejects the non-regular file at Stat.
+			signer, err := OpenEncrypted(root, profile, spki, password)
+			directoryDenied := runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission)
+			if signer != nil || (!errors.Is(err, ErrFormat) && !directoryDenied) {
+				t.Fatalf("expected directory refusal without a signer, got %v", err)
 			}
 			encoded, err := os.ReadFile(path)
 			if err != nil {
