@@ -163,6 +163,23 @@ func runK04ClassicHTTPCycle(t *testing.T, client *http.Client,
 	accountKey *jose.JSONWebKey, nonceURL, accountURL, endpoint string,
 ) {
 	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader,
+		&x509.CertificateRequest{IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}},
+		private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runClassicHTTPOrder(t, client, accountKey, nonceURL, accountURL, endpoint, csrDER)
+}
+
+func runClassicHTTPOrder(t *testing.T, client *http.Client, accountKey *jose.JSONWebKey,
+	nonceURL, accountURL, endpoint string, csrDER []byte,
+) (string, []byte) {
+	t.Helper()
 	classicPayload := []byte(`{"identifiers":[{"type":"ip","value":"127.0.0.1"}]}`)
 	response := signedMTCRequest(t, client, accountKey, nonceURL,
 		accountURL, endpoint+"/new-order", classicPayload, "")
@@ -171,7 +188,7 @@ func runK04ClassicHTTPCycle(t *testing.T, client *http.Client,
 	response.Body.Close()
 	if response.StatusCode != http.StatusCreated || decodeErr != nil ||
 		order.ID == "" || order.PoP != nil || len(order.AuthorizationURLs) != 1 {
-		t.Fatalf("classic HTTP order under PoP saturation: %d, %v",
+		t.Fatalf("classic HTTP order: %d, %v",
 			response.StatusCode, decodeErr)
 	}
 	response = signedMTCRequest(t, client, accountKey, nonceURL,
@@ -180,7 +197,7 @@ func runK04ClassicHTTPCycle(t *testing.T, client *http.Client,
 	decodeErr = json.NewDecoder(response.Body).Decode(&authz)
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK || decodeErr != nil {
-		t.Fatalf("classic authorization under PoP saturation: %d, %v",
+		t.Fatalf("classic authorization: %d, %v",
 			response.StatusCode, decodeErr)
 	}
 	var challenge *acme.Challenge
@@ -223,18 +240,8 @@ func runK04ClassicHTTPCycle(t *testing.T, client *http.Client,
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK || decodeErr != nil ||
 		result.Status != acme.StatusValid {
-		t.Fatalf("classic HTTP-01 under PoP saturation: %d, %v, %s",
+		t.Fatalf("classic HTTP-01: %d, %v, %s",
 			response.StatusCode, decodeErr, result.Status)
-	}
-	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader,
-		&x509.CertificateRequest{IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}},
-		private)
-	if err != nil {
-		t.Fatal(err)
 	}
 	finalizePayload, err := json.Marshal(FinalizeRequest{
 		CSR: base64.RawURLEncoding.EncodeToString(csrDER),
@@ -249,7 +256,7 @@ func runK04ClassicHTTPCycle(t *testing.T, client *http.Client,
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK || decodeErr != nil ||
 		issued.Status != acme.StatusValid || issued.CertificateURL == "" {
-		t.Fatalf("classic certificate under PoP saturation: %d, %v, %s",
+		t.Fatalf("classic certificate: %d, %v, %s",
 			response.StatusCode, decodeErr, issued.Status)
 	}
 	response = signedMTCRequest(t, client, accountKey, nonceURL,
@@ -258,7 +265,8 @@ func runK04ClassicHTTPCycle(t *testing.T, client *http.Client,
 	bundle, readErr := io.ReadAll(response.Body)
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK || readErr != nil || len(bundle) == 0 {
-		t.Fatalf("classic certificate retrieval under PoP saturation: %d, %v",
+		t.Fatalf("classic certificate retrieval: %d, %v",
 			response.StatusCode, readErr)
 	}
+	return order.ID, bundle
 }

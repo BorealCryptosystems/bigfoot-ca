@@ -30,6 +30,11 @@ const mixedPoPKEM = mlkem.Profile(compositekem.MLKEM768X25519)
 // composite signature checks and the KEM-only leaf during recovery.
 func configureMixedPoPIssuer(t *testing.T, cfg *config.Config, dir string) authority.Option {
 	t.Helper()
+	return configureCompositeTestIssuer(t, cfg, dir, composite.MLDSA65P256)
+}
+
+func configureCompositeTestIssuer(t *testing.T, cfg *config.Config, dir string, profile composite.Profile) authority.Option {
+	t.Helper()
 	password := make([]byte, 32)
 	if _, err := rand.Read(password); err != nil {
 		t.Fatalf("password: %v", err)
@@ -39,6 +44,7 @@ func configureMixedPoPIssuer(t *testing.T, cfg *config.Config, dir string) autho
 	if err != nil {
 		t.Fatalf("root key: %v", err)
 	}
+	defer rootKey.Destroy()
 	public, err := rootKey.PublicKey()
 	if err != nil {
 		t.Fatalf("root public key: %v", err)
@@ -62,7 +68,6 @@ func configureMixedPoPIssuer(t *testing.T, cfg *config.Config, dir string) autho
 	if err != nil {
 		t.Fatalf("parse root: %v", err)
 	}
-	const profile = composite.MLDSA65P256
 	keyPath := filepath.Join(dir, "mixed.key")
 	spki, err := localkey.CreateEncrypted(keyPath, profile, password)
 	if err != nil {
