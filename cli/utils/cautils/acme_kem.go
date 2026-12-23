@@ -33,14 +33,13 @@ import (
 func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	provisionerName string,
 ) error {
-	if ctx == nil || !profile.Available() || ctx.NArg() != 3 || ctx.Bool("offline") ||
+	if ctx == nil || !profile.Available() || ctx.NArg() != 3 ||
 		ctx.IsSet("kem-enrollment") && ctx.String("kem-enrollment") != "acme-pop-01" ||
-		ctx.IsSet("acme") && provisionerName != "" && !strings.HasSuffix(ctx.String("acme"), "/"+provisionerName+"/directory") ||
-		ctx.String("token") != "" || ctx.String("kms") != "" ||
-		ctx.Bool("no-password") || ctx.String("attestation-uri") != "" ||
-		ctx.IsSet("curve") || ctx.IsSet("size") ||
-		ctx.IsSet("set") || ctx.IsSet("set-file") {
-		return errors.New("ML-KEM certificate requires ACME PoP-01, a local encrypted key and no CSR or template-data options")
+		ctx.IsSet("acme") && provisionerName != "" && !strings.HasSuffix(ctx.String("acme"), "/"+provisionerName+"/directory") {
+		return errors.New("ML-KEM certificate requires an ACME PoP-01 order with a local encrypted key")
+	}
+	if err := checkKEMOptions(ctx, "certificate"); err != nil {
+		return err
 	}
 	certPath, keyPath := ctx.Args().Get(1), ctx.Args().Get(2)
 	passwordPath := ctx.String("password-file")
@@ -117,7 +116,7 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if err != nil {
 		return err
 	}
-	option, err := aflow.getClientTruststoreOption(ctx.IsSet("acme"))
+	option, err := aflow.getClientTruststoreOption(false)
 	if err != nil {
 		return err
 	}
@@ -142,36 +141,16 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if err != nil {
 		return err
 	}
-	if err := authorizeKEMOrder(ctx, client, order, key, payload); err != nil {
-		return err
-	}
-	ready, err := client.GetOrder(order.ID)
-	if err != nil {
-		return err
-	}
-	if ready.Status != acme.StatusReady {
-		return fmt.Errorf("ML-KEM order is %s, expected ready", ready.Status)
-	}
-	if err := client.FinalizePoPOrder(order.FinalizeURL); err != nil {
-		return err
-	}
-	issued, err := client.GetOrder(order.ID)
-	if err != nil {
-		return err
-	}
-	if issued.Status != acme.StatusValid || issued.CertificateURL == "" {
-		return errors.New("ML-KEM order did not produce a certificate")
-	}
-	leaf, chain, err := client.GetCertificate(issued.CertificateURL)
+	leaf, chain, err := completeKEMOrder(ctx, client, order, key, payload, "", refFile)
 	if err != nil {
 		return err
 	}
 	if err := verifyKEMResult(leaf, chain, roots, spki, dns, ips); err != nil {
-		return err
+		return kemOrderFailure(refFile, "certificate received but not verified")
 	}
 	if err := writeKEMCertificateExclusive(certPath,
 		append([]*x509.Certificate{leaf}, chain...)); err != nil {
-		return err
+		return kemInstallFailure(refFile, err)
 	}
 	ui.PrintSelected("Certificate", certPath)
 	ui.PrintSelected("Private Key", keyPath)

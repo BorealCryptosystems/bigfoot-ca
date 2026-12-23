@@ -24,6 +24,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
@@ -34,15 +35,11 @@ import (
 func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	keyPath, certOutput, keyOutput string,
 ) error {
-	if ctx == nil || ctx.NArg() != 2 ||
-		(operation != "renew" && operation != "rekey") ||
-		ctx.Bool("offline") || ctx.Bool("daemon") || ctx.String("kms") != "" ||
-		ctx.String("token") != "" || ctx.String("private-key") != "" ||
-		ctx.IsSet("mtls") || ctx.IsSet("exec") || ctx.IsSet("pid") ||
-		ctx.IsSet("pid-file") || ctx.IsSet("signal") ||
-		ctx.IsSet("expires-in") || ctx.IsSet("renew-period") ||
-		ctx.IsSet("rekey-period") {
+	if ctx == nil || ctx.NArg() != 2 || (operation != "renew" && operation != "rekey") {
 		return errors.New("ML-KEM renew/rekey requires a single online ACME PoP order with a local key")
+	}
+	if err := checkKEMOptions(ctx, operation); err != nil {
+		return fmt.Errorf("ML-KEM renew/rekey requires a single online ACME PoP order: %w", err)
 	}
 	endpoint := ctx.String("acme")
 	accountPath := ctx.String("acme-account-file")
@@ -104,14 +101,23 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil || old.KeyUsage != x509.KeyUsageKeyEncipherment || old.IsCA {
 		return errors.New("certificate does not contain a valid KEM subject key and usage")
 	}
+	// Verify historical issuance even if the previous leaf has since
+	// expired. The replacement is checked independently at the current time.
+	roots, err := readKEMCertificateBundle(caRootPath)
+	if err != nil || composite.VerifyKEMChain(chain, roots, old.NotBefore) != nil {
+		return errors.New("unverified prior KEM certificate, supply its issuer chain and --ca-root")
+	}
 	password, err := utils.ReadPasswordFromFile(keyPasswordPath)
 	if err != nil {
 		return err
 	}
 	defer clear(password[:cap(password)])
-	parsed, err := pemutil.Read(keyPath, pemutil.WithPassword(password))
+	if len(password) == 0 {
+		return errors.New("empty KEM key password")
+	}
+	parsed, err := readRecoveryKey(keyPath, password)
 	if err != nil {
-		return fmt.Errorf("open ML-KEM certificate key: %w", err)
+		return errors.New("cannot open the local encrypted KEM key")
 	}
 	oldKey, ok := parsed.(*mlkem.PrivateKey)
 	if !ok || oldKey.Profile() != oldPublic.Profile() {
@@ -198,41 +204,16 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil {
 		return err
 	}
-	if err := verifyKEMOrderReplacement(order, replacesID); err != nil {
+	leaf, issuers, err := completeKEMOrder(ctx, client, order, selectedKey, payload, replacesID, refFile)
+	if err != nil {
 		return err
 	}
-	if err := authorizeKEMOrder(ctx, client, order, selectedKey, payload); err != nil {
-		return err
-	}
-	ready, err := client.GetOrder(order.ID)
-	if err != nil || ready.Status != acme.StatusReady {
-		return errors.New("ML-KEM lifecycle order is not ready")
-	}
-	if err := verifyKEMOrderReplacement(ready, replacesID); err != nil {
-		return err
-	}
-	if err := client.FinalizePoPOrder(order.FinalizeURL); err != nil {
-		return err
-	}
-	issued, err := client.GetOrder(order.ID)
-	if err != nil || issued.Status != acme.StatusValid ||
-		issued.CertificateURL == "" {
-		return errors.New("ML-KEM lifecycle order did not issue a certificate")
-	}
-	if err := verifyKEMOrderReplacement(issued, replacesID); err != nil {
-		return err
-	}
-	leaf, issuers, err := client.GetCertificate(issued.CertificateURL)
-	if err != nil || leaf == nil {
-		return errors.New("ML-KEM lifecycle certificate is unavailable")
-	}
-	if err := verifyKEMLifecycleCertificate(old, leaf, issuers, spki,
-		caRootPath); err != nil {
-		return err
+	if err := verifyKEMLifecycleCertificate(old, leaf, issuers, spki, roots); err != nil {
+		return kemOrderFailure(refFile, "replacement received but not verified")
 	}
 	if err := writeKEMCertificateExclusive(certOutput,
 		append([]*x509.Certificate{leaf}, issuers...)); err != nil {
-		return err
+		return kemInstallFailure(refFile, err)
 	}
 	ui.PrintSelected("Certificate", certOutput)
 	if operation == "rekey" {
@@ -286,7 +267,7 @@ func verifyKEMOrderReplacement(order *acme.Order, expected string) error {
 }
 
 func verifyKEMLifecycleCertificate(old, leaf *x509.Certificate,
-	issuers []*x509.Certificate, expectedSPKI []byte, rootPath string,
+	issuers []*x509.Certificate, expectedSPKI []byte, roots []*x509.Certificate,
 ) error {
 	if old == nil || leaf == nil || len(issuers) == 0 ||
 		leaf.SerialNumber.Cmp(old.SerialNumber) == 0 ||
@@ -296,10 +277,6 @@ func verifyKEMLifecycleCertificate(old, leaf *x509.Certificate,
 		!slices.Equal(leaf.DNSNames, old.DNSNames) ||
 		!equalKEMIPs(leaf.IPAddresses, old.IPAddresses) {
 		return errors.New("issued ML-KEM certificate changed identity, key or usage")
-	}
-	roots, err := readKEMCertificateBundle(rootPath)
-	if err != nil {
-		return err
 	}
 	return verifyKEMResult(leaf, issuers, roots, expectedSPKI, old.DNSNames, old.IPAddresses)
 }

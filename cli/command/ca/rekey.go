@@ -74,6 +74,10 @@ TLS endpoint; **--ca-root** trusts the X.509 issuer. The
 After the old certificate is indexed, **--slh-proof-reference-only** sends
 its thumbprint without presenting the chain; an unknown thumbprint is refused.
 
+A composite signature rekey requires separate, unused destinations for
+**--out-cert** and **--out-key**. Each defaults to its input path with the
+suffix .new. Neither input is overwritten.
+
 An ML-KEM certificate is rekeyed through a new ACME PoP-01 order using a
 fresh key of the same profile. Provide **--acme**, **--acme-account-file**,
 **--password-file** for the existing ML-KEM key and **--ca-root** for the
@@ -264,7 +268,7 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeStandaloneFlag,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for composite or SLH certificate validation."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for KEM, composite or SLH certificate validation."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH certificate already indexed by the CA instead of presenting its chain."},
@@ -294,6 +298,19 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	args := ctx.Args()
 	certFile := args.Get(0)
 	keyFile := args.Get(1)
+	// A KEM subject can carry an RFC 10073 issuer signature. Select its
+	// PoP lifecycle by subject SPKI before probing signature certificates.
+	if selected, err := kemLifecycleInput(certFile); err != nil {
+		return err
+	} else if selected {
+		outCert := ctx.String("out-cert")
+		outKey := ctx.String("out-key")
+		if outCert == "" || outKey == "" {
+			return errors.New("ML-KEM rekey requires --out-cert and --out-key at new paths")
+		}
+		return cautils.KEMCertificateLifecycle(ctx, "rekey", certFile,
+			keyFile, outCert, outKey)
+	}
 	maxCompositeBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
 		return err
@@ -311,17 +328,6 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 		return err
 	} else if selected {
 		return slhRekey(ctx, certFile, keyFile)
-	}
-	if selected, err := kemLifecycleInput(certFile); err != nil {
-		return err
-	} else if selected {
-		outCert := ctx.String("out-cert")
-		outKey := ctx.String("out-key")
-		if outCert == "" || outKey == "" {
-			return errors.New("ML-KEM rekey requires --out-cert and --out-key at new paths")
-		}
-		return cautils.KEMCertificateLifecycle(ctx, "rekey", certFile,
-			keyFile, outCert, outKey)
 	}
 	passFile := ctx.String("password-file")
 	isDaemon := ctx.Bool("daemon")

@@ -144,7 +144,7 @@ func RetrieveKEMOrder(ctx *cli.Context) error {
 		return reportKEMResult(ctx, ref, order, false)
 	}
 	if previous != nil {
-		if err := verifyKEMLifecycleCertificate(previous, chain[0], chain[1:], spki, ctx.String("ca-root")); err != nil {
+		if err := verifyKEMLifecycleCertificate(previous, chain[0], chain[1:], spki, roots); err != nil {
 			return reportKEMResult(ctx, ref, order, false)
 		}
 	}

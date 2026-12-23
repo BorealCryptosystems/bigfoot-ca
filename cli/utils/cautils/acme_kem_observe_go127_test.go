@@ -113,7 +113,8 @@ func (f *kemObservationFixture) interrupt(t *testing.T, label string, point *ato
 	point.Store(true)
 	args := append([]string{"ca", "certificate"}, f.trusted...)
 	args = append(args, "--kty", string(mlkem.MLKEM768), "--provisioner", "pop-acme", "--webroot", f.webroot, "127.0.0.1", cert, cert+".key")
-	if err := exec.CommandContext(t.Context(), f.binary, args...).Run(); err == nil || point.Load() {
+	out, err := exec.CommandContext(t.Context(), f.binary, args...).CombinedOutput()
+	if err == nil || point.Load() {
 		t.Fatalf("did not interrupt %s at requested boundary", label)
 	}
 	if _, err := os.Lstat(cert); !errors.Is(err, os.ErrNotExist) {
@@ -122,6 +123,14 @@ func (f *kemObservationFixture) interrupt(t *testing.T, label string, point *ato
 	ref, err := readOrderReference(cert + ".order")
 	if err != nil {
 		t.Fatal(err)
+	}
+	stage := "ready, finalization not confirmed"
+	if status == acme.StatusPending {
+		stage = "order created, authorization not confirmed"
+	}
+	if !bytes.Contains(out, []byte("issuance outcome unknown")) || !bytes.Contains(out, []byte(stage)) ||
+		!bytes.Contains(out, []byte(cert+".order")) || bytes.Contains(out, []byte(ref)) {
+		t.Fatal("unsafe or incomplete interrupted order diagnostic")
 	}
 	order, err := f.gate.GetOrder(t.Context(), path.Base(ref))
 	if err != nil || order.Status != status || order.CertificateID != "" {
@@ -284,6 +293,34 @@ func (f *kemObservationFixture) exercise(t *testing.T) {
 		t.Fatal("signed interruption did not retain the exact DER")
 	}
 	f.observe(t, signedCert, acme.StatusProcessing, "")
+	t.Run("processing-read-bound", func(t *testing.T) {
+		// Keep the real signed order in processing. Only signed reads may
+		// repeat while the operator has not reconciled the interruption.
+		ref, err := readOrderReference(signedCert + ".order")
+		if err != nil {
+			t.Fatal(err)
+		}
+		current, err := client.GetOrder(ref)
+		if err != nil || current.Status != acme.StatusProcessing {
+			t.Fatal("missing processing order")
+		}
+		current.ID = ref
+		f.reading.Store(true)
+		defer f.reading.Store(false)
+		before := gate.ordersRead.Load()
+		if result, err := waitKEMOrder(t.Context(), client, current, acme.StatusValid); !errors.Is(err, errKEMOrderStillProcessing) || result != nil ||
+			gate.ordersRead.Load()-before != kemOrderReads || gate.signed.Load() != 1 ||
+			gate.otherRead.Load() != 0 || f.unexpected.Load() != 0 {
+			t.Fatal("processing observation repeated a mutation or did not respect the read bound")
+		}
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		before = gate.ordersRead.Load()
+		if result, err := waitKEMOrder(cancelled, client, current, acme.StatusValid); result != nil ||
+			!errors.Is(err, context.Canceled) || gate.ordersRead.Load() != before {
+			t.Fatal("canceled KEM observation issued another request")
+		}
+	})
 	for _, id := range signed.AuthorizationIDs {
 		az, err := gate.GetAuthorization(t.Context(), id)
 		if err != nil {

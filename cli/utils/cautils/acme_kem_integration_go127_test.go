@@ -35,6 +35,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -54,6 +55,10 @@ func TestACMEKEMBinary(t *testing.T) {
 }
 
 func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterruption) {
+	testKEMIssuerLifecycle(t, binary, interruption, 0)
+}
+
+func testKEMIssuerLifecycle(t *testing.T, binary string, interruption *kemInterruption, issuer composite.Profile) {
 	dir := t.TempDir()
 	cfg, err := config.LoadConfiguration("../../../certificates/ca/testdata/ca.json")
 	if err != nil {
@@ -78,6 +83,11 @@ func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterr
 			profiles = append(profiles, mlkem.Profile(p))
 		}
 	}
+	var issuerOptions []authority.Option
+	if issuer != 0 {
+		profiles = profiles[:3]
+		issuerOptions = append(issuerOptions, configureKEMCompositeIssuer(t, cfg, issuer, dir))
+	}
 	var allowed []string
 	for _, p := range profiles {
 		allowed = append(allowed, string(p))
@@ -94,8 +104,8 @@ func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterr
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = authorityDB.Shutdown() })
-	authorityInstance, err := authority.New(cfg,
-		authority.WithDatabase(authorityDB))
+	issuerOptions = append(issuerOptions, authority.WithDatabase(authorityDB))
+	authorityInstance, err := authority.New(cfg, issuerOptions...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,12 +145,16 @@ func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterr
 	router := chi.NewRouter()
 	router.Get("/crl", api.CRL)
 	router.Route("/acme", func(r chi.Router) { acmeapi.Route(r) })
+	var proof kemLifecycleProof
 	var requests, unexpected atomic.Int64
 	var reading atomic.Bool
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,
 		r *http.Request,
 	) {
 		requests.Add(1)
+		if issuer != 0 {
+			proof.observe(w, r, router)
+		}
 		if interruption != nil {
 			interruption.inspect(r, reading.Load())
 		}
@@ -220,7 +234,14 @@ func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterr
 						t.Fatal("no verified publication of the revoked serial")
 					}
 				}
-				run("certificate", trusted, "--kem-enrollment", "acme-pop-01", "--provisioner", "pop-acme", "--kty", string(p), "--webroot", webroot, "127.0.0.1", cert, key)
+				enroll := []string{"--kem-enrollment", "acme-pop-01", "--provisioner", "pop-acme", "--kty", string(p), "--webroot", webroot}
+				var from, until time.Time
+				if issuer != 0 {
+					from = time.Now().UTC().Truncate(time.Second).Add(-15 * time.Second)
+					until = from.Add(2 * time.Hour)
+					enroll = append(enroll, "--not-before", from.Format(time.RFC3339), "--not-after", until.Format(time.RFC3339))
+				}
+				run("certificate", trusted, append(enroll, "127.0.0.1", cert, key)...)
 				reading.Store(true)
 				run("certificate", trusted, "--retrieve-order", "--order-file", cert+".order", "--provisioner", "pop-acme", "--kty", string(p), "127.0.0.1", cert+".copy", key)
 				reading.Store(false)
@@ -232,6 +253,9 @@ func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterr
 				if err != nil || !bytes.Equal(got, expected) || unexpected.Load() != 0 {
 					t.Fatal("unexpected recovery result")
 				}
+				if issuer != 0 && i == 0 {
+					checkKEMLifecycleRefusals(t, binary, trusted, cert, key, rootFile, &requests)
+				}
 				run("renew", trusted, "--webroot", webroot, "--out", cert+".renew", cert, key)
 				run("rekey", trusted, "--webroot", webroot, "--out-cert", cert+".rekey", "--out-key", key+".rekey", cert+".renew", key)
 				run("revoke", common, "--cert", cert+".rekey", "--ca-root", cfg.Root[0], "--check-crl", "--ca-url", server.URL)
@@ -241,6 +265,10 @@ func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterr
 				}
 				if revoked, err := authorityDB.IsRevoked(chain[0].SerialNumber.String()); err != nil || !revoked {
 					t.Fatal("revocation not recorded")
+				}
+				if issuer != 0 {
+					proof.check(t, cfg, cert, key, p, acmeDB, from, until)
+					proof.checkLostResponse(t, binary, trusted, enroll, p, cert+".lost", key+".lost", acmeDB, &reading, &unexpected)
 				}
 			})
 		}

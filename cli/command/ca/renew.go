@@ -256,7 +256,7 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeStandaloneFlag,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for composite or SLH certificate validation."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for KEM, composite or SLH certificate validation."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH certificate already indexed by the CA instead of presenting its chain."},
@@ -285,6 +285,18 @@ func renewCertificateAction(ctx *cli.Context) error {
 	args := ctx.Args()
 	certFile := args.Get(0)
 	keyFile := args.Get(1)
+	// A KEM subject can carry an RFC 10073 issuer signature. Select its
+	// PoP lifecycle by subject SPKI before probing signature certificates.
+	if selected, err := kemLifecycleInput(certFile); err != nil {
+		return err
+	} else if selected {
+		out := ctx.String("out")
+		if out == "" {
+			return errors.New("ML-KEM renew requires --out at a new certificate path")
+		}
+		return cautils.KEMCertificateLifecycle(ctx, "renew", certFile,
+			keyFile, out, "")
+	}
 	maxCompositeBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
 		return err
@@ -302,16 +314,6 @@ func renewCertificateAction(ctx *cli.Context) error {
 		return err
 	} else if selected {
 		return slhRenew(ctx, certFile, keyFile)
-	}
-	if selected, err := kemLifecycleInput(certFile); err != nil {
-		return err
-	} else if selected {
-		out := ctx.String("out")
-		if out == "" {
-			return errors.New("ML-KEM renew requires --out at a new certificate path")
-		}
-		return cautils.KEMCertificateLifecycle(ctx, "renew", certFile,
-			keyFile, out, "")
 	}
 	passFile := ctx.String("password-file")
 	isDaemon := ctx.Bool("daemon")
