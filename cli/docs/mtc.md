@@ -15,6 +15,14 @@ an ACME provisioner without a matching MTC issuer is rejected with the ACME
 `invalidProfile` problem. This profile does not change the certificate
 format or the trust policy needed to verify an MTC.
 
+For HTTP-01, `bigfoot certificate issue-mtc` starts a standalone listener
+on port 80 by default. Behind a forwarding proxy, use `--http-listen` to
+select the local address and port. The CLI binds the socket before asking
+the CA to validate the challenge. If binding fails, validation stops and
+the order receipt remains available for diagnosis. Each listener serves
+only its own challenge path. Use `--webroot` instead when a trusted HTTP
+server already serves the challenge directory.
+
 ## Offline MTC CA intermediate
 
 `bigfoot ca init --mtc-ca-certificate` creates one public MTC CA
@@ -86,6 +94,11 @@ The certificate input may be DER or PEM. A PEM response may begin with
 `CERTIFICATE PROPERTIES`; its trust anchor ID must equal the policy CA ID.
 Any following CA chain must match the exact certificates in the policy.
 Unknown PEM blocks, extra text and mismatched chain entries are refused.
+When the ACME service returns its configured MTC issuer certificate,
+provide `retrieve-mtc` with a PKIX policy that independently pins this
+issuer and its trust path. For a TLS server certificate, set the expected
+server identity and server authentication usage. A direct-key policy
+alone cannot validate an accompanying issuer chain.
 
 `--max-policy-bytes` caps the policy read, including its encoded CRL; its
 initial default is 256 KiB, the effective Go TLS certificate message bound
