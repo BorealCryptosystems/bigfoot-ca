@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http/httptest"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -3905,75 +3906,148 @@ MCowBQYDK2VwAyEA5c+4NKZSNQcR1T8qN6SjwgdPZQ0Ge12Ylx/YeGAJ35k=
 }
 
 func Test_parseAndVerifyWireAccessToken(t *testing.T) {
-	t.Skip("skip until we can retrieve public key from e2e test, so that we can actually verify the token")
-	key := `
------BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAB2IYqBWXAouDt3WcCZgCM3t9gumMEKMlgMsGenSu+fA=
------END PUBLIC KEY-----`
-	publicKey, err := pemutil.Parse([]byte(key))
+	// The Wire issuer signs the access token. The ACME account signs the
+	// nested proof using a distinct key. Both headers carry public JWKs.
+	issuerKey, issuerPrivate, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	pk, ok := publicKey.(ed25519.PublicKey)
-	require.True(t, ok)
+	accountKey, accountPrivate, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	account := jose.JSONWebKey{Key: accountKey}
+	thumbprint, err := account.Thumbprint(crypto.SHA256)
+	require.NoError(t, err)
+	account.KeyID = base64.RawURLEncoding.EncodeToString(thumbprint)
 
-	issuer := "http://wire.com:19983/clients/7a41cf5b79683410/access-token"
-	wireID := wire.DeviceID{
-		ClientID: "wireapp://guVX5xeFS3eTatmXBIyA4A!7a41cf5b79683410@wire.com",
-		Handle:   "wireapp://%40alice_wire@wire.com",
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	params := wireVerifyParams{
+		tokenKey:  issuerKey,
+		dpopKey:   account.Public(),
+		dpopKeyID: account.KeyID,
+		issuer:    "https://wire.example/clients/7a41cf5b79683410/access-token",
+		audience:  "https://ca.example/acme/wire/challenge/authz/challenge",
+		wireID: wire.DeviceID{
+			ClientID: "wireapp://guVX5xeFS3eTatmXBIyA4A!7a41cf5b79683410@wire.example",
+			Handle:   "wireapp://%40alice_wire@wire.example",
+			Name:     "Alice Smith",
+		},
+		chToken: "challenge",
+		t:       now,
 	}
-
-	token := `eyJhbGciOiJFZERTQSIsInR5cCI6ImF0K2p3dCIsImp3ayI6eyJrdHkiOiJPS1AiLCJjcnYiOiJFZDI1NTE5IiwieCI6Im8zcWZhQ045a2FzSnZJRlhPdFNMTGhlYW0wTE5jcVF5MHdBMk9PeFRRNW8ifX0.eyJpYXQiOjE3MDU0OTc3MzksImV4cCI6MTcwNTUwMTY5OSwibmJmIjoxNzA1NDk3NzM5LCJpc3MiOiJodHRwOi8vd2lyZS5jb206MTY4MjQvY2xpZW50cy8zN2ZlOThiZDQwZDBkZmUvYWNjZXNzLXRva2VuIiwic3ViIjoid2lyZWFwcDovLzE4NXdIUmtRVHdTOTVGODhaZTQ1SlEhMzdmZTk4YmQ0MGQwZGZlQHdpcmUuY29tIiwiYXVkIjoiaHR0cHM6Ly9zdGVwY2E6NTUwMjMvYWNtZS93aXJlL2NoYWxsZW5nZS9SeEdSWGVoRGxCcHcxNTJQTVUzem0xY2M0cEtGcHVWRi9RWnRFazdQNUVFRXhadHBSYngydjVoYlc3QXB1S2NOSSIsImp0aSI6ImU1MzllODYzLTRkNTgtNGMwMS1iYjk3LTYwODdiNTEzOWIyMCIsIm5vbmNlIjoiUzJKYWVWcExkV28wUkZKaFFrWndXR0ZKY0VoVlFrNUxXVGd4WkhkRFVqQSIsImNoYWwiOiIyaDFPdUdxbTBKUXd6bHVsWGtLSTJEMGZiRDgzRUIxdyIsImNuZiI6eyJraWQiOiJhSEY3MVhYeG0tTWE5Q05zSjNaU1RKTjlYS0ZxOFFmOGh2UTJLN3NLQmQ4In0sInByb29mIjoiZXlKaGJHY2lPaUpGWkVSVFFTSXNJblI1Y0NJNkltUndiM0FyYW5kMElpd2lhbmRySWpwN0ltdDBlU0k2SWs5TFVDSXNJbU55ZGlJNklrVmtNalUxTVRraUxDSjRJam9pWVVsaVMwcFBha0poWXpZeVF6TnRhVmhHVjAxb09ITTJkRXQzUkROaGNHRnVSMHBQZURaVVFYVklRU0o5ZlEuZXlKcFlYUWlPakUzTURVME9UYzNNemtzSW1WNGNDSTZNVGN3TlRVd05Ea3pPU3dpYm1KbUlqb3hOekExTkRrM056TTVMQ0p6ZFdJaU9pSjNhWEpsWVhCd09pOHZNVGcxZDBoU2ExRlVkMU01TlVZNE9GcGxORFZLVVNFek4yWmxPVGhpWkRRd1pEQmtabVZBZDJseVpTNWpiMjBpTENKaGRXUWlPaUpvZEhSd2N6b3ZMM04wWlhCallUbzFOVEF5TXk5aFkyMWxMM2RwY21VdlkyaGhiR3hsYm1kbEwxSjRSMUpZWldoRWJFSndkekUxTWxCTlZUTjZiVEZqWXpSd1MwWndkVlpHTDFGYWRFVnJOMUExUlVWRmVGcDBjRkppZURKMk5XaGlWemRCY0hWTFkwNUpJaXdpYW5ScElqb2lNV1kxTUdRM1lUQXRaamt6WmkwME5XWXdMV0V3TWpBdE1ETm1NREJpTlRreVlUUmtJaXdpYm05dVkyVWlPaUpUTWtwaFpWWndUR1JYYnpCU1JrcG9VV3RhZDFkSFJrcGpSV2hXVVdzMVRGZFVaM2hhU0dSRVZXcEJJaXdpYUhSdElqb2lVRTlUVkNJc0ltaDBkU0k2SW1oMGRIQTZMeTkzYVhKbExtTnZiVG94TmpneU5DOWpiR2xsYm5Sekx6TTNabVU1T0dKa05EQmtNR1JtWlM5aFkyTmxjM010ZEc5clpXNGlMQ0pqYUdGc0lqb2lNbWd4VDNWSGNXMHdTbEYzZW14MWJGaHJTMGt5UkRCbVlrUTRNMFZDTVhjaUxDSm9ZVzVrYkdVaU9pSjNhWEpsWVhCd09pOHZKVFF3WVd4cFkyVmZkMmx5WlVCM2FYSmxMbU52YlNJc0luUmxZVzBpT2lKM2FYSmxJbjAuZlNmQnFuWWlfMTRhZEc5MDAyZ0RJdEgybXNyYW55eXVnR0g5bHpFcmprdmRGbkRPOFRVWWRYUXJKUzdlX3BlU0lzcGxlRUVkaGhzc0gwM3FBWHY2QXciLCJjbGllbnRfaWQiOiJ3aXJlYXBwOi8vMTg1d0hSa1FUd1M5NUY4OFplNDVKUSEzN2ZlOThiZDQwZDBkZmVAd2lyZS5jb20iLCJhcGlfdmVyc2lvbiI6NSwic2NvcGUiOiJ3aXJlX2NsaWVudF9pZCJ9.GKK7ZsJ8EWJjeaHqf8P48H9mluJhxyXUmI0FO3xstda3XDJIK7Z5Ur4hi1OIJB0ZsS5BqRVT2q5whL4KP9hZCA`
-	ch := &Challenge{
-		Token: "bXUGNpUfcRx3EhB34xP3y62aQZoGZS6j",
+	sign := func(t *testing.T, key ed25519.PrivateKey, opts *jose.SignerOptions, claims map[string]any) string {
+		t.Helper()
+		signer, err := jose.NewSigner(jose.SigningKey{
+			Algorithm: jose.EdDSA,
+			Key:       key,
+		}, opts)
+		require.NoError(t, err)
+		payload, err := json.Marshal(claims)
+		require.NoError(t, err)
+		signed, err := signer.Sign(payload)
+		require.NoError(t, err)
+		compact, err := signed.CompactSerialize()
+		require.NoError(t, err)
+		return compact
 	}
-
-	issuedAtUnix, err := strconv.ParseInt("1704985205", 10, 64)
-	require.NoError(t, err)
-	issuedAt := time.Unix(issuedAtUnix, 0)
-
-	jwkBytes := []byte(`{"crv": "Ed25519", "kty": "OKP", "x": "1L1eH2a6AgVvzTp5ZalKRfq6pVPOtEjI7h8TPzBYFgM"}`)
-	var accountJWK jose.JSONWebKey
-	json.Unmarshal(jwkBytes, &accountJWK)
-
-	rawKid, err := accountJWK.Thumbprint(crypto.SHA256)
-	require.NoError(t, err)
-	accountJWK.KeyID = base64.RawURLEncoding.EncodeToString(rawKid)
-
-	at, dpop, err := parseAndVerifyWireAccessToken(wireVerifyParams{
-		token:     token,
-		tokenKey:  pk,
-		dpopKey:   accountJWK.Public(),
-		dpopKeyID: accountJWK.KeyID,
-		issuer:    issuer,
-		wireID:    wireID,
-		chToken:   ch.Token,
-		t:         issuedAt.Add(1 * time.Minute), // set validation time to be one minute after issuance
+	proof := sign(t, accountPrivate, (&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"), map[string]any{
+		"iat":    now.Add(-time.Minute).Unix(),
+		"exp":    now.Add(5 * time.Minute).Unix(),
+		"sub":    params.wireID.ClientID,
+		"aud":    params.audience,
+		"jti":    "proof-id",
+		"chal":   params.chToken,
+		"handle": params.wireID.Handle,
+		"name":   params.wireID.Name,
+		"htm":    "POST",
+		"htu":    params.issuer,
+		"nonce":  "proof-nonce",
+		"team":   "wire",
 	})
-
-	if assert.NoError(t, err) {
-		// token assertions
-		assert.Equal(t, "42c46d4c-e510-4175-9fb5-d055e125a49d", at.ID)
-		assert.Equal(t, "http://wire.com:19983/clients/7a41cf5b79683410/access-token", at.Issuer)
-		assert.Equal(t, "wireapp://guVX5xeFS3eTatmXBIyA4A!7a41cf5b79683410@wire.com", at.Subject)
-		assert.Contains(t, at.Audience, "http://wire.com:19983/clients/7a41cf5b79683410/access-token")
-		assert.Equal(t, "bXUGNpUfcRx3EhB34xP3y62aQZoGZS6j", at.Challenge)
-		assert.Equal(t, "wireapp://guVX5xeFS3eTatmXBIyA4A!7a41cf5b79683410@wire.com", at.ClientID)
-		assert.Equal(t, 5, at.APIVersion)
-		assert.Equal(t, "wire_client_id", at.Scope)
-		if assert.NotNil(t, at.Cnf) {
-			assert.Equal(t, "oMWfNDJQsI5cPlXN5UoBNncKtc4f2dq2vwCjjXsqw7Q", at.Cnf.Kid)
-		}
-
-		// dpop proof assertions
-		dt := *dpop
-		assert.Equal(t, "bXUGNpUfcRx3EhB34xP3y62aQZoGZS6j", dt["chal"].(string))
-		assert.Equal(t, "wireapp://%40alice_wire@wire.com", dt["handle"].(string))
-		assert.Equal(t, "POST", dt["htm"].(string))
-		assert.Equal(t, "http://wire.com:19983/clients/7a41cf5b79683410/access-token", dt["htu"].(string))
-		assert.Equal(t, "5e6684cb-6b48-468d-b091-ff04bed6ec2e", dt["jti"].(string))
-		assert.Equal(t, "UEJyR2dqOEhzZFJEYWJBaTkyODNEYTE2aEs0dHIxcEc", dt["nonce"].(string))
-		assert.Equal(t, "wireapp://guVX5xeFS3eTatmXBIyA4A!7a41cf5b79683410@wire.com", dt["sub"].(string))
-		assert.Equal(t, "wire", dt["team"].(string))
+	issue := func(t *testing.T, nestedProof string) string {
+		t.Helper()
+		return sign(t, issuerPrivate, (&jose.SignerOptions{EmbedJWK: true}).WithType("at+jwt"), map[string]any{
+			"iat":         now.Add(-time.Minute).Unix(),
+			"exp":         now.Add(5 * time.Minute).Unix(),
+			"iss":         params.issuer,
+			"sub":         params.wireID.ClientID,
+			"aud":         params.audience,
+			"jti":         "access-id",
+			"chal":        params.chToken,
+			"client_id":   params.wireID.ClientID,
+			"api_version": 5,
+			"scope":       "wire_client_id",
+			"cnf":         map[string]string{"kid": account.KeyID},
+			"nonce":       "proof-nonce",
+			"proof":       nestedProof,
+		})
 	}
+	params.token = issue(t, proof)
+	at, dpop, err := parseAndVerifyWireAccessToken(params)
+	require.NoError(t, err)
+	require.NotNil(t, at)
+	require.NotNil(t, dpop)
+	assert.Equal(t, "access-id", at.ID)
+	assert.Equal(t, params.issuer, at.Issuer)
+	assert.Equal(t, params.wireID.ClientID, at.Subject)
+	assert.Contains(t, at.Audience, params.audience)
+	assert.Equal(t, params.chToken, at.Challenge)
+	assert.Equal(t, params.wireID.ClientID, at.ClientID)
+	assert.Equal(t, 5, at.APIVersion)
+	assert.Equal(t, "wire_client_id", at.Scope)
+	assert.Equal(t, account.KeyID, at.Cnf.Kid)
+	assert.Equal(t, params.chToken, (*dpop)["chal"])
+	assert.Equal(t, params.wireID.Handle, (*dpop)["handle"])
+	assert.Equal(t, params.wireID.Name, (*dpop)["name"])
+	assert.Equal(t, "POST", (*dpop)["htm"])
+	assert.Equal(t, params.issuer, (*dpop)["htu"])
+	assert.Equal(t, "proof-id", (*dpop)["jti"])
+	assert.Equal(t, "proof-nonce", (*dpop)["nonce"])
+	assert.Equal(t, params.wireID.ClientID, (*dpop)["sub"])
+	assert.Equal(t, "wire", (*dpop)["team"])
+
+	corruptSignature := func(t *testing.T, compact string) string {
+		t.Helper()
+		parts := strings.Split(compact, ".")
+		require.Len(t, parts, 3)
+		signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+		require.NoError(t, err)
+		require.Len(t, signature, ed25519.SignatureSize)
+		signature[0] ^= 1
+		parts[2] = base64.RawURLEncoding.EncodeToString(signature)
+		return strings.Join(parts, ".")
+	}
+	reject := func(t *testing.T, invalid wireVerifyParams, reason string) {
+		t.Helper()
+		access, claims, err := parseAndVerifyWireAccessToken(invalid)
+		require.ErrorContains(t, err, reason)
+		if access != nil || claims != nil {
+			t.Fatal("rejected Wire verification returned claims")
+		}
+	}
+	t.Run("issuer-signature", func(t *testing.T) {
+		invalid := params
+		invalid.token = corruptSignature(t, params.token)
+		reject(t, invalid, "failed validating Wire DPoP token claims")
+	})
+	t.Run("account-signature", func(t *testing.T) {
+		// Re-sign the outer token so only the proof signature is invalid.
+		invalid := params
+		invalid.token = issue(t, corruptSignature(t, proof))
+		reject(t, invalid, "failed validating Wire DPoP token claims")
+	})
+	t.Run("different-challenge", func(t *testing.T) {
+		invalid := params
+		invalid.chToken = "other-challenge"
+		reject(t, invalid, "invalid Wire DPoP challenge")
+	})
+	t.Run("different-audience", func(t *testing.T) {
+		invalid := params
+		invalid.audience += "/other"
+		reject(t, invalid, "failed validation:")
+	})
+	t.Run("expired", func(t *testing.T) {
+		invalid := params
+		invalid.t = now.Add(7 * time.Minute)
+		reject(t, invalid, "failed validation:")
+	})
 }
 
 func Test_validateWireOIDCClaims(t *testing.T) {

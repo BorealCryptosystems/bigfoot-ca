@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
 func testClassicDER(t *testing.T) ([]byte, []byte) {
@@ -102,9 +100,6 @@ func TestX509VariantClassicAndRefusals(t *testing.T) {
 }
 
 func TestX509VariantCompositeAndRefusals(t *testing.T) {
-	if !mldsa.Supported {
-		t.Skip("composite requires Go 1.27")
-	}
 	limits := composite.DERLimits{
 		MaxBytes:    1 << 20,
 		MaxDepth:    32,
@@ -152,6 +147,9 @@ func TestX509VariantCompositeAndRefusals(t *testing.T) {
 			if _, err := ParseCompositeCertificate(classicDER, profile, limits); !errors.Is(err, ErrX509Variant) {
 				t.Fatalf("classic certificate admitted as composite: %v", err)
 			}
+			restricted := limits
+			restricted.MaxBytes = len(certificateDER) - 1
+			requireCompositeDERRefusal(t, certificateDER, profile, restricted)
 
 			requestDER, err := composite.CreateCertificateRequest(&x509.CertificateRequest{
 				Subject: pkix.Name{CommonName: "composite.example.invalid"},
@@ -176,6 +174,9 @@ func TestX509VariantCompositeAndRefusals(t *testing.T) {
 			if profile == wrongProfile {
 				wrongProfile = composite.MLDSA65P256
 			}
+			if _, err := ParseCompositeCertificate(certificateDER, wrongProfile, limits); !errors.Is(err, ErrX509Variant) {
+				t.Fatalf("wrong certificate profile admitted: %v", err)
+			}
 			if _, err := ParseCompositeRequest(requestDER, wrongProfile, limits); !errors.Is(err, ErrX509Variant) {
 				t.Fatalf("wrong CSR profile admitted: %v", err)
 			}
@@ -188,17 +189,24 @@ func TestX509VariantCompositeAndRefusals(t *testing.T) {
 	}
 }
 
-func TestX509VariantCompositeToolchainRefusal(t *testing.T) {
-	if mldsa.Supported {
-		t.Skip("Go 1.27 supports composite parsing")
+func TestX509VariantCompositeMalformedDERRefusal(t *testing.T) {
+	limits := composite.DERLimits{
+		MaxBytes:    1024,
+		MaxDepth:    8,
+		MaxElements: 32,
 	}
-	_, err := ParseCompositeCertificate(nil, composite.MLDSA44Ed25519, composite.DERLimits{
-		MaxBytes: 1024, MaxDepth: 8, MaxElements: 32,
-	})
-	var capabilityError *capability.Error
-	if !errors.Is(err, ErrX509Variant) || !errors.As(err, &capabilityError) ||
-		capabilityError.Code != capability.ToolchainCode {
-		t.Fatalf("composite toolchain refusal: %v", err)
+	requireCompositeDERRefusal(t, nil, composite.MLDSA44Ed25519, limits)
+	requireCompositeDERRefusal(t, []byte{0x30, 0x02, 0x01}, composite.MLDSA44Ed25519, limits)
+}
+
+func requireCompositeDERRefusal(t *testing.T, der []byte, profile composite.Profile, limits composite.DERLimits) {
+	t.Helper()
+	certificate, err := ParseCompositeCertificate(der, profile, limits)
+	if !errors.Is(err, ErrX509Variant) || !errors.Is(err, composite.ErrDER) {
+		t.Fatalf("expected variant and DER errors, got %v", err)
+	}
+	if certificate.variant != nil || len(certificate.RawDER()) != 0 {
+		t.Fatal("rejected certificate retained a variant or DER")
 	}
 }
 
