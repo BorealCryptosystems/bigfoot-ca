@@ -34,6 +34,13 @@ func New(legacyTraceHeader string) *Handler {
 		legacyTraceHeader = defaultTraceHeader
 	}
 
+	// Never reflect a credential or a protected operation binding into
+	// response headers or logs, or synthesize it when absent.
+	switch http.CanonicalHeaderKey(legacyTraceHeader) {
+	case "Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-Api-Key",
+		"Bigfoot-Operation-Id", "Bigfoot-Provisioner-Id", "Bigfoot-Request-Sha256":
+		legacyTraceHeader = ""
+	}
 	return &Handler{legacyTraceHeader: legacyTraceHeader}
 }
 
@@ -45,13 +52,15 @@ func New(legacyTraceHeader string) *Handler {
 func (h *Handler) Middleware(next http.Handler) http.Handler {
 	fn := func(w http.ResponseWriter, req *http.Request) {
 		requestID := req.Header.Get(requestIDHeader)
-		if requestID == "" {
+		if requestID == "" && h.legacyTraceHeader != "" {
 			requestID = req.Header.Get(h.legacyTraceHeader)
 		}
 
 		if requestID == "" {
 			requestID = newRequestID()
-			req.Header.Set(h.legacyTraceHeader, requestID) // legacy behavior
+			if h.legacyTraceHeader != "" {
+				req.Header.Set(h.legacyTraceHeader, requestID) // legacy behavior
+			}
 		}
 
 		// immediately set the request ID to be reflected in the response

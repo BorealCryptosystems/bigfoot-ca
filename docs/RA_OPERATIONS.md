@@ -98,6 +98,10 @@ REPLACE and REKEY also require `serial` and `previousSHA256` for a previously jo
 
 Use [Scope.Digest](../certificates/ra/contract.go) before building the token. Version 1 prefixes every field with its unsigned 32-bit big-endian byte count. Text is UTF-8. An optional field contains one zero byte if absent, or one byte of value 1 followed by the value. In order, encode `bigfoot-ra-v1`, authority UUID, owner, module, binary operation ID, provisioner, action, profile `classic`, issuer DER hash and optional previous DER hash. For replacement or rekey add the previous serial. Signing then adds the binary CSR hash, optional validity strings and absent template data. Revocation adds the serial, byte 1, decimal reason and binary SHA-256 of the empty reason text. Hash the resulting bytes using SHA-256.
 
+### Trace identifiers
+
+Each dedicated RA request receives a fresh server-generated trace identifier. Use the operation ID and digest for recovery. Keep credentials and business identifiers out of tracing headers, URLs, user agents and referrers. On all HTTP routes the request ID middleware ignores a legacy `logger.traceHeader` pointing to Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or the three Bigfoot operation headers. It neither reads nor populates those fields for tracing. Use a dedicated header for correlation.
+
 ## Interpreting the receipt
 
 Use [Observer.Observe](../certificates/ra/client.go) with the exact origin, pinned root, reader credential, original scope, ID and request. Retain the prior verified receipt and supply it on subsequent reads. If authority defaults enrich the subject, set `ExpectedSubjectDER` from the independently approved subject. Do not copy this value from the response. Check current validity and revocation separately before using a certificate.

@@ -116,6 +116,9 @@ func (j *journal) audit() error {
 func (s *Service) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/1.0/ra/") {
+			// A caller-supplied trace value must never become the identifier
+			// logged and reflected for a durable operation.
+			r.Header.Set("X-Request-Id", randomID())
 			w.Header().Set("Cache-Control", "no-store")
 			if r.RequestURI != r.URL.Path || r.URL.RawPath != "" || r.URL.ForceQuery || r.URL.RawQuery != "" {
 				failure(w, 400)
