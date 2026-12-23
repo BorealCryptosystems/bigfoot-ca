@@ -126,7 +126,7 @@ func TestClassicCAAndCLI(t *testing.T) {
 		}},
 	}
 
-	server := exec.Command(caBin, configFile, "--password-file="+passwordFile)
+	server := exec.Command(caBin, configFile, "--password-file="+passwordFile, "--initialize-local-store")
 	server.Env = env
 	var serverOutput bytes.Buffer
 	server.Stdout = &serverOutput

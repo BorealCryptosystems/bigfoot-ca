@@ -67,7 +67,7 @@ func TestRealCASizeBoundary(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	server := exec.CommandContext(ctx, caBin, configFile, "--password-file="+passwordFile)
+	server := exec.CommandContext(ctx, caBin, configFile, "--password-file="+passwordFile, "--initialize-local-store")
 	server.Env = env
 	var serverOutput bytes.Buffer
 	server.Stdout = &serverOutput
