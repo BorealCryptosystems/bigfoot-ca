@@ -50,6 +50,32 @@ bigfoot-ca ra-init /etc/bigfoot-ca/ca.json
 
 Restart normally. Initialization is a one-way transition. A missing or inconsistent witness, an old writer, a mismatched authority or a configuration omitting RA after activation must fail closed. Preserve the primary store, the independent witness and the configuration together. Use the primary SQL endpoint and a single writer installation. Never start a clone with a copied witness. Reconcile divergent backups offline before restoring write access. A failure during activation requires inspection of both stores. Do not recreate the witness by deleting a file.
 
+## Optional authorization before signing
+
+Omit `raOperations.authorizationWebhook` to keep all decisions local. To require a second decision for ISSUE, REPLACE and REKEY, set this object inside `raOperations`.
+
+```json
+{
+  "authorizationWebhook": {
+    "url": "https://policy.example.org/authorize",
+    "rootDER": "<base64url of the self-signed CA certificate DER, without padding>",
+    "timeoutSeconds": 5
+  }
+}
+```
+
+The fixed URL must include a path and exclude credentials, escapes, query and fragment. Use a dedicated server trust root. The CA checks the server name and chain using only that root over TLS 1.3. Protect the receiver on a restricted network. This channel authenticates the server only. Keep the decision free of external side effects and protect its logs. The timeout covers the full exchange and must be an integer from 1 through 60 seconds.
+
+After reservation and local certificate checks, before signature engagement, the CA sends one HTTPS POST with `Content-Type: application/json`. The eleven strings are `operationID`, `requestSHA256`, `authority`, `owner`, `module`, `provisioner`, `action`, `profile`, `issuerSHA256`, `csrSHA256` and `approvalSHA256`. The last digest binds the local policy and proposed certificate properties. Treat it as opaque. No token, CSR, template, client credential or private key is sent. No proxy, redirection, automatic retry, background call, revocation call or read-time call is used.
+
+Return HTTP 200 with exactly one `Content-Type: application/json`, no content encoding or trailers and a body of at most 1,024 bytes. Echo the two exact request bindings and return a boolean decision.
+
+```json
+{"operationID":"<received ID>","requestSHA256":"<received digest>","allow":true}
+```
+
+Any other response, denial or timeout prevents signature engagement. Observe the operation to learn whether the rejection was durably recorded. A crash during authorization can leave PENDING. A receiver may have processed the request even if the CA saw no reply. REJECTED establishes the absence of the PKI effect only. Never retry the webhook to reconcile an interrupted request.
+
 ## Submitting and observing
 
 Only the API HTTPS listener serves these versioned paths. All calls require a verified client certificate and exactly one of each header below. No URL arguments or redirections are allowed.

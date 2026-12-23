@@ -41,6 +41,8 @@ import (
 const interruptionExit = 93
 
 type interruption struct {
+	Identity  string
+	Hook      *config.RAWebhook
 	Point     string
 	Directory string
 }
@@ -284,7 +286,12 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 		Peer:     Fingerprint(der),
 		Key:      config.RAPublicKey{Type: "OKP", Curve: "Ed25519", ID: "verifier", Algorithm: "EdDSA", X: encoding.EncodeToString(public)},
 	}
+	if cut.Identity != "" {
+		proof.Identity = cut.Identity
+	}
 	cfg := proof.config(t, cut.Directory)
+	cfg.RAOperations.AuthorizationWebhook = cut.Hook
+	require.NoError(t, cfg.Validate())
 	raw, err := db.New(cfg.DB)
 	require.NoError(t, err)
 	store := raw.(*db.DB)
@@ -399,6 +406,13 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 		result, status, err = submit(Request{Action: "REVOKE", Module: "server", Previous: result.Leaf, Serial: result.Serial, Passive: true, Reason: 1})
 	}
 	switch cut.Point {
+	case "hook-allow":
+		require.NoError(t, err)
+		require.Equal(t, 201, status)
+		require.Equal(t, proof.ID, result.ID)
+	case "hook-deny", "hook-timeout", "hook-wrong-root", "hook-wrong-name":
+		require.ErrorIs(t, err, errDenied)
+		require.Nil(t, result)
 	case "closure-race":
 		require.True(t, trace.hit)
 		closeErr := <-closure

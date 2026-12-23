@@ -4,14 +4,17 @@
 package config
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -24,15 +27,54 @@ import (
 // RAOperationsConfig is opt-in and applies only to the dedicated API routes.
 // This JWK is never installed in the ordinary provisioner collection.
 type RAOperationsConfig struct {
-	Origin              string      `json:"origin"`
-	Witness             string      `json:"witness"`
-	Provisioner         string      `json:"provisioner"`
-	Key                 RAPublicKey `json:"key"`
-	MaxOperations       int         `json:"maxOperations"`
-	MaxConcurrent       int         `json:"maxConcurrent"`
-	MaxTokenSeconds     int         `json:"maxTokenSeconds"`
-	MaxClockSkewSeconds int         `json:"maxClockSkewSeconds"`
-	Grants              []RAGrant   `json:"grants"`
+	Origin               string      `json:"origin"`
+	Witness              string      `json:"witness"`
+	Provisioner          string      `json:"provisioner"`
+	Key                  RAPublicKey `json:"key"`
+	MaxOperations        int         `json:"maxOperations"`
+	MaxConcurrent        int         `json:"maxConcurrent"`
+	MaxTokenSeconds      int         `json:"maxTokenSeconds"`
+	MaxClockSkewSeconds  int         `json:"maxClockSkewSeconds"`
+	Grants               []RAGrant   `json:"grants"`
+	AuthorizationWebhook *RAWebhook  `json:"authorizationWebhook,omitempty"`
+}
+
+// RAWebhook is an optional, single-attempt authorization gate. The only
+// trusted server root is the public DER configured here, in base64url.
+type RAWebhook struct {
+	URL            string `json:"url"`
+	Root           string `json:"rootDER"`
+	TimeoutSeconds int    `json:"timeoutSeconds"`
+}
+
+func (w *RAWebhook) TrustRoot() (*x509.Certificate, error) {
+	if w == nil || w.TimeoutSeconds < 1 || w.TimeoutSeconds > 60 || len(w.URL) > 2048 || len(w.Root) > 64<<10 {
+		return nil, errRAConfig
+	}
+	u, e := url.Parse(w.URL)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path == "" || u.RawPath != "" ||
+		path.Clean(u.Path) != u.Path || strings.ContainsAny(w.URL, "%?#\\") || strings.Contains(u.Path, "//") ||
+		w.URL != "https://"+u.Host+u.Path {
+		return nil, errRAConfig
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return nil, errRAConfig
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 || strconv.FormatUint(n, 10) != port {
+			return nil, errRAConfig
+		}
+	}
+	raw, e := base64.RawURLEncoding.Strict().DecodeString(w.Root)
+	if e != nil || base64.RawURLEncoding.EncodeToString(raw) != w.Root {
+		return nil, errRAConfig
+	}
+	root, e := x509.ParseCertificate(raw)
+	if e != nil || !root.IsCA || !root.BasicConstraintsValid || root.CheckSignatureFrom(root) != nil {
+		return nil, errRAConfig
+	}
+	return root, nil
 }
 
 // RAPublicKey accepts public verification coordinates only.
@@ -128,6 +170,11 @@ func (c *Config) ValidateRAOperations() error {
 		r.MaxTokenSeconds < 1 || r.MaxTokenSeconds > 3600 ||
 		r.MaxClockSkewSeconds < 1 || r.MaxClockSkewSeconds > r.MaxTokenSeconds {
 		return errRAConfig
+	}
+	if r.AuthorizationWebhook != nil {
+		if _, e := r.AuthorizationWebhook.TrustRoot(); e != nil {
+			return e
+		}
 	}
 	key, err := r.VerificationKey()
 	if err != nil {

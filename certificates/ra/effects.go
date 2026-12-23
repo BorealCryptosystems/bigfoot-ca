@@ -252,6 +252,12 @@ func (s *Service) submit(ctx context.Context, peer *x509.Certificate, p *authori
 			if begun.ApprovalHash == "" || s.grant(Fingerprint(peer.Raw), req.Module, req.Action) != scope.Owner {
 				return errDenied
 			}
+			if e := s.checkWebhook(ctx, begun); e != nil {
+				return e
+			}
+			if ctx.Err() != nil || s.grant(Fingerprint(peer.Raw), req.Module, req.Action) != scope.Owner {
+				return errDenied
+			}
 			return s.move(&rec, begun, func(tx *database.Tx) error {
 				checkPeer(tx, peer, prev)
 				tx.Cmp(attribution, key, reservation(a.ID))
@@ -441,7 +447,7 @@ func (s *Service) observe(r Receipt) *Publication {
 // configuration, which can contain signing keys or storage credentials.
 func (s *Service) policyDigest(peer *x509.Certificate, req Request) (string, error) {
 	a := s.auth.GetConfig().AuthorityConfig
-	raw, e := json.Marshal([]any{"bigfoot-ra-policy-v1", a.AuthorityID, s.cfg.Provisioner, s.cfg.Key, Fingerprint(peer.Raw), req.Module, req.Action, a.Policy, a.Template, a.Claims, a.Backdate})
+	raw, e := json.Marshal([]any{"bigfoot-ra-policy-v1", a.AuthorityID, s.cfg.Provisioner, s.cfg.Key, s.cfg.AuthorizationWebhook, Fingerprint(peer.Raw), req.Module, req.Action, a.Policy, a.Template, a.Claims, a.Backdate})
 	if e != nil {
 		return "", errUnavailable
 	}

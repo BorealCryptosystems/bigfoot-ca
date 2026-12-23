@@ -21,6 +21,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -166,6 +167,7 @@ func runRA(t *testing.T, backend string) {
 		req.Header.Set(ra.DigestHeader, d)
 		return req
 	}
+	var markers [][]byte
 	post := func(id string, r ra.Request, customize func(map[string]any)) *http.Request {
 		d := digest(id, r)
 		path := ra.SignPath
@@ -192,6 +194,7 @@ func runRA(t *testing.T, backend string) {
 		require.NoError(t, e)
 		req := message("POST", path, id, d, body)
 		req.Header.Set("Content-Type", "application/json")
+		markers = append(markers, []byte(token), []byte(m["jti"].(string)))
 		req.Header.Set("Authorization", "Bearer "+token)
 		return req
 	}
@@ -209,6 +212,9 @@ func runRA(t *testing.T, backend string) {
 		require.Equal(t, "no-store", res.Header.Get("Cache-Control"))
 		require.LessOrEqual(t, len(data), ra.MaxReceipt)
 		require.False(t, bytes.Contains(data, []byte("Bearer ")))
+		for _, marker := range markers {
+			require.False(t, bytes.Contains(data, marker), "credential in response")
+		}
 		var out ra.Receipt
 		if status == 200 || status == 201 || status == 404 {
 			require.NoError(t, json.Unmarshal(data, &out))
@@ -419,7 +425,60 @@ func runRA(t *testing.T, backend string) {
 	require.NoError(t, ca.Stop())
 	ca = nil
 	cfg.CRL.Enabled = false
+	// One rejection, five issued leaves and one revocation exhaust the quota.
+	cfg.RAOperations.MaxOperations = 7
+	cfg.RAOperations.MaxConcurrent = 1
 	start()
+	overflow := randomID()
+	send(write, post(overflow, r, nil), 503)
+	send(read, get(overflow, r), 404)
+	require.Equal(t, issued, send(read, get(id, r), 200))
+	// An HTTP 100 response proves the only handler slot is occupied while
+	// the server is waiting for a body. Release it with a malformed document.
+	func() {
+		gate := make(chan struct{})
+		trace := &httptrace.ClientTrace{Got100Continue: func() { close(gate) }}
+		req := post(overflow, r, nil)
+		input, output := io.Pipe()
+		defer output.Close()
+		req.Body = input
+		req.GetBody = nil
+		req.ContentLength = 2
+		req.Header.Set("Expect", "100-continue")
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+		blocked := client(writer)
+		blocked.Transport.(*http.Transport).ExpectContinueTimeout = 5 * time.Second
+		result := make(chan int, 1)
+		go func() {
+			resp, err := blocked.Do(req)
+			if err != nil {
+				result <- 0
+				return
+			}
+			defer resp.Body.Close()
+			result <- resp.StatusCode
+		}()
+		select {
+		case <-gate:
+		case status := <-result:
+			t.Fatalf("upload ended before continuation (%d)", status)
+		case <-time.After(10 * time.Second):
+			t.Fatal("missing 100 Continue")
+		}
+		send(read, get(id, r), 503)
+		_, err := output.Write([]byte("{}"))
+		require.NoError(t, err)
+		require.Equal(t, 400, <-result)
+	}()
+	send(read, get(overflow, r), 404)
+	rows, e := ca.auth.GetDatabase().(*db.DB).List(authorityRoleTable)
+	require.NoError(t, e)
+	require.NotEmpty(t, rows)
+	for _, row := range rows {
+		for _, marker := range markers {
+			require.False(t, bytes.Contains(row.Key, marker) || bytes.Contains(row.Value, marker), "credential in durable role table")
+		}
+	}
 	require.Equal(t, "DISABLED", send(read, get(vid, rev), 200).CRL.State)
 	require.NoError(t, ca.auth.GetDatabase().(*db.DB).Revoke(&db.RevokedCertificateInfo{Serial: reader.Leaf.SerialNumber.String(), RevokedAt: time.Now()}))
 	send(read, get(id, r), 403)
