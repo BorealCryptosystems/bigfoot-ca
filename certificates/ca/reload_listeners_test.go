@@ -26,7 +26,7 @@ func TestBadgerCompactionStopsOnRunCancellation(t *testing.T) {
 		Type:       "badgerv1",
 		DataSource: filepath.Join(t.TempDir(), "ca.db"),
 	}
-	instance, err := New(cfg, WithQuiet(true))
+	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true))
 	if err != nil {
 		t.Fatal(err)
 	}

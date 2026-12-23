@@ -38,14 +38,17 @@ func EmptyClassicV3(t *testing.T) (string, string) {
 	}
 	if err := acmeStore.InitializeEmptyOrdersV3(context.Background(),
 		acmeNoSQL.OrderV3Limits{}, []byte(roleTable), []byte("authority"),
-		[]byte(`{"version":3,"role":"classic"}`)); err != nil {
+		[]byte(`{"localSchema":"bigfoot-local-1","version":3,"role":"classic","caId":"bWFpbnRlbmFuY2UtdGVzdA=="}`)); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(t.TempDir(), "ca.json")
-	raw, err := json.Marshal(&config.Config{DB: dbConfig})
+	raw, err := json.Marshal(&config.Config{
+		DB:              dbConfig,
+		AuthorityConfig: &config.AuthConfig{AuthorityID: "maintenance-test"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

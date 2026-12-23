@@ -508,7 +508,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 			invalidDB.DataSource = filepath.Join(dir, check.name+".db")
 			invalid.DB = &invalidDB
 			check.change(&invalid)
-			rejected, err := New(&invalid, WithTLSConfig(&tls.Config{
+			rejected, err := New(&invalid, WithLocalStoreInitialization(true), WithTLSConfig(&tls.Config{
 				MinVersion:   tls.VersionTLS13,
 				Certificates: []tls.Certificate{serverIdentity},
 			}))
@@ -544,7 +544,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca, err := New(loaded, WithTLSConfig(&tls.Config{
+	ca, err := New(loaded, WithLocalStoreInitialization(!isSQLAuthorityStore(loaded.DB)), WithTLSConfig(&tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{serverIdentity},
 	}))

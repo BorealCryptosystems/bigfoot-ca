@@ -23,7 +23,8 @@ import (
 func InitializeLocalAdministration(cfg *config.Config, provisioners provisioner.List, subject string) (err error) {
 	if cfg == nil || cfg.DB == nil || cfg.AuthorityConfig == nil ||
 		(cfg.AuthorityConfig.DeploymentType != "" && cfg.AuthorityConfig.DeploymentType != "standalone") ||
-		!cfg.AuthorityConfig.EnableAdmin || cfg.MTC != nil || isSQLAuthorityStore(cfg.DB) ||
+		!cfg.AuthorityConfig.EnableAdmin || cfg.MTC != nil || cfg.RAOperations != nil || cfg.ACMEPoP != nil ||
+		cfg.AuthorityConfig.RevocationOnlyIssuerSHA256 != "" || isSQLAuthorityStore(cfg.DB) ||
 		len(cfg.AuthorityConfig.Provisioners) != 0 || len(cfg.AuthorityConfig.Admins) != 0 {
 		return errors.New("initial administration requires a new local classic authority")
 	}

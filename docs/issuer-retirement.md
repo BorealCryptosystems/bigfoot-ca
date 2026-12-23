@@ -60,12 +60,17 @@ It does not import orders, records or keys from earlier versions.
 
 An existing signed CRL from the pinned issuer and the configured distribution
 point is required for retirement. A missing or mismatched record stops
-activation. The retired authority restricts signing to its startup proof and
+activation. Every published serial, revocation time and reason must match the
+durable store. Startup regenerates the CRL before serving requests and checks
+the new list against all applicable records, including pending revocations.
+The retired authority restricts signing to its startup proof and
 CRLs. It checks the stored target against the original issuer. Reopening the
 same database without the pin cannot restore issuance rights.
 
-Do not start another writer against a stale copy or a new store with the
-outgoing key. A local database cannot independently detect a complete rollback
+Ordinary startup refuses a missing or unmarked local store. A configured
+retirement pin prevents [fresh initialization](local-authority-store.md).
+Never remove the pin or initialize a new store with the outgoing key. A local
+database cannot independently detect a complete rollback
 of itself and its configuration. After a restore, isolate the service until
 the operator reconciles issuer roles, order receipts, revocations, serials and
 the last published CRL number with preserved evidence. An uncertain order

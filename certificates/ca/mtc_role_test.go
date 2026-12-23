@@ -227,7 +227,7 @@ func TestClassicReloadRefusesMTCConfiguration(t *testing.T) {
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	instance, err := New(cfg, WithConfigFile(path))
+	instance, err := New(cfg, WithConfigFile(path), WithLocalStoreInitialization(true))
 	if err != nil {
 		t.Fatal(err)
 	}

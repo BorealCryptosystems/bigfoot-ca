@@ -24,9 +24,11 @@ func TestSQLRoleRejectsEmbeddedStoreMigrationMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Shutdown() })
-	if err := ensureAuthorityRole(store, cfg, &options{}); err != nil {
+	cfg.AuthorityConfig = &config.AuthConfig{AuthorityID: "eab-fixture"}
+	if err := ensureAuthorityRole(store, cfg, &options{initializeLocalStore: true}); err != nil {
 		t.Fatal(err)
 	}
+	cfg.AuthorityConfig = nil
 	cfg.DB.Type = "postgresql"
 	if err := ensureAuthorityRole(store, cfg, &options{}); err == nil ||
 		!strings.Contains(err.Error(), "SQL classic authority ID is absent") {

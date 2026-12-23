@@ -89,6 +89,24 @@ sudo chown bigfoot:bigfoot /etc/bigfoot-ca/config/ca.json
 sudo chmod 0600 /etc/bigfoot-ca/config/ca.json
 stat -c '%U:%G %a %n' /etc/bigfoot-ca/config/ca.json
 sudo systemctl daemon-reload
+```
+
+On 0.4, the static standalone example above requires one explicit bootstrap
+of the empty store. Never use an earlier database or a restored store for
+this operation. Keep the listeners isolated. Run in the foreground as the
+service identity and stop it cleanly after verification. Skip this step if
+`ca init --remote-management` already initialized the local service.
+
+```sh
+sudo -u bigfoot env BIGFOOTPATH=/etc/bigfoot-ca bigfoot-ca \
+  /etc/bigfoot-ca/config/ca.json --password-file=/etc/bigfoot-ca/password.txt \
+  --initialize-local-store
+```
+
+Start the normal unit without any initialization flag. If startup fails,
+follow [local authority recovery](docs/local-authority-store.md).
+
+```sh
 sudo systemctl enable --now bigfoot-ca.service
 systemctl is-active bigfoot-ca.service
 sudo -u bigfoot env BIGFOOTPATH=/etc/bigfoot-ca bigfoot ca health \

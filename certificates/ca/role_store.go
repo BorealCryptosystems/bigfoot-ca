@@ -32,6 +32,8 @@ var authorityEABIndexKey = []byte("eab-account-index-v1")
 var authorityEABIndexComplete = []byte("complete")
 
 type authorityRoleRecord struct {
+	LocalSchema                string `json:"localSchema,omitempty"`
+	LocalIssuerHash            []byte `json:"localIssuerSHA256,omitempty"`
 	KEMSchema                  string `json:"kemSchema,omitempty"`
 	Version                    int    `json:"version"`
 	RAIdentity                 string `json:"raIdentity,omitempty"`
@@ -67,6 +69,14 @@ func configuredAuthorityRole(cfg *config.Config,
 		return authorityRoleRecord{}, err
 	}
 	record := authorityRoleRecord{Version: 2, Role: string(role)}
+	if cfg.DB != nil && !isSQLAuthorityStore(cfg.DB) {
+		record.LocalSchema = "bigfoot-local-1"
+		if !role.isMTC() {
+			if err := bindLocalAuthority(cfg, &record); err != nil {
+				return authorityRoleRecord{}, err
+			}
+		}
+	}
 	if cfg.AuthorityConfig != nil && cfg.AuthorityConfig.ExclusiveSQLAdmin {
 		if role.isMTC() || options.linkedCAToken != "" {
 			return authorityRoleRecord{}, errors.New("exclusive SQL administration requires a standalone classical authority")
@@ -177,6 +187,9 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 	if store == nil || store.DB == nil || cfg == nil || options == nil {
 		return errors.New("authority role store is unavailable")
 	}
+	if err := validateLocalBootstrap(cfg, options); err != nil {
+		return err
+	}
 	want, err := configuredAuthorityRole(cfg, options)
 	if err != nil {
 		return err
@@ -198,13 +211,10 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 		previous, err = store.GetBounded(authorityRoleTable,
 			authorityRoleKey, 4096)
 	} else {
-		previous, err = store.Get(authorityRoleTable, authorityRoleKey)
+		previous, err = store.GetBounded(authorityRoleTable, authorityRoleKey, 4096)
 		if database.IsErrNotFound(err) {
-			if cfg.ACMEPoP != nil && !options.initializeKEMStore {
-				return errors.New("KEM store is not initialized")
-			}
-			if cfg.RAOperations != nil {
-				return errors.New("RA operations require offline initialization")
+			if !options.initializingLocalStore() {
+				return errors.New("local authority store is not initialized; restore the original store before starting")
 			}
 			if checkErr := ensureUnusedLocalAuthorityStore(store); checkErr != nil {
 				return checkErr
@@ -228,8 +238,8 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 		}
 	}
 	if err == nil {
-		if options.initializeKEMStore {
-			return errors.New("KEM store is already initialized")
+		if options.initializingLocalStore() {
+			return errors.New("local authority store is already initialized")
 		}
 		if isSQLAuthorityStore(cfg.DB) && want.Role == string(mtcAuthorityRole) {
 			ids, decodeErr := decodeMTCSQLDomainIDs(previous,

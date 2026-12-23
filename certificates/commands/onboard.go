@@ -155,7 +155,7 @@ func onboardAction(ctx *cli.Context) error {
 	ui.Println("Initialized!")
 	ui.Println("Bigfoot CA is starting. Please return to the onboarding guide in your browser to continue.")
 
-	srv, err := ca.New(caConfig, ca.WithPassword(cfg.password))
+	srv, err := ca.New(caConfig, ca.WithPassword(cfg.password), ca.WithLocalStoreInitialization(caConfig.DB != nil))
 	if err != nil {
 		fatal(err)
 	}

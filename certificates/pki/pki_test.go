@@ -24,6 +24,8 @@ func withDBDataSource(t *testing.T, dataSource string) func(c *authconfig.Config
 		if c == nil || c.DB == nil {
 			require.Fail(t, "withDBDataSource prerequisites not met")
 		}
+		// This configuration-only fixture has no issuer certificate on disk.
+		c.AuthorityConfig.AuthorityID = "test-local-admin"
 		c.DB.DataSource = dataSource
 		return nil
 	}

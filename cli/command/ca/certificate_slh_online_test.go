@@ -202,7 +202,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	if err := cfg.Save(configPath); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := config.LoadConfiguration(configPath)
+	loaded, err := initializeSLHStore(configPath, password)
 	if err != nil {
 		t.Fatal(err)
 	}

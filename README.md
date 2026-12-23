@@ -195,13 +195,15 @@ A client that cannot validate MTC proofs is not an MTC-compatible client. ACME i
 
 ## Getting started
 
-The following example initializes a local ML-DSA-44 CA using matching `bigfoot-ca` and `bigfoot` executables. Check the version and reported capabilities of the 0.3.1 release before choosing this profile. Initialization prompts for the CA settings, provisioner and passwords.
+For a new standalone CA built from the 0.4 source tree, use matching `bigfoot-ca` and `bigfoot` executables and check their capabilities. This example selects static administration and a fresh local ML-DSA-44 authority. The 0.4 storage baseline cannot reuse a 0.3.1 database.
 
 ```sh
 bigfoot capabilities
 bigfoot ca init --x509-profile=ML-DSA-44
-bigfoot-ca "$(bigfoot path)/config/ca.json"
+bigfoot-ca "$(bigfoot path)/config/ca.json" --initialize-local-store
 ```
+
+Omit `--initialize-local-store` on every subsequent start. Never use it to replace lost state. With remote administration enabled at `ca init`, the local database is already initialized. See [local authority storage](docs/local-authority-store.md).
 
 In a separate terminal, using the trust context of that CA:
 

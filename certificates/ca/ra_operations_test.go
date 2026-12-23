@@ -61,7 +61,7 @@ func runRA(t *testing.T, backend string) {
 	require.NoError(t, e)
 	key, e := pemutil.Read(cfg.IntermediateKey, pemutil.WithPassword([]byte(cfg.Password)))
 	require.NoError(t, e)
-	ca, e := New(cfg, WithQuiet(true))
+	ca, e := New(cfg, WithQuiet(true), WithLocalStoreInitialization(backend == "bbolt"))
 	require.NoError(t, e)
 	t.Cleanup(func() {
 		if ca != nil {

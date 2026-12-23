@@ -590,7 +590,7 @@ func TestCARenew(t *testing.T) {
 		Type:       "bbolt",
 		DataSource: filepath.Join(t.TempDir(), "renew.db"),
 	}
-	ca, err := New(config)
+	ca, err := New(config, WithLocalStoreInitialization(true))
 	assert.FatalError(t, err)
 	t.Cleanup(func() {
 		if err := ca.Stop(); err != nil {

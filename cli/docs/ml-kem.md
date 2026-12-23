@@ -59,7 +59,7 @@ supported by the server and clients.
 
 For bbolt or Badger, start once with
 `bigfoot-ca ca.json --initialize-kem-store` on an empty, reserved database.
-Use the normal key password options. Subsequent starts must omit the flag.
+Use the normal key password options. The generic [local store initializer](../../docs/local-authority-store.md) can also initialize PoP. Select only one flag. Subsequent starts must omit the flag.
 For PostgreSQL and MySQL use the [offline SQL initializer](../../certificates/SQL.md)
 with the same configuration. The role, quota index and schema identifier
 `bigfoot-kem-1` are published in one transaction. A missing, foreign or

@@ -54,7 +54,7 @@ func startCABootstrapServer(t *testing.T) *httptest.Server {
 	srv := httptest.NewUnstartedServer(nil)
 	config.Address = srv.Listener.Addr().String()
 	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
-	ca, err := New(config)
+	ca, err := New(config, WithLocalStoreInitialization(true))
 	if err != nil {
 		panic(err)
 	}
@@ -81,7 +81,7 @@ func startCAServer(t *testing.T, configFile string) (*CA, string, error) {
 	config.Address = listener.Addr().String()
 	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
 	caURL := "https://" + listener.Addr().String()
-	ca, err := New(config)
+	ca, err := New(config, WithLocalStoreInitialization(true))
 	if err != nil {
 		return nil, "", err
 	}
@@ -412,6 +412,7 @@ func TestBootstrapClientServerRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config.AuthorityConfig.AuthorityID = "rotation-fixture"
 	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
 
 	// Get local address
@@ -420,7 +421,7 @@ func TestBootstrapClientServerRotation(t *testing.T) {
 	caURL := "https://" + listener.Addr().String()
 
 	// Start CA server
-	ca, err := New(config)
+	ca, err := New(config, WithLocalStoreInitialization(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -628,6 +629,8 @@ func doReload(ca *CA) error {
 		return errors.Wrap(err, "error reloading ca")
 	}
 
+	config.DB = ca.config.DB
+	config.AuthorityConfig.AuthorityID = ca.config.AuthorityConfig.AuthorityID
 	newCA, err := New(config,
 		WithPassword(ca.opts.password),
 		WithConfigFile(ca.opts.configFile),

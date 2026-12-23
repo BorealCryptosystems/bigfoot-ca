@@ -9,8 +9,26 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	stepca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/urfave/cli"
 )
+
+// The CLI reopens this store offline after the HTTP authority shuts down.
+func initializeSLHStore(path string, password []byte) (*config.Config, error) {
+	cfg, err := config.LoadConfiguration(path)
+	if err != nil {
+		return nil, err
+	}
+	service, err := stepca.New(cfg, stepca.WithPassword(password), stepca.WithLocalStoreInitialization(true))
+	if err != nil {
+		return nil, err
+	}
+	if err := service.Stop(); err != nil {
+		return nil, err
+	}
+	return config.LoadConfiguration(path)
+}
 
 func TestIssueSLHCertificateOnline(t *testing.T) {
 	if folder := os.Getenv("BIGFOOT_TEST_SLH_OFFLINE_CHILD"); folder != "" {

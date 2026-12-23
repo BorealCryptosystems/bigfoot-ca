@@ -37,7 +37,7 @@ func TestCAHTTPSRouteSurfaces(t *testing.T) {
 				cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners,
 					&provisioner.ACME{Name: "acme-test", Type: "ACME"})
 			}
-			instance, err := New(cfg, WithQuiet(true))
+			instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(test.withDB))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +81,7 @@ func TestStrictClientAuthOnBothListeners(t *testing.T) {
 	}
 	cfg.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "ca.db")}
 	cfg.RequireClientCertificate = true
-	instance, err := New(cfg, WithQuiet(true))
+	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true))
 	if err != nil {
 		t.Fatal(err)
 	}

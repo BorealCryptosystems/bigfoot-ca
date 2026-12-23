@@ -164,7 +164,7 @@ func TestHealthWithStrictClientAuthentication(t *testing.T) {
 	roleStore, err := db.OpenForRole(config.DB)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, roleStore.Shutdown()) })
-	server, err := stepca.New(config, stepca.WithDatabase(roleStore))
+	server, err := stepca.New(config, stepca.WithDatabase(roleStore), stepca.WithLocalStoreInitialization(true))
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() { done <- server.Run() }()

@@ -10,7 +10,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -50,6 +49,8 @@ import (
 )
 
 type options struct {
+	initializeLocalStore bool
+
 	initializeKEMStore bool
 	configFile         string
 	linkedCAToken      string
@@ -319,8 +320,8 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			}
 		}
 	}
-	if ca.opts.initializeKEMStore && (cfg.ACMEPoP == nil || cfg.DB == nil || isSQLAuthorityStore(cfg.DB) || role.isMTC() || cfg.RAOperations != nil) {
-		return nil, errors.New("KEM initialization requires a new local ACME PoP authority")
+	if err := validateLocalBootstrap(cfg, ca.opts); err != nil {
+		return nil, err
 	}
 	if cfg.ACMEPoP != nil {
 		if cfg.DB == nil {
@@ -329,16 +330,14 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		if _, err := configuredAuthorityRole(cfg, ca.opts); err != nil {
 			return nil, err
 		}
-		if !ca.opts.initializeKEMStore && ca.opts.database == nil && !isSQLAuthorityStore(cfg.DB) {
-			if _, err := os.Stat(cfg.DB.DataSource); err != nil {
-				return nil, errors.New("KEM store is absent or inaccessible")
-			}
-		}
+	}
+	if _, persistent := ca.opts.database.(*db.DB); persistent && cfg.DB == nil {
+		return nil, errors.New("a persistent store requires its authority database configuration")
 	}
 	if cfg.DB != nil {
 		if ca.opts.database == nil {
 			var err error
-			openedRoleDB, err = db.OpenForRole(cfg.DB)
+			openedRoleDB, err = openRoleStore(cfg.DB, ca.opts.initializingLocalStore())
 			if err != nil {
 				return nil, err
 			}
@@ -346,9 +345,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		}
 		roleDB, ok := ca.opts.database.(*db.DB)
 		if !ok {
-			if cfg.ACMEPoP != nil || isSQLAuthorityStore(cfg.DB) || role.isMTC() {
-				return nil, errors.New("authority role requires a qualified persistent store")
-			}
+			return nil, errors.New("authority role requires a qualified persistent store")
 		} else {
 			if isSQLAuthorityStore(cfg.DB) && !roleDB.SQLSchemaValidationOnly() {
 				return nil, errors.New("SQL CA service requires a schema validation-only connection")

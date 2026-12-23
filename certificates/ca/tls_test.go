@@ -78,7 +78,7 @@ func startCATestServer(t *testing.T) *httptest.Server {
 	config, err := authority.LoadConfiguration("testdata/ca.json")
 	require.NoError(t, err)
 	config.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "authority.db")}
-	ca, err := New(config)
+	ca, err := New(config, WithLocalStoreInitialization(true))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ca.Stop() })
 	// Use a httptest.Server instead

@@ -43,7 +43,9 @@ mirror process, load a private key or expose an HTTP route. They run a
 reconciliation step before returning.
 The caller must stop the checkpoint and landmark loops before `Runtime.Close`.
 
-For an embedded MTC CA, configure `db` and `mtc.viewStore` with the same
+For an embedded MTC CA, use [explicit local initialization](../../docs/local-authority-store.md)
+with `--initialize-local-store` once on new, reserved stores. Remove the flag
+for all subsequent starts. Configure `db` and `mtc.viewStore` with the same
 driver (`bbolt`, `badger`/`badgerv1`, or `badgerv2`) and distinct local
 targets. Leave `mtc.journalPath` and `mtc.viewPath` empty: the journal lives
 in the authority database. If `mtc.lifecycle` is enabled, configure its

@@ -32,8 +32,10 @@ var AppCommand = cli.Command{
 	Action: appAction,
 	UsageText: `**bigfoot-ca** <config> [**--password-file**=<file>]
 [**--ssh-host-password-file**=<file>] [**--ssh-user-password-file**=<file>]
-[**--issuer-password-file**=<file>] [**--pidfile**=<file>] [**--resolver**=<addr>]`,
+[**--issuer-password-file**=<file>] [**--pidfile**=<file>] [**--resolver**=<addr>]
+[**--initialize-local-store** | **--initialize-kem-store**]`,
 	Flags: []cli.Flag{
+		cli.BoolFlag{Name: "initialize-local-store", Usage: "Initialize a reserved empty local authority store once before serving. Omit on every restart and recovery."},
 		cli.BoolFlag{Name: "initialize-kem-store", Usage: "Initialize a new empty local PoP store once before serving. Refuse an existing store."},
 		cli.StringFlag{
 			Name: "password-file",
@@ -270,6 +272,7 @@ then start 'bigfoot-ca' using the '--token' flag.
 	}
 
 	srv, err := ca.New(cfg,
+		ca.WithLocalStoreInitialization(ctx.Bool("initialize-local-store")),
 		ca.WithKEMStoreInitialization(ctx.Bool("initialize-kem-store")),
 		ca.WithConfigFile(configFile),
 		ca.WithPassword(password),

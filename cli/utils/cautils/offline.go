@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 
@@ -67,7 +68,7 @@ func NewOfflineCA(ctx *cli.Context, configFile string) (*OfflineCA, error) {
 		cfg.Password = string(pass)
 	}
 
-	auth, err := authority.New(&cfg)
+	auth, err := ca.NewOfflineAuthority(&cfg)
 	if err != nil {
 		return nil, err
 	}

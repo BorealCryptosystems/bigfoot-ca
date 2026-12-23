@@ -72,6 +72,7 @@ func TestMTCLeaseIdentityBindsCurrentRole(t *testing.T) {
 
 func TestNewLocalAuthorityRole(t *testing.T) {
 	configuration := &config.Config{
+		AuthorityConfig: &config.AuthConfig{AuthorityID: "test-authority"},
 		DB: &db.Config{
 			Type:       "bbolt",
 			DataSource: filepath.Join(t.TempDir(), "authority.db"),
@@ -82,7 +83,7 @@ func TestNewLocalAuthorityRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Shutdown() })
-	if err := ensureAuthorityRole(store, configuration, &options{}); err != nil {
+	if err := ensureAuthorityRole(store, configuration, &options{initializeLocalStore: true}); err != nil {
 		t.Fatal(err)
 	}
 	value, err := store.Get(authorityRoleTable, authorityRoleKey)
@@ -117,7 +118,7 @@ func TestLegacyRoleRefusesNewRuntimeForBothRoles(t *testing.T) {
 			if role == "mtc" {
 				cfg = configuredMTCRoleTestConfig(t)
 			} else {
-				cfg = &config.Config{}
+				cfg = &config.Config{AuthorityConfig: &config.AuthConfig{AuthorityID: "legacy-test"}}
 			}
 			cfg.DB = &db.Config{Type: "bbolt",
 				DataSource: filepath.Join(t.TempDir(), "authority.db")}
@@ -150,6 +151,7 @@ func TestLegacyRoleRefusesNewRuntimeForBothRoles(t *testing.T) {
 
 func TestUnmarkedOccupiedLocalAuthorityRefused(t *testing.T) {
 	configuration := &config.Config{
+		AuthorityConfig: &config.AuthConfig{AuthorityID: "test-authority"},
 		DB: &db.Config{
 			Type:       "bbolt",
 			DataSource: filepath.Join(t.TempDir(), "authority.db"),
@@ -167,7 +169,7 @@ func TestUnmarkedOccupiedLocalAuthorityRefused(t *testing.T) {
 	if err := store.Set(table, []byte("occupied"), []byte("data")); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureAuthorityRole(store, configuration, &options{}); err == nil ||
+	if err := ensureAuthorityRole(store, configuration, &options{initializeLocalStore: true}); err == nil ||
 		!strings.Contains(err.Error(), "local store contains unexpected data or tables") {
 		t.Fatalf("occupied unmarked authority accepted: %v", err)
 	}
