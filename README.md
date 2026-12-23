@@ -15,23 +15,23 @@ Bigfoot subtree.
 
 ## Project status and maturity
 
-Bigfoot CA is a full-featured certificate authority, not a research prototype. Its initial release builds on the functional foundation inherited from Smallstep while introducing new post-quantum capabilities.
+Bigfoot CA 0.4.0 is released for Linux amd64. This version establishes a new storage and client compatibility baseline. Start with a [fresh authority](INSTALL.md#storage-and-client-compatibility).
 
 Maturity is assessed individually for each capability. Published standards, emerging specifications and project-specific protocol extensions are explicitly distinguished. A published standard does not, by itself, establish the production readiness of its implementation. Similarly, inherited functionality remains subject to regression testing in Bigfoot CA.
 
-Features based on Internet-Drafts or otherwise identified as experimental are intended for evaluation, interoperability testing and non-production use. Their specification revisions, known deviations, operational restrictions and qualification status are documented. The initial release makes no blanket claim of production readiness or independent security certification.
+Features based on Internet-Drafts or otherwise identified as experimental are intended for evaluation, interoperability testing and non-production use. Their specification revisions, known deviations, operational restrictions and qualification status are documented. This release makes no blanket claim of production readiness or independent security certification.
 
 The [capability matrix](CAPABILITIES.md) is the authoritative reference for the capabilities actually available in each build, including supported operations, protocols, key providers, qualification status and reasons for refusal.
 
-## Planned version 1.0 capabilities
+## Bigfoot CA 0.4.0 capabilities
 
-The following table describes the intended functional scope of version 1.0. Actual availability and qualification are determined by the capability matrix for the released binaries.
+Check the capability matrix for the exact binary, provider and operation.
 
 | Domain | Profiles | Scope |
 | --- | --- | --- |
 | Classical X.509 | RSA, ECDSA and Ed25519, according to configuration | Conventional certificate issuance and lifecycle management retained for classical clients. |
 | ML-DSA X.509 | ML-DSA-44, ML-DSA-65, ML-DSA-87 | Fully post-quantum root and intermediate CAs, end-entity certificates, CSRs, CRLs and local CA lifecycle operations. |
-| Composite X.509 | 18 [RFC 10073](https://www.rfc-editor.org/info/rfc10073) profiles | Both signatures are required. See [issuer and subject policies](docs/COMPOSITE_SIGNATURES.md) and the software build requirements. |
+| Composite X.509 | 18 [RFC 10073](https://www.rfc-editor.org/info/rfc10073) profiles | Both signatures are required. See [signing CAs](docs/composite-signing-ca.md) and [subject policies](docs/signature-subjects.md) and the software build requirements. |
 | SLH-DSA in X.509 | 12 pure SLH-DSA and 12 HashSLH-DSA (pre-hash) profiles | Bigfoot uses the [RFC 9909](https://www.rfc-editor.org/info/rfc9909) algorithm identifiers for certificates, CSRs and CRLs. |
 | Post-quantum signatures in TLS 1.3 | 3 ML-DSA schemes and 12 pure SLH-DSA schemes | [API and ACME listeners](#tls-13). SLH-DSA in TLS is experimental. HashSLH-DSA is excluded. |
 | KEM certificates | Three [RFC 9935](https://www.rfc-editor.org/info/rfc9935) ML-KEM profiles and [12 composite KEM profiles](docs/composite-profiles.md) | Experimental ACME PoP-01 enrollment. The subject and issuer profiles are selected independently. |
@@ -94,7 +94,7 @@ Bigfoot CA extends JOSE and the authentication mechanisms used by its CA workflo
 | --- | --- |
 | ML-DSA JWK, JWS and JWT | Key generation, parsing, signing and verification using ML-DSA-44, ML-DSA-65 and ML-DSA-87 under RFC 9964. ML-DSA JWKs use the `AKP` key type. |
 | ACME accounts | Classical ES256 or ML-DSA account signatures. The account algorithm is independent of the CSR and issuer algorithms. Account key rotation uses `keyChange` on qualified stores. |
-| Composite X.509 proofs | JWS signed with the previous composite key to authorize `renew` and `rekey`, bound to the certificate, operation and, for rekeying, the new CSR. The JOSE algorithm identifiers used by this workflow are private to Bigfoot CA. |
+| Composite X.509 proofs | JWS signed with the previous composite key to authorize `renew` and `rekey`, bound to the certificate, operation and, for rekeying, the new CSR. Five [proof identifiers](docs/composite-signing-ca.md) follow the JOSE composite signatures draft. The other thirteen are private to Bigfoot CA. |
 | SLH-DSA proofs | Versioned application-layer proofs for compatible X.509 and administrative operations, binding the signature, certificate chain, CA identity, provisioner, route and request. Each [SLH-DSA profile](cli/docs/slh-dsa.md) has a corresponding JWS proof identifier. Bigfoot defines 22 of these identifiers privately. |
 | Composite SSHPOP | Private JWS proof bound to the SSH certificate and both components of its subject key. |
 
@@ -129,13 +129,15 @@ controls. These paths require the relevant provisioner, storage and policy
 configuration; their presence in source does not qualify every database or
 external client.
 
-For SLH-DSA issuance through ACME, the local encrypted subject key and
-the issuer must use the same [X.509 profile](#slh-dsa-parameter-sets),
-including the signing mode. The ACME account uses a separate ES256 or
-ML-DSA key. See the [ACME account and order model](certificates/ACME_ACCOUNT_ORDERS.md)
-and [capability matrix](CAPABILITIES.md) for storage and lifecycle limits.
+For SLH-DSA through ACME, the default policy requires the exact SLH-DSA
+issuer profile, including the signing mode. A provisioner's
+`signaturePolicy.allowedProfiles` replaces the defaults and can authorize
+[different subject profiles](docs/signature-subjects.md). Use a separate
+ES256 or ML-DSA account key. See [account and order storage](certificates/ACME_ACCOUNT_ORDERS.md).
 
-The 0.4 source targets fresh authorities with a new KEM storage schema. Use the [configuration and recovery guide](cli/docs/ml-kem.md) before enabling enrollment. The two Brainpool profiles in each composite family require the optional OpenSSL 3 software build. No hardware provider is required.
+Use a fresh database and follow the [KEM configuration and recovery guide](cli/docs/ml-kem.md).
+Each composite family has two Brainpool profiles. The Linux amd64 packages
+include support through OpenSSL 3 (`libcrypto.so.3`). No hardware provider is required.
 
 An ML-KEM key cannot sign an ordinary CSR. Consequently, ML-KEM certificate issuance is restricted to the experimental ACME PoP-01 workflow, including its proof-of-possession checks. Other issuance paths reject ML-KEM keys. Bigfoot CA does not claim literal conformance to ACME PoP-01; deviations are documented as part of its qualification.
 
@@ -149,7 +151,7 @@ Compatible OpenSSH clients and servers must support and permit the relevant cert
 
 ### TLS 1.3
 
-Starting with Bigfoot CA 0.3.1, the managed API and ACME listeners enable
+In Bigfoot CA 0.4.0, the managed API and ACME listeners enable
 **15 post-quantum signature schemes** by default alongside classical schemes.
 These are ML-DSA-44, ML-DSA-65, ML-DSA-87 and the 12 pure SLH-DSA schemes.
 SLH-DSA in TLS is experimental. The CLI's standard HTTPS client cannot
@@ -160,7 +162,7 @@ determine which handshakes can succeed. Configure key agreement,
 cipher suites, server and client handshake signatures, client certificate
 signatures, client authentication and tickets independently in
 [the listener policy](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings).
-When upgrading from 0.3.0, review the [TLS migration notes](INSTALL.md#upgrading-from-030).
+Review the [listener configuration](INSTALL.md#storage-and-client-compatibility) before enabling client authentication.
 
 For example, a CA can issue composite X.509 certificates while presenting a classical HTTPS service identity. That deployment is not a composite TLS peer. Hybrid TLS support requires successful negotiation of a supported common group and does not imply post-quantum authentication of the TLS endpoint.
 
@@ -175,7 +177,7 @@ configured and checked. See the [HTTPS client authentication guide](certificates
 
 ## Merkle Tree Certificates (experimental)
 
-MTCs are part of the initial release scope of Bigfoot CA. They introduce a distinct trust architecture in which certificate issuance relies on a Merkle log and authenticated proofs rather than exclusively on direct X.509 signatures for individual certificates.
+MTCs are experimental in Bigfoot CA 0.4.0. They introduce a distinct trust architecture in which certificate issuance relies on a Merkle log and authenticated proofs rather than exclusively on direct X.509 signatures for individual certificates.
 
 The MTC implementation follows the pinned MTC-09 Internet-Draft. It includes
 standalone and landmark-relative certificate paths, a SHA-256 Merkle engine,
@@ -195,7 +197,7 @@ A client that cannot validate MTC proofs is not an MTC-compatible client. ACME i
 
 ## Getting started
 
-For a new standalone CA built from the 0.4 source tree, use matching `bigfoot-ca` and `bigfoot` executables and check their capabilities. This example selects static administration and a fresh local ML-DSA-44 authority. The 0.4 storage baseline cannot reuse a 0.3.1 database.
+For a new standalone CA on Bigfoot CA 0.4.0, use matching `bigfoot-ca` and `bigfoot` executables and check their capabilities. This example selects static administration and a fresh local ML-DSA-44 authority. The 0.4.0 storage baseline cannot reuse a 0.3.1 database.
 
 ```sh
 bigfoot capabilities
@@ -227,9 +229,9 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 ## Installation and building
 
-The 0.3.1 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
+The 0.4.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
-The initial package target is Linux amd64. The release-specific qualification
+The package target is Linux amd64. The release-specific qualification
 record and signed manifest identify which artifacts have been admitted.
 Windows builds remain part of compatibility testing. The Linux server package
 creates a dedicated non-login identity and private directories, and installs

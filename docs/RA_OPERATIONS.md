@@ -2,7 +2,7 @@
 
 # Observing X.509 operations from a registration authority
 
-This opt-in API is under qualification. It is absent from 0.3.1. A registration authority (RA) submits one decision, then reads its outcome even if it never received the response. The RA must persist a unique association between its business decision and a random operation ID **before** sending. Mark the decision submitted before entering the transport. Disable redirects, automatic retries and proxy replay. Never submit a second POST or assign a new ID to an uncertain decision.
+Bigfoot CA 0.4.0 includes this opt-in API. A registration authority (RA) submits one decision, then reads its outcome even if it never received the response. The RA must persist a unique association between its business decision and a random operation ID **before** sending. Mark the decision submitted before entering the transport. Disable redirects, automatic retries and proxy replay. Never submit a second POST or assign a new ID to an uncertain decision.
 
 ## Preparing a stopped authority
 
@@ -47,7 +47,7 @@ The listener must verify presented client certificates. Optional client authenti
 Run once with the service stopped and the same OS identity and working directory as the service. Supply an absolute, owner-only configuration path. The existing classic role and a new witness are required.
 
 ```sh
-bigfoot-ca ra-init /etc/bigfoot-ca/ca.json
+bigfoot-ca ra-init /etc/bigfoot-ca/config/ca.json
 ```
 
 Restart normally. Initialization is a one-way transition. A missing or inconsistent witness, an old writer, a mismatched authority or a configuration omitting RA after activation must fail closed. Preserve the primary store, the independent witness and the configuration together. Use the primary SQL endpoint and a single writer installation. Never start a clone with a copied witness. Reconcile divergent backups offline before restoring write access. A failure during activation requires inspection of both stores. Do not recreate the witness by deleting a file.
@@ -119,7 +119,8 @@ PENDING is unresolved. An interruption after signature engagement can leave it u
 With writers stopped, the authorized operator can permanently close an unengaged first-revision reservation using the exact original owner and request digest.
 
 ```sh
-bigfoot-ca ra-close /etc/bigfoot-ca/ca.json <operation-id> <owner> <request-sha256>
+bigfoot-ca ra-close /etc/bigfoot-ca/config/ca.json \
+  "${OPERATION_ID:?}" "${OPERATION_OWNER:?}" "${REQUEST_SHA256:?}"
 ```
 
 An engaged or terminal record cannot be closed by this command. Confirm the result by authenticated observation after restart. Do not log bearer tokens, private keys, request bodies or client credentials in intermediaries. The witness contains only continuity and binding data. The primary contains public certificates and attribution, so restrict access and backups accordingly.

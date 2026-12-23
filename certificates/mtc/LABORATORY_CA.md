@@ -144,7 +144,9 @@ The `lifecycle` block requires an encrypted PKCS#8 `clientKey` and matching
 `clientCert` explicitly present in `distribution.readerCerts`. The client
 trusts the distribution server through `transportRoot`. Set `stateStore`
 and `anchorStore` to two distinct targets of the authority's `nosql` driver;
-leave `statePath` and `anchorPath` empty. Local stores are initialized only
+leave `statePath` and `anchorPath` empty. For an embedded MTC authority,
+follow the [first-start procedure](README.md) with `--initialize-local-store`
+once on new reserved stores. Local lifecycle stores are initialized only
 when both are empty and contain no other tables; an asymmetric or occupied
 pair is refused. For PostgreSQL or MySQL, prepare the two trust tables
 offline with `bigfoot-sql-init --store lifecycle-state` and `--store

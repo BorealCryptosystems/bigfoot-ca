@@ -160,12 +160,12 @@ qualified here. The refusal message for a classical certificate can report a
 serial mismatch even when the serial is correct. Plan a separately qualified
 revocation procedure before changing profiles.
 Go 1.27.5 is the minimum supported toolchain. Other KMS and CAS
-providers are not qualified for ML-DSA issuance. The exact RFC 10073 profile
-names `id-MLDSA44-Ed25519-SHA512`, `id-MLDSA65-ECDSA-P256-SHA512`, and
-`id-MLDSA87-ECDSA-P384-SHA512` select the local composite X.509 CA path
-under Go 1.27. Its issuer is one encrypted composite PKCS#8 key bound to
-the configured issuer certificate and root. The loader checks the issuer
-and root validity periods and CA path length before starting. The HTTPS service uses a
+providers are not qualified here for ML-DSA issuance. All 18 RFC 10073
+profiles are defined for composite X.509 signing. The two Brainpool
+profiles require OpenSSL 3. Use one encrypted composite PKCS#8 file or
+two signers from the same supported KMS instance. Both signatures must
+verify against the configured issuer certificate at startup. The loader
+checks the issuer and root validity periods and CA path length. HTTPS uses a
 separate classical certificate, encrypted key and trust root. The existing
 JWK provisioner, bbolt certificate database and passive revocation database
 support the composite `/sign`, `/renew`, `/rekey`, `/revoke` and CRL paths.
@@ -232,22 +232,21 @@ without an additional expiry grace period or future-issued `iat` allowance.
 The new CSR proves possession of both replacement key components. Clients that
 generate composite renewal tokens must use this format; classical and ML-DSA
 token formats are unchanged. Issued and stored certificates
-retain their composite DER. The capability matrix reports `available`
-only for these local X.509 operations under Go 1.27. Composite `acme.issue`
-is available for a standalone software CA with a configured ACME provisioner,
-an existing challenge, a classical or ML-DSA account, and a composite CSR of
-the configured profile. ACME renewal uses a new order and revocation uses
-the account key. Composite JOSE accounts and revocation by the certificate key
-are unavailable. These rows do not claim external KMS, composite TLS, SSH or
-production qualification.
-For these rows, `softkms` denotes the configured local key mode: the
-composite issuer opens one encrypted PKCS#8 key file. It does not imply
-that an external KMS can sign with either component.
-External KMS and other CA services refuse the composite profile before
-issuer access. Under Go 1.27, `bigfoot ca init` can create a local
-standalone composite hierarchy with a separate classical TLS service
-identity; `id-MLDSA65-ECDSA-P256-SHA512` is the suggested composite profile. The composite CLI
-commands and their limits are documented in `cli/docs/composite.md`.
+retain their composite DER. For local ACME issuance, configure an ACME
+provisioner, satisfy the challenge and submit a signed CSR under a
+classical or ML-DSA account. By default a composite issuer accepts its
+own composite profile. To authorize a different subject, explicitly set
+[the provisioner policy](docs/signature-subjects.md). The list replaces
+the defaults. ACME renewal uses a new order and revocation uses the
+account key. Composite JOSE accounts and revocation by the composite
+certificate key are unavailable.
+
+For these rows, `softkms` denotes local software key storage. Provider
+support for two component signers must be checked [per profile](crypto/kms/pkcs11/PQ_PROFILES.md).
+Never mix local and external components or rotate one in isolation.
+See [composite CA configuration](docs/composite-signing-ca.md) and
+[CLI commands](cli/docs/composite.md) for service identity, proof and
+provider requirements.
 For the profiles it can initialize, `bigfoot ca init` requires a JWK
 administrative provisioner. Add `--acme` to configure the ACME provisioner
 for composite issuance at initialization.
@@ -349,8 +348,8 @@ their trust boundary. CA issuance and TLS identity have been exercised with a
 real Go 1.27 server and client and OpenSSL 3.5.5; this does not establish
 general relying-party interoperability or an approved FIPS implementation.
 ACME issuance is available on a standalone software CA with a configured
-ACME provisioner, HTTP-01 challenge, local database and exact ML-DSA CSR
-parameter set. Both ES256 and RFC 9964 ML-DSA-44/65/87 account signatures
+ACME provisioner, HTTP-01 challenge, local database and an authorized
+subject profile. Both ES256 and RFC 9964 ML-DSA-44/65/87 account signatures
 are supported; the account algorithm is independent of the issuer and CSR
 algorithm. At finalization, the account key must differ from the CSR's
 certificate key for classical and ML-DSA profiles. Account creation and
@@ -361,12 +360,10 @@ rollover authenticated by the old and new keys on bbolt and Badger V2 local
 databases. Other database drivers refuse key change. A key already held by
 another account receives HTTP 409 and that account's `Location` if known;
 an inactive account or a stale old key receives HTTP 401. A CSR outside the
-ML-DSA issuer profile receives HTTP 400 with the ACME `badCSR` problem.
+allowed subject profiles receives HTTP 400 with the ACME `badCSR` problem.
 The order stays `ready` so the client can submit a corrected CSR to the
-same finalization URL while the order remains valid. Existing accounts and
-orders require no database migration. Clients must use the directory's
-`keyChange` URL; the older route with a trailing account ID was not a
-working rollover endpoint. The client API returns a newly generated private
+same finalization URL while the order remains valid. Use the directory's
+`keyChange` URL on the same 0.4.0 authority. The client API returns a newly generated private
 account key even if a rollover response is uncertain, so callers must retain
 it until they know which key the server accepts.
 `NewACMEClientWithAccountKey` accepts only a `newAccount` response with HTTP
@@ -428,9 +425,9 @@ For ACME, initialize with `bigfoot ca init --x509-profile=ML-DSA-44 --acme`
 leaf.crt leaf.key --kty=ML-DSA-44
 --acme=https://localhost:9443/acme/acme/directory --root=root_ca.crt
 --standalone --acme-account-algorithm=ML-DSA-44`. The account algorithm
-defaults to ES256; on Go 1.27 it can also be ML-DSA-44/65/87. The CLI currently creates
-a fresh account for each invocation; applications retaining an account can
-use the ACME client API for additional orders and key rollover. ML-DSA SSH
+defaults to ES256. On Go 1.27 it can also be ML-DSA-44/65/87.
+Use `--acme-account-file` and `--acme-account-password-file` to retain
+an encrypted account. The ACME client API supports key rollover. ML-DSA SSH
 and the separate `bigfoot crypto key` JWK conversion command are unsupported.
 
 `bigfoot certificate inspect --format=json` reports the subject key algorithm
@@ -545,9 +542,11 @@ still be selected through the existing signer interface when the CA binds
 its public key to the configured issuer certificate and verifies the
 signature; the matrix does not certify that provider.
 
-For all 24 profiles, `acme.issue` is available for local, encrypted SLH
-subject keys when the Bigfoot issuer uses the exact same profile. The
-ACME account uses a separate key. SLH account signatures and SSH
+The 12 SLH-DSA parameter sets each support Pure and Hash signing in X.509.
+ACME uses an encrypted local subject key and a separate account key.
+The issuer profile and mode must match by default. An explicit
+[subject policy](docs/signature-subjects.md) can allow other profiles.
+SLH account signatures and SSH
 certificates with SLH subject keys remain unavailable. X5C authentication
 by an SLH key for the existing SSHSign route is a different operation.
 

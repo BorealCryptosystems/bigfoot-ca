@@ -89,8 +89,10 @@ Generic error responses expose a `GenericACMEProblemError` with the problem
 type and HTTP status, without the remote detail in its error text. For
 `userActionRequired`, validated HTTPS terms and instance URLs are available
 for display to a human. They are never opened automatically. Missing or
-malformed links cause an error without either URL. The full generic CLI
-workflow remains under development.
+malformed links cause an error without either URL. These generic account
+methods are Go client operations. For CLI enrollment, see the
+[signature](../docs/signature-subjects.md), [composite](../cli/docs/composite.md)
+and [KEM](../cli/docs/ml-kem.md) workflows.
 
 `NewGenericOrderWithProfileContext` adds an explicit profile to the signed
 `newOrder` payload only when the caller supplies a nonempty name. Bigfoot CA

@@ -3,13 +3,13 @@
 
 # Composite subject and issuer profiles
 
-Bigfoot 0.4 distinguishes a certificate's subject key from its issuer's
+Bigfoot CA 0.4.0 distinguishes a certificate's subject key from its issuer's
 signature. An authority has one active signing identity. A provisioner may
 restrict subject algorithms independently. Use `bigfoot capabilities` on
 each server and each client before selecting an algorithm. Software support
 alone does not establish that a particular KMS can perform the operation.
 
-See the [signature registry](../crypto/composite/profile.go) for the 18
+See the [signature registry](../crypto/internal/sigprofile/registry.go) for the 18
 [RFC 10073](https://www.rfc-editor.org/rfc/rfc10073) names and the
 [composite KEM registry](../crypto/compositekem/profile.go) for the 12
 experimental [LAMPS draft 24](https://datatracker.ietf.org/doc/html/draft-ietf-lamps-pq-composite-kem-24)

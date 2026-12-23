@@ -21,9 +21,10 @@ preserve the public Host header. With a database, ACME route patterns remain
 installed so an administrator can add a provisioner later; an absent
 provisioner returns 404 and exposes no directory. `bigfoot ca init` requires `--acme-address` and
 `--acme-public-url` (or their interactive answers); `--with-ca-url` still
-describes the API URL in `defaults.json`. Existing `ca.json` and Helm values
-need the two new ACME fields before this version starts. Helm deployments
-must expose the ACME service port and route ACME paths to it.
+describes the API URL in `defaults.json`. For Bigfoot CA 0.4.0, set
+both ACME fields in the generated configuration before
+[initializing the authority](../docs/local-authority-store.md). Helm
+deployments must expose the ACME service port and route ACME paths to it.
 
 Set `"requireClientCertificate": true` in `ca.json` to require mutual TLS
 on both CA-managed HTTPS listeners. The default is `false`. The option is

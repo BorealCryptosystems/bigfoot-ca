@@ -1,7 +1,8 @@
 # Bigfoot CA command-line module
 
-This module builds the `bigfoot` command. Build it with Go 1.27.5 from the
-module directory:
+This module builds the Bigfoot CA 0.4.0 `bigfoot` command. Check the
+[software build requirements](../docs/composite-profiles.md#software-build)
+for Brainpool support. With Go 1.27.5, run from the repository root:
 
 ```sh
 cd cli

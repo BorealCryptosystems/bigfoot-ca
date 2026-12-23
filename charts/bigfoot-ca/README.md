@@ -8,6 +8,15 @@ not install the upstream executables. The chart expects images built from
 this source tree; the default `bigfoot-ca:dev` and
 `bigfoot-ca-bootstrap:dev` tags refer to local development images.
 
+For Bigfoot CA 0.4.0, provision a fresh persistent volume. Before starting
+a static local authority, run the server once with `--initialize-local-store`
+against its empty store, using the same configuration, mounted secrets
+and service identity in isolation. Stop that process before starting the
+workload. Do not persist the flag in the deployment or use it with restored
+data. See [local store initialization](../../docs/local-authority-store.md).
+The example images use CGO-disabled builds and exclude the OpenSSL Brainpool
+profiles and PKCS #11.
+
 Build from the repository root:
 
 ```sh

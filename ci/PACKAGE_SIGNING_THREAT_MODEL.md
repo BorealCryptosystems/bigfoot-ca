@@ -1,6 +1,6 @@
 # Bigfoot CA package signing threat model
 
-Version 3, 22 December 2026. Scope: signing the 0.3.0 and 0.3.1 DEB and RPM
+Version 4, 23 December 2026. Scope: signing the 0.3.0, 0.3.1 and 0.4.0 DEB and RPM
 packages on the dedicated `packaging.elements` VM after an offline build, and
 signing the shared `SHA256SUMS` manifest. The release key is a new RSA 4096
 OpenPGP key with a two-year expiry and the identity

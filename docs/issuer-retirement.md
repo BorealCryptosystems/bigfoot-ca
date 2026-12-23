@@ -1,9 +1,9 @@
 # Retire a composite issuer and continue revocation
 
-Bigfoot 0.4 supports a planned, operator-controlled change of the entire CA
+Bigfoot CA 0.4.0 supports a planned, operator-controlled change of the entire CA
 key pair. Each running authority has one issuer. The outgoing service can
 continue to revoke certificates and publish its CRL under its original URL.
-This procedure applies to a composite CA created on the 0.4 storage baseline.
+This procedure applies to a composite CA created on the 0.4.0 storage baseline.
 It does not import orders, records or keys from earlier versions.
 
 ## Prerequisites

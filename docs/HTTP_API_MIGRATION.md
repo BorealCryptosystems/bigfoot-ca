@@ -1,7 +1,9 @@
-# HTTP client migration from 0.3.1
+# HTTP clients for Bigfoot CA 0.4.0
 
-Apply these changes to clients before upgrading the server. The classic API
-accepts both the unprefixed paths below and their `/1.0` forms.
+Update clients based on 0.3.1 to use the paths below. The classic API
+accepts both the unprefixed paths and their `/1.0` forms. This guide
+covers client changes only. The server requires a fresh
+[storage baseline](local-authority-store.md).
 
 ## Removed paths
 

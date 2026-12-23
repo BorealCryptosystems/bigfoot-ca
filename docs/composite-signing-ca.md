@@ -3,7 +3,7 @@
 
 # Operate a composite signing CA
 
-Bigfoot 0.4 uses one active issuer per authority. The issuer signs
+Bigfoot CA 0.4.0 uses one active issuer per authority. The issuer signs
 certificates and CRLs with both components of its key. A subject can use a
 different [RFC 10073 profile](../crypto/composite/README.md) when its
 provisioner explicitly permits that profile. The HTTPS service has a
@@ -222,8 +222,9 @@ bigfoot ca rekey --ca-url https://127.0.0.1:9000 \
 ```
 
 `POST /renew` and `POST /rekey` use a composite proof with the old
-certificate in `x5c`. Rekey also binds the replacement CSR. The algorithm
-must match the certificate's **subject** key. For OID suffixes .39, .40,
+certificate chain in the protected `x5cInsecure` header. Rekey also binds
+the replacement CSR. The algorithm must match the certificate's **subject**
+key. For OID suffixes .39, .40,
 .45, .46 and .49 the respective algorithm names are `ML-DSA-44-Ed25519`,
 `ML-DSA-44-ES256`, `ML-DSA-65-ES256`, `ML-DSA-65-ES384` and
 `ML-DSA-87-ES384` from

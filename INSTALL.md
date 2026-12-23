@@ -1,34 +1,35 @@
 # Install and operate Bigfoot CA on Linux
 
-This guide describes the Linux amd64 distribution configured in this source tree. Before using a published artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
+This guide describes the Bigfoot CA 0.4.0 release for Linux amd64. Before using a published artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
 
 ## Platforms, artifacts and dependencies
 
-The initial package target is Linux x86-64 (`amd64`) with CGO enabled. The `bigfoot-ca` DEB or RPM contains the server and five offline tools: `bigfoot-sql-init`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, `bigfoot-acme-external-reconcile` and `bigfoot-pop-repair`. The separate `bigfoot-cli` package contains `bigfoot`. GoReleaser also configures archives and compiles portable CGO-disabled targets for build coverage; those portable binaries are not the initial Linux package distribution. No distribution beyond Linux amd64 is qualified by the package definition alone.
+The 0.4.0 package target is Linux x86-64 (`amd64`) with CGO enabled. The `bigfoot-ca` DEB or RPM contains the server and five offline tools: `bigfoot-sql-init`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, `bigfoot-acme-external-reconcile` and `bigfoot-pop-repair`. The separate `bigfoot-cli` package contains `bigfoot`. GoReleaser also configures archives and compiles portable CGO-disabled targets for build coverage; those portable binaries are not the 0.4.0 Linux package distribution. No distribution beyond Linux amd64 is qualified by the package definition alone.
 
-The DEB depends on `libpcsclite1`; the RPM depends on `pcsc-lite-libs`. A PC/SC library does not supply a PKCS#11 module, token, PIN, database server or HSM. A conventional local CA needs writable persistent storage and protected certificate/key material. SQL deployments need a provisioned PostgreSQL or MySQL server and separate initialization and runtime identities. PKCS#11 deployments need the provider's compatible module, token, mechanisms and operational procedures. The package does not install those services.
+The DEB requires `libpcsclite1` and `libssl3` (3.0 or later). The RPM requires `pcsc-lite-libs` and `openssl-libs` (3.0 or later). The Brainpool profiles use `libcrypto.so.3`. A PC/SC library does not supply a PKCS#11 module, token, PIN, database server or HSM. A conventional local CA needs writable persistent storage and protected certificate/key material. SQL deployments need a provisioned PostgreSQL or MySQL server and separate initialization and runtime identities. PKCS#11 deployments need the provider's compatible module, token, mechanisms and operational procedures. The package does not install those services.
 
 Packages install executables under `/usr/bin` and notices under `/usr/share/doc`. The server package creates the non-login `bigfoot` user and group, private directories under `/etc/bigfoot-ca`, durable `/var/lib/bigfoot-ca/db`, a link from `/etc/bigfoot-ca/db` on a fresh installation, and a vendor `bigfoot-ca.service` unit. It ships a secret-free `ca.json.example` as a protected conffile at `/etc/bigfoot-ca/config/ca.json.example` and a documentation copy under `/usr/share/doc/bigfoot-ca/examples`, but does **not** generate an active CA configuration, password, key, or database content. The unit is disabled and inactive until the operator initializes the CA and explicitly starts it. The CLI renewal units in [`cli/systemd`](cli/systemd/README.md) remain optional operator-managed files. Installation runs no offline repair.
 
-## Upgrading from 0.3.0
+## Storage and client compatibility
 
-Back up the configuration, keys and persistent state using a consistent
-snapshot with writers stopped. Verify both 0.3.1 packages before upgrading.
-Check [the listener policy](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings)
-for unknown or duplicate fields, empty lists, nulls and conflicting settings.
-The CA refuses invalid settings at startup or reload. Keep the legacy
-`pqClientTLSProfile` setting only if the strict ML-DSA-87 policy is intended.
-Remove it before setting independent controls. Restart to apply an explicit
-policy change. Rotate session ticket keys or expire earlier sessions when
-tightening the policy.
+Bigfoot CA 0.4.0 requires a fresh authority store and matching clients.
+There is no in-place migration from 0.3.x. Keep any earlier authority,
+its keys and state separate. Never point the new server at its database.
+Review the [HTTP routes](docs/HTTP_API_MIGRATION.md) and create new
+[KEM orders](cli/docs/ml-kem.md) using the 0.4.0 ACME PoP dialect.
 
-For an SLH-DSA authority, the dedicated service identity is no longer
-offered as an outbound webhook client certificate. Its intermediates do not
-extend client trust. Check webhook authentication and client trust anchors
-before upgrading. The default TLS 1.3 signature list now includes twelve
-experimental pure SLH-DSA schemes alongside ML-DSA and classical schemes.
-This change alone does not require client authentication. Verify the API
-and ACME listeners with the intended client credentials after restart.
+Check the TLS policy for duplicate fields, empty lists, nulls and
+conflicting settings. Use `pqClientTLSProfile` only for the strict
+ML-DSA-87 policy. Remove it before setting independent controls.
+Restart after changing policy and expire earlier sessions or rotate ticket
+keys when tightening it. The default TLS 1.3 signature list includes
+twelve experimental pure SLH-DSA schemes alongside ML-DSA and classical
+schemes. This alone does not require client authentication.
+
+For an SLH-DSA authority the dedicated service identity is not an outbound
+webhook client certificate. Its intermediates do not extend client trust.
+Check webhook authentication and test both listeners with the intended
+credentials.
 
 ## Verify an artifact before installation
 
@@ -44,21 +45,21 @@ After completing the release-specific verification, use the package manager for 
 
 ```sh
 # Debian or Ubuntu
-sudo apt install ./bigfoot-ca_0.3.1-1_amd64.deb ./bigfoot-cli_0.3.1-1_amd64.deb
+sudo apt install ./bigfoot-ca_0.4.0-1_amd64.deb ./bigfoot-cli_0.4.0-1_amd64.deb
 
 # Fedora, Rocky Linux or another compatible RPM system
-sudo dnf install ./bigfoot-ca-0.3.1-1.x86_64.rpm ./bigfoot-cli-0.3.1-1.x86_64.rpm
+sudo dnf install ./bigfoot-ca-0.4.0-1.x86_64.rpm ./bigfoot-cli-0.4.0-1.x86_64.rpm
 ```
 
-Run the commands from the directory containing the verified packages. Use the exact filenames from the signed manifest. Package-manager dependency resolution supplies the declared PC/SC library. Check `bigfoot-ca --version`, `bigfoot --version` and each offline tool's `--help` against the approved release manifest. The package configuration alone does not establish that every named distribution or lifecycle operation passed installation tests on the final artifact.
+Run the commands from the directory containing the verified packages. Use the exact filenames from the signed manifest. Package-manager dependency resolution supplies the declared PC/SC and OpenSSL libraries. Check `bigfoot-ca --version`, `bigfoot --version` and each offline tool's `--help` against the approved release manifest. The package configuration alone does not establish that every named distribution or lifecycle operation passed installation tests on the final artifact.
 
-For an update, stop the CA and all writers, take and verify a consistent backup, check release-specific schema and key-provider compatibility, then install the exact new packages with the same package manager. Inspect startup diagnostics and exercise the intended issuance/renewal path before reopening traffic. There is no automatic migration of old authority roles or SQL v1/v2 schemas. Do not restart a CA that reports a role, schema, key or continuity mismatch; restore the coherent backup or follow the documented offline procedure. Downgrade safety is not established by package installation.
+Before updating an existing 0.4.0 installation, stop all writers and verify a consistent backup. Check storage and key-provider compatibility. If the CA reports a role, schema, key or continuity mismatch, keep it offline and follow the documented recovery procedure. Package installation does not establish downgrade safety.
 
 To remove the binaries, stop and disable operator-managed services first, then remove `bigfoot-ca` and `bigfoot-cli` through `apt remove` or `dnf remove`. Inventory and retain or securely dispose of operator-created configuration, keys, databases, backups and token objects under your own retention policy. Package removal is not a data erasure or key rotation procedure.
 
 ## Initialize a local CA and listeners
 
-The `bigfoot ca init` command creates a new PKI. Choose the issuer profile, deployment type, DNS names, listener addresses and secret source before running it. The supported flags include `--deployment-type`, `--name`, repeatable `--dns`, `--address`, `--acme-address`, `--acme-public-url`, `--acme`, `--x509-profile`, `--password-file` and `--provisioner-password-file`; inspect `bigfoot ca init --help` for the exact candidate. `--acme` adds a default ACME provisioner for a standalone CA; linked deployments require an explicit provisioner command. The API listener and ACME listener are separate configuration fields. Set an HTTPS public ACME origin that matches the deployed route and certificate; opening a port does not configure a reverse proxy or firewall.
+The `bigfoot ca init` command creates a new PKI. Choose the issuer profile, deployment type, DNS names, listener addresses and secret source before running it. The supported flags include `--deployment-type`, `--name`, repeatable `--dns`, `--address`, `--acme-address`, `--acme-public-url`, `--acme`, `--x509-profile`, `--password-file` and `--provisioner-password-file`; inspect `bigfoot ca init --help` for the installed version. `--acme` adds a default ACME provisioner for a standalone CA; linked deployments require an explicit provisioner command. The API listener and ACME listener are separate configuration fields. Set an HTTPS public ACME origin that matches the deployed route and certificate; opening a port does not configure a reverse proxy or firewall.
 
 After installing `bigfoot-ca` and `bigfoot-cli`, verify `getent passwd bigfoot`, `getent group bigfoot`, and mode `0700`/owner `bigfoot:bigfoot` on `/etc/bigfoot-ca/{config,certs,secrets}` and `/var/lib/bigfoot-ca/db`. The package installation refuses incompatible existing identities, directories or database links instead of reassigning them. The package owns only the non-active `ca.json.example` conffile, which the package manager preserves when locally changed. It owns no active `ca.json` or secret: provision `/etc/bigfoot-ca/password.txt` from an approved secret source as `bigfoot:bigfoot`, mode `0600` or `0400`, before initialization. Do not copy the example JSON into `config/ca.json`; `bigfoot ca init` generates the real file, certificates, keys and default client settings. Run it as `bigfoot` with `BIGFOOTPATH=/etc/bigfoot-ca`, then restrict `config/ca.json` to mode `0600` (the initializer currently writes `0644`), and inspect the generated configuration, certificate paths, listener addresses, provisioners and ownership. The default database path follows the package link to `/var/lib/bigfoot-ca/db`. Keep private keys, passwords and DSNs accessible only to the service identity and authorized backup operators; never place a PIN or password value in a process argument or log. This local standalone example uses loopback listeners for initial verification; replace its names and addresses for a real deployment:
 
@@ -71,7 +72,7 @@ sudo -u bigfoot env BIGFOOTPATH=/etc/bigfoot-ca bigfoot ca init \
   --acme --password-file=/etc/bigfoot-ca/password.txt
 ```
 
-This is an initialization command template; a successful first-CA package deployment still requires the exact final-artifact service test. Supply a real reachable name, trust anchor, provisioner credentials, TLS routing and storage paths before exposing the CA beyond loopback. Review the [issuer profile constraints](CAPABILITIES.md) before selecting ML-DSA, SLH-DSA, composite or MTC modes. MTC remains experimental and has additional log, mirror, lifecycle and continuity stores.
+Supply a real reachable name, trust anchor, provisioner credentials, TLS routing and storage paths before exposing the CA beyond loopback. Review the [issuer profile constraints](CAPABILITIES.md) before selecting ML-DSA, SLH-DSA, composite or MTC modes. MTC remains experimental and has additional log, mirror, lifecycle and continuity stores.
 
 ## Start, verify and inspect the service
 
@@ -87,11 +88,11 @@ addresses and certificates match the deployment before enabling the unit.
 ```sh
 sudo chown bigfoot:bigfoot /etc/bigfoot-ca/config/ca.json
 sudo chmod 0600 /etc/bigfoot-ca/config/ca.json
-stat -c '%U:%G %a %n' /etc/bigfoot-ca/config/ca.json
+sudo stat -c '%U:%G %a %n' /etc/bigfoot-ca/config/ca.json
 sudo systemctl daemon-reload
 ```
 
-On 0.4, the static standalone example above requires one explicit bootstrap
+On 0.4.0, the static standalone example above requires one explicit bootstrap
 of the empty store. Never use an earlier database or a restored store for
 this operation. Keep the listeners isolated. Run in the foreground as the
 service identity and stop it cleanly after verification. Skip this step if
@@ -145,7 +146,7 @@ bigfoot-sql-init --config <ca.json> --init-db-config <init-db.json> \
   --expected-target-sha256 <inspected-64-hex-digest> --offline-confirmed
 ```
 
-The digest is a target observation, not a secret or a durable authority identity. Reinspect after a server restart. The default initialization mode rejects an occupied or ambiguous schema and does not migrate an existing v1/v2 SQL role. For a dedicated administrative service, see [exclusive SQL administration](certificates/SCOPED_POLICIES.md#exclusive-sql-administration). MySQL may leave a partial schema after an interrupted DDL sequence; inspect and recreate it offline rather than rerunning the initializer blindly. MTC SQL authorities require separately initialized view and optional lifecycle databases and their domain IDs. Follow the [full store sequence](certificates/SQL.md#new-sql-authority); this short template is insufficient for MTC. PostgreSQL positive initialization has been exercised on a synthetic isolated database in release qualification; the runtime service principal, MySQL and multi-store recovery still need their own final-artifact evidence.
+The digest is a target observation, not a secret or a durable authority identity. Reinspect after a server restart. The default initialization mode rejects an occupied or ambiguous schema and does not migrate an existing v1/v2 SQL role. For a dedicated administrative service, see [exclusive SQL administration](certificates/SCOPED_POLICIES.md#exclusive-sql-administration). MySQL may leave a partial schema after an interrupted DDL sequence; inspect and recreate it offline rather than rerunning the initializer blindly. MTC SQL authorities require separately initialized view and optional lifecycle databases and their domain IDs. Follow the [full store sequence](certificates/SQL.md#new-sql-authority); this short template is insufficient for MTC.
 
 ## PKCS#11 and SoftHSM
 

@@ -2,6 +2,14 @@
 
 This is the changelog for the Bigfoot CA repository as a product. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
 
+## 0.4.0 — independent issuer and subject profiles
+
+- Start a fresh authority with matching clients. The [new storage baseline](INSTALL.md#storage-and-client-compatibility) requires explicit initialization. There is no migration of 0.3.x stores or pending KEM orders.
+- Select one signing CA and authorize subject profiles per provisioner. The [composite CA](docs/composite-signing-ca.md) supports 18 RFC 10073 profiles with both signatures required. Provider support varies. Linux amd64 packages use OpenSSL 3 for Brainpool.
+- Enroll the three ML-KEM and twelve composite KEM profiles through one experimental [ACME PoP workflow](cli/docs/ml-kem.md). Preserve the account, order state and encrypted subject key for recovery.
+- Enable [RA operations](docs/RA_OPERATIONS.md) on a dedicated classical deployment to observe issuance and revocation over mTLS after response loss. The journal uses bbolt, PostgreSQL or MySQL and requires an independent durable witness.
+- Update [API clients](docs/HTTP_API_MIGRATION.md). The aliases `/re-sign`, `/sign-ssh` and `/ssh/get-hosts` have been removed.
+
 ## 0.3.1 — TLS client certificate interoperability
 
 - Preserved cancellation and deadline errors when a generic ACME client finishes reading a JSON response, including a partial body ending at EOF.
@@ -9,7 +17,7 @@ This is the changelog for the Bigfoot CA repository as a product. The historical
 - Enabled all three ML-DSA and twelve pure SLH-DSA schemes by default alongside classical schemes. SLH-DSA in TLS is experimental. HashSLH-DSA remains limited to other operations such as X.509 signing.
 - Separated the settings for client and server handshake signatures, client certificate signatures, key exchange, cipher suites, protocol versions, client authentication and session tickets. The legacy strict ML-DSA-87 configuration remains supported.
 - Corrected the TLS identity entries in both capability reports. The CLI's standard HTTPS client still cannot negotiate SLH-DSA handshake signatures.
-- Hardened listener reload and identity renewal checks. Review the [upgrade instructions](INSTALL.md#upgrading-from-030) for configuration validation and outbound webhook authentication.
+- Hardened listener reload and identity renewal checks. Review the [listener settings](INSTALL.md#storage-and-client-compatibility) for configuration validation and outbound webhook authentication.
 
 ## 0.3.0 — first public distribution
 

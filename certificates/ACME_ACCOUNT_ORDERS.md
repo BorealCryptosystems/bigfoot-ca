@@ -71,7 +71,8 @@ use the paged API.
 
 ## Storage initialization
 
-A new local authority creates empty v3 account order index tables, then
+[Explicit initialization](../docs/local-authority-store.md) of a new local
+authority creates empty v3 account order index tables, then
 publishes the v3 order marker, quota policy and durable authority role in
 one transaction. A new SQL authority
 requires offline initialization with `bigfoot-sql-init` before CA startup.
@@ -231,9 +232,9 @@ a separate fenced operation and may need reconciliation after an error.
 
 ## KEM enrollment with ACME PoP-01
 
-Bigfoot 0.4 uses one ACME directory per provisioner and one experimental
+Bigfoot CA 0.4.0 uses one ACME directory per provisioner and one experimental
 wire protocol, [draft-ietf-acme-pop-01](https://www.ietf.org/archive/id/draft-ietf-acme-pop-01.html).
-There is no second directory for an older dialect. Use a fresh 0.4 KEM
+There is no second directory for an older dialect. Use a fresh 0.4.0 KEM
 store. The service does not resume orders or convert records from prior
 releases. See the [client and provisioning guide](../cli/docs/ml-kem.md)
 for the required keys, credentials and configuration.
@@ -286,7 +287,7 @@ A KEM subject cannot sign a CSR.
 
 ## KEM recovery and offline diagnosis
 
-A 0.4 trace records the request, profile and method revisions, issuer,
+A 0.4.0 trace records the request, profile and method revisions, issuer,
 serial reservation and policy decision. A reservation does not authorize
 a signature. The atomic `engaged-v3` transition authorizes one signer call.
 The exact signed chain is recorded before authority storage. Before

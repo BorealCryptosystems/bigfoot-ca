@@ -5,7 +5,9 @@ integrations. They are not a tested deployment guide for the current Bigfoot
 CA source tree. Check command names, service URLs, secrets, provisioner
 settings and certificate policies before use. Start from the
 [root README](../../README.md) and [capability matrix](../../CAPABILITIES.md)
-for the current CLI and server contracts.
+for the current CLI and server contracts. For Bigfoot CA 0.4.0, generate
+a new configuration and [initialize a fresh authority store](../../docs/local-authority-store.md).
+Do not put an initialization flag in a container restart command.
 
 The example CA private keys and their associated certificates have been
 removed, and embedded provisioner keys and passwords are now empty. They were

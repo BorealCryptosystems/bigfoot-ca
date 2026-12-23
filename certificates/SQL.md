@@ -103,8 +103,9 @@ removed in the final transaction; its table remains empty. An interruption
 or uncertain COMMIT is
 not a success. A partially initialized MySQL schema requires explicit offline
 inspection and recreation; rerunning the command against it is refused.
-No v1/v2 SQL role migration or automatic repair is supported in this first
-release. The configured `acmeOrderLimits` policy is persisted with the role.
+Bigfoot CA 0.4.0 requires a fresh SQL store. It does not migrate a previous
+release's role or repair it automatically. The configured `acmeOrderLimits`
+policy is persisted with the role.
 
 For an MTC SQL authority, inspect all configured SQL targets before DDL.
 Prepare the independent `mtc.viewStore` before initializing the authority.

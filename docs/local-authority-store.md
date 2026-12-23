@@ -2,7 +2,7 @@
 
 # Initialize and recover a local authority store
 
-Bigfoot 0.4 starts a new storage baseline. Use an empty location reserved for
+Bigfoot CA 0.4.0 starts a new storage baseline. Use an empty location reserved for
 one authority. A previous release's database, an interrupted initialization
 and a restored database are never valid targets for a new bootstrap. There
 is no conversion or migration from 0.3.1.
@@ -75,7 +75,7 @@ role is present. For an interrupted initial creation before any activation,
 preserve the failed space and explicitly select a different empty location.
 
 For lost or inconsistent state after activation, stop writers. Restore the
-original coherent 0.4 snapshot and check authority, issuer and retirement
+original coherent 0.4.0 snapshot and check authority, issuer and retirement
 status, revocations, serials, published CRL numbers, pending effects and
 continuity evidence against independent protected records before resuming.
 A schema marker does not establish freshness. A complete rollback of both

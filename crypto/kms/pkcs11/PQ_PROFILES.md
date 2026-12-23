@@ -88,8 +88,13 @@ At issuer startup, the effective PKCS #11 type derived from `kms.type` or
 `kms.uri` must match the actual key manager for ML-DSA, SLH-DSA and composite
 profiles. A contradictory URI or injected software manager is refused before
 signing; it cannot become a software-key fallback.
-The three supported RFC 10073 composite profiles can keep both
-components on one token. Supply `--kms-root` and `--kms-intermediate` for
+
+The PKCS #11 initialization path supports the RFC 10073 profiles with
+OID suffixes .39, .45 and .49. Check the token's mechanisms for each
+profile separately. The [software implementation](../../composite/README.md)
+recognizes all 18 RFC 10073 profiles without a hardware requirement.
+For token-backed issuance, keep both components on the same token.
+Supply `--kms-root` and `--kms-intermediate` for
 the ML-DSA components and `--kms-root-traditional` and
 `--kms-intermediate-traditional` for Ed25519, P-256 or P-384 as selected
 by the composite profile. Each object URI must be

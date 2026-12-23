@@ -72,7 +72,9 @@ Before starting an SLH-DSA authority, assign a stable, nonzero
 `authority.authorityId` in `ca.json` and configure a supported durable
 database. Keep the identifier across restarts and issuer rotations. Only
 replicas of the same logical CA may share it. The HTTP proof protocol
-refuses to start without this identity.
+refuses to start without this identity. After assigning the ID, follow the
+[local first-start procedure](../../docs/local-authority-store.md) or
+[offline SQL initialization](../../certificates/SQL.md) before issuing.
 
 For online issuance, obtain a Bigfoot CA JWK one-time token and run:
 

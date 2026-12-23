@@ -1,6 +1,6 @@
 # Linux amd64 packages
 
-The initial binary distribution has two packages: `bigfoot-ca` for the server
+The 0.4.0 binary distribution has two packages: `bigfoot-ca` for the server
 and its five offline maintenance commands, and `bigfoot-cli` for the `bigfoot`
 client. Each package is built for Linux amd64 with CGO enabled. The binaries
 use `libcrypto.so.3` from OpenSSL 3 for the four Brainpool profiles.
@@ -19,6 +19,8 @@ preflight that creates and validates the non-login `bigfoot` user and group,
 private configuration directories under `/etc/bigfoot-ca`, and durable state
 under `/var/lib/bigfoot-ca/db`. It does not generate a CA, active `ca.json`,
 password or key, enable or start the service, or run a maintenance command.
+Follow the [first-start procedure](INSTALL.md#start-verify-and-inspect-the-service)
+to initialize a new static local store once before starting the unit.
 The DEB package declares `Pre-Depends: passwd` because account creation runs
 before unpacking. The RPM declares `shadow-utils` as a dependency and refuses
 installation if the account tools are absent before its preinstall script;
@@ -50,7 +52,7 @@ check ensures the archive copies match their original source files. GoReleaser
 builds the Linux amd64 CGO binaries, archives, DEB and RPM packages, and SPDX
 JSON SBOMs for the archives and packages. It also compiles the historical
 portable targets with CGO disabled to preserve their build coverage; those
-portable binaries are not included in the initial distribution artifacts.
+portable binaries are not included in the 0.4.0 distribution artifacts.
 The package configurations leave DEB and RPM unsigned. The release operator
 transfers the exact build output to the dedicated signing VM, checks its input
 hashes, adds an OpenPGP `origin` signature inside each DEB and a native OpenPGP

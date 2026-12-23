@@ -2,7 +2,9 @@
 
 This module contains the `bigfoot-ca` server, its certificate authority,
 provisioners, ACME and SSH services, storage drivers and MTC services. Build
-the server with Go 1.27.5 from the module directory:
+the server with Go 1.27.5 from the repository root. Check the
+[software build requirements](../docs/composite-profiles.md#software-build)
+for Brainpool support.
 
 ```sh
 cd certificates
@@ -14,8 +16,11 @@ qualification status. Consult the [capability matrix](../CAPABILITIES.md)
 for profiles and restrictions, [SQL storage behavior](SQL.md) for PostgreSQL
 and MySQL configuration, and [SECURITY.md](../SECURITY.md) for private reports.
 The SQL storage guide also covers initialization of a new SQL authority.
-New local authorities initialize the ACME order v3 schema on first startup;
-older authority schemas are not accepted or migrated.
+Bigfoot CA 0.4.0 requires a fresh storage baseline. For a new local static
+authority, [initialize the store](../docs/local-authority-store.md) once with
+`--initialize-local-store`. Later starts verify the existing schema. Older
+authority schemas are not accepted or migrated. Consult the
+[HTTP client guide](../docs/HTTP_API_MIGRATION.md) for removed routes.
 The [EAB administration guide](EAB_ADMIN.md) describes key creation, secret
 delivery, lookup, pagination and deletion for the classical CA.
 The [CAA guide](CAA.md) describes DNS authorization checks for ACME issuance.
@@ -34,7 +39,7 @@ a Common Name that differs from every DNS/IP SAN do not use this
 name-authorization path.
 Certificate-key JWS revocation remains available only for key types that the
 ACME JWS layer can represent. The account authorization route applies the
-same DNS/IP checks to ML-KEM certificates; proof-of-possession validation
+same DNS/IP checks to pure and composite KEM certificates. Proof of possession
 remains part of issuance.
 For ACME renewal, `newOrder.replaces` uses a public ARI certificate identifier;
 the predecessor and new order must share an identifier present in the issued
@@ -52,7 +57,10 @@ operation ID for client recovery. It calls the signer before recording the
 certificate. If signing or storage ends with an uncertain result, the client
 must not assume rollback or blindly repeat the request. An operator must
 inspect the signer and CA records; an exact certificate result may be
-unrecoverable after a crash or signer timeout. ACME orders use a separate
+unrecoverable after a crash or signer timeout. For classical issuance and
+revocation requiring durable observation, configure the separate
+[RA operations API](../docs/RA_OPERATIONS.md) before submission. It cannot
+recover requests sent to the direct API. ACME orders use a separate
 durable finalization and reconciliation path described in [SQL storage
 behavior](SQL.md).
 HTTP logs never include a raw one-time token (`ott`). The `audit-json` and

@@ -1,5 +1,11 @@
 # Merkle Tree Certificate verification
 
+The [MTC server guide](../../certificates/mtc/README.md) covers trust
+identities, independent stores and the Bigfoot CA 0.4.0 first start.
+MTC verification requires its own trust configuration. Set the shell
+variables below to your deployment's public identifiers, trusted file paths
+and resource limits. Key variables contain paths only.
+
 ## ACME certificate profile
 
 An ACME directory backed by an MTC provisioner advertises `mtcshortlived`
@@ -41,7 +47,7 @@ error.
 bigfoot ca init --mtc-ca-certificate mtc-ca.pem \
   --root root.pem --key root-key.pem \
   --mtc-ca-public mtc-cosigner-public.pem \
-  --mtc-ca-id <base64-ca-id> --mtc-log-number 1 \
+  --mtc-ca-id "${MTC_CA_ID:?}" --mtc-log-number 1 \
   --mtc-max-entries 281474976710655 \
   --mtc-prefix-url https://ca.example.test/mtc \
   --mtc-not-before 2027-01-01T00:00:00Z \
@@ -123,7 +129,7 @@ policy version and SHA-256 digest through an independent trusted channel:
 ```sh
 bigfoot certificate bootstrap-mtc-trust mtc-trust.json \
   /var/lib/bigfoot/mtc-trust.db /var/lib/bigfoot-anchor/mtc-trust.db \
-  --policy-version 1 --policy-sha256 <64-hex-digit-digest>
+  --policy-version 1 --policy-sha256 "${MTC_POLICY_SHA256:?}"
 ```
 
 The command checks the digest and complete policy before opening either
@@ -149,23 +155,28 @@ The file supplied by `--trust-policy` establishes the CA/log/mirror identity
 for opening the store; the current durable snapshot governs validation.
 
 ```sh
-bigfoot certificate retrieve-mtc <directory-url> <account-url> \
-  <account-key-file> <order-url> <output-file> \
-  --root <acme-tls-root> --trust-policy <policy-file> \
+bigfoot certificate retrieve-mtc "${DIRECTORY_URL:?}" "${ACCOUNT_URL:?}" \
+  "${ACCOUNT_KEY_FILE:?}" "${ORDER_URL:?}" "${OUTPUT_FILE:?}" \
+  --root "${ACME_TLS_ROOT:?}" --trust-policy "${POLICY_FILE:?}" \
   --representation landmark-relative \
-  --trust-state-config <config-state-file> \
-  --trust-state-anchor <anchor-state-file> \
-  --distribution-url <private-https-origin> \
-  --distribution-root <distribution-tls-root> \
-  --distribution-client-cert <mtls-client-cert> \
-  --distribution-client-key <mtls-client-key> \
-  --distribution-timeout <duration> --max-checkpoint-age <duration> \
-  --max-future-skew <duration> --max-checkpoint-bytes <bytes> \
-  --max-landmark-bytes <bytes> --max-active-landmarks <count> \
-  --max-tile-requests <count>
+  --trust-state-config "${CONFIG_STATE_FILE:?}" \
+  --trust-state-anchor "${ANCHOR_STATE_FILE:?}" \
+  --distribution-url "${DISTRIBUTION_ORIGIN:?}" \
+  --distribution-root "${DISTRIBUTION_TLS_ROOT:?}" \
+  --distribution-client-cert "${MTLS_CLIENT_CERT:?}" \
+  --distribution-client-key "${MTLS_CLIENT_KEY_FILE:?}" \
+  --distribution-timeout "${DISTRIBUTION_TIMEOUT:?}" \
+  --max-checkpoint-age "${MAX_CHECKPOINT_AGE:?}" \
+  --max-future-skew "${MAX_FUTURE_SKEW:?}" \
+  --max-checkpoint-bytes "${MAX_CHECKPOINT_BYTES:?}" \
+  --max-landmark-bytes "${MAX_LANDMARK_BYTES:?}" \
+  --max-active-landmarks "${MAX_ACTIVE_LANDMARKS:?}" \
+  --max-tile-requests "${MAX_TILE_REQUESTS:?}"
 ```
 
-The CLI verifies the primary standalone certificate and requires exactly one
+Use durations such as `30s` for the timeout, age and skew. Supply
+`--password-file` with the protected password path for an encrypted ACME
+account key. The CLI verifies the primary standalone certificate and requires exactly one
 validated same-origin ACME alternate link. A malformed `Link` header or
 multiple alternatives refuse selection. It compares the serial and exact TBS,
 then verifies the relative proof and the advertised landmark properties against

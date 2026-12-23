@@ -15,8 +15,17 @@ operator-provisioned `/etc/bigfoot-ca/password.txt` to generate the active
 `config/ca.json`, certificates and keys. The service preflight rejects a
 missing, linked, empty or wrongly owned password/configuration. The password
 file must be mode 0400 or 0600 and owned by `bigfoot:bigfoot`. All service
-directories are mode 0700. After checking the generated config and listener
-addresses, the operator explicitly runs `systemctl enable --now bigfoot-ca`.
+directories are mode 0700.
+
+Before enabling the service, check the generated configuration and listener
+addresses. For a new static local CA, perform the [first start](../../docs/local-authority-store.md)
+once with `--initialize-local-store`, as `bigfoot:bigfoot` in `/etc/bigfoot-ca`
+with `BIGFOOTPATH=/etc/bigfoot-ca` and umask `0077`. Keep the listeners
+isolated, verify health and stop the process cleanly. Do not add this flag to
+the unit. With standalone remote management, initial administrator creation
+already initializes the local store. For PostgreSQL and MySQL, use the
+[offline SQL initializer](../SQL.md) instead. Once the store is ready,
+run `systemctl enable --now bigfoot-ca` and check `systemctl status bigfoot-ca`.
 
 The default unit uses listeners above port 1024, no ambient capability,
 `ProtectSystem=strict`, and journald (`journalctl -u bigfoot-ca`). HSM,

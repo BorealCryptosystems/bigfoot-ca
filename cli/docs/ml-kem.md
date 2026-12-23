@@ -3,7 +3,7 @@
 
 # KEM certificates with ACME proof of possession
 
-Bigfoot 0.4 introduces a new enrollment and storage baseline. Start with a
+Bigfoot CA 0.4.0 uses a new enrollment and storage baseline. Start with a
 fresh authority and a client built from the same release. No previous orders
 or storage formats are imported. The experimental protocol follows
 [draft-ietf-acme-pop-01](https://www.ietf.org/archive/id/draft-ietf-acme-pop-01.html).
