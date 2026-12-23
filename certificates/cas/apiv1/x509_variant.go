@@ -67,17 +67,25 @@ func ParseCompositeCertificate(der []byte, profile composite.Profile, limits com
 	if err != nil {
 		return X509Certificate{}, err
 	}
-	if certificate.variant.(compositeCertificate).profile != profile {
+	variant, ok := certificate.variant.(compositeCertificate)
+	if !ok || variant.profile != profile {
 		return X509Certificate{}, ErrX509Variant
 	}
 	return certificate, nil
 }
 
-// ParseCompositeChainMember retains the certificate's own signature profile.
-// The issuer is authenticated separately against the next validated SPKI.
+// ParseCompositeChainMember accepts composite subject keys. A CA signed
+// by a non-composite parent retains its mixed representation. The caller
+// must separately authenticate the certificate against its parent.
 func ParseCompositeChainMember(der []byte, limits composite.DERLimits) (X509Certificate, error) {
 	parsed, err := composite.ParseCertificate(der, limits)
 	if err != nil {
+		mixed, parseErr := ParseMixedCertificate(der, limits)
+		if parseErr == nil {
+			if _, issuerErr := mixed.CompositeIssuer(); issuerErr == nil {
+				return mixed, nil
+			}
+		}
 		return X509Certificate{}, fmt.Errorf("%w: %w", ErrX509Variant, err)
 	}
 	return X509Certificate{

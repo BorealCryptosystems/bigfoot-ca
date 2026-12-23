@@ -20,7 +20,7 @@ func (c *SoftCAS) CreateCompositeCRL(req *apiv1.CreateCRLRequest) (*apiv1.Create
 		len(c.SLHCertificateChain) != 0 || c.SLHSigner != nil {
 		return nil, errors.New("composite CRL issuer is not configured")
 	}
-	issuer, err := c.CompositeCertificateChain[0].Composite()
+	issuer, err := c.CompositeCertificateChain[0].CompositeIssuer()
 	if err != nil || issuer.SubjectPublicKey().Profile() != c.CompositeSigner.Profile() {
 		return nil, errors.New("composite CRL issuer profile is invalid")
 	}
@@ -37,18 +37,22 @@ func (c *SoftCAS) CreateCompositeCRL(req *apiv1.CreateCRLRequest) (*apiv1.Create
 	return &apiv1.CreateCRLResponse{CRL: der}, nil
 }
 
-// CreateCompositeCertificate signs the authorized template using the two
-// components of the selected issuer. The signed CSR supplies the subject key.
+// CreateCompositeCertificate signs an authorized template for a composite
+// issuer, subject, or both. The signed CSR supplies the subject key.
 func (c *SoftCAS) CreateCompositeCertificate(req *apiv1.CreateCompositeCertificateRequest) (*apiv1.CreateCompositeCertificateResponse, error) {
-	if c == nil || req == nil || req.Template == nil || req.Lifetime == 0 {
+	if c == nil || req == nil || req.Template == nil || req.Lifetime <= 0 {
 		return nil, errors.New("invalid composite certificate request")
 	}
 	if err := rejectReservedNativeSerial(req.Template); err != nil {
 		return nil, err
 	}
 	request, err := req.CSR.Composite()
-	if err != nil {
-		return nil, errors.Wrap(err, "invalid composite CSR")
+	if err != nil || c.CompositeSigner == nil {
+		issuer, prepareErr := c.prepareSigningIssuer()
+		if prepareErr != nil {
+			return nil, prepareErr
+		}
+		return issuer.createMixed(req, nil)
 	}
 	return c.signCompositeCertificate(req.Template, request.SubjectPublicKey(), request.Profile(), req.Lifetime, req.Backdate)
 }
@@ -56,20 +60,23 @@ func (c *SoftCAS) CreateCompositeCertificate(req *apiv1.CreateCompositeCertifica
 // RenewCompositeCertificate only handles signing. The authority must first
 // prove possession of, authorize, and check revocation of OldCertificate.
 func (c *SoftCAS) RenewCompositeCertificate(req *apiv1.RenewCompositeCertificateRequest) (*apiv1.RenewCompositeCertificateResponse, error) {
-	if c == nil || req == nil || req.Template == nil || req.Lifetime == 0 {
+	if c == nil || req == nil || req.Template == nil || req.Lifetime <= 0 {
 		return nil, errors.New("invalid composite renewal request")
 	}
 	if err := rejectReservedNativeSerial(req.Template); err != nil {
 		return nil, err
 	}
 	old, err := req.OldCertificate.Composite()
-	if err != nil {
-		return nil, errors.Wrap(err, "invalid old composite certificate")
+	if err != nil || c.CompositeSigner == nil {
+		return c.renewMixed(req)
 	}
 	if len(c.CompositeCertificateChain) == 0 {
 		return nil, errors.New("composite issuer is not configured")
 	}
-	issuer, err := c.CompositeCertificateChain[0].Composite()
+	issuer, err := c.CompositeCertificateChain[0].CompositeIssuer()
+	if len(req.OldIssuerDER) != 0 {
+		issuer, err = composite.ParseCompositeIssuer(req.OldIssuerDER, c.CompositeDERLimits)
+	}
 	if err != nil || old.Profile() != issuer.SubjectPublicKey().Profile() ||
 		!bytes.Equal(old.IssuerDER(), issuer.SubjectDER()) ||
 		old.VerifySignature(issuer.SubjectPublicKey()) != nil {
@@ -97,7 +104,7 @@ func (c *SoftCAS) signCompositeCertificate(templateInput *x509.Certificate, subj
 		len(c.SLHCertificateChain) != 0 || c.SLHSigner != nil {
 		return nil, errors.New("classical and composite issuers cannot be combined")
 	}
-	issuer, err := c.CompositeCertificateChain[0].Composite()
+	issuer, err := c.CompositeCertificateChain[0].CompositeIssuer()
 	if err != nil || issuer.SubjectPublicKey().Profile() != c.CompositeSigner.Profile() || subject == nil {
 		return nil, errors.New("composite issuer or subject is invalid")
 	}

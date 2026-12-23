@@ -68,7 +68,7 @@ func (c *SoftCAS) CreateKEMCertificate(
 			if cert == nil {
 				return nil, errors.New("missing KEM issuer")
 			}
-			item, parseErr := apiv1.ParseClassicCertificate(cert.Raw)
+			item, parseErr := apiv1.ParseSigningChainMember(cert.Raw, req.Limits)
 			if parseErr != nil {
 				return nil, parseErr
 			}

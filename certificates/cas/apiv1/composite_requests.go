@@ -15,9 +15,11 @@ type CompositeIssuerSigner interface {
 	CreateRevocationListFromIssuer(*x509.RevocationList, *composite.Certificate, composite.DERLimits) ([]byte, error)
 }
 
-// CreateCompositeCertificateRequest carries the signed CSR and the authorized
-// certificate template. The CAS always takes the subject key from CSR.
+// CreateCompositeCertificateRequest requires a composite issuer, a composite
+// subject, or both. The subject key comes exclusively from the signed CSR.
 type CreateCompositeCertificateRequest struct {
+	// Limits bound DER for a conventional issuer. Composite and SLH issuers use their configured limits.
+	Limits    composite.DERLimits
 	Template  *x509.Certificate
 	CSR       X509Request
 	Lifetime  time.Duration
@@ -36,6 +38,10 @@ type CreateCompositeCertificateResponse struct {
 // selects the replacement key. The authority must authenticate and authorize
 // the old certificate before calling this CAS operation.
 type RenewCompositeCertificateRequest struct {
+	// Limits apply as for CreateCompositeCertificateRequest. OldIssuerDER, when
+	// set, must be the issuer already authenticated by the authority during rotation.
+	Limits         composite.DERLimits
+	OldIssuerDER   []byte
 	Template       *x509.Certificate
 	OldCertificate X509Certificate
 	NewCSR         *X509Request

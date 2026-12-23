@@ -83,7 +83,7 @@ func (c *SoftCAS) signSLHSubjectWithClassicIssuer(templateInput *x509.Certificat
 		if certificate == nil {
 			return nil, errors.New("classical issuer chain is invalid")
 		}
-		item, err := apiv1.ParseClassicCertificate(certificate.Raw)
+		item, err := apiv1.ParseSigningChainMember(certificate.Raw, c.SLHDERLimits)
 		if err != nil {
 			return nil, errors.New("classical issuer chain is invalid")
 		}
@@ -115,19 +115,12 @@ func (c *SoftCAS) RenewSLHCertificate(req *apiv1.RenewSLHCertificateRequest) (*a
 	if err != nil {
 		return nil, errors.New("invalid old SLH certificate")
 	}
-	issuer, err := c.SLHCertificateChain[0].SLH()
+	issuerDER := c.SLHCertificateChain[0].RawDER()
 	if len(req.OldIssuerDER) != 0 {
-		issuer, err = composite.ParseSLHCertificate(req.OldIssuerDER,
-			c.SLHDERLimits)
+		issuerDER = req.OldIssuerDER
 	}
-	if err != nil || old.VerifySignature(issuer) != nil {
+	if composite.CheckMixedIssuer(old.RawDER(), issuerDER, c.SLHDERLimits) != nil {
 		return nil, errors.New("old SLH certificate does not match issuer")
-	}
-	oldMetadata, oldErr := old.Metadata()
-	issuerMetadata, issuerErr := issuer.Metadata()
-	if oldErr != nil || issuerErr != nil ||
-		!bytes.Equal(oldMetadata.RawIssuer, issuerMetadata.RawSubject) {
-		return nil, errors.New("old SLH certificate issuer differs")
 	}
 	subject, err := old.SubjectPublicKey()
 	if err != nil {
@@ -232,10 +225,7 @@ func (c *SoftCAS) signSLHCertificate(templateInput *x509.Certificate,
 	if err := c.requireSLHIssuer(); err != nil {
 		return nil, err
 	}
-	issuer, err := c.SLHCertificateChain[0].SLH()
-	if err != nil {
-		return nil, errors.New("invalid SLH issuer certificate")
-	}
+	issuerDER := c.SLHCertificateChain[0].RawDER()
 	template := *templateInput
 	current := now()
 	if template.NotBefore.IsZero() {
@@ -245,7 +235,7 @@ func (c *SoftCAS) signSLHCertificate(templateInput *x509.Certificate,
 		template.NotAfter = current.Add(lifetime)
 	}
 	der, err := composite.CreateSLHCertificateFromIssuer(&template,
-		issuer.RawDER(), subject, c.SLHSigner, c.SLHDERLimits)
+		issuerDER, subject, c.SLHSigner, c.SLHDERLimits)
 	if err != nil {
 		return nil, errors.Wrap(err, "sign SLH certificate")
 	}
@@ -253,8 +243,7 @@ func (c *SoftCAS) signSLHCertificate(templateInput *x509.Certificate,
 	if err != nil {
 		return nil, errors.Wrap(err, "parse signed SLH certificate")
 	}
-	parsed, err := certificate.SLH()
-	if err != nil || parsed.VerifySignature(issuer) != nil {
+	if composite.CheckMixedIssuer(der, issuerDER, c.SLHDERLimits) != nil {
 		return nil, errors.New("SLH certificate signature is invalid")
 	}
 	return &apiv1.CreateSLHCertificateResponse{

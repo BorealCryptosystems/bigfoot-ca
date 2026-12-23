@@ -20,6 +20,9 @@ import (
 type preparedPreauthorizedIssuer struct {
 	classicChain   []*x509.Certificate
 	classicSigner  crypto.Signer
+	slhChain       []apiv1.X509Certificate
+	slhSign        crypto.Signer
+	slhLimit       composite.DERLimits
 	compositeChain []apiv1.X509Certificate
 	compositeSign  apiv1.CompositeIssuerSigner
 	compositeLimit composite.DERLimits
@@ -39,8 +42,31 @@ type preSignCompositeIssuer interface {
 func (c *SoftCAS) PreparePreauthorizedIssuer() (
 	apiv1.PreparedPreauthorizedIssuer, error,
 ) {
+	p, err := c.prepareSigningIssuer()
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (c *SoftCAS) prepareSigningIssuer() (*preparedPreauthorizedIssuer, error) {
 	if c == nil {
 		return nil, errors.New("certificate authority service is absent")
+	}
+	if c.SLHSigner != nil || len(c.SLHCertificateChain) != 0 {
+		if err := c.requireSLHIssuer(); err != nil {
+			return nil, err
+		}
+		chain := append([]apiv1.X509Certificate(nil), c.SLHCertificateChain...)
+		if len(chain[0].RawDER()) == 0 {
+			return nil, errors.New("SLH issuer chain is invalid")
+		}
+		return &preparedPreauthorizedIssuer{
+			slhChain:    chain,
+			slhSign:     c.SLHSigner,
+			slhLimit:    c.SLHDERLimits,
+			fingerprint: sha256.Sum256(chain[0].RawDER()),
+		}, nil
 	}
 	if c.CompositeSigner != nil || len(c.CompositeCertificateChain) != 0 {
 		if len(c.CertificateChain) != 0 || c.Signer != nil ||
@@ -52,7 +78,7 @@ func (c *SoftCAS) PreparePreauthorizedIssuer() (
 		chain := make([]apiv1.X509Certificate, 0,
 			len(c.CompositeCertificateChain))
 		for _, item := range c.CompositeCertificateChain {
-			parsed, err := apiv1.ParseCompositeChainMember(item.RawDER(), c.CompositeDERLimits)
+			parsed, err := apiv1.ParseSigningChainMember(item.RawDER(), c.CompositeDERLimits)
 			if err != nil {
 				return nil, errors.New("composite issuer chain is invalid")
 			}
@@ -180,16 +206,18 @@ func (p *preparedPreauthorizedIssuer) CreateCompositeCertificate(
 	req *apiv1.CreateCompositeCertificateRequest,
 	claim apiv1.PreauthorizedSignClaim,
 ) (*apiv1.CreateCompositeCertificateResponse, error) {
-	if p == nil || p.compositeSign == nil || len(p.compositeChain) == 0 ||
-		req == nil || req.Template == nil || req.Lifetime <= 0 ||
+	if p == nil || req == nil || req.Template == nil || req.Lifetime <= 0 ||
 		p.checkClaim(claim, req.CSR.RawDER(), req.Template.SerialNumber) != nil {
 		return nil, errors.New("invalid preauthorized composite certificate request")
 	}
 	request, err := req.CSR.Composite()
-	if err != nil || !request.Profile().Available() {
+	if err != nil || p.compositeSign == nil {
+		return p.createMixed(req, &claim)
+	}
+	if len(p.compositeChain) == 0 || !request.Profile().Available() {
 		return nil, errors.New("preauthorized composite CSR is invalid")
 	}
-	issuer, err := p.compositeChain[0].Composite()
+	issuer, err := p.compositeChain[0].CompositeIssuer()
 	if err != nil || issuer.SubjectPublicKey().Profile() != p.compositeSign.Profile() {
 		return nil, errors.New("preauthorized composite issuer differs")
 	}
@@ -221,6 +249,11 @@ func (p *preparedPreauthorizedIssuer) CreateCompositeCertificate(
 			if leafDERUpperBound <= 0 ||
 				leafDERUpperBound > composite.MaxTransportChainDERBytes-chainBytes {
 				return errors.New("composite certificate exceeds transport bound")
+			}
+			if claim.CheckSize != nil {
+				if err := claim.CheckSize(leafDERUpperBound, chainBytes); err != nil {
+					return err
+				}
 			}
 			return claim.Begin()
 		})
