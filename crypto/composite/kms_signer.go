@@ -10,7 +10,9 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
+	"io"
 	"reflect"
+	"sync"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/sigprofile"
@@ -35,6 +37,7 @@ type KMSKeyReference struct {
 // KMSSigner signs with two keys opened through one caller-owned KeyManager.
 // The manager must remain open while the signer is used.
 type KMSSigner struct {
+	mu          sync.RWMutex
 	profile     Profile
 	public      *PublicKey
 	pq          crypto.Signer
@@ -67,7 +70,7 @@ func openKMSComponents(manager apiv1.KeyManager, profile Profile, pq, traditiona
 	pqRequest.SignatureProfile = profileMLDSAName(profile)
 	pqSigner, err := manager.CreateSigner(pqRequest)
 	if err != nil || signerIsNil(pqSigner) {
-		return nil, nil, nil, ErrKMSMLDSAOpen
+		return nil, nil, nil, closeKMSComponents(ErrKMSMLDSAOpen, pqSigner)
 	}
 	traditionalRequest := kmsSignerRequest(traditional)
 	if profile == MLDSA44Ed25519 {
@@ -75,11 +78,11 @@ func openKMSComponents(manager apiv1.KeyManager, profile Profile, pq, traditiona
 	}
 	traditionalSigner, err := manager.CreateSigner(traditionalRequest)
 	if err != nil || signerIsNil(traditionalSigner) {
-		return nil, nil, nil, ErrKMSTraditionalOpen
+		return nil, nil, nil, closeKMSComponents(ErrKMSTraditionalOpen, traditionalSigner, pqSigner)
 	}
 	public, err := publicFromKMSSigners(profile, pqSigner, traditionalSigner)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, closeKMSComponents(err, traditionalSigner, pqSigner)
 	}
 	return pqSigner, traditionalSigner, public, nil
 }
@@ -167,8 +170,11 @@ func publicFromKMSSigners(profile Profile, pqSigner, traditionalSigner crypto.Si
 // EnrollKMSPublicKey returns the SPKI of existing component keys without
 // signing. The caller must bind this SPKI to the intended issuer identity.
 func EnrollKMSPublicKey(manager apiv1.KeyManager, profile Profile, pq, traditional KMSKeyReference, limits DERLimits) ([]byte, error) {
-	_, _, public, err := openKMSComponents(manager, profile, pq, traditional)
+	left, right, public, err := openKMSComponents(manager, profile, pq, traditional)
 	if err != nil {
+		return nil, err
+	}
+	if err := closeKMSComponents(nil, right, left); err != nil {
 		return nil, err
 	}
 	return MarshalSubjectPublicKeyInfo(public, limits)
@@ -193,9 +199,34 @@ func OpenKMSSigner(manager apiv1.KeyManager, profile Profile, pq, traditional KM
 	}
 	actual, err := MarshalSubjectPublicKeyInfo(public, limits)
 	if err != nil || !bytes.Equal(expectedSPKI, actual) {
-		return nil, ErrKey
+		return nil, closeKMSComponents(ErrKey, traditionalSigner, pqSigner)
 	}
 	return &KMSSigner{profile: profile, public: public, pq: pqSigner, traditional: traditionalSigner}, nil
+}
+
+func closeKMSComponents(cause error, keys ...crypto.Signer) error {
+	for _, key := range keys {
+		if closer, ok := key.(io.Closer); ok && !signerIsNil(key) {
+			if err := closer.Close(); err != nil {
+				cause = errors.Join(cause, errors.New("composite KMS component cleanup failed"))
+			}
+		}
+	}
+	return cause
+}
+
+// Close waits for in-flight signatures. It never closes the manager, which
+// owns shared sessions and must outlive its signers. Each closable handle
+// returned by CreateSigner is owned exclusively by this attempt.
+func (signer *KMSSigner) Close() error {
+	if signer == nil {
+		return nil
+	}
+	signer.mu.Lock()
+	defer signer.mu.Unlock()
+	err := closeKMSComponents(nil, signer.traditional, signer.pq)
+	signer.traditional, signer.pq = nil, nil
+	return err
 }
 
 func (signer *KMSSigner) Profile() Profile {
@@ -218,7 +249,12 @@ func (signer *KMSSigner) Sign(message, context []byte) ([]byte, error) {
 	if !mldsa.Supported {
 		return nil, capability.ToolchainUnavailable()
 	}
-	if signer == nil || signer.public == nil || signerIsNil(signer.pq) || signerIsNil(signer.traditional) {
+	if signer == nil {
+		return nil, ErrKey
+	}
+	signer.mu.RLock()
+	defer signer.mu.RUnlock()
+	if signer.public == nil || signerIsNil(signer.pq) || signerIsNil(signer.traditional) {
 		return nil, ErrKey
 	}
 	spec, err := signer.profile.spec()

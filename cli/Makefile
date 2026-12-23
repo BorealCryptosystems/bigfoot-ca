@@ -18,8 +18,8 @@ DESTDIR?=/usr/local/bin
 # GOOS_OVERRIDE="GOOS=linux GOARCH=arm GOARM=6" to change OS and arch
 GOOS_OVERRIDE?=
 
-# CGO_OVERRIDE="CGO_ENABLED=1" to enable CGO
-CGO_OVERRIDE?=CGO_ENABLED=0
+# Native Linux amd64 distribution builds include the software Brainpool backend.
+CGO_OVERRIDE?=CGO_ENABLED=$(if $(filter linux-amd64,$(shell go env GOOS)-$(shell go env GOARCH)),1,0)
 
 # which build id in .goreleaser.yml to build
 GORELEASER_BUILD_ID?=default

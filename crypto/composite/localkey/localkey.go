@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
@@ -35,7 +34,7 @@ type fileOperations struct {
 
 var nativeFiles = fileOperations{
 	create: func(path string) (writeSyncCloser, error) {
-		return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		return createPrivate(path)
 	},
 	syncDir: syncParentDirectory,
 }
@@ -67,6 +66,7 @@ func createEncrypted(path string, profile composite.Profile, password []byte, fi
 	if err != nil {
 		return nil, err
 	}
+	defer key.Destroy()
 	public, err := key.PublicKey()
 	if err != nil {
 		return nil, err
@@ -163,6 +163,7 @@ func OpenEncrypted(path string, profile composite.Profile, expectedSPKI, passwor
 		return nil, err
 	}
 	if signer.profile != profile || !bytes.Equal(signer.public.Bytes(), expected.Key().Bytes()) {
+		signer.key.Destroy()
 		return nil, ErrSecretOrKey
 	}
 	return signer, nil
@@ -191,6 +192,12 @@ func ParseEncrypted(input, password []byte) (*Signer, error) {
 	if err != nil {
 		return nil, ErrSecretOrKey
 	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			key.Destroy()
+		}
+	}()
 	canonical, err := composite.MarshalPKCS8PrivateKey(key, privateLimits)
 	if err != nil {
 		return nil, ErrSecretOrKey
@@ -204,6 +211,7 @@ func ParseEncrypted(input, password []byte) (*Signer, error) {
 	if err != nil {
 		return nil, ErrSecretOrKey
 	}
+	accepted = true
 	return &Signer{key: key, public: public, profile: key.Profile()}, nil
 }
 

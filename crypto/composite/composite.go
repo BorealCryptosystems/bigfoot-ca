@@ -37,6 +37,28 @@ type PrivateKey struct {
 	traditional crypto.PrivateKey
 }
 
+// Destroy invalidates a private pair after its last use. Callers must
+// exclude concurrent use. Only directly owned scalar and seed buffers can
+// be cleared. There is no erasure guarantee for library or runtime copies.
+func (key *PrivateKey) Destroy() {
+	if key != nil {
+		clearTraditional(key.traditional)
+		key.traditional = nil
+		key.pq = nil
+	}
+}
+
+func clearTraditional(key crypto.PrivateKey) {
+	switch k := key.(type) {
+	case *brainpool.PrivateKey:
+		k.Destroy()
+	case ed25519.PrivateKey:
+		clear(k)
+	case ed448.PrivateKey:
+		clear(k)
+	}
+}
+
 // PublicKey is a profile-bound verification key. Bytes returns the RFC
 // 10073 raw concatenation. The DER functions wrap it for PKIX use.
 type PublicKey struct {

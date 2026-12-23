@@ -168,6 +168,12 @@ func ParsePKCS8PrivateKey(der []byte, limits DERLimits) (*PrivateKey, error) {
 	if err != nil {
 		return nil, ErrDER
 	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			clearTraditional(traditional)
+		}
+	}()
 	pq, err := mldsa.NewPrivateKey(spec.parameters, private[:mldsa.PrivateKeySize])
 	if err != nil {
 		return nil, ErrKey
@@ -182,6 +188,7 @@ func ParsePKCS8PrivateKey(der []byte, limits DERLimits) (*PrivateKey, error) {
 			return nil, ErrKey
 		}
 	}
+	accepted = true
 	return key, nil
 }
 

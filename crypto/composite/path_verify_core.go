@@ -4,6 +4,7 @@
 package composite
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
 )
@@ -16,13 +17,14 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 	checkRevocation func(int, []pathSignedCertificate, []pathCertificate) error,
 ) ([]pathSignedCertificate, error) {
 	kemPath := role == pathKEM || role == pathKEMIssuer
+	unscopedKEM := role == pathKEM && options.Purpose == x509.ExtKeyUsageAny
 	if role == pathKEMIssuer {
 		role = pathIssuer
 	} else if kemPath {
 		role = pathEndEntity
 	}
 	if options.Time.IsZero() ||
-		role != pathIssuer && role != pathRenewal &&
+		!unscopedKEM && role != pathIssuer && role != pathRenewal &&
 			options.Purpose == x509.ExtKeyUsageAny ||
 		options.MaxCertificates < 2 || options.MaxCRLs < 1 ||
 		role == pathEndEntity && len(pathDER) == 0 ||
@@ -37,6 +39,7 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 	}
 	certificates := make([]pathSignedCertificate, 0, len(pathDER)+1)
 	views := make([]pathCertificate, 0, len(pathDER)+1)
+	seen := make(map[[sha256.Size]byte]struct{}, len(pathDER)+1)
 	for i := 0; i <= len(pathDER); i++ {
 		encoded := anchorDER
 		if i > 0 {
@@ -45,6 +48,11 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		if len(encoded) > options.DERLimits.MaxBytes {
 			return nil, ErrChain
 		}
+		id := sha256.Sum256(encoded)
+		if _, duplicate := seen[id]; duplicate {
+			return nil, ErrChain
+		}
+		seen[id] = struct{}{}
 		var certificate pathSignedCertificate
 		var err error
 		if kemPath {
@@ -67,6 +75,17 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		certificates[0].verifySignature(certificates[0]) != nil {
 		return nil, ErrChain
 	}
+	if unscopedKEM {
+		if len(views[len(views)-1].extendedUsage) != 0 || !commonKEMUsage(views) {
+			return nil, ErrChain
+		}
+	}
+	// An issuing CA is an intermediate on the resulting path. Renewal
+	// also accepts an existing end entity, which must never consume depth.
+	intermediateEnd := len(views) - 1
+	if role == pathIssuer || role == pathRenewal && views[intermediateEnd].isCA {
+		intermediateEnd++
+	}
 	nameWork := options.MaxNameWork
 	for i := range certificates {
 		if i < len(certificates)-1 {
@@ -74,12 +93,12 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 				views[i].pqcSubject && !views[i].keyUsagePresent ||
 				views[i].keyUsagePresent && !views[i].canSignCert ||
 				!allowSLH && !views[i].keyUsagePresent ||
-				role == pathEndEntity && !views[i].allowsPurpose(usageOID) {
+				role == pathEndEntity && !unscopedKEM && !views[i].allowsPurpose(usageOID) {
 				return nil, fmt.Errorf("unauthorized issuer %d: %w", i, ErrChain)
 			}
 			if views[i].maxPathLen >= 0 {
 				below := 0
-				for j := i + 1; j < len(certificates)-1; j++ {
+				for j := i + 1; j < intermediateEnd; j++ {
 					if !pathDNEqual(views[j].subject, views[j].issuer) {
 						below++
 					}
@@ -136,4 +155,26 @@ func verifyPathCore(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		return nil, err
 	}
 	return certificates, nil
+}
+
+// commonKEMUsage never grants application rights. With no leaf EKU,
+// require at least one supported purpose to survive all CA restrictions.
+func commonKEMUsage(views []pathCertificate) bool {
+	for usage := x509.ExtKeyUsageServerAuth; usage <= x509.ExtKeyUsageMicrosoftKernelCodeSigning; usage++ {
+		oid, ok := extendedUsageOID(usage)
+		if !ok {
+			continue
+		}
+		allowed := true
+		for _, view := range views {
+			if !view.allowsPurpose(oid) {
+				allowed = false
+				break
+			}
+		}
+		if allowed {
+			return true
+		}
+	}
+	return false
 }

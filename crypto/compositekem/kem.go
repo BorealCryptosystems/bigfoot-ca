@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/sha3"
 	"crypto/subtle"
+	"crypto/x509"
 	"sync"
 )
 
@@ -181,6 +182,10 @@ func (k *PublicKey) SharesComponent(other *PublicKey) bool {
 	}
 	if bytes.Equal(k.pq.Bytes(), other.pq.Bytes()) {
 		return true
+	}
+	if k.params.kind == rsaOAEP && other.params.kind == rsaOAEP {
+		key, err := x509.ParsePKCS1PublicKey(other.traditional)
+		return err == nil && k.ContainsPublicKey(key)
 	}
 	return k.params.kind == other.params.kind && k.params.bits == other.params.bits &&
 		bytes.Equal(k.traditional, other.traditional)

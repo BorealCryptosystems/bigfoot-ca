@@ -1,4 +1,4 @@
-//go:build !cgo || !bigfoot_openssl
+//go:build !cgo || (!bigfoot_openssl && (!linux || !amd64))
 
 package brainpool
 

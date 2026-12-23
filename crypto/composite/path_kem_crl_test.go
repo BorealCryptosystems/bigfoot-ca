@@ -33,6 +33,7 @@ func TestKEMLeafRevocationStatus(t *testing.T) {
 				SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "KEM issuer"},
 				NotBefore: now.Add(-time.Hour), NotAfter: now.Add(3 * time.Hour),
 				IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+				ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 			}
 			limits := kemLimits()
 			var rootDER []byte

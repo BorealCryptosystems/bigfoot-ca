@@ -222,10 +222,12 @@ nfpms:
       deb:
         dependencies:
           - libpcsclite1
+          - libssl3
           - systemd
       rpm:
         dependencies:
           - pcsc-lite-libs
+          - openssl-libs
           - shadow-utils
           - systemd
     contents:

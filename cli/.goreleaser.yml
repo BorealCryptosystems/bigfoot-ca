@@ -166,9 +166,11 @@ nfpms:
       deb:
         dependencies:
           - libpcsclite1
+          - libssl3
       rpm:
         dependencies:
           - pcsc-lite-libs
+          - openssl-libs
     contents:
       - src: debian/copyright
         dst: /usr/share/doc/bigfoot-cli/copyright

@@ -14,6 +14,14 @@ slices are borrowed for the opening calls and are not retained by the returned
 signer. An absent or empty password uses a non-interactive prompter; an
 encrypted key then fails rather than opening an implicit prompt. The caller
 owns the manager and must keep it open for the signer's lifetime.
+Call `KMSSigner.Close()` before closing that manager. It waits for in-flight
+signatures and releases component handles implementing `io.Closer` in reverse
+order. A failed open and public enrollment release all such handles acquired
+by that attempt. Shared sessions belong to the manager. A provider that
+returns closable handles must give the attempt exclusive ownership of them.
+The synchronous Go signer interface has no cancellation contract. Configure
+finite operation and session limits with the provider before admitting a
+deployment. A blocked device call cannot be cancelled by closing the pair.
 For a composite CA issuer configured with PKCS #11, `kms.type` may be omitted
 when `kms.uri` identifies `pkcs11`; the CA determines the effective provider
 from the URI. It refuses a conflicting explicit type and requires the actual

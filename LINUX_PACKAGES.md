@@ -3,6 +3,9 @@
 The initial binary distribution has two packages: `bigfoot-ca` for the server
 and its five offline maintenance commands, and `bigfoot-cli` for the `bigfoot`
 client. Each package is built for Linux amd64 with CGO enabled. The binaries
+use `libcrypto.so.3` from OpenSSL 3 for the four Brainpool profiles.
+Install `libssl3` or its equivalent provider on Debian-family systems and
+`openssl-libs` on RPM-family systems. The packages also
 use `libpcsclite.so.1` for the PC/SC integration; DEB packages depend on
 `libpcsclite1`, and RPM packages depend on `pcsc-lite-libs`. A PC/SC library
 does not itself qualify any PKCS#11 provider or token mechanism.
@@ -34,7 +37,7 @@ an offline repair.
 ## Building
 
 Build from a clean, exact Git commit with Go 1.27.5, a C compiler,
-`pkg-config`, PC/SC development headers, `dpkg-deb`, `rpm2cpio`, `cpio`,
+`pkg-config`, OpenSSL 3 development headers, PC/SC development headers, `dpkg-deb`, `rpm2cpio`, `cpio`,
 GoReleaser OSS 2.20.6, and Syft 1.58.0. The package SBOM helper extracts
 each generated package without running its installation scripts, then scans
 its installed files so embedded Go dependencies appear in the SPDX document.

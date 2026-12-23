@@ -178,7 +178,9 @@ func verifyKEMPath(chain, roots []*x509.Certificate, now time.Time,
 	}
 	purposes := leaf.ExtKeyUsage
 	if len(purposes) == 0 {
-		purposes = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		// No application purpose is implied by a pure encapsulation key.
+		// Check that issuer constraints have a common permitted usage.
+		purposes = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
 	}
 	for _, root := range roots {
 		if root == nil || len(root.Raw) == 0 || len(root.Raw) > MaxTransportChainDERBytes {

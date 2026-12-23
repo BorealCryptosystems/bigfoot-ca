@@ -1,4 +1,4 @@
-//go:build cgo && bigfoot_openssl
+//go:build cgo && (bigfoot_openssl || (linux && amd64))
 
 package brainpool
 
@@ -11,9 +11,39 @@ package brainpool
 #include <openssl/bn.h>
 #include <openssl/params.h>
 #include <openssl/err.h>
+#include <openssl/provider.h>
 #if OPENSSL_VERSION_MAJOR != 3
 #error This backend requires OpenSSL 3
 #endif
+
+// Borrow no process-default provider or user configuration. Each operation
+// releases the keys before unloading the explicitly selected software provider.
+typedef struct {
+    OSSL_LIB_CTX *lib;
+    OSSL_PROVIDER *provider;
+} bp_context;
+
+static int bp_start(bp_context *ctx) {
+    ctx->lib = OSSL_LIB_CTX_new();
+    if (ctx->lib == NULL) {
+        ERR_clear_error();
+        return 0;
+    }
+    ctx->provider = OSSL_PROVIDER_load(ctx->lib, "default");
+    if (ctx->provider == NULL) {
+        OSSL_LIB_CTX_free(ctx->lib);
+        ERR_clear_error();
+        return 0;
+    }
+    return 1;
+}
+
+static int bp_finish(bp_context *ctx, int result) {
+    int ok = OSSL_PROVIDER_unload(ctx->provider);
+    OSSL_LIB_CTX_free(ctx->lib);
+    ERR_clear_error();
+    return ok == 1 ? result : 0;
+}
 
 static const char *bp_group(int bits) {
     return bits == 256 ? "brainpoolP256r1" : "brainpoolP384r1";
@@ -22,26 +52,27 @@ static const char *bp_group(int bits) {
 // The Go boundary has checked all slice lengths and the curve size.
 // Calls are synchronous. No handle or borrowed pointer survives a call.
 static int bp_generate(int bits, unsigned char *scalar) {
-    EVP_PKEY *key = EVP_PKEY_Q_keygen(NULL, NULL, "EC", bp_group(bits));
+    bp_context op;
+    if (!bp_start(&op)) return 0;
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(op.lib, "provider=default", "EC", bp_group(bits));
     BIGNUM *d = NULL;
     int ok = key != NULL &&
         EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_PRIV_KEY, &d) == 1 &&
         BN_bn2binpad(d, scalar, bits/8) == bits/8;
     BN_clear_free(d);
     EVP_PKEY_free(key);
-    ERR_clear_error();
-    return ok;
+    return bp_finish(&op, ok);
 }
 
-static EVP_PKEY *bp_private(int bits, const unsigned char *der, size_t len) {
+static EVP_PKEY *bp_private(OSSL_LIB_CTX *lib, int bits, const unsigned char *der, size_t len) {
     const unsigned char *next = der;
-    EVP_PKEY *key = d2i_PrivateKey_ex(EVP_PKEY_EC, NULL, &next, (long)len, NULL, NULL);
+    EVP_PKEY *key = d2i_PrivateKey_ex(EVP_PKEY_EC, NULL, &next, (long)len, lib, "provider=default");
     EVP_PKEY_CTX *ctx = NULL;
     char group[32];
     if (key == NULL || next != der+len ||
         EVP_PKEY_get_group_name(key, group, sizeof(group), NULL) != 1 ||
         strcmp(group,bp_group(bits)) != 0 ||
-        (ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL)) == NULL ||
+        (ctx = EVP_PKEY_CTX_new_from_pkey(lib, key, "provider=default")) == NULL ||
         EVP_PKEY_private_check(ctx) != 1 || EVP_PKEY_pairwise_check(ctx) != 1) {
         EVP_PKEY_free(key);
         key = NULL;
@@ -52,18 +83,19 @@ static EVP_PKEY *bp_private(int bits, const unsigned char *der, size_t len) {
 
 static int bp_derive_public(int bits, const unsigned char *der, size_t len,
                              unsigned char *point) {
-    EVP_PKEY *key = bp_private(bits,der,len);
+    bp_context op;
+    if (!bp_start(&op)) return 0;
+    EVP_PKEY *key = bp_private(op.lib,bits,der,len);
     size_t size = 1+bits/4, n = 0;
     int ok = key != NULL && EVP_PKEY_get_octet_string_param(key,
         OSSL_PKEY_PARAM_PUB_KEY, point, size, &n) == 1 && n == size;
     EVP_PKEY_free(key);
-    ERR_clear_error();
-    return ok;
+    return bp_finish(&op, ok);
 }
 
-static EVP_PKEY *bp_public(int bits, unsigned char *point) {
+static EVP_PKEY *bp_public(OSSL_LIB_CTX *lib, int bits, unsigned char *point) {
     EVP_PKEY *key = NULL;
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(lib, "EC", "provider=default");
     EVP_PKEY_CTX *check = NULL;
     OSSL_PARAM params[] = {
         OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, (char *)bp_group(bits), 0),
@@ -72,7 +104,7 @@ static EVP_PKEY *bp_public(int bits, unsigned char *point) {
     };
     if (ctx == NULL || EVP_PKEY_fromdata_init(ctx) <= 0 ||
         EVP_PKEY_fromdata(ctx, &key, EVP_PKEY_PUBLIC_KEY, params) <= 0 ||
-        (check = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL)) == NULL ||
+        (check = EVP_PKEY_CTX_new_from_pkey(lib, key, "provider=default")) == NULL ||
         EVP_PKEY_public_check(check) != 1) {
         EVP_PKEY_free(key);
         key = NULL;
@@ -83,18 +115,21 @@ static EVP_PKEY *bp_public(int bits, unsigned char *point) {
 }
 
 static int bp_check(int bits, unsigned char *point) {
-    EVP_PKEY *pub = bp_public(bits, point);
+    bp_context op;
+    if (!bp_start(&op)) return 0;
+    EVP_PKEY *pub = bp_public(op.lib,bits, point);
     int ok = pub != NULL;
     EVP_PKEY_free(pub);
-    ERR_clear_error();
-    return ok;
+    return bp_finish(&op, ok);
 }
 
 static int bp_agree(int bits, const unsigned char *der, size_t len,
                     unsigned char *point, unsigned char *out) {
-    EVP_PKEY *key = bp_private(bits,der,len);
-    EVP_PKEY *pub = bp_public(bits,point);
-    EVP_PKEY_CTX *ctx = key == NULL ? NULL : EVP_PKEY_CTX_new_from_pkey(NULL,key,NULL);
+    bp_context op;
+    if (!bp_start(&op)) return 0;
+    EVP_PKEY *key = bp_private(op.lib,bits,der,len);
+    EVP_PKEY *pub = bp_public(op.lib,bits,point);
+    EVP_PKEY_CTX *ctx = key == NULL ? NULL : EVP_PKEY_CTX_new_from_pkey(op.lib,key,"provider=default");
     size_t size = bits/8, n = size;
     int ok = ctx != NULL && pub != NULL &&
         EVP_PKEY_derive_init(ctx) == 1 &&
@@ -103,37 +138,40 @@ static int bp_agree(int bits, const unsigned char *der, size_t len,
     EVP_PKEY_CTX_free(ctx);
     EVP_PKEY_free(pub);
     EVP_PKEY_free(key);
-    ERR_clear_error();
-    return ok;
+    return bp_finish(&op, ok);
 }
 
 static int bp_sign(int bits, const unsigned char *der, size_t len,
                    const unsigned char *digest, unsigned char *sig, size_t capacity) {
-    EVP_PKEY *key = bp_private(bits,der,len);
-    EVP_PKEY_CTX *ctx = key == NULL ? NULL : EVP_PKEY_CTX_new_from_pkey(NULL,key,NULL);
-    const EVP_MD *md = bits == 256 ? EVP_sha256() : EVP_sha384();
+    bp_context op;
+    if (!bp_start(&op)) return 0;
+    EVP_PKEY *key = bp_private(op.lib,bits,der,len);
+    EVP_PKEY_CTX *ctx = key == NULL ? NULL : EVP_PKEY_CTX_new_from_pkey(op.lib,key,"provider=default");
+    EVP_MD *md = EVP_MD_fetch(op.lib, bits == 256 ? "SHA256" : "SHA384", "provider=default");
     size_t n = capacity;
-    int ok = ctx != NULL && EVP_PKEY_sign_init(ctx) == 1 &&
+    int ok = ctx != NULL && md != NULL && EVP_PKEY_sign_init(ctx) == 1 &&
         EVP_PKEY_CTX_set_signature_md(ctx, md) == 1 &&
         EVP_PKEY_sign(ctx, sig, &n, digest, bits/8) == 1 && n <= capacity;
+    EVP_MD_free(md);
     EVP_PKEY_CTX_free(ctx);
     EVP_PKEY_free(key);
-    ERR_clear_error();
-    return ok ? (int)n : 0;
+    return bp_finish(&op, ok ? (int)n : 0);
 }
 
 static int bp_verify(int bits, unsigned char *point, const unsigned char *digest,
                      const unsigned char *sig, size_t len) {
-    EVP_PKEY *key = bp_public(bits,point);
-    EVP_PKEY_CTX *ctx = key == NULL ? NULL : EVP_PKEY_CTX_new_from_pkey(NULL,key,NULL);
-    const EVP_MD *md = bits == 256 ? EVP_sha256() : EVP_sha384();
-    int ok = ctx != NULL && EVP_PKEY_verify_init(ctx) == 1 &&
+    bp_context op;
+    if (!bp_start(&op)) return 0;
+    EVP_PKEY *key = bp_public(op.lib,bits,point);
+    EVP_PKEY_CTX *ctx = key == NULL ? NULL : EVP_PKEY_CTX_new_from_pkey(op.lib,key,"provider=default");
+    EVP_MD *md = EVP_MD_fetch(op.lib, bits == 256 ? "SHA256" : "SHA384", "provider=default");
+    int ok = ctx != NULL && md != NULL && EVP_PKEY_verify_init(ctx) == 1 &&
         EVP_PKEY_CTX_set_signature_md(ctx, md) == 1 &&
         EVP_PKEY_verify(ctx, sig, len, digest, bits/8) == 1;
+    EVP_MD_free(md);
     EVP_PKEY_CTX_free(ctx);
     EVP_PKEY_free(key);
-    ERR_clear_error();
-    return ok;
+    return bp_finish(&op, ok);
 }
 */
 import "C"

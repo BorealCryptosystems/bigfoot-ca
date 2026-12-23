@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/rsa"
@@ -15,6 +16,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 
+	"filippo.io/edwards25519"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/brainpool"
 	"github.com/cloudflare/circl/dh/x448"
 )
@@ -304,6 +306,12 @@ func (k *PublicKey) ContainsPublicKey(other crypto.PublicKey) bool {
 		}
 		point, err := pub.ECDH()
 		return err == nil && k.ContainsPublicKey(point)
+	case ed25519.PublicKey:
+		if k.params.kind != montgomery25519 {
+			return false
+		}
+		point, err := new(edwards25519.Point).SetBytes(pub)
+		return err == nil && bytes.Equal(point.BytesMontgomery(), k.traditional)
 	case *ecdh.PublicKey:
 		return pub != nil && (k.params.kind == nist || k.params.kind == montgomery25519) && pub.Curve() == k.params.curve() && bytes.Equal(pub.Bytes(), k.traditional)
 	case *brainpool.PublicKey:
