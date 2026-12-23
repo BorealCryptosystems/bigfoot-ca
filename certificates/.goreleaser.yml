@@ -232,6 +232,7 @@ nfpms:
         dependencies:
           - libpcsclite1
           - libssl3 (>= 3.0)
+          - procps
           - systemd
       rpm:
         dependencies:
@@ -239,6 +240,7 @@ nfpms:
           - openssl-libs >= 3.0
           - shadow-utils
           - systemd
+          - util-linux-core
     contents:
       - src: debian/copyright
         dst: /usr/share/doc/bigfoot-ca/copyright

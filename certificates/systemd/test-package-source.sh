@@ -7,6 +7,25 @@ if [ "${BIGFOOT_PACKAGE_TEST_CONTAINER:-}" != 1 ] || [ "$(id -u)" -ne 0 ]; then
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case "${1:-}" in
+    installed_reload)
+        unit=/usr/lib/systemd/system/bigfoot-ca.service
+        grep -Fx 'ExecReload=/bin/kill --signal HUP $MAINPID' "$unit" >/dev/null
+        if command -v dpkg-query >/dev/null 2>&1; then
+            dependencies=$(dpkg-query -W -f='${Depends}' bigfoot-ca)
+            printf '%s\n' "$dependencies" | tr ',' '\n' |
+                grep -E '^[[:space:]]*procps[[:space:]]*$' >/dev/null
+        elif command -v rpm >/dev/null 2>&1; then
+            dependencies=$(rpm -q --requires bigfoot-ca)
+            printf '%s\n' "$dependencies" | grep -Fx util-linux-core >/dev/null
+        else
+            echo 'no package database available' >&2
+            exit 1
+        fi
+        # Probe this shell without signalling the running CA.
+        /bin/kill --signal 0 "$$"
+        systemd-analyze verify "$unit"
+        echo 'INSTALLED_RELOAD_PASS'
+        ;;
     collision)
         groupadd -g 50000 bigfoot
         if sh "$root/certificates/scripts/package-preinstall.sh"; then
@@ -141,7 +160,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        echo 'select normal, collision, missing_useradd, existing_user_no_group, or an identity refusal scenario' >&2
+        echo 'select normal, installed_reload, collision, missing_useradd, existing_user_no_group, or an identity refusal scenario' >&2
         exit 2
         ;;
 esac

@@ -21,6 +21,11 @@ under `/var/lib/bigfoot-ca/db`. It does not generate a CA, active `ca.json`,
 password or key, enable or start the service, or run a maintenance command.
 Follow the [first-start procedure](INSTALL.md#start-verify-and-inspect-the-service)
 to initialize a new static local store once before starting the unit.
+The server unit uses `/bin/kill --signal HUP` to reload the running CA. Its
+package requires `systemd` and the external `kill` executable from `procps`
+(DEB) or `util-linux-core` (RPM). A shell built-in cannot satisfy this unit.
+The CLI package does not depend on the service manager or the reload tool.
+
 The DEB package declares `Pre-Depends: passwd` because account creation runs
 before unpacking. The RPM declares `shadow-utils` as a dependency and refuses
 installation if the account tools are absent before its preinstall script;
