@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"math/big"
 	"slices"
 	"testing"
@@ -26,11 +27,11 @@ func TestObserverReceiptBinding(t *testing.T) {
 		return priv
 	}
 	rootKey, issuerKey, leafKey := key(), key(), key()
-	create := func(serial int64, name string, subject, signer ed25519.PrivateKey, issuer *x509.Certificate, isCA bool) *x509.Certificate {
+	create := func(serial int64, name string, subject, signer ed25519.PrivateKey, issuer *x509.Certificate, isCA bool, organization ...string) *x509.Certificate {
 		t.Helper()
 		tmpl := &x509.Certificate{
 			SerialNumber:          big.NewInt(serial),
-			Subject:               pkix.Name{CommonName: name},
+			Subject:               pkix.Name{CommonName: name, Organization: organization},
 			NotBefore:             now.Add(-time.Minute),
 			NotAfter:              now.Add(time.Hour),
 			KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -148,6 +149,23 @@ func TestObserverReceiptBinding(t *testing.T) {
 			}
 		})
 	}
+	// A profile may enrich the subject. The expected name must be
+	// constructed independently from that profile and the local request.
+	templated := issued
+	templated.Chain = slices.Clone(issued.Chain)
+	replace(create(3, "service.test", leafKey, issuerKey, issuer, false, "Test Org"))(&templated)
+	if verify(&templated, nil) == nil {
+		t.Fatal("unexpected template accepted")
+	}
+	expected := pkix.Name{CommonName: "service.test", Organization: []string{"Test Org"}}
+	observer.ExpectedSubjectDER, err = asn1.Marshal(expected.ToRDNSequence())
+	if err != nil || verify(&templated, nil) != nil {
+		t.Fatal("configured template rejected")
+	}
+	if verify(&issued, nil) == nil {
+		t.Fatal("missing template fields accepted")
+	}
+	observer.ExpectedSubjectDER = nil
 	other := key()
 	wrong := Observer{Root: create(4, "test root", other, other, nil, true)}
 	if wrong.VerifyReceipt(scope, id, request, &issued, nil) == nil {

@@ -32,6 +32,11 @@ type Observer struct {
 	Origin     string
 	Root       *x509.Certificate
 	Credential tls.Certificate
+	// ExpectedSubjectDER is the exact post-template X.509 Name derived from
+	// local policy before submission. Never derive it from the returned leaf.
+	// Nil requires the CSR subject unchanged. The CSR common name and SAN
+	// extension must match in either case.
+	ExpectedSubjectDER []byte
 }
 
 var (
@@ -286,9 +291,13 @@ func (o Observer) verifyIssued(csr *x509.CertificateRequest, r *Receipt, at time
 		}
 		if i == 0 {
 			leaf = cert
+			expected := o.ExpectedSubjectDER
+			if expected == nil {
+				expected = csr.RawSubject
+			}
 			if leaf.IsCA || leaf.SerialNumber.String() != r.Serial || Fingerprint(der) != r.Leaf ||
 				!bytes.Equal(leaf.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) ||
-				!bytes.Equal(leaf.RawSubject, csr.RawSubject) ||
+				!bytes.Equal(leaf.RawSubject, expected) || leaf.Subject.CommonName != csr.Subject.CommonName ||
 				!bytes.Equal(identitySAN(leaf.Extensions), identitySAN(csr.Extensions)) {
 				return errReceipt
 			}
