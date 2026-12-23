@@ -132,6 +132,7 @@ func realClassicIssuerBindingCase(t *testing.T, binary string) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(bigfootPath, "config", "ca.json")
+	initializeIssuerBindingStore(t, configPath, password)
 	issuerKeyPath := filepath.Join(bigfootPath, "secrets", "intermediate_ca_key")
 	originalKey, err := os.ReadFile(issuerKeyPath)
 	if err != nil {

@@ -300,7 +300,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			} else {
 				serverURL = "https://" + cfg.Address
 				ctx, cancel := context.WithCancel(context.Background())
-				command := exec.CommandContext(ctx, binary, configurationPath)
+				command := exec.CommandContext(ctx, binary, configurationPath, "--initialize-local-store")
 				command.Env = append(os.Environ(), "BIGFOOTPATH="+folder)
 				command.Stderr = &binaryLog
 				if err := command.Start(); err != nil {

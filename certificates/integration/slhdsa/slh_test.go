@@ -127,7 +127,7 @@ func testSLHRealCAProcessAndCLI(t *testing.T, cliBin, caBin, profile string) {
 			RootCAs:    trust,
 		}},
 	}
-	server := exec.Command(caBin, configFile, "--password-file="+passwordPath)
+	server := exec.Command(caBin, configFile, "--password-file="+passwordPath, "--initialize-local-store")
 	server.Env = env
 	var serverOutput bytes.Buffer
 	server.Stdout = &serverOutput

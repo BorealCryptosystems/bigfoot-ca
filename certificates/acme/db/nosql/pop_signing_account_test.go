@@ -129,11 +129,12 @@ func testPoPSigningAccountBinding(t *testing.T, db *DB) {
 			t.Fatal(err)
 		}
 		store := db.db
-		db.db = &transactionReportedAfterCommit{DB: store}
+		fault := &claimReplyLoss{transactionReportedAfterCommit: &transactionReportedAfterCommit{DB: store}}
+		db.db = fault
 		err := state.claim(db)
 		db.db = store
-		if err == nil {
-			t.Fatal("lost commit response reported success")
+		if err == nil || fault.commits != 1 {
+			t.Fatalf("expected exactly one committed claim with lost reply, got %d commits", fault.commits)
 		}
 		order := state.order
 		if err := db.AbortPoPOrder(state.ctx, state.account.ID, order.ProvisionerID, order.ID, state.token); err == nil {
@@ -188,6 +189,28 @@ func testPoPSigningAccountBinding(t *testing.T, db *DB) {
 			t.Fatal("expired operation modified durable state")
 		}
 	})
+}
+
+// Preserve the real SQL clock: an error before Update is not a lost reply.
+type claimReplyLoss struct {
+	*transactionReportedAfterCommit
+	commits int
+}
+
+func (f *claimReplyLoss) ServerNow(ctx context.Context) (time.Time, error) {
+	clock, ok := f.DB.(database.ServerClock)
+	if !ok {
+		return time.Time{}, errors.New("test store does not provide SQL time")
+	}
+	return clock.ServerNow(ctx)
+}
+
+func (f *claimReplyLoss) Update(tx *database.Tx) error {
+	if err := f.DB.Update(tx); err != nil {
+		return err
+	}
+	f.commits++
+	return errors.New("injected loss of signing claim reply after commit")
 }
 
 type signingAccountState struct {

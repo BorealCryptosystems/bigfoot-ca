@@ -27,6 +27,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	stepca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
@@ -35,6 +36,24 @@ import (
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 )
+
+// Initialize with the matching issuer before testing startup refusals. A missing
+// store would otherwise mask the key and profile checks under test. Each later
+// process must open this same store without permission to recreate it.
+func initializeIssuerBindingStore(t *testing.T, configPath string, password []byte) {
+	t.Helper()
+	cfg, err := config.LoadConfiguration(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := stepca.New(cfg, stepca.WithPassword(password), stepca.WithLocalStoreInitialization(true))
+	if err != nil {
+		t.Fatalf("initialize local issuer store: %v", err)
+	}
+	if err := service.Stop(); err != nil {
+		t.Fatalf("close initialized issuer store: %v", err)
+	}
+}
 
 func TestRealMLDSAStartupTLS(t *testing.T) {
 	profile := os.Getenv("BIGFOOT_TEST_MLDSA_PROFILE")
@@ -122,6 +141,9 @@ func TestRealMLDSAStartupTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	serverEnvironment := append(os.Environ(), "BIGFOOTPATH="+bigfootPath, "TEMP="+temp, "TMP="+temp)
+	expectRealCAStartupRefusal(t, caBinary, configPath, passwordFile,
+		serverEnvironment, address, "local authority store absent or inaccessible")
+	initializeIssuerBindingStore(t, configPath, password)
 	issuerKeyPath := filepath.Join(bigfootPath, "secrets", "intermediate_ca_key")
 	originalIssuerKey, err := os.ReadFile(issuerKeyPath)
 	if err != nil {

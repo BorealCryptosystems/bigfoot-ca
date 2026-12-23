@@ -45,12 +45,12 @@ func testRetiredGeneration(t *testing.T, binary, configuration string, client *h
 	next, err := config.LoadConfiguration(configuration)
 	check(err)
 	old.AuthorityConfig.RevocationOnlyIssuerSHA256 = fmt.Sprintf("%x", sha256.Sum256(issuer))
-	start := func(cfg *config.Config) func() {
+	start := func(cfg *config.Config, options ...string) func() {
 		t.Helper()
 		file := filepath.Join(t.TempDir(), "ca.json")
 		check(cfg.Save(file))
 		ctx, cancel := context.WithCancel(t.Context())
-		command := exec.CommandContext(ctx, binary, file)
+		command := exec.CommandContext(ctx, binary, append([]string{file}, options...)...)
 		command.Env = append(os.Environ(), "BIGFOOTPATH="+filepath.Dir(file))
 		if err := command.Start(); err != nil {
 			cancel()
@@ -119,7 +119,7 @@ func testRetiredGeneration(t *testing.T, binary, configuration string, client *h
 	next.Address = l.Addr().String()
 	check(l.Close())
 	next.CRL.IDPurl = "https://" + next.Address + "/1.0/crl"
-	stopNext := start(next)
+	stopNext := start(next, "--initialize-local-store")
 	defer stopNext()
 	var issued SignResponse
 	check(json.Unmarshal(sign(next, "successor", http.StatusCreated), &issued))
