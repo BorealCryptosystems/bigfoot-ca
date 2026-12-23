@@ -368,11 +368,13 @@ func testSLHHTTPSignWithSubject(t *testing.T, profile slhdsa.Profile,
 	if len(provenance) != 1 {
 		t.Fatal("issued fixture has no unique provisioner extension")
 	}
+	// This case varies proof expiry, not certificate expiry. Use the same
+	// validity window as the client-auth and unknown-EKU controls below.
 	serverAuthDER, err := composite.CreateSLHCertificateFromIssuer(
 		&x509.Certificate{
 			SerialNumber: big.NewInt(20), Subject: issuedMetadata.Subject,
 			DNSNames:  issuedMetadata.DNSNames,
-			NotBefore: now.Add(-time.Second), NotAfter: now.Add(30 * time.Second),
+			NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
 			KeyUsage:        x509.KeyUsageDigitalSignature,
 			ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 			ExtraExtensions: provenance,

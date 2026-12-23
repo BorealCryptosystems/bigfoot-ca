@@ -85,8 +85,21 @@ func TestProfileFileLifecycle(t *testing.T) {
 	if _, err := load().GetProvisioner(selected); err == nil {
 		t.Fatal("removed provisioner persisted")
 	}
+	// A classic CA can opt into a composite subject. Reject a KEM name
+	// in the signing list and check that the previous policy survives.
 	write(policy, `{"allowedProfiles":["id-MLDSA44-Ed25519-SHA512"]}`)
+	run(true, "update", "--signature-policy", policy, "baseline")
+	write(policy, `{"allowedProfiles":["ML-KEM-768"]}`)
 	run(false, "update", "--signature-policy", policy, "baseline")
+	classic, err := load().GetProvisioner(ca.WithProvisionerName("baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := classic.GetDetails().GetACME().GetSignaturePolicy().GetAllowedProfiles()
+	if len(profiles) != 1 || profiles[0] != "id-MLDSA44-Ed25519-SHA512" {
+		t.Fatalf("classic issuer subject policy changed after refusal: %v", profiles)
+	}
+	write(policy, `{"allowedProfiles":["id-MLDSA44-Ed25519-SHA512"]}`)
 	write(cfg, `{"authority":{"x509Profile":"id-MLDSA44-Ed25519-SHA512","provisioners":[{"type":"ACME","name":"baseline"}]}}`)
 	run(true, "update", "--signature-policy", policy, "baseline")
 	baseline, err := load().GetProvisioner(ca.WithProvisionerName("baseline"))

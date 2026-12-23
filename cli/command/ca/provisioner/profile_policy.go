@@ -34,7 +34,7 @@ var (
 	disableSignaturePolicyFlag = cli.BoolFlag{Name: "disable-signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Remove the subject profile allowlist and restore the default subject restrictions."}
 )
 
-// Fifteen KEM or eighteen signature names fit comfortably within this limit.
+// Fifteen KEM or forty-eight signature names fit comfortably within this limit.
 const maxPolicyBytes = 16 << 10
 
 func readPolicy(path string) ([]byte, error) {
