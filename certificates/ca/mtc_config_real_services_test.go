@@ -632,9 +632,27 @@ func runConfiguredMTCServiceCase(t *testing.T,
 			response.StatusCode)
 	}
 	if prepare != nil {
+		// A configured X.509 issuer is always returned with the ACME leaf.
+		// Trust the issuer and root provisioned by the fixture independently
+		// of the retrieved bundle. The lifecycle log retains direct-key trust.
+		retrievalTrust := lifecycleTrust
+		retrievalTrust.Mode = certificate.TrustPKIX
+		retrievalTrust.Purpose = x509.ExtKeyUsageServerAuth
+		retrievalTrust.DNSName = "127.0.0.1"
+		retrievalTrust.CACertificateDER = mtcCADER
+		retrievalTrust.Roots = x509.NewCertPool()
+		retrievalTrust.Roots.AddCert(configuredRoot)
+		retrievalTrust.MaxChainCertificates = 3
+		retrievalTrust.MaxChainBytes = 256 << 10
+		retrievalTrust.MaxNameWork = 10000
+		retrievalTrust.MaxPolicyWork = 10000
+		retrievalPolicy, err := transport.EncodeTrustPolicy(retrievalTrust, [][]byte{configuredRoot.Raw})
+		if err != nil {
+			t.Fatal(err)
+		}
 		exerciseRealMTCSQLACME(t, dir, ca, loaded, rootPath,
 			acmeAddress, mainListener, acmeListener, serveResult,
-			internal.Runtime.Trust, initialPolicy, root, serverIdentity)
+			internal.Runtime.Trust, retrievalPolicy, root, serverIdentity)
 		return
 	}
 	publicKey, oldPrivate, err := ed25519.GenerateKey(rand.Reader)
