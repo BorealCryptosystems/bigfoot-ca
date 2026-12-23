@@ -45,32 +45,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 )
 
-func startHTTPServer(addr, token, keyAuth string) *http.Server {
-	srv := &http.Server{
-		Addr:              addr,
-		ReadHeaderTimeout: 15 * time.Second,
-	}
-
-	http.HandleFunc(fmt.Sprintf("/.well-known/acme-challenge/%s", token), func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Write([]byte(keyAuth))
-	})
-
-	go func() {
-		// returns ErrServerClosed on graceful close
-		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
-			// NOTE: there is a chance that next line won't have time to run,
-			// as main() doesn't wait for this goroutine to stop. don't use
-			// code with race conditions like these for production. see post
-			// comments below on more discussion on how to handle this.
-			ui.Printf("\nListenAndServe(): %s\n", err)
-		}
-	}()
-
-	// returning reference so caller can call Shutdown()
-	return srv
-}
-
 type issueMode interface {
 	Run() error
 	Cleanup() error
@@ -81,6 +55,7 @@ type standaloneMode struct {
 	key               *jose.JSONWebKey
 	listenAddr        string
 	srv               *http.Server
+	done              <-chan error
 }
 
 func newStandaloneMode(identifier, listenAddr, token string, key *jose.JSONWebKey) *standaloneMode {
@@ -98,14 +73,62 @@ func (sm *standaloneMode) Run() error {
 	if err != nil {
 		return errors.Wrap(err, "error generating ACME key authorization")
 	}
-	sm.srv = startHTTPServer(sm.listenAddr, sm.token, keyAuth)
+	if sm.srv != nil {
+		return errors.New("standalone ACME listener is already active")
+	}
+
+	// ValidateChallenge may connect immediately. Reserve the socket before
+	// reporting readiness so a bind failure never triggers validation.
+	listener, err := net.Listen("tcp", sm.listenAddr)
+	if err != nil {
+		return errors.Wrap(err, "bind standalone ACME listener")
+	}
+	challengePath := "/.well-known/acme-challenge/" + sm.token
+	srv := &http.Server{
+		Addr:              listener.Addr().String(),
+		ReadHeaderTimeout: 15 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != challengePath {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if _, err := w.Write([]byte(keyAuth)); err != nil {
+				// Abort a partial response without logging the challenge or token.
+				panic(http.ErrAbortHandler)
+			}
+		}),
+	}
+	done := make(chan error, 1)
+	sm.srv = srv
+	sm.done = done
+	go func() {
+		done <- srv.Serve(listener)
+	}()
 	return nil
 }
 
 func (sm *standaloneMode) Cleanup() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	if sm.srv == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	return errors.Wrap(sm.srv.Shutdown(ctx), "error gracefully shutting down server")
+	err := sm.srv.Shutdown(ctx)
+	if err != nil {
+		return errors.Wrap(err, "error gracefully shutting down server")
+	}
+	select {
+	case serveErr := <-sm.done:
+		sm.srv = nil
+		sm.done = nil
+		if !errors.Is(serveErr, http.ErrServerClosed) {
+			return errors.Wrap(serveErr, "serve standalone ACME challenge")
+		}
+		return nil
+	case <-ctx.Done():
+		return errors.Wrap(ctx.Err(), "wait for standalone ACME server")
+	}
 }
 
 type webrootMode struct {
