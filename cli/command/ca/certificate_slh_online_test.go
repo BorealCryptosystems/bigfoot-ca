@@ -934,9 +934,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := revokeCertificateAction(cli.NewContext(cli.NewApp(), revokeSet, nil)); err != nil {
-		t.Fatalf("CLI OTT revocation: %v", err)
-	}
+	assertRecordedRevocation(t, cli.NewContext(cli.NewApp(), revokeSet, nil), issuedMetadata.SerialNumber.String())
 	chainOptions.Time = time.Now()
 	assertSLHLeafRevoked(t, issuerDER, block.Bytes, renewedBlock.Bytes,
 		getCRL(), issuedMetadata.SerialNumber, chainOptions)

@@ -40,7 +40,7 @@ func KEMRevokeCertificate(ctx *cli.Context, certPath, expectedSerial string,
 	}
 	var publication *ca.Client
 	roots, err := readKEMCertificateBundle(ctx.String("ca-root"))
-	if err != nil || composite.VerifyKEMChain(chain, roots, time.Now()) != nil {
+	if err != nil || composite.VerifyKEMRevocationTarget(chain, roots, time.Now()) != nil {
 		return errors.New("unverified KEM revocation target, supply its issuer chain and --ca-root")
 	}
 	if ctx.Bool("check-crl") {
@@ -72,7 +72,7 @@ func KEMRevokeCertificate(ctx *cli.Context, certPath, expectedSerial string,
 	status := "unknown"
 	if publication != nil {
 		if raw, err := publication.CRLWithContext(context.Background()); err == nil {
-			result, err := composite.KEMLeafRevocationStatus(chain, roots, time.Now(), raw)
+			result, err := composite.KEMRevocationPublicationStatus(chain, roots, time.Now(), raw)
 			if err == nil && result == composite.RevocationRevoked {
 				status = "serial present"
 			}

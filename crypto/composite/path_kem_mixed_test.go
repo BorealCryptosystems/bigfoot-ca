@@ -108,6 +108,12 @@ func TestKEMSuppliedMixedChains(t *testing.T) {
 			chain := []*x509.Certificate{leaf, issuer, root}
 			check(VerifyKEMChain(chain, anchors, now))
 			check(VerifyKEMChain(chain[:2], anchors, now))
+			afterExpiry := leaf.NotAfter.Add(time.Minute)
+			check(VerifyKEMRevocationTarget(chain, anchors, afterExpiry))
+			check(VerifyKEMRevocationTarget(chain[:2], anchors, afterExpiry))
+			if VerifyKEMRevocationTarget(chain, anchors, issuer.NotAfter.Add(time.Minute)) == nil {
+				t.Fatal("expired intermediate accepted with a current root")
+			}
 			if VerifyKEMChain(chain, nil, now) == nil || VerifyKEMChain(chain, []*x509.Certificate{leaf}, now) == nil {
 				t.Fatal("accepted a supplied chain without a configured trust anchor")
 			}
@@ -115,7 +121,8 @@ func TestKEMSuppliedMixedChains(t *testing.T) {
 			altered[len(altered)-1] ^= 1
 			bad, err := x509.ParseCertificate(altered)
 			check(err)
-			if VerifyKEMChain([]*x509.Certificate{leaf, bad}, anchors, now) == nil {
+			if VerifyKEMChain([]*x509.Certificate{leaf, bad}, anchors, now) == nil ||
+				VerifyKEMRevocationTarget([]*x509.Certificate{leaf, bad}, anchors, afterExpiry) == nil {
 				t.Fatal("accepted a modified intermediate signature")
 			}
 		})

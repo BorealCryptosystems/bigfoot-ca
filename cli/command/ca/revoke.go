@@ -31,43 +31,32 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 )
 
-/*
-NOTE: This command currently only supports passive revocation. Passive revocation
-means preventing a certificate from being renewed and letting it expire.
-
-TODO: Add support for CRL and OCSP.
-*/
-
 func revokeCertificateCommand() cli.Command {
 	return cli.Command{
 		Name:   "revoke",
 		Action: command.ActionFunc(revokeCertificateAction),
 		Usage:  "revoke a certificate",
-		UsageText: `**bigfoot ca revoke** <serial-number>
+		UsageText: `**bigfoot ca revoke** [<serial-number>]
 [**--cert**=<file>] [**--key**=<file>] [**--token**=<ott>]
 [**--reason**=<string>] [**--reasonCode**=<code>] [**--offline**]
-[**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]`,
+[**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
+[**--acme**=<url> **--acme-account-file**=<file> **--ca-root**=<file>
+ [**--acme-account-password-file**=<file>] [**--check-crl**]]`,
 		Description: `
 **bigfoot ca revoke** command revokes a certificate with the given serial
 number.
 
-**Active Revocation**: A certificate is no longer valid from the moment it has
-been actively revoked. Clients are required to check against centralized
-sources of certificate validity information (e.g. by using CRLs (Certificate
-Revocation Lists) or OCSP (Online Certificate Status Protocol)) to
-verify that certificates have not been revoked. Active Revocation requires
-clients to take an active role in certificate validation for the benefit of
-real time revocation.
+Recording revocation prevents renewal. The CA may also publish the serial
+on a certificate revocation list (CRL). Relying parties must check current
+revocation information to detect revocation before the certificate expires.
 
-**Passive Revocation**: A certificate that has been passively revoked can no
-longer be renewed. It will still be valid for the remainder of it's validity period,
-but cannot be prolonged. The benefit of passive revocation is that clients
-can verify certificates in a simple, decentralized manner without relying on
-centralized 3rd parties. Passive revocation works best with short
-certificate lifetimes.
+A successful response confirms recording. CRL publication remains unknown
+unless a current, authenticated CRL confirms the serial. For KEM certificates,
+**--check-crl** requests that check after recording. A failed publication
+check does not undo a recorded revocation. Do not repeat a request after an
+uncertain response without reconciling the result.
 
-A revocation request can be authorized using a JWK provisioner token, or using a
-client certificate.
+The CA authorizes the requested serial using the selected credential.
 
 For an online SLH-DSA certificate, **--cert** and **--key** use a versioned
 X.509 proof in the request body instead of mTLS. Set **--authority-id** and
@@ -79,17 +68,19 @@ decides whether this identity may revoke the selected certificate.
 After the X5C certificate is indexed, **--slh-proof-reference-only** sends
 its thumbprint without its chain; an unknown thumbprint is refused.
 
-For ML-KEM, supply **--cert**, **--acme** and the encrypted
+For a KEM certificate, supply **--cert**, **--ca-root**, **--acme** and the encrypted
 **--acme-account-file**. The account signs the ACME revocation request;
 the certificate's KEM key cannot sign a JWS. The optional serial argument
 must match **--cert**. **--key**, **--token** and offline mode are refused.
+An expired KEM leaf may be targeted if the complete path was valid at its
+expiry and all its issuers are still valid. ACME account flags are rejected
+for other certificate types.
 
 When you supply a serial number, you're prompted to choose a provisioner,
-and a provisioner token is transparently generated. Any JWK provisioner
-can revoke any certificate.
+and a provisioner token is transparently generated. The CA checks access.
 
-When you supply a certificate and private key (with --crt and --key),
-mTLS is used to authorize the revocation.
+For an online certificate that supports mTLS, supply **--cert** and
+**--key** without a serial number to authenticate as the certificate holder.
 
 Certificates generated using an OIDC provisioner cannot be revoked
 by their serial number.
@@ -279,15 +270,16 @@ func revokeCertificateAction(ctx *cli.Context) error {
 			return nil
 		}
 	}
+	for _, name := range []string{"acme", "acme-account-file", "acme-account-password-file"} {
+		if ctx.IsSet(name) || ctx.String(name) != "" {
+			return errors.Errorf("--%s requires an ACME KEM certificate", name)
+		}
+	}
 	if ctx.Bool("check-crl") {
 		return errors.New("--check-crl requires an ACME KEM certificate")
 	}
 	if selected, err := slhRevokeV1(ctx, certFile, keyFile); selected || err != nil {
-		if err != nil {
-			return err
-		}
-		ui.Printf("Certificate has been revoked.\n")
-		return nil
+		return err
 	}
 
 	// offline and token are incompatible because the token is generated before
@@ -316,10 +308,10 @@ func revokeCertificateAction(ctx *cli.Context) error {
 			return errs.RequiredWithFlag(ctx, "cert", "key")
 		}
 		if token != "" {
-			errs.IncompatibleFlagWithFlag(ctx, "cert", "token")
+			return errs.IncompatibleFlagWithFlag(ctx, "cert", "token")
 		}
 		if serial != "" {
-			errs.IncompatibleFlagWithFlag(ctx, "cert", "serial")
+			return errs.IncompatibleFlagWithFlag(ctx, "cert", "serial")
 		}
 		var cert []*x509.Certificate
 		cert, err = pemutil.ReadCertificateBundle(certFile)
@@ -347,11 +339,14 @@ func revokeCertificateAction(ctx *cli.Context) error {
 		}
 	}
 
-	if err := flow.Revoke(ctx, serial, token); err != nil {
-		return err
-	}
+	return flow.Revoke(ctx, serial, token)
+}
 
-	ui.Printf("Certificate with Serial Number %s has been revoked.\n", serial)
+func reportRecordedRevocation(ctx *cli.Context, serial string) error {
+	_, err := fmt.Fprintf(ctx.App.Writer, "Revocation recorded for serial %s. CRL publication: unknown.\n", serial)
+	if err != nil {
+		return errors.New("revocation recorded but output failed; CRL publication unknown")
+	}
 	return nil
 }
 
@@ -548,10 +543,18 @@ func (f *revokeFlow) Revoke(ctx *cli.Context, serial, token string) error {
 		OTT:        token,
 		Passive:    true,
 	}
-	if _, err = client.Revoke(req, tr); err != nil {
+	response, err := client.Revoke(req, tr)
+	if err != nil {
 		return err
 	}
-	return nil
+	return reportRevocationResponse(ctx, serial, response)
+}
+
+func reportRevocationResponse(ctx *cli.Context, serial string, response *api.RevokeResponse) error {
+	if response == nil || response.Status != "ok" {
+		return errors.New("revocation recording unconfirmed; CRL publication unknown")
+	}
+	return reportRecordedRevocation(ctx, serial)
 }
 
 // RevocationReasonCodes is a map between string reason codes

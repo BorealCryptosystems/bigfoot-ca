@@ -577,9 +577,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	if err := revokeContext.Set("authority-id", authorityID); err != nil {
 		t.Fatal(err)
 	}
-	if err := revokeCertificateAction(revokeContext); err != nil {
-		t.Fatalf("CLI SLH-DSA X5C Revoke with real CA: %v", err)
-	}
+	assertRecordedRevocation(t, revokeContext, parsed.SerialNumber.String())
 	if err := revokeCertificateAction(revokeContext); err == nil {
 		t.Fatal("CLI SLH-DSA X5C Revoke accepted a repeated revocation")
 	}

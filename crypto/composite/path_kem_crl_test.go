@@ -113,6 +113,35 @@ func TestKEMLeafRevocationStatus(t *testing.T) {
 			if VerifyKEMChainWithLeafCRL(chain, roots, now, revoked) == nil {
 				t.Fatal("revoked certificate accepted")
 			}
+			// Expiration may affect the target, never the signer or the CRL.
+			after := leaf.NotAfter.Add(time.Minute)
+			if VerifyKEMChain(chain, roots, after) == nil {
+				t.Fatal("expired leaf accepted as an active credential")
+			}
+			check(VerifyKEMRevocationTarget(chain, roots, after))
+			if VerifyKEMRevocationTarget(chain, roots, root.NotAfter.Add(time.Minute)) == nil ||
+				VerifyKEMRevocationTarget(chain, roots, leaf.NotBefore.Add(-time.Second)) == nil ||
+				VerifyKEMRevocationTarget(chain, nil, after) == nil {
+				t.Fatal("expired issuer, future leaf or absent anchor accepted")
+			}
+			tampered := *leaf
+			tampered.Raw = bytes.Clone(leaf.Raw)
+			tampered.Raw[len(tampered.Raw)-1] ^= 1
+			if VerifyKEMRevocationTarget([]*x509.Certificate{&tampered}, roots, after) == nil {
+				t.Fatal("expired target with an invalid signature accepted")
+			}
+			if status, err := KEMRevocationPublicationStatus(chain, roots, after, revoked); status != RevocationUnknown || err == nil {
+				t.Fatal("stale CRL accepted after expiration")
+			}
+			list.Number = big.NewInt(6)
+			list.ThisUpdate, list.NextUpdate = after.Add(-time.Second), after.Add(time.Minute)
+			current := sign()
+			if status, err := KEMRevocationPublicationStatus(chain, roots, after, current); status != RevocationRevoked || err != nil {
+				t.Fatalf("current publication for expired target: %v %v", status, err)
+			}
+			if status, err := KEMLeafRevocationStatus(chain, roots, after, current); status != RevocationUnknown || err == nil {
+				t.Fatal("expired leaf accepted for ordinary status verification")
+			}
 			bad := bytes.Clone(revoked)
 			bad[len(bad)-1] ^= 1
 			for _, test := range []struct {

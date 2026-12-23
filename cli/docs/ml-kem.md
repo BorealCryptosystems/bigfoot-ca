@@ -147,6 +147,17 @@ identifiers. It answers the `pop-01` proof and the identifier's HTTP-01
 challenge. PoP finalization sends the empty JSON object `{}`. The server
 rejects `{"pop":true}` and CSRs for ready PoP orders. Signature orders
 still require a signed CSR.
+
+For a new certificate, `--not-before` and `--not-after` set the requested
+ACME validity interval, subject to issuer policy. Use RFC 3339 timestamps
+or durations relative to the CLI clock. The certificate must already be
+valid when the CLI verifies it. An explicit `--root` selects the service
+trust bundle. Use `--ca-root` separately to verify the signing chain.
+Choose either `--acme` or a CA URL with its provisioner. The client rejects
+irrelevant flags, including `--force`, template data, attestation options
+and external signing keys. Contact and account algorithm options apply
+only when creating the account.
+
 `--standalone` can be used instead of `--webroot` where its normal
 HTTP listener is appropriate. The CLI does not support a DNS-01-only or
 device-attestation challenge for this flow. A failed order may leave the
@@ -159,6 +170,13 @@ to resolve uncertainty.
 The CLI saves the verified order URL privately before completing the proof.
 The default path is the new certificate path with `.order` appended. Use
 `--order-file` to choose a different unused path. Protect the directory.
+The client reads the order at most ten times while waiting for readiness
+and at most ten times after finalization, spacing reads a second apart.
+Each HTTP request has its own timeout. Only order reads can repeat. The
+client sends at most one finalization. After an interruption, the diagnostic
+identifies the last confirmed stage and the reference file when available.
+The reference file contains the private URL. Keep the file and the
+matching encrypted key until the outcome has been verified.
 If no URL was received, preserve the key and consult the operator. Never
 reconstruct the original request or repeat issuance to learn its outcome.
 
@@ -219,7 +237,14 @@ place it in a directory accessible only to the intended account.
 
 Renewal and certificate rekey use **new ACME orders** with fresh PoP and
 HTTP-01 authorizations. Renewal keeps the ML-KEM key and writes a new
-certificate; rekey generates a different key of the same ML-KEM profile.
+certificate. Rekey generates a different key of the same ML-KEM profile.
+The CLI selects this flow by the subject key even when the issuing CA uses
+a composite signature. It verifies the previous leaf and issuer chain
+against `--ca-root` at the leaf's start of validity before opening its key.
+Use the full certificate bundle and one encrypted PKCS#8 file restricted
+to its owner on Unix. The key must match the leaf. The new chain is
+verified against the same trust bundle at the current time. Key-selection
+flags such as `--kty`, `--curve` and `--size` are refused for replacements.
 Renewal requires `--out` at a new certificate path. Both flows create their
 certificate files exclusively when the response arrives; a path that appears
 during the ACME exchange is refused without overwriting it.
@@ -260,7 +285,13 @@ bigfoot ca revoke --cert rekeyed.crt \
 ```
 
 The account key signs the ACME revocation request. The client verifies the
-target against `--ca-root`. Add `--check-crl --ca-url https://ca.example.test`
+target against `--ca-root`. An expired leaf can still be a revocation target.
+The complete path must verify at the signed expiry time, and every CA on that
+path must also be valid now. A future leaf is refused. This exception is
+limited to selecting a revocation target. Authentication and replacement
+have their own checks.
+
+Add `--check-crl --ca-url https://ca.example.test`
 to check the serial in a current, signed CRL from the API listener. The
 selected HTTPS root must cover both endpoints. A successful revocation
 and its CRL publication are reported separately. An absent serial or an

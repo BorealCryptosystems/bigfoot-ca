@@ -85,5 +85,5 @@ func slhRevokeV1(ctx *cli.Context, certFile, keyFile string) (bool, error) {
 		body, policy.BodyBytes, policy.ResponseBytes); err != nil {
 		return true, err
 	}
-	return true, nil
+	return true, reportRecordedRevocation(ctx, serial)
 }
