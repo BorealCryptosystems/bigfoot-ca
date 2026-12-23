@@ -253,6 +253,13 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	if listenerPolicy.Explicit && (role.isMTC() || ca.opts.tlsConfig != nil) {
 		return nil, errors.New("listener TLS policy requires CA-managed HTTPS")
 	}
+	if err := cfg.ValidateExclusiveSQLAdmin(); err != nil {
+		return nil, err
+	}
+	if cfg.AuthorityConfig != nil && cfg.AuthorityConfig.ExclusiveSQLAdmin &&
+		(ca.opts.database != nil || ca.opts.acmeDatabase != nil || ca.opts.linkedCAToken != "") {
+		return nil, errors.New("exclusive SQL administration requires CA-managed stores and a local authority")
+	}
 	if err := cfg.ValidateRAOperations(); err != nil {
 		return nil, err
 	}
@@ -325,6 +332,11 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 					return nil, err
 				}
 				leasedRoleDB = roleDB
+			}
+			if cfg.AuthorityConfig != nil && cfg.AuthorityConfig.ExclusiveSQLAdmin {
+				if err := acquireSQLAdminLease(roleDB, cfg, ca.opts); err != nil {
+					return nil, err
+				}
 			}
 			if err := roleDB.PrepareAuthorityTables(); err != nil {
 				return nil, err
@@ -465,6 +477,13 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 
 	insecureMux := chi.NewRouter()
 	insecureHandler := http.Handler(insecureMux)
+
+	if cfg.AuthorityConfig.ExclusiveSQLAdmin {
+		guard := requireSQLAdminLease(openedRoleDB)
+		apiMux.Use(guard)
+		acmeMux.Use(guard)
+		insecureMux.Use(guard)
+	}
 
 	// Add HEAD middleware
 	apiMux.Use(middleware.GetHead)
@@ -1049,6 +1068,10 @@ func (ca *CA) Reload() (reloadErr error) {
 	cfg, err := config.LoadConfiguration(ca.opts.configFile)
 	if err != nil {
 		return fmt.Errorf("error reloading ca configuration: %w", err)
+	}
+	if (cfg.AuthorityConfig != nil && cfg.AuthorityConfig.ExclusiveSQLAdmin) ||
+		(ca.config.AuthorityConfig != nil && ca.config.AuthorityConfig.ExclusiveSQLAdmin) {
+		return errors.New("exclusive SQL administration requires a full CA restart")
 	}
 	if cfg.RAOperations != nil || ca.config.RAOperations != nil {
 		return errors.New("RA operations configuration requires a full CA restart")

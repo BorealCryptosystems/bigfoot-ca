@@ -202,6 +202,7 @@ type AuthConfig struct {
 	DisableIssuedAtCheck              bool                  `json:"disableIssuedAtCheck,omitempty"`
 	Backdate                          *provisioner.Duration `json:"backdate,omitempty"`
 	EnableAdmin                       bool                  `json:"enableAdmin,omitempty"`
+	ExclusiveSQLAdmin                 bool                  `json:"exclusiveSQLAdmin,omitempty"`
 	DisableGetSSHHosts                bool                  `json:"disableGetSSHHosts,omitempty"`
 	X509Profile                       string                `json:"x509Profile,omitempty"`
 	CompositeRequestLimitBytes        *int64                `json:"compositeRequestLimitBytes,omitempty"`
@@ -404,6 +405,9 @@ func (c *Config) Filepath() string {
 
 // Validate validates the configuration.
 func (c *Config) Validate() error {
+	if err := c.ValidateExclusiveSQLAdmin(); err != nil {
+		return err
+	}
 	if _, err := c.ResolveListenerTLS(); err != nil {
 		return err
 	}

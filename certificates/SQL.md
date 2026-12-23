@@ -199,6 +199,17 @@ Do not blindly repeat the request. Inspect the CA registry and signer records
 before deciding whether a new issuance is appropriate. An external CAS that
 cannot return the exact prior result leaves the outcome unresolved.
 
+## Standalone administration
+
+For provisioner and external account policies, see
+[exclusive SQL administration](SCOPED_POLICIES.md#exclusive-sql-administration).
+The optional `authority.exclusiveSQLAdmin` mode reserves one connection
+and binds a single active administrator service to the durable classical
+role. New installations can select it during initialization. Existing
+compatible authorities need an explicit offline role transition using
+`bigfoot-sql-init --enable-exclusive-admin`. The ordinary initialization
+command continues to reject occupied schemas.
+
 ## EAB account index
 
 The fresh SQL initializer creates an empty EAB account index and publishes

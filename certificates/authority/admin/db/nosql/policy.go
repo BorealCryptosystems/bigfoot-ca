@@ -9,6 +9,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 type dbX509Policy struct {
@@ -161,7 +162,22 @@ func (db *DB) DeleteAuthorityPolicy(ctx context.Context) error {
 		return err
 	}
 
-	if err := db.save(ctx, old.ID, nil, old, "authority_policy", authorityPoliciesTable); err != nil {
+	if old == nil {
+		return admin.NewError(admin.ErrorNotFoundType, "authority policy not found")
+	}
+	if old.ID != db.authorityID {
+		return admin.NewError(admin.ErrorAuthorityMismatchType, "authority policy identity does not match")
+	}
+	wire, err := json.Marshal(old)
+	if err != nil {
+		return admin.WrapErrorISE(err, "error encoding authority policy")
+	}
+	// A nil CAS replacement leaves a SQL NULL row that cannot be read back
+	// or created again. Compare and remove the row in one transaction.
+	tx := new(database.Tx)
+	tx.Cmp(authorityPoliciesTable, []byte(db.authorityID), wire)
+	tx.Del(authorityPoliciesTable, []byte(db.authorityID))
+	if err := db.db.Update(tx); err != nil {
 		return admin.WrapErrorISE(err, "error deleting authority policy")
 	}
 

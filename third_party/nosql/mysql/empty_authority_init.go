@@ -215,8 +215,14 @@ func (init *emptyAuthorityInit) VerifyRuntimeExclusion(ctx context.Context,
 func (init *emptyAuthorityInit) verifyRuntimeExclusion(ctx context.Context,
 	initPrincipal, servicePrincipal string,
 ) error {
+	return verifyMySQLRuntimeExclusion(ctx, init.conn, initPrincipal, servicePrincipal)
+}
+
+func verifyMySQLRuntimeExclusion(ctx context.Context, q mysqlInitQuerier,
+	initPrincipal, servicePrincipal string,
+) error {
 	var current string
-	if err := init.conn.QueryRowContext(ctx, "SELECT CURRENT_USER()").
+	if err := q.QueryRowContext(ctx, "SELECT CURRENT_USER()").
 		Scan(&current); err != nil || current != initPrincipal {
 		return errors.New("MySQL initialization principal differs")
 	}
@@ -227,7 +233,7 @@ func (init *emptyAuthorityInit) verifyRuntimeExclusion(ctx context.Context,
 	}
 	var count int64
 	var processPrivilege string
-	if err := init.conn.QueryRowContext(ctx, `
+	if err := q.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(MAX(Process_priv), '')
 		FROM mysql.user WHERE CONCAT(User, '@', Host) = ?`,
 		initPrincipal).Scan(&count, &processPrivilege); err != nil ||
@@ -236,12 +242,12 @@ func (init *emptyAuthorityInit) verifyRuntimeExclusion(ctx context.Context,
 	}
 	user, host := servicePrincipal[:separator], servicePrincipal[separator+1:]
 	var locked string
-	if err := init.conn.QueryRowContext(ctx, `SELECT account_locked FROM mysql.user
+	if err := q.QueryRowContext(ctx, `SELECT account_locked FROM mysql.user
 		WHERE User = ? AND Host = ?`, user, host).Scan(&locked); err != nil || locked != "Y" {
 		return errors.New("MySQL service account is not locked")
 	}
 	var sessions int64
-	if err := init.conn.QueryRowContext(ctx, `SELECT COUNT(*)
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*)
 		FROM information_schema.PROCESSLIST WHERE USER = ?`,
 		user).Scan(&sessions); err != nil || sessions != 0 {
 		return errors.New("MySQL service account retains sessions")

@@ -47,6 +47,15 @@ func (a *Authority) GetAuthorityPolicy(ctx context.Context) (*linkedca.Policy, e
 	return p, nil
 }
 
+// A transport error may follow COMMIT. Reconcile the dynamic policy under
+// the writer lock, or stop admitting work until a full restart.
+func (a *Authority) refreshSQLAdminAfterWriteError(ctx context.Context) {
+	if a.config != nil && a.config.AuthorityConfig != nil && a.config.AuthorityConfig.ExclusiveSQLAdmin &&
+		a.reloadPolicyEngines(ctx) != nil {
+		a.blockUnconfirmedSQLAdmin()
+	}
+}
+
 func (a *Authority) CreateAuthorityPolicy(ctx context.Context, adm *linkedca.Admin, p *linkedca.Policy) (*linkedca.Policy, error) {
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
@@ -56,6 +65,7 @@ func (a *Authority) CreateAuthorityPolicy(ctx context.Context, adm *linkedca.Adm
 	}
 
 	if err := a.adminDB.CreateAuthorityPolicy(ctx, p); err != nil {
+		a.refreshSQLAdminAfterWriteError(ctx)
 		return nil, &PolicyError{
 			Typ: StoreFailure,
 			Err: err,
@@ -63,6 +73,7 @@ func (a *Authority) CreateAuthorityPolicy(ctx context.Context, adm *linkedca.Adm
 	}
 
 	if err := a.reloadPolicyEngines(ctx); err != nil {
+		a.blockUnconfirmedSQLAdmin()
 		return nil, &PolicyError{
 			Typ: ReloadFailure,
 			Err: fmt.Errorf("error reloading policy engines when creating authority policy: %w", err),
@@ -81,6 +92,7 @@ func (a *Authority) UpdateAuthorityPolicy(ctx context.Context, adm *linkedca.Adm
 	}
 
 	if err := a.adminDB.UpdateAuthorityPolicy(ctx, p); err != nil {
+		a.refreshSQLAdminAfterWriteError(ctx)
 		return nil, &PolicyError{
 			Typ: StoreFailure,
 			Err: err,
@@ -88,6 +100,7 @@ func (a *Authority) UpdateAuthorityPolicy(ctx context.Context, adm *linkedca.Adm
 	}
 
 	if err := a.reloadPolicyEngines(ctx); err != nil {
+		a.blockUnconfirmedSQLAdmin()
 		return nil, &PolicyError{
 			Typ: ReloadFailure,
 			Err: fmt.Errorf("error reloading policy engines when updating authority policy: %w", err),
@@ -102,6 +115,7 @@ func (a *Authority) RemoveAuthorityPolicy(ctx context.Context) error {
 	defer a.adminMutex.Unlock()
 
 	if err := a.adminDB.DeleteAuthorityPolicy(ctx); err != nil {
+		a.refreshSQLAdminAfterWriteError(ctx)
 		return &PolicyError{
 			Typ: StoreFailure,
 			Err: err,
@@ -109,6 +123,7 @@ func (a *Authority) RemoveAuthorityPolicy(ctx context.Context) error {
 	}
 
 	if err := a.reloadPolicyEngines(ctx); err != nil {
+		a.blockUnconfirmedSQLAdmin()
 		return &PolicyError{
 			Typ: ReloadFailure,
 			Err: fmt.Errorf("error reloading policy engines when deleting authority policy: %w", err),

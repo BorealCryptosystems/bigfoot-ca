@@ -26,7 +26,7 @@ type authorityFence struct {
 func (db *DB) EnableSQLAuthorityFence(lease database.AuthorityLease,
 	bucket, key, expected []byte,
 ) error {
-	if db == nil || db.DB == nil || !db.sqlSchemaValidationOnly ||
+	if db == nil || db.DB == nil || !db.sqlSchemaValidationOnly || db.adminFence.Load() != nil ||
 		lease == nil || len(bucket) == 0 || len(key) == 0 ||
 		len(expected) == 0 {
 		return errors.New("invalid SQL authority fence")
@@ -70,7 +70,7 @@ func (db *DB) ReleaseSQLAuthorityFence() error {
 	if db == nil {
 		return nil
 	}
-	fence := db.authorityFence.Load()
+	fence := db.mutationFence()
 	if fence == nil {
 		return nil
 	}
@@ -80,7 +80,7 @@ func (db *DB) ReleaseSQLAuthorityFence() error {
 }
 
 func (db *DB) Set(bucket, key, value []byte) error {
-	if db.authorityFence.Load() == nil {
+	if db.mutationFence() == nil {
 		return db.DB.Set(bucket, key, value)
 	}
 	tx := new(database.Tx)
@@ -89,7 +89,7 @@ func (db *DB) Set(bucket, key, value []byte) error {
 }
 
 func (db *DB) Del(bucket, key []byte) error {
-	if db.authorityFence.Load() == nil {
+	if db.mutationFence() == nil {
 		return db.DB.Del(bucket, key)
 	}
 	tx := new(database.Tx)
@@ -100,7 +100,7 @@ func (db *DB) Del(bucket, key []byte) error {
 func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) (
 	[]byte, bool, error,
 ) {
-	if db.authorityFence.Load() == nil {
+	if db.mutationFence() == nil {
 		return db.DB.CmpAndSwap(bucket, key, oldValue, newValue)
 	}
 	tx := new(database.Tx)
@@ -114,12 +114,15 @@ func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) (
 }
 
 func (db *DB) Update(tx *database.Tx) error {
-	fence := db.authorityFence.Load()
+	fence := db.mutationFence()
 	if fence == nil {
 		return db.DB.Update(tx)
 	}
+	if db.adminBlocked.Load() {
+		return errors.New("exclusive SQL administration session blocked")
+	}
 	if tx == nil || len(tx.Operations) == 0 {
-		return errors.New("MTC SQL mutation is empty")
+		return errors.New("fenced SQL mutation is empty")
 	}
 	fenced := new(database.Tx)
 	fenced.Cmp(fence.bucket, fence.key, fence.expected)

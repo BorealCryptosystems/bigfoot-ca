@@ -377,6 +377,9 @@ func (a *Authority) isAllowedToSignX509Certificate(cert *x509.Certificate) error
 	if err := a.constraintsEngine.ValidateCertificate(cert); err != nil {
 		return err
 	}
+	if err := a.checkSQLAdminLease(); err != nil {
+		return err
+	}
 	a.policyMutex.RLock()
 	defer a.policyMutex.RUnlock()
 	if err := a.configuredPolicy.IsX509CertificateAllowed(cert); err != nil {
@@ -388,6 +391,9 @@ func (a *Authority) isAllowedToSignX509Certificate(cert *x509.Certificate) error
 // AreSANsAllowed evaluates the provided sans against the
 // authority X.509 policy.
 func (a *Authority) AreSANsAllowed(_ context.Context, sans []string) error {
+	if err := a.checkSQLAdminLease(); err != nil {
+		return err
+	}
 	a.policyMutex.RLock()
 	defer a.policyMutex.RUnlock()
 	if err := a.configuredPolicy.AreSANsAllowed(sans); err != nil {

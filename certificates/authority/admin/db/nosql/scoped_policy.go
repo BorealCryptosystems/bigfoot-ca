@@ -16,11 +16,14 @@ import (
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 )
 
-// SupportsScopedPolicies requires exclusive local ownership of the cached
-// provisioners. Independent SQL writers cannot invalidate this cache.
+// SupportsScopedPolicies requires exclusive ownership of cached provisioners.
+// A shared SQL pool cannot invalidate another instance’s local cache.
 func (db *DB) SupportsScopedPolicies() bool {
 	store := db.db
 	if wrapped, ok := store.(*authoritydb.DB); ok {
+		if wrapped.SQLSchemaValidationOnly() {
+			return wrapped.ExclusiveSQLAdmin()
+		}
 		store = wrapped.DB
 	}
 	switch store.(type) {

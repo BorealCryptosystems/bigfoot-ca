@@ -34,6 +34,7 @@ var authorityEABIndexComplete = []byte("complete")
 type authorityRoleRecord struct {
 	Version                    int    `json:"version"`
 	RAIdentity                 string `json:"raIdentity,omitempty"`
+	ExclusiveSQLAdmin          bool   `json:"exclusiveSQLAdmin,omitempty"`
 	Role                       string `json:"role"`
 	CAID                       []byte `json:"caId,omitempty"`
 	MirrorID                   []byte `json:"mirrorId,omitempty"`
@@ -61,7 +62,16 @@ func configuredAuthorityRole(cfg *config.Config,
 	if err != nil {
 		return authorityRoleRecord{}, err
 	}
+	if err := cfg.ValidateExclusiveSQLAdmin(); err != nil {
+		return authorityRoleRecord{}, err
+	}
 	record := authorityRoleRecord{Version: 2, Role: string(role)}
+	if cfg.AuthorityConfig != nil && cfg.AuthorityConfig.ExclusiveSQLAdmin {
+		if role.isMTC() || options.linkedCAToken != "" {
+			return authorityRoleRecord{}, errors.New("exclusive SQL administration requires a standalone classical authority")
+		}
+		record.ExclusiveSQLAdmin = true
+	}
 	if !role.isMTC() {
 		if cfg.RAOperations != nil {
 			record.RAIdentity = cfg.AuthorityConfig.AuthorityID

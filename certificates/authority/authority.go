@@ -158,7 +158,12 @@ func MustFromContext(ctx context.Context) *Authority {
 }
 
 // ReloadAdminResources reloads admins and provisioners from the DB.
-func (a *Authority) ReloadAdminResources(ctx context.Context) error {
+func (a *Authority) ReloadAdminResources(ctx context.Context) (result error) {
+	defer func() {
+		if result != nil {
+			a.blockUnconfirmedSQLAdmin()
+		}
+	}()
 	if a.mtcRole && a.initOnce {
 		return errors.New("MTC role uses static provisioners and cannot reload administration")
 	}
@@ -244,6 +249,23 @@ func (a *Authority) ReloadAdminResources(ctx context.Context) error {
 	return nil
 }
 
+func (a *Authority) blockUnconfirmedSQLAdmin() {
+	if store, ok := a.db.(*db.DB); ok {
+		store.BlockSQLAdmin()
+	}
+}
+
+func (a *Authority) checkSQLAdminLease() error {
+	if a.config == nil || a.config.AuthorityConfig == nil || !a.config.AuthorityConfig.ExclusiveSQLAdmin {
+		return nil
+	}
+	store, ok := a.db.(*db.DB)
+	if !ok {
+		return errors.New("missing exclusive SQL administration store")
+	}
+	return store.SQLAdminLeaseHealth()
+}
+
 // init performs validation and initializes the fields of an Authority struct.
 func (a *Authority) init() (err error) {
 	// Check if handler has already been validated/initialized.
@@ -298,6 +320,15 @@ func (a *Authority) init() (err error) {
 			return err
 		}
 		ownedDB = true
+	}
+
+	if a.config.AuthorityConfig.ExclusiveSQLAdmin {
+		if a.adminDB != nil || a.linkedCAToken != "" || a.config.ValidateExclusiveSQLAdmin() != nil {
+			return errors.New("invalid exclusive SQL administration authority")
+		}
+		if err := a.checkSQLAdminLease(); err != nil {
+			return err
+		}
 	}
 
 	// Initialize key manager if it has not been set in the options.

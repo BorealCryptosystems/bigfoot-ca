@@ -1,8 +1,8 @@
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-// Command bigfoot-sql-init prepares a new Bigfoot CA SQL schema and its
-// immutable authority role while all CA instances using that schema are off.
+// Command bigfoot-sql-init prepares a new Bigfoot CA SQL schema or enables
+// exclusive administration on a stopped, compatible classical SQL authority.
 package main
 
 import (
@@ -29,21 +29,22 @@ var Version = "N/A"
 var BuildTime = "N/A"
 
 type initOptions struct {
-	configPath       string
-	initDBPath       string
-	store            string
-	initPrincipal    string
-	servicePrincipal string
-	expectedTarget   string
-	authorityTarget  string
-	stateTarget      string
-	anchorTarget     string
-	viewDomainID     string
-	stateDomainID    string
-	anchorDomainID   string
-	inspectTarget    bool
-	inspectDomainID  bool
-	offlineConfirmed bool
+	configPath           string
+	initDBPath           string
+	store                string
+	initPrincipal        string
+	servicePrincipal     string
+	expectedTarget       string
+	authorityTarget      string
+	stateTarget          string
+	anchorTarget         string
+	viewDomainID         string
+	stateDomainID        string
+	anchorDomainID       string
+	inspectTarget        bool
+	inspectDomainID      bool
+	offlineConfirmed     bool
+	enableExclusiveAdmin bool
 }
 
 type singleStringFlag struct {
@@ -128,6 +129,8 @@ func parseInitOptions(args []string) (initOptions, error) {
 		"inspect-domain-id", "show initialized MTC SQL domain ID without DDL")
 	flags.Var(&singleBoolFlag{value: &options.offlineConfirmed}, "offline-confirmed",
 		"confirm that the SQL runtime account is excluded")
+	flags.Var(&singleBoolFlag{value: &options.enableExclusiveAdmin}, "enable-exclusive-admin",
+		"upgrade an existing stopped classical SQL authority to exclusive administration")
 	if err := flags.Parse(args); err != nil {
 		return options, errors.New("invalid SQL initializer arguments")
 	}
@@ -141,6 +144,11 @@ func parseInitOptions(args []string) (initOptions, error) {
 		options.store != string(ca.MTCLifecycleSQLState) &&
 		options.store != string(ca.MTCLifecycleSQLAnchor) {
 		return options, errors.New("SQL store selection is invalid")
+	}
+	if options.enableExclusiveAdmin && (options.inspectTarget || options.inspectDomainID ||
+		options.store != "authority" || options.viewDomainID != "" ||
+		options.stateDomainID != "" || options.anchorDomainID != "") {
+		return options, errors.New("exclusive administration requires an offline classical authority upgrade")
 	}
 	if options.inspectTarget && options.inspectDomainID {
 		return options, errors.New("select only one SQL inspection mode")
@@ -258,7 +266,10 @@ func runWithOutput(ctx context.Context, args []string, output io.Writer) error {
 	}
 	switch options.store {
 	case "authority":
-		if cfg.MTC == nil {
+		if options.enableExclusiveAdmin {
+			err = ca.EnableExclusiveSQLAdmin(ctx, cfg, &initDB,
+				options.initPrincipal, options.servicePrincipal, expected)
+		} else if cfg.MTC == nil {
 			if options.viewDomainID != "" || options.stateDomainID != "" ||
 				options.anchorDomainID != "" {
 				return errors.New("MTC domain IDs require an MTC authority")
@@ -336,7 +347,7 @@ func run(args []string) error {
 func main() {
 	if handled, err := maintenancecli.PrintInfo(os.Args[1:], "bigfoot-sql-init",
 		Version, BuildTime,
-		"Usage: bigfoot-sql-init --config CA.json --init-db-config DB.json --store STORE [--inspect-target | --inspect-domain-id | --offline-confirmed --init-principal NAME --service-principal NAME --expected-target-sha256 SHA256]", os.Stdout); handled {
+		"Usage: bigfoot-sql-init --config CA.json --init-db-config DB.json --store STORE [--inspect-target | --inspect-domain-id | --offline-confirmed [--enable-exclusive-admin] --init-principal NAME --service-principal NAME --expected-target-sha256 SHA256]", os.Stdout); handled {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

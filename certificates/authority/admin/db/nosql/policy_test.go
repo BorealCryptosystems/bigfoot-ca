@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/smallstep/assert"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/smallstep/assert"
 	"github.com/smallstep/linkedca"
 	"github.com/smallstep/nosql"
 	nosqldb "github.com/smallstep/nosql/database"
@@ -659,15 +659,26 @@ func TestDB_DeleteAuthorityPolicy(t *testing.T) {
 
 						return b, nil
 					},
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						assert.Equals(t, bucket, authorityPoliciesTable)
-						assert.Equals(t, string(key), authID)
-						assert.Equals(t, nil, nu)
-
-						return nil, false, errors.New("force")
+					MUpdate: func(tx *nosqldb.Tx) error {
+						assert.Equals(t, len(tx.Operations), 2)
+						check, remove := tx.Operations[0], tx.Operations[1]
+						assert.Equals(t, check.Cmd, nosqldb.CmpOrRollback)
+						assert.Equals(t, check.Bucket, authorityPoliciesTable)
+						assert.Equals(t, string(check.Key), authID)
+						expected, err := json.Marshal(&dbAuthorityPolicy{
+							ID:          authID,
+							AuthorityID: authID,
+							Policy:      linkedToDB(oldPolicy),
+						})
+						assert.FatalError(t, err)
+						assert.Equals(t, check.Value, expected)
+						assert.Equals(t, remove.Cmd, nosqldb.Delete)
+						assert.Equals(t, remove.Bucket, authorityPoliciesTable)
+						assert.Equals(t, string(remove.Key), authID)
+						return errors.New("force")
 					},
 				},
-				adminErr: admin.NewErrorISE("error deleting authority policy: error saving authority authority_policy: force"),
+				adminErr: admin.NewErrorISE("error deleting authority policy: force"),
 			}
 		},
 		"ok": func(t *testing.T) test {
@@ -697,12 +708,23 @@ func TestDB_DeleteAuthorityPolicy(t *testing.T) {
 
 						return b, nil
 					},
-					MCmpAndSwap: func(bucket, key, old, nu []byte) ([]byte, bool, error) {
-						assert.Equals(t, bucket, authorityPoliciesTable)
-						assert.Equals(t, string(key), authID)
-						assert.Equals(t, nil, nu)
-
-						return nil, true, nil
+					MUpdate: func(tx *nosqldb.Tx) error {
+						assert.Equals(t, len(tx.Operations), 2)
+						check, remove := tx.Operations[0], tx.Operations[1]
+						assert.Equals(t, check.Cmd, nosqldb.CmpOrRollback)
+						assert.Equals(t, check.Bucket, authorityPoliciesTable)
+						assert.Equals(t, string(check.Key), authID)
+						expected, err := json.Marshal(&dbAuthorityPolicy{
+							ID:          authID,
+							AuthorityID: authID,
+							Policy:      linkedToDB(oldPolicy),
+						})
+						assert.FatalError(t, err)
+						assert.Equals(t, check.Value, expected)
+						assert.Equals(t, remove.Cmd, nosqldb.Delete)
+						assert.Equals(t, remove.Bucket, authorityPoliciesTable)
+						assert.Equals(t, string(remove.Key), authID)
+						return nil
 					},
 				},
 			}

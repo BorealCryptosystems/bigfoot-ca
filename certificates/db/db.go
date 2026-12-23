@@ -123,6 +123,8 @@ type DB struct {
 	isUp                     bool
 	sqlSchemaValidationOnly  bool
 	authorityFence           atomic.Pointer[authorityFence]
+	adminFence               atomic.Pointer[authorityFence]
+	adminBlocked             atomic.Bool
 	mtcSQLContinuity         atomic.Pointer[mtcSQLContinuity]
 	slhProofCertificateIndex atomic.Bool
 	slhProofHandlesEnabled   atomic.Bool

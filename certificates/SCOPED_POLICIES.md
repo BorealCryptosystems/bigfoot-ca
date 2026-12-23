@@ -1,7 +1,8 @@
 # Name policies for local administration
 
 Use these routes with a standalone CA running the administration API and
-an exclusively owned local bbolt or Badger database. Authenticate every
+an exclusively owned bbolt, Badger or [SQL store](#exclusive-sql-administration).
+Authenticate every
 request with an administrative proof for the target URL. The scoped routes
 require a `SUPER_ADMIN`. Local authority policy changes also require this
 role. An authenticated administrator can still read the authority policy.
@@ -75,8 +76,8 @@ conflicting edits or disabling EAB while keys remain. On a conflict,
 retrieve the current resource and reconcile the intended changes. A
 storage or capacity failure can return 500. Verify current state before
 retrying a write with an unknown outcome. Scoped operations remain
-unavailable (501) on linked deployments, shared SQL stores and unsupported
-provisioners. Linked authority administration is unchanged.
+unavailable (501) on linked deployments, SQL stores without exclusive
+administration and unsupported provisioners. Linked authority administration is unchanged.
 
 Before upgrading, review any file rules previously ignored by a locally
 administered CA. Check that the intersection permits the required
@@ -86,3 +87,66 @@ and configuration together. The local record now has an optional
 an older server on a store that relies on these restrictions. Restore a
 consistent backup and verify equivalent enforcement before resuming
 issuance.
+
+## Exclusive SQL administration
+
+Provisioner and EAB policies require a single active CA for the lifetime
+of its cached administrative resources. PostgreSQL and MySQL support this
+mode for a standalone classical CA. Merge these settings into the existing
+`authority` object alongside its canonical `authorityId` and provisioners.
+
+```json
+{
+  "enableAdmin": true,
+  "exclusiveSQLAdmin": true
+}
+```
+
+The default for `exclusiveSQLAdmin` is false. Linked, MTC and RA operations
+configurations cannot use this setting. A CA configured for this mode opens
+its own stores. Reserve one physical connection for the session lock in
+addition to the ordinary connection pool. When `db.maxOpenConns` is nonzero,
+set it to at least 2. Use a direct SQL endpoint with session affinity and
+one authoritative database. Do not use transaction pooling, independent
+writable replicas or manual updates to administration tables.
+
+For a **new** store, set both options before the standard
+[SQL initialization](SQL.md). Start the service with the same configuration.
+The stored authority role rejects configurations that omit the option and
+older servers that do not recognize it. A second server using the same
+exclusive role cannot acquire the lock.
+
+For an **existing** classical SQL authority, first back up the database and
+configuration together. Stop all CA processes and native signing work.
+Exclude every runtime writer, disable the service account and close its
+sessions as described in [SQL storage behavior](SQL.md). Inspect the target
+and check its SHA-256 digest independently. Set both options in the stopped
+CA configuration, preserve the authority UUID, then run the following with
+the separate initialization account and private configuration files.
+
+```text
+bigfoot-sql-init --config <ca.json> --init-db-config <init-db.json> \
+  --store authority --enable-exclusive-admin --offline-confirmed \
+  --init-principal <sql-account> --service-principal <runtime-sql-account> \
+  --expected-target-sha256 <64-hex-characters>
+```
+
+This operation requires an initialized v3 classical role, complete EAB
+index and idle, consistent ACME finalizer state. It rejects missing
+coordination records, active owners and pending initialization. It creates
+no tables and never resets an owner or generation. A store initialized
+without the finalizer barrier must remain offline for inspection. Do not
+manufacture the missing record. The upgrade only switches the role, in one
+conditional transaction. Confirm its outcome before enabling the service
+account. If the result is uncertain, inspect the role and service state
+offline before any retry. Rollback requires restoring a consistent backup.
+
+Each HTTP listener checks the held session. Policy evaluation checks it
+again before authorizing work. Conditional writes through the authority
+store verify the original lock and stored role in the same transaction.
+A lost lock or an unconfirmed administration cache blocks the instance.
+Requests then receive 503. Drain remaining operations, inspect uncertain
+writes and restart the service to reacquire the lease and rebuild the
+caches. Hot reload is unavailable in this mode. A lost response does not
+justify repeating an issuance. Existing finalizer recovery requirements
+still apply.
