@@ -224,6 +224,7 @@ func WithX509SignerChain(issuerChain []*x509.Certificate, s crypto.Signer) Optio
 			Type:             casapi.SoftCAS,
 			Signer:           s,
 			CertificateChain: issuerChain,
+			SLHDERLimits:     issuerDERLimits,
 		})
 		if err != nil {
 			return err

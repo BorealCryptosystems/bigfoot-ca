@@ -16,6 +16,12 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 )
 
+// The grant is private to the authority and accompanies only the request
+// verified and reserved by SignWithSLHProofV1, never a bearer token.
+type verifiedSLHSignProvider struct {
+	provider *provisioner.X5C
+}
+
 type slhProofV1SignApplication struct {
 	CSR          string                   `json:"csr"`
 	Subject      string                   `json:"subject"`
@@ -77,6 +83,7 @@ func (a *Authority) SignWithSLHProofV1(ctx context.Context,
 		TemplateData: application.TemplateData,
 	}
 	if _, err := request.SLH(); err == nil {
+		options = append(options, verifiedSLHSignProvider{provider: verified.provisioner})
 		return a.SignSLHWithContext(ctx, request, signOptions, options...)
 	}
 	classic, err := request.Classic()

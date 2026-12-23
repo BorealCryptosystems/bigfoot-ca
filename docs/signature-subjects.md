@@ -6,6 +6,46 @@ to authorize the exact subject profile before creating a key or an order.
 For example, an ML-DSA-44 CA can authorize an Ed25519 leaf. The resulting
 leaf has an Ed25519 public key and an ML-DSA-44 certificate signature.
 
+## Select an enrollment method for an SLH-DSA subject
+
+The following defaults apply when the selected provisioner has no
+`signaturePolicy`. They apply to both Pure and HashSLH-DSA subjects.
+
+| Signing CA | JWK one-time token on `/sign` | ACME order with a signed CSR |
+|---|---|---|
+| Classical or ML-DSA | SLH-DSA subjects are allowed | An explicit subject list is required |
+| SLH-DSA | Other SLH-DSA profiles are allowed | Only the exact issuer profile is allowed, including Pure or Hash mode |
+| RFC 10073 composite | An explicit subject list is required | An explicit subject list is required |
+
+For example, to permit only a Pure SHA2-128f subject, add the following
+member to the chosen JWK or ACME provisioner in `authority.provisioners`.
+
+```json
+{
+  "signaturePolicy": {
+    "allowedProfiles": ["SLH-DSA-SHA2-128f"]
+  }
+}
+```
+
+An explicit list replaces all subject defaults for that provisioner.
+It grants no exception to the checks on the CSR, identifiers, account,
+authorization or issuer. An ACME provisioner must finalize an authorized
+order, even for a subject on its allowlist. Use a new ACME order for
+replacement. A direct renewal proof cannot substitute for an order.
+
+X5C uses a separate grant. A classical or SLH-DSA issuer can accept an
+SLH-DSA subject through the [signed X5C v1 request](../cli/docs/slh-dsa.md)
+with a current X5C provisioner, trusted authentication chain and valid
+proof of the requested operation. Configure the v1 service on a classical
+issuer before use. The X5C name, validity and request checks still apply.
+X5C has no `signaturePolicy` field. The v1 proof cannot select an alternate
+issuer or override the issuer's provisioner restrictions.
+
+OIDC, AWS, GCP, Azure, Kubernetes service account, Nebula, SCEP and SSHPOP
+provisioners do not authorize an SLH-DSA subject on this signing path.
+A missing, disabled or stale provisioner also fails this check.
+
 ## Authenticate the service and validate the chain
 
 Use `--root` for the HTTPS trust bundle and `--ca-root` for the signing

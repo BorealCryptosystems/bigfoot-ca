@@ -81,6 +81,11 @@ func AllowsSignatureSubject(prov Interface, issuer, subject string) bool {
 	if policy != nil {
 		return policy.Validate(false) == nil && slices.Contains(policy.AllowedProfiles, subject)
 	}
+	// Without an explicit list, a signed ACME order involving SLH
+	// requires the same SLH profile in both roles, including Pure/Hash.
+	if _, acme := prov.(*ACME); acme && (capability.IsSLH(issuer) || capability.IsSLH(subject)) {
+		return issuer == subject
+	}
 	if capability.IsComposite(issuer) || capability.IsComposite(subject) {
 		return issuer == subject
 	}

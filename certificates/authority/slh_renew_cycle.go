@@ -45,6 +45,9 @@ func (a *Authority) renewSLH(ctx context.Context,
 	if err := validateRenewalProvisionerProfile(name, prov); err != nil {
 		return nil, prov, err
 	}
+	if !a.activeSLHHolder(name, prov) {
+		return nil, prov, errs.Forbidden("SLH renewal requires a current holder provisioner")
+	}
 	if a.slhProofReplay != nil {
 		if _, ok := a.db.(interface {
 			StoreRenewedCertificateWithProvisioner(provisioner.Interface,
@@ -124,6 +127,9 @@ func (a *Authority) renewSLH(ctx context.Context,
 	service, ok := a.x509CAService.(casapi.SLHCertificateAuthorityService)
 	if !ok {
 		return nil, prov, errs.InternalServer("SLH renewal CAS is unavailable")
+	}
+	if !a.activeSLHHolder(name, prov) {
+		return nil, prov, errs.Forbidden("SLH renewal provisioner changed")
 	}
 	response, err := service.RenewSLHCertificate(&casapi.RenewSLHCertificateRequest{
 		Template:       &template,

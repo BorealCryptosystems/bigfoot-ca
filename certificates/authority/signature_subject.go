@@ -14,23 +14,28 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
-// Authorize only the key that will be certified. Other provisioner types
-// retain their own restrictions, checked separately by the authority.
+// JWK and ACME use the subject allowlist. The SLH path additionally
+// admits an active X5C provisioner after its dedicated proof check. A key
+// validator alone never grants another provisioner access to SLH issuance.
+// Other native renewals keep their existing authorization rules.
 func (a *Authority) authorizeSignatureSubject(issuer string, pub crypto.PublicKey, prov provisioner.Interface) error {
 	if issuer == "" {
 		issuer = "classic"
 	}
-	switch p := prov.(type) {
-	case *provisioner.JWK:
-		if p == nil {
-			return unsupportedMLDSAProvisioner()
-		}
-	case *provisioner.ACME:
-		if p == nil {
-			return unsupportedMLDSAProvisioner()
-		}
+	_, slhSubject := pub.(*slhdsa.PublicKey)
+	switch prov.(type) {
+	case *provisioner.JWK, *provisioner.ACME:
+		// Check the configured instance and its active subject policy below.
 	default:
-		return nil
+		if !slhSubject && !capability.IsSLH(issuer) {
+			return nil
+		}
+		if !a.activeSLHHolder(issuer, prov) {
+			return &capability.Error{Code: capability.NotIntegratedCode,
+				Reason: "SLH signature subject is unavailable for this provisioner"}
+		}
+		_, err := provisioner.SignatureSubjectName(pub)
+		return err
 	}
 	subject, err := provisioner.SignatureSubjectName(pub)
 	if err != nil || !a.permitsSignatureSubject(prov, issuer, subject) {
@@ -40,9 +45,37 @@ func (a *Authority) authorizeSignatureSubject(issuer string, pub crypto.PublicKe
 	return nil
 }
 
-// ValidateSignedSubject applies the same policy before a local or SQL
-// reservation as at signing. ValidateCSRProfile retains the default policy
-// for callers with no explicit subject authorization.
+// activeSLHHolder checks the concrete holder for a direct SLH operation.
+// ACME authorizes issuance through an order, never a holder renewal.
+// X5C is available only on the classical and SLH issuer paths.
+func (a *Authority) activeSLHHolder(issuer string, prov provisioner.Interface) bool {
+	if a == nil {
+		return false
+	}
+	switch p := prov.(type) {
+	case *provisioner.JWK:
+		if p == nil || p.Key == nil {
+			return false
+		}
+	case *provisioner.X5C:
+		if p == nil || issuer != "" && issuer != "classic" && !capability.IsSLH(issuer) {
+			return false
+		}
+	default:
+		return false
+	}
+	a.adminMutex.RLock()
+	defer a.adminMutex.RUnlock()
+	if a.provisioners == nil {
+		return false
+	}
+	active, ok := a.provisioners.Load(prov.GetID())
+	return ok && active == prov
+}
+
+// ValidateSignedSubject checks native CSRs under classical and ML-DSA
+// issuers before the local or SQL ACME reservation. SLH and composite
+// requests use their own ACME routing and signer policy checks.
 func (p *PreparedPreauthorizedSign) ValidateSignedSubject(csr *x509.CertificateRequest,
 	opts ...provisioner.SignOption) error {
 	if p == nil || p.authority == nil || p.authority.config == nil ||

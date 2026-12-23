@@ -79,3 +79,29 @@ func TestSignaturePolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestSLHSubjectPolicyDefaults(t *testing.T) {
+	const subject = "SLH-DSA-SHA2-128f"
+	const other = "HashSLH-DSA-SHA2-128f"
+	for _, issuer := range []string{"classic", subject, other, "ML-DSA-44"} {
+		if issuer == "ML-DSA-44" && !mldsa.Supported {
+			continue
+		}
+		t.Run(issuer, func(t *testing.T) {
+			jwk := &JWK{}
+			acme := &ACME{}
+			if !AllowsSignatureSubject(jwk, issuer, subject) ||
+				AllowsSignatureSubject(acme, issuer, subject) != (issuer == subject) {
+				t.Fatal("incorrect default authorization of SLH subject")
+			}
+			policy := &SignaturePolicy{AllowedProfiles: []string{subject}}
+			jwk.SignaturePolicy = policy
+			acme.SignaturePolicy = policy
+			for _, p := range []Interface{jwk, acme} {
+				if !AllowsSignatureSubject(p, issuer, subject) || AllowsSignatureSubject(p, issuer, other) {
+					t.Fatal("explicit list did not replace default authorization")
+				}
+			}
+		})
+	}
+}

@@ -96,7 +96,7 @@ path. Correct the requested name or template and retry. The inherited
 classical issuance route retains its existing name handling.
 
 `--root` selects the service TLS trust root. `--ca-root` selects the
-SLH-DSA signing trust root used to validate the response. When the current
+signing trust root used to validate the response. When the current
 Bigfoot path contains the generated service TLS certificate, the CLI can
 select it automatically. The certificate and key are written directly to
 their separate output paths; an interrupted pair of writes can leave a
@@ -128,8 +128,8 @@ existing template before using it for an SLH subject. An imported 1024-bit
 RSA issuer key retains the inherited Go X.509 behavior; key generation
 defaults remain unchanged.
 Use `--ca-password-file` for an encrypted issuer key. The issuer key must
-match the certificate. A composite issuer remains subject to the separate
-homogeneous composite chain contract. An incapable issuer provider is
+match the certificate. For a composite CA, use the [composite signing
+workflow](../../docs/composite-signing-ca.md). An incapable issuer provider is
 refused. A local SLH `--ca-key` must contain one encrypted PKCS#8 PEM block;
 local classical issuer keys keep their inherited formats. The local issuer
 key and its password file are bounded by `--slh-max-bytes`. A missing local
@@ -148,23 +148,31 @@ inspection alone is not chain validation.
 
 ## Issue an SLH-DSA certificate over ACME
 
-Use an ACME provisioner on a Bigfoot CA with the **same** SLH-DSA profile
-as the subject, including Pure or Hash mode. ACME and the authority must
-share the same transactional store. A classical issuer that supports SLH
-on the direct signing route cannot finalize this ACME request.
+An ACME provisioner without `signaturePolicy` requires the issuer and
+subject to use the same SLH-DSA profile, including Pure or Hash mode.
+To issue under a classical, ML-DSA, composite or different SLH-DSA CA,
+authorize the exact subject in `signaturePolicy.allowedProfiles` on the
+ACME provisioner. The [subject policy guide](../../docs/signature-subjects.md)
+compares the JWK and ACME defaults. For example, a classical CA accepts
+an SLH subject by default through JWK, while ACME requires an explicit list.
+ACME and the authority must share the transactional store for issuance.
 
 ```sh
 bigfoot ca certificate --acme=https://ca.example.org/acme/production/directory \
   --kty=SLH-DSA-SHA2-128f --root=service_tls.crt --ca-root=issuer-root.crt \
+  --acme-account-file=account.jwe --acme-account-password-file=account.pass \
   --password-file=key.pass --webroot=/srv/www \
   www.example.org www.crt www.key
 ```
 
 `--root` authenticates HTTPS. `--ca-root` anchors the issued chain.
-The CLI creates a separate ACME account key (ES256 by default). The
-SLH private key stays local and signs the CSR. This flow does not
-save account credentials or support external account binding, a KMS,
-a one-time token, custom templates or offline issuance.
+The CLI opens or creates a separate encrypted ACME account key (ES256
+by default). Protect its password separately from the subject key.
+The subject key stays local and signs the CSR. The CLI records the
+order URL in `www.crt.order` by default. Keep this reference and the
+account file if the request terminates before the chain is installed.
+This flow excludes external account binding, KMS keys, one-time tokens,
+custom templates and offline issuance.
 
 HTTP-01 requires a reachable DNS name or IP address. Each additional
 `--san` must also pass authorization. Use an existing trusted webroot or
@@ -173,7 +181,8 @@ HTTP-01 requires a reachable DNS name or IP address. Each additional
 Wildcard identifiers are unsupported.
 
 The CLI checks the signed CSR, returned key, identifiers and server
-authentication path before writing files. It does not check revocation.
+authentication path before installing the certificate. It does not check
+revocation.
 The CSR limit is 1 MiB. The PEM response is bounded by the smaller of
 `--slh-max-bytes` and 16 MiB, with at most 33 certificates. Each ACME
 request has a ten-minute ceiling. A timeout after finalization does not

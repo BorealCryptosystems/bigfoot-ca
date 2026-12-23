@@ -130,9 +130,12 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 		prov               provisioner.Interface
 		attData            *provisioner.AttestationData
 		webhookCtl         webhookController
+		verifiedX5C        *provisioner.X5C
 	)
 	for _, option := range extraOpts {
 		switch selected := option.(type) {
+		case verifiedSLHSignProvider:
+			verifiedX5C = selected.provider
 		case provisioner.Interface:
 			if prov != nil {
 				return nil, nil, errs.Forbidden("multiple signing provisioners")
@@ -168,6 +171,14 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 		a.config.AuthorityConfig.X509Profile, prov); err != nil {
 		return nil, prov, errs.ForbiddenErr(err,
 			"X.509 profile is not available for this provisioner")
+	}
+	_, acme := prov.(*provisioner.ACME)
+	if acme != (claim != nil) {
+		return nil, prov, errs.Forbidden("SLH ACME issuance requires an authorized order")
+	}
+	if provider, ok := prov.(*provisioner.X5C); ok && slhSubjectErr == nil &&
+		(provider == nil || verifiedX5C != provider) {
+		return nil, prov, errs.Forbidden("SLH X5C issuance requires a verified proof")
 	}
 	if err := a.authorizeSignatureSubject(name, projectedCSR.PublicKey, prov); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "certificate subject profile is not authorized")

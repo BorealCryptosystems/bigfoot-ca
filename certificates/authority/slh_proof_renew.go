@@ -189,6 +189,9 @@ func (a *Authority) authorizeSLHProofV1(ctx context.Context,
 	if err := validateRenewalProvisionerProfile(name, prov); err != nil {
 		return authorizedSLHProofV1{}, err
 	}
+	if !mixedIssuer && !a.activeSLHHolder(name, prov) {
+		return authorizedSLHProofV1{}, errs.Forbidden("SLH renewal requires a current holder provisioner")
+	}
 	subject, err := jose.SLHProofV1Subject(leafDER)
 	if err != nil || claims.CheckIdentityAndTime(prov.GetID(), subject,
 		a.config.AuthorityConfig.AuthorityID, now, policy.Lifetime,
