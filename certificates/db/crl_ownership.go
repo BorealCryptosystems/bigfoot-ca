@@ -13,6 +13,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 
+	"github.com/google/uuid"
 	badgerV1 "github.com/smallstep/nosql/badger/v1"
 	badgerV2 "github.com/smallstep/nosql/badger/v2"
 	"github.com/smallstep/nosql/bolt"
@@ -61,8 +62,11 @@ func (db *DB) verifyMTCSQLCRLFreshness(stored *persistedCRL) error {
 				Role    string `json:"role"`
 				CAID    []byte `json:"caId"`
 			}
-			if err == nil && json.Unmarshal(raw, &role) == nil && role.Version == 3 && role.Role == "classic" && len(role.CAID) == 36 {
-				return nil
+			if err == nil && json.Unmarshal(raw, &role) == nil && role.Version == 3 && role.Role == "classic" {
+				id, e := uuid.Parse(string(role.CAID))
+				if e == nil && id != uuid.Nil && id.String() == string(role.CAID) {
+					return nil
+				}
 			}
 		}
 		if db.SQLSchemaValidationOnly() || db.authorityFence.Load() != nil {
@@ -273,4 +277,24 @@ func (db *DB) storeOwnedCRL(info *CertificateRevocationListInfo,
 		return ErrCRLConcurrentWrite
 	}
 	return nil
+}
+
+// ReadClassicCRLBounded observes the same slot as GetCRL without loading
+// arbitrarily large legacy values. It cannot be used for an MTC writer.
+func (db *DB) ReadClassicCRLBounded() (*CertificateRevocationListInfo, error) {
+	if db == nil || db.authorityFence.Load() != nil || db.mtcSQLContinuity.Load() != nil {
+		return nil, ErrCRLOwnerConflict
+	}
+	raw, e := db.GetBounded(crlTable, crlKey, database.MaxBoundedGetValueBytes)
+	if e != nil {
+		return nil, e
+	}
+	var record persistedCRL
+	if json.Unmarshal(raw, &record) != nil || normalizedCRLWriter(record.Writer) != classicCRLWriter {
+		return nil, errInvalidCRLRecord
+	}
+	if e = db.verifyMTCSQLCRLFreshness(&record); e != nil {
+		return nil, e
+	}
+	return &record.CertificateRevocationListInfo, nil
 }

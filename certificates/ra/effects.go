@@ -175,6 +175,14 @@ func (s *Service) submit(ctx context.Context, peer *x509.Certificate, p *authori
 	}
 	r := Receipt{Version: 1, Revision: 1, State: "PENDING", ID: a.ID, Digest: a.Digest, Authority: scope.Authority, Owner: a.Owner, Module: req.Module, Provisioner: scope.Provisioner, Profile: scope.Profile, Issuer: scope.Issuer, Action: req.Action}
 	rec := record{Receipt: r, Phase: reserved, TokenHash: Fingerprint([]byte(a.Token))}
+	if s.grant(Fingerprint(peer.Raw), req.Module, req.Action) != scope.Owner {
+		return nil, 0, errDenied
+	}
+	policy, e := s.policyDigest(peer, req)
+	if e != nil {
+		return nil, 0, e
+	}
+	rec.PolicyHash = policy
 	if ctx.Err() != nil {
 		return nil, 0, errUnavailable
 	}
@@ -212,11 +220,37 @@ func (s *Service) submit(ctx context.Context, peer *x509.Certificate, p *authori
 	begun := rec
 	begun.Phase = engaged
 	begun.Receipt.Revision++
+	// Bind the effective authorization independently of the token and CSR.
+	opts = append(opts, provisioner.CertificateEnforcerFunc(func(leaf *x509.Certificate) error {
+		if leaf.IsCA || leaf.Subject.CommonName != csr.Subject.CommonName {
+			return errDenied
+		}
+		if prev != nil && leaf.Subject.String() != prev.cert.Subject.String() {
+			return errDenied
+		}
+		raw, err := json.Marshal([]any{a.Digest, policy, leaf.Subject, leaf.NotBefore.UTC(), leaf.NotAfter.UTC(), leaf.KeyUsage, leaf.ExtKeyUsage, leaf.DNSNames, leaf.IPAddresses, leaf.EmailAddresses, leaf.URIs, leaf.ExtraExtensions})
+		if err != nil {
+			return errDenied
+		}
+		begun.ApprovalHash = Fingerprint(raw)
+		return nil
+	}))
 	callbacks := authority.PreauthorizedSignCallbacks{
+		CheckSize: func(leaf, chain int) error {
+			// The record also carries unpadded base64url, field names and bindings.
+			// 32 KiB of DER leaves over 5 KiB for the bounded non-chain fields.
+			if leaf <= 0 || chain < leaf || chain > 32<<10 {
+				return errDenied
+			}
+			return nil
+		},
 		Serial: rec.Reservation, CSRHash: sha256.Sum256(csr.Raw), IssuerFingerprint: p.IssuerFingerprint(),
 		BeforeSign: func(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if begun.ApprovalHash == "" || s.grant(Fingerprint(peer.Raw), req.Module, req.Action) != scope.Owner {
+				return errDenied
 			}
 			return s.move(&rec, begun, func(tx *database.Tx) error {
 				checkPeer(tx, peer, prev)
@@ -313,6 +347,14 @@ func (s *Service) revoke(peer *x509.Certificate, prev *previous, req Request, a 
 	if e != nil {
 		return nil, 0, e
 	}
+	if s.grant(Fingerprint(peer.Raw), req.Module, "REVOKE") != a.Owner {
+		return nil, 0, errDenied
+	}
+	rec.PolicyHash, e = s.policyDigest(peer, req)
+	if e != nil {
+		return nil, 0, e
+	}
+	rec.ApprovalHash = Fingerprint(data)
 	rec.Phase = complete
 	rec.Receipt.State = "REVOKED"
 	rec.Receipt.Reason = req.Reason
@@ -363,17 +405,17 @@ func (s *Service) observe(r Receipt) *Publication {
 	if issuer == nil || Fingerprint(issuer.Raw) != r.Issuer {
 		return out
 	}
-	info, e := s.auth.GetCertificateRevocationList()
-	if e != nil || info == nil || len(info.Data) > database.MaxBoundedGetValueBytes {
+	info, e := s.store.ReadClassicCRLBounded()
+	if e != nil || info == nil || len(info.DER) > database.MaxBoundedGetValueBytes {
 		return out
 	}
-	list, e := x509.ParseRevocationList(info.Data)
+	list, e := x509.ParseRevocationList(info.DER)
 	if e != nil || list.Number == nil || list.Number.Sign() < 0 || !list.Number.IsInt64() || list.Number.Int64() != info.Number ||
-		!bytes.Equal(list.Raw, info.Data) || !bytes.Equal(list.RawIssuer, issuer.RawSubject) || !bytes.Equal(list.AuthorityKeyId, issuer.SubjectKeyId) ||
+		!bytes.Equal(list.Raw, info.DER) || !bytes.Equal(list.RawIssuer, issuer.RawSubject) || !bytes.Equal(list.AuthorityKeyId, issuer.SubjectKeyId) ||
 		list.CheckSignatureFrom(issuer) != nil || !s.auth.MatchesLocalCRLScope(list) || !list.ThisUpdate.Before(list.NextUpdate) {
 		return out
 	}
-	out.Digest = Fingerprint(info.Data)
+	out.Digest = Fingerprint(info.DER)
 	out.Number = list.Number.String()
 	out.ThisUpdate = list.ThisUpdate.UTC().Format(time.RFC3339)
 	out.NextUpdate = list.NextUpdate.UTC().Format(time.RFC3339)
@@ -393,4 +435,15 @@ func (s *Service) observe(r Receipt) *Publication {
 		out.State = "LISTED"
 	}
 	return out
+}
+
+// Only public constraints are committed. Never marshal the full CA
+// configuration, which can contain signing keys or storage credentials.
+func (s *Service) policyDigest(peer *x509.Certificate, req Request) (string, error) {
+	a := s.auth.GetConfig().AuthorityConfig
+	raw, e := json.Marshal([]any{"bigfoot-ra-policy-v1", a.AuthorityID, s.cfg.Provisioner, s.cfg.Key, Fingerprint(peer.Raw), req.Module, req.Action, a.Policy, a.Template, a.Claims, a.Backdate})
+	if e != nil {
+		return "", errUnavailable
+	}
+	return Fingerprint(raw), nil
 }

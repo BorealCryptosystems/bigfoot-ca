@@ -28,6 +28,8 @@ type PreauthorizedSignCallbacks struct {
 	IssuerFingerprint [32]byte
 	BeforeSign        func(context.Context) error
 	AfterSign         func(context.Context, [][]byte, []byte) error
+	// CheckSize runs on the classical pre-sign path before granting the signer.
+	CheckSize func(leafDERBytes, chainDERBytes int) error
 }
 
 // PreparedPreauthorizedSign captures one native issuer before the caller
@@ -98,6 +100,7 @@ func (p *PreparedPreauthorizedSign) claim(ctx context.Context,
 		CSRHash:           callbacks.CSRHash,
 		IssuerFingerprint: callbacks.IssuerFingerprint,
 		Serial:            callbacks.Serial,
+		CheckSize:         callbacks.CheckSize,
 		Begin: func() error {
 			if err := ctx.Err(); err != nil {
 				return err

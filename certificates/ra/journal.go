@@ -47,16 +47,19 @@ const (
 )
 
 type record struct {
-	Receipt     Receipt `json:"receipt"`
-	Phase       phase   `json:"phase"`
-	Reservation string  `json:"reservation,omitempty"`
-	TokenHash   string  `json:"tokenHash"`
+	Receipt      Receipt `json:"receipt"`
+	Phase        phase   `json:"phase"`
+	Reservation  string  `json:"reservation,omitempty"`
+	TokenHash    string  `json:"tokenHash"`
+	PolicyHash   string  `json:"policySHA256,omitempty"`
+	ApprovalHash string  `json:"approvalSHA256,omitempty"`
 }
 
 type head struct {
-	Authority  string `json:"authority"`
-	Generation string `json:"generation"`
-	Count      int    `json:"count"`
+	Authority   string `json:"authority"`
+	Generation  string `json:"generation"`
+	Provisioner string `json:"provisioner"`
+	Count       int    `json:"count"`
 }
 
 type intent struct {
@@ -90,7 +93,7 @@ func encode(value any) ([]byte, error) {
 // Initialize is an offline, one-way upgrade of an existing classical authority.
 // A partial upgrade never silently reuses or truncates an existing witness.
 func Initialize(store *db.DB, cfg *config.Config, previous, next []byte) error {
-	if cfg.RAOperations == nil || cfg.ValidateRAOperations() != nil || len(previous) == 0 || len(next) == 0 || bytes.Equal(previous, next) {
+	if store == nil || cfg == nil || cfg.RAOperations == nil || cfg.ValidateRAOperations() != nil || len(previous) == 0 || len(next) == 0 || bytes.Equal(previous, next) {
 		return errUnavailable
 	}
 	path := cfg.RAOperations.Witness
@@ -110,7 +113,7 @@ func Initialize(store *db.DB, cfg *config.Config, previous, next []byte) error {
 	if err != nil {
 		return errUnavailable
 	}
-	h, err := encode(head{Authority: cfg.AuthorityConfig.AuthorityID, Generation: randomID()})
+	h, err := encode(head{Authority: cfg.AuthorityConfig.AuthorityID, Generation: randomID(), Provisioner: cfg.RAOperations.Provisioner})
 	if err == nil {
 		err = w.Update(func(tx *bolt.Tx) error {
 			b, e := tx.CreateBucket(table)
@@ -177,7 +180,7 @@ func openWitness(path string, write, creating bool) (*bolt.DB, error) {
 
 func (j *journal) check(b *bolt.Bucket) (head, *intent, error) {
 	var h head
-	if b == nil || rajson.Decode(b.Get(headKey), &h) != nil || h.Authority != j.identity || h.Count < 0 || h.Count > j.cfg.MaxOperations {
+	if b == nil || rajson.Decode(b.Get(headKey), &h) != nil || h.Authority != j.identity || h.Provisioner != j.cfg.Provisioner || h.Count < 0 || h.Count > j.cfg.MaxOperations {
 		return h, nil, errUnavailable
 	}
 	if _, e := octets(h.Generation); e != nil {
@@ -195,7 +198,7 @@ func (j *journal) check(b *bolt.Bucket) (head, *intent, error) {
 		return h, nil, nil
 	}
 	var p intent
-	if rajson.Decode(b.Get(pendingKey), &p) != nil || p.Next.Authority != h.Authority || p.Next.Count < h.Count || p.Next.Count > h.Count+1 {
+	if rajson.Decode(b.Get(pendingKey), &p) != nil || p.Next.Authority != h.Authority || p.Next.Provisioner != h.Provisioner || p.Next.Count < h.Count || p.Next.Count > h.Count+1 {
 		return h, nil, errUnavailable
 	}
 	expected, e := encode(p.Next)

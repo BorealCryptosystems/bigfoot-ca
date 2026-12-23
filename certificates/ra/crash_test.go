@@ -25,7 +25,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/smallstep/nosql/bolt"
+	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
 
@@ -60,7 +60,10 @@ func (p recoveryProof) config(t *testing.T, dir string) *config.Config {
 	cfg, err := config.LoadConfiguration("../ca/testdata/ca.json")
 	require.NoError(t, err)
 	cfg.AuthorityConfig.AuthorityID = p.Identity
-	cfg.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(dir, "primary.db")}
+	cfg.DB = interruptionSQL(t, dir)
+	if cfg.DB == nil {
+		cfg.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(dir, "primary.db")}
+	}
 	cfg.RAOperations = &config.RAOperationsConfig{
 		Origin:              "https://127.0.0.1",
 		Witness:             filepath.Join(dir, "witness.db"),
@@ -84,7 +87,7 @@ func (p recoveryProof) config(t *testing.T, dir string) *config.Config {
 // Observe the real driver's conditional transaction at the boundary between
 // the durable witness preparation, primary commit and witness confirmation.
 type interruptionStore struct {
-	*bolt.DB
+	nosql.DB
 	point            string
 	hit              bool
 	afterReservation func()
@@ -105,21 +108,21 @@ func (s *interruptionStore) UpdateWithClock(tx *database.Tx) error {
 		}
 	}
 	if stage == "" {
-		return s.DB.UpdateWithClock(tx)
+		return s.commit(tx)
 	}
 	switch s.point {
 	case "before-" + stage:
 		os.Exit(interruptionExit)
 	case "abort-" + stage:
-		// A failing comparison after all writes forces a real bbolt rollback.
+		// A failing comparison after all writes forces a real transaction rollback.
 		tx.Cmp(table, roleKey, nil)
-		err := s.DB.UpdateWithClock(tx)
+		err := s.commit(tx)
 		if errors.Is(err, database.ErrCompareFailed) {
 			os.Exit(interruptionExit)
 		}
 		return err
 	}
-	if err := s.DB.UpdateWithClock(tx); err != nil {
+	if err := s.commit(tx); err != nil {
 		return err
 	}
 	if stage == string(reserved) && s.afterReservation != nil {
@@ -287,7 +290,7 @@ func runInterruptedOperation(t *testing.T, cut interruption) {
 	require.NoError(t, err)
 	service, err := New(auth, cfg)
 	require.NoError(t, err)
-	trace := &interruptionStore{DB: store.DB.(*bolt.DB), point: cut.Point}
+	trace := &interruptionStore{DB: store.DB, point: cut.Point}
 	store.DB = trace
 	signer.active = true
 	scope := Scope{Authority: proof.Identity, Owner: "tenant", Provisioner: cfg.RAOperations.Provisioner, Profile: "classic", Issuer: Fingerprint(issuer.Raw)}
@@ -431,7 +434,7 @@ func checkInterruption(t *testing.T, cut interruption, state string, wantPhase p
 	store, err := db.OpenForRole(cfg.DB)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Shutdown()) })
-	j := journal{store: store, cfg: cfg.RAOperations, identity: proof.Identity, role: []byte("active"), local: true}
+	j := journal{store: store, cfg: cfg.RAOperations, identity: proof.Identity, role: []byte("active"), local: cfg.DB.Type == "bbolt"}
 	observe := func() record {
 		t.Helper()
 		r, err := j.read(proof.ID)

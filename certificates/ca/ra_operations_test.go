@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -346,12 +347,43 @@ func runRA(t *testing.T, backend string) {
 	require.NotEqual(t, replaced.Serial, rekeyed.Serial)
 	require.Equal(t, rekeyed, send(read, get(kid, replace), 200))
 	rev := ra.Request{Action: "REVOKE", Serial: issued.Serial, Previous: issued.Leaf, Passive: true, Reason: 1, Module: "server"}
+	native := ca.auth.GetDatabase().(*db.DB)
+	priorCRL, e := native.GetCRL()
+	require.NoError(t, e)
 	vid := randomID()
 	send(write, post(vid, rev, func(c map[string]any) { c["sub"] = replaced.Serial }), 403)
 	revoked := send(write, post(vid, rev, nil), 200)
 	require.Equal(t, "REVOKED", revoked.State)
 	require.NotNil(t, revoked.CRL)
 	require.Equal(t, "LISTED", revoked.CRL.State)
+	currentCRL, e := native.GetCRL()
+	require.NoError(t, e)
+	require.Equal(t, ra.Fingerprint(currentCRL.DER), revoked.CRL.Digest)
+	// Re-present the earlier signed document, then a damaged copy and a
+	// freshly signed but expired list. GET must never regenerate any of them.
+	require.NoError(t, native.StoreCRL(priorCRL))
+	require.Equal(t, "NOT_LISTED", send(read, get(vid, rev), 200).CRL.State)
+	bad := *currentCRL
+	bad.DER = bytes.Clone(currentCRL.DER)
+	bad.DER[len(bad.DER)-1] ^= 1
+	require.NoError(t, native.StoreCRL(&bad))
+	require.Equal(t, "UNAVAILABLE", send(read, get(vid, rev), 200).CRL.State)
+	previousList, e := x509.ParseRevocationList(currentCRL.DER)
+	require.NoError(t, e)
+	stale := &x509.RevocationList{Number: previousList.Number, ThisUpdate: time.Now().Add(-2 * time.Hour), NextUpdate: time.Now().Add(-time.Hour)}
+	for _, ext := range previousList.Extensions {
+		if ext.Id.String() == "2.5.29.28" {
+			stale.ExtraExtensions = append(stale.ExtraExtensions, ext)
+		}
+	}
+	bad.DER, e = x509.CreateRevocationList(rand.Reader, stale, issuer, key.(crypto.Signer))
+	require.NoError(t, e)
+	require.NoError(t, native.StoreCRL(&bad))
+	require.Equal(t, "STALE", send(read, get(vid, rev), 200).CRL.State)
+	after, e := native.GetCRL()
+	require.NoError(t, e)
+	require.Equal(t, bad.DER, after.DER)
+	require.NoError(t, native.StoreCRL(currentCRL))
 	require.NoError(t, ca.Stop())
 	ca = nil
 	start()
@@ -359,6 +391,11 @@ func runRA(t *testing.T, backend string) {
 	require.Equal(t, "LISTED", observed.CRL.State)
 	require.True(t, reflect.DeepEqual(issued, send(read, get(id, r), 200)))
 	send(write, post(randomID(), rev, nil), 409)
+	require.NoError(t, ca.Stop())
+	ca = nil
+	cfg.CRL.Enabled = false
+	start()
+	require.Equal(t, "DISABLED", send(read, get(vid, rev), 200).CRL.State)
 	require.NoError(t, ca.auth.GetDatabase().(*db.DB).Revoke(&db.RevokedCertificateInfo{Serial: reader.Leaf.SerialNumber.String(), RevokedAt: time.Now()}))
 	send(read, get(id, r), 403)
 	require.NoError(t, ca.Stop())

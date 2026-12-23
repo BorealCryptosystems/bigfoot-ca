@@ -148,7 +148,12 @@ func (p *preparedPreauthorizedIssuer) CreateCertificate(
 	preflightSigner, err := x509util.NewPreSignCertificateSigner(
 		p.classicSigner, issuer, p.classicChain,
 		composite.MaxTransportChainDERBytes,
-		func(_, _ int) error {
+		func(leafBytes, chainBytes int) error {
+			if claim.CheckSize != nil {
+				if err := claim.CheckSize(leafBytes, chainBytes); err != nil {
+					return err
+				}
+			}
 			return claim.Begin()
 		})
 	if err != nil {

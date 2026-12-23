@@ -11,6 +11,8 @@ type PreauthorizedSignClaim struct {
 	IssuerFingerprint [32]byte
 	Serial            string
 	Begin             func() error
+	// CheckSize may impose a tighter bound on the classical result before Begin.
+	CheckSize func(leafDERBytes, chainDERBytes int) error
 }
 
 // PreparedPreauthorizedIssuer retains one issuer chain and signer snapshot.
