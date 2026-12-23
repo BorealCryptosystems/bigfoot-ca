@@ -4,14 +4,12 @@
 package ca
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"time"
 
@@ -19,13 +17,11 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
-	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
@@ -49,7 +45,7 @@ func slhRekey(ctx *cli.Context, certPath, keyPath string) error {
 
 func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	afterRekey func() error,
-) error {
+) (result error) {
 	var err error
 	outCert := ctx.String("out-cert")
 	if outCert == "" {
@@ -133,7 +129,7 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 			return errors.New("SLH rekey does not accept curve or size")
 		}
 	}
-	if (isSLHSubject || mixed) && givenPrivate == "" && len(password) == 0 {
+	if givenPrivate == "" && len(password) == 0 {
 		return errors.New("SLH rekey requires --password-file for a new local key")
 	}
 	var newKey crypto.Signer
@@ -229,21 +225,21 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		if err != nil || previous != next {
 			return errors.New("mixed rekey must preserve the subject profile")
 		}
-		// An unavailable response must not destroy the only copy of the
-		// replacement key. Reopen the encrypted output before the POST.
-		if givenPrivate == "" {
-			if err := protectNativeSubjectKey(ctx, outKey, newKey); err != nil {
-				return err
-			}
-			reopened, err := slhExistingRekeySigner(ctx, outKey, maxBytes, false)
-			if err != nil {
-				return err
-			}
-			public, ok := newKey.Public().(interface{ Equal(crypto.PublicKey) bool })
-			if !ok || !public.Equal(reopened.Public()) {
-				return errors.New("encrypted replacement key check failed")
-			}
+	}
+	var staged *signatureKey
+	if givenPrivate == "" {
+		staged, err = stageSignatureKey(outKey, newKey, password, maxBytes, !mixed && sameCompositePath(outKey, keyPath))
+		if err != nil {
+			return err
 		}
+		ui.PrintSelected("Protected replacement key", staged.path)
+		// A second dispatch could issue another certificate and strand
+		// the first key. A daemon must stop for reconciliation.
+		defer func() {
+			if result != nil && ctx.Bool("daemon") {
+				result = errors.Join(errSLHRekeyRecovery, result)
+			}
+		}()
 	}
 	var response *api.SignResponse
 	if offline != nil {
@@ -268,16 +264,13 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if err := validateSLHResponseSPKI(ctx, newSPKI, response); err != nil {
 		return err
 	}
-	if err := checkMixedRenewalIdentity(oldMetadata, response); err != nil {
+	if err := checkMixedRenewalIdentity(oldMetadata, chain[1], response); err != nil {
 		return err
 	}
-	newMetadata, err := x509.ParseCertificate(response.CertChainPEM[0].Raw)
-	if err != nil || !bytes.Equal(newMetadata.RawSubject, oldMetadata.RawSubject) ||
-		!equalStrings(newMetadata.DNSNames, oldMetadata.DNSNames) ||
-		!equalStrings(newMetadata.EmailAddresses, oldMetadata.EmailAddresses) ||
-		!equalIPs(newMetadata.IPAddresses, oldMetadata.IPAddresses) ||
-		!equalURIs(newMetadata.URIs, oldMetadata.URIs) {
-		return errors.New("SLH rekey response changed certificate identity")
+	if staged != nil {
+		if err := staged.install(); err != nil {
+			return err
+		}
 	}
 	if mixed {
 		if givenPrivate != "" {
@@ -288,17 +281,6 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		}
 		ui.PrintSelected("Certificate", outCert)
 		return afterRekey()
-	}
-	if givenPrivate == "" {
-		block, err := pemutil.Serialize(newKey, pemutil.WithPassword(password))
-		if err != nil || block == nil ||
-			block.Type != "ENCRYPTED PRIVATE KEY" &&
-				!x509.IsEncryptedPEMBlock(block) {
-			return errors.New("SLH rekey encryption failed")
-		}
-		if err := fileutil.WriteFile(outKey, pem.EncodeToMemory(block), 0600); err != nil {
-			return err
-		}
 	}
 	if err := compositeOutputForce(outCert, response.CertChainPEM); err != nil {
 		return err

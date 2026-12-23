@@ -269,7 +269,7 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeStandaloneFlag,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for KEM, composite or SLH certificate validation."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for verifying the old and replacement chains."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH certificate already indexed by the CA instead of presenting its chain."},
@@ -424,8 +424,8 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if mlDSAKeyType != "" && isDaemon {
-		return errors.New("ML-DSA rekey does not support daemon mode")
+	if isDaemon && (mlDSAKeyType != "" || utils.MixedMLDSA(leaf) || ctx.String("ca-root") != "") {
+		return errors.New("native ML-DSA and pinned rekey require single-run mode")
 	}
 	if err := validateRekeyMLDSAExistingSigner(leaf, cert.PrivateKey); err != nil {
 		return err
@@ -489,8 +489,44 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if err := validateRekeyMLDSASigner(leaf, signer); err != nil {
 		return err
 	}
-	if _, err := renewer.Rekey(signer, outCert, outKey, ctx.IsSet("out-key") || givenPrivate == ""); err != nil {
+	writeKey := ctx.IsSet("out-key") || givenPrivate == ""
+	var staged *signatureKey
+	if renewer.signingContext != nil {
+		if givenPrivate != "" && ctx.IsSet("out-key") || slhLifecyclePathsAlias(outCert, outKey) ||
+			slhLifecyclePathsAlias(outCert, keyFile) || slhLifecyclePathsAlias(outKey, certFile) ||
+			givenPrivate != "" && slhLifecyclePathsAlias(outCert, givenPrivate) {
+			return errors.New("protected rekey requires distinct outputs without copying a supplied key")
+		}
+		if equal, ok := leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || equal.Equal(signer.Public()) {
+			return errors.New("protected rekey requires a new key")
+		}
+		if givenPrivate == "" {
+			password, err := slhReadPassword(passFile, maxSLHBytes)
+			if err != nil || len(password) == 0 {
+				return errors.New("protected rekey requires --password-file")
+			}
+			defer clear(password)
+			if sameCompositePath(outKey, keyFile) && !ctx.Bool("force") {
+				confirmed, err := ui.PromptYesNo("Would you like to replace the private key")
+				if err != nil || !confirmed {
+					return errors.New("the private key was not replaced")
+				}
+			}
+			staged, err = stageSignatureKey(outKey, signer, password, maxSLHBytes, sameCompositePath(outKey, keyFile))
+			if err != nil {
+				return err
+			}
+			ui.PrintSelected("Protected replacement key", staged.path)
+		}
+		writeKey = false
+	}
+	if _, err := renewer.Rekey(signer, outCert, outKey, writeKey); err != nil {
 		return err
+	}
+	if staged != nil {
+		if err := staged.install(); err != nil {
+			return err
+		}
 	}
 
 	ui.PrintSelected("Certificate", outCert)

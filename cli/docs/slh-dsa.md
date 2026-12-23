@@ -98,10 +98,11 @@ classical issuance route retains its existing name handling.
 `--root` selects the service TLS trust root. `--ca-root` selects the
 signing trust root used to validate the response. When the current
 Bigfoot path contains the generated service TLS certificate, the CLI can
-select it automatically. The certificate and key are written directly to
-their separate output paths; an interrupted pair of writes can leave a
-partial pair, as with the existing Step commands. The private key is written
-encrypted. No Windows ACL is added; Linux key creation uses mode `0600`.
+select it automatically. Use new, distinct paths in a private directory.
+The CLI encrypts and reopens a generated local key before submitting the
+request. A refusal or lost response can leave that key without a certificate.
+Keep the key and check the outcome before issuing another request. Linux key
+creation uses mode `0600`. On Windows protect the directory with its ACL.
 
 The offline `bigfoot certificate create` command accepts `--kty` with one of
 the names above and `--profile=root-ca`, `intermediate-ca`, `leaf` or
@@ -340,17 +341,23 @@ with an SLH, classical or ML-DSA issuer according to its existing
 configuration. A new key is written to one encrypted PEM file, with the
 inherited encrypted PEM representation for RSA and ECDSA. A supplied
 `--private-key` remains at its original path. The command verifies the
-returned SPKI and certification path before writing either output.
+returned SPKI, signing path, issuer, new serial, subject, SAN and usages
+before accepting the replacement. Generated keys are encrypted and checked
+before dispatch. For in-place replacement the CLI reports a protected
+`.bigfoot-rekey-*.key` file in the target directory. It keeps the original
+until validation and then renames the replacement. Preserve the reported
+file if the result is uncertain. Separate new paths keep the old pair intact.
 
 `ca renew --daemon` and `ca rekey --daemon` use the CA renewal
 schedule. `--renew-period` or `--rekey-period` must be positive and shorter
 than the certificate validity; each is exclusive with `--expires-in`.
 Daemon mode enables `--force`, reloads the current certificate and encrypted
 key for each operation, and uses the resulting output paths for the next
-iteration. SIGINT and SIGTERM stop the loop; SIGHUP requests an immediate
-iteration. A failed operation is retried after one minute, following the
-existing CA daemon behavior. Rekey still writes certificate and key directly,
-so an interruption between those writes can leave a mismatched pair.
+iteration. SIGINT and SIGTERM stop the loop. SIGHUP requests an immediate
+iteration. A rekey failure after key preparation stops the daemon for
+reconciliation. Earlier failures use the one-minute retry interval.
+Certificate and key installation are separate operations. After an
+interruption check that the certificate and key match before restarting.
 `--private-key` and an external KMS cannot be combined with daemon rekey:
 the former would reuse a supplied key, and the latter has no qualified
 key generation path for this command.

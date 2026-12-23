@@ -52,7 +52,11 @@ Use `--root` for the HTTPS trust bundle and `--ca-root` for the signing
 trust anchor, a single PEM certificate. Obtain both through an authenticated
 channel. They may be different when the service uses a separate TLS identity.
 Use new output paths in a private directory. For a generated key, supply a
-nonempty local password file with restrictive permissions.
+nonempty local password file with restrictive permissions. Direct pinned
+signing requires online mode. The CLI will not install a mixed classical
+and ML-DSA path, an SLH path or an RFC 10073 path through the unpinned
+native command. A CA may already have signed before this refusal. Select
+the correct signing anchor before submitting a request.
 
 Select `--kty=OKP --curve=Ed25519`, `--kty=EC --curve=P-256`, `--kty=RSA --size=3072`,
 or a literal profile such as `--kty=ML-DSA-65` or `--kty=SLH-DSA-SHA2-128f`.
@@ -130,6 +134,14 @@ key before sending the rekey request. If using an existing replacement key,
 pass `--private-key` instead of `--out-key`. On a lost response, retain the
 old pair and the new key. If the verified chain could not be installed, check
 the reported recovery path before any further operation.
+
+For a classical subject signed by ML-DSA or an ML-DSA subject signed by
+a classical issuer, supply the leaf and its issuer in the certificate
+bundle and pass both trust options. Native pinned rekey uses single-run
+mode. Renew and rekey verify the issuer, a fresh serial, the original
+subject, SAN and usages as well as the expected public key. The two files
+cannot be installed atomically. If replacing a key in place, check both
+files and the reported encrypted replacement before restarting a client.
 
 The SDK methods `RenewWithSLHProofV1` and `RekeyWithSLHProofV1` take a
 context, a signed request body and positive request and response limits

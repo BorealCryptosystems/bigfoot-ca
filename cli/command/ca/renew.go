@@ -257,7 +257,7 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeStandaloneFlag,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for KEM, composite or SLH certificate validation."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for verifying the old and renewed chains."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH certificate already indexed by the CA instead of presenting its chain."},
@@ -490,13 +490,14 @@ func runExecCmd(execCmd string) error {
 }
 
 type renewer struct {
-	client    cautils.CaClient
-	transport *http.Transport
-	key       crypto.PrivateKey
-	offline   bool
-	cert      tls.Certificate
-	caURL     *url.URL
-	mtls      bool
+	signingContext *cli.Context
+	client         cautils.CaClient
+	transport      *http.Transport
+	key            crypto.PrivateKey
+	offline        bool
+	cert           tls.Certificate
+	caURL          *url.URL
+	mtls           bool
 }
 
 func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile string) (*renewer, error) {
@@ -504,6 +505,20 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 		return nil, errors.New("error loading certificate: certificate chain is empty")
 	}
 
+	var signingContext *cli.Context
+	if utils.MixedMLDSA(cert.Leaf) || ctx.String("ca-root") != "" {
+		if ctx.String("ca-root") == "" || len(cert.Certificate) < 2 {
+			return nil, errors.New("mixed lifecycle requires --ca-root and a certificate bundle with its issuer")
+		}
+		signingContext = ctx
+		at := time.Now()
+		if !at.Before(cert.Leaf.NotAfter) {
+			at = cert.Leaf.NotAfter.Add(-time.Second)
+		}
+		if err := validateSLHResponseSPKIAt(ctx, cert.Leaf.RawSubjectPublicKeyInfo, compositeAPIResponse(cert.Certificate), at); err != nil {
+			return nil, err
+		}
+	}
 	rootCAs, err := x509util.ReadCertPool(rootFile)
 	if err != nil {
 		return nil, err
@@ -545,13 +560,14 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 	}
 
 	return &renewer{
-		client:    client,
-		transport: tr,
-		key:       cert.PrivateKey,
-		offline:   offline,
-		cert:      cert,
-		caURL:     u,
-		mtls:      ctx.Bool("mtls"),
+		signingContext: signingContext,
+		client:         client,
+		transport:      tr,
+		key:            cert.PrivateKey,
+		offline:        offline,
+		cert:           cert,
+		caURL:          u,
+		mtls:           ctx.Bool("mtls"),
 	}, nil
 }
 
@@ -581,6 +597,12 @@ func (r *renewer) Renew(outFile string) (resp *api.SignResponse, err error) {
 			return nil, errors.Wrap(err, "error serializing certificate PEM")
 		}
 		data = append(data, pem.EncodeToMemory(pemblk)...)
+	}
+	if r.signingContext != nil {
+		if err := r.verifyIssuedSignature(resp, r.cert.Leaf.RawSubjectPublicKeyInfo); err != nil {
+			return nil, err
+		}
+		return resp, writeRekeyFiles(outFile, data, "", nil)
 	}
 	if handled, err := persistMLDSARenew(r.cert.Leaf, r.transport.TLSClientConfig.RootCAs, resp, r.cert.PrivateKey, outFile, data); handled {
 		if err != nil {
@@ -621,6 +643,15 @@ func (r *renewer) Rekey(priv any, outCert, outKey string, writePrivateKey bool) 
 			return nil, errors.Wrap(err, "error serializing certificate PEM")
 		}
 		data = append(data, pem.EncodeToMemory(pemblk)...)
+	}
+	if r.signingContext != nil {
+		if writePrivateKey {
+			return nil, errors.New("the replacement key must be protected before rekey")
+		}
+		if err := r.verifyIssuedSignature(resp, csr.RawSubjectPublicKeyInfo); err != nil {
+			return nil, err
+		}
+		return resp, writeRekeyFiles(outCert, data, "", nil)
 	}
 	if handled, err := persistMLDSARekey(r.cert.Leaf, r.transport.TLSClientConfig.RootCAs, resp, priv, outCert, outKey, writePrivateKey, data); handled {
 		if err != nil {

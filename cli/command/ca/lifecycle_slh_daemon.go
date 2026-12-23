@@ -17,6 +17,8 @@ import (
 
 const slhDaemonRetryDelay = time.Minute
 
+var errSLHRekeyRecovery = errors.New("rekey interrupted after key preparation, check the protected key and certificate before retrying")
+
 func slhDaemonSchedule(ctx *cli.Context, certPath, periodFlag string,
 	maxBytes int64,
 ) (time.Duration, time.Duration, time.Duration, error) {
@@ -179,6 +181,9 @@ func runSLHDaemon(ctx context.Context, next time.Duration,
 		}
 		following, err := operation()
 		if err != nil {
+			if errors.Is(err, errSLHRekeyRecovery) {
+				return err
+			}
 			errLog.Println(err)
 			if following == 0 {
 				following = slhDaemonRetryDelay

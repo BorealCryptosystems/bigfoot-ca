@@ -165,7 +165,7 @@ $ bigfoot ca sign foo.csr foo.crt \
 			flags.CaConfig,
 			flags.CaURL,
 			flags.Root,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted CA root PEM for validating a composite or SLH issuance response."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for validating the issued certificate chain."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable X5C provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH X5C certificate already indexed by the CA instead of presenting its chain."},

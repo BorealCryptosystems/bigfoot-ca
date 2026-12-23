@@ -34,7 +34,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
@@ -80,6 +79,9 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	}
 	if !tokenMode && slhLifecyclePathsAlias(certPath, keyPath) {
 		return errors.New("SLH certificate and key paths must differ")
+	}
+	if err := newSignatureOutput(certPath); err != nil {
+		return err
 	}
 	profile, err := slhSubjectProfile(ctx.String("kty"))
 	if err != nil {
@@ -198,6 +200,13 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if err != nil {
 		return err
 	}
+	defer client.CloseIdleConnections()
+	if localKey != nil {
+		if _, err := stageSignatureKey(keyPath, localKey, password, maxBytes, false); err != nil {
+			return err
+		}
+		ui.PrintSelected("Protected subject key", keyPath)
+	}
 	ui.PrintSelected("CA", caURL)
 	response, err := client.SignSLHWithLimit(context.Background(), signRequest, maxBytes)
 	if err != nil {
@@ -206,27 +215,16 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if err := validateSLHSignResponse(ctx, public, response); err != nil {
 		return err
 	}
-	if composite.HasRFC10073CertificateSignature(response.ServerPEM.Raw) {
-		metadata, err := request.Metadata()
-		if err != nil {
-			return err
-		}
-		issued, err := composite.ParseMixedCertificate(response.ServerPEM.Raw, limits)
-		if err != nil {
-			return err
-		}
-		if err := validateCompositeCSRIdentity(metadata, issued); err != nil {
-			return err
-		}
+	metadata, err := request.Metadata()
+	if err != nil {
+		return err
 	}
-	if localKey != nil {
-		block, err := pemutil.Serialize(localKey, pemutil.WithPassword(password))
-		if err != nil || block.Type != "ENCRYPTED PRIVATE KEY" {
-			return errors.New("SLH private key encryption failed")
-		}
-		if err := fileutil.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
-			return err
-		}
+	issued, err := composite.ParseMixedCertificate(response.ServerPEM.Raw, limits)
+	if err != nil {
+		return err
+	}
+	if err := validateCompositeCSRIdentity(metadata, issued); err != nil {
+		return err
 	}
 	var encoded []byte
 	for _, certificate := range response.CertChainPEM {
@@ -234,7 +232,7 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 			Type: "CERTIFICATE", Bytes: certificate.Raw,
 		})...)
 	}
-	if err := fileutil.WriteFile(certPath, encoded, 0o600); err != nil {
+	if err := writeSLHACMEOutput(certPath, encoded); err != nil {
 		if tokenMode {
 			return errors.New("SLH certificate output failed; token key may remain")
 		}

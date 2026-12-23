@@ -5,6 +5,7 @@ package ca
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"strings"
 	"testing"
@@ -48,6 +49,20 @@ func TestSLHDaemonDuration(t *testing.T) {
 				t.Fatalf("duration = %s, err = %v", got, err)
 			}
 		})
+	}
+}
+
+func TestRunSLHDaemonStopsOnUncertainRekey(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	err := runSLHDaemon(ctx, 0, func() (time.Duration, error) {
+		calls++
+		cancel()
+		return 0, errors.Join(errSLHRekeyRecovery, context.Canceled)
+	})
+	if !errors.Is(err, errSLHRekeyRecovery) || calls != 1 {
+		t.Fatalf("expected recovery without retry, got %v after %d calls", err, calls)
 	}
 }
 

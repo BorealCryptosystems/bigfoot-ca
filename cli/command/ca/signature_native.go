@@ -26,7 +26,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
 func verifiedNativeResponse(ctx *cli.Context, response *api.SignResponse, spki []byte, maxBytes int64, at time.Time) (*x509.Certificate, error) {
@@ -84,24 +83,41 @@ func verifiedNativeResponse(ctx *cli.Context, response *api.SignResponse, spki [
 	return nil, errors.New("signature certificate path does not match the signing anchor")
 }
 
-func checkMixedRenewalIdentity(old *x509.Certificate, response *api.SignResponse) error {
-	if !composite.HasRFC10073CertificateSignature(old.Raw) {
-		return nil
+// The caller has verified the new path and SPKI. Compare the signed DER
+// of both leaves, including SAN forms absent from the Go projection.
+func checkMixedRenewalIdentity(old *x509.Certificate, issuer []byte, response *api.SignResponse) error {
+	if old == nil || response == nil || response.ServerPEM.Certificate == nil ||
+		response.CaPEM.Certificate == nil || len(issuer) == 0 || !bytes.Equal(issuer, response.CaPEM.Raw) {
+		return errors.New("renewal issuer is missing or changed")
 	}
-	leaf := response.ServerPEM.Certificate
-	if !composite.HasRFC10073CertificateSignature(leaf.Raw) || old.SerialNumber == nil || leaf.SerialNumber == nil ||
-		leaf.SerialNumber.Cmp(old.SerialNumber) == 0 || !sameCompositeSubject(old.RawSubject, old.Extensions, leaf) ||
-		old.KeyUsage != leaf.KeyUsage || !sameCompositeExtension(old.Extensions, leaf.Extensions, compositeEKU) {
-		return errors.New("mixed renewal reused a serial or changed the certified identity")
+	before, err := x509.ParseCertificate(old.Raw)
+	if err != nil {
+		return errors.New("invalid previous certificate")
+	}
+	leaf, err := x509.ParseCertificate(response.ServerPEM.Raw)
+	if err != nil || leaf.IsCA || !bytes.Equal(before.RawIssuer, leaf.RawIssuer) ||
+		leaf.SerialNumber.Cmp(before.SerialNumber) == 0 || !sameCompositeSubject(before.RawSubject, before.Extensions, leaf) ||
+		before.KeyUsage != leaf.KeyUsage || !sameCompositeExtension(before.Extensions, leaf.Extensions, compositeEKU) {
+		return errors.New("renewal reused a serial or changed the certified identity")
 	}
 	return nil
+}
+
+func (r *renewer) verifyIssuedSignature(resp *api.SignResponse, spki []byte) error {
+	if err := validateSLHResponseSPKI(r.signingContext, spki, resp); err != nil {
+		return err
+	}
+	return checkMixedRenewalIdentity(r.cert.Leaf, r.cert.Certificate[1], resp)
 }
 
 // A CA signing anchor is distinct from the HTTPS trust bundle. Keep the
 // inherited non-mixed path for operators who did not request an anchor.
 func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr api.CertificateRequest, out string) error {
-	if ctx.String("ca-root") == "" || ctx.Bool("offline") {
+	if ctx.String("ca-root") == "" {
 		return flow.Sign(ctx, ott, csr, out)
+	}
+	if ctx.Bool("offline") {
+		return errors.New("pinned native signing requires an online request")
 	}
 	if err := selectSLHServiceRoot(ctx); err != nil {
 		return err
@@ -278,11 +294,7 @@ func protectNativeSubjectKey(ctx *cli.Context, path string, key any) error {
 		return errors.New("a new subject key requires --password-file")
 	}
 	defer clear(password)
-	block, err := pemutil.Serialize(key, pemutil.WithPassword(password))
-	if err != nil || block == nil || block.Type != "ENCRYPTED PRIVATE KEY" && !x509.IsEncryptedPEMBlock(block) {
-		return errors.New("subject key encryption failed")
-	}
-	if err := writeSLHACMEOutput(path, pem.EncodeToMemory(block)); err != nil {
+	if _, err := stageSignatureKey(path, key, password, maxBytes, false); err != nil {
 		return err
 	}
 	ui.PrintSelected("Private Key", path)

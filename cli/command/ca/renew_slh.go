@@ -98,7 +98,7 @@ func slhRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		response); err != nil {
 		return err
 	}
-	if err := checkMixedRenewalIdentity(metadata, response); err != nil {
+	if err := checkMixedRenewalIdentity(metadata, chain[1], response); err != nil {
 		return err
 	}
 	if err := compositeOutput(ctx, certPath, output, response.CertChainPEM); err != nil {

@@ -322,9 +322,9 @@ func checkNativeTransportCertificate(cert *x509.Certificate) error {
 	if cert == nil || len(cert.Raw) == 0 {
 		return errors.New("missing certificate")
 	}
-	if composite.HasRFC10073CertificateSignature(cert.Raw) || utils.SLHCertificateOID(cert.Raw) ||
+	if utils.MixedMLDSA(cert) || composite.HasRFC10073CertificateSignature(cert.Raw) || utils.SLHCertificateOID(cert.Raw) ||
 		cert.SignatureAlgorithm == x509.UnknownSignatureAlgorithm || cert.PublicKeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
-		return errors.New("received a non-native certificate without a verified path; use --ca-root for mixed issuance")
+		return errors.New("received a mixed or unsupported certificate without a verified path; use --ca-root for mixed issuance")
 	}
 	return nil
 }

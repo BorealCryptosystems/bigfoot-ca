@@ -367,7 +367,7 @@ func certificateAction(ctx *cli.Context) error {
 		return errors.New("token is not supported")
 	}
 
-	if ctx.String("ca-root") != "" && !offline && ctx.String("password-file") != "" {
+	if ctx.String("ca-root") != "" && !offline {
 		if slhLifecyclePathsAlias(crtFile, keyFile) || slhLifecyclePathsAlias(ctx.String("password-file"), keyFile) {
 			return errors.New("signature subject key and certificate paths must differ")
 		}
