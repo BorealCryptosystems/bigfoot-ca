@@ -32,7 +32,8 @@ The following table describes the intended functional scope of version 1.0. Actu
 | Classical X.509 | RSA, ECDSA and Ed25519, according to configuration | Conventional certificate issuance and lifecycle management retained for classical clients. |
 | ML-DSA X.509 | ML-DSA-44, ML-DSA-65, ML-DSA-87 | Fully post-quantum root and intermediate CAs, end-entity certificates, CSRs, CRLs and local CA lifecycle operations. |
 | Composite X.509 | `id-MLDSA44-Ed25519-SHA512`, `id-MLDSA65-ECDSA-P256-SHA512`, `id-MLDSA87-ECDSA-P384-SHA512` | Certificate chains and CRLs following [RFC 10073](https://www.rfc-editor.org/info/rfc10073), with both signature components required and verified. |
-| SLH-DSA X.509 | 12 SHA2/SHAKE parameter sets, each in Pure and Hash variants | 24 signature profiles under [RFC 9909](https://www.rfc-editor.org/info/rfc9909), including keys, certificates, chains, CRLs and CA operations compatible with their larger sizes. |
+| SLH-DSA in X.509 | 12 pure SLH-DSA and 12 HashSLH-DSA (pre-hash) profiles | Bigfoot uses the [RFC 9909](https://www.rfc-editor.org/info/rfc9909) algorithm identifiers for certificates, CSRs and CRLs. |
+| Post-quantum signatures in TLS 1.3 | 3 ML-DSA schemes and 12 pure SLH-DSA schemes | [API and ACME listeners](#tls-13). SLH-DSA in TLS is experimental. HashSLH-DSA is excluded. |
 | ML-KEM certificates | ML-KEM-512, ML-KEM-768, ML-KEM-1024 | X.509 subject keys and usages under [RFC 9935](https://www.rfc-editor.org/info/rfc9935); issuance through the experimental ACME proof-of-possession workflow only. |
 | Composite SSH certificates | `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384` | Host and user certificates for compatible SSH clients; SSHPOP renewal and rekeying of host certificates. |
 | Hybrid TLS 1.3 | X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024 | Hybrid key establishment when the client and server successfully negotiate a common supported group. |
@@ -44,12 +45,24 @@ Each CA instance has an explicitly configured issuer profile. Classical, ML-DSA,
 
 ### SLH-DSA parameter sets
 
+Bigfoot CA supports **12 SLH-DSA parameter sets**. Each family has three
+security levels (128, 192 and 256) and two variants per level. The `s`
+variant favors smaller signatures and the `f` variant favors faster signing.
+
 | Hash family | Parameter sets |
 | --- | --- |
 | SHA2 | SHA2-128s, SHA2-128f, SHA2-192s, SHA2-192f, SHA2-256s, SHA2-256f |
 | SHAKE | SHAKE-128s, SHAKE-128f, SHAKE-192s, SHAKE-192f, SHAKE-256s, SHAKE-256f |
 
-Each parameter set has a Pure and a Hash profile. A classical or ML-DSA authority may also issue a certificate containing an SLH-DSA subject key where the selected workflow permits it. Issuer and subject profiles remain distinct.
+For X.509, each parameter set has two signing modes, giving
+[24 distinct X.509 profiles](cli/docs/slh-dsa.md). For example,
+`SLH-DSA-SHA2-128s` signs the message directly and
+`HashSLH-DSA-SHA2-128s` signs a pre-hashed message. Only the pure mode
+is available for [TLS 1.3 signatures](#tls-13).
+
+The issuer's signing profile and the subject's key profile are separate.
+Where the issuance workflow permits it, a classical or ML-DSA authority
+can issue a certificate containing an SLH-DSA subject key.
 
 ## Standards and protocol maturity
 
@@ -82,7 +95,7 @@ Bigfoot CA extends JOSE and the authentication mechanisms used by its CA workflo
 | ML-DSA JWK, JWS and JWT | Key generation, parsing, signing and verification using ML-DSA-44, ML-DSA-65 and ML-DSA-87 under RFC 9964. ML-DSA JWKs use the `AKP` key type. |
 | ACME accounts | Classical ES256 or ML-DSA account signatures. The account algorithm is independent of the CSR and issuer algorithms. Account key rotation uses `keyChange` on qualified stores. |
 | Composite X.509 proofs | JWS signed with the previous composite key to authorize `renew` and `rekey`, bound to the certificate, operation and, for rekeying, the new CSR. The JOSE algorithm identifiers used by this workflow are private to Bigfoot CA. |
-| SLH-DSA proofs | Versioned application-layer proofs for compatible X.509 and administrative operations, binding the signature, certificate chain, CA identity, provisioner, route and request. The 24 JWS identifiers include private names where no standardized JOSE name applies. |
+| SLH-DSA proofs | Versioned application-layer proofs for compatible X.509 and administrative operations, binding the signature, certificate chain, CA identity, provisioner, route and request. Each [SLH-DSA profile](cli/docs/slh-dsa.md) has a corresponding JWS proof identifier. Bigfoot defines 22 of these identifiers privately. |
 | Composite SSHPOP | Private JWS proof bound to the SSH certificate and both components of its subject key. |
 
 For example, the CLI exposes `bigfoot crypto jwk create`, `bigfoot crypto jws sign` and `bigfoot crypto jwt sign` for ML-DSA:
@@ -114,9 +127,12 @@ order, issuance, renewal and revocation paths. The CA also has ACME Renewal
 Information (ARI), CAA policy checks and external account binding (EAB)
 controls. These paths require the relevant provisioner, storage and policy
 configuration; their presence in source does not qualify every database or
-external client. SLH-DSA authorities expose ACME issuance for all 24 Pure
-and Hash signing profiles, subject to the selected issuer profile and client
-support. See the [ACME account and order model](certificates/ACME_ACCOUNT_ORDERS.md)
+external client.
+
+For SLH-DSA issuance through ACME, the local encrypted subject key and
+the issuer must use the same [X.509 profile](#slh-dsa-parameter-sets),
+including the signing mode. The ACME account uses a separate ES256 or
+ML-DSA key. See the [ACME account and order model](certificates/ACME_ACCOUNT_ORDERS.md)
 and [capability matrix](CAPABILITIES.md) for storage and lifecycle limits.
 
 An ML-KEM key cannot sign an ordinary CSR. Consequently, ML-KEM certificate issuance is restricted to the experimental ACME PoP-01 workflow, including its proof-of-possession checks. Other issuance paths reject ML-KEM keys. Bigfoot CA does not claim literal conformance to ACME PoP-01; deviations are documented as part of its qualification.
@@ -131,10 +147,14 @@ Compatible OpenSSH clients and servers must support and permit the relevant cert
 
 ### TLS 1.3
 
-The managed API and ACME listeners enable ML-DSA-44, ML-DSA-65, ML-DSA-87
-and all twelve pure SLH-DSA schemes by default for TLS 1.3. SLH-DSA in TLS
-is experimental. The configured keys, trust paths, peer support and runtime
-policy determine which handshakes can succeed. Configure key agreement,
+Starting with Bigfoot CA 0.3.1, the managed API and ACME listeners enable
+**15 post-quantum signature schemes** by default alongside classical schemes.
+These are ML-DSA-44, ML-DSA-65, ML-DSA-87 and the 12 pure SLH-DSA schemes.
+SLH-DSA in TLS is experimental. The CLI's standard HTTPS client cannot
+negotiate SLH-DSA handshake signatures.
+
+The configured keys, trust paths, peer support and runtime policy
+determine which handshakes can succeed. Configure key agreement,
 cipher suites, server and client handshake signatures, client certificate
 signatures, client authentication and tickets independently in
 [the listener policy](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings).
