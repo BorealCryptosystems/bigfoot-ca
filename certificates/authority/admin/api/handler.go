@@ -54,24 +54,20 @@ func Route(r api.Router, options ...RouterOption) {
 		return checkAction(next, true)
 	}
 
-	disabledInStandalone := func(next http.HandlerFunc) http.HandlerFunc {
-		return checkAction(next, false)
-	}
-
 	acmeEABMiddleware := func(next http.HandlerFunc) http.HandlerFunc {
 		return authnz(loadProvisionerByName(requireEABEnabled(next)))
 	}
 
 	authorityPolicyMiddleware := func(next http.HandlerFunc) http.HandlerFunc {
-		return authnz(enabledInStandalone(next))
+		return authnz(enabledInStandalone(requireAuthorityPolicyWriter(next)))
 	}
 
 	provisionerPolicyMiddleware := func(next http.HandlerFunc) http.HandlerFunc {
-		return authnz(disabledInStandalone(loadProvisionerByName(next)))
+		return authnz(requireScopedPolicyAdmin(loadProvisionerByName(snapshotProvisionerPolicy(next))))
 	}
 
 	acmePolicyMiddleware := func(next http.HandlerFunc) http.HandlerFunc {
-		return authnz(disabledInStandalone(loadProvisionerByName(requireEABEnabled(loadExternalAccountKey(next)))))
+		return authnz(requireScopedPolicyAdmin(loadProvisionerByName(requireEABEnabled(loadExternalAccountKey(next)))))
 	}
 
 	webhookMiddleware := func(next http.HandlerFunc) http.HandlerFunc {

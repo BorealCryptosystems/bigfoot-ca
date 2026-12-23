@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"reflect"
 	"sync"
 	"time"
 
@@ -189,6 +190,20 @@ func (db *DB) GetExternalAccountKeyByAccountID(ctx context.Context, provisionerI
 }
 
 func (db *DB) UpdateExternalAccountKey(ctx context.Context, provisionerID string, eak *acme.ExternalAccountKey) error {
+	return db.updateExternalAccountKey(ctx, provisionerID, eak, nil)
+}
+
+// CompareAndSwapExternalAccountPolicy rejects a stale policy read, including
+// a simultaneous create. Account binding and key material remain immutable.
+func (db *DB) CompareAndSwapExternalAccountPolicy(ctx context.Context, provisionerID string,
+	eak *acme.ExternalAccountKey, expected *acme.Policy,
+) error {
+	return db.updateExternalAccountKey(ctx, provisionerID, eak, &expected)
+}
+
+func (db *DB) updateExternalAccountKey(ctx context.Context, provisionerID string,
+	eak *acme.ExternalAccountKey, expected **acme.Policy,
+) error {
 	if eak == nil {
 		return errors.New("external account key is missing")
 	}
@@ -202,6 +217,10 @@ func (db *DB) UpdateExternalAccountKey(ctx context.Context, provisionerID string
 
 	if old.ProvisionerID != provisionerID {
 		return errors.New("provisioner does not match provisioner for which the EAB key was created")
+	}
+
+	if expected != nil && !reflect.DeepEqual(old.Policy, *expected) {
+		return acme.ErrEABPolicyConflict
 	}
 
 	if old.ProvisionerID != eak.ProvisionerID {

@@ -88,6 +88,11 @@ func CreateProvisioner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if prov.Policy != nil && isLocalAdminStore(r.Context()) {
+		render.Error(w, r, admin.NewError(admin.ErrorBadRequestType, "create the provisioner before setting its policy"))
+		return
+	}
+
 	// TODO: Validate inputs
 	if err := authority.ValidateClaims(prov.Claims); err != nil {
 		render.Error(w, r, err)
@@ -206,7 +211,10 @@ func UpdateProvisioner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := auth.UpdateProvisioner(r.Context(), nu); err != nil {
+	if isLocalAdminStore(ctx) {
+		ctx = withEABDisableCheck(ctx)
+	}
+	if err := auth.UpdateProvisioner(ctx, nu); err != nil {
 		render.Error(w, r, err)
 		return
 	}

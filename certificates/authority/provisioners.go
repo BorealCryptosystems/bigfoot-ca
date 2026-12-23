@@ -178,6 +178,20 @@ func (a *Authority) LoadProvisionerByName(name string) (provisioner.Interface, e
 	return p, nil
 }
 
+// WithEABProvisioner keeps EAB enabled while a local key is created. The
+// callback must only access the account store and must not re-enter Authority.
+func (a *Authority) WithEABProvisioner(id string, create func() error) error {
+	a.adminMutex.RLock()
+	defer a.adminMutex.RUnlock()
+
+	p, ok := a.provisioners.Load(id)
+	ap, valid := p.(*provisioner.ACME)
+	if !ok || !valid || !ap.RequireEAB {
+		return admin.NewError(admin.ErrorConflictType, "EAB provisioner has changed")
+	}
+	return create()
+}
+
 func (a *Authority) generateProvisionerConfig(ctx context.Context) (provisioner.Config, error) {
 	// Merge global and configuration claims
 	claimer, err := provisioner.NewClaimer(a.config.AuthorityConfig.Claims, config.GlobalProvisionerClaims)
@@ -273,6 +287,14 @@ func (a *Authority) StoreProvisioner(ctx context.Context, prov *linkedca.Provisi
 func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisioner) error {
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
+
+	if store, ok := a.adminDB.(interface {
+		ValidateScopedPolicyUpdate(context.Context, *linkedca.Provisioner) error
+	}); ok {
+		if err := store.ValidateScopedPolicyUpdate(ctx, nu); err != nil {
+			return err
+		}
+	}
 
 	certProv, err := ProvisionerToCertificates(nu)
 	if err != nil {
@@ -505,8 +527,10 @@ func optionsToCertificates(p *linkedca.Provisioner) *provisioner.Options {
 	}
 	if pol := p.GetPolicy(); pol != nil {
 		if x := pol.GetX509(); x != nil {
+			ops.X509.AllowWildcardNames = x.GetAllowWildcardNames()
 			if allow := x.GetAllow(); allow != nil {
 				ops.X509.AllowedNames = &policy.X509NameOptions{
+					CommonNames:    allow.CommonNames,
 					DNSDomains:     allow.Dns,
 					IPRanges:       allow.Ips,
 					EmailAddresses: allow.Emails,
@@ -515,6 +539,7 @@ func optionsToCertificates(p *linkedca.Provisioner) *provisioner.Options {
 			}
 			if deny := x.GetDeny(); deny != nil {
 				ops.X509.DeniedNames = &policy.X509NameOptions{
+					CommonNames:    deny.CommonNames,
 					DNSDomains:     deny.Dns,
 					IPRanges:       deny.Ips,
 					EmailAddresses: deny.Emails,

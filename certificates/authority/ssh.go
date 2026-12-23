@@ -336,6 +336,11 @@ func (a *Authority) signSSH(ctx context.Context, key ssh.PublicKey, opts provisi
 
 // isAllowedToSignSSHCertificate checks if the Authority is allowed to sign the SSH certificate.
 func (a *Authority) isAllowedToSignSSHCertificate(cert *ssh.Certificate) error {
+	a.policyMutex.RLock()
+	defer a.policyMutex.RUnlock()
+	if err := a.configuredPolicy.IsSSHCertificateAllowed(cert); err != nil {
+		return err
+	}
 	return a.policyEngine.IsSSHCertificateAllowed(cert)
 }
 

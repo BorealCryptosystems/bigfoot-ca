@@ -7,7 +7,6 @@ import (
 
 	"github.com/smallstep/linkedca"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/read"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
@@ -236,14 +235,14 @@ func (par *policyAdminResponder) CreateProvisionerPolicy(w http.ResponseWriter, 
 	}
 
 	var newPolicy = new(linkedca.Policy)
-	if err := read.ProtoJSON(r.Body, newPolicy); err != nil {
+	if err := read.ProtoJSON(http.MaxBytesReader(w, r.Body, maxEABPolicyRequestBytes), newPolicy); err != nil {
 		render.Error(w, r, err)
 		return
 	}
 
 	newPolicy.Deduplicate()
 
-	if err := validatePolicy(newPolicy); err != nil {
+	if err := validateScopedPolicy(ctx, newPolicy, false); err != nil {
 		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err, "error validating provisioner policy"))
 		return
 	}
@@ -279,14 +278,14 @@ func (par *policyAdminResponder) UpdateProvisionerPolicy(w http.ResponseWriter, 
 	}
 
 	var newPolicy = new(linkedca.Policy)
-	if err := read.ProtoJSON(r.Body, newPolicy); err != nil {
+	if err := read.ProtoJSON(http.MaxBytesReader(w, r.Body, maxEABPolicyRequestBytes), newPolicy); err != nil {
 		render.Error(w, r, err)
 		return
 	}
 
 	newPolicy.Deduplicate()
 
-	if err := validatePolicy(newPolicy); err != nil {
+	if err := validateScopedPolicy(ctx, newPolicy, false); err != nil {
 		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err, "error validating provisioner policy"))
 		return
 	}
@@ -373,7 +372,7 @@ func (par *policyAdminResponder) CreateACMEAccountPolicy(w http.ResponseWriter, 
 
 	newPolicy.Deduplicate()
 
-	if err := validatePolicy(newPolicy); err != nil {
+	if err := validateScopedPolicy(ctx, newPolicy, true); err != nil {
 		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err, "error validating ACME EAK policy"))
 		return
 	}
@@ -381,8 +380,7 @@ func (par *policyAdminResponder) CreateACMEAccountPolicy(w http.ResponseWriter, 
 	eak.Policy = newPolicy
 
 	acmeEAK := linkedEAKToCertificates(eak)
-	acmeDB := acme.MustDatabaseFromContext(ctx)
-	if err := acmeDB.UpdateExternalAccountKey(ctx, prov.GetId(), acmeEAK); err != nil {
+	if err := saveAccountPolicy(ctx, prov.GetId(), acmeEAK); err != nil {
 		render.Error(w, r, admin.WrapErrorISE(err, "error creating ACME EAK policy"))
 		return
 	}
@@ -413,15 +411,14 @@ func (par *policyAdminResponder) UpdateACMEAccountPolicy(w http.ResponseWriter, 
 
 	newPolicy.Deduplicate()
 
-	if err := validatePolicy(newPolicy); err != nil {
+	if err := validateScopedPolicy(ctx, newPolicy, true); err != nil {
 		render.Error(w, r, admin.WrapError(admin.ErrorBadRequestType, err, "error validating ACME EAK policy"))
 		return
 	}
 
 	eak.Policy = newPolicy
 	acmeEAK := linkedEAKToCertificates(eak)
-	acmeDB := acme.MustDatabaseFromContext(ctx)
-	if err := acmeDB.UpdateExternalAccountKey(ctx, prov.GetId(), acmeEAK); err != nil {
+	if err := saveAccountPolicy(ctx, prov.GetId(), acmeEAK); err != nil {
 		render.Error(w, r, admin.WrapErrorISE(err, "error updating ACME EAK policy"))
 		return
 	}
@@ -448,8 +445,7 @@ func (par *policyAdminResponder) DeleteACMEAccountPolicy(w http.ResponseWriter, 
 	eak.Policy = nil
 
 	acmeEAK := linkedEAKToCertificates(eak)
-	acmeDB := acme.MustDatabaseFromContext(ctx)
-	if err := acmeDB.UpdateExternalAccountKey(ctx, prov.GetId(), acmeEAK); err != nil {
+	if err := saveAccountPolicy(ctx, prov.GetId(), acmeEAK); err != nil {
 		render.Error(w, r, admin.WrapErrorISE(err, "error deleting ACME EAK policy"))
 		return
 	}

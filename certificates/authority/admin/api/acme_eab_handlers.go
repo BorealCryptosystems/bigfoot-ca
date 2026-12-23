@@ -177,7 +177,7 @@ func (h *acmeAdminResponder) createExternalAccountKey(
 			return
 		}
 	}
-	key, err := store.CreateExternalAccountKey(r.Context(),
+	key, err := createEABKey(r.Context(), store,
 		provisioner.GetId(), request.Reference)
 	if err != nil {
 		if errors.Is(err, acme.ErrEABReferenceExists) {

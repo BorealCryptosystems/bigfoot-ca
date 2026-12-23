@@ -210,6 +210,7 @@ func (a *Authority) reloadPolicyEngines(ctx context.Context) error {
 	var (
 		err           error
 		policyOptions *authPolicy.Options
+		configured    *authPolicy.Engine
 	)
 
 	if a.config.AuthorityConfig.EnableAdmin {
@@ -218,6 +219,12 @@ func (a *Authority) reloadPolicyEngines(ctx context.Context) error {
 			return nil
 		}
 
+		// A file policy remains an independent restriction when enabling
+		// local administration. A database edit cannot remove it.
+		configured, err = authPolicy.New(a.config.AuthorityConfig.Policy)
+		if err != nil {
+			return fmt.Errorf("invalid configured authority policy: %w", err)
+		}
 		linkedPolicy, err := a.adminDB.GetAuthorityPolicy(ctx)
 		if err != nil {
 			var ae *admin.Error
@@ -235,8 +242,11 @@ func (a *Authority) reloadPolicyEngines(ctx context.Context) error {
 		return err
 	}
 
-	// only update the policy engine when no error was returned
+	// Readers must see the two immutable engines from the same reload.
+	a.policyMutex.Lock()
+	a.configuredPolicy = configured
 	a.policyEngine = engine
+	a.policyMutex.Unlock()
 
 	return nil
 }

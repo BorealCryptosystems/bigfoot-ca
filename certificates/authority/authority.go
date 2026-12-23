@@ -106,7 +106,9 @@ type Authority struct {
 
 	// Constraints and Policy engines
 	constraintsEngine *constraints.Engine
+	policyMutex       sync.RWMutex
 	policyEngine      *policy.Engine
+	configuredPolicy  *policy.Engine
 
 	adminMutex sync.RWMutex
 

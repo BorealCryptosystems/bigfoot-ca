@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -131,7 +132,11 @@ func loadExternalAccountKey(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		prov := linkedca.MustProvisionerFromContext(ctx)
-		acmeDB := acme.MustDatabaseFromContext(ctx)
+		acmeDB, ok := acme.DatabaseFromContext(ctx)
+		if !ok || acmeDB == nil {
+			render.Error(w, r, admin.NewErrorISE("EAB storage is unavailable"))
+			return
+		}
 
 		reference := chi.URLParam(r, "reference")
 		keyID := chi.URLParam(r, "keyID")
@@ -141,6 +146,12 @@ func loadExternalAccountKey(next http.HandlerFunc) http.HandlerFunc {
 			err error
 		)
 
+		if (keyID == "") == (reference == "") || len(keyID) > 255 ||
+			reference != "" && len(prov.GetId())+2+len(reference) > 255 {
+			render.Error(w, r, admin.NewError(admin.ErrorBadRequestType, "invalid external account key selector"))
+			return
+		}
+
 		if keyID != "" {
 			eak, err = acmeDB.GetExternalAccountKey(ctx, prov.GetId(), keyID)
 		} else {
@@ -148,7 +159,7 @@ func loadExternalAccountKey(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		if err != nil {
-			if acme.IsErrNotFound(err) {
+			if acme.IsErrNotFound(err) || isACMEUnauthorized(err) {
 				render.Error(w, r, admin.NewError(admin.ErrorNotFoundType, "ACME External Account Key not found"))
 				return
 			}
@@ -156,11 +167,13 @@ func loadExternalAccountKey(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		if eak == nil {
+		if eak == nil || eak.ProvisionerID != prov.GetId() ||
+			keyID != "" && eak.ID != keyID || reference != "" && eak.Reference != reference {
 			render.Error(w, r, admin.NewError(admin.ErrorNotFoundType, "ACME External Account Key not found"))
 			return
 		}
 
+		ctx = context.WithValue(ctx, accountPolicyKey{}, eak.Policy)
 		linkedEAK := eakToLinked(eak)
 
 		ctx = linkedca.NewContextWithExternalAccountKey(ctx, linkedEAK)

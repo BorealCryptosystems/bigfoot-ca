@@ -15,6 +15,9 @@ import (
 // account.
 var ErrNotFound = errors.New("not found")
 
+// ErrEABPolicyConflict indicates that an account policy changed after lookup.
+var ErrEABPolicyConflict = errors.New("external account policy has changed")
+
 // ErrEABReferenceExists is a definite refusal to allocate a second key for
 // the same provisioner and reference. It is safe to report as a conflict.
 var ErrEABReferenceExists = errors.New("external account key reference already exists")

@@ -774,6 +774,10 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			"ML-KEM PoP finalize does not accept a CSR"))
 		return
 	}
+	if err := validateFinalizationPolicies(ctx, db, prov, o); err != nil {
+		render.Error(w, r, err)
+		return
+	}
 	if err := validateAccountKeySeparation(acc, fr.csr); err != nil {
 		render.Error(w, r, err)
 		return

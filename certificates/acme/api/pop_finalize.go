@@ -40,6 +40,10 @@ func finalizeMarkedPoP(w http.ResponseWriter, r *http.Request,
 	if order.PoP == nil {
 		return false
 	}
+	if err := validateFinalizationPolicies(ctx, db, prov, order); err != nil {
+		render.Error(w, r, err)
+		return true
+	}
 	authority, ok := mustAuthority(ctx).(acme.KEMCertificateAuthority)
 	if !ok {
 		render.Error(w, r, acme.NewError(acme.ErrorNotImplementedType,
