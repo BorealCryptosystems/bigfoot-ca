@@ -33,6 +33,7 @@ var authorityEABIndexComplete = []byte("complete")
 
 type authorityRoleRecord struct {
 	Version                    int    `json:"version"`
+	RAIdentity                 string `json:"raIdentity,omitempty"`
 	Role                       string `json:"role"`
 	CAID                       []byte `json:"caId,omitempty"`
 	MirrorID                   []byte `json:"mirrorId,omitempty"`
@@ -62,6 +63,9 @@ func configuredAuthorityRole(cfg *config.Config,
 	}
 	record := authorityRoleRecord{Version: 2, Role: string(role)}
 	if !role.isMTC() {
+		if cfg.RAOperations != nil {
+			record.RAIdentity = cfg.AuthorityConfig.AuthorityID
+		}
 		if isSQLAuthorityStore(cfg.DB) {
 			if cfg.AuthorityConfig == nil {
 				return authorityRoleRecord{}, errors.New("SQL classic authority ID is absent")
@@ -174,6 +178,9 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 	} else {
 		previous, err = store.Get(authorityRoleTable, authorityRoleKey)
 		if database.IsErrNotFound(err) {
+			if cfg.RAOperations != nil {
+				return errors.New("RA operations require offline initialization")
+			}
 			if checkErr := ensureUnusedLocalAuthorityStore(store); checkErr != nil {
 				return checkErr
 			}

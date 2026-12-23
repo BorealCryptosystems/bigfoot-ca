@@ -257,9 +257,26 @@ func cmpAndSwap(boltBucket *bolt.Bucket, key, oldValue, newValue []byte) ([]byte
 
 // Update performs multiple commands on one read-write transaction.
 func (db *DB) Update(tx *database.Tx) error {
+	return db.update(tx, false)
+}
+
+// UpdateWithClock enables time predicates only for callers that explicitly
+// accept the local writer clock. Update retains its SQL-only predicate refusal.
+func (db *DB) UpdateWithClock(tx *database.Tx) error {
+	return db.update(tx, true)
+}
+
+func (db *DB) update(tx *database.Tx, localClock bool) error {
 	return db.db.Update(func(boltTx *bolt.Tx) (err error) {
 		var b *bolt.Bucket
 		for _, q := range tx.Operations {
+			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime) {
+				now := time.Now()
+				if q.TimeBoundary.IsZero() || (q.Cmd == database.BeforeServerTime) != now.Before(q.TimeBoundary) {
+					return database.ErrTimeConditionFailed
+				}
+				continue
+			}
 			// create or delete buckets
 			switch q.Cmd {
 			case database.CreateTable:

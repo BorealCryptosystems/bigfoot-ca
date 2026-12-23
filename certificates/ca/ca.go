@@ -42,6 +42,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/logging"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/middleware/requestid"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/monitoring"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ra"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/scep"
 	scepAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/scep/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/server"
@@ -251,6 +252,13 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	}
 	if listenerPolicy.Explicit && (role.isMTC() || ca.opts.tlsConfig != nil) {
 		return nil, errors.New("listener TLS policy requires CA-managed HTTPS")
+	}
+	if err := cfg.ValidateRAOperations(); err != nil {
+		return nil, err
+	}
+	if cfg.RAOperations != nil && (role.isMTC() || ca.opts.tlsConfig != nil || ca.opts.x509CAService != nil || ca.opts.linkedCAToken != "" || ca.opts.database != nil ||
+		(listenerPolicy.ClientAuth != tls.VerifyClientCertIfGiven && listenerPolicy.ClientAuth != tls.RequireAndVerifyClientCert)) {
+		return nil, errors.New("RA requires local persistent authority and CA-managed client verification")
 	}
 	ca.listenerSecurity = snapshotListenerSecurity(cfg.TLS, listenerPolicy)
 	// Resolve the mode before any storage, SCEP, version or request-gate checks.
@@ -466,6 +474,17 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	// Only the classical role mounts direct certificate and SSH operations.
 	if err := routeAuthorityAPI(apiMux, role); err != nil {
 		return nil, err
+	}
+
+	if cfg.RAOperations != nil {
+		service, e := ra.New(auth, cfg)
+		if e != nil {
+			return nil, e
+		}
+		apiMux.Method(http.MethodPost, ra.SignPath, service)
+		apiMux.Method(http.MethodPost, ra.RevokePath, service)
+		apiMux.Method(http.MethodGet, ra.ReadPath, service)
+		apiHandler = service.Guard(apiHandler)
 	}
 
 	// Mount the CRL to the insecure mux
@@ -1026,6 +1045,9 @@ func (ca *CA) Reload() (reloadErr error) {
 	cfg, err := config.LoadConfiguration(ca.opts.configFile)
 	if err != nil {
 		return fmt.Errorf("error reloading ca configuration: %w", err)
+	}
+	if cfg.RAOperations != nil || ca.config.RAOperations != nil {
+		return errors.New("RA operations configuration requires a full CA restart")
 	}
 	newRole, err := selectAuthorityRole(cfg, &options{})
 	if err != nil {

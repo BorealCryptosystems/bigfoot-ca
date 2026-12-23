@@ -1,0 +1,288 @@
+// Copyright 2026 BorealCryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ca
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ra"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+)
+
+func TestRAOperations(t *testing.T) {
+	for _, backend := range []string{"bbolt", "postgresql", "mysql"} {
+		t.Run(backend, func(t *testing.T) { runRA(t, backend) })
+	}
+}
+
+func runRA(t *testing.T, backend string) {
+	dir := t.TempDir()
+	cfg, e := config.LoadConfiguration("testdata/ca.json")
+	require.NoError(t, e)
+	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
+	if backend == "bbolt" {
+		cfg.DB = &db.Config{Type: backend, DataSource: filepath.Join(dir, "authority.db")}
+	} else {
+		prepareRAStore(t, cfg, backend)
+	}
+	cfg.CRL = &config.CRLConfig{Enabled: true, GenerateOnRevoke: true}
+	require.NoError(t, cfg.Validate())
+	issuer, e := pemutil.ReadCertificate(cfg.IntermediateCert)
+	require.NoError(t, e)
+	key, e := pemutil.Read(cfg.IntermediateKey, pemutil.WithPassword([]byte(cfg.Password)))
+	require.NoError(t, e)
+	ca, e := New(cfg, WithQuiet(true))
+	require.NoError(t, e)
+	t.Cleanup(func() {
+		if ca != nil {
+			require.NoError(t, ca.Stop())
+		}
+	})
+	roots := x509.NewCertPool()
+	for _, root := range ca.auth.GetRootCertificates() {
+		roots.AddCert(root)
+	}
+	makePeer := func(serial int64, store bool) tls.Certificate {
+		private, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, e)
+		template := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "test RA"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+		der, e := x509.CreateCertificate(rand.Reader, template, issuer, &private.PublicKey, key)
+		require.NoError(t, e)
+		leaf, e := x509.ParseCertificate(der)
+		require.NoError(t, e)
+		if store {
+			require.NoError(t, ca.auth.GetDatabase().(*db.DB).StoreCertificate(leaf))
+		}
+		return tls.Certificate{Certificate: [][]byte{der, issuer.Raw}, PrivateKey: private, Leaf: leaf}
+	}
+	writer := makePeer(765001, true)
+	reader := makePeer(765002, true)
+	foreign := makePeer(765003, true)
+	missing := makePeer(765004, false)
+	require.NoError(t, ca.Stop())
+	ca = nil
+	public, signer, e := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, e)
+	enc := base64.RawURLEncoding
+	scope := ra.Scope{Authority: cfg.AuthorityConfig.AuthorityID, Owner: "tenant-A", Provisioner: "ra-test", Profile: "classic", Issuer: ra.Fingerprint(issuer.Raw)}
+	cfg.RAOperations = &config.RAOperationsConfig{
+		Origin: "https://127.0.0.1", Witness: filepath.Join(dir, "witness.db"), Provisioner: scope.Provisioner,
+		Key:           config.RAPublicKey{Type: "OKP", Curve: "Ed25519", ID: "test-verifier", Algorithm: "EdDSA", X: enc.EncodeToString(public)},
+		MaxOperations: 32, MaxConcurrent: 8, MaxTokenSeconds: 120, MaxClockSkewSeconds: 10,
+		Grants: []config.RAGrant{
+			{Peer: ra.Fingerprint(writer.Leaf.Raw), Owner: scope.Owner, Module: "server", Actions: []string{"ISSUE", "REPLACE", "REKEY", "REVOKE"}},
+			{Peer: ra.Fingerprint(reader.Leaf.Raw), Owner: scope.Owner, Module: "server", Actions: []string{"READ"}},
+			{Peer: ra.Fingerprint(foreign.Leaf.Raw), Owner: "tenant-B", Module: "server", Actions: []string{"READ"}},
+			{Peer: ra.Fingerprint(missing.Leaf.Raw), Owner: scope.Owner, Module: "server", Actions: []string{"READ"}},
+		},
+	}
+	require.NoError(t, cfg.ValidateRAOperations())
+	_, e = New(cfg, WithQuiet(true))
+	require.Error(t, e)
+	require.NoError(t, InitializeRAOperations(cfg))
+	require.Error(t, InitializeRAOperations(cfg))
+	legacy := *cfg
+	legacy.RAOperations = nil
+	_, e = New(&legacy, WithQuiet(true))
+	require.Error(t, e)
+	var origin string
+	start := func() {
+		t.Helper()
+		ca, e = New(cfg, WithQuiet(true))
+		require.NoError(t, e)
+		ln, e := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, e)
+		origin = "https://" + ln.Addr().String()
+		service := ca.srv
+		go func() {
+			if err := service.Serve(ln); err != nil && err != http.ErrServerClosed {
+				t.Errorf("RA listener: %v", err)
+			}
+		}()
+	}
+	start()
+	client := func(cert ...tls.Certificate) *http.Client {
+		tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, Certificates: cert, MinVersion: tls.VersionTLS13}}
+		t.Cleanup(tr.CloseIdleConnections)
+		return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	write, read := client(writer), client(reader)
+	name := "module.example.test"
+	moduleKey, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, e)
+	request := func(k *ecdsa.PrivateKey) ra.Request {
+		der, e := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}}, k)
+		require.NoError(t, e)
+		return ra.Request{Module: "server", Action: "ISSUE", CSR: enc.EncodeToString(der)}
+	}
+	randomID := func() string {
+		var b [32]byte
+		rand.Read(b[:])
+		return enc.EncodeToString(b[:])
+	}
+	digest := func(id string, r ra.Request) string {
+		d, e := scope.Digest(id, r)
+		require.NoError(t, e)
+		return d
+	}
+	message := func(method, path, id, d string, body []byte) *http.Request {
+		req, e := http.NewRequestWithContext(t.Context(), method, origin+path, bytes.NewReader(body))
+		require.NoError(t, e)
+		req.Header.Set(ra.IDHeader, id)
+		req.Header.Set(ra.ProvisionerHeader, scope.Provisioner)
+		req.Header.Set(ra.DigestHeader, d)
+		return req
+	}
+	post := func(id string, r ra.Request, customize func(map[string]any)) *http.Request {
+		d := digest(id, r)
+		path := ra.SignPath
+		now := time.Now().Unix()
+		m := map[string]any{"iss": scope.Provisioner, "sub": name, "iat": now - 1, "nbf": now - 1, "exp": now + 90, "jti": randomID(), "operationID": id, "owner": scope.Owner, "requestSHA256": d}
+		if r.Action == "REVOKE" {
+			path = ra.RevokePath
+			m["sub"] = r.Serial
+		} else {
+			der, e := enc.DecodeString(r.CSR)
+			require.NoError(t, e)
+			m["sans"] = []string{name}
+			m["cnf"] = map[string]string{"x5rt#S256": ra.Fingerprint(der)}
+		}
+		m["aud"] = []string{cfg.RAOperations.Origin + path}
+		if customize != nil {
+			customize(m)
+		}
+		payload, e := json.Marshal(m)
+		require.NoError(t, e)
+		signed := enc.EncodeToString([]byte(`{"alg":"EdDSA","kid":"test-verifier","typ":"JWT"}`)) + "." + enc.EncodeToString(payload)
+		token := signed + "." + enc.EncodeToString(ed25519.Sign(signer, []byte(signed)))
+		body, e := json.Marshal(r)
+		require.NoError(t, e)
+		req := message("POST", path, id, d, body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		return req
+	}
+	get := func(id string, r ra.Request) *http.Request {
+		return message("GET", ra.ReadPath, id, digest(id, r), nil)
+	}
+	send := func(c *http.Client, q *http.Request, status int) ra.Receipt {
+		t.Helper()
+		res, e := c.Do(q)
+		require.NoError(t, e)
+		defer res.Body.Close()
+		data, e := io.ReadAll(io.LimitReader(res.Body, ra.MaxReceipt+1))
+		require.NoError(t, e)
+		require.Equal(t, status, res.StatusCode, "%s %s", q.Method, q.URL.Path)
+		require.Equal(t, "no-store", res.Header.Get("Cache-Control"))
+		require.LessOrEqual(t, len(data), ra.MaxReceipt)
+		require.False(t, bytes.Contains(data, []byte("Bearer ")))
+		var out ra.Receipt
+		if status == 200 || status == 201 || status == 404 {
+			require.NoError(t, json.Unmarshal(data, &out))
+			if status == 404 {
+				require.Equal(t, ra.Receipt{State: "UNKNOWN"}, out)
+			} else {
+				require.Equal(t, q.Header.Get(ra.IDHeader), out.ID)
+				require.Equal(t, q.Header.Get(ra.DigestHeader), out.Digest)
+			}
+		}
+		return out
+	}
+	r := request(moduleKey)
+	id := randomID()
+	send(read, get(id, r), 404)
+	send(client(), get(id, r), 403)
+	send(write, get(id, r), 403)
+	send(read, post(id, r, nil), 403)
+	send(write, post(id, r, func(c map[string]any) { c["aud"] = []string{cfg.RAOperations.Origin + "/sign"} }), 403)
+	send(write, post(id, r, func(c map[string]any) { c["exp"] = time.Now().Unix() - 1 }), 403)
+	send(read, get(id, r), 404)
+	req := get(id, r)
+	req.Header.Add(ra.IDHeader, id)
+	send(read, req, 400)
+	send(read, message("HEAD", ra.ReadPath, id, digest(id, r), nil), 405)
+	send(read, message("GET", ra.ReadPath+"?x=1", id, digest(id, r), nil), 400)
+	issued := send(write, post(id, r, nil), 201)
+	require.Equal(t, "ISSUED", issued.State)
+	require.GreaterOrEqual(t, len(issued.Chain), 2)
+	require.Equal(t, enc.EncodeToString(issuer.Raw), issued.Chain[1])
+	leafDER, e := enc.DecodeString(issued.Chain[0])
+	require.NoError(t, e)
+	leaf, e := x509.ParseCertificate(leafDER)
+	require.NoError(t, e)
+	require.NoError(t, leaf.CheckSignatureFrom(issuer))
+	require.NoError(t, leaf.VerifyHostname(name))
+	require.True(t, moduleKey.PublicKey.Equal(leaf.PublicKey))
+	require.Equal(t, issued.Leaf, ra.Fingerprint(leafDER))
+	send(write, post(id, r, nil), 409)
+	send(write, post(id, request(moduleKey), nil), 409)
+	send(client(foreign), get(id, r), 404)
+	send(client(missing), get(id, r), 503)
+	send(read, message("GET", ra.ReadPath, id, randomID(), nil), 404)
+	require.NoError(t, ca.Stop())
+	ca = nil
+	start()
+	require.Equal(t, issued, send(read, get(id, r), 200))
+	replace := request(moduleKey)
+	replace.Action = "REPLACE"
+	replace.Previous = issued.Leaf
+	replace.Serial = issued.Serial
+	rid := randomID()
+	replaced := send(write, post(rid, replace, nil), 201)
+	require.NotEqual(t, issued.Serial, replaced.Serial)
+	require.Equal(t, replaced, send(read, get(rid, replace), 200))
+	replace.Action = "REKEY"
+	send(write, post(randomID(), replace, nil), 403)
+	newKey, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, e)
+	replace.CSR = request(newKey).CSR
+	kid := randomID()
+	rekeyed := send(write, post(kid, replace, nil), 201)
+	require.NotEqual(t, replaced.Serial, rekeyed.Serial)
+	require.Equal(t, rekeyed, send(read, get(kid, replace), 200))
+	rev := ra.Request{Action: "REVOKE", Serial: issued.Serial, Previous: issued.Leaf, Passive: true, Reason: 1, Module: "server"}
+	vid := randomID()
+	send(write, post(vid, rev, func(c map[string]any) { c["sub"] = replaced.Serial }), 403)
+	revoked := send(write, post(vid, rev, nil), 200)
+	require.Equal(t, "REVOKED", revoked.State)
+	require.NotNil(t, revoked.CRL)
+	require.Equal(t, "LISTED", revoked.CRL.State)
+	require.NoError(t, ca.Stop())
+	ca = nil
+	start()
+	observed := send(read, get(vid, rev), 200)
+	require.Equal(t, "LISTED", observed.CRL.State)
+	require.True(t, reflect.DeepEqual(issued, send(read, get(id, r), 200)))
+	send(write, post(randomID(), rev, nil), 409)
+	require.NoError(t, ca.auth.GetDatabase().(*db.DB).Revoke(&db.RevokedCertificateInfo{Serial: reader.Leaf.SerialNumber.String(), RevokedAt: time.Now()}))
+	send(read, get(id, r), 403)
+	require.NoError(t, ca.Stop())
+	ca = nil
+	require.NoError(t, os.Rename(cfg.RAOperations.Witness, cfg.RAOperations.Witness+".saved"))
+	_, e = New(cfg, WithQuiet(true))
+	require.Error(t, e)
+}

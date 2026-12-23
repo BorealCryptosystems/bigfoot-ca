@@ -21,6 +21,7 @@ func checkProfileJSON(input io.Reader) error {
 	if token != json.Delim('{') {
 		return nil
 	}
+	raSeen := false
 	authoritySeen := false
 	mtcSeen := false
 	dbSeen := false
@@ -37,6 +38,12 @@ func checkProfileJSON(input io.Reader) error {
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return err
+		}
+		if strings.EqualFold(field, "raOperations") {
+			if raSeen || field != "raOperations" || string(value) == "null" {
+				return fmt.Errorf("duplicate or invalid raOperations")
+			}
+			raSeen = true
 		}
 		if err := listener.check(field, value); err != nil {
 			return err

@@ -58,6 +58,9 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 	initDB *db.Config, initPrincipal, servicePrincipal string,
 	expectedTarget [sha256.Size]byte, mtcDomains ...MTCSQLDomainIDs,
 ) (err error) {
+	if cfg != nil && cfg.RAOperations != nil {
+		return errors.New("initialize the classic SQL authority before enabling RA operations")
+	}
 	if ctx == nil || ctx.Err() != nil || cfg == nil || cfg.DB == nil ||
 		!isSQLAuthorityStore(cfg.DB) || !isSQLAuthorityStore(initDB) ||
 		!strings.EqualFold(cfg.DB.Type, initDB.Type) ||

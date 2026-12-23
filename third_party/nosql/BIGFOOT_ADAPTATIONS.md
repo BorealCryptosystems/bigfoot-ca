@@ -10,6 +10,10 @@ Added files have no upstream hash. The global Apache-2.0 licence matches the
 published module; local files retain their own notices where present.
 The automated manifest check verifies local integrity, not SQL semantics.
 
+The bbolt adapter exposes `UpdateWithClock` for transactions that explicitly
+trust the local writer clock. It checks time predicates inside the exclusive
+write transaction. Ordinary `Update` still rejects those predicates.
+
 This local copy requires Go 1.27.5 and resolves `github.com/jackc/pgx/v5`
 at v5.13.0, `golang.org/x/net` at v0.64.0, and
 `github.com/klauspost/compress` at v1.20.2 when built on its own. pgx

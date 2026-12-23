@@ -110,6 +110,7 @@ type Config struct {
 	PQClientTLSProfile       bool                   `json:"pqClientTLSProfile,omitempty"`
 	ServiceTLS               *ServiceTLSConfig      `json:"serviceTLS,omitempty"`
 	MTC                      *MTCConfig             `json:"mtc,omitempty"`
+	RAOperations             *RAOperationsConfig    `json:"raOperations,omitempty"`
 	ACMEPoP                  *ACMEPoPConfig         `json:"acmePoP,omitempty"`
 	ACMEOrderLimits          *ACMEOrderLimitsConfig `json:"acmeOrderLimits,omitempty"`
 	Password                 string                 `json:"password,omitempty"`
@@ -509,6 +510,9 @@ func (c *Config) Validate() error {
 func (c *Config) ValidateX509Profile() error {
 	if c.AuthorityConfig == nil {
 		return nil
+	}
+	if err := c.ValidateRAOperations(); err != nil {
+		return err
 	}
 	if err := c.ACMEPoP.Validate(); err != nil {
 		return err
