@@ -37,8 +37,11 @@ the account, order and authorizations. A `ready` order becomes `invalid`
 when a previously valid authorization expires. Published `valid` orders retain
 their historical result. Unresolved issuance can outlive ACME authorization,
 as described below.
-Embedded stores retain the injectable process clock. Published `valid`
-orders derive their retention timestamp from the SQL server clock.
+Embedded stores use the process clock in UTC, truncated to whole seconds
+for order decisions. Before a local PoP update with a deadline, the store
+checks the untruncated process time again and rejects a reached deadline.
+On shared SQL stores, published `valid` orders derive their retention
+timestamp from the SQL server clock.
 For shared SQL stores, terminal order cleanup also requires a versioned
 retention anchor. The cleanup worker writes this anchor only after it reads
 the committed terminal state, binding it to the exact state bytes, account,
@@ -142,9 +145,8 @@ bigfoot-acme-orders-v3-index \
 
 Repeat `--writer-principal` for every login that could write this authority.
 The command refuses a missing or mismatched v3 role or completion marker.
-This build still keeps v3 activation closed by its integrated-writer gate;
-the command cannot be used until that gate is deliberately opened after the
-remaining writer and recovery work is integrated.
+Use this command only on an initialized v3 store with all writers stopped.
+It cannot initialize an empty store or upgrade a previous schema.
 
 ## Issuance recovery after expiry or account deactivation
 
