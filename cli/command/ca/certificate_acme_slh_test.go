@@ -134,6 +134,7 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 	server, site, webroot := newSignedACMEServer(t, cfg, password)
 	folder := t.TempDir()
 	certPath, keyPath := filepath.Join(folder, "cert.pem"), filepath.Join(folder, "key.pem")
+	accountPath := filepath.Join(folder, "account.jwe")
 	app := cli.NewApp()
 	app.Commands = []cli.Command{certificateCommand()}
 	args := []string{
@@ -141,6 +142,7 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 		"--acme=" + server.URL + "/acme/test/directory",
 		"--root=" + servicePath, "--ca-root=" + issuerPath,
 		"--password-file=" + passwordPath,
+		"--acme-account-file=" + accountPath, "--acme-account-password-file=" + write("account.pass", []byte(rand.Text())),
 	}
 	if driver == "badgerv1" {
 		addr := site.Listener.Addr().String()
@@ -153,18 +155,25 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 	if driver == "bbolt" {
 		wrong := append([]string(nil), args...)
 		wrong[2] = "--kty=HashSLH-DSA-SHA2-128f"
+		wrong[len(wrong)-2] = certPath + ".refused"
+		wrong[len(wrong)-1] = keyPath + ".refused"
 		if err := app.Run(wrong); err == nil || !strings.Contains(err.Error(), "CSR is unacceptable") {
 			t.Fatalf("wrong issuer profile was not rejected as a bad CSR: %v", err)
 		}
-		for _, path := range []string{certPath, keyPath} {
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("output created on refusal")
-			}
+		if _, err := os.Lstat(certPath + ".refused"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("certificate written on refusal")
+		}
+		// The subject key and order reference survive every post-order failure.
+		checkSignedOrderFiles(t, server.URL, accountPath, certPath+".refused.order")
+		retained, err := os.ReadFile(keyPath + ".refused")
+		if err != nil || !bytes.HasPrefix(retained, []byte("-----BEGIN ENCRYPTED PRIVATE KEY-----")) {
+			t.Fatal("encrypted subject key lost on refusal")
 		}
 	}
 	if err := app.Run(args); err != nil {
 		t.Fatal(err)
 	}
+	checkSignedOrderFiles(t, server.URL, accountPath, certPath+".order")
 	if driver != "badgerv1" {
 		entries, err := os.ReadDir(filepath.Join(webroot, ".well-known", "acme-challenge"))
 		if err != nil || len(entries) != 0 {
@@ -221,7 +230,7 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 func TestACMESLHRejectsIncompatibleOptions(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out")
-	for _, flag := range []string{"--offline", "--token=unused", "--kms=unused", "--set=x=y", "--curve=P-256", "--size=256", "--acme-account-file=unused"} {
+	for _, flag := range []string{"--offline", "--token=unused", "--kms=unused", "--set=x=y", "--curve=P-256", "--size=256"} {
 		app := cli.NewApp()
 		app.Commands = []cli.Command{certificateCommand()}
 		err := app.Run([]string{"bigfoot", "certificate", "--kty=SLH-DSA-SHA2-128f", "--acme=https://ca.example.invalid/directory", flag, "example.invalid", path, path + ".key"})

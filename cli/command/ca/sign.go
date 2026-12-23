@@ -29,11 +29,19 @@ func signCertificateCommand() cli.Command {
 [**--not-before**=<time|duration>] [**--not-after**=<time|duration>]
 [**--set**=<key=value>] [**--set-file**=<file>]
 [**--acme**=<uri>] [**--standalone**] [**--webroot**=<file>]
+[**--acme-account-file**=<file>] [**--acme-account-password-file**=<file>]
+[**--order-file**=<file>]
 [**--contact**=<email>] [**--http-listen**=<address>] [**--console**]
 [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--k8ssa-token-path**=<file>]
 [**--offline**] [**--password-file**=<file>] [**--ca-url**=<uri>]
 [**--root**=<file>] [**--context**=<name>]`,
 		Description: `**bigfoot ca sign** command signs the given csr and generates a new certificate.
+
+Composite ACME requests require --acme-account-file. A new encrypted
+account is saved before ordering. Use a separate --acme-account-password-file
+or enter the password when prompted. The private order URL is recorded
+in --order-file (default <crt-file>.order). Keep these files after an
+interruption and investigate the original order before requesting another.
 
 ## POSITIONAL ARGUMENTS
 
@@ -146,6 +154,9 @@ $ bigfoot ca sign foo.csr foo.crt \
 			acmeWebrootFlag,
 			acmeContactFlag,
 			acmeAccountAlgorithmFlag,
+			acmeAccountFileFlag,
+			acmeAccountPasswordFileFlag,
+			cli.StringFlag{Name: "order-file", Usage: "Private composite ACME order URL file (default <crt-file>.order)."},
 			acmeHTTPListenFlag,
 			flags.K8sSATokenPathFlag,
 			flags.CaConfig,
@@ -179,6 +190,9 @@ func signCertificateAction(ctx *cli.Context) error {
 	args := ctx.Args()
 	csrFile := args.Get(0)
 	crtFile := args.Get(1)
+	if hasSignedACMEFiles(ctx) && (ctx.String("x5c-cert") != "" || ctx.String("token") != "" || ctx.Bool("offline")) {
+		return errors.New("ACME account and order files require ACME issuance")
+	}
 	if ctx.String("x5c-cert") != "" {
 		maxBytes, limitErr := utils.SLHMaxBytes(ctx)
 		if limitErr != nil {
@@ -215,6 +229,9 @@ func signCertificateAction(ctx *cli.Context) error {
 	verified, err := verifySigningCSR(csr, data, maxBytes)
 	if err != nil {
 		return err
+	}
+	if verified == nil && hasSignedACMEFiles(ctx) {
+		return errors.New("ACME account and order files require a composite signing CSR")
 	}
 	if verified != nil {
 		if sameCompositePath(csrFile, crtFile) || ctx.String("kms") != "" || ctx.IsSet("acme") && tok != "" {
@@ -259,6 +276,9 @@ func signCertificateAction(ctx *cli.Context) error {
 			}
 			return err
 		}
+	}
+	if hasSignedACMEFiles(ctx) {
+		return errors.New("ACME account and order files require ACME issuance")
 	}
 	if ctx.IsSet("acme-account-algorithm") {
 		return errors.New("--acme-account-algorithm requires ACME")

@@ -113,11 +113,11 @@ The account key is distinct from the certificate key in the CSR.`,
 	}
 	acmeAccountFileFlag = cli.StringFlag{
 		Name:  "acme-account-file",
-		Usage: "Encrypted local ACME account credential used for ML-KEM issue, renew, rekey and revoke",
+		Usage: "Encrypted ACME account file for composite and SLH issuance or KEM operations. Created before the first order and reused thereafter.",
 	}
 	acmeAccountPasswordFileFlag = cli.StringFlag{
 		Name:  "acme-account-password-file",
-		Usage: "Separate password file for the encrypted ML-KEM ACME account credential",
+		Usage: "Separate password file for the encrypted ACME account credential. Prompts when omitted.",
 	}
 
 	acmeHTTPListenFlag = cli.StringFlag{

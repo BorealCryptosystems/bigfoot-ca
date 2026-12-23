@@ -15,8 +15,11 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +33,20 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
+
+// Keep the real CA's status and Location while losing its response body.
+type truncatedOrderBody struct {
+	http.ResponseWriter
+}
+
+func (w truncatedOrderBody) Write(b []byte) (int, error) {
+	if len(b) > 0 {
+		if _, err := w.ResponseWriter.Write(b[:1]); err != nil {
+			return 0, err
+		}
+	}
+	return len(b), nil
+}
 
 func TestACMECompositeMixedCLI(t *testing.T) {
 	dir := t.TempDir()
@@ -113,15 +130,31 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 	}
 	invoke := runCompositeCLI(t, buildCompositeCLI(t, dir), dir)
 	monitor := newHybridObserver(t, "X25519MLKEM768", nil)
-	server, _, webroot := newSignedACMEServer(t, cfg, password, monitor.configure)
+	var truncateOrder atomic.Bool
+	var observedOrders atomic.Int32
+	server, _, webroot := newSignedACMEServer(t, cfg, password, monitor.configure, func(s *httptest.Server) {
+		next := s.Config.Handler
+		s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/acme/test/new-order" {
+				observedOrders.Add(1)
+				if truncateOrder.Load() {
+					w = truncatedOrderBody{ResponseWriter: w}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	verifyHybridHealth(t, server, invoke, servicePath)
 	if err := invoke("health", "--ca-url="+server.URL, "--root="+servicePath); err != nil {
 		t.Fatal(err)
 	}
 	monitor.check(t, "/health")
+	accountPath := filepath.Join(dir, "issuer-account.jwe")
+	accountPass := write("issuer-account.pass", []byte(rand.Text()))
 	run := func(action string, args ...string) error {
 		return invoke(append([]string{action,
 			"--acme=" + server.URL + "/acme/test/directory",
+			"--acme-account-file=" + accountPath, "--acme-account-password-file=" + accountPass,
 			"--root=" + servicePath, "--ca-root=" + issuerPath, "--webroot=" + webroot,
 		}, args...)...)
 	}
@@ -148,6 +181,7 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 		return leaf
 	}
 	monitor.check(t, "/acme/test/directory")
+	credential := checkSignedOrderFiles(t, server.URL, accountPath, certPath+".order")
 	leaf := verify(certPath)
 	public, err := composite.MarshalSubjectPublicKeyInfo(leaf.SubjectPublicKey(), limits)
 	if err != nil {
@@ -165,8 +199,13 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 	}
 	requestPath := write("external.csr", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: request}))
 	signedPath := filepath.Join(dir, "new.pem")
-	if err := run("sign", requestPath, signedPath); err != nil {
+	signedRef := filepath.Join(dir, "external.order")
+	if err := run("sign", "--order-file="+signedRef, requestPath, signedPath); err != nil {
 		t.Fatal(err)
+	}
+	reused := checkSignedOrderFiles(t, server.URL, accountPath, signedRef)
+	if !bytes.Equal(credential, reused) {
+		t.Fatal("ca sign replaced the ACME credential")
 	}
 	signed := verify(signedPath)
 	if !bytes.Equal(leaf.SubjectPublicKey().Bytes(), signed.SubjectPublicKey().Bytes()) ||
@@ -176,6 +215,24 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 	if err := run("sign", requestPath, signedPath); err == nil {
 		t.Fatal("existing output overwritten")
 	}
+	t.Run("lost-order-response", func(t *testing.T) {
+		before := observedOrders.Load()
+		truncateOrder.Store(true)
+		defer truncateOrder.Store(false)
+		target := filepath.Join(dir, "lost.pem")
+		if err := run("sign", requestPath, target); err == nil {
+			t.Fatal("truncated order response accepted")
+		}
+		if observedOrders.Load() != before+1 {
+			t.Fatal("newOrder was not sent exactly once")
+		}
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Fatal("certificate installed without a validated order")
+		}
+		if !bytes.Equal(credential, checkSignedOrderFiles(t, server.URL, accountPath, target+".order")) {
+			t.Fatal("lost order response replaced the ACME credential")
+		}
+	})
 	t.Run("native-sign-renew-rekey", func(t *testing.T) {
 		signer, err := gojose.NewSigner(gojose.SigningKey{
 			Algorithm: gojose.EdDSA, Key: jwkPrivate,
@@ -234,6 +291,12 @@ func TestACMECompositeMixedCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		nextCert, nextKey := filepath.Join(dir, "next.pem"), filepath.Join(dir, "next.key")
+		if err := native("rekey", "--force", "--out-cert="+rsaCertPath, "--out-key="+nextKey, rsaCertPath, rsaKeyPath); err == nil {
+			t.Fatal("rekey overwrote an existing identity")
+		}
+		if _, err := os.Lstat(nextKey); !os.IsNotExist(err) {
+			t.Fatal("created a key before rejecting a collision")
+		}
 		if err := native("rekey", "--out-cert="+nextCert, "--out-key="+nextKey, rsaCertPath, rsaKeyPath); err != nil {
 			t.Fatal(err)
 		}

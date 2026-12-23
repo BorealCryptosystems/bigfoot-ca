@@ -83,6 +83,12 @@ func prepareOrderReference(ctx *cli.Context, output string, protected ...string)
 
 func submitKEMOrder(file string, client *ca.ACMEClient, directory string, payload []byte) (*acme.Order, error) {
 	order, err := client.NewOrder(payload)
+	return saveACMEOrderReference(file, directory, order, err)
+}
+
+// Both CSR and PoP orders retain the validated Location before an
+// authorization or finalization. Never expose a protected URL in diagnostics.
+func saveACMEOrderReference(file, directory string, order *acme.Order, err error) (*acme.Order, error) {
 	var ref string
 	var uncertain *ca.ACMEOrderCreationUncertainError
 	switch {
@@ -94,7 +100,7 @@ func submitKEMOrder(file string, client *ca.ACMEClient, directory string, payloa
 		ref = order.ID
 	}
 	if ca.ValidateKEMOrderURL(directory, ref) != nil {
-		return nil, errors.New("KEM issuance outcome unknown, no verified order URL available")
+		return nil, errors.New("ACME issuance outcome unknown, no verified order URL available")
 	}
 	fd, openErr := openEncryptedKEMKey(file)
 	if openErr != nil {
@@ -104,11 +110,8 @@ func submitKEMOrder(file string, client *ca.ACMEClient, directory string, payloa
 	if errors.Join(writeErr, fd.Sync(), fd.Close()) != nil {
 		return nil, errors.New("order reference could not be saved")
 	}
-	if err != nil {
-		return nil, err
-	}
-	if order.FinalizeURL != ref+"/finalize" {
-		return nil, errors.New("unexpected KEM order finalization URL")
+	if err != nil || order == nil || order.FinalizeURL != ref+"/finalize" {
+		return nil, fmt.Errorf("ACME outcome unknown after order creation, order file %q", file)
 	}
 	return order, nil
 }

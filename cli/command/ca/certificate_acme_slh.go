@@ -27,9 +27,11 @@ func issueACMESLHCertificate(ctx *cli.Context, provisioner string) error {
 	if ctx.NArg() != 3 || ctx.Bool("offline") || ctx.Bool("no-password") ||
 		ctx.String("token") != "" || ctx.String("kms") != "" || ctx.String("attestation-uri") != "" ||
 		ctx.IsSet("crv") || ctx.IsSet("curve") || ctx.IsSet("size") || ctx.IsSet("set") || ctx.IsSet("set-file") ||
-		ctx.IsSet("acme-account-file") || ctx.IsSet("acme-account-password-file") ||
 		(ctx.String("acme") == "" && provisioner == "") {
 		return errors.New("SLH ACME requires an online directory and an encrypted local subject key without token, KMS, attestation or template options")
+	}
+	if _, err := cautils.SignedACMEOrderFile(ctx); err != nil {
+		return err
 	}
 	certPath, keyPath := ctx.Args().Get(1), ctx.Args().Get(2)
 	passwordPath := ctx.String("password-file")
@@ -84,6 +86,12 @@ func issueACMESLHCertificate(ctx *cli.Context, provisioner string) error {
 	if err != nil || encrypted.Type != "ENCRYPTED PRIVATE KEY" {
 		return errors.New("SLH ACME key encryption failed")
 	}
+	encoded := pem.EncodeToMemory(encrypted)
+	defer clear(encoded)
+	if err := writeSLHACMEOutput(keyPath, encoded); err != nil {
+		return err
+	}
+	ui.PrintSelected("Private Key", keyPath)
 	chain, err := cautils.ACMESLHCertificate(ctx, provisioner, key, serviceRoots, maxBytes)
 	if err != nil {
 		return err
@@ -97,14 +105,10 @@ func issueACMESLHCertificate(ctx *cli.Context, provisioner string) error {
 			return err
 		}
 	}
-	if err := writeSLHACMEOutput(keyPath, pem.EncodeToMemory(encrypted)); err != nil {
-		return err
-	}
 	if err := writeSLHACMEOutput(certPath, bundle.Bytes()); err != nil {
 		return fmt.Errorf("SLH key saved but certificate output failed: %w", err)
 	}
 	ui.PrintSelected("Certificate", certPath)
-	ui.PrintSelected("Private Key", keyPath)
 	return nil
 }
 
@@ -140,5 +144,5 @@ func writeSLHACMEOutput(path string, data []byte) error {
 		return err
 	}
 	_, writeErr := file.Write(data)
-	return errors.Join(writeErr, file.Close())
+	return errors.Join(writeErr, file.Sync(), file.Close())
 }

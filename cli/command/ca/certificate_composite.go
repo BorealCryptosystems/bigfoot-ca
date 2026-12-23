@@ -178,12 +178,22 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 	if err := validateCompositeSignResponse(ctx, csr.Profile(), csr.SubjectPublicKey(), response); err != nil {
 		return err
 	}
-	var encoded []byte
-	for _, cert := range response.CertChainPEM {
-		encoded = append(encoded, pem.EncodeToMemory(&pem.Block{
-			Type: "CERTIFICATE", Bytes: cert.Raw,
-		})...)
+	request, err := csr.Metadata()
+	if err != nil {
+		return err
 	}
+	leaf, err := composite.ParseCertificate(response.CertChainPEM[0].Raw, utils.CompositeDERLimits(maxBytes))
+	if err != nil {
+		return err
+	}
+	issued, err := leaf.Metadata()
+	if err != nil {
+		return err
+	}
+	if err := validateCompositeCSRIdentity(request, issued); err != nil {
+		return err
+	}
+	encoded := compositeBundle(response.CertChainPEM)
 	if err := fileutil.WriteFile(certPath, encoded, 0600); err != nil {
 		return err
 	}
@@ -253,20 +263,36 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 		MaxCertificates: len(path) + 1, MaxCRLs: 1,
 		MaxPolicyWork: 10000, MaxNameWork: 10000,
 	}
-	for _, purpose := range []x509.ExtKeyUsage{
-		x509.ExtKeyUsageServerAuth,
-		x509.ExtKeyUsageClientAuth,
-		x509.ExtKeyUsageCodeSigning,
-		x509.ExtKeyUsageEmailProtection,
-		x509.ExtKeyUsageTimeStamping,
-		x509.ExtKeyUsageOCSPSigning,
-	} {
+	metadata, err := leaf.Metadata()
+	if err != nil || metadata.IsCA || metadata.KeyUsage != x509.KeyUsageDigitalSignature ||
+		len(metadata.UnknownExtKeyUsage) != 0 {
+		return errors.New("composite CA response has invalid key usage")
+	}
+	// Verify every declared purpose against all issuing certificates. An
+	// unrestricted existing leaf must at least have a valid TLS path.
+	purposes := metadata.ExtKeyUsage
+	if len(purposes) == 0 {
+		purposes = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	}
+	seen := make(map[x509.ExtKeyUsage]bool)
+	for _, purpose := range purposes {
+		switch purpose {
+		case x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth,
+			x509.ExtKeyUsageCodeSigning, x509.ExtKeyUsageEmailProtection,
+			x509.ExtKeyUsageTimeStamping, x509.ExtKeyUsageOCSPSigning:
+		default:
+			return errors.New("composite CA response has unsupported extended key usage")
+		}
+		if seen[purpose] {
+			return errors.New("composite CA response has duplicate extended key usage")
+		}
+		seen[purpose] = true
 		options.Purpose = purpose
-		if _, err := composite.VerifyChainWithoutRevocation(rootDER, path, options); err == nil {
-			return nil
+		if _, err := composite.VerifyChainWithoutRevocation(rootDER, path, options); err != nil {
+			return errors.New("composite CA response has an invalid certification path")
 		}
 	}
-	return errors.New("composite CA response has an invalid certification path")
+	return nil
 }
 
 func readCompositePublicCertificate(path string, maxBytes int64) ([]byte, error) {

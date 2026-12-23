@@ -25,15 +25,19 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 )
 
+func hasSignedACMEFiles(ctx *cli.Context) bool {
+	return ctx.IsSet("acme-account-file") || ctx.IsSet("acme-account-password-file") || ctx.IsSet("order-file")
+}
+
 func checkCompositeACMEOptions(ctx *cli.Context, provisioner string) error {
 	if ctx.Bool("offline") || ctx.Bool("no-password") || ctx.String("token") != "" ||
 		ctx.String("kms") != "" || ctx.String("attestation-uri") != "" ||
 		ctx.IsSet("curve") || ctx.IsSet("crv") || ctx.IsSet("size") || ctx.IsSet("set") || ctx.IsSet("set-file") ||
-		ctx.IsSet("acme-account-file") || ctx.IsSet("acme-account-password-file") ||
 		(ctx.String("acme") == "" && provisioner == "") {
 		return errors.New("composite ACME requires an online directory without token, KMS, attestation or template options")
 	}
-	return nil
+	_, err := cautils.SignedACMEOrderFile(ctx)
+	return err
 }
 
 func issueACMECompositeCertificate(ctx *cli.Context, provisioner string) error {

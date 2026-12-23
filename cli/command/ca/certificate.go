@@ -29,12 +29,20 @@ func certificateCommand() cli.Command {
 [**--not-before**=<time|duration>] [**--not-after**=<time|duration>]
 [**--san**=<SAN>] [**--set**=<key=value>] [**--set-file**=<file>]
 [**--acme**=<file>] [**--standalone**] [**--webroot**=<file>]
+[**--acme-account-file**=<file>] [**--acme-account-password-file**=<file>]
+[**--order-file**=<file>]
 [**--contact**=<email>] [**--http-listen**=<address>]
 [**--kty**=<type>] [**--curve**=<curve>] [**--size**=<size>] [**--console**]
 [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--k8ssa-token-path**=<file>]
 [**--offline**] [**--password-file**] [**--ca-url**=<uri>] [**--root**=<file>]
 [**--context**=<name>]`,
 		Description: `**bigfoot ca certificate** command generates a new certificate pair
+
+Composite and SLH ACME requests require --acme-account-file. A new encrypted
+account is saved before ordering. Use a separate --acme-account-password-file
+or enter the password when prompted. The private order URL is recorded
+in --order-file (default <crt-file>.order). Keep these files after an
+interruption and investigate the original order before requesting another.
 
 ## POSITIONAL ARGUMENTS
 
@@ -215,7 +223,7 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			acmeFlag,
 			cli.BoolFlag{Name: "retrieve-order", Usage: "Read an existing KEM order from a protected order file without issuing."},
 			cli.StringFlag{Name: "kem-enrollment", Usage: "KEM enrollment method. Only acme-pop-01 is available."},
-			cli.StringFlag{Name: "order-file", Usage: "Private file to record or read the authenticated KEM order URL."},
+			cli.StringFlag{Name: "order-file", Usage: "Private ACME order URL file for composite, SLH and KEM issuance (default <crt-file>.order), or KEM retrieval."},
 			cli.StringFlag{Name: "previous-certificate", Usage: "Previous certificate for recovery of a KEM replacement order."},
 			cli.BoolFlag{Name: "order-json", Usage: "Report order retrieval status as JSON."},
 			acmeStandaloneFlag,
@@ -254,14 +262,12 @@ func certificateAction(ctx *cli.Context) error {
 	if ctx.IsSet("previous-certificate") || ctx.Bool("order-json") {
 		return errors.New("order recovery options require --retrieve-order")
 	}
-	if ctx.IsSet("order-file") {
-		if _, ok := certificateKEMProfile(ctx.String("kty")); !ok {
-			return errors.New("--order-file requires a KEM subject")
-		}
-	}
 	if profile, ok := certificateKEMProfile(ctx.String("kty")); ok {
 		return cautils.ACMEKEMCreateCertFlow(ctx, profile,
 			ctx.String("provisioner"))
+	}
+	if hasSignedACMEFiles(ctx) && !capability.IsComposite(ctx.String("kty")) && !capability.IsSLH(ctx.String("kty")) {
+		return errors.New("ACME account and order files require a composite, SLH or KEM subject")
 	}
 	if capability.IsComposite(ctx.String("kty")) && !ctx.Bool("offline") {
 		if err := selectCompositeServiceRoot(ctx); err != nil {
@@ -320,6 +326,9 @@ func certificateAction(ctx *cli.Context) error {
 			}
 			return err
 		}
+	}
+	if hasSignedACMEFiles(ctx) {
+		return errors.New("ACME account and order files require ACME issuance")
 	}
 	if ctx.IsSet("acme-account-algorithm") {
 		return errors.New("--acme-account-algorithm requires ACME")

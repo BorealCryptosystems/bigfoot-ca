@@ -198,7 +198,10 @@ The defaults append `.new` to each input name. Existing outputs are rejected
 even with `--force`. The CLI saves the encrypted replacement key before asking
 the CA to rekey. If the response or output fails, retain the replacement key
 and original pair, investigate the issuance outcome and leave the original
-identity in service until both replacements have been verified.
+identity in service until both replacements have been verified. On a late
+certificate installation failure the CLI also tries to save the verified public
+chain as a private `.bigfoot-rekey-*.crt` file next to the new key. It reports
+the recovery path only after a successful write and still exits with an error.
 
 ```sh
 bigfoot ca renew --ca-url https://127.0.0.1:9000 \

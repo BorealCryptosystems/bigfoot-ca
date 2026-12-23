@@ -430,9 +430,9 @@ func validateCompositeLifecycleIdentity(old *x509.Certificate, der []byte, limit
 	}
 	issued, err := leaf.Metadata()
 	if err != nil || old == nil || old.SerialNumber == nil || issued.SerialNumber == nil ||
-		issued.SerialNumber.Cmp(old.SerialNumber) == 0 || !bytes.Equal(issued.RawSubject, old.RawSubject) ||
-		!equalStrings(issued.DNSNames, old.DNSNames) || !equalStrings(issued.EmailAddresses, old.EmailAddresses) ||
-		!equalIPs(issued.IPAddresses, old.IPAddresses) || !equalURIs(issued.URIs, old.URIs) {
+		issued.SerialNumber.Cmp(old.SerialNumber) == 0 ||
+		!sameCompositeSubject(old.RawSubject, old.Extensions, issued) ||
+		issued.KeyUsage != old.KeyUsage || !sameCompositeExtension(old.Extensions, issued.Extensions, compositeEKU) {
 		return errors.New("composite lifecycle response reused the serial or changed the certificate identity")
 	}
 	return nil

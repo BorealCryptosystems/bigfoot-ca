@@ -5,10 +5,12 @@ package cautils
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
@@ -91,8 +94,50 @@ func ACMESLHCertificate(ctx *cli.Context, provisioner string, key *slhdsa.Privat
 	return chain, nil
 }
 
-// Both signed-CSR families use the same bounded transport, fresh ACME
-// account, validated authorization URLs and one finalization of the raw CSR.
+// SignedACMEOrderFile checks all private paths before creating a subject key
+// or account. The two accepted argument sets are certificate and sign.
+func SignedACMEOrderFile(ctx *cli.Context) (string, error) {
+	if ctx == nil || (ctx.NArg() != 2 && ctx.NArg() != 3) || ctx.String("acme-account-file") == "" {
+		return "", errors.New("signed ACME issuance requires --acme-account-file")
+	}
+	output := ctx.Args().Get(1)
+	input := ctx.Args().Get(0)
+	if ctx.NArg() == 3 {
+		input = ctx.Args().Get(2)
+	}
+	account := ctx.String("acme-account-file")
+	paths := []string{output, input, account, ctx.String("password-file"), ctx.String("acme-account-password-file")}
+	for i, path := range paths {
+		if path == "" {
+			continue
+		}
+		for _, other := range paths[:i] {
+			if other != "" && sameKEMPath(path, other) {
+				return "", errors.New("signed ACME input, output, account and password paths must differ")
+			}
+		}
+		for _, root := range []string{ctx.String("root"), ctx.String("ca-root")} {
+			if root != "" && sameKEMPath(path, root) {
+				return "", errors.New("signed ACME path conflicts with a trust anchor")
+			}
+		}
+	}
+	paths = append(paths, ctx.String("root"), ctx.String("ca-root"))
+	ref, err := prepareOrderReference(ctx, output, paths...)
+	if err != nil {
+		return "", err
+	}
+	for _, file := range []string{account, ref, output} {
+		dir, err := os.Stat(filepath.Dir(file))
+		if err != nil || !dir.IsDir() {
+			return "", errors.New("signed ACME output directories must already exist")
+		}
+	}
+	return ref, nil
+}
+
+// Both signed-CSR families reuse the protected ACME account. Persist the
+// validated URL before any authorization or submission of the raw CSR.
 func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmeapi.NewOrderRequest,
 	csr *x509.CertificateRequest, serviceRoots []byte, maxBytes int64,
 ) ([][]byte, error) {
@@ -104,24 +149,39 @@ func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmea
 	if algorithm == "" && !ctx.IsSet("acme-account-algorithm") {
 		algorithm = "ES256"
 	}
+	ref, err := SignedACMEOrderFile(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Match the generic ACME client request ceiling, including signing time.
-	client, err := ca.NewACMEClientWithAccountAlgorithm(flow.acmeDir, ctx.StringSlice("contact"), algorithm,
+	client, err := OpenOrCreateKEMACMEAccount(flow.acmeDir, ctx.String("acme-account-file"),
+		ctx.String("acme-account-password-file"), algorithm, ctx.StringSlice("contact"),
 		ca.WithNoDefaultIdentity(), ca.WithCABundle(serviceRoots), ca.WithTimeout(10*time.Minute))
 	if err != nil {
-		return nil, err
+		return nil, errors.New("could not open or persist the protected ACME account")
 	}
-	order, err := client.NewOrder(encoded)
+	order, createErr := client.NewTrackedOrderContext(context.Background(), encoded)
+	order, err = saveACMEOrderReference(ref, flow.acmeDir, order, createErr)
 	if err != nil {
 		return nil, err
 	}
+	ui.PrintSelected("Private ACME order file", ref)
 	if err := authorizeSignedOrder(ctx, client, order, orderRequest.Identifiers); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("ACME authorization failed, order file %q", ref)
 	}
 	issued, err := finalizeOrder(client, order, csr)
 	if err != nil {
-		return nil, err
+		var problem *acme.Error
+		if errors.As(err, &problem) && problem.Type == acme.NewError(acme.ErrorBadCSRType, "invalid CSR").Type {
+			return nil, fmt.Errorf("ACME CSR is unacceptable, order file %q", ref)
+		}
+		return nil, fmt.Errorf("ACME issuance outcome unknown, order file %q", ref)
 	}
-	return client.GetSignedCertificateChain(issued.CertificateURL, maxBytes)
+	chain, err := client.GetSignedCertificateChain(issued.CertificateURL, maxBytes)
+	if err != nil {
+		return nil, fmt.Errorf("ACME certificate unavailable, order file %q", ref)
+	}
+	return chain, nil
 }
 
 // Only expose challenges for identifiers requested by this invocation.
