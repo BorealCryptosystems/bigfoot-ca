@@ -1,13 +1,15 @@
 package administrator
 
 import (
+	"slices"
 	"sort"
 	"sync"
 
-	"github.com/pkg/errors"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
+	"google.golang.org/protobuf/proto"
 )
 
 // DefaultAdminLimit is the default limit for listing provisioners.
@@ -74,7 +76,8 @@ func (c *Collection) LoadByProvisioner(provName string) ([]*linkedca.Admin, bool
 	if !ok {
 		return nil, false
 	}
-	return admins, true
+	// Removing a provisioner iterates this list while deleting its members.
+	return slices.Clone(admins), true
 }
 
 // Store adds an admin to the collection and enforces the uniqueness of
@@ -142,7 +145,7 @@ func (c *Collection) Remove(id string) error {
 
 	// Find index in sorted list.
 	sortedIndex := sort.Search(c.sorted.Len(), func(i int) bool { return c.sorted[i].Id >= adm.Id })
-	if c.sorted[sortedIndex].Id != adm.Id {
+	if sortedIndex == len(c.sorted) || c.sorted[sortedIndex].Id != adm.Id {
 		return admin.NewError(admin.ErrorNotFoundType,
 			"admin %s not found in sorted list", adm.Id)
 	}
@@ -155,6 +158,7 @@ func (c *Collection) Remove(id string) error {
 			adminsByProv[i] = adminsByProv[len(adminsByProv)-1]
 			c.byProv.Store(provName, adminsByProv[:len(adminsByProv)-1])
 			found = true
+			break
 		}
 	}
 	if !found {
@@ -177,21 +181,70 @@ func (c *Collection) Remove(id string) error {
 	return nil
 }
 
-// Update updates the given admin in all related lists and collections.
+// Update updates the in-memory role of an administrator.
 func (c *Collection) Update(id string, nu *linkedca.Admin) (*linkedca.Admin, error) {
+	return c.update(id, nu, nil)
+}
+
+// UpdateWithPersistence publishes an immutable replacement to all indexes only
+// after the durable role update succeeds. The authority holds its admin write
+// lock for the whole operation, including persistence and any subsequent reload.
+func (c *Collection) UpdateWithPersistence(id string, nu *linkedca.Admin, persist func(*linkedca.Admin) error) (*linkedca.Admin, error) {
+	if persist == nil {
+		return nil, admin.NewErrorISE("missing administrator persistence")
+	}
+	return c.update(id, nu, persist)
+}
+
+func (c *Collection) update(id string, nu *linkedca.Admin, persist func(*linkedca.Admin) error) (*linkedca.Admin, error) {
 	adm, ok := c.LoadByID(id)
 	if !ok {
-		return nil, admin.NewError(admin.ErrorNotFoundType, "admin %s not found", adm.Id)
+		return nil, admin.NewError(admin.ErrorNotFoundType, "admin %s not found", id)
+	}
+	if nu == nil || (nu.Type != linkedca.Admin_ADMIN && nu.Type != linkedca.Admin_SUPER_ADMIN) {
+		return nil, admin.NewError(admin.ErrorBadRequestType, "invalid administrator role")
 	}
 	if adm.Type == nu.Type {
 		return adm, nil
 	}
-	if adm.Type == linkedca.Admin_SUPER_ADMIN && c.SuperCount() == 1 {
+	if adm.Type == linkedca.Admin_SUPER_ADMIN && c.SuperCount() <= 1 {
 		return nil, admin.NewError(admin.ErrorBadRequestType, "cannot change role of last super admin")
 	}
+	prov, ok := c.provisioners.Load(adm.ProvisionerId)
+	if !ok {
+		return nil, admin.NewErrorISE("administrator provisioner not found")
+	}
+	name := prov.GetName()
+	group, _ := c.LoadByProvisioner(name)
+	index := slices.Index(group, adm)
+	sorted := sort.Search(len(c.sorted), func(i int) bool { return c.sorted[i].Id >= id })
+	current, _ := c.LoadBySubProv(adm.Subject, name)
+	if index < 0 || sorted == len(c.sorted) || c.sorted[sorted] != adm || current != adm {
+		return nil, admin.NewErrorISE("administrator indexes disagree")
+	}
+	next := proto.Clone(adm).(*linkedca.Admin)
+	next.Type = nu.Type
+	if persist != nil {
+		if err := persist(next); err != nil {
+			return nil, err
+		}
+	}
 
-	adm.Type = nu.Type
-	return adm, nil
+	// Previously returned administrator pointers may still be in use by
+	// readers that have released their read lock.
+	group[index] = next
+	c.byProv.Store(name, group)
+	c.sorted[sorted] = next
+	c.byID.Store(id, next)
+	c.bySubProv.Store(newSubProv(adm.Subject, name), next)
+	if next.Type == linkedca.Admin_SUPER_ADMIN {
+		c.superCount++
+		c.superCountByProvisioner[name]++
+	} else {
+		c.superCount--
+		c.superCountByProvisioner[name]--
+	}
+	return next, nil
 }
 
 // SuperCount returns the total number of admins.

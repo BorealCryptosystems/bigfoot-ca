@@ -29,11 +29,7 @@ import (
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/smallstep/linkedca"
-	"github.com/smallstep/nosql"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
-	admindb "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
 	authconfig "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
@@ -1039,54 +1035,11 @@ func (p *PKI) GenerateConfig(opt ...ConfigOption) (*authconfig.Config, error) {
 		if !cfg.AuthorityConfig.EnableAdmin {
 			cfg.AuthorityConfig.Provisioners = provisioners
 		} else {
-			// At this moment this code path is never used because `bigfoot ca
-			// init` will always set enableAdmin to false for a standalone
-			// deployment. Once we move `bigfoot beta` commands out of the beta we
-			// should probably default to this route.
-			//
-			// Note that we might want to be able to define the database as a
-			// flag in `bigfoot ca init` so we can write to the proper place.
-			//
-			// TODO(hs): the logic for creating the provisioners and the super admin
-			// is similar to what's done when automatically migrating the provisioners.
-			// This is related to the existing comment above. Refactor this to exist in
-			// a single place and ensure it happens only once.
-			_db, err := db.New(cfg.DB)
-			if err != nil {
-				return nil, err
+			subject := p.options.superAdminSubject
+			if subject == "" {
+				subject = "bigfoot"
 			}
-			defer _db.Shutdown() // free DB resources; unlock BadgerDB file
-
-			adminDB, err := admindb.New(_db.(nosql.DB), admin.DefaultAuthorityID)
-			if err != nil {
-				return nil, err
-			}
-
-			// Add all the provisioners to the db.
-			var adminID string
-			for i, p := range provisioners {
-				prov, err := authority.ProvisionerToLinkedca(p)
-				if err != nil {
-					return nil, err
-				}
-				if err := adminDB.CreateProvisioner(context.Background(), prov); err != nil {
-					return nil, err
-				}
-				if i == 0 {
-					adminID = prov.Id
-				}
-			}
-			// Add the first provisioner as an admin.
-			superAdminSubject := "bigfoot"
-			if p.options.superAdminSubject != "" {
-				superAdminSubject = p.options.superAdminSubject
-			}
-			if err := adminDB.CreateAdmin(context.Background(), &linkedca.Admin{
-				AuthorityId:   admin.DefaultAuthorityID,
-				Subject:       superAdminSubject,
-				Type:          linkedca.Admin_SUPER_ADMIN,
-				ProvisionerId: adminID,
-			}); err != nil {
+			if err := ca.InitializeLocalAdministration(cfg, provisioners, subject); err != nil {
 				return nil, err
 			}
 		}

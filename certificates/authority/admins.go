@@ -61,17 +61,15 @@ func (a *Authority) StoreAdmin(ctx context.Context, adm *linkedca.Admin, prov pr
 func (a *Authority) UpdateAdmin(ctx context.Context, id string, nu *linkedca.Admin) (*linkedca.Admin, error) {
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
-	adm, err := a.admins.Update(id, nu)
-	if err != nil {
-		return nil, admin.WrapErrorISE(err, "error updating cached admin %s", id)
-	}
-	if err := a.adminDB.UpdateAdmin(ctx, adm); err != nil {
-		if err := a.ReloadAdminResources(ctx); err != nil {
-			return nil, admin.WrapErrorISE(err, "error reloading admin resources on failed admin update")
+	return a.admins.UpdateWithPersistence(id, nu, func(adm *linkedca.Admin) error {
+		if err := a.adminDB.UpdateAdmin(ctx, adm); err != nil {
+			if reloadErr := a.ReloadAdminResources(ctx); reloadErr != nil {
+				return admin.WrapErrorISE(reloadErr, "error reloading admin resources on failed admin update")
+			}
+			return admin.WrapErrorISE(err, "error updating admin %s", id)
 		}
-		return nil, admin.WrapErrorISE(err, "error updating admin %s", id)
-	}
-	return adm, nil
+		return nil
+	})
 }
 
 // RemoveAdmin removes an *linkedca.Admin from the authority.

@@ -1352,12 +1352,12 @@ retry:
 	return &check, nil
 }
 
-// SSHGetHosts performs the GET /ssh/get-hosts request to the CA with an empty context.
+// SSHGetHosts performs the GET /ssh/hosts request to the CA with an empty context.
 func (c *Client) SSHGetHosts() (*api.SSHGetHostsResponse, error) {
 	return c.SSHGetHostsWithContext(context.Background())
 }
 
-// SSHGetHostsWithContext performs the GET /ssh/get-hosts request to the CA with the provided context.
+// SSHGetHostsWithContext performs the GET /ssh/hosts request to the CA with the provided context.
 func (c *Client) SSHGetHostsWithContext(ctx context.Context) (*api.SSHGetHostsResponse, error) {
 	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/ssh/hosts"})

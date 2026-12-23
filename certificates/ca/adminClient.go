@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -114,6 +115,9 @@ func (c *AdminClient) generateAdminToken(aud *url.URL) (string, error) {
 	if c.slhAdminProof {
 		return "", nil
 	}
+	if c.x5cJWK == nil {
+		return "", errors.New("an administrative signing credential is required")
+	}
 	// A random jwt id will be used to identify duplicated tokens
 	jwtID, err := randutil.Hex(64) // 256 bits
 	if err != nil {
@@ -186,12 +190,28 @@ func (c *AdminClient) IsEnabled() error {
 	}
 }
 
-// GetAdmin performs the GET /admin/admin/{id} request to the CA.
+// GetAdmin retrieves one administrator from GET /admin/admins/{id}.
 func (c *AdminClient) GetAdmin(id string) (*linkedca.Admin, error) {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\%") || url.PathEscape(id) != id {
+		return nil, errors.New("invalid administrator ID")
+	}
 	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "admins", id)})
 retry:
-	resp, err := c.client.Get(u.String())
+	// Mint a fresh X5C token on each attempt. The SLH transport performs
+	// its own proof exchange for this bodyless GET.
+	tok, err := c.generateAdminToken(u)
+	if err != nil {
+		return nil, errors.Wrap(err, "error generating admin token")
+	}
+	req, err := http.NewRequest(http.MethodGet, u.String(), http.NoBody)
+	if err != nil {
+		return nil, errors.Wrap(err, "create administrator request")
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", tok)
+	}
+	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
@@ -206,6 +226,9 @@ retry:
 	if err := readProtoJSON(resp.Body, adm); err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", u)
 	}
+	if adm.Id != id {
+		return nil, errors.New("administrator response ID mismatch")
+	}
 	return adm, nil
 }
 
@@ -219,6 +242,9 @@ type adminOptions struct {
 
 func (o *adminOptions) apply(opts []AdminOption) (err error) {
 	for _, fn := range opts {
+		if fn == nil {
+			return errors.New("missing admin option")
+		}
 		if err = fn(o); err != nil {
 			return
 		}
@@ -237,7 +263,7 @@ func (o *adminOptions) rawQuery() string {
 	return v.Encode()
 }
 
-// WithAdminCursor will request the admins starting with the given cursor.
+// WithAdminCursor starts enumeration at the supplied opaque cursor.
 func WithAdminCursor(cursor string) AdminOption {
 	return func(o *adminOptions) error {
 		o.cursor = cursor
@@ -245,15 +271,19 @@ func WithAdminCursor(cursor string) AdminOption {
 	}
 }
 
-// WithAdminLimit will request the given number of admins.
+// WithAdminLimit limits the total for GetAdmins and GetProvisioners or the
+// page size for a paginated method. Zero uses the method default.
 func WithAdminLimit(limit int) AdminOption {
 	return func(o *adminOptions) error {
+		if limit < 0 {
+			return errors.New("negative administrative list limit")
+		}
 		o.limit = limit
 		return nil
 	}
 }
 
-// GetAdminsPaginate returns a page from the the GET /admin/admins request to the CA.
+// GetAdminsPaginate returns a page from the GET /admin/admins request to the CA.
 func (c *AdminClient) GetAdminsPaginate(opts ...AdminOption) (*adminAPI.GetAdminsResponse, error) {
 	var retried bool
 	o := new(adminOptions)
@@ -292,23 +322,16 @@ retry:
 	return body, nil
 }
 
-// GetAdmins returns all admins from the GET /admin/admins request to the CA.
-func (c *AdminClient) GetAdmins(...AdminOption) ([]*linkedca.Admin, error) {
-	var (
-		cursor = ""
-		admins = []*linkedca.Admin{}
-	)
-	for {
-		resp, err := c.GetAdminsPaginate(WithAdminCursor(cursor), WithAdminLimit(100))
+// GetAdmins follows GET /admin/admins from the initial cursor until all
+// administrators have been read or a positive total limit is reached.
+func (c *AdminClient) GetAdmins(opts ...AdminOption) ([]*linkedca.Admin, error) {
+	return collectAdminPages(opts, func(cursor string, limit int) ([]*linkedca.Admin, string, error) {
+		page, err := c.GetAdminsPaginate(WithAdminCursor(cursor), WithAdminLimit(limit))
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		admins = append(admins, resp.Admins...)
-		if resp.NextCursor == "" {
-			return admins, nil
-		}
-		cursor = resp.NextCursor
-	}
+		return page.Admins, page.NextCursor, nil
+	})
 }
 
 // CreateAdmin performs the POST /admin/admins request to the CA.
@@ -375,7 +398,7 @@ retry:
 	return nil
 }
 
-// UpdateAdmin performs the PUT /admin/admins/{id} request to the CA.
+// UpdateAdmin performs the PATCH /admin/admins/{id} request to the CA.
 func (c *AdminClient) UpdateAdmin(id string, uar *adminAPI.UpdateAdminRequest) (*linkedca.Admin, error) {
 	var retried bool
 	body, err := json.Marshal(uar)
@@ -497,22 +520,47 @@ retry:
 	return body, nil
 }
 
-// GetProvisioners returns all admins from the GET /admin/admins request to the CA.
-func (c *AdminClient) GetProvisioners(...AdminOption) (provisioner.List, error) {
-	var (
-		cursor = ""
-		provs  = provisioner.List{}
-	)
+// GetProvisioners follows GET /admin/provisioners from the initial cursor
+// until all provisioners have been read or a positive total limit is reached.
+func (c *AdminClient) GetProvisioners(opts ...AdminOption) (provisioner.List, error) {
+	return collectAdminPages(opts, func(cursor string, limit int) ([]provisioner.Interface, string, error) {
+		page, err := c.GetProvisionersPaginate(WithProvisionerCursor(cursor), WithProvisionerLimit(limit))
+		if err != nil {
+			return nil, "", err
+		}
+		return page.Provisioners, page.NextCursor, nil
+	})
+}
+
+func collectAdminPages[T any](opts []AdminOption, fetch func(string, int) ([]T, string, error)) ([]T, error) {
+	var o adminOptions
+	if err := o.apply(opts); err != nil {
+		return nil, err
+	}
+	const pageSize = 100
+	seen := make(map[string]bool)
+	results := []T{}
 	for {
-		resp, err := c.GetProvisionersPaginate(WithProvisionerCursor(cursor), WithProvisionerLimit(100))
+		if seen[o.cursor] {
+			return nil, errors.New("repeated administrative list cursor")
+		}
+		seen[o.cursor] = true
+		limit := pageSize
+		if o.limit > 0 {
+			limit = min(limit, o.limit-len(results))
+		}
+		items, next, err := fetch(o.cursor, limit)
 		if err != nil {
 			return nil, err
 		}
-		provs = append(provs, resp.Provisioners...)
-		if resp.NextCursor == "" {
-			return provs, nil
+		if len(items) > limit || (next != "" && len(items) == 0) {
+			return nil, errors.New("invalid administrative list page")
 		}
-		cursor = resp.NextCursor
+		results = append(results, items...)
+		if next == "" || (o.limit > 0 && len(results) == o.limit) {
+			return results, nil
+		}
+		o.cursor = next
 	}
 }
 
