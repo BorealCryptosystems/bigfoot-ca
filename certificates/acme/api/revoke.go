@@ -234,7 +234,10 @@ func kemNameRevocationAuthorization(ctx context.Context, db acme.DB,
 
 // A composite certificate has no compatible certificate-key JWK revocation path.
 func compositeCertificateKeyRevocationError(certBytes []byte) *acme.Error {
-	if composite.HasRFC10073CertificateSignature(certBytes) {
+	_, subjectErr := composite.ParseCompositeSubject(certBytes, composite.DERLimits{
+		MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000,
+	})
+	if subjectErr == nil || composite.HasRFC10073CertificateSignature(certBytes) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"certificate-key revocation is unavailable for composite certificates")
 	}

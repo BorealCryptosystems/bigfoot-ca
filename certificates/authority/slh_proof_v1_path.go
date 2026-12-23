@@ -144,6 +144,23 @@ func verifySLHProofV1Path(root []byte, path [][]byte,
 	if use != slhProofAuthentication && use != slhProofRenewal {
 		return nil, errors.New("SLH proof path use is invalid")
 	}
+	if len(path) > 0 && composite.HasRFC10073CertificateSignature(path[len(path)-1]) {
+		var verified []*x509.Certificate
+		var err error
+		if use == slhProofRenewal {
+			verified, err = composite.VerifyMixedChainForRenewalWithoutRevocation(root, path, options)
+		} else {
+			verified, err = composite.VerifyMixedChainWithoutRevocation(root, path, options)
+		}
+		if err != nil || len(verified) != len(path)+1 || verified[len(path)] == nil {
+			return nil, errors.New("mixed proof path verification failed")
+		}
+		leaf := verified[len(path)]
+		if _, ok := leaf.PublicKey.(*composite.PublicKey); ok || leaf.PublicKey == nil {
+			return nil, errors.New("unsupported proof subject")
+		}
+		return leaf, nil
+	}
 	route, err := composite.ClassifyPathEvidence(root, path, nil, options)
 	if err != nil {
 		return nil, err

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -40,11 +39,11 @@ func (a *Authority) authorizeCompositeRenewToken(
 	replacement *casapi.X509Request,
 ) (casapi.X509Certificate, error) {
 	name, selected := a.CompositeX509Profile()
-	if !selected || token == "" {
+	if a == nil || a.mtcRole || a.config == nil || a.config.RAOperations != nil || token == "" {
 		return casapi.X509Certificate{}, errs.Unauthorized("composite renewal token is unavailable")
 	}
 	profile, err := composite.ProfileFromName(name)
-	if err != nil {
+	if selected && err != nil {
 		return casapi.X509Certificate{}, errs.Unauthorized("composite renewal profile is invalid")
 	}
 	roots := make([][]byte, 0, len(a.rootX509Certs))
@@ -54,24 +53,33 @@ func (a *Authority) authorizeCompositeRenewToken(
 		}
 	}
 	var claims compositeRenewClaims
-	leaf, err := jose.ParseCompositeX5cInsecureWithLimit(token, profile, roots,
-		composite.ChainOptions{
-			DERLimits:       issuerDERLimits,
-			MaxCertificates: maxCompositeIssuerCertificates + 1,
-			MaxCRLs:         1,
-			MaxPolicyWork:   10000,
-			MaxNameWork:     10000,
-		}, &claims, a.MaxCompositeLifecycleBytes())
-	if err != nil {
+	options := composite.ChainOptions{
+		DERLimits:       issuerDERLimits,
+		MaxCertificates: maxCompositeIssuerCertificates + 1,
+		MaxCRLs:         1,
+		MaxPolicyWork:   10000,
+		MaxNameWork:     10000,
+	}
+	var leaf *composite.Certificate
+	if selected {
+		leaf, err = jose.ParseCompositeX5cInsecureWithLimit(token, profile, roots, options, &claims, a.MaxCompositeLifecycleBytes())
+	} else {
+		leaf, err = jose.ParseMixedSubjectProof(token, roots, options, &claims, a.MaxCompositeLifecycleBytes())
+	}
+	if err != nil || len(a.intermediateX509Certs) == 0 || a.intermediateX509Certs[0] == nil || composite.CheckMixedIssuer(leaf.RawDER(), a.intermediateX509Certs[0].Raw, issuerDERLimits) != nil {
 		return casapi.X509Certificate{}, errs.Unauthorized("invalid composite renewal token")
 	}
 	metadata, err := x509.ParseCertificate(leaf.RawDER())
 	if err != nil {
 		return casapi.X509Certificate{}, errs.Unauthorized("invalid composite renewal certificate")
 	}
+	subjectName, err := leaf.SubjectPublicKey().Profile().Name()
+	if err != nil {
+		return casapi.X509Certificate{}, errs.Unauthorized("invalid certificate key")
+	}
 	prov, err := a.LoadProvisionerByCertificate(metadata)
 	if err != nil || validateRenewalProvisionerProfile(name, prov) != nil ||
-		!provisioner.AllowsCompositeSubject(prov, profile, leaf.SubjectPublicKey().Profile()) {
+		!a.permitsSignatureSubject(prov, name, subjectName) {
 		return casapi.X509Certificate{}, errs.Unauthorized("composite renewal provisioner is invalid")
 	}
 	now := time.Now().UTC()
@@ -125,6 +133,9 @@ func (a *Authority) authorizeCompositeRenewToken(
 	}
 	if !used {
 		return casapi.X509Certificate{}, errs.Unauthorized("composite renewal token already used")
+	}
+	if !selected {
+		return casapi.ParseMixedCertificate(leaf.RawDER(), issuerDERLimits)
 	}
 	return casapi.ParseCompositeCertificate(leaf.RawDER(), profile, issuerDERLimits)
 }

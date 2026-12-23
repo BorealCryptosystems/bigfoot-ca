@@ -40,7 +40,7 @@ func (o *Order) finalizeClassicLocalV3(ctx context.Context, database DB,
 	if err != nil {
 		return true, err
 	}
-	signedCSR, err := classicCSRForReservation(prepared, csr, request, compositeAuth)
+	signedCSR, err := classicCSRForReservation(prepared, csr, request, compositeAuth, signOps...)
 	if err != nil {
 		return true, err
 	}

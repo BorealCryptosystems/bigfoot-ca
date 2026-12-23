@@ -61,10 +61,7 @@ func signSLHIfSelected(w http.ResponseWriter, r *http.Request) bool {
 		MaxBytes: config.MaxConfigurationFileSize,
 		MaxDepth: 32, MaxElements: 10000,
 	}
-	request, err := casapi.ParseSLHRequest(block.Bytes, limits)
-	if err != nil {
-		request, err = casapi.ParseClassicRequest(block.Bytes)
-	}
+	request, err := casapi.ParseNativeOrSLHRequest(block.Bytes, limits)
 	if err != nil {
 		render.Error(w, r, errs.BadRequest("invalid SLH or classical csr"))
 		return true
@@ -178,6 +175,8 @@ func writeSLHSignResponse(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		projections[0].PublicKey = public
+	} else if issued, err := chain[0].Mixed(); err == nil && issued.PublicKey != nil && bytes.Equal(issued.Raw, projections[0].Raw) {
+		projections[0] = issued
 	} else if issued, err := chain[0].Classic(); err == nil {
 		if issued.PublicKey == nil ||
 			!bytes.Equal(issued.Raw, projections[0].Raw) {

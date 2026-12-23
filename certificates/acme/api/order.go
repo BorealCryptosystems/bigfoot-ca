@@ -751,52 +751,32 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 	compositeSelected := false
 	slhAuthority, slhCapable := ca.(acme.SLHCertificateAuthority)
 	slhSelected := false
-	if mtcSelected {
+	if o == nil && (mtcSelected || compositeCapable || slhCapable) {
 		o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
 		if err != nil {
 			render.Error(w, r, err)
 			return
 		}
 	}
-	if slhCapable && !mtcSelected {
-		name, selected := slhAuthority.SLHX509Profile()
-		if selected {
-			slhSelected = true
-			if o == nil {
-				o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
-				if err != nil {
-					render.Error(w, r, err)
-					return
-				}
-			}
-			err = fr.ValidateSLH(name)
+	if !mtcSelected && (compositeCapable || slhCapable) {
+		configured, configErr := acmeProvisionerFromContext(ctx)
+		if configErr != nil {
+			render.Error(w, r, configErr)
+			return
 		}
-	}
-	if compositeCapable && !mtcSelected && !slhSelected {
-		name, selected := compositeAuthority.CompositeX509Profile()
-		if selected {
-			profile, profileErr := composite.ProfileFromName(name)
-			if profileErr != nil {
-				render.Error(w, r, acme.WrapErrorISE(profileErr, "invalid composite issuer profile"))
-				return
-			}
-			compositeSelected = true
-			if o == nil {
-				o, err = loadOwnedOrder(ctx, db, chi.URLParam(r, "ordID"), acc, prov)
-				if err != nil {
-					render.Error(w, r, err)
-					return
-				}
-			}
-			configured, configErr := acmeProvisionerFromContext(ctx)
-			if configErr != nil {
-				render.Error(w, r, configErr)
-				return
-			}
-			err = fr.validateCompositePolicy(profile, configured.SignaturePolicy)
+		if compositeCapable {
+			issuer, selected := compositeAuthority.CompositeX509Profile()
+			compositeSelected, err = fr.validateCompositeRoute(issuer, selected, configured)
 		}
-	}
-	if !compositeSelected && !slhSelected {
+		if err == nil && !compositeSelected {
+			if slhCapable {
+				issuer, _ := slhAuthority.SLHX509Profile()
+				slhSelected, err = fr.validateNativeOrSLH(issuer, configured)
+			} else {
+				err = fr.Validate()
+			}
+		}
+	} else {
 		err = fr.Validate()
 	}
 	if err != nil {

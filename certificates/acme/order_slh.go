@@ -15,6 +15,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
 // ErrSLHSigningDenied is returned only when the durable claim proves that
@@ -22,7 +23,7 @@ import (
 var ErrSLHSigningDenied = errors.New("SLH signing claim denied")
 
 // FinalizeSLH runs the common ACME authorization and template checks before
-// reserving a single durable signing claim for the verified RFC 9909 CSR.
+// reserving one durable claim for a verified CSR with an SLH key or issuer.
 func (o *Order) FinalizeSLH(ctx context.Context, db DB,
 	csr *x509.CertificateRequest, request casapi.X509Request,
 	auth SLHCertificateAuthority, p Provisioner,
@@ -31,7 +32,24 @@ func (o *Order) FinalizeSLH(ctx context.Context, db DB,
 		len(request.RawDER()) == 0 {
 		return NewError(ErrorBadCSRType, "SLH certificate request is unavailable")
 	}
-	return o.finalize(ctx, db, csr, auth, nil, auth, nil, nil, request, p)
+	cfg, ok := p.(*provisioner.ACME)
+	if !ok || cfg == nil || cfg.GetID() == "" || o.ProvisionerID != cfg.GetID() ||
+		!bytes.Equal(csr.Raw, request.RawDER()) {
+		return NewError(ErrorUnauthorizedType, "signed request or provisioner mismatch")
+	}
+	verified, err := request.SignatureProjection()
+	if err != nil {
+		return NewError(ErrorBadCSRType, "invalid signed request")
+	}
+	issuer, slhIssuer := auth.SLHX509Profile()
+	subject, err := provisioner.SignatureSubjectName(verified.PublicKey)
+	_, slhSubjectErr := request.SLH()
+	if err != nil || !slhIssuer && slhSubjectErr != nil ||
+		cfg.SignaturePolicy == nil && issuer != subject ||
+		!provisioner.AllowsSignatureSubject(cfg, issuer, subject) {
+		return NewError(ErrorBadCSRType, "signature subject profile is not authorized")
+	}
+	return o.finalize(ctx, db, verified, auth, nil, auth, nil, nil, request, p)
 }
 
 func (o *Order) finalizeSLHPrepared(ctx context.Context, db DB,
@@ -148,21 +166,13 @@ func slhCertificateFromChain(order *Order,
 	}
 	certificates := make([]*x509.Certificate, 0, len(chain))
 	for _, item := range chain {
-		if typed, parseErr := item.SLH(); parseErr == nil {
-			metadata, metadataErr := typed.Metadata()
-			if metadataErr != nil {
-				return nil, WrapErrorISE(metadataErr,
-					"invalid signed SLH certificate")
-			}
-			certificates = append(certificates, metadata)
-		} else {
-			metadata, metadataErr := item.Classic()
-			if metadataErr != nil {
-				return nil, WrapErrorISE(metadataErr,
-					"invalid SLH issuer chain")
-			}
-			certificates = append(certificates, metadata)
+		metadata, err := composite.ParseMixedCertificate(item.RawDER(), composite.DERLimits{
+			MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000,
+		})
+		if err != nil {
+			return nil, WrapErrorISE(err, "invalid SLH certificate chain")
 		}
+		certificates = append(certificates, metadata)
 	}
 	leaf := certificates[0]
 	if leaf == nil || leaf.SerialNumber == nil ||
@@ -185,11 +195,7 @@ func slhCertificateFromChain(order *Order,
 func validateSLHLeafIdentifiers(order *Order,
 	request casapi.X509Request, leaf *x509.Certificate,
 ) error {
-	slhRequest, err := request.SLH()
-	if err != nil || slhRequest == nil {
-		return NewErrorISE("reserved SLH request cannot be projected")
-	}
-	csrMetadata, err := slhRequest.Metadata()
+	csrMetadata, err := request.SignatureProjection()
 	if err != nil || csrMetadata == nil ||
 		ValidateIssuedOrderIdentifiers(order, leaf, csrMetadata) != nil {
 		return NewErrorISE("signed SLH identifiers differ from order")
@@ -198,11 +204,7 @@ func validateSLHLeafIdentifiers(order *Order,
 }
 
 func requestSubjectSPKI(request casapi.X509Request) []byte {
-	typed, err := request.SLH()
-	if err != nil || typed == nil {
-		return nil
-	}
-	metadata, err := typed.Metadata()
+	metadata, err := request.SignatureProjection()
 	if err != nil || metadata == nil {
 		return nil
 	}

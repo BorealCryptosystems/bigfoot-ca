@@ -83,13 +83,12 @@ func (a *Authority) loadSLHIssuer(profileName string) (
 	if len(encoded) > maxCompositeIssuerCertificates {
 		return nil, nil, errors.New("SLH issuer chain is too long")
 	}
-	issuer, err := composite.ParseSLHCertificate(encoded[0], issuerDERLimits)
+	issuer, err := composite.ParseMixedCertificate(encoded[0], issuerDERLimits)
 	if err != nil {
 		return nil, nil, errors.New("configured issuer certificate is not SLH")
 	}
-	publicValue, err := issuer.SubjectPublicKey()
-	public, ok := publicValue.(*slhdsa.PublicKey)
-	if err != nil || !ok || public == nil || public.Profile().String() != profileName {
+	public, ok := issuer.PublicKey.(*slhdsa.PublicKey)
+	if !ok || public == nil || public.Profile().String() != profileName {
 		return nil, nil, errors.New("SLH issuer key does not match configured profile")
 	}
 	path := make([][]byte, len(encoded))
@@ -116,7 +115,7 @@ func (a *Authority) loadSLHIssuer(profileName string) (
 			if bytes.Equal(rootDER, path[0]) {
 				candidate = path[1:]
 			}
-			if _, err := composite.VerifySLHIssuerChain(rootDER,
+			if _, err := composite.VerifyMixedIssuerChain(rootDER,
 				candidate, options); err == nil {
 				trusted = true
 				break
@@ -143,12 +142,7 @@ func (a *Authority) loadSLHIssuer(profileName string) (
 	}
 	chain := make([]casapi.X509Certificate, 0, len(encoded))
 	for _, certificateDER := range encoded {
-		if certificate, err := casapi.ParseSLHCertificate(certificateDER,
-			issuerDERLimits); err == nil {
-			chain = append(chain, certificate)
-			continue
-		}
-		certificate, err := casapi.ParseClassicCertificate(certificateDER)
+		certificate, err := casapi.ParseSigningChainMember(certificateDER, issuerDERLimits)
 		if err != nil {
 			return nil, nil, errors.New("SLH issuer bundle contains an unsupported certificate")
 		}

@@ -165,8 +165,7 @@ func validateIssuerCertificateProfile(profile string, cert *x509.Certificate) er
 		return capability.ToolchainUnavailable()
 	}
 	if !isMLDSA || publicKey == nil ||
-		publicKey.Parameters().String() != profile ||
-		cert.SignatureAlgorithm.String() != profile {
+		publicKey.Parameters().String() != profile {
 		return &capability.Error{
 			Code:   capability.InvalidProfileCode,
 			Reason: "issuer certificate does not match X.509 profile",

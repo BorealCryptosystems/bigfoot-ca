@@ -87,7 +87,7 @@ func readCompositeCertificateBundle(path string) ([]casapi.X509Certificate, erro
 		if totalDER > composite.MaxTransportChainDERBytes {
 			return nil, errors.New("composite certificate bundle exceeds the transport limit")
 		}
-		certificate, err := casapi.ParseCompositeChainMember(der, issuerDERLimits)
+		certificate, err := casapi.ParseSigningChainMember(der, issuerDERLimits)
 		if err != nil {
 			return nil, err
 		}
@@ -131,26 +131,6 @@ func compositeIssuerCA(certificate *composite.Certificate) error {
 	return nil
 }
 
-func validateCompositeIssuerValidity(certificate *composite.Certificate, subordinateCAs int, now time.Time) error {
-	metadata, err := certificate.Metadata()
-	if err != nil || !metadata.IsCA || now.Before(metadata.NotBefore) ||
-		!now.Before(metadata.NotAfter) ||
-		(metadata.MaxPathLenZero || metadata.MaxPathLen >= 0) && subordinateCAs > metadata.MaxPathLen {
-		return errors.New("composite issuer validity or path length is invalid")
-	}
-	return nil
-}
-
-func subordinateCompositeCAs(chain []*composite.Certificate) int {
-	count := 0
-	for _, certificate := range chain {
-		if !bytes.Equal(certificate.SubjectDER(), certificate.IssuerDER()) {
-			count++
-		}
-	}
-	return count
-}
-
 // loadCompositeIssuer binds the encrypted local key to the configured issuer
 // certificate and checks its signature path to one configured root.
 func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.Profile,
@@ -183,51 +163,17 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	if err := checkCompositeTransportChain(withLeaf); err != nil {
 		return nil, nil, errors.New("composite issuer chain leaves insufficient room for a leaf")
 	}
-	var parsed []*composite.Certificate
-	now := time.Now().UTC()
-	for _, encoded := range chain {
-		certificate, err := encoded.Composite()
-		if err != nil || compositeIssuerCA(certificate) != nil ||
-			validateCompositeIssuerValidity(certificate, subordinateCompositeCAs(parsed), now) != nil {
-			return nil, nil, errors.New("composite issuer CA certificate is invalid")
-		}
-		parsed = append(parsed, certificate)
+	issuer, err := chain[0].CompositeIssuer()
+	if err != nil || compositeIssuerCA(issuer) != nil {
+		return nil, nil, errors.New("composite issuer CA certificate is invalid")
 	}
-	if parsed[0].SubjectPublicKey().Profile() != profile {
+	if issuer.SubjectPublicKey().Profile() != profile {
 		return nil, nil, errors.New("composite issuer public key does not match the configured profile")
 	}
-	for i := 0; i+1 < len(parsed); i++ {
-		if !bytes.Equal(parsed[i].IssuerDER(), parsed[i+1].SubjectDER()) ||
-			parsed[i].VerifySignature(parsed[i+1].SubjectPublicKey()) != nil {
-			return nil, nil, errors.New("composite issuer chain is invalid")
-		}
+	if err := verifyConfiguredSigningPath(chain, cfg.Root); err != nil {
+		return nil, nil, err
 	}
-	trusted := false
-	last := parsed[len(parsed)-1]
-	for _, path := range cfg.Root {
-		roots, err := readCompositeCertificateBundle(path)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, encoded := range roots {
-			root, err := encoded.Composite()
-			if err != nil || compositeIssuerCA(root) != nil ||
-				validateCompositeIssuerValidity(root, subordinateCompositeCAs(parsed), now) != nil ||
-				!bytes.Equal(root.IssuerDER(), root.SubjectDER()) ||
-				root.VerifySignature(root.SubjectPublicKey()) != nil {
-				return nil, nil, errors.New("composite root is invalid")
-			}
-			if bytes.Equal(last.RawDER(), root.RawDER()) ||
-				bytes.Equal(last.IssuerDER(), root.SubjectDER()) &&
-					last.VerifySignature(root.SubjectPublicKey()) == nil {
-				trusted = true
-			}
-		}
-	}
-	if !trusted {
-		return nil, nil, errors.New("composite issuer has no configured root")
-	}
-	issuerPublicDER, err := composite.MarshalSubjectPublicKeyInfo(parsed[0].SubjectPublicKey(), issuerDERLimits)
+	issuerPublicDER, err := composite.MarshalSubjectPublicKeyInfo(issuer.SubjectPublicKey(), issuerDERLimits)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -264,7 +210,7 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 			return nil, nil, errors.New("composite PKCS #11 issuer keys do not match certificate")
 		}
 		started := time.Now()
-		err = prove(parsed[0], signer)
+		err = prove(issuer, signer)
 		// The PQ backend enforces its own deadline. Reject late results
 		// from the full pair, including the synchronous traditional leg.
 		if err == nil && time.Since(started) >= timeout {
@@ -282,7 +228,7 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := prove(parsed[0], signer); err != nil {
+	if err := prove(issuer, signer); err != nil {
 		return nil, nil, err
 	}
 	return chain, signer, nil

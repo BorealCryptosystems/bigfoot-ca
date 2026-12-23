@@ -39,6 +39,8 @@ func classicLocalRecoveredView(intent classicLocalIntentRecord,
 	switch intent.CSRKind {
 	case "x509":
 		csr = acme.ClassicX509CSR{DER: bytes.Clone(intent.CSRDER)}
+	case "mixed":
+		csr = acme.ClassicMixedCSR{DER: bytes.Clone(intent.CSRDER)}
 	case "composite":
 		profile, err := composite.ProfileFromName(intent.Profile)
 		if err != nil {

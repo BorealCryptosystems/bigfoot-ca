@@ -39,8 +39,7 @@ func (a *Authority) RekeySLHWithProofV1(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	chain, issuedBy, err := a.renewSLH(ctx, authorized.certificate,
-		&replacement, authorized.issuerDER)
+	chain, issuedBy, err := a.renewProofSubject(ctx, authorized, &replacement)
 	var projected []*x509.Certificate
 	if err == nil {
 		projected, err = projectSLHChain(chain)
@@ -110,10 +109,7 @@ func parseSLHProofV1CSRPEM(encoded string,
 		MaxDepth:    32,
 		MaxElements: 10000,
 	}
-	if request, err := casapi.ParseSLHRequest(block.Bytes, limits); err == nil {
-		return request, nil
-	}
-	if request, err := casapi.ParseClassicRequest(block.Bytes); err == nil {
+	if request, err := casapi.ParseNativeOrSLHRequest(block.Bytes, limits); err == nil {
 		return request, nil
 	}
 	return casapi.X509Request{}, invalid

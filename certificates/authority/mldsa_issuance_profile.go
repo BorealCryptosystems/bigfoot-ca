@@ -10,7 +10,6 @@ import (
 
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
 // validateMLDSAIssuanceTemplate binds the final policy-approved template to
@@ -21,18 +20,14 @@ func validateMLDSAIssuanceTemplate(profile string, csr *x509.CertificateRequest,
 		return nil
 	}
 	if csr == nil || template == nil || len(csr.RawSubjectPublicKeyInfo) == 0 ||
-		template.PublicKeyAlgorithm != x509.MLDSA ||
+		template.PublicKeyAlgorithm != csr.PublicKeyAlgorithm ||
 		template.IsCA || template.KeyUsage&x509.KeyUsageDigitalSignature == 0 ||
 		template.KeyUsage&(x509.KeyUsageCertSign|x509.KeyUsageCRLSign) != 0 ||
 		(template.SignatureAlgorithm != x509.UnknownSignatureAlgorithm &&
 			template.SignatureAlgorithm.String() != profile) {
 		return errors.New("ML-DSA certificate template does not match X.509 profile")
 	}
-	publicKey, ok := template.PublicKey.(*mldsa.PublicKey)
-	if !ok || publicKey == nil || publicKey.Parameters().String() != profile {
-		return errors.New("ML-DSA certificate template key does not match X.509 profile")
-	}
-	encodedKey, err := x509.MarshalPKIXPublicKey(publicKey)
+	encodedKey, err := x509.MarshalPKIXPublicKey(template.PublicKey)
 	if err != nil || !bytes.Equal(encodedKey, csr.RawSubjectPublicKeyInfo) {
 		return errors.New("ML-DSA certificate template key does not match request")
 	}
@@ -58,25 +53,11 @@ func (a *Authority) validateMLDSAIssuanceResponse(profile string,
 		returned := response.CertificateChain[index]
 		if configured == nil || returned == nil || len(configured.Raw) == 0 ||
 			!bytes.Equal(returned.Raw, configured.Raw) ||
-			validateIssuerCertificateProfile(profile, configured) != nil {
+			index == 0 && validateIssuerCertificateProfile(profile, configured) != nil {
 			return errors.New("ML-DSA certificate chain does not match configured issuers")
 		}
-		if index+1 < len(a.intermediateX509Certs) &&
-			configured.CheckSignatureFrom(a.intermediateX509Certs[index+1]) != nil {
-			return errors.New("ML-DSA certificate chain signature is invalid")
-		}
 	}
-	last := a.intermediateX509Certs[len(a.intermediateX509Certs)-1]
-	trusted := false
-	for _, root := range a.rootX509Certs {
-		if root != nil && validateIssuerCertificateProfile(profile, root) == nil &&
-			root.CheckSignatureFrom(root) == nil &&
-			last.CheckSignatureFrom(root) == nil {
-			trusted = true
-			break
-		}
-	}
-	if !trusted {
+	if !a.currentSigningPath() {
 		return errors.New("ML-DSA certificate chain has no configured root")
 	}
 	issuer := a.intermediateX509Certs[0]
@@ -84,10 +65,8 @@ func (a *Authority) validateMLDSAIssuanceResponse(profile string,
 	if err != nil {
 		return errors.New("ML-DSA certificate DER is invalid")
 	}
-	publicKey, ok := certificate.PublicKey.(*mldsa.PublicKey)
-	if !ok || publicKey == nil || publicKey.Parameters().String() != profile ||
-		certificate.SignatureAlgorithm.String() != profile ||
-		certificate.PublicKeyAlgorithm != x509.MLDSA ||
+	if certificate.SignatureAlgorithm.String() != profile ||
+		certificate.PublicKeyAlgorithm != csr.PublicKeyAlgorithm ||
 		certificate.IsCA || certificate.KeyUsage&x509.KeyUsageDigitalSignature == 0 ||
 		certificate.KeyUsage&(x509.KeyUsageCertSign|x509.KeyUsageCRLSign) != 0 ||
 		!bytes.Equal(certificate.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) ||

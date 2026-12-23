@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	badgerV1 "github.com/dgraph-io/badger"
@@ -76,12 +77,12 @@ func validateSLHSignedResult(intent acme.SLHFinalizationIntent,
 	if cert == nil || cert.Leaf == nil || len(cert.Leaf.Raw) == 0 {
 		return errors.New("SLH certificate bytes are unavailable")
 	}
-	request, err := composite.ParseSLHCertificateRequest(
+	request, err := casapi.ParseNativeOrSLHRequest(
 		intent.CSRDER, slhFinalizationDERLimits)
 	if err != nil {
 		return errors.New("reserved SLH CSR is invalid")
 	}
-	requestMetadata, err := request.Metadata()
+	requestMetadata, err := request.SignatureProjection()
 	if err != nil {
 		return errors.New("reserved SLH CSR metadata is invalid")
 	}
@@ -110,12 +111,12 @@ func validateSLHOrderIdentifiers(order *dbOrder,
 	if order == nil || cert == nil || cert.Leaf == nil {
 		return errors.New("SLH order identifiers are unavailable")
 	}
-	request, err := composite.ParseSLHCertificateRequest(
+	request, err := casapi.ParseNativeOrSLHRequest(
 		intent.CSRDER, slhFinalizationDERLimits)
 	if err != nil {
 		return errors.New("reserved SLH CSR is invalid")
 	}
-	csr, err := request.Metadata()
+	csr, err := request.SignatureProjection()
 	publicOrder, orderErr := dbOrderToACME(order)
 	if err != nil || csr == nil || orderErr != nil ||
 		acme.ValidateIssuedOrderIdentifiers(publicOrder, cert.Leaf, csr) != nil {

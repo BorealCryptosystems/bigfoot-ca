@@ -161,7 +161,7 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 	if a.config.AuthorityConfig != nil {
 		profile = a.config.AuthorityConfig.X509Profile
 	}
-	if err := validateCSRProfile(profile, csr); err != nil {
+	if err := a.validateNativeCSR(profile, csr, extraOpts...); err != nil {
 		return nil, nil, errs.ApplyOptions(
 			errs.BadRequestErr(err, "invalid certificate request"),
 			opts...,
@@ -331,6 +331,9 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 			opts...,
 		)
 	}
+	if hasSubjectPolicy(prov) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(profile, leaf.PublicKey, prov) != nil) {
+		return nil, prov, errs.Forbidden("certificate template changed the authorized subject key")
+	}
 	if err := validateMLDSAIssuanceTemplate(profile, csr, leaf); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "invalid certificate template")
 	}
@@ -466,6 +469,13 @@ func (a *Authority) renewContext(ctx context.Context, oldCert *x509.Certificate,
 		return nil, nil, err
 	}
 
+	selectedKey := oldCert.PublicKey
+	if isRekey {
+		selectedKey = pk
+	}
+	if err := a.authorizeSignatureSubject(profile, selectedKey, prov); err != nil {
+		return nil, prov, errs.ForbiddenErr(err, "renewal subject profile is not authorized")
+	}
 	// Durations
 	backdate := a.config.AuthorityConfig.Backdate.Duration
 	duration := oldCert.NotAfter.Sub(oldCert.NotBefore)
@@ -1098,7 +1108,7 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 	if a.config.AuthorityConfig != nil {
 		profile = a.config.AuthorityConfig.X509Profile
 	}
-	if capability.IsComposite(profile) || capability.IsSLH(profile) {
+	if capability.IsComposite(profile) || capability.IsSLH(profile) || a.HasCompositeParent() {
 		identity, err := loadServiceTLSCertificate(a.config.ServiceTLS, a.password)
 		if err != nil {
 			return fatal(err)

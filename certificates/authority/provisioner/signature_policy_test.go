@@ -10,6 +10,31 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
+func TestIndependentSignaturePolicy(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("requires Go 1.27")
+	}
+	compositeName, err := composite.MLDSA44Ed25519.Name()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, issuer := range []string{"classic", "ML-DSA-87", "SLH-DSA-SHA2-128s", compositeName} {
+		for _, key := range []string{"RSA", "ECDSA", "Ed25519", "ML-DSA-65", "SLH-DSA-SHA2-128s", compositeName} {
+			policy := &SignaturePolicy{AllowedProfiles: []string{key}}
+			for _, prov := range []Interface{&JWK{SignaturePolicy: policy}, &ACME{SignaturePolicy: policy}} {
+				if !AllowsSignatureSubject(prov, issuer, key) || AllowsSignatureSubject(prov, issuer, "ML-DSA-44") || AllowsSignatureSubject(prov, "unknown", key) {
+					t.Fatalf("incorrect allowlist for %q %q", issuer, key)
+				}
+			}
+		}
+	}
+	for _, prov := range []Interface{&JWK{}, &ACME{}} {
+		if AllowsSignatureSubject(prov, compositeName, "RSA") || AllowsSignatureSubject(prov, "classic", compositeName) || AllowsSignatureSubject(prov, "ML-DSA-65", "ML-DSA-44") || AllowsSignatureSubject(prov, "classic", "ML-KEM-768") {
+			t.Fatal("implicit policy widened")
+		}
+	}
+}
+
 func TestSignaturePolicy(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite requires Go 1.27")
@@ -25,7 +50,7 @@ func TestSignaturePolicy(t *testing.T) {
 		t.Fatal("invalid implicit signature policy")
 	}
 	policy := &SignaturePolicy{AllowedProfiles: []string{name}}
-	if policy.Validate(false) == nil || policy.Validate(true) != nil ||
+	if policy.Validate(false) != nil || policy.Validate(true) != nil ||
 		!policy.Allows(issuer, subject) || policy.Allows(issuer, issuer) {
 		t.Fatal("signature policy did not replace the default")
 	}

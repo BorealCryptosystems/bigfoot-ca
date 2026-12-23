@@ -74,6 +74,11 @@ func classicLocalIntentWire(input acme.ClassicLocalFinalizationIntent) (
 			return classicLocalIntentRecord{}, nil, errors.New("invalid signed X.509 CSR")
 		}
 		record.CSRKind = "x509"
+	case acme.ClassicMixedCSR:
+		if _, err := casapi.ParseSignatureRequest(csr.DER, composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}); err != nil {
+			return classicLocalIntentRecord{}, nil, errors.New("invalid mixed signature request")
+		}
+		record.CSRKind = "mixed"
 	case acme.ClassicCompositeCSR:
 		profile, err := csr.Profile.Name()
 		if err != nil {
@@ -123,7 +128,7 @@ func (db *DB) readClassicLocalIntent(orderID string) (
 		return classicLocalIntentRecord{}, nil, errors.New("local intent is invalid")
 	}
 	switch record.CSRKind {
-	case "x509":
+	case "x509", "mixed":
 		if record.Profile != "" {
 			return classicLocalIntentRecord{}, nil, errors.New("invalid local CSR profile")
 		}

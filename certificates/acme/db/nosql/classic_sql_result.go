@@ -120,6 +120,8 @@ func classicSQLRecoveredView(intent classicSQLIntentRecord,
 	switch intent.CSRKind {
 	case "x509":
 		csr = acme.ClassicX509CSR{DER: intent.CSRDER}
+	case "mixed":
+		csr = acme.ClassicMixedCSR{DER: bytes.Clone(intent.CSRDER)}
 	case "composite":
 		profile, parseErr := composite.ProfileFromName(intent.Profile)
 		if parseErr != nil {
@@ -307,6 +309,8 @@ func (db *DB) GetClassicSignedResult(ctx context.Context,
 	switch csr := recovered.CSR.(type) {
 	case acme.ClassicX509CSR:
 		recovered.CSR = acme.ClassicX509CSR{DER: bytes.Clone(csr.DER)}
+	case acme.ClassicMixedCSR:
+		recovered.CSR = acme.ClassicMixedCSR{DER: bytes.Clone(csr.DER)}
 	case acme.ClassicCompositeCSR:
 		recovered.CSR = acme.ClassicCompositeCSR{
 			DER: bytes.Clone(csr.DER), Profile: csr.Profile,

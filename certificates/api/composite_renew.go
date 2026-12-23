@@ -31,8 +31,8 @@ func renewCompositeIfSelected(w http.ResponseWriter, r *http.Request, rekey bool
 	if !ok {
 		return false
 	}
-	name, selected := renewer.CompositeX509Profile()
-	if !selected {
+	_, selected := renewer.CompositeX509Profile()
+	if !selected && r.Header.Get("Bigfoot-Proof") != "composite-x5c" {
 		return false
 	}
 	header := r.Header.Get(authorizationHeader)
@@ -60,18 +60,17 @@ func renewCompositeIfSelected(w http.ResponseWriter, r *http.Request, rekey bool
 	if header != "" {
 		token = strings.TrimPrefix(header, bearerScheme+" ")
 	}
+	if !rekey && body.CsrPEM.CertificateRequest != nil {
+		render.Error(w, r, errs.BadRequest("unexpected renewal CSR"))
+		return true
+	}
 	var replacement *casapi.X509Request
 	if rekey {
-		profile, err := composite.ProfileFromName(name)
-		if err != nil {
-			render.Error(w, r, errs.BadRequest("invalid composite X.509 profile"))
-			return true
-		}
 		if body.CsrPEM.CertificateRequest == nil {
 			render.Error(w, r, errs.BadRequest("invalid composite rekey request"))
 			return true
 		}
-		parsed, err := parseCompositeSignCSR(body.CsrPEM.Raw, profile)
+		parsed, err := casapi.ParseCompositeSubjectRequest(body.CsrPEM.Raw, composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000})
 		if err != nil {
 			render.Error(w, r, errs.BadRequest("invalid composite replacement CSR"))
 			return true

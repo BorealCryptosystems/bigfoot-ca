@@ -76,7 +76,7 @@ func (a *Authority) verifyRetiringCRL(store *db.DB, issuer *x509.Certificate) er
 	if err != nil || prior == nil || prior.Number < 0 || !a.config.CRL.IsEnabled() {
 		return errors.New(invalid)
 	}
-	parent, err := composite.ParseCertificate(issuer.Raw, issuerDERLimits)
+	parent, err := composite.ParseCompositeIssuer(issuer.Raw, issuerDERLimits)
 	if err != nil || issuer.KeyUsage&x509.KeyUsageCRLSign == 0 {
 		return errors.New(invalid)
 	}
@@ -118,7 +118,7 @@ func retiredCRLMatches(der []byte, issuer *x509.Certificate, expected *x509.Revo
 	if issuer == nil || expected == nil || expected.Number == nil {
 		return false
 	}
-	parent, err := composite.ParseCertificate(issuer.Raw, issuerDERLimits)
+	parent, err := composite.ParseCompositeIssuer(issuer.Raw, issuerDERLimits)
 	if err != nil {
 		return false
 	}
@@ -177,9 +177,7 @@ func (a *Authority) checkRetiredTarget(opts *RevokeOptions) error {
 	if composite.CheckKEMIssuer(leaf, issuer) == nil {
 		return nil
 	}
-	cert, err := composite.ParseCertificate(leaf.Raw, issuerDERLimits)
-	parent, parentErr := composite.ParseCertificate(issuer.Raw, issuerDERLimits)
-	if err != nil || parentErr != nil || cert.VerifySignature(parent.SubjectPublicKey()) != nil {
+	if composite.CheckMixedIssuer(leaf.Raw, issuer.Raw, issuerDERLimits) != nil {
 		return errors.New("wrong revocation issuer")
 	}
 	return nil

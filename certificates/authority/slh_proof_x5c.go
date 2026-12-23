@@ -167,6 +167,16 @@ func slhProofV1LeafPublicKey(leafDER []byte,
 	if policy.CertificateDERBytes < int64(limits.MaxBytes) {
 		limits.MaxBytes = int(policy.CertificateDERBytes)
 	}
+	if composite.HasRFC10073CertificateSignature(leafDER) {
+		leaf, err := composite.ParseMixedCertificate(leafDER, limits)
+		if err != nil || leaf.PublicKey == nil {
+			return nil, errors.New("mixed proof leaf key is unavailable")
+		}
+		if _, compositeKey := leaf.PublicKey.(*composite.PublicKey); compositeKey {
+			return nil, errors.New("unsupported proof subject")
+		}
+		return leaf.PublicKey, nil
+	}
 	if leaf, err := composite.ParseSLHCertificate(leafDER, limits); err == nil {
 		return leaf.SubjectPublicKey()
 	}

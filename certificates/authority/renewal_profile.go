@@ -11,8 +11,8 @@ import (
 
 	"github.com/smallstep/nosql"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
 // validateMLDSARegisteredCertificate binds the presented certificate to its
@@ -32,8 +32,11 @@ func (a *Authority) validateMLDSARegisteredCertificate(profile string,
 		oldCert.SignatureAlgorithm.String() != profile {
 		return invalid()
 	}
-	oldKey, ok := oldCert.PublicKey.(*mldsa.PublicKey)
-	if !ok || oldKey == nil || oldKey.Parameters().String() != profile {
+	if _, err := provisioner.SignatureSubjectName(oldCert.PublicKey); err != nil {
+		return invalid()
+	}
+	subjectDER, err := x509.MarshalPKIXPublicKey(oldCert.PublicKey)
+	if err != nil || !bytes.Equal(subjectDER, oldCert.RawSubjectPublicKeyInfo) {
 		return invalid()
 	}
 	if a.db == nil {
@@ -74,7 +77,7 @@ func (a *Authority) validateMLDSARecordedCertificate(profile string,
 }
 
 // validateMLDSARenewalInput also requires a writable issuance register and a
-// distinct replacement key from the same parameter set when rekeying.
+// distinct replacement key of the same subject profile when rekeying.
 func (a *Authority) validateMLDSARenewalInput(profile string,
 	oldCert *x509.Certificate, replacement crypto.PublicKey) error {
 	if !capability.IsMLDSA(profile) {
@@ -91,10 +94,10 @@ func (a *Authority) validateMLDSARenewalInput(profile string,
 	if replacement == nil {
 		return nil
 	}
-	oldKey := oldCert.PublicKey.(*mldsa.PublicKey)
-	newKey, ok := replacement.(*mldsa.PublicKey)
-	if !ok || newKey == nil || newKey.Parameters().String() != profile ||
-		oldKey.Equal(newKey) {
+	oldProfile, err := provisioner.SignatureSubjectName(oldCert.PublicKey)
+	newProfile, newErr := provisioner.SignatureSubjectName(replacement)
+	if err != nil || newErr != nil || oldProfile != newProfile ||
+		matchesSignedSubjectKey(replacement, oldCert.RawSubjectPublicKeyInfo) {
 		return &capability.Error{
 			Code:   capability.InvalidProfileCode,
 			Reason: "renewal certificate or key does not match X.509 profile",
@@ -143,9 +146,8 @@ func (a *Authority) validateMLDSARenewalResult(profile string,
 	if !bytes.Equal(certificate.RawIssuer, a.intermediateX509Certs[0].RawSubject) {
 		return invalid
 	}
-	publicKey, ok := certificate.PublicKey.(*mldsa.PublicKey)
-	if !ok || publicKey == nil || publicKey.Parameters().String() != profile ||
-		!publicKey.Equal(requestedKey) ||
+	if !matchesSignedSubjectKey(requestedKey, certificate.RawSubjectPublicKeyInfo) ||
+		!matchesSignedSubjectKey(certificate.PublicKey, certificate.RawSubjectPublicKeyInfo) ||
 		certificate.CheckSignatureFrom(a.intermediateX509Certs[0]) != nil {
 		return invalid
 	}

@@ -67,6 +67,7 @@ func (c *Client) postCompositeProof(ctx context.Context, path, proof string, bod
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("Bigfoot-Proof", "composite-x5c")
 	enforceRequestID(req)
 	if !bodyProof {
 		req.Header.Set("Authorization", "Bearer "+proof)

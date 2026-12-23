@@ -152,6 +152,7 @@ func TestMLDSAAuthorityIssuesVerifiedChain(t *testing.T) {
 					intermediate.NotBefore, intermediate.NotAfter,
 					root.NotBefore, root.NotAfter)
 			}
+			testMLDSAAllowedSubjects(t, a, tc.profile, validity, intermediate)
 			for _, extra := range [][]provisioner.SignOption{
 				{validity},
 				{&provisioner.ACME{Name: "test-acme"}, validity},

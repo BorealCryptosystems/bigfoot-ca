@@ -40,8 +40,8 @@ func (signer slhProofV1OpaqueSigner) SignPayload(payload []byte,
 }
 
 // SignSLHProofV1 signs exact payload bytes with a local or capable KMS signer
-// whose public key equals the validated leaf SPKI. The leaf may have an SLH
-// or classical subject key when its issuer signature is SLH. The caller owns the
+// whose public key equals the validated leaf SPKI. A composite issuer does
+// not make a non-composite subject use a composite proof. The caller owns the
 // returned compact JWS and must supply route-bound claims as payload. This
 // helper does not validate the certificate chain or authorize an operation.
 // Byte limits include the encoded compact JWS and protected header.
@@ -52,13 +52,13 @@ func SignSLHProofV1(payload, leafDER []byte, signer crypto.Signer,
 		maxTokenBytes <= 0 || maxHeaderBytes <= 0 {
 		return "", errors.New("SLH proof signing input is invalid")
 	}
-	leaf, err := composite.ParseSLHCertificate(leafDER, derLimits)
+	leaf, err := ParseProofV1Certificate(leafDER, derLimits)
 	if err != nil {
-		return "", errors.New("SLH proof leaf is invalid")
+		return "", errors.New("invalid proof leaf")
 	}
 	public, err := leaf.SubjectPublicKey()
 	if err != nil {
-		return "", errors.New("SLH proof leaf key is invalid")
+		return "", errors.New("invalid proof key")
 	}
 	var signerSPKI []byte
 	if slhPublic, ok := signer.Public().(*slhdsa.PublicKey); ok {

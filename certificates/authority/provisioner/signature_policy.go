@@ -7,31 +7,87 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
 // SignaturePolicy restricts the signed subject SPKI without selecting a CA key.
-// An omitted policy retains just the issuer's profile. An explicit policy
-// replaces that default, including when it excludes the issuer's own profile.
+// An explicit list replaces the issuer's defaults, including when it excludes
+// the issuer's own profile. It cannot select a different CA.
 type SignaturePolicy struct {
 	AllowedProfiles []string `json:"allowedProfiles"`
 }
 
 // Validate checks the entire list, including profiles not requested yet.
-func (p *SignaturePolicy) Validate(compositeIssuer bool) error {
+func (p *SignaturePolicy) Validate(_ bool) error {
 	if p == nil {
 		return nil
 	}
-	if !compositeIssuer || len(p.AllowedProfiles) == 0 || len(p.AllowedProfiles) > len(composite.Profiles()) {
-		return errors.New("signature policy requires a composite issuer and a nonempty bounded profile list")
+	if len(p.AllowedProfiles) == 0 || len(p.AllowedProfiles) > 6+len(slhdsa.Profiles())+len(composite.Profiles()) {
+		return errors.New("signature policy requires a nonempty bounded profile list")
 	}
 	for i, name := range p.AllowedProfiles {
-		profile, err := composite.ProfileFromName(name)
-		if err != nil || !profile.Available() || slices.Contains(p.AllowedProfiles[:i], name) {
+		if !availableSignatureSubject(name) || slices.Contains(p.AllowedProfiles[:i], name) {
 			return errors.New("unknown, unavailable or duplicate signature subject profile")
 		}
 	}
 	return nil
+}
+
+func availableSignatureSubject(name string) bool {
+	switch name {
+	case "RSA", "ECDSA", "Ed25519":
+		return true
+	}
+	if capability.IsMLDSA(name) {
+		return mldsa.Supported
+	}
+	if capability.IsSLH(name) {
+		return true
+	}
+	profile, err := composite.ProfileFromName(name)
+	return err == nil && profile.Available()
+}
+
+// AllowsSignatureSubject binds the verified SPKI to a JWK or ACME policy.
+// The caller still enforces proof, provider and transport restrictions.
+func AllowsSignatureSubject(prov Interface, issuer, subject string) bool {
+	var policy *SignaturePolicy
+	switch p := prov.(type) {
+	case *JWK:
+		if p == nil {
+			return false
+		}
+		policy = p.SignaturePolicy
+	case *ACME:
+		if p == nil {
+			return false
+		}
+		policy = p.SignaturePolicy
+	default:
+		return false
+	}
+	if issuer == "" {
+		issuer = "classic"
+	}
+	if issuer != "classic" && !(capability.IsSLH(issuer) || capability.IsMLDSA(issuer) || capability.IsComposite(issuer)) {
+		return false
+	}
+	if issuer != "classic" && !availableSignatureSubject(issuer) || !availableSignatureSubject(subject) {
+		return false
+	}
+	if policy != nil {
+		return policy.Validate(false) == nil && slices.Contains(policy.AllowedProfiles, subject)
+	}
+	if capability.IsComposite(issuer) || capability.IsComposite(subject) {
+		return issuer == subject
+	}
+	if capability.IsMLDSA(issuer) {
+		return issuer == subject || capability.IsSLH(subject)
+	}
+	return true
 }
 
 // Allows must be called with the profile derived from the verified request

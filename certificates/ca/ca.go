@@ -1299,7 +1299,7 @@ func (ca *CA) Reload() (reloadErr error) {
 // same self-renewing certificate.
 func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config, error) {
 	var serviceRoot *x509.Certificate
-	if ca.config.AuthorityConfig != nil && capability.IsComposite(ca.config.AuthorityConfig.X509Profile) {
+	if ca.config.AuthorityConfig != nil && (capability.IsComposite(ca.config.AuthorityConfig.X509Profile) || auth.HasCompositeParent()) {
 		if ca.config.ServiceTLS == nil {
 			return nil, nil, errors.New("separate service TLS identity is absent")
 		}
@@ -1367,7 +1367,7 @@ func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config,
 
 	serverTLSConfig.GetCertificate = ca.renewer.GetCertificateForCA
 	clientTLSConfig.GetClientCertificate = ca.renewer.GetClientCertificate
-	if serviceRoot != nil {
+	if serviceRoot != nil && capability.IsComposite(ca.config.AuthorityConfig.X509Profile) {
 		pool, err := x509.SystemCertPool()
 		if err != nil {
 			return nil, nil, err
@@ -1397,7 +1397,10 @@ func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config,
 	// do mTLS but don't send an intermediate to successfully connect. The intermediates
 	// added here are used when building a certificate chain.
 	intermediates := tlsCrt.Certificate[1:]
-	if ca.config.AuthorityConfig != nil && capability.IsSLH(ca.config.AuthorityConfig.X509Profile) {
+	if serviceRoot != nil {
+		rootCAsPool.AddCert(serviceRoot)
+	}
+	if serviceRoot != nil || ca.config.AuthorityConfig != nil && capability.IsSLH(ca.config.AuthorityConfig.X509Profile) {
 		// A dedicated service identity is unrelated to the issuance hierarchy.
 		intermediates = nil
 		clientTLSConfig.GetClientCertificate = nil

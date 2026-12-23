@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
-	"reflect"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
@@ -59,6 +57,9 @@ func (a *Authority) renewComposite(
 	if a.retiredIssuer != nil {
 		return nil, nil, errs.Forbidden("issuer retired")
 	}
+	if _, err := oldValue.Mixed(); err == nil {
+		return a.renewMixedSignature(ctx, oldValue, replacement)
+	}
 	old, err := oldValue.Composite()
 	if err != nil {
 		return nil, nil, errs.BadRequest("invalid old composite certificate")
@@ -105,24 +106,7 @@ func (a *Authority) renewComposite(
 	if lifetime <= 0 {
 		return nil, prov, errs.BadRequest("old composite certificate duration is invalid")
 	}
-	template := *oldMetadata
-	template.Raw = nil
-	template.SerialNumber = nil
-	template.NotBefore = time.Time{}
-	template.NotAfter = time.Time{}
-	template.AuthorityKeyId = nil
-	template.PublicKey = newKey
-	template.ExtraExtensions = nil
-	if replacement != nil {
-		template.SubjectKeyId = nil
-	}
-	for _, extension := range oldMetadata.Extensions {
-		if extension.Id.Equal(oidAuthorityKeyIdentifier) ||
-			replacement != nil && extension.Id.Equal(oidSubjectKeyIdentifier) {
-			continue
-		}
-		template.ExtraExtensions = append(template.ExtraExtensions, extension)
-	}
+	template := compositeRenewTemplate(oldMetadata, newKey, replacement)
 	if a.constraintsEngine == nil {
 		return nil, prov, errs.InternalServer("composite issuer name constraints are unavailable")
 	}
@@ -133,7 +117,7 @@ func (a *Authority) renewComposite(
 	if !ok {
 		return nil, prov, errs.InternalServer("composite renewal CAS is unavailable")
 	}
-	if !a.permitsCompositeSubject(prov, profile, newKey.Profile()) {
+	if !a.currentSigningPath() || !a.permitsCompositeSubject(prov, profile, newKey.Profile()) {
 		return nil, prov, errs.Forbidden("composite provisioner has changed")
 	}
 	response, err := service.RenewCompositeCertificate(&casapi.RenewCompositeCertificateRequest{
@@ -148,7 +132,7 @@ func (a *Authority) renewComposite(
 		!bytes.Equal(issued.SubjectPublicKey().Bytes(), newKey.Bytes()) {
 		return nil, prov, errs.InternalServer("renewed composite certificate is invalid")
 	}
-	issuer, err := response.CertificateChain[0].Composite()
+	issuer, err := response.CertificateChain[0].CompositeIssuer()
 	if err != nil || len(a.intermediateX509Certs) == 0 ||
 		!bytes.Equal(issuer.RawDER(), a.intermediateX509Certs[0].Raw) ||
 		!bytes.Equal(issued.IssuerDER(), issuer.SubjectDER()) ||
@@ -156,19 +140,21 @@ func (a *Authority) renewComposite(
 		return nil, prov, errs.InternalServer("renewed composite issuer is invalid")
 	}
 	newMetadata, err := x509.ParseCertificate(issued.RawDER())
-	if err != nil || newMetadata.SerialNumber.Cmp(oldMetadata.SerialNumber) == 0 ||
-		!bytes.Equal(newMetadata.RawSubject, oldMetadata.RawSubject) ||
-		newMetadata.NotAfter.Sub(newMetadata.NotBefore) != oldMetadata.NotAfter.Sub(oldMetadata.NotBefore) ||
-		!reflect.DeepEqual(newMetadata.DNSNames, oldMetadata.DNSNames) ||
-		!reflect.DeepEqual(newMetadata.EmailAddresses, oldMetadata.EmailAddresses) ||
-		!reflect.DeepEqual(newMetadata.IPAddresses, oldMetadata.IPAddresses) ||
-		!reflect.DeepEqual(newMetadata.URIs, oldMetadata.URIs) ||
-		!sameRenewalExtensions(oldMetadata.Extensions, newMetadata.Extensions) {
+	if err != nil || !preservesRenewalIdentity(oldMetadata, newMetadata) {
 		return nil, prov, errs.InternalServer("renewed composite attributes changed")
 	}
 	chain := append([]casapi.X509Certificate{response.Certificate}, response.CertificateChain...)
 	if err := checkCompositeTransportChain(chain); err != nil {
 		return nil, prov, errs.InternalServerErr(err)
+	}
+	if requiresMixedStore(chain) {
+		if !a.matchesIssuerPath(response.CertificateChain) {
+			return nil, prov, errs.InternalServer("renewal issuer path changed")
+		}
+		if err := a.storeMixedChain(prov, chain); err != nil {
+			return nil, prov, errs.InternalServerErr(err)
+		}
+		return chain, prov, nil
 	}
 	parsed := make([]*composite.Certificate, 0, len(chain))
 	for _, item := range chain {

@@ -1,7 +1,6 @@
 package authority
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"math/big"
@@ -76,7 +75,13 @@ func (a *Authority) MaxCompositeLifecycleBytes() int64 {
 // Authorization options must come from the active provisioner. A replacement
 // keeps its ID, so matching the ID or checking the former policy is insufficient.
 func (a *Authority) permitsCompositeSubject(prov provisioner.Interface, issuer, subject composite.Profile) bool {
-	if a == nil || !provisioner.AllowsCompositeSubject(prov, issuer, subject) {
+	issuerName, _ := issuer.Name()
+	subjectName, _ := subject.Name()
+	return a.permitsSignatureSubject(prov, issuerName, subjectName)
+}
+
+func (a *Authority) permitsSignatureSubject(prov provisioner.Interface, issuer, subject string) bool {
+	if a == nil || !provisioner.AllowsSignatureSubject(prov, issuer, subject) {
 		return false
 	}
 	if jwk, ok := prov.(*provisioner.JWK); ok && jwk.Key == nil {
@@ -108,29 +113,21 @@ func (a *Authority) signCompositeWithPrepared(
 	prepared *preauthorizedCompositeSign,
 	extraOpts ...provisioner.SignOption,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
-	if a == nil || a.config == nil || a.config.AuthorityConfig == nil ||
-		!capability.IsComposite(a.config.AuthorityConfig.X509Profile) {
-		return nil, nil, &capability.Error{
-			Code: capability.NotIntegratedCode, Reason: capability.CompositeIssuerReason,
-		}
+	if a == nil || a.config == nil || a.config.AuthorityConfig == nil || a.mtcRole || a.config.RAOperations != nil {
+		return nil, nil, errs.Forbidden("composite signing is unavailable")
 	}
 	if a.retiredIssuer != nil {
 		return nil, nil, errs.Forbidden("issuer retired")
 	}
-	profile, err := composite.ProfileFromName(a.config.AuthorityConfig.X509Profile)
+	issuerName, compositeIssuer := a.CompositeX509Profile()
+	projectedCSR, err := request.SignatureProjection()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errs.BadRequest("invalid signed request")
 	}
-	csr, err := request.Composite()
-	if err != nil || !csr.Profile().Available() {
-		return nil, nil, errs.BadRequest("invalid composite certificate request")
+	subjectName, err := provisioner.SignatureSubjectName(projectedCSR.PublicKey)
+	if err != nil || !compositeIssuer && !capability.IsComposite(subjectName) {
+		return nil, nil, errs.BadRequest("invalid subject for composite issuance")
 	}
-	projectedCSR, err := csr.Metadata()
-	if err != nil {
-		return nil, nil, errs.BadRequest("invalid composite certificate request metadata")
-	}
-	projectedCSR.PublicKey = csr.SubjectPublicKey()
-	projectedCSR.PublicKeyAlgorithm = x509.UnknownPublicKeyAlgorithm
 	signOpts.Backdate = a.config.AuthorityConfig.Backdate.Duration
 
 	var (
@@ -145,6 +142,9 @@ func (a *Authority) signCompositeWithPrepared(
 	for _, option := range extraOpts {
 		switch selected := option.(type) {
 		case provisioner.Interface:
+			if prov != nil {
+				return nil, nil, errs.Forbidden("ambiguous signing provisioner")
+			}
 			if err := a.validateIssuanceProvisionerProfile(a.config.AuthorityConfig.X509Profile, selected); err != nil {
 				return nil, nil, errs.ForbiddenErr(err, "X.509 profile is not available for this provisioner")
 			}
@@ -172,13 +172,13 @@ func (a *Authority) signCompositeWithPrepared(
 	if err := a.validateIssuanceProvisionerProfile(a.config.AuthorityConfig.X509Profile, prov); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "X.509 profile is not available for this provisioner")
 	}
-	if !a.permitsCompositeSubject(prov, profile, csr.Profile()) {
-		return nil, prov, errs.Forbidden("composite subject profile is not authorized")
+	if !a.permitsSignatureSubject(prov, issuerName, subjectName) {
+		return nil, prov, errs.Forbidden("signature subject profile is not authorized")
 	}
 	if err := a.callEnrichingWebhooksX509(ctx, prov, webhookCtl, attData, projectedCSR); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "error enriching composite certificate")
 	}
-	model, err := x509util.NewCertificateFromCompositeRequest(csr, certificateOptions...)
+	model, err := signatureModel(request, certificateOptions...)
 	if err != nil {
 		return nil, prov, errs.BadRequestErr(err, "error applying composite certificate template")
 	}
@@ -233,12 +233,12 @@ func (a *Authority) signCompositeWithPrepared(
 	}
 	// An authorizing webhook may have run while the operator replaced the
 	// provisioner. Re-check before handing the request to the signer.
-	if !a.permitsCompositeSubject(prov, profile, csr.Profile()) {
-		return nil, prov, errs.Forbidden("composite provisioner has changed")
+	if !a.currentSigningPath() || !a.permitsSignatureSubject(prov, issuerName, subjectName) {
+		return nil, prov, errs.Forbidden("signing path or provisioner is no longer authorized")
 	}
 	lifetime := leaf.NotAfter.Sub(leaf.NotBefore.Add(signOpts.Backdate))
 	signRequest := &casapi.CreateCompositeCertificateRequest{
-		Template: leaf, CSR: request, Lifetime: lifetime, Backdate: signOpts.Backdate,
+		Template: leaf, CSR: request, Lifetime: lifetime, Backdate: signOpts.Backdate, Limits: issuerDERLimits,
 	}
 	var response *casapi.CreateCompositeCertificateResponse
 	if prepared != nil {
@@ -265,19 +265,8 @@ func (a *Authority) signCompositeWithPrepared(
 	if response == nil || len(response.CertificateChain) == 0 {
 		return nil, prov, errs.InternalServer("composite CA response is incomplete")
 	}
-	issued, err := response.Certificate.Composite()
-	if err != nil || issued.Profile() != profile || issued.SubjectPublicKey().Profile() != csr.Profile() ||
-		!bytes.Equal(issued.SubjectPublicKey().Bytes(), csr.SubjectPublicKey().Bytes()) {
-		return nil, prov, errs.InternalServer("signed composite certificate is invalid")
-	}
-	issuer, err := response.CertificateChain[0].Composite()
-	if err != nil || !bytes.Equal(issued.IssuerDER(), issuer.SubjectDER()) ||
-		issued.VerifySignature(issuer.SubjectPublicKey()) != nil {
-		return nil, prov, errs.InternalServer("signed composite certificate issuer is invalid")
-	}
-	if len(a.intermediateX509Certs) == 0 ||
-		!bytes.Equal(issuer.RawDER(), a.intermediateX509Certs[0].Raw) {
-		return nil, prov, errs.InternalServer("signed composite certificate issuer changed")
+	if err := a.checkSignatureResult(request, response.Certificate, response.CertificateChain); err != nil {
+		return nil, prov, errs.InternalServerErr(err, errs.WithMessage("invalid signed certificate or issuer"))
 	}
 	chain := append([]casapi.X509Certificate{response.Certificate}, response.CertificateChain...)
 	if err := checkCompositeTransportChain(chain); err != nil {
@@ -299,6 +288,15 @@ func (a *Authority) signCompositeWithPrepared(
 		defer cancel()
 		if err := prepared.afterSign(resultContext, der, data); err != nil {
 			return nil, prov, err
+		}
+		return chain, prov, nil
+	}
+	if requiresMixedStore(chain) {
+		if prov != nil {
+			prov = wrapProvisioner(prov, attData)
+		}
+		if err := a.storeMixedChain(prov, chain); err != nil {
+			return nil, prov, errs.InternalServerErr(err)
 		}
 		return chain, prov, nil
 	}

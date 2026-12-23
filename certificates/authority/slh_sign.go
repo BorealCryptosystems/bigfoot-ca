@@ -134,6 +134,9 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 	for _, option := range extraOpts {
 		switch selected := option.(type) {
 		case provisioner.Interface:
+			if prov != nil {
+				return nil, nil, errs.Forbidden("multiple signing provisioners")
+			}
 			if err := a.validateIssuanceProvisionerProfile(
 				a.config.AuthorityConfig.X509Profile, selected); err != nil {
 				return nil, nil, errs.ForbiddenErr(err,
@@ -165,6 +168,9 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 		a.config.AuthorityConfig.X509Profile, prov); err != nil {
 		return nil, prov, errs.ForbiddenErr(err,
 			"X.509 profile is not available for this provisioner")
+	}
+	if err := a.authorizeSignatureSubject(name, projectedCSR.PublicKey, prov); err != nil {
+		return nil, prov, errs.ForbiddenErr(err, "certificate subject profile is not authorized")
 	}
 	if err := a.callEnrichingWebhooksX509(ctx, prov, webhookCtl,
 		attData, projectedCSR); err != nil {
@@ -231,6 +237,9 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 		model, leaf, attData); err != nil {
 		return nil, prov, errs.ForbiddenErr(err,
 			"error authorizing SLH certificate")
+	}
+	if !matchesSignedSubjectKey(leaf.PublicKey, projectedCSR.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(name, leaf.PublicKey, prov) != nil {
+		return nil, prov, errs.Forbidden("SLH certificate template changed the subject key")
 	}
 	service, ok := a.x509CAService.(casapi.SLHCertificateAuthorityService)
 	if !ok {
@@ -368,7 +377,7 @@ func verifyIssuedSLHPathDER(a *Authority, chain [][]byte,
 		}
 		if slhIssuer {
 			options.Purpose = x509.ExtKeyUsageAny
-			if _, err := composite.VerifySLHChainForRenewalWithoutRevocation(
+			if _, err := composite.VerifyMixedChainForRenewalWithoutRevocation(
 				root.Raw, path, options); err == nil {
 				return true
 			}
@@ -380,7 +389,7 @@ func verifyIssuedSLHPathDER(a *Authority, chain [][]byte,
 			x509.ExtKeyUsageTimeStamping, x509.ExtKeyUsageOCSPSigning,
 		} {
 			options.Purpose = purpose
-			if _, err := composite.VerifySLHChainWithoutRevocation(root.Raw,
+			if _, err := composite.VerifyMixedChainWithoutRevocation(root.Raw,
 				path, options); err == nil {
 				return true
 			}
@@ -392,15 +401,7 @@ func verifyIssuedSLHPathDER(a *Authority, chain [][]byte,
 func projectSLHChain(chain []casapi.X509Certificate) ([]*x509.Certificate, error) {
 	result := make([]*x509.Certificate, 0, len(chain))
 	for _, item := range chain {
-		if slh, err := item.SLH(); err == nil {
-			metadata, err := slh.Metadata()
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, metadata)
-			continue
-		}
-		metadata, err := item.Classic()
+		metadata, err := composite.ParseMixedCertificate(item.RawDER(), issuerDERLimits)
 		if err != nil {
 			return nil, err
 		}

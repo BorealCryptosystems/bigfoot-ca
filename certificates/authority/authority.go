@@ -70,6 +70,7 @@ type Authority struct {
 	rootX509CertPool      *x509.CertPool
 	federatedX509Certs    []*x509.Certificate
 	intermediateX509Certs []*x509.Certificate
+	compositeParent       bool
 	certificates          *sync.Map
 	x509Enforcers         []provisioner.CertificateEnforcer
 
@@ -476,6 +477,10 @@ func (a *Authority) init() (err error) {
 				if len(options.CertificateChain) == 0 || options.CertificateChain[0] == nil {
 					return errors.New("issuer certificate is absent")
 				}
+				if err := validateConfiguredParentSignatures(options.CertificateChain, a.config.Root, a.config.AuthorityConfig.X509Profile); err != nil {
+					return err
+				}
+				a.compositeParent = hasCompositeSignature(options.CertificateChain)
 				options.Signer, err = a.loadIssuerSigner(options.CertificateChain[0])
 				if err != nil {
 					return err

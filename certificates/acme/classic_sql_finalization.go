@@ -4,6 +4,7 @@
 package acme
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 
@@ -39,8 +40,15 @@ func (csr ClassicX509CSR) RawDER() []byte {
 	return csr.DER
 }
 
+// ClassicMixedCSR requires exactly one composite role. The signed request
+// pins the subject and the intent separately pins the issuer DER.
+type ClassicMixedCSR struct{ DER []byte }
+
+func (ClassicMixedCSR) classicSQLCSR()     {}
+func (csr ClassicMixedCSR) RawDER() []byte { return bytes.Clone(csr.DER) }
+
 // ClassicCompositeCSR binds a verified two-signature composite CSR and its
-// immutable issuer profile to a SQL finalization intent.
+// immutable subject profile to a SQL finalization intent.
 type ClassicCompositeCSR struct {
 	DER     []byte
 	Profile composite.Profile

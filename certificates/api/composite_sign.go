@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -32,28 +34,60 @@ func signCompositeIfSelected(w http.ResponseWriter, r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	name, selected := signer.CompositeX509Profile()
-	if !selected {
-		return false
-	}
-	profile, err := composite.ProfileFromName(name)
-	if err != nil {
-		render.Error(w, r, errs.BadRequest("invalid composite X.509 profile"))
+	_, selected := signer.CompositeX509Profile()
+	limit := signer.MaxCompositeRequestBytes()
+	if limit <= 0 {
+		render.Error(w, r, errs.BadRequest("invalid composite request limit"))
 		return true
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, signer.MaxCompositeRequestBytes())
 	var body SignRequest
-	if err := readSignRequest(r.Body, &body, &body.CsrPEM); err != nil {
-		render.Error(w, r, errs.BadRequestErr(err, "error reading composite sign request"))
+	var encoded string
+	var input io.Reader = http.MaxBytesReader(w, r.Body, limit)
+	if !selected {
+		// Preserve the body for the native and SLH handlers, including their own limits.
+		original := r.Body
+		prefix, err := io.ReadAll(io.LimitReader(original, limit+1))
+		if err != nil {
+			render.Error(w, r, errs.BadRequest("cannot read sign request"))
+			return true
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(prefix), original), original}
+		if int64(len(prefix)) > limit {
+			return false
+		}
+		input = bytes.NewReader(prefix)
+	}
+	if err := readSignRequest(input, &body, &encoded); err != nil {
+		if !selected {
+			return false
+		}
+		render.Error(w, r, errs.BadRequest("invalid signing request"))
 		return true
 	}
-	if body.CsrPEM.CertificateRequest == nil || body.OTT == "" {
-		render.Error(w, r, errs.BadRequest("missing composite csr or ott"))
+	block, rest := pem.Decode([]byte(encoded))
+	if block == nil || block.Type != "CERTIFICATE REQUEST" || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 || !bytes.HasPrefix(bytes.TrimSpace([]byte(encoded)), []byte("-----BEGIN CERTIFICATE REQUEST-----")) {
+		if !selected {
+			return false
+		}
+		render.Error(w, r, errs.BadRequest("invalid csr PEM"))
 		return true
 	}
-	request, err := parseCompositeSignCSR(body.CsrPEM.Raw, profile)
-	if err != nil {
-		render.Error(w, r, errs.BadRequest("invalid composite csr"))
+	limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}
+	var request casapi.X509Request
+	var err error
+	if selected {
+		request, err = casapi.ParseSignatureRequest(block.Bytes, limits)
+	} else {
+		if !casapi.HasCompositeRequestKey(block.Bytes) {
+			return false
+		}
+		request, err = casapi.ParseCompositeSubjectRequest(block.Bytes, limits)
+	}
+	if err != nil || body.OTT == "" {
+		render.Error(w, r, errs.BadRequest("invalid csr or missing ott"))
 		return true
 	}
 	logOtt(w, body.OTT)
@@ -105,12 +139,14 @@ func writeCompositeSignResponse(w http.ResponseWriter, r *http.Request, a Author
 		}
 		projections = append(projections, certificate)
 	}
-	issued, err := chain[0].Composite()
-	if err != nil {
-		render.Error(w, r, errs.InternalServerErr(err))
+	if issued, err := chain[0].Composite(); err == nil {
+		projections[0].PublicKey = issued.SubjectPublicKey()
+	} else if mixed, err := chain[0].Mixed(); err == nil {
+		projections[0] = mixed
+	} else {
+		render.Error(w, r, errs.InternalServer("invalid signed result"))
 		return
 	}
-	projections[0].PublicKey = issued.SubjectPublicKey()
 	encoded := certChainToPEM(projections)
 	var issuer Certificate
 	if len(encoded) > 1 {

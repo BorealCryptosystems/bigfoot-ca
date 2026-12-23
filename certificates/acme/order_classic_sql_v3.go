@@ -4,6 +4,7 @@
 package acme
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -38,29 +39,42 @@ func newClassicSQLSerial() (string, error) {
 // incompatible requests before that transition so the client can retry.
 func classicCSRForReservation(prepared *authority.PreparedPreauthorizedSign,
 	csr *x509.CertificateRequest, request casapi.X509Request,
-	compositeAuth CompositeCertificateAuthority,
+	compositeAuth CompositeCertificateAuthority, signOps ...provisioner.SignOption,
 ) (ClassicSQLCSR, error) {
 	if compositeAuth == nil {
-		if err := prepared.ValidateCSRProfile(csr); err != nil {
+		if err := prepared.ValidateSignedSubject(csr, signOps...); err != nil {
 			var profileErr *capability.Error
 			if errors.As(err, &profileErr) && profileErr.Code == capability.InvalidProfileCode {
 				return nil, NewDetailedError(ErrorBadCSRType,
-					"certificate request does not match the issuer's X.509 profile")
+					"certificate request does not match the authorized X.509 subject profiles")
 			}
 			return nil, err
 		}
 		return ClassicX509CSR{DER: csr.Raw}, nil
 	}
-	profileName, enabled := compositeAuth.CompositeX509Profile()
-	profile, err := composite.ProfileFromName(profileName)
-	subject, subjectErr := request.Composite()
-	if !enabled || err != nil || !profile.Available() || subjectErr != nil {
-		return nil, NewError(ErrorBadCSRType, "composite request profile is unavailable")
+	issuer, active := compositeAuth.CompositeX509Profile()
+	projection, err := request.SignatureProjection()
+	if err != nil || csr == nil || !bytes.Equal(csr.Raw, request.RawDER()) {
+		return nil, NewError(ErrorBadCSRType, "invalid signed request")
 	}
-	return ClassicCompositeCSR{
-		DER:     request.RawDER(),
-		Profile: subject.Profile(),
-	}, nil
+	subject, isPair := projection.PublicKey.(*composite.PublicKey)
+	name, err := provisioner.SignatureSubjectName(projection.PublicKey)
+	var prov provisioner.Interface
+	for _, opt := range signOps {
+		if current, ok := opt.(provisioner.Interface); ok {
+			if prov != nil {
+				return nil, NewError(ErrorBadCSRType, "ambiguous authorization")
+			}
+			prov = current
+		}
+	}
+	if err != nil || !provisioner.AllowsSignatureSubject(prov, issuer, name) || !isPair && !active {
+		return nil, NewError(ErrorBadCSRType, "subject profile is unavailable")
+	}
+	if active && isPair {
+		return ClassicCompositeCSR{DER: request.RawDER(), Profile: subject.Profile()}, nil
+	}
+	return ClassicMixedCSR{DER: request.RawDER()}, nil
 }
 
 // finalizeClassicSQLV3 owns the full one-use SQL path. A request retry can
@@ -93,7 +107,7 @@ func (o *Order) finalizeClassicSQLV3(ctx context.Context, database DB,
 	if err != nil {
 		return true, err
 	}
-	signedCSR, err := classicCSRForReservation(prepared, csr, request, compositeAuth)
+	signedCSR, err := classicCSRForReservation(prepared, csr, request, compositeAuth, signOps...)
 	if err != nil {
 		return true, err
 	}

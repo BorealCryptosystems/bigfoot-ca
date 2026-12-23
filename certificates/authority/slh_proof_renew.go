@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
@@ -50,8 +51,7 @@ func (a *Authority) RenewSLHWithProofV1(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	chain, issuedBy, err := a.renewSLH(ctx, authorized.certificate,
-		nil, authorized.issuerDER)
+	chain, issuedBy, err := a.renewProofSubject(ctx, authorized, nil)
 	var projected []*x509.Certificate
 	if err == nil {
 		projected, err = projectSLHChain(chain)
@@ -127,7 +127,8 @@ func (a *Authority) authorizeSLHProofV1(ctx context.Context,
 		return authorizedSLHProofV1{}, errs.Unauthorized("SLH renewal certificate does not match proof")
 	}
 	name, selected := a.slhCycleIssuerProfile()
-	if !selected {
+	_, mixedIssuer := a.CompositeX509Profile()
+	if mixedIssuer != composite.HasRFC10073CertificateSignature(leafDER) || !selected && !mixedIssuer {
 		return authorizedSLHProofV1{}, errs.BadRequest("SLH renewal issuer is unavailable")
 	}
 	roots := make([][]byte, 0, len(a.rootX509Certs))
@@ -158,17 +159,18 @@ func (a *Authority) authorizeSLHProofV1(ctx context.Context,
 	if err != nil || verified.leaf == nil {
 		return authorizedSLHProofV1{}, errs.Unauthorized("invalid SLH renewal certificate chain")
 	}
-	old, err := casapi.ParseSLHCertificate(leafDER, issuerDERLimits)
-	if err != nil {
-		return authorizedSLHProofV1{}, errs.Unauthorized("invalid SLH renewal certificate")
+	var old casapi.X509Certificate
+	if mixedIssuer {
+		old, err = casapi.ParseMixedCertificate(leafDER, issuerDERLimits)
+	} else {
+		old, err = casapi.ParseSLHCertificate(leafDER, issuerDERLimits)
 	}
-	parsed, err := old.SLH()
 	if err != nil {
-		return authorizedSLHProofV1{}, errs.Unauthorized("invalid SLH renewal certificate")
+		return authorizedSLHProofV1{}, errs.Unauthorized("invalid proof certificate")
 	}
-	public, err := parsed.SubjectPublicKey()
+	public, err := slhProofV1LeafPublicKey(leafDER, policy)
 	if err != nil {
-		return authorizedSLHProofV1{}, errs.Unauthorized("invalid SLH renewal subject key")
+		return authorizedSLHProofV1{}, errs.Unauthorized("invalid renewal subject key")
 	}
 	payload, err := jose.VerifySLHProofV1(input.Proof, leafDER,
 		public, policy.JWSBytes, policy.HeaderBytes)
@@ -218,4 +220,14 @@ func (a *Authority) authorizeSLHProofV1(ctx context.Context,
 		certificate: old,
 		issuerDER:   verified.issuerDER,
 	}, nil
+}
+
+// A mixed leaf uses its own JWS algorithm, never the issuer's composite
+// private keys. Selection occurs only after path, proof and replay checks.
+func (a *Authority) renewProofSubject(ctx context.Context, verified authorizedSLHProofV1,
+	replacement *casapi.X509Request) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	if composite.HasRFC10073CertificateSignature(verified.certificate.RawDER()) {
+		return a.renewMixedSignature(ctx, verified.certificate, replacement)
+	}
+	return a.renewSLH(ctx, verified.certificate, replacement, verified.issuerDER)
 }

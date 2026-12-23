@@ -86,7 +86,20 @@ func ParseCompositeX5cInsecureWithLimit(
 	claims any,
 	maxTokenBytes int64,
 ) (*composite.Certificate, error) {
-	if !profile.Available() || claims == nil || len(rootsDER) == 0 ||
+	if !profile.Available() {
+		return nil, errors.New("composite issuer profile unavailable")
+	}
+	return parseSubjectProof(token, profile, rootsDER, options, claims, maxTokenBytes)
+}
+
+// ParseMixedSubjectProof requires a composite subject issued by a non-composite
+// CA. The caller must bind that issuer to its configured signing identity.
+func ParseMixedSubjectProof(token string, rootsDER [][]byte, options composite.ChainOptions, claims any, maxTokenBytes int64) (*composite.Certificate, error) {
+	return parseSubjectProof(token, 0, rootsDER, options, claims, maxTokenBytes)
+}
+
+func parseSubjectProof(token string, profile composite.Profile, rootsDER [][]byte, options composite.ChainOptions, claims any, maxTokenBytes int64) (*composite.Certificate, error) {
+	if claims == nil || len(rootsDER) == 0 ||
 		options.DERLimits.MaxBytes <= 0 || options.MaxCertificates < 2 ||
 		maxTokenBytes <= 0 {
 		return nil, errors.New("composite renewal token is invalid")
@@ -134,7 +147,7 @@ func ParseCompositeX5cInsecureWithLimit(
 	if err := composite.CheckTransportChain(chain); err != nil {
 		return nil, errors.New("composite renewal token chain exceeds the transport limit")
 	}
-	leaf, err := composite.ParseCertificate(chain[0], options.DERLimits)
+	leaf, err := composite.ParseCompositeSubject(chain[0], options.DERLimits)
 	if err != nil || leaf.Profile() != profile {
 		return nil, errors.New("composite renewal token leaf profile is invalid")
 	}
@@ -160,7 +173,7 @@ func ParseCompositeX5cInsecureWithLimit(
 		for left, right := 0, len(path)-1; left < right; left, right = left+1, right-1 {
 			path[left], path[right] = path[right], path[left]
 		}
-		if _, err := composite.VerifyChainWithoutRevocation(root, path, options); err == nil {
+		if _, err := composite.VerifyMixedChainWithoutRevocation(root, path, options); err == nil {
 			verified = true
 			break
 		}

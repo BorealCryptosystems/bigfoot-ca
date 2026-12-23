@@ -117,6 +117,20 @@ func ValidateClassicSQLRecoveredResult(result ClassicSQLRecoveredResult) error {
 				return errors.New("classic SQL recovery X.509 chain signature differs")
 			}
 		}
+	case ClassicMixedCSR:
+		limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}
+		if _, err := casapi.ParseMixedCertificate(leaf.Raw, limits); err != nil {
+			return errors.New("mixed recovery has incompatible roles")
+		}
+		request, err := classicSQLRequestedCSR(result)
+		if err != nil || len(request.RawSubjectPublicKeyInfo) == 0 || !bytes.Equal(request.RawSubjectPublicKeyInfo, leaf.RawSubjectPublicKeyInfo) {
+			return errors.New("mixed recovery subject differs")
+		}
+		for i := 0; i+1 < len(result.ChainDER); i++ {
+			if err := composite.CheckMixedIssuer(result.ChainDER[i], result.ChainDER[i+1], limits); err != nil {
+				return errors.New("mixed recovery issuer mismatch")
+			}
+		}
 	case ClassicCompositeCSR:
 		limits := composite.DERLimits{
 			MaxBytes:    composite.MaxTransportChainDERBytes,
@@ -137,13 +151,11 @@ func ValidateClassicSQLRecoveredResult(result ClassicSQLRecoveredResult) error {
 			metadata.RawSubjectPublicKeyInfo) {
 			return errors.New("classic SQL recovery composite SPKI differs")
 		}
-		for index := 0; index+1 < len(result.ChainDER); index++ {
-			child, childErr := composite.ParseCertificate(
-				result.ChainDER[index], limits)
-			issuer, issuerErr := composite.ParseCertificate(
-				result.ChainDER[index+1], limits)
-			if childErr != nil || issuerErr != nil ||
-				child.VerifySignature(issuer.SubjectPublicKey()) != nil {
+		if _, err := composite.ParseCertificate(leaf.Raw, limits); err != nil {
+			return errors.New("invalid composite recovery leaf")
+		}
+		for i := 0; i+1 < len(result.ChainDER); i++ {
+			if err := composite.CheckMixedIssuer(result.ChainDER[i], result.ChainDER[i+1], limits); err != nil {
 				return errors.New("classic SQL recovery composite chain signature differs")
 			}
 		}
