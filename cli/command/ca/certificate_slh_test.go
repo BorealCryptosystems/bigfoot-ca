@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/urfave/cli"
@@ -71,6 +72,7 @@ func TestValidateSLHSignResponse(t *testing.T) {
 	}
 	set := flag.NewFlagSet("slh-response", flag.ContinueOnError)
 	set.String("ca-root", "", "")
+	utils.ExpectedEKUFlag().Apply(set)
 	if err := set.Parse([]string{"--ca-root=" + rootPath}); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +83,12 @@ func TestValidateSLHSignResponse(t *testing.T) {
 		CertChainPEM: []api.Certificate{
 			{Certificate: leaf}, {Certificate: root},
 		},
+	}
+	if err := validateSLHSignResponse(ctx, subjectKey.PublicKey(), response); err == nil {
+		t.Fatal("accepted a client-only certificate without a client context")
+	}
+	if err := ctx.Set("expected-eku", "clientAuth"); err != nil {
+		t.Fatal(err)
 	}
 	if err := validateSLHSignResponse(ctx, subjectKey.PublicKey(), response); err != nil {
 		t.Fatalf("valid response refused: %v", err)

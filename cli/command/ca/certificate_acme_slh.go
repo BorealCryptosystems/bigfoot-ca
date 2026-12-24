@@ -13,11 +13,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/urfave/cli"
@@ -58,11 +56,10 @@ func issueACMESLHCertificate(ctx *cli.Context, provisioner string) error {
 	if err != nil {
 		return err
 	}
-	rootPath := ctx.String("ca-root")
-	if rootPath == "" {
-		rootPath = pki.GetRootCAPath()
+	if !x509.NewCertPool().AppendCertsFromPEM(serviceRoots) {
+		return errors.New("invalid ACME HTTPS root bundle")
 	}
-	root, err := readSLHRootCertificate(rootPath, maxBytes)
+	root, err := signingAnchor(ctx, maxBytes, utils.SLHDERLimits(maxBytes), time.Now())
 	if err != nil {
 		return err
 	}
@@ -96,7 +93,7 @@ func issueACMESLHCertificate(ctx *cli.Context, provisioner string) error {
 	if err != nil {
 		return err
 	}
-	if err := verifySLHACMEPath(root, chain, utils.SLHDERLimits(maxBytes)); err != nil {
+	if err := validateACMEPath(ctx, root, chain, utils.SLHDERLimits(maxBytes)); err != nil {
 		return err
 	}
 	var bundle bytes.Buffer
@@ -105,39 +102,10 @@ func issueACMESLHCertificate(ctx *cli.Context, provisioner string) error {
 			return err
 		}
 	}
-	if err := writeSLHACMEOutput(certPath, bundle.Bytes()); err != nil {
-		return fmt.Errorf("SLH key saved but certificate output failed: %w", err)
+	if err := installIssuedCertificate(certPath, bundle.Bytes()); err != nil {
+		return err
 	}
 	ui.PrintSelected("Certificate", certPath)
-	return nil
-}
-
-func verifySLHACMEPath(root []byte, chain [][]byte, limits composite.DERLimits) error {
-	if len(chain) == 0 || len(chain) > maxCompositeCLIChainCertificates {
-		return errors.New("invalid SLH ACME chain length")
-	}
-	path := make([][]byte, 0, len(chain))
-	for i := len(chain) - 1; i >= 0; i-- {
-		if i == len(chain)-1 && bytes.Equal(chain[i], root) {
-			continue
-		}
-		path = append(path, chain[i])
-	}
-	opts := composite.ChainOptions{
-		Time:            time.Now(),
-		Purpose:         x509.ExtKeyUsageServerAuth,
-		DERLimits:       limits,
-		MaxCertificates: len(path) + 1,
-		MaxCRLs:         1,
-		MaxPolicyWork:   10000,
-		MaxNameWork:     10000,
-	}
-	if composite.ValidateMixedTrustAnchor(root, opts.Time, limits) != nil {
-		return errors.New("invalid ACME signing anchor")
-	}
-	if _, err := composite.VerifyMixedChainWithoutRevocation(root, path, opts); err != nil {
-		return errors.New("invalid SLH ACME server certificate path")
-	}
 	return nil
 }
 

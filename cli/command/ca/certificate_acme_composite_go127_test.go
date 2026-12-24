@@ -57,6 +57,14 @@ func TestACMECompositeSubjectUnderEd25519CLI(t *testing.T) {
 }
 
 func exerciseCompositeCLI(t *testing.T, classic bool) {
+	exerciseCLIWithOptions(t, classic, nil, nil, nil)
+}
+
+func exerciseCLIWithOptions(t *testing.T, classic bool,
+	configure func(*config.Config),
+	runAdditional func(*config.Config, func(string, ...string) error, string, string, *atomic.Int32),
+	retirement func(*config.Config, []byte, string, string, string),
+) {
 	dir := t.TempDir()
 	password := []byte(rand.Text())
 	defer clear(password)
@@ -173,6 +181,13 @@ func exerciseCompositeCLI(t *testing.T, classic bool) {
 			policy.AllowedProfiles = append(policy.AllowedProfiles, "Ed25519", "SLH-DSA-SHA2-128f")
 		}
 	}
+	if retirement != nil {
+		retirement(cfg, password, dir, issuerPath, subjectName)
+		return
+	}
+	if configure != nil {
+		configure(cfg)
+	}
 	invoke := runCompositeCLI(t, buildCompositeCLI(t, dir), dir)
 	monitor := newHybridObserver(t, "X25519MLKEM768", nil)
 	var truncateOrder atomic.Bool
@@ -202,6 +217,10 @@ func exerciseCompositeCLI(t *testing.T, classic bool) {
 			"--acme-account-file=" + accountPath, "--acme-account-password-file=" + accountPass,
 			"--root=" + servicePath, "--ca-root=" + issuerPath, "--webroot=" + webroot,
 		}, args...)...)
+	}
+	if runAdditional != nil {
+		runAdditional(cfg, run, dir, issuerPath, &observedOrders)
+		return
 	}
 	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	if err := run("certificate", "--password-file="+write("pass", password), "--kty="+subjectName,

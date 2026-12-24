@@ -9,6 +9,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
+	"slices"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"github.com/urfave/cli"
 )
 
 // RFC 5280 id-ce (2.5.29) extension numbers.
@@ -47,10 +51,23 @@ func compositeExtension(extensions []pkix.Extension, number int) ([]byte, bool) 
 	return result, true
 }
 
-// For native issuance, an explicit usage request must be preserved. Without
-// a requested EKU the standard TLS template may authorize server or client
-// authentication only. The path validator separately checks each purpose.
-func validateCompositeCSRIdentity(request *x509.CertificateRequest, issued *x509.Certificate) error {
+// Explicit signed usage extensions are immutable. Without an EKU extension
+// allow the standard TLS pair or the precise non-TLS purposes requested.
+func sameRequestedUsages(request *x509.CertificateRequest, issued *x509.Certificate) bool {
+	for _, number := range []int{compositeKeyUsage, compositeEKU} {
+		expected, ok := compositeExtension(request.Extensions, number)
+		if !ok || expected != nil && !sameCompositeExtension(request.Extensions, issued.Extensions, number) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateRequestedIdentity(ctx *cli.Context, request *x509.CertificateRequest, issued *x509.Certificate) error {
+	expected, err := utils.ExpectedEKUs(ctx)
+	if err != nil {
+		return err
+	}
 	if request == nil || !sameCompositeSubject(request.RawSubject, request.Extensions, issued) {
 		return errors.New("composite certificate subject or SAN differs from signed request")
 	}
@@ -58,16 +75,13 @@ func validateCompositeCSRIdentity(request *x509.CertificateRequest, issued *x509
 		len(issued.ExtKeyUsage) == 0 || len(issued.UnknownExtKeyUsage) != 0 {
 		return errors.New("composite certificate has unexpected signing usages")
 	}
-	for _, number := range []int{compositeKeyUsage, compositeEKU} {
-		expected, ok := compositeExtension(request.Extensions, number)
-		if !ok || expected != nil && !sameCompositeExtension(request.Extensions, issued.Extensions, number) {
-			return errors.New("composite certificate usage differs from signed request")
-		}
-		if number == compositeEKU && expected == nil {
-			for _, purpose := range issued.ExtKeyUsage {
-				if purpose != x509.ExtKeyUsageServerAuth && purpose != x509.ExtKeyUsageClientAuth {
-					return errors.New("composite certificate has an unrequested purpose")
-				}
+	if !sameRequestedUsages(request, issued) {
+		return errors.New("certificate usage differs from signed request")
+	}
+	if ext, _ := compositeExtension(request.Extensions, compositeEKU); ext == nil {
+		for _, purpose := range issued.ExtKeyUsage {
+			if purpose != x509.ExtKeyUsageServerAuth && purpose != x509.ExtKeyUsageClientAuth && !slices.Contains(expected, purpose) {
+				return errors.New("certificate has an unrequested purpose")
 			}
 		}
 	}

@@ -360,6 +360,13 @@ func compositeRenew(ctx *cli.Context, certPath, keyPath string) error {
 		return err
 	}
 	defer clear(password)
+	previous, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		return err
+	}
+	if err := utils.PreserveExpectedEKUs(ctx, previous); err != nil {
+		return err
+	}
 	if err := validateCompositeSignResponse(ctx, profile, signer.PublicKey(),
 		compositeAPIResponse(chain)); err != nil {
 		return err

@@ -1,6 +1,9 @@
 package ca
 
 import (
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"time"
+
 	"path/filepath"
 	"strings"
 
@@ -169,6 +172,7 @@ $ bigfoot ca certificate foo.internal foo.crt foo.key \
 --acme https://acme-staging-v02.api.letsencrypt.org/directory --san bar.internal
 '''`,
 		Flags: []cli.Flag{
+			utils.ExpectedEKUFlag(),
 			cli.StringSliceFlag{
 				Name: "san",
 				Usage: `Add <dns|ip|email|uri> Subject Alternative Name(s) (SANs)
@@ -241,6 +245,9 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 }
 
 func certificateAction(ctx *cli.Context) error {
+	if _, err := utils.ExpectedEKUs(ctx); err != nil {
+		return err
+	}
 	if err := errs.MinMaxNumberOfArguments(ctx, 2, 3); err != nil {
 		return err
 	}
@@ -253,6 +260,9 @@ func certificateAction(ctx *cli.Context) error {
 	args := ctx.Args()
 	subject := args.Get(0)
 	crtFile, keyFile := args.Get(1), args.Get(2)
+	if _, kem := certificateKEMProfile(ctx.String("kty")); (kem || ctx.Bool("retrieve-order")) && ctx.IsSet("expected-eku") {
+		return errors.New("--expected-eku applies to signing certificates only")
+	}
 	if ctx.IsSet("kem-enrollment") {
 		if _, ok := certificateKEMProfile(ctx.String("kty")); !ok || ctx.Bool("retrieve-order") || ctx.String("kem-enrollment") != "acme-pop-01" {
 			return errors.New("only acme-pop-01 is available for a new KEM order")
@@ -372,6 +382,13 @@ func certificateAction(ctx *cli.Context) error {
 			return errors.New("signature subject key and certificate paths must differ")
 		}
 		if err := newSignatureOutput(crtFile); err != nil {
+			return err
+		}
+		maxBytes, err := utils.SLHMaxBytes(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := signingAnchor(ctx, maxBytes, utils.SLHDERLimits(maxBytes), time.Now()); err != nil {
 			return err
 		}
 		if err := protectNativeSubjectKey(ctx, keyFile, pk); err != nil {

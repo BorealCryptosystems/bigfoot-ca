@@ -140,6 +140,9 @@ func SignedACMEOrderFile(ctx *cli.Context) (string, error) {
 func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmeapi.NewOrderRequest,
 	csr *x509.CertificateRequest, serviceRoots []byte, maxBytes int64,
 ) ([][]byte, error) {
+	if err := utils.CheckCSRUsages(ctx, csr); err != nil {
+		return nil, err
+	}
 	encoded, err := json.Marshal(orderRequest)
 	if err != nil {
 		return nil, err
@@ -183,6 +186,13 @@ func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmea
 	chain, err := client.GetSignedCertificateChain(issued.CertificateURL, maxBytes)
 	if err != nil {
 		return nil, fmt.Errorf("ACME certificate unavailable, order file %q", ref)
+	}
+	if len(chain) == 0 {
+		return nil, errors.New("ACME certificate issued, empty chain, not installed. Retain the order file and do not resubmit")
+	}
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil || utils.CheckSigningLeaf(ctx, csr, leaf) != nil {
+		return nil, errors.New("ACME certificate issued, usage or key validation failed, not installed. Retain the order file and do not resubmit")
 	}
 	return chain, nil
 }

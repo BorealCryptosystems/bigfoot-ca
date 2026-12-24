@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -77,11 +78,16 @@ func validateMLDSAResponse(oldCertificate *x509.Certificate, roots *x509.CertPoo
 		}
 		intermediates.AddCert(certificate.Certificate)
 	}
-	if _, err := newCertificate.Verify(x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: intermediates,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	}); err != nil {
+	if oldCertificate.KeyUsage != newCertificate.KeyUsage || !sameCompositeExtension(oldCertificate.Extensions, newCertificate.Extensions, compositeEKU) {
+		return nil, fmt.Errorf("%s changed certificate usages", operation)
+	}
+	usages := oldCertificate.ExtKeyUsage
+	if len(usages) == 0 {
+		usages = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	}
+	if err := utils.VerifyNativeUsages(newCertificate, x509.VerifyOptions{
+		Roots: roots, Intermediates: intermediates,
+	}, usages); err != nil {
 		return nil, fmt.Errorf("verify %s certificate: %w", operation, err)
 	}
 	return newCertificate, nil

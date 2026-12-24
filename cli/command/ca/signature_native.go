@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	clientca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/token"
@@ -44,43 +45,19 @@ func verifiedNativeResponse(ctx *cli.Context, response *api.SignResponse, spki [
 		!bytes.Equal(chain[1], response.CaPEM.Raw) {
 		return nil, errors.New("inconsistent certificate response")
 	}
-	anchor := ctx.String("ca-root")
-	if anchor == "" {
-		anchor = pki.GetRootCAPath()
-	}
-	root, err := readSLHRootCertificate(anchor, maxBytes)
+	limits := utils.SLHDERLimits(maxBytes)
+	root, err := signingAnchor(ctx, maxBytes, limits, at)
 	if err != nil {
 		return nil, err
 	}
-	limits := utils.SLHDERLimits(maxBytes)
-	if err := composite.ValidateMixedTrustAnchor(root, at, limits); err != nil {
-		return nil, errors.New("invalid signing anchor")
+	leaf, err := verifySigningChain(ctx, root, chain, limits, at)
+	if err != nil {
+		return nil, err
 	}
-	path := make([][]byte, 0, len(chain))
-	for i := len(chain) - 1; i >= 0; i-- {
-		if i == len(chain)-1 && bytes.Equal(chain[i], root) {
-			continue
-		}
-		path = append(path, chain[i])
+	if !bytes.Equal(leaf.RawSubjectPublicKeyInfo, spki) {
+		return nil, errors.New("unexpected signing subject")
 	}
-	opts := composite.ChainOptions{Time: at, DERLimits: limits, MaxCertificates: len(path) + 1,
-		MaxCRLs: 1, MaxPolicyWork: 10000, MaxNameWork: 10000}
-	for _, purpose := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth,
-		x509.ExtKeyUsageCodeSigning, x509.ExtKeyUsageEmailProtection, x509.ExtKeyUsageTimeStamping,
-		x509.ExtKeyUsageOCSPSigning} {
-		opts.Purpose = purpose
-		verified, err := composite.VerifyMixedChainWithoutRevocation(root, path, opts)
-		if err != nil || len(verified) != len(path)+1 {
-			continue
-		}
-		leaf := verified[len(path)]
-		if leaf == nil || leaf.IsCA || !bytes.Equal(leaf.RawSubjectPublicKeyInfo, spki) ||
-			!bytes.Equal(leaf.Raw, chain[0]) {
-			return nil, errors.New("unexpected signing subject")
-		}
-		return leaf, nil
-	}
-	return nil, errors.New("signature certificate path does not match the signing anchor")
+	return leaf, nil
 }
 
 // The caller has verified the new path and SPKI. Compare the signed DER
@@ -170,13 +147,19 @@ func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott s
 	if err != nil {
 		return err
 	}
-	if !sameCompositeSubject(csr.RawSubject, csr.Extensions, leaf) {
+	if !sameCompositeSubject(csr.RawSubject, csr.Extensions, leaf) || utils.CheckSigningLeaf(ctx, csr.CertificateRequest, leaf) != nil {
 		return errors.New("certificate subject or SAN differs from the signed request")
 	}
-	return writeSLHACMEOutput(out, compositeBundle(resp.CertChainPEM))
+	return installIssuedCertificate(out, compositeBundle(resp.CertChainPEM))
 }
 
 func newSignatureOutput(path string) error {
+	if path == "" {
+		return errors.New("missing certificate output path")
+	}
+	if dir, err := os.Stat(filepath.Dir(path)); err != nil || !dir.IsDir() {
+		return errors.New("certificate output directory must already exist")
+	}
 	if _, err := os.Lstat(path); err == nil {
 		return os.ErrExist
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -206,6 +189,9 @@ func signSLHSubject(ctx *cli.Context, data []byte, maxBytes int64) (bool, error)
 		return true, err
 	}
 	csr.Raw = req.RawDER()
+	if err := utils.CheckCSRUsages(ctx, csr); err != nil {
+		return true, err
+	}
 	if hasSignedACMEFiles(ctx) || ctx.IsSet("acme") {
 		return true, issueProtectedNativeACME(ctx, csr)
 	}
@@ -241,6 +227,9 @@ func issueProtectedNativeACME(ctx *cli.Context, csr *x509.CertificateRequest) er
 	if err != nil {
 		return err
 	}
+	if !x509.NewCertPool().AppendCertsFromPEM(roots) {
+		return errors.New("invalid ACME HTTPS root bundle")
+	}
 	root, err := readSLHRootCertificate(ctx.String("ca-root"), maxBytes)
 	if err != nil {
 		return err
@@ -274,10 +263,10 @@ func issueProtectedNativeACME(ctx *cli.Context, csr *x509.CertificateRequest) er
 	if err != nil {
 		return err
 	}
-	if err := verifySLHACMEPath(root, chain, limits); err != nil {
+	if err := validateACMEPath(ctx, root, chain, limits); err != nil {
 		return err
 	}
-	if err := writeSLHACMEOutput(out, compositeBundle(compositeAPIChain(chain))); err != nil {
+	if err := installIssuedCertificate(out, compositeBundle(compositeAPIChain(chain))); err != nil {
 		return err
 	}
 	ui.PrintSelected("Certificate", out)

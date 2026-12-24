@@ -65,6 +65,9 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 		return err
 	}
 	limits := utils.SLHDERLimits(maxBytes)
+	if _, err := signingAnchor(ctx, maxBytes, limits, time.Now()); err != nil {
+		return err
+	}
 	tokenMode := ctx.String("kms") != ""
 	if tokenMode {
 		if err := pki.ValidatePKCS11KMSURI(ctx.String("kms")); err != nil {
@@ -223,7 +226,7 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if err != nil {
 		return err
 	}
-	if err := validateCompositeCSRIdentity(metadata, issued); err != nil {
+	if err := validateRequestedIdentity(ctx, metadata, issued); err != nil {
 		return err
 	}
 	var encoded []byte
@@ -232,7 +235,7 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 			Type: "CERTIFICATE", Bytes: certificate.Raw,
 		})...)
 	}
-	if err := writeSLHACMEOutput(certPath, encoded); err != nil {
+	if err := installIssuedCertificate(certPath, encoded); err != nil {
 		if tokenMode {
 			return errors.New("SLH certificate output failed; token key may remain")
 		}
@@ -286,127 +289,8 @@ func validateSLHResponseSPKIAt(ctx *cli.Context, expectedSPKI []byte,
 	if err != nil {
 		return err
 	}
-	limits := utils.SLHDERLimits(maxBytes)
-	if response == nil || len(response.CertChainPEM) < 2 ||
-		len(response.CertChainPEM) > maxCompositeCLIChainCertificates {
-		return errors.New("SLH CA response has an invalid chain length")
-	}
-	if response.ServerPEM.Certificate == nil || response.CaPEM.Certificate == nil {
-		return errors.New("missing certificate or issuer")
-	}
-	for _, cert := range response.CertChainPEM {
-		if cert.Certificate == nil || len(cert.Raw) == 0 {
-			return errors.New("missing chain entry")
-		}
-	}
-	leafDER := response.CertChainPEM[0].Raw
-	issuerDER := response.CertChainPEM[1].Raw
-	if !bytes.Equal(response.ServerPEM.Raw, leafDER) ||
-		!bytes.Equal(response.CaPEM.Raw, issuerDER) {
-		return errors.New("SLH CA response contains inconsistent certificate fields")
-	}
-	if composite.HasRFC10073CertificateSignature(leafDER) {
-		_, err := verifiedNativeResponse(ctx, response, expectedSPKI, maxBytes, at)
-		return err
-	}
-	leaf, slhErr := composite.ParseSLHCertificate(leafDER, limits)
-	var actualSPKI []byte
-	if slhErr == nil {
-		actualSPKI = leaf.SubjectPublicKeyInfoDER()
-	} else {
-		classic, parseErr := x509.ParseCertificate(leafDER)
-		if parseErr != nil || classic.PublicKey == nil ||
-			classic.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
-			return errors.New("SLH CA response has an invalid subject key")
-		}
-		actualSPKI = classic.RawSubjectPublicKeyInfo
-	}
-	if len(expectedSPKI) == 0 {
-		return errors.New("SLH CA response has an invalid subject key")
-	}
-	if !bytes.Equal(actualSPKI, expectedSPKI) {
-		return errors.New("SLH CA response subject key does not match the request")
-	}
-	rootPath := ctx.String("ca-root")
-	if rootPath == "" {
-		rootPath = pki.GetRootCAPath()
-	}
-	rootDER, err := readSLHRootCertificate(rootPath, maxBytes)
-	if err != nil {
-		return err
-	}
-	path := make([][]byte, 0, len(response.CertChainPEM))
-	for i := len(response.CertChainPEM) - 1; i >= 0; i-- {
-		der := response.CertChainPEM[i].Raw
-		if i == len(response.CertChainPEM)-1 && bytes.Equal(der, rootDER) {
-			continue
-		}
-		path = append(path, der)
-	}
-	var roots *x509.CertPool
-	var intermediates *x509.CertPool
-	var classicLeaf *x509.Certificate
-	if slhErr != nil {
-		root, parseErr := x509.ParseCertificate(rootDER)
-		if parseErr != nil || root.PublicKey == nil {
-			return errors.New("SLH CA response has an invalid trust root")
-		}
-		roots = x509.NewCertPool()
-		roots.AddCert(root)
-		intermediates = x509.NewCertPool()
-		for _, item := range response.CertChainPEM[1:] {
-			if bytes.Equal(item.Raw, rootDER) {
-				continue
-			}
-			parsed, err := x509.ParseCertificate(item.Raw)
-			if err != nil || parsed.PublicKey == nil {
-				return errors.New("SLH CA response has an invalid issuer chain")
-			}
-			intermediates.AddCert(parsed)
-		}
-		classicLeaf, err = x509.ParseCertificate(leafDER)
-		if err != nil {
-			return errors.New("SLH CA response has an invalid certificate")
-		}
-	}
-	for _, purpose := range []x509.ExtKeyUsage{
-		x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth,
-		x509.ExtKeyUsageCodeSigning, x509.ExtKeyUsageEmailProtection,
-		x509.ExtKeyUsageTimeStamping, x509.ExtKeyUsageOCSPSigning,
-	} {
-		if slhErr == nil {
-			options := composite.ChainOptions{
-				Time: at, Purpose: purpose, DERLimits: limits,
-				MaxCertificates: len(path) + 1, MaxCRLs: 1,
-				MaxPolicyWork: 10000, MaxNameWork: 10000,
-			}
-			if _, err := composite.VerifySLHChainWithoutRevocation(
-				rootDER, path, options); err == nil {
-				return nil
-			}
-		} else if verified, err := classicLeaf.Verify(x509.VerifyOptions{
-			Roots: roots, Intermediates: intermediates,
-			CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{purpose},
-		}); err == nil {
-			for _, chain := range verified {
-				if len(chain) < len(response.CertChainPEM) ||
-					len(chain) > len(response.CertChainPEM)+1 {
-					continue
-				}
-				matched := true
-				for index, item := range response.CertChainPEM {
-					if !bytes.Equal(chain[index].Raw, item.Raw) {
-						matched = false
-						break
-					}
-				}
-				if matched {
-					return nil
-				}
-			}
-		}
-	}
-	return errors.New("SLH CA response has an invalid certification path")
+	_, err = verifiedNativeResponse(ctx, response, expectedSPKI, maxBytes, at)
+	return err
 }
 
 func readSLHRootCertificate(path string, maxBytes int64) ([]byte, error) {

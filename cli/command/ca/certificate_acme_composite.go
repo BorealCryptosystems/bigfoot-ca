@@ -16,7 +16,6 @@ import (
 
 	"github.com/urfave/cli"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
@@ -73,6 +72,13 @@ func issueACMECompositeCertificate(ctx *cli.Context, provisioner string) error {
 	if len(emails) != 0 || len(uris) != 0 {
 		return errors.New("ACME accepts only DNS or IP subject identifiers")
 	}
+	if _, err := signingAnchor(ctx, maxBytes, utils.CompositeDERLimits(maxBytes), time.Now()); err != nil {
+		return err
+	}
+	roots, err := utils.ReadCompositeFile(ctx.String("root"), maxBytes)
+	if err != nil || !x509.NewCertPool().AppendCertsFromPEM(roots) {
+		return errors.New("missing or invalid ACME HTTPS root bundle")
+	}
 	password, err := utils.ReadPasswordFromFile(passwordPath)
 	if err != nil {
 		return err
@@ -98,7 +104,7 @@ func issueACMECompositeCertificate(ctx *cli.Context, provisioner string) error {
 		return errors.New("invalid generated composite ACME request")
 	}
 	if err := submitACMECompositeCSR(ctx, provisioner, request, certPath); err != nil {
-		return fmt.Errorf("encrypted key saved but composite ACME issuance did not complete: %w", err)
+		return fmt.Errorf("encrypted subject key retained: %w", err)
 	}
 	ui.PrintSelected("Private Key", keyPath)
 	return nil
@@ -121,35 +127,17 @@ func submitACMECompositeCSR(ctx *cli.Context, provisioner string, request *compo
 	if err != nil {
 		return err
 	}
-	anchorPath := ctx.String("ca-root")
-	if anchorPath == "" {
-		anchorPath = pki.GetRootCAPath()
-	}
-	anchor, err := readCompositePublicCertificate(anchorPath, maxBytes)
+	limits := utils.CompositeDERLimits(maxBytes)
+	anchor, err := signingAnchor(ctx, maxBytes, limits, time.Now())
 	if err != nil {
 		return err
-	}
-	limits := utils.CompositeDERLimits(maxBytes)
-	if err := composite.ValidateMixedTrustAnchor(anchor, time.Now(), limits); err != nil {
-		return errors.New("invalid composite ACME signing anchor")
 	}
 	chain, err := cautils.ACMECompositeCertificate(ctx, provisioner, request, roots, maxBytes)
 	if err != nil {
 		return err
 	}
-	path := make([][]byte, 0, len(chain))
-	for i := len(chain) - 1; i >= 0; i-- {
-		if i == len(chain)-1 && bytes.Equal(chain[i], anchor) {
-			continue
-		}
-		path = append(path, chain[i])
-	}
-	options := composite.ChainOptions{
-		Time: time.Now(), DERLimits: limits, Purpose: x509.ExtKeyUsageServerAuth,
-		MaxCertificates: len(path) + 1, MaxCRLs: 1, MaxPolicyWork: 10000, MaxNameWork: 10000,
-	}
-	if _, err := composite.VerifyMixedChainWithoutRevocation(anchor, path, options); err != nil {
-		return errors.New("invalid composite ACME server certificate path")
+	if err := validateACMEPath(ctx, anchor, chain, limits); err != nil {
+		return err
 	}
 	var output bytes.Buffer
 	for _, der := range chain {
@@ -157,7 +145,7 @@ func submitACMECompositeCSR(ctx *cli.Context, provisioner string, request *compo
 			return err
 		}
 	}
-	if err := writeSLHACMEOutput(certPath, output.Bytes()); err != nil {
+	if err := installIssuedCertificate(certPath, output.Bytes()); err != nil {
 		return err
 	}
 	ui.PrintSelected("Certificate", certPath)

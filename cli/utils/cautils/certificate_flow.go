@@ -320,6 +320,22 @@ func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.Certificate
 		TemplateData: templateData,
 	}
 
+	roots := client.GetRootCAs()
+	if offline, ok := client.(*OfflineCA); ok {
+		roots, err = x509util.ReadCertPool(offline.Root())
+		if err != nil {
+			return err
+		}
+	}
+	if roots == nil {
+		return errors.New("signing root unavailable, provide --ca-root")
+	}
+	if csr.CertificateRequest == nil || csr.CheckSignature() != nil {
+		return errors.New("invalid CSR signature")
+	}
+	if err := utils.CheckCSRUsages(ctx, csr.CertificateRequest); err != nil {
+		return err
+	}
 	resp, err := client.Sign(req)
 	if err != nil {
 		return err
@@ -330,6 +346,16 @@ func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.Certificate
 	}
 	if len(resp.CertChainPEM) == 0 {
 		resp.CertChainPEM = []api.Certificate{resp.ServerPEM, resp.CaPEM}
+	}
+	if len(resp.CertChainPEM) > composite.MaxTransportCertificates {
+		return errors.New("issued certificate chain exceeds limit")
+	}
+	chain := make([]*x509.Certificate, len(resp.CertChainPEM))
+	for i, item := range resp.CertChainPEM {
+		chain[i] = item.Certificate
+	}
+	if err := verifyClassicIssuance(ctx, csr.CertificateRequest, chain, roots); err != nil {
+		return err
 	}
 	var data []byte
 	for _, certPEM := range resp.CertChainPEM {

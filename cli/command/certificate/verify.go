@@ -105,6 +105,7 @@ Verify a certificate including CRL and specificing a CRL server and providing th
 $ bigfoot certificate verify ./certificate.crt --issuing-ca ./issuing_ca.pem  --verify-crl --crl-endpoint http://acme.com/crl
 '''`,
 		Flags: []cli.Flag{
+			utils.ExpectedEKUFlag(),
 			cli.StringFlag{
 				Name:  "host",
 				Usage: `Check whether the certificate is for the specified host.`,
@@ -160,6 +161,9 @@ authenticity of the remote server.
 }
 
 func verifyAction(ctx *cli.Context) error {
+	if _, err := utils.ExpectedEKUs(ctx); err != nil {
+		return err
+	}
 	if err := errs.NumberOfArguments(ctx, 1); err != nil {
 		return err
 	}
@@ -264,9 +268,7 @@ func verifyAction(ctx *cli.Context) error {
 		var err error
 		rootPool, err = x509util.ReadCertPool(roots)
 		if err != nil {
-			if isMLDSACertificate(cert) {
-				return errors.Wrapf(err, "failure to load root certificate pool from input path '%s'", roots)
-			}
+			return errors.Wrapf(err, "failure to load root certificate pool from input path %q", roots)
 		}
 	}
 
@@ -274,14 +276,12 @@ func verifyAction(ctx *cli.Context) error {
 		DNSName:       host,
 		Roots:         rootPool,
 		Intermediates: intermediatePool,
-		// Support verification of any type of cert.
-		//
-		// TODO: add something like --purpose client,server,... and configure
-		// this property accordingly.
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
-
-	if _, err := cert.Verify(opts); err != nil {
+	usages, err := utils.ExpectedEKUs(ctx)
+	if err != nil {
+		return err
+	}
+	if err := utils.VerifyNativeUsages(cert, opts, usages); err != nil {
 		return errors.Wrapf(err, "failed to verify certificate")
 	}
 

@@ -103,19 +103,9 @@ func verifySLHIfSelected(ctx *cli.Context, cert *x509.Certificate,
 			return true, err
 		}
 	}
-	purposes := []x509.ExtKeyUsage{
-		x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth,
-		x509.ExtKeyUsageCodeSigning, x509.ExtKeyUsageEmailProtection,
-		x509.ExtKeyUsageTimeStamping, x509.ExtKeyUsageOCSPSigning,
-		x509.ExtKeyUsageIPSECEndSystem, x509.ExtKeyUsageIPSECTunnel,
-		x509.ExtKeyUsageIPSECUser,
-		x509.ExtKeyUsageMicrosoftServerGatedCrypto,
-		x509.ExtKeyUsageNetscapeServerGatedCrypto,
-		x509.ExtKeyUsageMicrosoftCommercialCodeSigning,
-		x509.ExtKeyUsageMicrosoftKernelCodeSigning,
-	}
-	if ctx.String("host") != "" {
-		purposes = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	purposes, err := utils.ExpectedEKUs(ctx)
+	if err != nil {
+		return true, err
 	}
 	for _, rootDER := range roots {
 		path := make([][]byte, 0, len(chainDER)+1)
@@ -134,7 +124,7 @@ func verifySLHIfSelected(ctx *cli.Context, cert *x509.Certificate,
 			MaxCertificates: len(path) + 1, MaxCRLs: 1,
 			MaxPolicyWork: 10000, MaxNameWork: 10000,
 		}
-		for _, purpose := range purposes {
+		for index, purpose := range purposes {
 			options.Purpose = purpose
 			if ctx.Bool("verify-crl") {
 				_, err = composite.VerifySLHChainWithLeafCRL(rootDER, path, crlDER, options)
@@ -144,7 +134,10 @@ func verifySLHIfSelected(ctx *cli.Context, cert *x509.Certificate,
 			if err == nil && ctx.String("host") != "" {
 				err = cert.VerifyHostname(ctx.String("host"))
 			}
-			if err == nil {
+			if err != nil {
+				break
+			}
+			if index == len(purposes)-1 {
 				if ctx.Bool("verbose") {
 					fmt.Println("SLH certificate validated against roots")
 				}

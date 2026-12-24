@@ -121,7 +121,7 @@ func TestCompositeIdentitySignedRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			pathErr := validateCompositeSignResponse(ctx, subject.Profile(), subject, compositeAPIResponse([][]byte{issuedDER, rootDER}))
-			identityErr := validateCompositeCSRIdentity(request, metadata)
+			identityErr := validateRequestedIdentity(ctx, request, metadata)
 			if scenario == "exact" {
 				if pathErr != nil || identityErr != nil {
 					t.Fatalf("valid certificate refused: %v, %v", pathErr, identityErr)

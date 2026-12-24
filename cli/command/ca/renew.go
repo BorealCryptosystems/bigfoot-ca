@@ -189,6 +189,7 @@ files, certificates, and keys created with **bigfoot ca init**:
 $ bigfoot ca renew --offline internal.crt internal.key
 '''`,
 		Flags: []cli.Flag{
+			utils.ExpectedEKUFlag(),
 			cli.BoolTFlag{
 				Name: "mtls",
 				Usage: `Use mTLS to renew a certificate. Use --mtls=false to force the token
@@ -279,6 +280,9 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 }
 
 func renewCertificateAction(ctx *cli.Context) error {
+	if _, err := utils.ExpectedEKUs(ctx); err != nil {
+		return err
+	}
 	err := errs.NumberOfArguments(ctx, 2)
 	if err != nil {
 		return err
@@ -292,6 +296,9 @@ func renewCertificateAction(ctx *cli.Context) error {
 	if selected, err := kemLifecycleInput(certFile); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("expected-eku") {
+			return errors.New("--expected-eku applies to signing certificates only")
+		}
 		out := ctx.String("out")
 		if out == "" {
 			return errors.New("ML-KEM renew requires --out at a new certificate path")
@@ -492,6 +499,7 @@ func runExecCmd(execCmd string) error {
 
 type renewer struct {
 	signingContext *cli.Context
+	expectedUsages []x509.ExtKeyUsage
 	client         cautils.CaClient
 	transport      *http.Transport
 	key            crypto.PrivateKey
@@ -506,6 +514,13 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 		return nil, errors.New("error loading certificate: certificate chain is empty")
 	}
 
+	if err := utils.PreserveExpectedEKUs(ctx, cert.Leaf); err != nil {
+		return nil, err
+	}
+	expectedUsages, err := utils.ExpectedEKUs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var signingContext *cli.Context
 	if utils.MixedMLDSA(cert.Leaf) || ctx.String("ca-root") != "" {
 		if ctx.String("ca-root") == "" || len(cert.Certificate) < 2 {
@@ -577,6 +592,7 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 
 	return &renewer{
 		signingContext: signingContext,
+		expectedUsages: expectedUsages,
 		client:         client,
 		transport:      tr,
 		key:            cert.PrivateKey,
@@ -619,6 +635,9 @@ func (r *renewer) Renew(outFile string) (resp *api.SignResponse, err error) {
 			return nil, err
 		}
 		return resp, writeRekeyFiles(outFile, data, "", nil)
+	}
+	if err := validateNativeReplacement(r.expectedUsages, r.cert.Leaf, r.cert.Leaf.RawSubjectPublicKeyInfo, resp, r.transport.TLSClientConfig.RootCAs); err != nil {
+		return nil, err
 	}
 	if handled, err := persistMLDSARenew(r.cert.Leaf, r.transport.TLSClientConfig.RootCAs, resp, r.cert.PrivateKey, outFile, data); handled {
 		if err != nil {
@@ -668,6 +687,9 @@ func (r *renewer) Rekey(priv any, outCert, outKey string, writePrivateKey bool) 
 			return nil, err
 		}
 		return resp, writeRekeyFiles(outCert, data, "", nil)
+	}
+	if err := validateNativeReplacement(r.expectedUsages, r.cert.Leaf, csr.RawSubjectPublicKeyInfo, resp, r.transport.TLSClientConfig.RootCAs); err != nil {
+		return nil, err
 	}
 	if handled, err := persistMLDSARekey(r.cert.Leaf, r.transport.TLSClientConfig.RootCAs, resp, priv, outCert, outKey, writePrivateKey, data); handled {
 		if err != nil {

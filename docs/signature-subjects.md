@@ -46,6 +46,67 @@ OIDC, AWS, GCP, Azure, Kubernetes service account, Nebula, SCEP and SSHPOP
 provisioners do not authorize an SLH-DSA subject on this signing path.
 A missing, disabled or stale provisioner also fails this check.
 
+## Choose the expected use of the issued leaf
+
+The HTTPS peer must authenticate its own server identity and DNS name.
+`--expected-eku` applies separately to the certificate being requested or
+verified. It cannot change the provisioner's template or grant permission.
+The following two provisioner `options.x509` objects illustrate separate
+client and server policies. Use one on each provisioner. The embedded
+template is a string.
+
+```json
+{
+  "template": "{\"subject\": {{ toJson .Subject }}, \"sans\": {{ toJson .SANs }}, \"keyUsage\":[\"digitalSignature\"], \"extKeyUsage\":[\"clientAuth\"]}"
+}
+```
+
+```json
+{
+  "template": "{\"subject\": {{ toJson .Subject }}, \"sans\": {{ toJson .SANs }}, \"keyUsage\":[\"digitalSignature\"], \"extKeyUsage\":[\"serverAuth\"]}"
+}
+```
+
+Choose the corresponding ACME directory. For example, to obtain a client
+certificate and verify its local bundle, use a private directory with new
+output names and the appropriate signing root.
+
+```sh
+bigfoot ca certificate --acme "$CLIENT_DIRECTORY" --webroot "$WEBROOT" \
+  --expected-eku clientAuth --root service.pem --ca-root signing.pem \
+  --acme-account-file client.jwe --acme-account-password-file account.pass \
+  --kty OKP --curve Ed25519 --password-file leaf.pass \
+  client.example.org client.pem client.key
+bigfoot certificate verify --expected-eku clientAuth --roots signing.pem client.pem
+```
+
+For a server, use its provisioner's directory and `--expected-eku serverAuth`.
+For a service that needs both roles, include both values in the provisioner
+template and require both on the same path.
+
+```sh
+bigfoot ca sign --acme "$DUAL_DIRECTORY" --webroot "$WEBROOT" \
+  --root service.pem --ca-root signing.pem \
+  --acme-account-file dual.jwe --acme-account-password-file account.pass \
+  --expected-eku clientAuth --expected-eku serverAuth service.csr service.pem.crt
+```
+
+* `ca certificate`, `ca sign` and `certificate verify` default to
+  `serverAuth`. Each repeated value is required, including through restricted
+  intermediates. An explicit host check also requires `serverAuth`.
+* `ca renew` and `ca rekey` preserve the previous signing certificate's
+  usages. An explicit requirement absent from that certificate is rejected.
+  If it has no EKU extension, the default context is `serverAuth`.
+* Other supported signing purposes are `codeSigning`, `emailProtection`,
+  `timeStamping` and `ocspSigning`. Duplicate, unknown and wildcard values
+  are refused. A signed CSR's explicit key usages must remain unchanged.
+  KEM enrollment uses its own proof and key-usage rules.
+* After issuance, validation can fail before installation. Keep the protected
+  order reference, account and subject key. After an installation error,
+  inspect the destination before taking further action. Never create a new
+  order to recover a previously issued certificate. An unknown result
+  cannot establish that issuance did not occur.
+
 ## Authenticate the service and validate the chain
 
 Use `--root` for the HTTPS trust bundle and `--ca-root` for the signing

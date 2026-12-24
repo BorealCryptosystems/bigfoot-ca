@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"math/big"
 	"net"
 	"net/http"
@@ -213,10 +214,11 @@ func testACMESLHIssuance(t *testing.T, profile slhdsa.Profile, driver string) {
 	if err != nil || !bytes.Equal(spki, leaf.SubjectPublicKeyInfoDER()) {
 		t.Fatal("certificate key mismatch")
 	}
-	if err := verifySLHACMEPath(root, [][]byte{block.Bytes}, limits); err != nil {
+	usageContext := cli.NewContext(cli.NewApp(), flag.NewFlagSet("test", flag.ContinueOnError), nil)
+	if err := validateACMEPath(usageContext, root, [][]byte{block.Bytes}, limits); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifySLHACMEPath(service, [][]byte{block.Bytes, root}, limits); err == nil {
+	if err := validateACMEPath(usageContext, service, [][]byte{block.Bytes, root}, limits); err == nil {
 		t.Fatal("accepted untrusted issuer")
 	}
 	if err := app.Run(args); err == nil {

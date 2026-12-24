@@ -78,6 +78,13 @@ func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
 	if ctx.IsSet("kty") && ctx.String("kty") != name {
 		return errors.New("composite rekey profile must match the existing certificate")
 	}
+	previous, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		return err
+	}
+	if err := utils.PreserveExpectedEKUs(ctx, previous); err != nil {
+		return err
+	}
 	if err := validateCompositeSignResponse(ctx, profile, oldSigner.PublicKey(),
 		compositeAPIResponse(chain)); err != nil {
 		return err

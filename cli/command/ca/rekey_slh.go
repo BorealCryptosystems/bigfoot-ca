@@ -102,6 +102,9 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if oldMetadata.NotAfter.Before(time.Now()) {
 		return errors.New("cannot rekey an expired certificate")
 	}
+	if err := utils.PreserveExpectedEKUs(ctx, oldMetadata); err != nil {
+		return err
+	}
 	withinWindow, err := slhLifecycleWithinWindow(ctx, oldMetadata.NotBefore,
 		oldMetadata.NotAfter, "rekeyed")
 	if err != nil {

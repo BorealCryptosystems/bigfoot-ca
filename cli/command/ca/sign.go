@@ -135,6 +135,7 @@ $ bigfoot ca sign foo.csr foo.crt \
 --acme https://acme-staging-v02.api.letsencrypt.org/directory
 '''`,
 		Flags: []cli.Flag{
+			utils.ExpectedEKUFlag(),
 			flags.Token,
 			flags.Provisioner,
 			flags.ProvisionerPasswordFile,
@@ -186,6 +187,9 @@ $ bigfoot ca sign foo.csr foo.crt \
 }
 
 func signCertificateAction(ctx *cli.Context) error {
+	if _, err := utils.ExpectedEKUs(ctx); err != nil {
+		return err
+	}
 	if err := errs.NumberOfArguments(ctx, 2); err != nil {
 		return err
 	}
@@ -235,6 +239,12 @@ func signCertificateAction(ctx *cli.Context) error {
 	verified, err := verifySigningCSR(csr, data, maxBytes)
 	if err != nil {
 		return err
+	}
+	if err := utils.CheckCSRUsages(ctx, csr); err != nil {
+		return err
+	}
+	if ctx.IsSet("san") && (verified != nil || hasSignedACMEFiles(ctx) || ctx.IsSet("acme") || ctx.String("ca-root") != "") {
+		return errors.New("--san cannot change a signed CSR")
 	}
 	if verified == nil && (hasSignedACMEFiles(ctx) || ctx.IsSet("acme") && ctx.String("ca-root") != "") {
 		return issueProtectedNativeACME(ctx, csr)

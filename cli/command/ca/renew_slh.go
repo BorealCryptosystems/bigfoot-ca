@@ -60,6 +60,9 @@ func slhRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if err != nil || len(chain) < 2 {
 		return errors.New("SLH certificate chain metadata is invalid")
 	}
+	if err := utils.PreserveExpectedEKUs(ctx, metadata); err != nil {
+		return err
+	}
 	withinWindow, err := slhLifecycleWithinWindow(ctx, metadata.NotBefore,
 		metadata.NotAfter, "renewed")
 	if err != nil {

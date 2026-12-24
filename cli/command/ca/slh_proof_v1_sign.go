@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"time"
 
 	"github.com/urfave/cli"
 
@@ -81,6 +82,15 @@ func slhSignV1(ctx *cli.Context, csrFile, certFile string,
 	if err != nil {
 		return err
 	}
+	if err := newSignatureOutput(certFile); err != nil {
+		return err
+	}
+	if _, err := signingAnchor(ctx, maxBytes, utils.SLHDERLimits(maxBytes), time.Now()); err != nil {
+		return err
+	}
+	if err := utils.CheckCSRUsages(ctx, metadata); err != nil {
+		return err
+	}
 	if metadata.Subject.CommonName == "" {
 		return errors.New("SLH proof signing subject is missing")
 	}
@@ -144,7 +154,11 @@ func slhSignV1(ctx *cli.Context, csrFile, certFile string,
 	if len(response.CertChainPEM) == 0 {
 		return errors.New("SLH proof signing response has no certificate chain")
 	}
-	if err := compositeOutputForce(certFile, response.CertChainPEM); err != nil {
+	leaf, err := composite.ParseMixedCertificate(response.CertChainPEM[0].Raw, utils.SLHDERLimits(maxBytes))
+	if err != nil || !sameCompositeSubject(metadata.RawSubject, metadata.Extensions, leaf) || utils.CheckSigningLeaf(ctx, metadata, leaf) != nil {
+		return errors.New("issued certificate differs from signed request, not installed")
+	}
+	if err := installIssuedCertificate(certFile, compositeBundle(response.CertChainPEM)); err != nil {
 		return err
 	}
 	return nil

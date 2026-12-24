@@ -42,6 +42,9 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 		return true, err
 	}
 	if kemSubject(cert.RawSubjectPublicKeyInfo) {
+		if ctx.IsSet("expected-eku") {
+			return true, errors.New("--expected-eku applies to signing certificates only")
+		}
 		return true, verifyKEMCertificate(ctx, cert, chainDER, maxBytes)
 	}
 	_, selected, err := compositeProfileFromSPKI(cert.RawSubjectPublicKeyInfo, maxBytes)
@@ -102,23 +105,9 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 		return true, err
 	}
 	var crlDER []byte
-	purposes := []x509.ExtKeyUsage{
-		x509.ExtKeyUsageServerAuth,
-		x509.ExtKeyUsageClientAuth,
-		x509.ExtKeyUsageCodeSigning,
-		x509.ExtKeyUsageEmailProtection,
-		x509.ExtKeyUsageTimeStamping,
-		x509.ExtKeyUsageOCSPSigning,
-		x509.ExtKeyUsageIPSECEndSystem,
-		x509.ExtKeyUsageIPSECTunnel,
-		x509.ExtKeyUsageIPSECUser,
-		x509.ExtKeyUsageMicrosoftServerGatedCrypto,
-		x509.ExtKeyUsageNetscapeServerGatedCrypto,
-		x509.ExtKeyUsageMicrosoftCommercialCodeSigning,
-		x509.ExtKeyUsageMicrosoftKernelCodeSigning,
-	}
-	if ctx.String("host") != "" {
-		purposes = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	purposes, err := utils.ExpectedEKUs(ctx)
+	if err != nil {
+		return true, err
 	}
 	for _, rootDER := range roots {
 		path := make([][]byte, 0, len(chainDER)+1)
@@ -140,7 +129,7 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 			MaxPolicyWork:   10000,
 			MaxNameWork:     10000,
 		}
-		for _, purpose := range purposes {
+		for index, purpose := range purposes {
 			options.Purpose = purpose
 			_, err = composite.VerifyMixedChainWithoutRevocation(rootDER, path, options)
 			if err == nil && ctx.String("host") != "" {
@@ -163,7 +152,10 @@ func verifyCompositeIfSelected(ctx *cli.Context, cert *x509.Certificate, chainDE
 				withCRL.DERLimits.MaxBytes = int(bound)
 				_, err = composite.VerifyMixedChainWithLeafCRL(rootDER, path, crlDER, withCRL)
 			}
-			if err == nil {
+			if err != nil {
+				break
+			}
+			if index == len(purposes)-1 {
 				if ctx.Bool("verbose") {
 					fmt.Println("composite certificate validated against roots")
 					if ctx.Bool("verify-crl") {

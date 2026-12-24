@@ -193,6 +193,7 @@ Rekey the certificate using a given private key:
 $ bigfoot ca rekey internal.crt internal.key --private-key foo.key
 '''`,
 		Flags: []cli.Flag{
+			utils.ExpectedEKUFlag(),
 			cli.StringFlag{
 				Name: "out-cert",
 				Usage: `The <file> where the new certificate will be saved to.
@@ -291,6 +292,9 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 }
 
 func rekeyCertificateAction(ctx *cli.Context) error {
+	if _, err := utils.ExpectedEKUs(ctx); err != nil {
+		return err
+	}
 	err := errs.NumberOfArguments(ctx, 2)
 	if err != nil {
 		return err
@@ -304,6 +308,9 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if selected, err := kemLifecycleInput(certFile); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("expected-eku") {
+			return errors.New("--expected-eku applies to signing certificates only")
+		}
 		outCert := ctx.String("out-cert")
 		outKey := ctx.String("out-key")
 		if outCert == "" || outKey == "" {

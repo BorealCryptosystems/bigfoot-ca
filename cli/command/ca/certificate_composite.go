@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	clientca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
-	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
@@ -96,6 +97,12 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 			return errors.New("token subject and certificate subject do not match")
 		}
 	}
+	if err := newSignatureOutput(certPath); err != nil {
+		return err
+	}
+	if _, err := signingAnchor(ctx, maxBytes, limits, time.Now()); err != nil {
+		return err
+	}
 	spki, err := localkey.CreateEncrypted(keyPath, profile, password)
 	if err != nil {
 		return err
@@ -123,6 +130,12 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr *composite.CertificateRequest, certPath string) error {
 	maxBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
+		return err
+	}
+	if err := newSignatureOutput(certPath); err != nil {
+		return err
+	}
+	if _, err := signingAnchor(ctx, maxBytes, utils.CompositeDERLimits(maxBytes), time.Now()); err != nil {
 		return err
 	}
 	jwt, err := token.ParseInsecure(ott)
@@ -190,11 +203,11 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 	if err != nil {
 		return err
 	}
-	if err := validateCompositeCSRIdentity(request, issued); err != nil {
+	if err := validateRequestedIdentity(ctx, request, issued); err != nil {
 		return err
 	}
 	encoded := compositeBundle(response.CertChainPEM)
-	if err := fileutil.WriteFile(certPath, encoded, 0600); err != nil {
+	if err := installIssuedCertificate(certPath, encoded); err != nil {
 		return err
 	}
 	ui.PrintSelected("Certificate", certPath)
@@ -268,12 +281,17 @@ func validateCompositeSignResponse(ctx *cli.Context, profile composite.Profile,
 		len(metadata.UnknownExtKeyUsage) != 0 {
 		return errors.New("composite CA response has invalid key usage")
 	}
-	// Verify every declared purpose against all issuing certificates. An
-	// unrestricted existing leaf must at least have a valid TLS path.
-	purposes := metadata.ExtKeyUsage
-	if len(purposes) == 0 {
-		purposes = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+	expected, err := utils.ExpectedEKUs(ctx)
+	if err != nil {
+		return err
 	}
+	for _, usage := range expected {
+		if !slices.Contains(metadata.ExtKeyUsage, usage) {
+			return errors.New("composite certificate lacks a required usage")
+		}
+	}
+	// Preserve the check of every additional declared usage against every issuer.
+	purposes := metadata.ExtKeyUsage
 	seen := make(map[x509.ExtKeyUsage]bool)
 	for _, purpose := range purposes {
 		switch purpose {
