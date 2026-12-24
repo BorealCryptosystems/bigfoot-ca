@@ -156,7 +156,7 @@ func RetrieveKEMOrder(ctx *cli.Context) error {
 		return reportKEMResult(ctx, ref, order, false)
 	}
 	if err := installRetrievedKEM(ctx.Args().Get(1), chain); err != nil {
-		return errors.Join(reportKEMResult(ctx, ref, order, false), errors.New("cannot install verified KEM certificate"))
+		return InstallationFailure(ctx, chain[0].SerialNumber.String())
 	}
 	return reportKEMResult(ctx, ref, order, true)
 }
@@ -291,7 +291,7 @@ func reportKEMResult(ctx *cli.Context, ref string, order *acme.Order, installed 
 		return err
 	}
 	if !installed {
-		return errors.New("KEM issuance outcome unknown, no certificate installed")
+		return fmt.Errorf("%w: no KEM certificate installed", OutcomeUnknown)
 	}
 	return nil
 }

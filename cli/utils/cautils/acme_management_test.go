@@ -25,6 +25,9 @@ func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []str
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), binary, append([]string{"ca", "acme"}, args...)...)
 		out, err := cmd.Output()
+		if !ok && args[0] == "account" && args[1] == "rotate-key" && (cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 4) {
+			t.Fatal("lost key change response must have unknown outcome")
+		}
 		if (err == nil) != ok {
 			if exit, yes := err.(*exec.ExitError); yes {
 				t.Fatalf("%s %s: %v %.240s", args[0], args[1], err, exit.Stderr)

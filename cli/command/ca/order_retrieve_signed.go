@@ -55,7 +55,7 @@ func retrieveOrderAction(cmd *cli.Context) error {
 	}
 	ref, err := cautils.ReadManagedOrderReference(cmd.String("order-file"))
 	if err != nil {
-		return errors.New("missing private order reference; outcome unknown")
+		return errors.Join(cautils.OutcomeUnknown, errors.New("missing private order reference"))
 	}
 	limit, err := utils.CompositeMaxBytes(cmd)
 	if err != nil {
@@ -69,18 +69,18 @@ func retrieveOrderAction(cmd *cli.Context) error {
 	ctx := context.Background()
 	client, _, err := cautils.ManagedAccount(ctx, cmd)
 	if err != nil {
-		return errors.New("cannot authenticate the selected account; outcome unknown")
+		return errors.Join(cautils.OutcomeUnknown, errors.New("cannot authenticate the selected account"))
 	}
 	order, err := client.ReadManagedOrderContext(ctx, ref)
 	if err != nil {
-		return errors.New("cannot read the selected order; outcome unknown")
+		return errors.Join(cautils.OutcomeUnknown, errors.New("cannot read the selected order"))
 	}
 	if order.Status != acme.StatusValid || order.PopKey != "" || order.Replaces != "" {
-		return errors.New("order is not a completed signed issuance; no certificate installed")
+		return errors.Join(cautils.OutcomeUnknown, errors.New("order is not a completed signed issuance; no certificate installed"))
 	}
 	chain, err := client.GetSignedCertificateChainContext(ctx, order.CertificateURL, limit)
 	if err != nil {
-		return errors.New("cannot retrieve the issued chain; no certificate installed")
+		return errors.Join(cautils.OutcomeUnknown, errors.New("cannot retrieve the issued chain; no certificate installed"))
 	}
 	leaf, err := verifySigningChain(cmd, anchor, chain, limits, time.Now())
 	if err != nil {
@@ -93,11 +93,11 @@ func retrieveOrderAction(cmd *cli.Context) error {
 	path := cmd.Args().Get(1)
 	if err := installIssuedCertificate(path, data); err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			return err
+			return cautils.InstallationFailure(cmd, leaf.SerialNumber.String())
 		}
 		installed, readErr := utils.ReadCompositeFile(path, limit)
 		if readErr != nil || !bytes.Equal(installed, data) {
-			return errors.New("certificate output exists and differs from verified result")
+			return cautils.InstallationFailure(cmd, leaf.SerialNumber.String())
 		}
 	}
 	if cmd.Bool("order-json") {

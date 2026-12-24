@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -234,6 +235,23 @@ func TestStrictTransportCLI(t *testing.T) {
 			reference := leaf + ".order"
 			recovery := slices.Concat([]string{"ca", "acme", "order", "retrieve", "--order-file=" + reference}, common, service, []string{"127.0.0.1", leaf + ".copy", key})
 			run(true, recovery...)
+			collision := slices.Clone(recovery)
+			collision[len(collision)-2] = file("service.crt")
+			collision = append(collision, "--order-json")
+			cmd := exec.CommandContext(t.Context(), cli, collision...)
+			raw, err := cmd.Output()
+			var exit *exec.ExitError
+			var result struct {
+				Installed *bool
+				Effect    string
+				Serial    string
+			}
+			if !errors.As(err, &exit) || exit.ExitCode() != 5 || json.Unmarshal(raw, &result) != nil || result.Installed == nil || *result.Installed || result.Effect != "issued" || result.Serial != read(prefix + ".pem")[0].SerialNumber.String() {
+				t.Fatal("verified issuance and conflicting local output not distinguished")
+			}
+			if !read("service.crt")[0].Equal(cfg.Certificates[0].Leaf) {
+				t.Fatal("overwrote existing transport identity")
+			}
 			if !read(prefix + ".pem")[0].Equal(read(prefix + ".pem.copy")[0]) {
 				t.Fatal("recovered another leaf")
 			}

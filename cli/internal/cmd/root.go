@@ -83,6 +83,16 @@ func run() int {
 			}
 		}
 
+		// Only trusted integration outcome types affect process status.
+		// Preserve the historical generic status for all other errors.
+		if outcome, ok := errors.AsType[interface {
+			error
+			OperationExitStatus() int
+		}](err); ok {
+			if code := outcome.OperationExitStatus(); code >= 2 && code <= 5 {
+				return code
+			}
+		}
 		return 1
 	}
 

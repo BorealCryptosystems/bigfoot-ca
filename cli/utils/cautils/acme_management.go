@@ -3,6 +3,7 @@ package cautils
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,11 +82,11 @@ func RotateManagedAccount(ctx context.Context, cmd *cli.Context, client *ca.ACME
 		return nil, errors.New("staged ACME credential mismatch")
 	}
 	if err := client.RotateAccountKeyWithKeyContext(ctx, staged.Key); err != nil {
-		return nil, errors.New("key change not confirmed; keep both files and use account show with each before any further change")
+		return nil, fmt.Errorf("%w: key change not confirmed, keep both files and use account show with each before any further change", ACMEFailure(err))
 	}
 	account, err := client.GetGenericACMEAccountContext(ctx)
 	if err != nil || account.Status != acme.StatusValid || account.OrdersURL != client.AccountURL()+"/orders" {
-		return nil, errors.New("new account key not confirmed; keep both files and reconcile with account show")
+		return nil, fmt.Errorf("%w: new account key not confirmed, keep both files and reconcile with account show", OutcomeUnknown)
 	}
 	return account, nil
 }

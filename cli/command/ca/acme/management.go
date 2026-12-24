@@ -96,7 +96,7 @@ func managed(name, usage, category string, narg int, extra ...cli.Flag) cli.Comm
 				}
 			}
 			if err != nil || account == nil || account.OrdersURL != client.AccountURL()+"/orders" {
-				return errors.New("account change not confirmed; inspect account state before retrying")
+				return fmt.Errorf("%w: account change not confirmed, inspect account state before retrying", cautils.ACMEFailure(err))
 			}
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{"account": client.AccountURL(), "status": account.Status, "contact": account.Contact, "orders": account.OrdersURL})
 		case "order":
@@ -138,7 +138,7 @@ func managed(name, usage, category string, narg int, extra ...cli.Flag) cli.Comm
 				authorization, err = client.GetGenericAuthorizationContext(ctx, ref)
 			}
 			if err != nil {
-				return errors.New("authorization state not confirmed")
+				return fmt.Errorf("%w: authorization state not confirmed", cautils.ACMEFailure(err))
 			}
 			return json.NewEncoder(os.Stdout).Encode(map[string]any{"authorization": ref, "status": authorization.Status, "identifier": authorization.Identifier, "wildcard": authorization.Wildcard})
 		}
@@ -182,7 +182,7 @@ func renewalInfo(cmd *cli.Context) error {
 				return writeErr
 			}
 		}
-		return errors.New("renewal information unavailable")
+		return fmt.Errorf("%w: renewal information unavailable", cautils.ServiceUnavailable)
 	}
 	next := time.Now().UTC().Add(info.RetryAfter)
 	if cmd.Bool("json") {
