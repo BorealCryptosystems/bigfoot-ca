@@ -57,12 +57,11 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 		check(stage, exec.CommandContext(t.Context(), cli, args...).Run())
 	}
 	const subject = "wire.local"
-	run("initialize", "ca", "init", "--deployment-type=standalone", "--name=wire",
+	run("initialize", administrationInitArgs(subject, "ca", "init", "--deployment-type=standalone", "--name=wire",
 		"--dns=127.0.0.1", "--address="+addr, "--acme-address="+acmeAddr,
 		"--acme-public-url=https://"+acmeAddr, "--provisioner=baseline",
-		"--password-file="+pw, "--provisioner-password-file="+pw, "--ssh", "--acme",
-		"--remote-management", "--admin-subject="+subject)
-	configureStatusTest(t, home, "https://"+addr+"/1.0/crl")
+		"--password-file="+pw, "--provisioner-password-file="+pw, "--ssh", "--acme")...)
+	configureStatusTest(t, home, "https://"+addr+"/1.0/crl", subject)
 	configureSSHBastion(t, filepath.Join(home, "config", "ca.json"))
 	roots, err := pemutil.ReadCertificateBundle(root)
 	check("read root", err)

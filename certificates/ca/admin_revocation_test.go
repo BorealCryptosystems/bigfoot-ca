@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,12 +24,32 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
 
-func configureStatusTest(t *testing.T, home, point string) {
+// Tests here force-stop a real server and then open its durable store.
+// On Windows use bbolt from the outset. Badger may require a writable
+// value-log truncation after Kill, which an offline reader must never do.
+func administrationInitArgs(subject string, args ...string) []string {
+	if runtime.GOOS == "windows" {
+		return args
+	}
+	return append(args, "--remote-management", "--admin-subject="+subject)
+}
+
+func configureStatusTest(t *testing.T, home, point, subject string) {
 	t.Helper()
 	path := filepath.Join(home, "config", "ca.json")
 	cfg, err := config.LoadConfiguration(path)
 	if err != nil {
 		t.Fatal("missing service configuration")
+	}
+	if runtime.GOOS == "windows" {
+		provisioners := cfg.AuthorityConfig.Provisioners
+		cfg.AuthorityConfig.Provisioners = nil
+		cfg.AuthorityConfig.EnableAdmin = true
+		cfg.DB.Type = "bbolt"
+		cfg.DB.DataSource = filepath.Join(home, "stopped.db")
+		if err := InitializeLocalAdministration(cfg, provisioners, subject); err != nil {
+			t.Fatalf("initialize local administration: %v", err)
+		}
 	}
 	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}, IDPurl: point}
 	if err := cfg.Save(path); err != nil {

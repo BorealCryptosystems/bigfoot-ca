@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -112,6 +113,18 @@ func exerciseClassicCA(t *testing.T, withACME bool) {
 		t.Fatal(err)
 	}
 	if withACME {
+		// The test force-stops the server before querying its store. On
+		// Windows, Badger's value log can require truncation after Kill,
+		// which is not an admissible operation for a read-only client.
+		if runtime.GOOS == "windows" {
+			configData["db"], err = json.Marshal(map[string]string{
+				"type":       "bbolt",
+				"dataSource": filepath.Join(stepPath, "stopped.db"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		configData["crl"] = json.RawMessage(`{"enabled":true}`)
 		for key, addr := range map[string]string{"insecureAddress": addresses[2], "metricsAddress": addresses[3]} {
 			configData[key], err = json.Marshal(addr)

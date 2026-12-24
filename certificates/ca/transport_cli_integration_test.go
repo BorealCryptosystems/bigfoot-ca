@@ -79,10 +79,13 @@ func TestStrictTransportCLI(t *testing.T) {
 		}
 		return out
 	}
-	run(true, "ca", "init", "--deployment-type=standalone", "--name=wire", "--dns=127.0.0.1", "--address="+addr, "--acme-address="+acme, "--acme-public-url=https://"+acme, "--provisioner=baseline", "--password-file="+pw, "--provisioner-password-file="+pw, "--ssh", "--acme", "--remote-management", "--admin-subject=wire.local")
+	run(true, administrationInitArgs("wire.local", "ca", "init", "--deployment-type=standalone", "--name=wire",
+		"--dns=127.0.0.1", "--address="+addr, "--acme-address="+acme,
+		"--acme-public-url=https://"+acme, "--provisioner=baseline",
+		"--password-file="+pw, "--provisioner-password-file="+pw, "--ssh", "--acme")...)
 	root := file("home/certs/root_ca.crt")
 	cfgFile := file("home/config/ca.json")
-	configureStatusTest(t, file("home"), api+"/1.0/crl")
+	configureStatusTest(t, file("home"), api+"/1.0/crl", "wire.local")
 	configureSSHBastion(t, cfgFile)
 	roots, err := pemutil.ReadCertificateBundle(root)
 	check(err)
