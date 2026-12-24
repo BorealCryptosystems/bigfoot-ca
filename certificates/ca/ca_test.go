@@ -603,8 +603,11 @@ func TestCARenew(t *testing.T) {
 	intermediateKey, err := pemutil.Read("testdata/secrets/intermediate_ca_key", pemutil.WithPassword([]byte("password")))
 	assert.FatalError(t, err)
 
-	now := time.Now().UTC()
-	leafExpiry := now.Add(time.Minute * 5)
+	// Keep the old validity window distinct from the renewal instant, even
+	// when both certificates are issued in the same wall-clock second.
+	issued := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	const validity = 5 * time.Minute
+	leafExpiry := issued.Add(validity)
 
 	type renewTest struct {
 		ca           *CA
@@ -635,7 +638,7 @@ func TestCARenew(t *testing.T) {
 			cert, err := x509util.NewCertificate(cr)
 			assert.FatalError(t, err)
 			crt := cert.GetCertificate()
-			crt.NotBefore = now
+			crt.NotBefore = issued
 			crt.NotAfter = leafExpiry
 			crt, err = x509util.CreateCertificate(crt, intermediateCert, pub, intermediateKey.(crypto.Signer))
 			assert.FatalError(t, err)
@@ -678,7 +681,9 @@ func TestCARenew(t *testing.T) {
 			rr := httptest.NewRecorder()
 
 			ctx := authority.NewContext(context.Background(), tc.ca.auth)
+			start := time.Now().UTC().Truncate(time.Second)
 			tc.ca.srv.Handler.ServeHTTP(rr, rq.WithContext(ctx))
+			end := time.Now().UTC().Truncate(time.Second)
 
 			if assert.Equals(t, rr.Code, tc.status) {
 				body := &ClosingBuffer{rr.Body}
@@ -691,8 +696,12 @@ func TestCARenew(t *testing.T) {
 					leaf := sign.ServerPEM.Certificate
 					intermediate := sign.CaPEM.Certificate
 
-					assert.Equals(t, leaf.NotBefore, now.Truncate(time.Second))
-					assert.Equals(t, leaf.NotAfter, leafExpiry.Truncate(time.Second))
+					// This fixture has zero backdate. SoftCAS reads its clock during
+					// renewal and X.509 encodes the result to whole seconds.
+					if leaf.NotBefore.Before(start) || leaf.NotBefore.After(end) {
+						t.Fatalf("renewal started at %s, outside [%s, %s]", leaf.NotBefore, start, end)
+					}
+					assert.Equals(t, leaf.NotAfter, leaf.NotBefore.Add(validity))
 
 					assert.Equals(t, leaf.Subject.String(),
 						pkix.Name{
