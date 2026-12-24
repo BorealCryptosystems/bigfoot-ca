@@ -5,9 +5,10 @@ package provisioner
 
 import (
 	"errors"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"reflect"
 	"slices"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 )
 
 // X509Operation is the effect proven by the request. An ACME order is
@@ -138,24 +139,31 @@ func ResolveX509(r X509RequestDecision) string {
 	} else if r.Proof != HeldCertificate || order && SubjectPolicy(p) != nil && SubjectPolicy(p).AllowedOperations != nil {
 		return "holder_proof_required"
 	}
-	if reason := AdapterRestriction(p, r.Issuer, r.Operation); reason != "" {
+	return SignatureSubjectRestriction(p, r.Issuer, r.Subject, r.Operation)
+}
+
+// SignatureSubjectRestriction reports the static intersection between the
+// signed-request adapter, subject and issuer. It never authenticates a caller.
+func SignatureSubjectRestriction(p Interface, issuer, subject string, op X509Operation) string {
+	p = AuthenticatedProvisioner(p)
+	if reason := AdapterRestriction(p, issuer, op); reason != "" {
 		return reason
 	}
 	switch p.(type) {
 	case *JWK, *ACME:
-		if !AllowsSignatureSubject(p, r.Issuer, r.Subject) {
+		if !AllowsSignatureSubject(p, issuer, subject) {
 			return "signature_profile_denied"
 		}
 	default:
-		if !availableSignatureSubject(r.Subject) || capability.IsComposite(r.Subject) {
+		if !availableSignatureSubject(subject) || capability.IsComposite(subject) {
 			return "unsupported_subject_proof"
 		}
-		if capability.IsSLH(r.Subject) {
+		if capability.IsSLH(subject) {
 			if _, ok := p.(*X5C); !ok {
 				return "slh_proof_required"
 			}
 		}
-		if capability.IsMLDSA(r.Issuer) && r.Subject != r.Issuer {
+		if capability.IsMLDSA(issuer) && subject != issuer {
 			return "native_issuer_default"
 		}
 	}
@@ -166,6 +174,9 @@ func ResolveX509(r X509RequestDecision) string {
 // native adapters below authenticate a signed PKCS#10 request and return a
 // native chain. A composite envelope or SLH holder proof is a separate path.
 func AdapterRestriction(p Interface, issuer string, op X509Operation) string {
+	if _, ok := AuthenticatedProvisioner(p).(*SSHPOP); ok {
+		return "ssh_proof_is_not_x509"
+	}
 	if issuer == "" || issuer == "classic" {
 		return ""
 	}
@@ -192,8 +203,7 @@ func AdapterRestriction(p Interface, issuer string, op X509Operation) string {
 		}
 	case *SCEP:
 		return "scep_cms_response_unavailable"
-	case *SSHPOP:
-		return "ssh_proof_is_not_x509"
+
 	}
 	return "unsupported_issuer_proof_or_response"
 }

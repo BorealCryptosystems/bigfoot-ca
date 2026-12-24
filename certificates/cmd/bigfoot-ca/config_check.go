@@ -50,7 +50,7 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 	case *provisioner.ACME:
 		row.Challenges = v.EffectiveChallenges()
 		row.KEM = v.KEMPolicy
-		if explicit.AllowsOperation(provisioner.IssueX509) && r.Role == "issuer" {
+		if explicit.AllowsOperation(provisioner.IssueX509) && r.Role != "revocation-only" {
 			row.Methods = append(row.Methods, "acme-order")
 			if v.KEMEnrollment != nil {
 				row.Methods = append(row.Methods, v.KEMEnrollment.AllowedMethods...)
@@ -62,17 +62,44 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 		if v.Key == nil || !v.Key.Valid() || !v.Key.IsPublic() {
 			r.Incompatibilities = append(r.Incompatibilities, "JWK requires a valid public key")
 		}
-		if explicit.AllowsOperation(provisioner.IssueX509) && r.Role == "issuer" {
+		if explicit.AllowsOperation(provisioner.IssueX509) && r.Role != "revocation-only" {
 			row.Methods = []string{"signed-request"}
 		}
 	default:
 		row.Origin = "adapter"
 		row.Limitation = provisioner.AdapterRestriction(p, r.Issuer, provisioner.IssueX509)
-		if row.Limitation == "" {
-			row.Limitation = "adapter credentials, name policy and proof required"
+		if row.Limitation != "" {
+			r.Policies = append(r.Policies, row)
+			return
 		}
-		r.Policies = append(r.Policies, row)
-		return
+		switch adapter := p.(type) {
+		case *provisioner.X5C:
+			claims = adapter.Claims
+		case *provisioner.OIDC:
+			claims = adapter.Claims
+		case *provisioner.K8sSA:
+			claims = adapter.Claims
+		case *provisioner.Nebula:
+			claims = adapter.Claims
+		case *provisioner.AWS:
+			claims = adapter.Claims
+		case *provisioner.GCP:
+			claims = adapter.Claims
+		case *provisioner.Azure:
+			claims = adapter.Claims
+		case *provisioner.SCEP:
+			row.Methods = []string{"scep-cms"}
+			row.Operations = []string{"issue"}
+			row.Limitation = "CMS response and challenge depend on the SCEP service"
+			r.Policies = append(r.Policies, row)
+			return
+		default:
+			row.Limitation = "unrecognized_x509_adapter"
+			r.Policies = append(r.Policies, row)
+			return
+		}
+		row.Methods = []string{"signed-request"}
+		row.Limitation = "adapter credential, name policy and proof required"
 	}
 	if explicit != nil {
 		row.Signature = explicit
@@ -80,7 +107,7 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 	} else {
 		row.Signature = new(provisioner.SignaturePolicy)
 		for _, name := range provisioner.SignatureProfiles() {
-			if provisioner.AllowsSignatureSubject(p, r.Issuer, name) {
+			if provisioner.SignatureSubjectRestriction(p, r.Issuer, name, provisioner.IssueX509) == "" {
 				row.Signature.AllowedProfiles = append(row.Signature.AllowedProfiles, name)
 			}
 		}
@@ -95,6 +122,12 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 		}
 		if op == provisioner.RenewX509 || op == provisioner.RekeyX509 {
 			if _, order := p.(*provisioner.ACME); order || disabled {
+				continue
+			}
+		}
+		if op == provisioner.RevokeX509 {
+			switch p.(type) {
+			case *provisioner.GCP, *provisioner.AWS, *provisioner.Azure, *provisioner.Nebula:
 				continue
 			}
 		}

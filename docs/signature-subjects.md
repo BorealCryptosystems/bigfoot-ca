@@ -14,8 +14,43 @@ without starting the CA, opening the database, initializing a key provider,
 or signing. A nonzero exit indicates an invalid file or incompatible settings.
 A successful check does not verify live keys, template results, storage or
 administrative records. See the [classic](examples/classic-policy.json)
-and [mixed](examples/mixed-policy.json) examples. Supply the certificate
-and protected key files for the selected issuer before starting the service.
+and [mixed](examples/mixed-policy.json) examples. Run these commands from
+the repository root. The command name is `config check`.
+
+```sh
+bigfoot-ca config check docs/examples/classic-policy.json
+bigfoot-ca config check --json docs/examples/mixed-policy.json
+```
+
+The first file uses the default classic issuer and one ACME provisioner.
+On a build with native ML-DSA support its signed CSR choices are RSA, ECDSA,
+Ed25519 and the three ML-DSA profiles. It inherits HTTP-01, DNS-01 and
+TLS-ALPN-01. The second file uses an ML-DSA-44 issuer and two DNS-01
+provisioners. Both admit RSA (3072 or 4096 bits), ECDSA (P-256 or P-384),
+Ed25519 and ML-DSA-65 subjects. They omit ML-DSA-44 subjects deliberately.
+The `client` template emits `clientAuth`, the `server` template emits
+`serverAuth` and both emit `digitalSignature`. ACME grants `issue` and
+`revoke` in these examples. No KEM enrollment is enabled.
+
+The files are separate configurations. Use one at a time. Replace the
+example DNS name and public URL, supply a root, issuing certificate and
+encrypted issuing key for that authority, and reserve its private bbolt
+directory. Relative certificate paths are resolved from the process working
+directory. For first startup and subsequent restarts, follow the
+[local store guide](local-authority-store.md). Neither file provisions DNS,
+credentials, TLS client access or a CRL distribution point.
+
+Read `valid` together with `incompatibilities` and `unknowns`. The issuer,
+role, listener addresses, client authentication and CRL setting describe
+the configuration file. Each provisioner reports the origin of its subject
+selection, its available operations and enrollment methods. A
+`signaturePolicy` in the report can be a derived default. Do not copy
+derived lists back into a file unless you intend to freeze them. The
+`limitation` field describes additional adapter constraints. An empty method
+list offers no enrollment method. Inspect administrative records separately
+on an admin-managed CA. The command never loads those records and cannot
+predict the outcome of authentication or of a particular template render.
+The maximum configuration size is 36 MiB.
 
 Set the following JSON as `signaturePolicy` on a JWK provisioner, or
 save the object in a file for `bigfoot ca provisioner add` or `update`
@@ -58,12 +93,40 @@ for example `"allowedOperations":{"values":["issue"]}` inside
 `signaturePolicy`. A stale revision or omission of an existing restriction
 on replacement is a conflict. Read the current configuration before retrying.
 
-Native X.509 adapters for OIDC, Kubernetes service accounts, AWS, Azure,
-GCP, Nebula and X5C use their authenticated native CSR path for ML-DSA
-issuers and matching subjects. Composite envelopes and SLH holder proofs
-need separately integrated adapters. A matching key validator alone cannot
-supply that proof or guarantee handling of the returned chain. SCEP has a
-separate CMS response path and SSHPOP cannot authorize X.509 issuance.
+## Provisioner and recovery boundaries
+
+| Provisioner | Authorization and limits |
+|---|---|
+| JWK | Signed request for issuance, holder proof for renewal and rekey, explicit revocation authorization. The operations list restricts these grants. |
+| ACME | Signed CSR order or explicitly enabled KEM PoP. A replacement order also consumes `issue`. Use the ACME revocation endpoint with its required proof. |
+| OIDC, Kubernetes service accounts, AWS, Azure, GCP, Nebula and X5C | Native CSR issuance with a verified adapter credential. A native ML-DSA issuer requires a matching ML-DSA subject. These adapters do not consume a JWK or ACME `signaturePolicy`. |
+| X5C with SLH-DSA | A dedicated verified X5C proof and the active provisioner are required. |
+| SCEP | Uses a separate CMS response. The post-quantum X.509 request path cannot supply that response. |
+| SSHPOP | SSH possession cannot authorize an X.509 request. |
+
+The active instance and its authenticated properties matter. A matching
+name or key type alone cannot authorize a request. A service account
+credential can be verified offline using configured Kubernetes public keys.
+A live identity service can impose additional restrictions. Cloud and Nebula
+credentials do not, by themselves, authorize the provisioner revocation
+method. Renewal also depends on the effective renewal claims. Check
+`operations` for the effective policy and `methods` for enrollment.
+
+The dedicated RA verifier belongs to the configured authority and the
+reserved RA issuance path. It cannot authorize ordinary issuance by name.
+MTC requests require their designated submission engine. Neither role grants
+a new public method on an ordinary provisioner.
+
+For [KEM enrollment](../cli/docs/ml-kem.md), use an ACME provisioner and the
+explicit `acme-pop-01` method, cryptographic proof and no fallback. The
+allowlist can contain the three ML-KEM and twelve composite KEM profiles
+supported by the build. It is distinct from the signature profile list. The
+server must be able to reserve a serial, bind the issuer, retain signed DER
+and read back the same bytes. Bigfoot checks its supported authority store
+and software issuer before signing. An external administrator that stores
+certificate chains independently does not supply this recovery contract.
+Keep unresolved commitments and use the [recovery procedure](local-authority-store.md#suspending-and-restoring-a-local-authority)
+after a restoration.
 
 ## Select an enrollment method for an SLH-DSA subject
 

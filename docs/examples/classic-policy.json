@@ -2,6 +2,10 @@
   "root": "root.crt",
   "crt": "intermediate.crt",
   "key": "intermediate.key",
+  "db": {
+    "type": "bbolt",
+    "dataSource": "/var/lib/bigfoot-ca/classic/authority.db"
+  },
   "address": "127.0.0.1:8443",
   "acmeAddress": "127.0.0.1:9443",
   "acmePublicURL": "https://ca.example.test:9443",

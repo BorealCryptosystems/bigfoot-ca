@@ -153,6 +153,14 @@ func TestMLDSAAuthorityIssuesVerifiedChain(t *testing.T) {
 					root.NotBefore, root.NotAfter)
 			}
 			testMLDSAAllowedSubjects(t, a, tc.profile, validity, intermediate)
+			if tc.profile == "ML-DSA-44" {
+				t.Run("mixed-policy-examples", func(t *testing.T) {
+					testMixedPolicyExamples(t, a, intermediate)
+				})
+			}
+			t.Run("service-account", func(t *testing.T) {
+				testMLDSAServiceAccount(t, a, csr, intermediate)
+			})
 			for _, extra := range [][]provisioner.SignOption{
 				{validity},
 				{&provisioner.ACME{Name: "test-acme"}, validity},
