@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"reflect"
+	"sync"
 	"sync/atomic"
 
 	"github.com/smallstep/nosql/database"
@@ -94,6 +95,8 @@ type boundedJournalDB interface {
 // NoSQLJournal borrows one configured authority database. Its entry and
 // frontier rows are in that same database; the caller owns its lifetime.
 type NoSQLJournal struct {
+	// Serializes only the final snapshot swap with advances of the local tree.
+	publicationMu   sync.RWMutex
 	db              boundedJournalDB
 	origin          string
 	maxEntries      uint64

@@ -62,6 +62,26 @@ func NewMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		return nil, err
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+localRefreshPath, func(w http.ResponseWriter, r *http.Request) {
+		if !a.enter(w, r) {
+			return
+		}
+		defer a.leave()
+		var request localRefreshRequest
+		if !a.decode(w, r, &request) {
+			return
+		}
+		if request.Version != rpcVersion || request.State.Validate() != nil || request.State.Size == 0 {
+			http.Error(w, "invalid checkpoint refresh", http.StatusBadRequest)
+			return
+		}
+		signature, err := replica.RefreshLocalCheckpoint(r.Context(), request.State, request.CA)
+		if err != nil {
+			writeMirrorError(w, err)
+			return
+		}
+		writeJSON(w, signatureResponse{Version: rpcVersion, State: request.State, Signature: signature, Found: true})
+	})
 	mux.HandleFunc("GET /internal/mtc/mirror/state", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return

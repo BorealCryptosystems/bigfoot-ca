@@ -4,6 +4,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -76,17 +77,17 @@ func (public *PublicMirrorDistribution) Promote(ctx context.Context) error {
 	}
 	public.promoteMu.Lock()
 	defer public.promoteMu.Unlock()
-	note, err := public.Replica.CheckpointNote()
+	note, refreshed, err := public.Replica.PublicCheckpointNote()
 	if err != nil {
 		return err
 	}
 	origin, caName, caPublic := public.Replica.Identity()
 	mirrorName, mirrorPublic := public.Replica.MirrorIdentity()
-	state, _, err := cosign.ParseCheckpointNote(note, origin, caName, caPublic)
+	state, ca, err := cosign.ParseCheckpointNote(note, origin, caName, caPublic)
 	if err != nil {
 		return err
 	}
-	mirrorState, _, err := cosign.ParseCheckpointNote(note, origin,
+	mirrorState, mirror, err := cosign.ParseCheckpointNote(note, origin,
 		mirrorName, mirrorPublic)
 	if err != nil || mirrorState != state {
 		return errors.New("public MTC mirror checkpoint signatures disagree")
@@ -112,10 +113,32 @@ func (public *PublicMirrorDistribution) Promote(ctx context.Context) error {
 			return errors.New("public MTC mirror entry prefix is unavailable")
 		}
 	}
+	// Ordinary C2SP monitoring retains its promotion-based policy. A
+	// refreshed LDP pair must also pass the mirror's signature age limit.
+	var times *localTimes
+	now := time.Now()
+	if refreshed {
+		times = &localTimes{ca: time.Unix(int64(ca.Timestamp), 0), mirror: time.Unix(int64(mirror.Timestamp), 0)}
+		if !times.fresh(now, public.MaxCheckpointAge) {
+			return errors.New("stale public MTC mirror refresh")
+		}
+		if previous != nil && previous.state == state && previous.local != nil {
+			if times.ca.Before(previous.local.ca) || times.mirror.Before(previous.local.mirror) {
+				return errors.New("public MTC mirror timestamps regressed")
+			}
+			if bytes.Equal(previous.note, note) {
+				return nil
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	public.snapshot.Store(&publicSnapshot{
+		local:      times,
 		state:      state,
 		note:       append([]byte(nil), note...),
-		promotedAt: time.Now(),
+		promotedAt: now,
 	})
 	return nil
 }
@@ -176,7 +199,8 @@ func (public *PublicMirrorDistribution) Handler() http.Handler {
 		}
 		snapshot := public.snapshot.Load()
 		if snapshot == nil || time.Now().Before(snapshot.promotedAt) ||
-			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
+			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge ||
+			snapshot.local != nil && !snapshot.local.fresh(time.Now(), public.MaxCheckpointAge) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
 			return

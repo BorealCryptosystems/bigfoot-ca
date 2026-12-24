@@ -14,13 +14,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -158,7 +158,7 @@ func exerciseRealMTCSQLACME(t *testing.T, dir string, ca *CA,
 	if cliPath == "" {
 		t.Fatal("BIGFOOT_MTC_CLI_BIN is required for SQL ACME qualification")
 	}
-	t.Cleanup(func() { _ = ca.Stop() })
+	challengeAddress := prepareMTCChallengeListener(t, ca)
 	workerResult := make(chan error, 1)
 	go func() { workerResult <- ca.mtc.run(context.Background()) }()
 	mainResult := make(chan error, 1)
@@ -213,19 +213,7 @@ func exerciseRealMTCSQLACME(t *testing.T, dir string, ca *CA,
 			t.Fatal(err)
 		}
 	}
-	challengeListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	challengePort := challengeListener.Addr().(*net.TCPAddr).Port
-	if err := challengeListener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	previousPort := acme.InsecurePortHTTP01
-	acme.InsecurePortHTTP01 = challengePort
-	defer func() { acme.InsecurePortHTTP01 = previousPort }()
 	directoryURL := "https://" + acmeAddress + "/acme/mtc-test/directory"
-	challengeAddress := net.JoinHostPort("127.0.0.1", strconv.Itoa(challengePort))
 	commandCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	issue := exec.CommandContext(commandCtx, cliPath, "certificate", "issue-mtc",
@@ -357,8 +345,24 @@ func exerciseRealMTCSQLACME(t *testing.T, dir string, ca *CA,
 	if relativeLeaf == nil || !bytes.Equal(relativeLeaf.Bytes, relative) {
 		t.Fatal("SQL MTC ACME relative DER differs from persisted issuance")
 	}
+	if match, err := ca.mtc.gate.MatchesCompletedRelative(context.Background(),
+		order.MTC.RequestID, leaf.Bytes, relativeLeaf.Bytes); err != nil || !match {
+		t.Fatalf("SQL historical alternate verification: %v %v", match, err)
+	}
 	testMTCApplicationTLS(t, leaf.Bytes, privateKey, trust)
 	exerciseRealMTCLDP(t, ca, root, serverIdentity)
+	serial := issued.Leaf.SerialNumber.String()
+	if revoked, err := ca.auth.IsRevoked(serial); err != nil || revoked {
+		t.Fatalf("retrieval or verification changed SQL revocation state: %v %v", revoked, err)
+	}
+	if err := accountClient.RevokeMTCCertificate(relativeLeaf.Bytes, nil); err != nil {
+		t.Fatalf("SQL relative revocation: %v", err)
+	}
+	var problem *acme.Error
+	err = accountClient.RevokeMTCCertificate(leaf.Bytes, nil)
+	if !errors.As(err, &problem) || problem.Type != "urn:ietf:params:acme:error:alreadyRevoked" {
+		t.Fatalf("SQL repeat with standalone: %v", err)
+	}
 	if err := ca.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +385,9 @@ func exerciseRealMTCSQLACME(t *testing.T, dir string, ca *CA,
 	}))
 	if err != nil || reopened.mtc.gate.validator == nil {
 		t.Fatalf("real SQL MTC lifecycle state did not reopen: %v", err)
+	}
+	if revoked, err := reopened.auth.IsRevoked(serial); err != nil || !revoked {
+		t.Errorf("SQL revocation missing after reopening: %v %v", revoked, err)
 	}
 	if err := reopened.Stop(); err != nil {
 		t.Fatal(err)

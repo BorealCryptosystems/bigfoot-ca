@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -88,10 +89,22 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !bytes.Equal(dbCert.Leaf.Raw, certToBeRevoked.Raw) {
-		// this should never happen
-		render.Error(w, r, acme.NewErrorISE("certificate raw bytes are not equal"))
+	if dbCert == nil || dbCert.Leaf == nil {
+		render.Error(w, r, acme.NewErrorISE("stored certificate is unavailable"))
 		return
+	}
+	if !bytes.Equal(dbCert.Leaf.Raw, certToBeRevoked.Raw) {
+		if !strings.HasPrefix(dbCert.ID, "mtc-") && !mtccert.HasMTCProofAlgorithm(certBytes) {
+			render.Error(w, r, acme.NewErrorISE("certificate raw bytes are not equal"))
+			return
+		}
+		if problem := verifyRelativeRevocation(ctx, db, dbCert, certToBeRevoked, prov.GetID()); problem != nil {
+			render.Error(w, r, problem)
+			return
+		}
+		// The JWS still covers the original payload. The authenticated alternate
+		// uses exactly the same subject key as the canonical standalone.
+		certToBeRevoked = dbCert.Leaf
 	}
 
 	if shouldCheckAccountFrom(jws) {
@@ -261,6 +274,11 @@ func isAccountAuthorized(_ context.Context, dbCert *acme.Certificate, certToBeRe
 // wrapRevokeErr is a best effort implementation to transform an error during
 // revocation into an ACME error, so that clients can understand the error.
 func wrapRevokeErr(err error) *acme.Error {
+	if errors.Is(err, authority.ErrMTCRevocationPersisted) {
+		problem := acme.WrapErrorISE(err, "MTC CRL publication failed after revocation")
+		problem.Detail = authority.ErrMTCRevocationPersisted.Error()
+		return problem
+	}
 	t := err.Error()
 	if strings.Contains(t, "is already revoked") {
 		return acme.NewError(acme.ErrorAlreadyRevokedType, "%s", t)

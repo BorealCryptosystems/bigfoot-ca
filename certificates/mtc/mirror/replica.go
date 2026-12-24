@@ -48,6 +48,7 @@ func sizeKey(size uint64) [8]byte {
 // a path with the CA journal, CA view, or continuity guard.
 type Replica struct {
 	mu       sync.Mutex
+	refresh  *localAttestation
 	log      *ledger.Journal
 	state    *bbolt.DB
 	origin   string

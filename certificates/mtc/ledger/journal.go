@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,8 @@ const frontierBytes = frontierLevels * 32
 // Journal is one bbolt file. bbolt's file lock excludes a second active
 // opener; callers must keep the journal open for the CA lifetime.
 type Journal struct {
+	// Serializes only the final snapshot swap with advances of the local tree.
+	publicationMu         sync.RWMutex
 	db                    *bbolt.DB
 	origin                string
 	maxEntries            uint64
@@ -428,6 +431,8 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 		(allowFenced && !j.checkpointFencedReady.Load()) {
 		return 0, checkpoint.ErrInvalid
 	}
+	j.publicationMu.RLock()
+	defer j.publicationMu.RUnlock()
 	var index uint64
 	err := j.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
@@ -554,6 +559,8 @@ func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) 
 			return err
 		}
 	}
+	j.publicationMu.RLock()
+	defer j.publicationMu.RUnlock()
 	return j.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(metaBucket)
 		if meta == nil {

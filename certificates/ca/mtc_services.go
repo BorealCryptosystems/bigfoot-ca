@@ -530,7 +530,12 @@ func (s *mtcServices) run(parent context.Context) error {
 	}
 	if s.publicDistribution != nil {
 		group.Go(func() error {
-			ticker := time.NewTicker(s.publicInterval)
+			interval := s.publicInterval
+			if !s.sqlFenced && s.publicDistribution.LDPEnabled {
+				// Do not wait a full freshness window when an operator configured a slow poll.
+				interval = min(interval, max(time.Second, s.publicDistribution.MaxCheckpointAge/2))
+			}
+			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
 				promote := s.publicDistribution.Promote

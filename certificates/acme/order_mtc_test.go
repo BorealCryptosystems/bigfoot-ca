@@ -101,6 +101,31 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 			t.Fatalf("changed request reused binding: %v", err)
 		}
 	}
+	order.CertificateID = "mtc-" + order.ID
+	order.MTC = &first
+	if order.MatchesMTCIssuance("origin") {
+		t.Fatal("unfinished order accepted")
+	}
+	order.Status = StatusValid
+	if !order.MatchesMTCIssuance("origin") || order.MatchesMTCIssuance("other origin") {
+		t.Fatal("completed order was not bound to exactly one log")
+	}
+	for name, change := range map[string]func(*Order){
+		"account":         func(o *Order) { o.AccountID += "x" },
+		"provisioner":     func(o *Order) { o.ProvisionerID += "x" },
+		"certificate":     func(o *Order) { o.CertificateID += "x" },
+		"issued interval": func(o *Order) { o.NotAfter = o.NotAfter.Add(time.Second) },
+		"CSR":             func(o *Order) { o.MTC.CSRHash[0] ^= 1 },
+		"request":         func(o *Order) { o.MTC.RequestID[0] ^= 1 },
+	} {
+		modified := *order
+		binding := first
+		modified.MTC = &binding
+		change(&modified)
+		if modified.MatchesMTCIssuance("origin") {
+			t.Errorf("changed %s accepted", name)
+		}
+	}
 	if _, err := order.mtcBinding("origin", nil); err == nil {
 		t.Fatal("empty CSR received a binding")
 	}

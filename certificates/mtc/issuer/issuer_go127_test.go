@@ -353,6 +353,11 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 		context.Background(), ids[0], now.Add(2*time.Hour)); err != nil || !found || !bytes.Equal(recovered, firstDER) {
 		t.Fatalf("historical completed DER: found=%v err=%v", found, err)
 	}
+	// A published entry without a completed certificate must not acquire
+	// one as a side effect of an attempted alternate revocation.
+	if match, err := issuer.MatchesCompletedRelative(context.Background(), ids[1], firstDER, firstDER, now); err != nil || match {
+		t.Fatalf("pending issuance accepted for revocation: %v %v", match, err)
+	}
 	if _, found, err := issuer.VerifiedStoredACMECertificate(
 		context.Background(), ids[1], now); err != nil || found {
 		t.Fatalf("uncompleted DER was recovered: found=%v err=%v", found, err)
@@ -432,6 +437,20 @@ func TestIssuerStandaloneAcrossPublishedCheckpoints(t *testing.T) {
 		context.Background(), defaultID, now)
 	if err != nil {
 		t.Fatalf("relative completion: %v", err)
+	}
+	if match, err := defaultIssuer.MatchesCompletedRelative(context.Background(),
+		defaultID, defaultDER, relativeDER, now); err != nil || !match {
+		t.Fatalf("completed alternate not recognized: %v %v", match, err)
+	}
+	if match, err := defaultIssuer.MatchesCompletedRelative(context.Background(),
+		defaultID, defaultDER, relativeDER, time.Unix(landmark.Expires, 0)); err != nil || match {
+		t.Fatalf("expired landmark matched: %v %v", match, err)
+	}
+	tampered := bytes.Clone(relativeDER)
+	tampered[len(tampered)-1] ^= 1
+	if match, err := defaultIssuer.MatchesCompletedRelative(context.Background(),
+		defaultID, defaultDER, tampered, now); err != nil || match {
+		t.Fatalf("modified inclusion proof matched: %v %v", match, err)
 	}
 	if len(relativeDER) >= len(defaultDER) {
 		t.Fatalf("relative DER %d is not smaller than standalone %d",

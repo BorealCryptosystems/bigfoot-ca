@@ -96,7 +96,7 @@ func (a *Authority) SubmitMTCWithContext(ctx context.Context, engine *issuer.Iss
 			if err != nil {
 				return nil, err
 			}
-			index, err = engine.Submit(requestID, leaf, csr.RawSubjectPublicKeyInfo)
+			index, err = engine.SubmitContext(ctx, requestID, leaf, csr.RawSubjectPublicKeyInfo)
 			return nil, err
 		}, authorized...)
 	if err != nil {
@@ -134,7 +134,7 @@ func (a *Authority) SubmitACMEMTCWithContext(ctx context.Context,
 				return nil, errs.Forbidden("ACME MTC provisioner changed during authorization")
 			}
 			var err error
-			index, err = engine.Submit(requestID, leaf, csr.RawSubjectPublicKeyInfo)
+			index, err = engine.SubmitContext(ctx, requestID, leaf, csr.RawSubjectPublicKeyInfo)
 			return nil, err
 		}, extra...)
 	if err != nil {

@@ -180,7 +180,10 @@ func (j *NoSQLJournal) appendExactIssuance(requestID [32]byte,
 		key := nodeKey(node.level, node.index)
 		tx.Set(noSQLJournalTable, noSQLKey('n', key[:]), node.hash[:])
 	}
-	if err := j.db.Update(tx); err != nil {
+	j.publicationMu.RLock()
+	err = j.db.Update(tx)
+	j.publicationMu.RUnlock()
+	if err != nil {
 		priorIndex, priorEntry, priorPayload, found, readErr :=
 			j.LookupIssuance(requestID, j.maxEntryBytes,
 				j.maxPayloadBytes)

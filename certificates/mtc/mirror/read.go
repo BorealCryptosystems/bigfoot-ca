@@ -47,6 +47,18 @@ func (r *Replica) NoteLine(signature cosign.Signature) ([]byte, error) {
 // CheckpointNote returns only the fully mirrored checkpoint. A pending
 // checkpoint and its entries are never presented as a signed mirror view.
 func (r *Replica) CheckpointNote() ([]byte, error) {
+	return r.checkpointNote(nil)
+}
+
+// PublicCheckpointNote includes a local reattestation, when available.
+// Private monitoring and issuance continue to use the original receipt.
+func (r *Replica) PublicCheckpointNote() ([]byte, bool, error) {
+	var refreshed bool
+	note, err := r.checkpointNote(&refreshed)
+	return note, refreshed, err
+}
+
+func (r *Replica) checkpointNote(refreshed *bool) ([]byte, error) {
 	if r == nil || r.state == nil || r.log == nil || r.signer == nil {
 		return nil, ErrReplica
 	}
@@ -77,6 +89,11 @@ func (r *Replica) CheckpointNote() ([]byte, error) {
 	root, err := r.log.RootAt(state.Size)
 	if err != nil || root != state.Root {
 		return nil, ErrReplica
+	}
+	if refreshed != nil && r.refresh != nil && r.refresh.state == state {
+		*refreshed = true
+		caSignature = r.refresh.ca
+		mirrorSignature = r.refresh.mirror
 	}
 	note, err := cosign.NoteText(r.origin, state.Size, state.Root)
 	if err != nil {

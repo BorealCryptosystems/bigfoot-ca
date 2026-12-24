@@ -6,6 +6,7 @@ package issuer
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
@@ -75,6 +76,61 @@ func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 			return nil, err
 		}
 	}
+	return issuer.assembleLandmarkRelative(index, tbs, now)
+}
+
+// MatchesCompletedRelative reconstructs a previously issued alternate without
+// calling Complete, acquiring a claim, or creating a signature. Only the exact
+// verified standalone stored for this request can authorize reconstruction.
+// A match proves representation identity, not permission to revoke.
+func (issuer *Issuer) MatchesCompletedRelative(ctx context.Context, requestID [32]byte,
+	standalone, relative []byte, now time.Time,
+) (bool, error) {
+	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() || requestID == [32]byte{} {
+		return false, ErrInvalid
+	}
+	if len(standalone) == 0 || len(relative) == 0 ||
+		len(standalone) > issuer.trust.Limits.MaxCertificateBytes ||
+		len(relative) > issuer.trust.Limits.MaxCertificateBytes {
+		return false, nil
+	}
+	var completed []byte
+	var found bool
+	var err error
+	if issuer.effects == nil {
+		completed, found, err = issuer.VerifiedStoredACMECertificate(ctx, requestID, now)
+	} else {
+		completed, _, found, err = issuer.VerifiedHistoricalACMECertificate(ctx, requestID, now)
+	}
+	if err != nil || !found || !bytes.Equal(completed, standalone) {
+		return false, err
+	}
+	// Both historical readers have checked the exact TBS and serial
+	// against the journal. Reuse these verified bytes without a second
+	// request lookup. The low 48 serial bits carry the leaf index.
+	leaf, err := x509.ParseCertificate(completed)
+	if err != nil || leaf.SerialNumber == nil {
+		return false, ErrInvalid
+	}
+	index := leaf.SerialNumber.Uint64() & merkle.MaxTreeSize
+	expected, err := issuer.assembleLandmarkRelative(index, leaf.RawTBSCertificate, now)
+	if err == ErrPending {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return bytes.Equal(expected, relative), nil
+}
+
+// assembleLandmarkRelative is shared by alternate delivery and read-only
+// revocation checks. The caller has verified the completed standalone.
+func (issuer *Issuer) assembleLandmarkRelative(index uint64, tbs []byte,
+	now time.Time,
+) ([]byte, error) {
 	landmark, err := issuer.journal.FirstLandmarkAfter(index)
 	if err == ledger.ErrLandmarkPending {
 		return nil, ErrPending

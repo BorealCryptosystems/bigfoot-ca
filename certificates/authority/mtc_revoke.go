@@ -14,6 +14,33 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
 )
 
+// ErrMTCRevocationPersisted indicates that AuthDB accepted the revocation
+// before the immediate CRL publication failed. The periodic writer still
+// owns recovery and the caller must not submit another revocation.
+var ErrMTCRevocationPersisted = errors.New("MTC revocation recorded but CRL publication failed")
+
+// MatchesCompletedRelative checks the alternate against this authority's
+// durable issuance. SQL-backed logs use their shared clock and effect ledger.
+func (a *ACMEMTCIssuer) MatchesCompletedRelative(ctx context.Context,
+	requestID [32]byte, standalone, relative []byte,
+) (bool, error) {
+	if a == nil || a.authority == nil || !a.authority.mtcRole || a.engine == nil || ctx == nil || ctx.Err() != nil {
+		return false, errors.New("ACME MTC revocation issuer is unavailable")
+	}
+	now := time.Now().UTC()
+	if store, ok := a.authority.db.(*db.DB); ok && store.SQLSchemaValidationOnly() {
+		if err := store.MTCSQLContinuityHealth(); err != nil {
+			return false, err
+		}
+		var err error
+		now, err = store.ServerNow(ctx)
+		if err != nil || now.IsZero() {
+			return false, errors.New("MTC SQL revocation clock is unavailable")
+		}
+	}
+	return a.engine.MatchesCompletedRelative(ctx, requestID, standalone, relative, now)
+}
+
 // RevokeMTC applies the ordinary revocation policy to a certificate completed
 // by this MTC log. If CRLs are regenerated on revoke, it uses the MTC writer
 // for the same CRL slot rather than the classical writer. The caller must
@@ -57,6 +84,9 @@ func (a *Authority) RevokeMTC(ctx context.Context, options *RevokeOptions,
 		}
 	}
 	return a.revokeWithCRL(ctx, options, func() error {
-		return a.GenerateMTCCRL(ctx, engine, caDER, time.Now().UTC())
+		if err := a.GenerateMTCCRL(ctx, engine, caDER, time.Now().UTC()); err != nil {
+			return errors.Join(ErrMTCRevocationPersisted, err)
+		}
+		return nil
 	})
 }

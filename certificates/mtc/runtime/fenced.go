@@ -147,6 +147,10 @@ func openFencedComponents(ctx context.Context, options Options,
 	if err != nil {
 		return nil, err
 	}
+	engine, err = engine.WithFencedWorker(coordinator)
+	if err != nil {
+		return nil, err
+	}
 	manager, err := landmark.NewFenced(journal, fenced.Effects,
 		options.LandmarkCadence, options.MaxLifetime,
 		fenced.MaxLandmarkScanEntries)

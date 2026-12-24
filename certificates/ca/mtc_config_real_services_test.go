@@ -61,6 +61,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	prepare func(*testing.T, *config.Config),
 	beforeStart func(*config.Config),
 	inspect func(*testing.T, *CA, error, *config.Config, mtcOptions, []net.Listener),
+	mirrorFault ...func(http.Handler) http.Handler,
 ) {
 	dir := t.TempDir()
 	internal := mtcCAOptions(t, dir)
@@ -129,6 +130,9 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	}
 	guardServer := httptest.NewUnstartedServer(guardHandler)
 	guardURL := startService(guardServer)
+	for _, wrap := range mirrorFault {
+		mirrorHandler = wrap(mirrorHandler)
+	}
 	mirrorServer := httptest.NewUnstartedServer(mirrorHandler)
 	mirrorURL := startService(mirrorServer)
 	rootPath := filepath.Join(dir, "transport-root.crt")
@@ -730,6 +734,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 		t.Fatalf("distributed relative lifecycle trust: %v", err)
 	}
 	exerciseRealMTCLDP(t, ca, root, serverIdentity)
+	challengeAddress := prepareMTCChallengeListener(t, ca)
 	workerResult := make(chan error, 1)
 	go func() { workerResult <- ca.mtc.run(context.Background()) }()
 	mainResult := make(chan error, 1)
@@ -910,7 +915,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	if serials["renew"] == serials["rekey"] {
 		t.Fatal("renew and rekey reused an MTC serial")
 	}
-	exerciseMTCClientLifecycleCLI(t, dir, ca, client, rootPath,
+	exerciseMTCClientLifecycleCLI(t, dir, ca, client, rootPath, challengeAddress,
 		initialPolicy, standalone, oldPrivate)
 	if err := ca.Stop(); err != nil {
 		t.Fatal(err)

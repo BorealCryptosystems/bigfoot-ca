@@ -102,8 +102,8 @@ type fencedReadback struct {
 	needsConfirm bool
 }
 
-// WithFencedPublication serializes public signing and promotion with the
-// worker's quiescent checkpoint checks. The callback must not call Worker
+// WithFencedPublication serializes issuer effects and public checkpoint
+// publication with quiescent checks. The callback must not call Worker
 // methods. This process-local mutex neither grants SQL ownership nor keeps a
 // SQL transaction open while waiting for either signer.
 func (w *Worker) WithFencedPublication(ctx context.Context, publish func() error) error {

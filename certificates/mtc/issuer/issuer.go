@@ -23,6 +23,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/worker"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -44,9 +45,22 @@ type Issuer struct {
 	mirror           Mirror
 	trust            certificate.Trust
 	effects          effect.Claimer
+	coordinator      *worker.Worker
 	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error)
 	ldpExtension     *pkix.Extension
 	authorityKeyID   []byte
+}
+
+// WithFencedWorker binds a SQL issuer to its runtime's checkpoint worker.
+// The original low-level issuer is unchanged. This process-local coordination
+// does not replace any durable effect claim or SQL ownership check.
+func (issuer *Issuer) WithFencedWorker(owner *worker.Worker) (*Issuer, error) {
+	if issuer == nil || issuer.effects == nil || owner == nil || issuer.coordinator != nil {
+		return nil, ErrInvalid
+	}
+	bound := *issuer
+	bound.coordinator = owner
+	return &bound, nil
 }
 
 // Origin identifies the exact CA log to which an authority binds requests.
@@ -265,8 +279,19 @@ func newIssuer(journal Log, view SigningView, mirror Mirror,
 func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
 	subjectSPKI []byte,
 ) (uint64, error) {
-	if issuer == nil || template == nil || len(subjectSPKI) == 0 {
+	return issuer.SubmitContext(context.Background(), requestID, template, subjectSPKI)
+}
+
+// SubmitContext checks cancellation before entering a coordinated SQL append.
+// Authorization, including any webhooks, runs before this critical section.
+func (issuer *Issuer) SubmitContext(ctx context.Context, requestID [32]byte,
+	template *x509.Certificate, subjectSPKI []byte,
+) (uint64, error) {
+	if issuer == nil || ctx == nil || template == nil || len(subjectSPKI) == 0 {
 		return 0, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 	if len(issuer.authorityKeyID) == 0 ||
 		len(template.AuthorityKeyId) != 0 &&
@@ -304,6 +329,15 @@ func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
 			*issuer.ldpExtension)
 		template = &copyTemplate
 	}
+	if issuer.coordinator != nil {
+		var index uint64
+		err := issuer.coordinator.WithFencedPublication(ctx, func() error {
+			var appendErr error
+			index, appendErr = issuer.submitFenced(requestID, template, subjectSPKI)
+			return appendErr
+		})
+		return index, err
+	}
 	if issuer.effects != nil {
 		return issuer.submitFenced(requestID, template, subjectSPKI)
 	}
@@ -340,6 +374,23 @@ func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
 		return nil, ErrInvalid
 	}
+	if issuer.coordinator == nil {
+		return issuer.complete(ctx, requestID, now)
+	}
+	// The worker must observe the durable marker only when quiescent. Keep
+	// both subtree signatures and certificate persistence in the same turn.
+	var der []byte
+	err := issuer.coordinator.WithFencedPublication(ctx, func() error {
+		var completeErr error
+		der, completeErr = issuer.complete(ctx, requestID, now)
+		return completeErr
+	})
+	return der, err
+}
+
+func (issuer *Issuer) complete(ctx context.Context, requestID [32]byte,
+	now time.Time,
+) ([]byte, error) {
 	var completionEffects CompletionEffectClaimer
 	if issuer.effects != nil {
 		if issuer.completionClaims == nil {

@@ -101,6 +101,7 @@ func checkRPCBoundaries(t *testing.T, version string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		mirrorPaths = append(mirrorPaths, "POST public/refresh")
 		m, err = NewMirrorHandler(replica, roles, limits)
 		if err != nil {
 			t.Fatal(err)

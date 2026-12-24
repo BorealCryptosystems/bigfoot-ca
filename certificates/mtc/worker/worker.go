@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -100,11 +101,7 @@ func (w *Worker) step(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	viewState, _, err := w.view.State()
-	if err != nil {
-		return false, err
-	}
-	mirrorState, err := w.mirror.State(ctx)
+	viewState, viewPending, err := w.view.State()
 	if err != nil {
 		return false, err
 	}
@@ -114,6 +111,25 @@ func (w *Worker) step(ctx context.Context) (bool, error) {
 	}
 	prepared, hasPending, err := w.journal.Pending()
 	if err != nil {
+		return false, err
+	}
+	mirrorState, err := w.mirror.State(ctx)
+	if err != nil {
+		// A failed read on an idle, confirmed head must not kill CRL or
+		// public refresh supervision. No mutation may run without the mirror.
+		reader, canCheckHead := w.journal.(interface {
+			State() (checkpoint.State, error)
+		})
+		if canCheckHead && !hasPending && !viewPending && published.Size != 0 && viewState == published &&
+			hasGuard && latest.Confirmed && latest.Candidate.State == published && ctx.Err() == nil {
+			head, readErr := reader.State()
+			if readErr != nil {
+				return false, readErr
+			}
+			if head == published {
+				return false, errors.Join(errIdleMirror, err)
+			}
+		}
 		return false, err
 	}
 	if !hasPending {
@@ -212,9 +228,12 @@ func errOrDivergent(err error) error {
 	return ErrDivergent
 }
 
+var errIdleMirror = errors.New("MTC mirror unavailable at idle checkpoint")
+
 // Run owns its timer and performs no detached work. The caller supervises
 // this blocking method and cancels its context at CA shutdown. A persistent
-// failure returns after maxRetries; an operator may relaunch the same state.
+// failure returns after maxRetries, except for idle mirror reads which
+// remain supervised without authorizing any checkpoint or publication.
 func (w *Worker) Run(ctx context.Context, interval time.Duration, maxRetries int) error {
 	if w == nil || interval <= 0 || maxRetries < 0 {
 		return ErrDivergent
@@ -226,17 +245,26 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration, maxRetries int
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	failures := 0
+	mirrorOffline := false
 	for {
 		_, err := w.stepConfigured(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			failures++
+			if errors.Is(err, errIdleMirror) {
+				if !mirrorOffline {
+					log.Print(errIdleMirror)
+				}
+				mirrorOffline = true
+			} else {
+				failures++
+			}
 			if failures > maxRetries {
 				return fmt.Errorf("mtc worker blocked after %d failures: %w", failures, err)
 			}
 		} else {
+			mirrorOffline = false
 			failures = 0
 		}
 		select {

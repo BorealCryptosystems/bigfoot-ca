@@ -24,6 +24,7 @@ type publicSnapshot struct {
 	note       []byte
 	promotedAt time.Time
 	refresh    *confirmedRefresh
+	local      *localTimes
 }
 
 // PublicDistribution serves an explicitly promoted local checkpoint and its
@@ -33,10 +34,13 @@ type PublicDistribution struct {
 	Source           PrivateDistribution
 	MaxCheckpointAge time.Duration
 	LDPEnabled       bool
-	snapshot         atomic.Pointer[publicSnapshot]
-	promoteMu        sync.Mutex
-	semaphore        chan struct{}
-	prefix           string
+	// PromotionInterval is the supervised cadence, fixed before serving.
+	PromotionInterval time.Duration
+	lastAttempt       time.Time
+	snapshot          atomic.Pointer[publicSnapshot]
+	promoteMu         sync.Mutex
+	semaphore         chan struct{}
+	prefix            string
 }
 
 func NewPublicDistribution(source PrivateDistribution,
@@ -94,6 +98,9 @@ func (public *PublicDistribution) Promote(ctx context.Context) error {
 			return errors.New("public MTC entry is unavailable")
 		}
 	}
+	if public.LDPEnabled {
+		return public.promoteLocal(ctx, state, note, previous)
+	}
 	public.snapshot.Store(&publicSnapshot{
 		state: state, note: append([]byte(nil), note...),
 		promotedAt: time.Now(),
@@ -121,7 +128,8 @@ func (public *PublicDistribution) Handler() http.Handler {
 		}
 		snapshot := public.snapshot.Load()
 		if snapshot == nil || time.Now().Before(snapshot.promotedAt) ||
-			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge {
+			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge ||
+			snapshot.local != nil && !snapshot.local.fresh(time.Now(), public.MaxCheckpointAge) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
 			return

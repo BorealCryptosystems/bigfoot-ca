@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -24,10 +23,36 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
+// Set the process-wide HTTP-01 override before starting the ACME handler.
+// The CLI owns the listener. Drain all requests before restoring the port.
+func prepareMTCChallengeListener(t *testing.T, ca *CA) string {
+	t.Helper()
+	if os.Getenv("BIGFOOT_MTC_CLI_BIN") == "" {
+		return ""
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().(*net.TCPAddr)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	previousPort := acme.InsecurePortHTTP01
+	acme.InsecurePortHTTP01 = addr.Port
+	t.Cleanup(func() {
+		if err := ca.Stop(); err != nil {
+			t.Error(err)
+		}
+		acme.InsecurePortHTTP01 = previousPort
+	})
+	return addr.String()
+}
+
 // The CLI process uses a real ACME account, HTTP-01 listener, CA, journal,
 // guard, mirror and proof validator configured by the calling test.
 func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
-	client *ACMEClient, rootPath string, policy, previousDER []byte,
+	client *ACMEClient, rootPath, challengeAddress string, policy, previousDER []byte,
 	previousKey ed25519.PrivateKey,
 ) {
 	t.Helper()
@@ -62,17 +87,6 @@ func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
 			t.Fatal(err)
 		}
 	}
-	portListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := portListener.Addr().(*net.TCPAddr).Port
-	if err := portListener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	previousPort := acme.InsecurePortHTTP01
-	acme.InsecurePortHTTP01 = port
-	defer func() { acme.InsecurePortHTTP01 = previousPort }()
 	oldLeaf, err := x509.ParseCertificate(previousDER)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +109,7 @@ func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
 		client.dirLoc, filepath.Join(cliDir, "account.json"),
 		initialCSRPath, initialReceiptPath,
 		"--root", rootPath,
-		"--http-listen", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+		"--http-listen", challengeAddress,
 	}
 	initialCommand := exec.Command(cliPath, initialArgs...)
 	initialCommand.Env = append(os.Environ(),
@@ -179,7 +193,7 @@ func exerciseMTCClientLifecycleCLI(t *testing.T, dir string, ca *CA,
 				"--previous-key", filepath.Join(cliDir, "previous.key"),
 				"--previous-key-password-file", filepath.Join(cliDir, "password.txt"),
 				"--trust-policy", filepath.Join(cliDir, "policy.json"),
-				"--http-listen", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+				"--http-listen", challengeAddress,
 			}
 			command := exec.Command(cliPath, args...)
 			command.Env = append(os.Environ(),
