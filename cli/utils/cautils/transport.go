@@ -39,7 +39,14 @@ func transportFiles(ctx *cli.Context) (cert, key, password, origin string, err e
 		cert, key = os.Getenv("BIGFOOT_HEALTH_CLIENT_CERT"), os.Getenv("BIGFOOT_HEALTH_CLIENT_KEY")
 	}
 	if password != "" || cert != "" || key != "" || ctx.IsSet("client-cert") || ctx.IsSet("client-key") {
-		origin = ctx.String("acme")
+		switch ctx.Command.Name {
+		case "issue-mtc", "retrieve-mtc", "revoke-mtc":
+			// MTC commands select the ACME directory positionally. Neither
+			// the account URL nor the distribution URI may choose this origin.
+			origin = ctx.Args().First()
+		default:
+			origin = ctx.String("acme")
+		}
 		if origin == "" {
 			origin, err = flags.ParseCaURLIfExists(ctx)
 		}
