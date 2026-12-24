@@ -17,6 +17,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
@@ -96,6 +98,32 @@ func TestLoadCompositeIssuer(t *testing.T) {
 			chain, signer, err := loadCompositeIssuer(cfg, password, profile)
 			if err != nil || signer == nil || len(chain) != 1 || !bytes.Equal(chain[0].RawDER(), issuerDER) {
 				t.Fatalf("composite issuer binding: %v", err)
+			}
+			// A perfectly valid local issuer must never serve as fallback
+			// when configuration explicitly selects the software manager.
+			selected := *cfg
+			selected.KMS = &apiv1.Options{Type: apiv1.SoftKMS}
+			manager, err := softkms.New(t.Context(), *selected.KMS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer manager.Close()
+			if _, _, err := loadCompositeIssuer(&selected, password, profile, manager); err == nil {
+				t.Fatal("explicit SoftKMS selection fell back to local key")
+			}
+			selected.IntermediateKey, err = softkms.CompositeReference(keyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := loadCompositeIssuer(&selected, password, profile); err == nil {
+				t.Fatal("absent manager accepted")
+			}
+			if _, _, err := loadCompositeIssuer(&selected, password, profile, manager); err == nil {
+				t.Fatal("local object accepted as SoftKMS issuer")
+			}
+			selected.KMS = nil
+			if _, _, err := loadCompositeIssuer(&selected, password, profile, manager); err == nil {
+				t.Fatal("provider reference accepted as local issuer")
 			}
 			if profile == composite.MLDSA44Ed25519 {
 				largeTemplate := caTemplate(7, "issuer")

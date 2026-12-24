@@ -16,6 +16,17 @@ import (
 // initX509Profile validates an explicit CA algorithm before init reads keys,
 // creates a context, or writes PKI files. The context profile is unrelated.
 func initX509Profile(ctx *cli.Context) (string, error) {
+	software := strings.EqualFold(ctx.String("kms"), "softkms")
+	if software {
+		if !capability.IsComposite(ctx.String("x509-profile")) {
+			return "", errors.New("explicit softkms requires a composite issuing profile")
+		}
+		for _, option := range []string{"root", "key", "key-password-file", "kms-uri", "kms-root", "kms-intermediate", "kms-root-traditional", "kms-intermediate-traditional", "kms-ssh-host", "kms-ssh-user"} {
+			if ctx.IsSet(option) {
+				return "", errors.New("softkms generates its own encrypted pairs and does not accept --" + option)
+			}
+		}
+	}
 	if ctx.IsSet("root-x509-profile") {
 		if !ctx.IsSet("x509-profile") || ctx.String("root-x509-profile") == "" {
 			return "", errors.New("root-x509-profile requires explicit root and intermediate signing profiles")
@@ -60,7 +71,7 @@ func initX509Profile(ctx *cli.Context) (string, error) {
 		algorithm = "SLH-DSA"
 	}
 	if ctx.String("ra") != "" ||
-		(ctx.String("kms") != "" &&
+		(ctx.String("kms") != "" && !software &&
 			!((capability.IsMLDSA(profile) || capability.IsSLH(profile) ||
 				capability.IsComposite(profile)) && provider == "pkcs11")) {
 		return "", errors.New(algorithm + " CA initialization requires a supported standalone key manager")

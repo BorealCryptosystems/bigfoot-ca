@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -58,9 +59,48 @@ func (p *PKI) GenerateCompositeHierarchyWithRootProfile(name, organization strin
 	return p.generateCompositeHierarchy(name, organization, password, nil, rootProfile)
 }
 
+type hierarchyCompositeSigner interface {
+	apiv1.CompositeIssuerSigner
+	composite.CompositeCertificateSigner
+	CreateCertificate(*x509.Certificate, *x509.Certificate, *composite.PublicKey, composite.DERLimits) ([]byte, error)
+}
+
+func (p *PKI) createCompositeSigner(path string, profile composite.Profile, password []byte) (hierarchyCompositeSigner, error) {
+	if !p.usesCompositeSoftKMS() {
+		spki, err := localkey.CreateEncrypted(path, profile, password)
+		if err != nil {
+			return nil, err
+		}
+		return localkey.OpenEncrypted(path, profile, spki, password)
+	}
+	manager, ok := p.keyManager.(*softkms.SoftKMS)
+	if !ok || manager == nil {
+		return nil, errors.New("SoftKMS composite manager is unavailable")
+	}
+	ref, err := softkms.CompositeReference(path)
+	if err != nil {
+		return nil, err
+	}
+	pq, traditional, err := softkms.CompositeReferences(ref, password)
+	if err != nil {
+		return nil, err
+	}
+	spki, err := manager.CreateCompositePair(ref, profile, password)
+	if err != nil {
+		return nil, err
+	}
+	return composite.OpenKMSSigner(manager, profile, pq, traditional, spki, hierarchyDERLimits)
+}
+
+func closeHierarchySigner(signer hierarchyCompositeSigner, result *error) {
+	if handle, ok := signer.(*composite.KMSSigner); ok {
+		*result = errors.Join(*result, handle.Close())
+	}
+}
+
 func (p *PKI) generateCompositeHierarchy(name, organization string,
 	password []byte, imported *CompositeRootImport, rootName string,
-) error {
+) (result error) {
 	if p == nil || p.options == nil {
 		return errors.New("composite PKI is unavailable")
 	}
@@ -88,8 +128,11 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 		return p.generatePKCS11CompositeHierarchy(name, organization,
 			password, imported, rootProfile, profile)
 	}
-	if !p.casOptions.Is(apiv1.SoftCAS) || p.casOptions.KeyManager != nil ||
-		p.Kms != nil || p.options.rootKeyURI != "" ||
+	if p.usesCompositeSoftKMS() && imported != nil {
+		return errors.New("SoftKMS requires generated CA pairs")
+	}
+	if !p.casOptions.Is(apiv1.SoftCAS) || (!p.usesCompositeSoftKMS() && p.casOptions.KeyManager != nil) ||
+		(p.Kms != nil && !p.usesCompositeSoftKMS()) || p.options.rootKeyURI != "" ||
 		p.options.intermediateKeyURI != "" ||
 		p.options.deploymentType != StandaloneDeployment ||
 		p.options.enableAdmin || p.options.enableSSH ||
@@ -106,7 +149,7 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 	}
 
 	var rootDER []byte
-	var rootSigner *localkey.Signer
+	var rootSigner hierarchyCompositeSigner
 	if imported != nil {
 		if len(imported.CertificateDER) == 0 || imported.KeyPath == "" {
 			return errors.New("composite root import requires a certificate and key")
@@ -126,11 +169,12 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 		}
 		p.RootKey[0] = imported.KeyPath
 	} else {
-		spki, err := localkey.CreateEncrypted(p.RootKey[0], rootProfile, password)
+		rootSigner, err = p.createCompositeSigner(p.RootKey[0], rootProfile, password)
 		if err != nil {
 			return err
 		}
-		rootSigner, err = localkey.OpenEncrypted(p.RootKey[0], rootProfile, spki, password)
+		defer closeHierarchySigner(rootSigner, &result)
+		rootPublic, err := rootSigner.IssuerPublicKey()
 		if err != nil {
 			return err
 		}
@@ -151,7 +195,7 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 			BasicConstraintsValid: true,
 			MaxPathLen:            1,
 			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		}, nil, rootSigner.PublicKey(), hierarchyDERLimits)
+		}, nil, rootPublic, hierarchyDERLimits)
 		if err != nil {
 			return err
 		}
@@ -163,11 +207,12 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 	if err := apiv1.ProveCompositeIssuer(root, rootSigner); err != nil {
 		return err
 	}
-	issuerSPKI, err := localkey.CreateEncrypted(p.IntermediateKey, profile, password)
+	issuerSigner, err := p.createCompositeSigner(p.IntermediateKey, profile, password)
 	if err != nil {
 		return err
 	}
-	issuerSigner, err := localkey.OpenEncrypted(p.IntermediateKey, profile, issuerSPKI, password)
+	defer closeHierarchySigner(issuerSigner, &result)
+	issuerPublic, err := issuerSigner.IssuerPublicKey()
 	if err != nil {
 		return err
 	}
@@ -191,7 +236,7 @@ func (p *PKI) generateCompositeHierarchy(name, organization string,
 		BasicConstraintsValid: true,
 		MaxPathLenZero:        true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}, root, issuerSigner.PublicKey(), hierarchyDERLimits)
+	}, root, issuerPublic, hierarchyDERLimits)
 	if err != nil {
 		return err
 	}

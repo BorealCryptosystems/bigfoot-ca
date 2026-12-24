@@ -15,6 +15,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/uri"
 )
 
@@ -131,7 +132,7 @@ func compositeIssuerCA(certificate *composite.Certificate) error {
 	return nil
 }
 
-// loadCompositeIssuer binds the encrypted local key to the configured issuer
+// loadCompositeIssuer binds the selected provider and key to the configured issuer
 // certificate and checks its signature path to one configured root.
 func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.Profile,
 	managers ...kmsapi.KeyManager,
@@ -150,6 +151,18 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	tokenKMS, err := configuredTokenIssuerManager(cfg.KMS, manager)
 	if err != nil {
 		return nil, nil, err
+	}
+	if err := softkms.ValidateCompositeSelection(cfg.KMS, cfg.IntermediateKey); err != nil {
+		return nil, nil, err
+	}
+	underlying, _ := issuerUnderlyingManager(manager)
+	software, actualSoftware := underlying.(*softkms.SoftKMS)
+	useSoft := cfg.KMS != nil && !tokenKMS
+	if useSoft && (cfg.KMS.Type != kmsapi.SoftKMS || !actualSoftware || software == nil) {
+		return nil, nil, errors.New("invalid composite SoftKMS provider configuration")
+	}
+	if !tokenKMS && manager != nil && (!actualSoftware || software == nil) {
+		return nil, nil, errors.New("composite key reference does not match configured provider")
 	}
 	chain, err := readCompositeCertificateBundle(cfg.IntermediateCert)
 	if err != nil {
@@ -180,6 +193,20 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 	prove := casapi.ProveCompositeIssuer
 	if cfg.AuthorityConfig != nil && cfg.AuthorityConfig.RevocationOnlyIssuerSHA256 != "" {
 		prove = casapi.ProveCompositeCRLIssuer
+	}
+	if useSoft {
+		pq, traditional, err := softkms.CompositeReferences(cfg.IntermediateKey, password)
+		if err != nil {
+			return nil, nil, err
+		}
+		signer, err := composite.OpenKMSSigner(software, profile, pq, traditional, issuerPublicDER, issuerDERLimits)
+		if err != nil {
+			return nil, nil, errors.New("composite SoftKMS issuer authentication failed")
+		}
+		if err := prove(issuer, signer); err != nil {
+			return nil, nil, errors.Join(err, signer.Close())
+		}
+		return chain, signer, nil
 	}
 	if tokenKMS {
 		if manager == nil {

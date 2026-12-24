@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/pkg/errors"
@@ -78,6 +79,9 @@ func (k *SoftKMS) Close() error {
 
 // CreateSigner returns a new signer configured with the given signing key.
 func (k *SoftKMS) CreateSigner(req *apiv1.CreateSignerRequest) (crypto.Signer, error) {
+	if strings.HasPrefix(req.SigningKey, compositePrefix) {
+		return nil, errPair
+	}
 	var opts []pemutil.Options
 	if req.Password != nil {
 		opts = append(opts, pemutil.WithPassword(req.Password))

@@ -155,8 +155,8 @@ func initCommand() cli.Command {
 ML-DSA-65, ML-DSA-87, one of the 18 RFC 10073 composite profiles,
 or one of the 24 RFC 9909 SLH-DSA profiles. Omission retains the classical
 default. ML-DSA and composite require Go 1.27; SLH-DSA works with the
-supported Go toolchains. These profiles use standalone softkms by default,
-a local database and a JWK provisioner. Brainpool requires the OpenSSL 3 software backend.
+supported Go toolchains. Standalone initialization uses local files by default,
+a local database and a JWK provisioner. Select --kms=softkms for managed composite pairs. Brainpool requires the OpenSSL 3 software backend.
 Use bigfoot capabilities to check this binary before selecting a profile.
 ML-DSA, SLH-DSA and supported composite profiles may use PKCS #11 with --kms,
 --kms-uri and explicit component key URIs. Composite PKCS #11 support is limited
@@ -208,6 +208,8 @@ Use the '--dns' flag multiple times to configure multiple DNS names.`,
 			cli.StringFlag{
 				Name: "kms",
 				Usage: `The key manager service <type> to use to manage keys. Options are:
+	**softkms**
+    :  Manage both components of each composite CA key as one encrypted pair.
 	**azurekms**
     :  Use Azure Key Vault to manage X.509 and SSH keys. The key URIs have
 the following format <azurekms:name=key-name;vault=vault-name>.
@@ -418,8 +420,8 @@ func initAction(ctx *cli.Context) (err error) {
 		}
 	case ra != "" && ra != apiv1.CloudCAS && ra != apiv1.StepCAS:
 		return errs.InvalidFlagValue(ctx, "ra", ctx.String("ra"), "StepCAS or CloudCAS")
-	case kmsName != "" && kmsName != "azurekms" && kmsName != "pkcs11":
-		return errs.InvalidFlagValue(ctx, "kms", ctx.String("kms"), "azurekms or pkcs11")
+	case kmsName != "" && kmsName != "softkms" && kmsName != "azurekms" && kmsName != "pkcs11":
+		return errs.InvalidFlagValue(ctx, "kms", ctx.String("kms"), "softkms, azurekms or pkcs11")
 	case kmsURI != "" && kmsName != "pkcs11":
 		return errs.IncompatibleFlagWithFlag(ctx, "kms-uri", "kms")
 	case kmsName == "pkcs11" && kmsURI == "":
@@ -680,7 +682,14 @@ func initAction(ctx *cli.Context) (err error) {
 		// Get names for key managers keys.
 		// Azure KMS and PKCS #11 use explicit key names.
 		var keyManager kms.KeyManager
-		if kmsName != "" {
+		if kmsName == "softkms" {
+			keyManager, err = kms.New(context.Background(), kms.Options{Type: "softkms"})
+			if err != nil {
+				return err
+			}
+			defer func() { err = stderrors.Join(err, keyManager.Close()) }()
+			pkiOpts = append(pkiOpts, pki.WithKMS(kmsName))
+		} else if kmsName != "" {
 			var rootURI, intermediateURI, sshHostURI, sshUserURI string
 			keyManager, err = kms.New(context.Background(), kms.Options{
 				Type: kms.Type(kmsName),
@@ -892,7 +901,7 @@ func initAction(ctx *cli.Context) (err error) {
 		}
 	}
 
-	if ra != "" || kmsName != "" {
+	if ra != "" || (kmsName != "" && kmsName != "softkms") {
 		// RA mode will not have encrypted keys. With the exception of SSH keys,
 		// but this is not common on RA mode.
 		ui.Println("Choose a password for your first provisioner.", ui.WithValue(password))

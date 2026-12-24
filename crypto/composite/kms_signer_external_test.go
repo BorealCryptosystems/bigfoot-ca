@@ -95,17 +95,39 @@ func TestKMSSoftKMSRoundTripAllProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
-	for _, profile := range []composite.Profile{
-		composite.MLDSA44Ed25519,
-		composite.MLDSA65P256,
-		composite.MLDSA87P384,
-	} {
+	for _, profile := range composite.Profiles() {
+		if !profile.Available() {
+			if os.Getenv("BIGFOOT_REQUIRE_OPENSSL") == "1" {
+				t.Fatalf("required profile %d unavailable", profile)
+			}
+			continue
+		}
 		name, _ := profile.Name()
 		t.Run(name, func(t *testing.T) {
-			pq, traditional := kmsTestKeys(t, profile)
+			path := filepath.Join(t.TempDir(), "managed pair.key")
+			ref, err := softkms.CompositeReference(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			password := make([]byte, 32)
+			if _, err := rand.Read(password); err != nil {
+				t.Fatal(err)
+			}
+			defer clear(password)
+			created, err := manager.CreateCompositePair(ref, profile, password)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pq, traditional, err := softkms.CompositeReferences(ref, password)
+			if err != nil {
+				t.Fatal(err)
+			}
 			spki, err := composite.EnrollKMSPublicKey(manager, profile, pq, traditional, kmsTestLimits)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !bytes.Equal(created, spki) {
+				t.Fatal("enrolled key changed")
 			}
 			signer, err := composite.OpenKMSSigner(manager, profile, pq, traditional, spki, kmsTestLimits)
 			if err != nil {
@@ -120,6 +142,13 @@ func TestKMSSoftKMSRoundTripAllProfiles(t *testing.T) {
 			if err != nil || composite.Verify(public, message, signature, []byte("application")) != nil {
 				t.Fatal("KMS signature failed composite verification")
 			}
+			for _, offset := range []int{0, len(signature) - 1} {
+				damaged := bytes.Clone(signature)
+				damaged[offset] ^= 1
+				if composite.Verify(public, message, damaged, []byte("application")) == nil {
+					t.Fatal("damaged signature component accepted")
+				}
+			}
 			if _, err := composite.OpenKMSSigner(manager, profile, pq, traditional, nil, kmsTestLimits); err == nil {
 				t.Fatal("missing expected SPKI accepted")
 			}
@@ -132,6 +161,54 @@ func TestKMSSoftKMSRoundTripAllProfiles(t *testing.T) {
 				t.Fatal("enrolled and opened SPKI differ")
 			}
 			exerciseKMSX509(t, signer, public)
+			if err := signer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if sig, err := signer.Sign(message, nil); err == nil || sig != nil {
+				t.Fatal("closed pair signed")
+			}
+			if _, err := composite.OpenKMSSigner(manager, profile, traditional, pq, spki, kmsTestLimits); err == nil {
+				t.Fatal("reversed roles accepted")
+			}
+			if _, err := manager.CreateSigner(&apiv1.CreateSignerRequest{SigningKey: pq.Name, Password: password}); err == nil {
+				t.Fatal("single component opened")
+			}
+		})
+	}
+}
+
+// Preserve coverage of the two existing independent-reference inputs to
+// the generic library. A Bigfoot SoftKMS CA only accepts managed pairs.
+func TestKMSIndependentReferences(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("Go 1.27 required")
+	}
+	manager, err := softkms.New(t.Context(), apiv1.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	for _, profile := range []composite.Profile{composite.MLDSA44Ed25519, composite.MLDSA65P256, composite.MLDSA87P384} {
+		name, err := profile.Name()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(name, func(t *testing.T) {
+			pq, traditional := kmsTestKeys(t, profile)
+			spki, err := composite.EnrollKMSPublicKey(manager, profile, pq, traditional, kmsTestLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signer, err := composite.OpenKMSSigner(manager, profile, pq, traditional, spki, kmsTestLimits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer signer.Close()
+			pub, err := signer.PublicKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			exerciseKMSX509(t, signer, pub)
 		})
 	}
 }

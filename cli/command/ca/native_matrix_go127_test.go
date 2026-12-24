@@ -100,6 +100,11 @@ type nativeMatrixCA struct {
 
 func newNativeMatrixCA(t *testing.T, binary, issuer string, subjects []string) *nativeMatrixCA {
 	t.Helper()
+	return newNativeCAWithProvider(t, binary, issuer, subjects, "")
+}
+
+func newNativeCAWithProvider(t *testing.T, binary, issuer string, subjects []string, provider string) *nativeMatrixCA {
+	t.Helper()
 	dir := t.TempDir()
 	pass := filepath.Join(dir, "password")
 	password := []byte(rand.Text())
@@ -113,9 +118,13 @@ func newNativeMatrixCA(t *testing.T, binary, issuer string, subjects []string) *
 	}
 	base := filepath.Join(dir, "authority")
 	invoke := runCompositeCLI(t, binary, base)
-	if err := invoke("init", "--root-x509-profile=classic", "--x509-profile="+profile,
+	args := []string{"init", "--root-x509-profile=classic"}
+	if provider != "" {
+		args = []string{"init", "--kms=" + provider, "--root-x509-profile=id-MLDSA44-Ed25519-SHA512"}
+	}
+	if err := invoke(append(args, "--x509-profile="+profile,
 		"--deployment-type=standalone", "--name=Issuer", "--dns=127.0.0.1", "--address=127.0.0.1:9000",
-		"--acme-address=127.0.0.1:9001", "--acme-public-url=https://127.0.0.1:9001", "--provisioner=test", "--password-file="+pass); err != nil {
+		"--acme-address=127.0.0.1:9001", "--acme-public-url=https://127.0.0.1:9001", "--provisioner=test", "--password-file="+pass)...); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadConfiguration(filepath.Join(base, "config", "ca.json"))
@@ -186,6 +195,9 @@ func newNativeMatrixCA(t *testing.T, binary, issuer string, subjects []string) *
 	if cfg.ServiceTLS != nil {
 		ca.service = cfg.ServiceTLS.Root
 	}
+	if provider == "softkms" {
+		checkSoftKMSStartup(t, ca, password)
+	}
 	server, _, _ := newSignedACMEServer(t, cfg, password, func(s *httptest.Server) {
 		s.TLS.ClientAuth = tls.VerifyClientCertIfGiven
 		s.TLS.ClientCAs = x509.NewCertPool()
@@ -225,7 +237,7 @@ func (ca *nativeMatrixCA) token(t *testing.T, subject, audience string) string {
 	return "--token=" + value
 }
 
-func (ca *nativeMatrixCA) exercise(t *testing.T, subject string) {
+func (ca *nativeMatrixCA) exercise(t *testing.T, subject string) string {
 	t.Helper()
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
@@ -304,6 +316,7 @@ func (ca *nativeMatrixCA) exercise(t *testing.T, subject string) {
 	if _, err := os.Lstat(path("refused")); !os.IsNotExist(err) {
 		t.Fatal("unexpected output after refusal")
 	}
+	return serial
 }
 
 func (ca *nativeMatrixCA) exerciseExplicitPassword(t *testing.T) {

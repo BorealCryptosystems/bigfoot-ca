@@ -5,16 +5,19 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/sha512"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 
+	"github.com/cloudflare/circl/sign/ed448"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/brainpool"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/sigprofile"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -42,6 +45,18 @@ type KMSSigner struct {
 	public      *PublicKey
 	pq          crypto.Signer
 	traditional crypto.Signer
+	owned       *PrivateKey
+}
+
+// A software manager can keep both handles in a single encrypted object.
+// Its references can only be opened together, never via CreateSigner.
+type pairManager interface {
+	EnrollCompositePair(Profile, KMSKeyReference, KMSKeyReference) (*PublicKey, error)
+	OpenCompositePair(Profile, KMSKeyReference, KMSKeyReference, []byte) (*KMSSigner, error)
+}
+
+func managedReferences(pq, traditional KMSKeyReference) bool {
+	return strings.HasPrefix(pq.Name, "softkms:composite=") || strings.HasPrefix(traditional.Name, "softkms:composite=")
 }
 
 func validKMSReferences(manager apiv1.KeyManager, profile Profile, pq, traditional KMSKeyReference) error {
@@ -53,7 +68,8 @@ func validKMSReferences(manager apiv1.KeyManager, profile Profile, pq, tradition
 	}
 	// KMS support is qualified per provider and profile. Do not open a
 	// provider simply because a new software profile is registered.
-	if !sigprofile.PKCS11(int(profile)) {
+	_, software := manager.(pairManager)
+	if !profile.Available() || (!software && (!sigprofile.PKCS11(int(profile)) || managedReferences(pq, traditional))) {
 		return ErrProfile
 	}
 	if pq.Name == "" || traditional.Name == "" || pq.Name == traditional.Name {
@@ -73,7 +89,7 @@ func openKMSComponents(manager apiv1.KeyManager, profile Profile, pq, traditiona
 		return nil, nil, nil, closeKMSComponents(ErrKMSMLDSAOpen, pqSigner)
 	}
 	traditionalRequest := kmsSignerRequest(traditional)
-	if profile == MLDSA44Ed25519 {
+	if profile == MLDSA44Ed25519 || profile == MLDSA65Ed25519 {
 		traditionalRequest.SignatureProfile = "Ed25519"
 	}
 	traditionalSigner, err := manager.CreateSigner(traditionalRequest)
@@ -88,16 +104,11 @@ func openKMSComponents(manager apiv1.KeyManager, profile Profile, pq, traditiona
 }
 
 func profileMLDSAName(profile Profile) string {
-	switch profile {
-	case MLDSA44Ed25519:
-		return "ML-DSA-44"
-	case MLDSA65P256:
-		return "ML-DSA-65"
-	case MLDSA87P384:
-		return "ML-DSA-87"
-	default:
+	spec, err := profile.spec()
+	if err != nil {
 		return ""
 	}
+	return spec.parameters.String()
 }
 
 func signerIsNil(signer crypto.Signer) bool {
@@ -137,23 +148,19 @@ func publicFromKMSSigners(profile Profile, pqSigner, traditionalSigner crypto.Si
 		return nil, ErrKey
 	}
 	encoded := append([]byte(nil), pq.Bytes()...)
-	switch profile {
-	case MLDSA44Ed25519:
-		traditional, ok := traditionalSigner.Public().(ed25519.PublicKey)
-		if !ok || len(traditional) != ed25519.PublicKeySize {
+	switch traditional := traditionalSigner.Public().(type) {
+	case ed25519.PublicKey:
+		if spec.kind != tradEd25519 || len(traditional) != ed25519.PublicKeySize {
 			return nil, ErrKey
 		}
 		encoded = append(encoded, traditional...)
-	case MLDSA65P256, MLDSA87P384:
-		traditional, ok := traditionalSigner.Public().(*ecdsa.PublicKey)
-		if !ok || traditional == nil || traditional.Curve == nil {
+	case ed448.PublicKey:
+		if spec.kind != tradEd448 || len(traditional) != ed448.PublicKeySize {
 			return nil, ErrKey
 		}
-		curve := elliptic.P256()
-		if profile == MLDSA87P384 {
-			curve = elliptic.P384()
-		}
-		if traditional.Curve != curve {
+		encoded = append(encoded, traditional...)
+	case *ecdsa.PublicKey:
+		if spec.kind != tradECDSA || traditional == nil || traditional.Curve != spec.curve() || traditional.X == nil || traditional.Y == nil {
 			return nil, ErrKey
 		}
 		raw, err := traditional.Bytes()
@@ -161,8 +168,18 @@ func publicFromKMSSigners(profile Profile, pqSigner, traditionalSigner crypto.Si
 			return nil, ErrKey
 		}
 		encoded = append(encoded, raw...)
+	case *rsa.PublicKey:
+		if !spec.validRSA(traditional) {
+			return nil, ErrKey
+		}
+		encoded = append(encoded, x509.MarshalPKCS1PublicKey(traditional)...)
+	case *brainpool.PublicKey:
+		if spec.kind != tradBrainpool || traditional == nil {
+			return nil, ErrKey
+		}
+		encoded = append(encoded, traditional.Bytes()...)
 	default:
-		return nil, ErrProfile
+		return nil, ErrKey
 	}
 	return ParsePublicKey(profile, encoded)
 }
@@ -170,6 +187,19 @@ func publicFromKMSSigners(profile Profile, pqSigner, traditionalSigner crypto.Si
 // EnrollKMSPublicKey returns the SPKI of existing component keys without
 // signing. The caller must bind this SPKI to the intended issuer identity.
 func EnrollKMSPublicKey(manager apiv1.KeyManager, profile Profile, pq, traditional KMSKeyReference, limits DERLimits) ([]byte, error) {
+	if managedReferences(pq, traditional) {
+		if err := validKMSReferences(manager, profile, pq, traditional); err != nil {
+			return nil, err
+		}
+		public, err := manager.(pairManager).EnrollCompositePair(profile, pq, traditional)
+		if err != nil {
+			return nil, err
+		}
+		if public == nil || public.Profile() != profile {
+			return nil, ErrKey
+		}
+		return MarshalSubjectPublicKeyInfo(public, limits)
+	}
 	left, right, public, err := openKMSComponents(manager, profile, pq, traditional)
 	if err != nil {
 		return nil, err
@@ -192,6 +222,16 @@ func OpenKMSSigner(manager apiv1.KeyManager, profile Profile, pq, traditional KM
 	info, err := ParseSubjectPublicKeyInfo(expectedSPKI, limits)
 	if err != nil || info.Profile() != profile {
 		return nil, ErrKey
+	}
+	if managedReferences(pq, traditional) {
+		if err := validKMSReferences(manager, profile, pq, traditional); err != nil {
+			return nil, err
+		}
+		signer, err := manager.(pairManager).OpenCompositePair(profile, pq, traditional, expectedSPKI)
+		if err != nil || signer == nil || signer.public == nil || signer.profile != profile || !bytes.Equal(signer.public.Bytes(), info.Key().Bytes()) {
+			return nil, errors.Join(ErrKey, signer.Close())
+		}
+		return signer, nil
 	}
 	pqSigner, traditionalSigner, public, err := openKMSComponents(manager, profile, pq, traditional)
 	if err != nil {
@@ -226,6 +266,10 @@ func (signer *KMSSigner) Close() error {
 	defer signer.mu.Unlock()
 	err := closeKMSComponents(nil, signer.traditional, signer.pq)
 	signer.traditional, signer.pq = nil, nil
+	if signer.owned != nil {
+		signer.owned.Destroy()
+		signer.owned = nil
+	}
 	return err
 }
 
@@ -272,19 +316,11 @@ func (signer *KMSSigner) Sign(message, context []byte) ([]byte, error) {
 	if err := mldsa.Verify(signer.public.pq, rep, pqSignature, &mldsa.Options{Context: spec.label}); err != nil {
 		return nil, ErrSignature
 	}
-	var traditionalSignature []byte
-	switch signer.profile {
-	case MLDSA44Ed25519:
-		traditionalSignature, err = signer.traditional.Sign(rand.Reader, rep, crypto.Hash(0))
-	case MLDSA65P256:
-		digest := sha256.Sum256(rep)
-		traditionalSignature, err = signer.traditional.Sign(rand.Reader, digest[:], crypto.SHA256)
-	case MLDSA87P384:
-		digest := sha512.Sum384(rep)
-		traditionalSignature, err = signer.traditional.Sign(rand.Reader, digest[:], crypto.SHA384)
-	default:
-		return nil, ErrProfile
+	var opts crypto.SignerOpts = spec.hash
+	if spec.kind == tradPSS {
+		opts = spec.pssOptions()
 	}
+	traditionalSignature, err := signer.traditional.Sign(rand.Reader, spec.traditionalDigest(rep), opts)
 	if err != nil || len(traditionalSignature) == 0 {
 		return nil, ErrSignature
 	}
@@ -293,4 +329,39 @@ func (signer *KMSSigner) Sign(message, context []byte) ([]byte, error) {
 		return nil, ErrSignature
 	}
 	return complete, nil
+}
+
+// TakeKMSSigner moves the entire decrypted pair into an opaque signing handle.
+// Both components move together. The source is invalidated on success and the
+// caller must exclude concurrent use during this transfer.
+func (key *PrivateKey) TakeKMSSigner() (*KMSSigner, error) {
+	if key == nil || key.pq == nil {
+		return nil, ErrKey
+	}
+	traditional, ok := key.traditional.(crypto.Signer)
+	if bp, isBrainpool := key.traditional.(*brainpool.PrivateKey); isBrainpool && bp != nil {
+		traditional = brainpoolHandle{bp}
+	} else if !ok || signerIsNil(traditional) {
+		return nil, ErrKey
+	}
+	public, err := publicFromKMSSigners(key.profile, key.pq, traditional)
+	if err != nil {
+		return nil, err
+	}
+	pair := *key
+	key.pq, key.traditional = nil, nil
+	return &KMSSigner{
+		profile:     pair.profile,
+		public:      public,
+		pq:          pair.pq,
+		traditional: traditional,
+		owned:       &pair,
+	}, nil
+}
+
+type brainpoolHandle struct{ key *brainpool.PrivateKey }
+
+func (h brainpoolHandle) Public() crypto.PublicKey { return h.key.PublicKey() }
+func (h brainpoolHandle) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+	return h.key.SignASN1(digest)
 }

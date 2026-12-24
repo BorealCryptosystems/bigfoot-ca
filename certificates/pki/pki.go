@@ -24,9 +24,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/smallstep/linkedca"
 
@@ -306,6 +308,12 @@ func WithDeploymentType(dt DeploymentType) Option {
 	}
 }
 
+// A missing KMS leaves key ownership with the local PKCS#8 path.
+// Other profiles retain their existing software provider selection.
+func (p *PKI) usesCompositeSoftKMS() bool {
+	return p.Kms != nil && p.Kms.Type == linkedca.KMS_SOFTKMS && capability.IsComposite(p.options.x509Profile)
+}
+
 // WithKMS enables the kms with the given name.
 func WithKMS(name string) Option {
 	return func(p *PKI) {
@@ -419,6 +427,11 @@ func New(o apiv1.Options, opts ...Option) (*PKI, error) {
 	}
 	for _, fn := range opts {
 		fn(p)
+	}
+	if p.usesCompositeSoftKMS() && (p.options.kmsURI != "" || p.options.rootKeyURI != "" || p.options.intermediateKeyURI != "" ||
+		p.options.compositeRootTraditionalURI != "" || p.options.compositeIssuerTraditionalURI != "" ||
+		p.options.hostKeyURI != "" || p.options.userKeyURI != "") {
+		return nil, errors.New("explicit SoftKMS requires one composite profile and generated pair references")
 	}
 	if p.options.kmsURI != "" {
 		if err := validatePKCS11KMSURI(p.options.kmsURI); err != nil {
@@ -964,7 +977,17 @@ func (p *PKI) GenerateConfig(opt ...ConfigOption) (*authconfig.Config, error) {
 	}
 
 	// Enable KMS if necessary
-	if p.options.kmsURI != "" {
+	if p.usesCompositeSoftKMS() {
+		if p.compositeRootFingerprint == "" {
+			return nil, errors.New("SoftKMS composite hierarchy is absent")
+		}
+		ref, err := softkms.CompositeReference(p.IntermediateKey)
+		if err != nil {
+			return nil, err
+		}
+		cfg.IntermediateKey = ref
+		cfg.KMS = &kmsapi.Options{Type: kmsapi.SoftKMS}
+	} else if p.options.kmsURI != "" {
 		cfg.KMS = &kmsapi.Options{
 			Type: kmsapi.PKCS11,
 			URI:  p.options.kmsURI,

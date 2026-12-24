@@ -144,6 +144,46 @@ func OpenEncrypted(path string, profile composite.Profile, expectedSPKI, passwor
 	if err != nil || expected.Profile() != profile {
 		return nil, composite.ErrKey
 	}
+	signer, err := readEncrypted(path, password)
+	if err != nil {
+		return nil, err
+	}
+	if signer.profile != profile || !bytes.Equal(signer.public.Bytes(), expected.Key().Bytes()) {
+		signer.key.Destroy()
+		return nil, ErrSecretOrKey
+	}
+	return signer, nil
+}
+
+// EncryptedPublicKey reads only the public pair for KMS enrollment. No
+// private handle is returned or retained after enrollment.
+func EncryptedPublicKey(path string, password []byte) (*composite.PublicKey, error) {
+	if len(password) == 0 {
+		return nil, ErrPassword
+	}
+	if path == "" {
+		return nil, ErrFormat
+	}
+	signer, err := readEncrypted(path, password)
+	if err != nil {
+		return nil, err
+	}
+	defer signer.key.Destroy()
+	return signer.public, nil
+}
+
+// OpenEncryptedKMS binds an encrypted pair before transferring both signers
+// together. The caller owns the returned handle and must close it.
+func OpenEncryptedKMS(path string, profile composite.Profile, spki, password []byte) (*composite.KMSSigner, error) {
+	signer, err := OpenEncrypted(path, profile, spki, password)
+	if err != nil {
+		return nil, err
+	}
+	defer signer.key.Destroy()
+	return signer.key.TakeKMSSigner()
+}
+
+func readEncrypted(path string, password []byte) (*Signer, error) {
 	file, err := openRegular(path)
 	if err != nil {
 		return nil, fmt.Errorf("open composite key %q: %w", path, err)
@@ -158,15 +198,7 @@ func OpenEncrypted(path string, profile composite.Profile, expectedSPKI, passwor
 	if readErr != nil || closeErr != nil {
 		return nil, fmt.Errorf("read composite key %q: %w", path, errors.Join(readErr, closeErr))
 	}
-	signer, err := ParseEncrypted(input, password)
-	if err != nil {
-		return nil, err
-	}
-	if signer.profile != profile || !bytes.Equal(signer.public.Bytes(), expected.Key().Bytes()) {
-		signer.key.Destroy()
-		return nil, ErrSecretOrKey
-	}
-	return signer, nil
+	return ParseEncrypted(input, password)
 }
 
 // ParseEncrypted reads a canonical encrypted PKCS#8 PEM owned by a local

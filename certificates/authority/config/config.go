@@ -15,6 +15,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	kms "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshpop"
 	"github.com/smallstep/linkedca"
 
@@ -592,6 +593,11 @@ func (c *Config) ValidateX509Profile() error {
 	}
 	if err := capability.CheckX509Profile(profile, provider); err != nil {
 		return err
+	}
+	if capability.IsComposite(profile) {
+		if err := softkms.ValidateCompositeSelection(c.KMS, c.IntermediateKey); err != nil {
+			return &capability.Error{Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason}
+		}
 	}
 	if !c.AuthorityConfig.Options.Is(cas.SoftCAS) {
 		return &capability.Error{
