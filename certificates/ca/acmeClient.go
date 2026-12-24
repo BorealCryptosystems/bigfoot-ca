@@ -47,11 +47,19 @@ func NewACMEClient(endpoint string, contact []string, opts ...ClientOption) (*AC
 // RFC 9964 ML-DSA signature algorithm. The account key is separate from any
 // certificate key submitted in a CSR. ML-DSA requires Go 1.27 or later.
 func NewACMEClientWithAccountAlgorithm(endpoint string, contact []string, algorithm string, opts ...ClientOption) (*ACMEClient, error) {
+	return NewACMEClientWithAccountAlgorithmContext(context.Background(), endpoint, contact, algorithm, opts...)
+}
+
+// NewACMEClientWithAccountAlgorithmContext binds key selection and registration to one operation.
+func NewACMEClientWithAccountAlgorithmContext(ctx context.Context, endpoint string, contact []string, algorithm string, opts ...ClientOption) (*ACMEClient, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
+	}
 	accountKey, err := newACMEAccountKey(algorithm)
 	if err != nil {
 		return nil, err
 	}
-	return NewACMEClientWithAccountKey(endpoint, contact, accountKey, opts...)
+	return NewACMEClientWithAccountKeyContext(ctx, endpoint, contact, accountKey, opts...)
 }
 
 // NewACMEClientWithAccountKey registers or reuses an account using a private
@@ -61,7 +69,12 @@ func NewACMEClientWithAccountAlgorithm(endpoint string, contact []string, algori
 // the key and must not mutate it while the client is using it. Invalid keys,
 // transport failures and ACME problem responses are returned as errors.
 func NewACMEClientWithAccountKey(endpoint string, contact []string, accountKey *jose.JSONWebKey, opts ...ClientOption) (*ACMEClient, error) {
-	ac, err := newACMEClientWithKey(endpoint, accountKey, opts...)
+	return NewACMEClientWithAccountKeyContext(context.Background(), endpoint, contact, accountKey, opts...)
+}
+
+// NewACMEClientWithAccountKeyContext registers the supplied key with cancellation covering directory, nonce and registration.
+func NewACMEClientWithAccountKeyContext(ctx context.Context, endpoint string, contact []string, accountKey *jose.JSONWebKey, opts ...ClientOption) (*ACMEClient, error) {
+	ac, err := newACMEClientWithKeyModeContext(ctx, endpoint, accountKey, false, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -74,25 +87,25 @@ func NewACMEClientWithAccountKey(endpoint string, contact []string, accountKey *
 		return nil, errors.Wrap(err, "error marshaling new account request")
 	}
 
-	resp, err := ac.post(payload, ac.dir.NewAccount, withJWK(ac))
+	resp, err := ac.postMutationContext(ctx, payload, ac.dir.NewAccount, "", withJWK(ac))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, readACMEError(resp.Body)
+		return nil, ac.readNativeMutationProblem(resp)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, errors.Errorf("unexpected ACME account status %d", resp.StatusCode)
+		return nil, &ACMEMutationOutcomeUncertainError{cause: errors.Errorf("unexpected ACME account status %d", resp.StatusCode)}
 	}
 	var acc acme.Account
 	if err := readJSON(resp.Body, &acc); err != nil {
-		return nil, errors.Wrapf(err, "error reading %s", ac.dir.NewAccount)
+		return nil, &ACMEMutationOutcomeUncertainError{cause: err}
 	}
 	ac.acc = &acc
 	ac.kid = resp.Header.Get("Location")
-	if ac.kid == "" {
-		return nil, errors.New("ACME account response did not provide a Location")
+	if len(resp.Header.Values("Location")) != 1 || ac.validateAccountURL(ac.kid) != nil {
+		return nil, &ACMEMutationOutcomeUncertainError{cause: errors.New("invalid ACME account Location")}
 	}
 
 	return ac, nil
@@ -104,7 +117,12 @@ func NewACMEClientWithAccountKey(endpoint string, contact []string, accountKey *
 // key and must not mutate it. Invalid URLs and keys, transport failures and
 // ACME problem responses are returned as errors.
 func OpenACMEClientWithAccountKey(endpoint, accountURL string, accountKey *jose.JSONWebKey, opts ...ClientOption) (*ACMEClient, error) {
-	ac, err := newACMEClientWithKey(endpoint, accountKey, opts...)
+	return OpenACMEClientWithAccountKeyContext(context.Background(), endpoint, accountURL, accountKey, opts...)
+}
+
+// OpenACMEClientWithAccountKeyContext reads the named account without registering a new one.
+func OpenACMEClientWithAccountKeyContext(ctx context.Context, endpoint, accountURL string, accountKey *jose.JSONWebKey, opts ...ClientOption) (*ACMEClient, error) {
+	ac, err := newACMEClientWithKeyModeContext(ctx, endpoint, accountKey, false, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +134,7 @@ func OpenACMEClientWithAccountKey(endpoint, accountURL string, accountKey *jose.
 	ac.kid = accountURL
 	// A signed POST-as-GET binds accountURL in its protected header. A 307/308
 	// must not replay that JWS at a redirect destination.
-	resp, err := ac.postWithAccept(nil, accountURL, "application/json", withKid(ac))
+	resp, err := ac.postWithAcceptContext(ctx, nil, accountURL, "application/json", withKid(ac))
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +372,7 @@ func (c *ACMEClient) RotateAccountKeyWithKeyContext(ctx context.Context,
 	if err != nil {
 		return keyChangeNotSent(errors.Wrap(err, "error signing key-change request"))
 	}
-	response, err := c.postWithAcceptContext(ctx, []byte(inner.FullSerialize()),
+	response, err := c.postMutationContext(ctx, []byte(inner.FullSerialize()),
 		c.dir.KeyChange, "", withKid(c))
 	if err != nil {
 		var uncertain *ACMEMutationOutcomeUncertainError
@@ -478,6 +496,18 @@ func (c *ACMEClient) post(payload []byte, url string, headerOps ...withHeaderOpt
 
 func (c *ACMEClient) postWithAccept(payload []byte, url, accept string, headerOps ...withHeaderOption) (*http.Response, error) {
 	return c.postWithAcceptContext(context.Background(), payload, url, accept, headerOps...)
+}
+
+// postMutationContext preserves uncertainty after dispatch even for callers
+// using the original client without strict resource decoding.
+func (c *ACMEClient) postMutationContext(ctx context.Context, payload []byte, url, accept string, headerOps ...withHeaderOption) (*http.Response, error) {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, errors.New("ACME client is not initialized")
+	}
+	return c.postSignedACMERequest(ctx, payload, url, accept, c.Key, true, headerOps...)
 }
 
 func (c *ACMEClient) postWithAcceptContext(ctx context.Context, payload []byte, url, accept string, headerOps ...withHeaderOption) (*http.Response, error) {
@@ -679,11 +709,14 @@ func (c *ACMEClient) newOrderContext(ctx context.Context, payload []byte, track 
 	return &o, nil
 }
 
-// GetChallenge returns the Challenge at the given path.
-// With the validate parameter set to True this method will attempt to validate the
-// challenge before returning it.
+// GetChallenge reads the challenge at the given URL.
 func (c *ACMEClient) GetChallenge(url string) (*acme.Challenge, error) {
-	resp, err := c.post(nil, url, withKid(c))
+	return c.GetChallengeContext(context.Background(), url)
+}
+
+// GetChallengeContext reads a challenge without initiating validation.
+func (c *ACMEClient) GetChallengeContext(ctx context.Context, url string) (*acme.Challenge, error) {
+	resp, err := c.postWithAcceptContext(ctx, nil, url, "", withKid(c))
 	if err != nil {
 		return nil, err
 	}
@@ -705,34 +738,25 @@ func (c *ACMEClient) GetChallenge(url string) (*acme.Challenge, error) {
 	return &ch, nil
 }
 
-// ValidateChallenge returns the Challenge at the given path.
-// With the validate parameter set to True this method will attempt to validate the
-// challenge before returning it.
+// ValidateChallenge requests validation of an existing challenge.
 func (c *ACMEClient) ValidateChallenge(url string) error {
-	resp, err := c.post([]byte("{}"), url, withKid(c))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return c.readACMEMutationProblemResponse(resp)
-	}
-	if c.strictResources {
-		var challenge acme.Challenge
-		if err := c.readACMESuccessJSON(resp, http.StatusOK, &challenge); err != nil {
-			return &ACMEMutationOutcomeUncertainError{cause: err}
-		}
-		if !validACMEChallengeResponse(&challenge) || challenge.URL != url {
-			return &ACMEMutationOutcomeUncertainError{}
-		}
-	}
-	return nil
+	return c.ValidateChallengeContext(context.Background(), url)
+}
+
+// ValidateChallengeContext requests validation without retrying on interruption.
+func (c *ACMEClient) ValidateChallengeContext(ctx context.Context, url string) error {
+	return c.ValidateWithPayloadContext(ctx, url, []byte("{}"))
 }
 
 // ValidateWithPayload will attempt to validate the challenge at the given url
 // with the given attestation payload.
 func (c *ACMEClient) ValidateWithPayload(url string, payload []byte) error {
-	resp, err := c.post(payload, url, withKid(c))
+	return c.ValidateWithPayloadContext(context.Background(), url, payload)
+}
+
+// ValidateWithPayloadContext submits one challenge response under the caller deadline.
+func (c *ACMEClient) ValidateWithPayloadContext(ctx context.Context, url string, payload []byte) error {
+	resp, err := c.postMutationContext(ctx, payload, url, "", withKid(c))
 	if err != nil {
 		return err
 	}
@@ -754,7 +778,12 @@ func (c *ACMEClient) ValidateWithPayload(url string, payload []byte) error {
 
 // GetAuthz returns the Authz at the given path.
 func (c *ACMEClient) GetAuthz(url string) (*acme.Authorization, error) {
-	resp, err := c.post(nil, url, withKid(c))
+	return c.GetAuthzContext(context.Background(), url)
+}
+
+// GetAuthzContext reads an authorization under the caller deadline.
+func (c *ACMEClient) GetAuthzContext(ctx context.Context, url string) (*acme.Authorization, error) {
+	resp, err := c.postWithAcceptContext(ctx, nil, url, "", withKid(c))
 	if err != nil {
 		return nil, err
 	}
@@ -813,13 +842,24 @@ func (c *ACMEClient) GetOrderContext(ctx context.Context, url string) (*acme.Ord
 
 // FinalizeOrder makes a finalize request to the ACME api.
 func (c *ACMEClient) FinalizeOrder(url string, csr *x509.CertificateRequest) error {
+	return c.FinalizeOrderContext(context.Background(), url, csr)
+}
+
+// FinalizeOrderContext submits one signed CSR and never retries a lost response.
+func (c *ACMEClient) FinalizeOrderContext(ctx context.Context, url string, csr *x509.CertificateRequest) error {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return err
+	}
+	if csr == nil || len(csr.Raw) == 0 {
+		return errors.New("missing ACME certificate signing request")
+	}
 	payload, err := json.Marshal(acmeAPI.FinalizeRequest{
 		CSR: base64.RawURLEncoding.EncodeToString(csr.Raw),
 	})
 	if err != nil {
 		return errors.Wrap(err, "error marshaling finalize request")
 	}
-	resp, err := c.post(payload, url, withKid(c))
+	resp, err := c.postMutationContext(ctx, payload, url, "", withKid(c))
 	if err != nil {
 		return err
 	}
@@ -856,7 +896,7 @@ func (c *ACMEClient) FinalizePoPOrderContext(ctx context.Context, url string) er
 	if !c.supportsPoP() {
 		return errors.New("ACME directory does not advertise PoP-01")
 	}
-	resp, err := c.postWithAcceptContext(ctx, []byte(`{}`), url, "", withKid(c))
+	resp, err := c.postMutationContext(ctx, []byte(`{}`), url, "", withKid(c))
 	if err != nil {
 		return err
 	}

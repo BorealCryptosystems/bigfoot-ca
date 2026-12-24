@@ -5,7 +5,6 @@ package cautils
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -130,7 +129,8 @@ func RetrieveKEMOrder(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	operation := context.Background()
+	operation, stop := CommandContext()
+	defer stop()
 	opts, err := TransportOptions(ctx, directory, ca.WithNoDefaultIdentity(), ca.WithRootFile(ctx.String("root")))
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@
 package cautils
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -128,7 +129,9 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if err != nil {
 		return err
 	}
-	client, err := OpenOrCreateKEMACMEAccount(aflow.acmeDir,
+	opCtx, stop := CommandContext()
+	defer stop()
+	client, err := openOrCreateKEMAccountContext(opCtx, aflow.acmeDir,
 		accountPath, accountPasswordPath, algorithm,
 		ctx.StringSlice("contact"), options...)
 	if err != nil {
@@ -141,11 +144,11 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if err := writeEncryptedKEMKey(keyPath, block); err != nil {
 		return err
 	}
-	order, err := submitKEMOrder(refFile, client, aflow.acmeDir, payload)
+	order, err := submitKEMOrder(opCtx, refFile, client, aflow.acmeDir, payload)
 	if err != nil {
 		return err
 	}
-	leaf, chain, err := completeKEMOrder(ctx, client, order, key, payload, "", refFile)
+	leaf, chain, err := completeKEMOrder(opCtx, ctx, client, order, key, payload, "", refFile)
 	if err != nil {
 		return err
 	}
@@ -181,15 +184,15 @@ func writeEncryptedKEMKey(path string, block *pem.Block) error {
 	return nil
 }
 
-func authorizeKEMOrder(ctx *cli.Context, client *ca.ACMEClient,
+func authorizeKEMOrder(operation context.Context, ctx *cli.Context, client *ca.ACMEClient,
 	order *acme.Order, key *mlkem.PrivateKey, payload []byte,
 ) error {
 	var requested acmeapi.NewOrderRequest
 	if err := json.Unmarshal(payload, &requested); err != nil {
 		return errors.New("invalid original KEM order")
 	}
-	return authorizeIdentities(ctx, client, order, requested.Identifiers, func(ch *acme.Challenge) error {
-		return client.ValidateKEMChallenge(ch, key, payload)
+	return authorizeIdentitiesContext(operation, ctx, client, order, requested.Identifiers, func(ch *acme.Challenge) error {
+		return client.ValidateKEMChallengeContext(operation, ch, key, payload)
 	})
 }
 

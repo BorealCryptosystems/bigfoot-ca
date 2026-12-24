@@ -5,6 +5,7 @@ package cautils
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -81,8 +82,8 @@ func prepareOrderReference(ctx *cli.Context, output string, protected ...string)
 	return file, nil
 }
 
-func submitKEMOrder(file string, client *ca.ACMEClient, directory string, payload []byte) (*acme.Order, error) {
-	order, err := client.NewOrder(payload)
+func submitKEMOrder(operation context.Context, file string, client *ca.ACMEClient, directory string, payload []byte) (*acme.Order, error) {
+	order, err := client.NewTrackedOrderContext(operation, payload)
 	return saveACMEOrderReference(file, directory, order, err)
 }
 

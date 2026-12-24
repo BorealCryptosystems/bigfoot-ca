@@ -125,16 +125,15 @@ func waitKEMOrder(ctx context.Context, client *ca.ACMEClient, original *acme.Ord
 	return nil, errors.New("KEM order still pending")
 }
 
-func completeKEMOrder(ctx *cli.Context, client *ca.ACMEClient, order *acme.Order, key *mlkem.PrivateKey,
+func completeKEMOrder(operation context.Context, ctx *cli.Context, client *ca.ACMEClient, order *acme.Order, key *mlkem.PrivateKey,
 	payload []byte, replaces, file string,
 ) (*x509.Certificate, []*x509.Certificate, error) {
 	if err := verifyKEMOrderReplacement(order, replaces); err != nil {
 		return nil, nil, kemOrderFailure(file, "order created with unexpected replacement identifier")
 	}
-	if err := authorizeKEMOrder(ctx, client, order, key, payload); err != nil {
+	if err := authorizeKEMOrder(operation, ctx, client, order, key, payload); err != nil {
 		return nil, nil, kemOrderFailure(file, "order created, authorization not confirmed")
 	}
-	operation := context.Background()
 	if _, err := waitKEMOrder(operation, client, order, acme.StatusReady); err != nil {
 		return nil, nil, kemOrderFailure(file, "challenges submitted, readiness not confirmed")
 	}

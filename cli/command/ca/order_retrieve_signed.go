@@ -2,7 +2,6 @@ package ca
 
 import (
 	"bytes"
-	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/rsa"
@@ -68,7 +67,8 @@ func retrieveOrderAction(cmd *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx, stop := cautils.CommandContext()
+	defer stop()
 	client, _, err := cautils.ManagedAccount(ctx, cmd)
 	if err != nil {
 		return errors.Join(cautils.OutcomeUnknown, errors.New("cannot authenticate the selected account"))

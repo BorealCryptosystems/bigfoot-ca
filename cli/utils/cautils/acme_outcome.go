@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/urfave/cli"
 
@@ -44,8 +45,14 @@ func ACMEFailure(err error) IntegrationFailure {
 	if errors.As(err, &unknown) {
 		return OutcomeUnknown
 	}
+	var generic *ca.GenericACMEProblemError
+	if errors.As(err, &generic) && generic.HTTPStatus >= 400 && generic.HTTPStatus < 500 &&
+		generic.HTTPStatus != http.StatusRequestTimeout && generic.HTTPStatus != http.StatusTooManyRequests {
+		return Refused
+	}
 	var problem *acme.Error
-	if errors.As(err, &problem) && problem.Status >= 400 && problem.Status < 500 {
+	if errors.As(err, &problem) && problem.Status >= 400 && problem.Status < 500 &&
+		problem.Status != http.StatusRequestTimeout && problem.Status != http.StatusTooManyRequests {
 		return Refused
 	}
 	return OutcomeUnknown

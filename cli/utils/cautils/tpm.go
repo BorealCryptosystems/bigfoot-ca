@@ -27,17 +27,17 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
-	"github.com/smallstep/go-attestation/attest"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/uri"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/tpm"
 	tpmstorage "github.com/BorealCryptosystems/bigfoot-ca/crypto/tpm/storage"
+	"github.com/smallstep/go-attestation/attest"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 )
 
-func doTPMAttestation(clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challenge, identifier string, af *acmeFlow) error {
+func doTPMAttestation(operation context.Context, clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challenge, identifier string, af *acmeFlow) error {
 	attestationURI := clictx.String("attestation-uri")
 	tpmStorageDirectory := clictx.String("tpm-storage-directory")
 	tpmAttestationCABaseURL := clictx.String("attestation-ca-url")
@@ -95,7 +95,7 @@ func doTPMAttestation(clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challenge
 		return fmt.Errorf("unsupported key type: %q", kty)
 	}
 
-	ctx := tpm.NewContext(context.Background(), t)
+	ctx := tpm.NewContext(operation, t)
 	info, err := t.Info(ctx)
 	if err != nil {
 		return fmt.Errorf("failed retrieving TPM info: %w", err)
@@ -170,13 +170,13 @@ func doTPMAttestation(clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challenge
 		return fmt.Errorf("failed marshaling challenge body: %w", err)
 	}
 
-	if err := ac.ValidateWithPayload(ch.URL, payload); err != nil {
+	if err := ac.ValidateWithPayloadContext(operation, ch.URL, payload); err != nil {
 		ui.Printf(" Error!\n\n")
 		return fmt.Errorf("failed validating ACME Challenge at %q: %w", ch.URL, err)
 	}
 
 	durationBetweenAttempts := 2 * time.Second
-	if err := getChallengeStatus(ac, ch, durationBetweenAttempts); err != nil {
+	if err := getChallengeStatusContext(operation, ac, ch, durationBetweenAttempts); err != nil {
 		ui.Printf(" Error!\n\n")
 		return err
 	}

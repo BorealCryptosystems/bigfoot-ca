@@ -1,7 +1,6 @@
 package acme
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,7 +75,8 @@ func managed(name, usage, category string, narg int, extra ...cli.Flag) cli.Comm
 		if name == "rotate-key" && cmd.String("new-account-file") == "" {
 			return errs.RequiredFlag(cmd, "new-account-file")
 		}
-		ctx := context.Background()
+		ctx, stop := cautils.CommandContext()
+		defer stop()
 		client, account, err := cautils.ManagedAccount(ctx, cmd)
 		if err != nil {
 			return errors.New("cannot authenticate the selected ACME account")
@@ -170,7 +170,8 @@ func renewalInfo(cmd *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx, stop := cautils.CommandContext()
+	defer stop()
 	client, err := ca.NewRenewalInfoClientContext(ctx, directory, opts...)
 	var info *ca.ACMERenewalInfo
 	if err == nil {

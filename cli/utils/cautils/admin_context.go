@@ -16,6 +16,12 @@ import (
 // AdminCommandContext binds administrative requests and pagination to
 // interruption of the foreground command. The caller must stop notification.
 func AdminCommandContext() (context.Context, context.CancelFunc) {
+	return CommandContext()
+}
+
+// CommandContext binds all phases of one foreground operation to interrupt.
+// The caller must stop notification on every return path.
+func CommandContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt)
 }
 

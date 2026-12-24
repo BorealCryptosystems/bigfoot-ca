@@ -126,17 +126,17 @@ func (sm *standaloneMode) Cleanup() error {
 	}
 }
 
-func authorizeOrder(ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order, af *acmeFlow) error {
+func authorizeOrder(operation context.Context, ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order, af *acmeFlow) error {
 	if o == nil {
 		return errors.New("missing ACME order")
 	}
 	if ctx.String("attestation-uri") == "" {
-		return authorizeIdentities(ctx, ac, o, o.Identifiers, nil)
+		return authorizeIdentitiesContext(operation, ctx, ac, o, o.Identifiers, nil)
 	}
 	if af == nil || len(o.AuthorizationURLs) != 1 {
 		return errors.New("unexpected ACME device authorization")
 	}
-	az, err := ac.GetAuthz(o.AuthorizationURLs[0])
+	az, err := ac.GetAuthzContext(operation, o.AuthorizationURLs[0])
 	if err != nil {
 		return err
 	}
@@ -145,7 +145,7 @@ func authorizeOrder(ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order, af *acme
 	}
 	for _, ch := range az.Challenges {
 		if ch != nil && ch.Type == "device-attest-01" {
-			return doDeviceAttestation(ctx, ac, ch, az.Identifier.Value, af)
+			return doDeviceAttestation(operation, ctx, ac, ch, az.Identifier.Value, af)
 		}
 	}
 	return errors.New("device attestation unavailable")
@@ -167,7 +167,7 @@ func AuthorizeMTCOrderContext(operation context.Context, ctx *cli.Context, ac *c
 	return authorizeIdentitiesContext(operation, ctx, ac, o, o.Identifiers, nil)
 }
 
-func finalizeOrder(ac *ca.ACMEClient, o *acme.Order, csr *x509.CertificateRequest) (*acme.Order, error) {
+func finalizeOrderContext(operation context.Context, ac *ca.ACMEClient, o *acme.Order, csr *x509.CertificateRequest) (*acme.Order, error) {
 	var (
 		err              error
 		ro, fo           *acme.Order
@@ -175,11 +175,15 @@ func finalizeOrder(ac *ca.ACMEClient, o *acme.Order, csr *x509.CertificateReques
 	)
 	ui.Printf("Waiting for Order to be 'ready' for finalization .")
 	for i := 9; i >= 0; i-- {
-		time.Sleep(1 * time.Second)
+		select {
+		case <-operation.Done():
+			return nil, operation.Err()
+		case <-time.After(time.Second):
+		}
 		ui.Printf(".")
-		ro, err = ac.GetOrder(o.ID)
+		ro, err = ac.GetOrderContext(operation, o.ID)
 		if err != nil {
-			return nil, errors.Wrapf(err, "error retrieving order %s", o.ID)
+			return nil, errors.Wrap(err, "error retrieving ACME order")
 		}
 		if ro.Status == "ready" {
 			isReady = true
@@ -189,20 +193,24 @@ func finalizeOrder(ac *ca.ACMEClient, o *acme.Order, csr *x509.CertificateReques
 	}
 	if !isReady {
 		ui.Printf(" Error!\n\n")
-		return nil, errors.Errorf("Unable to validate order: %+v", ro)
+		return nil, errors.New("ACME order readiness not confirmed")
 	}
 
 	ui.Printf("Finalizing Order .")
-	if err = ac.FinalizeOrder(o.FinalizeURL, csr); err != nil {
+	if err = ac.FinalizeOrderContext(operation, o.FinalizeURL, csr); err != nil {
 		return nil, errors.Wrapf(err, "error finalizing order")
 	}
 
 	for i := 9; i >= 0; i-- {
-		time.Sleep(1 * time.Second)
+		select {
+		case <-operation.Done():
+			return nil, operation.Err()
+		case <-time.After(time.Second):
+		}
 		ui.Printf(".")
-		fo, err = ac.GetOrder(o.ID)
+		fo, err = ac.GetOrderContext(operation, o.ID)
 		if err != nil {
-			return nil, errors.Wrapf(err, "error retrieving order %s", o.ID)
+			return nil, errors.Wrap(err, "error retrieving ACME order")
 		}
 		if fo.Status == "valid" {
 			isValid = true
@@ -212,7 +220,7 @@ func finalizeOrder(ac *ca.ACMEClient, o *acme.Order, csr *x509.CertificateReques
 	}
 	if !isValid {
 		ui.Printf(" Error!\n\n")
-		return nil, errors.Errorf("Unable to finalize order: %+v", fo)
+		return nil, errors.New("ACME order finalization not confirmed")
 	}
 
 	return fo, nil
@@ -336,11 +344,11 @@ type attestationObject struct {
 }
 
 // doDeviceAttestation performs `device-attest-01` challenge validation.
-func doDeviceAttestation(clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challenge, identifier string, af *acmeFlow) error {
+func doDeviceAttestation(operation context.Context, clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challenge, identifier string, af *acmeFlow) error {
 	// TODO(hs): make TPM flow work with CreateAttestor()/Attest() too
 	attestationURI := clictx.String("attestation-uri")
 	if strings.HasPrefix(attestationURI, "tpmkms:") {
-		return doTPMAttestation(clictx, ac, ch, identifier, af)
+		return doTPMAttestation(operation, clictx, ac, ch, identifier, af)
 	}
 
 	attestor, err := cryptoutil.CreateAttestor("", attestationURI)
@@ -445,13 +453,13 @@ func doDeviceAttestation(clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challe
 	ui.Printf("Using Device Attestation challenge to validate %q", identifier)
 	ui.Printf(" .") // Indicates passage of time.
 
-	if err := ac.ValidateWithPayload(ch.URL, payload); err != nil {
+	if err := ac.ValidateWithPayloadContext(operation, ch.URL, payload); err != nil {
 		ui.Printf(" Error!\n\n")
 		return errors.Wrapf(err, "error validating ACME Challenge at %s", ch.URL)
 	}
 
 	durationBetweenAttempts := 2 * time.Second
-	if err := getChallengeStatus(ac, ch, durationBetweenAttempts); err != nil {
+	if err := getChallengeStatusContext(operation, ac, ch, durationBetweenAttempts); err != nil {
 		ui.Printf(" Error!\n\n")
 		return err
 	}
@@ -464,10 +472,6 @@ func doDeviceAttestation(clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challe
 // will retry this 10 times if the status is not `invalid` or `valid`. This
 // is the case, for example, when the CA hasn't been able to connect to the
 // HTTP endpoint for some reason.
-func getChallengeStatus(ac *ca.ACMEClient, ch *acme.Challenge, durationBetweenAttempts time.Duration) error {
-	return getChallengeStatusContext(context.Background(), ac, ch, durationBetweenAttempts)
-}
-
 func getChallengeStatusContext(operation context.Context, ac *ca.ACMEClient, ch *acme.Challenge, durationBetweenAttempts time.Duration) error {
 	var (
 		isValid = false
@@ -707,13 +711,15 @@ func (af *acmeFlow) GetCertificate() ([]*x509.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	ac, err := ca.NewACMEClientWithAccountAlgorithm(
+	operation, stop := CommandContext()
+	defer stop()
+	ac, err := ca.NewACMEClientWithAccountAlgorithmContext(operation,
 		af.acmeDir, af.ctx.StringSlice("contact"), accountAlgorithm, options...)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error initializing ACME client with server %s", af.acmeDir)
 	}
 
-	o, err := ac.NewOrder(orderPayload)
+	o, err := ac.NewOrderContext(operation, orderPayload)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error creating new ACME order")
 	}
@@ -723,9 +729,9 @@ func (af *acmeFlow) GetCertificate() ([]*x509.Certificate, error) {
 		if err := json.Unmarshal(orderPayload, &requested); err != nil {
 			return nil, errors.New("invalid original ACME order")
 		}
-		err = authorizeIdentities(af.ctx, ac, o, requested.Identifiers, nil)
+		err = authorizeIdentitiesContext(operation, af.ctx, ac, o, requested.Identifiers, nil)
 	} else {
-		err = authorizeOrder(af.ctx, ac, o, af)
+		err = authorizeOrder(operation, af.ctx, ac, o, af)
 	}
 	if err != nil {
 		return nil, err
@@ -784,12 +790,12 @@ func (af *acmeFlow) GetCertificate() ([]*x509.Certificate, error) {
 		}
 	}
 
-	fo, err := finalizeOrder(ac, o, af.csr)
+	fo, err := finalizeOrderContext(operation, ac, o, af.csr)
 	if err != nil {
 		return nil, err
 	}
 
-	leaf, chain, err := ac.GetCertificate(fo.CertificateURL)
+	leaf, chain, err := ac.GetCertificateContext(operation, fo.CertificateURL)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error getting certificate")
 	}
@@ -819,7 +825,7 @@ func (af *acmeFlow) GetCertificate() ([]*x509.Certificate, error) {
 			return nil, fmt.Errorf("failed initializing TPM: %w", err)
 		}
 
-		ctx := tpm.NewContext(context.Background(), t)
+		ctx := tpm.NewContext(operation, t)
 		key, err := t.GetKey(ctx, keyName)
 		if err != nil {
 			return nil, fmt.Errorf("failed getting TPM key: %w", err)

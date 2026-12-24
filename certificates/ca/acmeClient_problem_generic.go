@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 )
 
 const (
@@ -42,6 +44,21 @@ func (e *GenericACMEProblemError) Error() string {
 	return "ACME server returned a problem (HTTP " + strconv.Itoa(e.HTTPStatus) + ")"
 }
 
+// A valid client problem is an authoritative refusal. A transient response
+// or an unreadable body does not prove that a mutation failed.
+func (c *ACMEClient) readNativeMutationProblem(response *http.Response) error {
+	if response == nil {
+		return &ACMEMutationOutcomeUncertainError{}
+	}
+	err := c.readACMEProblemResponse(response)
+	var problem *acme.Error
+	if response.StatusCode < 500 && response.StatusCode != http.StatusRequestTimeout &&
+		response.StatusCode != http.StatusTooManyRequests && errors.As(err, &problem) {
+		return err
+	}
+	return &ACMEMutationOutcomeUncertainError{cause: err}
+}
+
 func (c *ACMEClient) readACMEProblemResponse(response *http.Response) error {
 	if response == nil || response.Body == nil {
 		return errors.New("ACME problem response is invalid")
@@ -61,7 +78,7 @@ func (c *ACMEClient) readACMEMutationProblemResponse(response *http.Response) er
 
 func (c *ACMEClient) readOrderMutationProblem(response *http.Response, track bool) error {
 	if c == nil || (!track && !c.strictResources) {
-		return c.readACMEProblemResponse(response)
+		return c.readNativeMutationProblem(response)
 	}
 	if response == nil || response.StatusCode == http.StatusRequestTimeout ||
 		response.StatusCode == http.StatusTooManyRequests ||

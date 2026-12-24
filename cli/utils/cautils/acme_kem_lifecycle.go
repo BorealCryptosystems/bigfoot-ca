@@ -5,7 +5,6 @@ package cautils
 
 import (
 	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -159,7 +158,9 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if err != nil {
 		return err
 	}
-	client, err := OpenKEMACMEAccount(endpoint, accountPath,
+	opCtx, stop := CommandContext()
+	defer stop()
+	client, err := openKEMAccountContext(opCtx, endpoint, accountPath,
 		accountPasswordPath, options...)
 	if err != nil {
 		return err
@@ -175,7 +176,7 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 			return fmt.Errorf("ML-KEM certificate has no ARI identifier: %w", err)
 		}
 		if time.Now().Before(old.NotAfter) {
-			info, err := client.GetRenewalInfo(context.Background(), old)
+			info, err := client.GetRenewalInfo(opCtx, old)
 			if err := ShowManualRenewalInformation(ctx.App.Writer, info, err); err != nil {
 				return fmt.Errorf("display ACME renewal information: %w", err)
 			}
@@ -199,11 +200,11 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 			return err
 		}
 	}
-	order, err := submitKEMOrder(refFile, client, endpoint, payload)
+	order, err := submitKEMOrder(opCtx, refFile, client, endpoint, payload)
 	if err != nil {
 		return err
 	}
-	leaf, issuers, err := completeKEMOrder(ctx, client, order, selectedKey, payload, replacesID, refFile)
+	leaf, issuers, err := completeKEMOrder(opCtx, ctx, client, order, selectedKey, payload, replacesID, refFile)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ package cautils
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,15 @@ type kemAccountCredential struct {
 func OpenKEMACMEAccount(endpoint, accountFile, passwordFile string,
 	options ...ca.ClientOption,
 ) (*ca.ACMEClient, error) {
+	return openKEMAccountContext(context.Background(), endpoint, accountFile, passwordFile, options...)
+}
+
+func openKEMAccountContext(ctx context.Context, endpoint, accountFile, passwordFile string,
+	options ...ca.ClientOption,
+) (*ca.ACMEClient, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if accountFile == "" {
 		return nil, errors.New("ACME account file is required")
 	}
@@ -64,7 +74,7 @@ func OpenKEMACMEAccount(endpoint, accountFile, passwordFile string,
 	if err != nil {
 		return nil, err
 	}
-	return ca.OpenACMEClientWithAccountKey(endpoint, credential.AccountURL,
+	return ca.OpenACMEClientWithAccountKeyContext(ctx, endpoint, credential.AccountURL,
 		credential.Key, options...)
 }
 
@@ -74,6 +84,15 @@ func OpenKEMACMEAccount(endpoint, accountFile, passwordFile string,
 func OpenOrCreateKEMACMEAccount(endpoint, accountFile, passwordFile,
 	algorithm string, contact []string, options ...ca.ClientOption,
 ) (*ca.ACMEClient, error) {
+	return openOrCreateKEMAccountContext(context.Background(), endpoint, accountFile, passwordFile, algorithm, contact, options...)
+}
+
+func openOrCreateKEMAccountContext(ctx context.Context, endpoint, accountFile, passwordFile,
+	algorithm string, contact []string, options ...ca.ClientOption,
+) (*ca.ACMEClient, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if accountFile == "" {
 		return nil, errors.New("ACME account file is required")
 	}
@@ -85,7 +104,7 @@ func OpenOrCreateKEMACMEAccount(endpoint, accountFile, passwordFile,
 		if !info.Mode().IsRegular() {
 			return nil, errors.New("ACME account path is not a regular file")
 		}
-		return OpenKEMACMEAccount(endpoint, accountFile, passwordFile, options...)
+		return openKEMAccountContext(ctx, endpoint, accountFile, passwordFile, options...)
 	}
 	if !os.IsNotExist(err) {
 		return nil, err
@@ -99,7 +118,7 @@ func OpenOrCreateKEMACMEAccount(endpoint, accountFile, passwordFile,
 	if err != nil {
 		return nil, err
 	}
-	client, err := ca.NewACMEClientWithAccountKey(endpoint, contact, key, options...)
+	client, err := ca.NewACMEClientWithAccountKeyContext(ctx, endpoint, contact, key, options...)
 	if err != nil {
 		return nil, err
 	}

@@ -4,7 +4,6 @@
 package cautils
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -72,7 +71,9 @@ func revokeWithACMEAccount(ctx *cli.Context, certPath, expectedSerial string, re
 	if err != nil {
 		return err
 	}
-	if err := ca.RevokeACMEWithSavedAccount(context.Background(), endpoint, credential.AccountURL, credential.Key, leaf, &reasonCode, options...); err != nil {
+	operation, stop := CommandContext()
+	defer stop()
+	if err := ca.RevokeACMEWithSavedAccount(operation, endpoint, credential.AccountURL, credential.Key, leaf, &reasonCode, options...); err != nil {
 		return err
 	}
 	return publication.Report(ctx, target.Serial())

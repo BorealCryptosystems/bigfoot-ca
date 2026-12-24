@@ -90,7 +90,7 @@ func TestNewACMEClient(t *testing.T) {
 				rc1: 200,
 				r2:  "foo",
 				rc2: 200,
-				err: errors.New("error reading http://127.0.0.1"),
+				err: errors.New("ACME signed POST outcome is unknown"),
 			}
 		},
 		"ok": func(t *testing.T) test {
@@ -104,7 +104,7 @@ func TestNewACMEClient(t *testing.T) {
 		},
 	}
 
-	accLocation := "linkitylink"
+	accLocation := srv.URL + "/account/1"
 
 	for name, run := range tests {
 		t.Run(name, func(t *testing.T) {

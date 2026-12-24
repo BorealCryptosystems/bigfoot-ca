@@ -2,11 +2,13 @@ package cautils
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -132,6 +134,18 @@ func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []str
 	if rotation.calls.Load() != 2 {
 		t.Fatal("read retried a key change")
 	}
+	// Windows cannot deliver os.Interrupt to an individual child. Its
+	// lost-response path above still exercises the same persistent receipt.
+	if runtime.GOOS != "windows" {
+		interrupted := pending + ".interrupted"
+		rotation.interruptAfterCommit(t, binary, second, interrupted)
+		invoke(false, second, "account", "show")
+		second[5] = interrupted
+		invoke(true, second, "account", "show")
+		if rotation.calls.Load() != 3 {
+			t.Fatal("interrupted rollover was replayed during recovery")
+		}
+	}
 	if !bytes.Contains(invoke(true, second, "account", "deactivate"), []byte("deactivated")) {
 		t.Fatal("deactivation not confirmed")
 	}
@@ -142,6 +156,45 @@ func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []str
 type rotationInterruption struct {
 	drop  atomic.Bool
 	calls atomic.Int32
+	pause atomic.Pointer[rotationPause]
+}
+
+type rotationPause struct {
+	committed chan struct{}
+	release   chan struct{}
+}
+
+func (p *rotationInterruption) interruptAfterCommit(t *testing.T, binary string, files []string, destination string) {
+	t.Helper()
+	pause := &rotationPause{committed: make(chan struct{}), release: make(chan struct{})}
+	defer close(pause.release)
+	p.pause.Store(pause)
+	args := append([]string{"ca", "acme", "account", "rotate-key"}, files...)
+	// The normal SDK request ceiling also bounds this fault injection.
+	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(ctx, binary, append(args, "--new-account-file", destination)...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-pause.committed:
+	case err := <-done:
+		t.Fatalf("rollover exited before handler finished: %v", err)
+	case <-ctx.Done():
+		<-done
+		t.Fatal("handler did not finish before timeout")
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		stop()
+		<-done
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || cmd.ProcessState.ExitCode() != 4 || ctx.Err() != nil {
+		t.Fatalf("expected uncertain outcome after interrupt, got %v", err)
+	}
 }
 
 func (p *rotationInterruption) observe(w http.ResponseWriter, r *http.Request, router http.Handler) {
@@ -149,6 +202,15 @@ func (p *rotationInterruption) observe(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	p.calls.Add(1)
+	if pause := p.pause.Swap(nil); pause != nil {
+		router.ServeHTTP(&discardFinalization{ResponseWriter: w}, r)
+		close(pause.committed)
+		select {
+		case <-r.Context().Done():
+		case <-pause.release:
+		}
+		panic(http.ErrAbortHandler)
+	}
 	if p.drop.CompareAndSwap(true, false) {
 		router.ServeHTTP(&discardFinalization{ResponseWriter: w}, r)
 		panic(http.ErrAbortHandler)

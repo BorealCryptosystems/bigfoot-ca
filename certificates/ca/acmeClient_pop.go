@@ -127,7 +127,7 @@ func (c *ACMEClient) ValidateKEMChallengeContext(ctx context.Context, ch *acme.C
 	payload = base64.RawURLEncoding.AppendEncode(payload, proof)
 	payload = append(payload, '"', '}')
 	defer clear(payload)
-	response, err := c.postWithAcceptContext(ctx, payload, ch.URL, "", withKid(c))
+	response, err := c.postMutationContext(ctx, payload, ch.URL, "", withKid(c))
 	if err != nil {
 		return err
 	}

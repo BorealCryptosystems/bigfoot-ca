@@ -158,22 +158,24 @@ func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmea
 	if err != nil {
 		return nil, err
 	}
-	client, err := OpenOrCreateKEMACMEAccount(flow.acmeDir, ctx.String("acme-account-file"),
+	opCtx, stop := CommandContext()
+	defer stop()
+	client, err := openOrCreateKEMAccountContext(opCtx, flow.acmeDir, ctx.String("acme-account-file"),
 		ctx.String("acme-account-password-file"), algorithm, ctx.StringSlice("contact"),
 		opts...)
 	if err != nil {
 		return nil, errors.New("could not open or persist the protected ACME account")
 	}
-	order, createErr := client.NewTrackedOrderContext(context.Background(), encoded)
+	order, createErr := client.NewTrackedOrderContext(opCtx, encoded)
 	order, err = saveACMEOrderReference(ref, flow.acmeDir, order, createErr)
 	if err != nil {
 		return nil, err
 	}
 	ui.PrintSelected("Private ACME order file", ref)
-	if err := authorizeSignedOrder(ctx, client, order, orderRequest.Identifiers); err != nil {
+	if err := authorizeIdentitiesContext(opCtx, ctx, client, order, orderRequest.Identifiers, nil); err != nil {
 		return nil, fmt.Errorf("ACME authorization failed, order file %q", ref)
 	}
-	issued, err := finalizeOrder(client, order, csr)
+	issued, err := finalizeOrderContext(opCtx, client, order, csr)
 	if err != nil {
 		var problem *acme.Error
 		if errors.As(err, &problem) && problem.Type == acme.NewError(acme.ErrorBadCSRType, "invalid CSR").Type {
@@ -181,7 +183,7 @@ func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmea
 		}
 		return nil, fmt.Errorf("ACME issuance outcome unknown, order file %q", ref)
 	}
-	chain, err := client.GetSignedCertificateChain(issued.CertificateURL, maxBytes)
+	chain, err := client.GetSignedCertificateChainContext(opCtx, issued.CertificateURL, maxBytes)
 	if err != nil {
 		return nil, fmt.Errorf("ACME certificate unavailable, order file %q", ref)
 	}
@@ -195,11 +197,6 @@ func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmea
 	return chain, nil
 }
 
-// Only expose challenges for identifiers requested by this invocation.
-func authorizeSignedOrder(ctx *cli.Context, client *ca.ACMEClient, order *acme.Order, identifiers []acme.Identifier) error {
-	return authorizeIdentities(ctx, client, order, identifiers, nil)
-}
-
 // RFC 8555 section 8.3 requires at least 128 bits and the base64url alphabet.
 // Cap the filename at one component. Entropy remains the server's responsibility.
 func validSLHACMEToken(token string) bool {
@@ -209,7 +206,7 @@ func validSLHACMEToken(token string) bool {
 	return strings.Trim(token, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
 }
 
-func validateHTTPChallenge(ctx *cli.Context, client *ca.ACMEClient, ch *acme.Challenge, identifier string) (result error) {
+func validateHTTPChallenge(operation context.Context, ctx *cli.Context, client *ca.ACMEClient, ch *acme.Challenge, identifier string) (result error) {
 	answer, err := acme.KeyAuthorization(ch.Token, client.Key)
 	if err != nil {
 		return err
@@ -242,5 +239,5 @@ func validateHTTPChallenge(ctx *cli.Context, client *ca.ACMEClient, ch *acme.Cha
 		}
 		defer func() { result = errors.Join(result, listener.Cleanup()) }()
 	}
-	return activateIdentity(client, ch)
+	return activateIdentity(operation, client, ch)
 }

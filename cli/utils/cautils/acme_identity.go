@@ -4,6 +4,7 @@
 package cautils
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -130,7 +131,12 @@ type identityChallenge struct {
 // Inspect the complete set before creating files, opening a listener or
 // answering the possession challenge. A wildcard authorization carries
 // the base DNS name and a separate wildcard marker in RFC 8555 section 7.1.4.
-func authorizeIdentities(ctx *cli.Context, client *ca.ACMEClient, order *acme.Order, requested []acme.Identifier, prove func(*acme.Challenge) error) error {
+func authorizeIdentitiesContext(operation context.Context, ctx *cli.Context, client *ca.ACMEClient,
+	order *acme.Order, requested []acme.Identifier, prove func(*acme.Challenge) error,
+) error {
+	if err := operation.Err(); err != nil {
+		return err
+	}
 	if err := checkChallengeFlags(ctx); err != nil {
 		return err
 	}
@@ -163,7 +169,7 @@ func authorizeIdentities(ctx *cli.Context, client *ca.ACMEClient, order *acme.Or
 	var proof *acme.Challenge
 	var work []identityChallenge
 	for _, endpoint := range order.AuthorizationURLs {
-		az, err := client.GetAuthz(endpoint)
+		az, err := client.GetAuthzContext(operation, endpoint)
 		if err != nil {
 			return err
 		}
@@ -198,7 +204,7 @@ func authorizeIdentities(ctx *cli.Context, client *ca.ACMEClient, order *acme.Or
 		return errors.New("incomplete ACME authorization set")
 	}
 	for _, item := range work {
-		if err := item.solve(ctx, client); err != nil {
+		if err := item.solve(operation, ctx, client); err != nil {
 			return err
 		}
 	}
@@ -208,10 +214,13 @@ func authorizeIdentities(ctx *cli.Context, client *ca.ACMEClient, order *acme.Or
 	return nil
 }
 
-func (item identityChallenge) solve(ctx *cli.Context, client *ca.ACMEClient) error {
+func (item identityChallenge) solve(operation context.Context, ctx *cli.Context, client *ca.ACMEClient) error {
+	if err := operation.Err(); err != nil {
+		return err
+	}
 	ch := item.challenge
 	if ch.Type == acme.HTTP01 {
-		return validateHTTPChallenge(ctx, client, ch, item.name)
+		return validateHTTPChallenge(operation, ctx, client, ch, item.name)
 	}
 	answer, err := acme.KeyAuthorization(ch.Token, client.Key)
 	if err != nil {
@@ -219,7 +228,7 @@ func (item identityChallenge) solve(ctx *cli.Context, client *ca.ACMEClient) err
 	}
 	digest := sha256.Sum256([]byte(answer))
 	if ch.Type == acme.TLSALPN01 {
-		return validateTLSALPN(ctx.String("tls-alpn-listen"), item.name, digest, func() error { return activateIdentity(client, ch) })
+		return validateTLSALPN(ctx.String("tls-alpn-listen"), item.name, digest, func() error { return activateIdentity(operation, client, ch) })
 	}
 	if ch.Type != acme.DNS01 {
 		return errors.New("unsupported ACME identity challenge")
@@ -234,7 +243,7 @@ func (item identityChallenge) solve(ctx *cli.Context, client *ca.ACMEClient) err
 	if err := confirmDNS(os.Stdin); err != nil {
 		return err
 	}
-	return activateIdentity(client, ch)
+	return activateIdentity(operation, client, ch)
 }
 
 func confirmDNS(input io.Reader) error {
@@ -255,12 +264,12 @@ func confirmDNS(input io.Reader) error {
 	return errors.New("manual DNS-01 confirmation required")
 }
 
-func activateIdentity(client *ca.ACMEClient, ch *acme.Challenge) error {
-	if err := client.ValidateChallenge(ch.URL); err != nil {
-		return errors.New("ACME identity challenge activation failed")
+func activateIdentity(operation context.Context, client *ca.ACMEClient, ch *acme.Challenge) error {
+	if err := client.ValidateChallengeContext(operation, ch.URL); err != nil {
+		return fmt.Errorf("ACME identity challenge activation failed: %w", err)
 	}
-	if err := getChallengeStatus(client, ch, 5*time.Second); err != nil {
-		return errors.New("ACME identity challenge validation was not confirmed")
+	if err := getChallengeStatusContext(operation, client, ch, 5*time.Second); err != nil {
+		return fmt.Errorf("ACME identity challenge validation was not confirmed: %w", err)
 	}
 	return nil
 }
