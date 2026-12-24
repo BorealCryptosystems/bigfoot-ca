@@ -37,7 +37,17 @@ func TestACMEKEMCompositeIssuerBinary(t *testing.T) {
 	if binary == "" {
 		t.Skip("requires BIGFOOT_CLI_BIN")
 	}
-	for _, profile := range []composite.Profile{composite.MLDSA44Ed25519, composite.MLDSA65P256, composite.MLDSA87P384} {
+	issuers := []composite.Profile{composite.MLDSA44Ed25519, composite.MLDSA65P256, composite.MLDSA87P384}
+	if os.Getenv("BIGFOOT_FULL_ISSUANCE") == "1" {
+		issuers = composite.Profiles()
+		if len(issuers) != 18 {
+			t.Fatal("incomplete composite issuer inventory")
+		}
+	}
+	for _, profile := range issuers {
+		if !profile.Available() {
+			t.Fatal("required composite issuer is unavailable")
+		}
 		name, err := profile.Name()
 		if err != nil {
 			t.Fatal(err)

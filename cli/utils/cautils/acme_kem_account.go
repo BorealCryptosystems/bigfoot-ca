@@ -95,15 +95,7 @@ func OpenOrCreateKEMACMEAccount(endpoint, accountFile, passwordFile,
 		return nil, err
 	}
 	defer clear(password[:cap(password)])
-	var key *jose.JSONWebKey
-	switch algorithm {
-	case "", jose.ES256:
-		key, err = jose.GenerateJWK("EC", "P-256", jose.ES256, "sig", "", 0)
-	case jose.MLDSA44, jose.MLDSA65, jose.MLDSA87:
-		key, err = jose.GenerateJWK(jose.AKP, algorithm, algorithm, "sig", "", 0)
-	default:
-		return nil, errors.New("unsupported ACME account algorithm")
-	}
+	key, err := generateAccountKey(algorithm)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +256,9 @@ func writeKEMAccountCredential(path, endpoint, accountURL string,
 		return err
 	}
 	written, writeErr := io.WriteString(file, serialized)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
 	closeErr := file.Close()
 	if writeErr != nil || written != len(serialized) || closeErr != nil {
 		if writeErr == nil && written != len(serialized) {
@@ -406,4 +401,18 @@ func uniqueKEMJSONObject(encoded []byte) (map[string]json.RawMessage, error) {
 		return nil, errors.New("invalid JSON object end")
 	}
 	return values, nil
+}
+
+func generateAccountKey(algorithm string) (*jose.JSONWebKey, error) {
+	var err error
+	var key *jose.JSONWebKey
+	switch algorithm {
+	case "", jose.ES256:
+		key, err = jose.GenerateJWK("EC", "P-256", jose.ES256, "sig", "", 0)
+	case jose.MLDSA44, jose.MLDSA65, jose.MLDSA87:
+		key, err = jose.GenerateJWK(jose.AKP, algorithm, algorithm, "sig", "", 0)
+	default:
+		return nil, errors.New("unsupported ACME account algorithm")
+	}
+	return key, err
 }

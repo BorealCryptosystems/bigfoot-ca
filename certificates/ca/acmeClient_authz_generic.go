@@ -169,7 +169,7 @@ func (c *ACMEClient) readGenericAuthorization(response *http.Response,
 		return nil, err
 	}
 	if !validACMEAuthorizationResponse(&authorization) ||
-		authorization.Identifier.Type != acme.DNS ||
+		!c.supportsAuthorizationIdentifier(authorization.Identifier) ||
 		len(authorization.Challenges) > 32 {
 		return nil, errors.New("ACME authorization response is invalid")
 	}

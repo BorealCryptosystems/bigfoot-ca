@@ -246,6 +246,17 @@ func exerciseCLIWithOptions(t *testing.T, classic bool,
 	}
 	monitor.check(t, "/acme/test/directory")
 	credential := checkSignedOrderFiles(t, server.URL, accountPath, certPath+".order")
+	beforeRecovery := observedOrders.Load()
+	if err := invoke("acme", "order", "retrieve", "--acme="+server.URL+"/acme/test/directory", "--acme-account-file="+accountPath,
+		"--acme-account-password-file="+accountPass, "--root="+servicePath, "--ca-root="+issuerPath,
+		"--order-file="+certPath+".order", "--kty="+subjectName, "--password-file="+filepath.Join(dir, "pass"), "127.0.0.1", certPath+".recovered", keyPath); err != nil {
+		t.Fatal(err)
+	}
+	original, readErr := os.ReadFile(certPath)
+	recovered, recoveryErr := os.ReadFile(certPath + ".recovered")
+	if readErr != nil || recoveryErr != nil || !bytes.Equal(original, recovered) || observedOrders.Load() != beforeRecovery {
+		t.Fatal("recovery changed the issued chain or created an order")
+	}
 	leaf := verify(certPath)
 	public, err := composite.MarshalSubjectPublicKeyInfo(leaf.SubjectPublicKey(), limits)
 	if err != nil {

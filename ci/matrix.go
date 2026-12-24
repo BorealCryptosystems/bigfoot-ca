@@ -333,6 +333,9 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 	if r.Profile != "pqc-openssl" {
 		return nil
 	}
+	if full {
+		env = setEnv(env, "BIGFOOT_FULL_ISSUANCE", "1")
+	}
 	suites := []struct {
 		module   string
 		packages []string

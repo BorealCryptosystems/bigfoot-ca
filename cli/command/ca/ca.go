@@ -82,7 +82,7 @@ $ bigfoot ca renew internal.crt internal.key \
 			rootsCommand(),
 			intermediatesCommand(),
 			federationCommand(),
-			acme.Command(),
+			acme.ManagementCommand(retrieveOrderCommand()),
 			policy.Command(),
 			admin.Command(),
 		},

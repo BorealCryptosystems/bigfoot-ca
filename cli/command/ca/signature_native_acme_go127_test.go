@@ -158,6 +158,25 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 				return leaf
 			}
 			leaf := read(path + ".pem")
+			retrieve := func(source, proof, output string, options ...string) error {
+				args := []string{"acme", "order", "retrieve", "--acme=" + server.URL + "/acme/test/directory",
+					"--acme-account-file=" + account, "--acme-account-password-file=" + accountPass,
+					"--root=" + service, "--ca-root=" + anchor, "--order-file=" + source + ".order", "--kty=" + kty}
+				args = append(args, options...)
+				return invoke(append(args, "127.0.0.1", output, proof)...)
+			}
+			if err := retrieve(path+".pem", path+".key", path+".copy", "--password-file="+pass); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(read(path+".copy").Raw, leaf.Raw) {
+				t.Fatal("recovered certificate differs")
+			}
+			if err := retrieve(path+".pem", path+".key", path+".wrong", "--password-file="+pass, "--san=other.invalid"); err == nil {
+				t.Fatal("wrong identity accepted")
+			}
+			if _, err := os.Stat(path + ".wrong"); !os.IsNotExist(err) {
+				t.Fatal("installed mismatched certificate")
+			}
 			keyPEM, err := os.ReadFile(path + ".key")
 			if err != nil {
 				t.Fatal(err)
@@ -181,6 +200,12 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 				t.Fatal(err)
 			}
 			other := read(path + ".signed")
+			if err := retrieve(path+".signed", supplied, path+".signed-copy"); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(read(path+".signed-copy").Raw, other.Raw) {
+				t.Fatal("wrong recovered CSR certificate")
+			}
 			if !bytes.Equal(leaf.RawSubjectPublicKeyInfo, other.RawSubjectPublicKeyInfo) || leaf.SerialNumber.Cmp(other.SerialNumber) == 0 {
 				t.Fatal("supplied CSR changed key or reused serial")
 			}

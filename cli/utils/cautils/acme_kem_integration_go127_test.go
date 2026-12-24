@@ -96,7 +96,11 @@ func testKEMWithHierarchy(t *testing.T, binary string, interruption *kemInterrup
 		issuerOptions = append(issuerOptions, option)
 	}
 	if issuer != 0 {
-		profiles = profiles[:3]
+		if os.Getenv("BIGFOOT_FULL_ISSUANCE") != "1" {
+			profiles = profiles[:3]
+		} else if len(profiles) != 15 {
+			t.Fatal("incomplete KEM inventory")
+		}
 		issuerOptions = append(issuerOptions, configureKEMCompositeIssuer(t, cfg, issuer, dir))
 	}
 	var allowed []string
@@ -288,6 +292,9 @@ func testKEMWithHierarchy(t *testing.T, binary string, interruption *kemInterrup
 				if issuer != 0 {
 					proof.check(t, cfg, cert, key, p, acmeDB, from, until)
 					proof.checkLostResponse(t, binary, trusted, enroll, p, cert+".lost", key+".lost", acmeDB, &reading, &unexpected)
+				}
+				if issuer == 0 && hierarchy == nil && p == mlkem.MLKEM512 {
+					checkMaintenanceCommands(t, binary, common, trusted, cert, key)
 				}
 			})
 		}

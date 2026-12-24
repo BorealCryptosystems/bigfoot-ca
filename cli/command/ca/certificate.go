@@ -227,9 +227,9 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			flags.NebulaCert,
 			flags.NebulaKey,
 			acmeFlag,
-			cli.BoolFlag{Name: "retrieve-order", Usage: "Read an existing KEM order from a protected order file without issuing."},
+			cli.BoolFlag{Name: "retrieve-order", Usage: "Recover a signed or KEM order from its protected order file without issuing."},
 			cli.StringFlag{Name: "kem-enrollment", Usage: "KEM enrollment method. Only acme-pop-01 is available."},
-			cli.StringFlag{Name: "order-file", Usage: "Private ACME order URL file for composite, SLH and KEM issuance (default <crt-file>.order), or KEM retrieval."},
+			cli.StringFlag{Name: "order-file", Usage: "Private ACME order URL file for composite, SLH and KEM issuance (default <crt-file>.order), or read-only retrieval."},
 			cli.StringFlag{Name: "previous-certificate", Usage: "Previous certificate for recovery of a KEM replacement order."},
 			cli.BoolFlag{Name: "order-json", Usage: "Report order retrieval status as JSON."},
 			acmeStandaloneFlag,
@@ -260,7 +260,7 @@ func certificateAction(ctx *cli.Context) error {
 	args := ctx.Args()
 	subject := args.Get(0)
 	crtFile, keyFile := args.Get(1), args.Get(2)
-	if _, kem := certificateKEMProfile(ctx.String("kty")); (kem || ctx.Bool("retrieve-order")) && ctx.IsSet("expected-eku") {
+	if _, kem := certificateKEMProfile(ctx.String("kty")); kem && ctx.IsSet("expected-eku") {
 		return errors.New("--expected-eku applies to signing certificates only")
 	}
 	if ctx.IsSet("kem-enrollment") {
@@ -269,7 +269,7 @@ func certificateAction(ctx *cli.Context) error {
 		}
 	}
 	if ctx.Bool("retrieve-order") {
-		return cautils.RetrieveKEMOrder(ctx)
+		return retrieveOrderAction(ctx)
 	}
 	if ctx.IsSet("previous-certificate") || ctx.Bool("order-json") {
 		return errors.New("order recovery options require --retrieve-order")
