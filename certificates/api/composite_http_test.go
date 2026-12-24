@@ -954,7 +954,13 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 			} else {
 				stopBinary()
 				if suite.issuer != suite.subject {
-					testRetiredGeneration(t, binary, configurationPath, client, issuerDER, renewedDER, crlBody.Bytes(), rootCert, rootKey, profile, limits, jwkToken, string(csrPEM))
+					testRetiredGeneration(t, binary, configurationPath, client,
+						issuerDER, renewedDER, crlBody.Bytes(), rootCert, rootKey,
+						profile, limits, jwkToken, string(csrPEM), retirementTrust{
+							rootDER: rootDER,
+							rootCRL: rootCRL,
+							options: pathOptions,
+						})
 				}
 				if logFormat != "" {
 					gotOTT := strings.Contains(binaryLog.String(), signOTT)

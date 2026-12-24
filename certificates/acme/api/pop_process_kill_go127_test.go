@@ -46,10 +46,10 @@ type k04CrashDB struct {
 func (s *k04CrashDB) signal(phase, orderID string,
 	leaf *x509.Certificate,
 ) {
-	if s.phase != phase {
+	if crashCut(s.phase) != phase {
 		return
 	}
-	marker := k04CrashMarker{Phase: phase, OrderID: orderID}
+	marker := k04CrashMarker{Phase: s.phase, OrderID: orderID}
 	if leaf != nil {
 		marker.Serial = leaf.SerialNumber.String()
 		marker.LeafHash = sha256.Sum256(leaf.Raw)
@@ -94,9 +94,6 @@ func (s *k04CrashDB) StageSignedPoPOrder(ctx context.Context,
 	if err := s.DB.StageSignedPoPOrder(ctx, accountID,
 		provisionerID, orderID, token, chain); err != nil {
 		return err
-	}
-	if instrumentCrashSignatures() && isInvalidatedCut(s.phase) {
-		s.signal(s.phase, orderID, chain[0])
 	}
 	s.signal("mixed-signed", orderID, chain[0])
 	s.signal("signed", orderID, chain[0])
@@ -168,7 +165,12 @@ func TestK04RealProcessKillAcrossIssuancePhases(t *testing.T) {
 			"stored", "before-published", "published", "late-signature", "late-storage", "mixed-signed",
 		}
 		if instrumentCrashSignatures() {
-			for _, cut := range []string{"between", "signed"} {
+			// Late completion and late storage already induce expiry. The
+			// mixed-signed position is the same as signed in this overlay.
+			for _, cut := range []string{
+				"before-reserved", "reserved", "engaged", "between", "before-trace",
+				"signed", "before-stored", "stored", "before-published", "published",
+			} {
 				for _, reason := range []string{"expiry", "authorization", "account"} {
 					phases = append(phases, cut+"-"+reason)
 				}
@@ -224,9 +226,14 @@ func TestK04RealProcessKillAcrossIssuancePhases(t *testing.T) {
 					t.Fatal("child exited cleanly instead of being killed")
 				}
 				if instrumentCrashSignatures() {
-					checkCrashCounters(t, directory, phase)
+					checkCrashCounters(t, directory, phase, false)
+					t.Setenv("BIGFOOT_TEST_POP_CRASH_DIR", directory)
+					t.Setenv("BIGFOOT_TEST_POP_STAGE", "recovery")
 				}
 				verifyK04CrashOutcome(t, driver, phase, directory, marker)
+				if instrumentCrashSignatures() {
+					checkCrashCounters(t, directory, phase, true)
+				}
 			})
 		}
 	}

@@ -28,11 +28,17 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 )
 
+type retirementTrust struct {
+	rootDER []byte
+	rootCRL []byte
+	options composite.ChainOptions
+}
+
 // Restart the old service at the same URL and operate a second generation
 // with the same DN but independent database, service URL and signing key.
 func testRetiredGeneration(t *testing.T, binary, configuration string, client *http.Client,
 	issuer, leaf, cached []byte, root *composite.Certificate, rootKey *composite.PrivateKey,
-	profile composite.Profile, limits composite.DERLimits, token func(string, string, string) string, csr string) {
+	profile composite.Profile, limits composite.DERLimits, token func(string, string, string) string, csr string, trust retirementTrust) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -136,24 +142,50 @@ func testRetiredGeneration(t *testing.T, binary, configuration string, client *h
 	check(err)
 	first, err := previous.Metadata()
 	check(err)
-	verify := func(cfg *config.Config, der []byte, crt *x509.Certificate, id string) {
+	readCRL := func(cfg *config.Config) []byte {
+		t.Helper()
+		resp, err := client.Get(cfg.CRL.IDPurl)
+		check(err)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("CRL HTTP %d", resp.StatusCode)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+		check(err)
+		if len(raw) > 1<<20 {
+			t.Fatal("oversized CRL")
+		}
+		return raw
+	}
+	verify := func(cfg *config.Config, der, wrongIssuer []byte, crt *x509.Certificate, id string) {
 		t.Helper()
 		parent, err := composite.ParseCertificate(der, limits)
 		check(err)
 		signed, err := composite.ParseCertificate(crt.Raw, limits)
 		check(err)
 		check(signed.VerifySignature(parent.SubjectPublicKey()))
+		other, err := composite.ParseCertificate(wrongIssuer, limits)
+		check(err)
+		if signed.VerifySignature(other.SubjectPublicKey()) == nil {
+			t.Fatal("same-name issuer substitution accepted")
+		}
+		verifyPath := func(crl []byte) error {
+			options := trust.options
+			options.Time = time.Now().UTC()
+			_, err := composite.VerifyChain(trust.rootDER, [][]byte{der, crt.Raw}, [][]byte{trust.rootCRL, crl}, options)
+			return err
+		}
+		check(verifyPath(readCRL(cfg)))
 		if !slices.Contains(crt.CRLDistributionPoints, cfg.CRL.IDPurl) {
 			t.Fatal("wrong distribution point")
 		}
 		serial := crt.SerialNumber.String()
 		post(cfg, "/revoke", map[string]any{"serial": serial, "passive": true,
 			"ott": token(id, serial, cfg.GetAudiences().Revoke[0])}, http.StatusOK)
-		resp, err := client.Get(cfg.CRL.IDPurl)
-		check(err)
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		check(err)
+		raw := readCRL(cfg)
+		if verifyPath(raw) == nil {
+			t.Fatal("revoked generation still validates")
+		}
 		list, err := composite.ParseRevocationList(raw, limits)
 		check(err)
 		check(list.VerifySignature(parent.SubjectPublicKey()))
@@ -163,13 +195,25 @@ func testRetiredGeneration(t *testing.T, binary, configuration string, client *h
 			cfg == old && meta.Number.Cmp(first.Number) <= 0 {
 			t.Fatal("obsolete CRL")
 		}
+		count := 0
 		for _, entry := range meta.RevokedCertificateEntries {
 			if entry.SerialNumber.Cmp(crt.SerialNumber) == 0 {
-				return
+				count++
 			}
 		}
-		t.Fatal("revocation missing at original publication URL")
+		if count != 1 {
+			t.Fatalf("expected one entry at original publication URL, got %d", count)
+		}
+		if cfg == old {
+			for _, previousEntry := range first.RevokedCertificateEntries {
+				if !slices.ContainsFunc(meta.RevokedCertificateEntries, func(entry x509.RevocationListEntry) bool {
+					return entry.SerialNumber.Cmp(previousEntry.SerialNumber) == 0
+				}) {
+					t.Fatal("retirement discarded an earlier revocation")
+				}
+			}
+		}
 	}
-	verify(old, issuer, outgoing, "outgoing-revoke")
-	verify(next, successor, active, "successor-revoke")
+	verify(old, issuer, successor, outgoing, "outgoing-revoke")
+	verify(next, successor, issuer, active, "successor-revoke")
 }

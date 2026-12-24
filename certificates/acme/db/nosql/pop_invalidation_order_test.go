@@ -120,3 +120,83 @@ func TestPoPClaimInvalidationOrdering(t *testing.T) {
 		}
 	}
 }
+
+// An uncertain effect consumes capacity even though it has no active
+// owner. A restart with lower limits may neither hide it nor reclaim a
+// live order. Once only the incident remains, reducing to one is safe.
+func TestPoPQuotaReductionRetainsIncident(t *testing.T) {
+	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(t.TempDir(), "store")
+			raw, err := storage.New(driver, path)
+			must(err)
+			live, err := newMigratedACMEStore(t, raw)
+			must(err)
+			must(live.ConfigurePoP(2, 2, 32<<10))
+			must(live.ReconcilePoP(ctx, time.Now()))
+			state := readyPoPSigning(t, live, 111, false)
+			must(state.reserve(live))
+			must(state.claim(live))
+			auth, err := live.GetAuthorization(ctx, state.order.AuthorizationIDs[0])
+			must(err)
+			auth.Status = acme.StatusDeactivated
+			must(live.UpdateAuthorization(ctx, auth))
+			live.EndPoPFinalizer(state.order.ID, state.token)
+			pending, err := createK04MaintenanceOrder(t, live, state.account.ID, time.Now().Add(time.Hour))
+			must(err)
+			refuse := func(store *DB) {
+				t.Helper()
+				blocked, err := createK04MaintenanceOrder(t, store, state.account.ID, time.Now().Add(time.Hour))
+				if err == nil || !strings.Contains(err.Error(), "capacity is exhausted") || blocked.ID != "" {
+					t.Fatalf("expected capacity refusal: %v", err)
+				}
+			}
+			refuse(live)
+			must(raw.Close())
+			raw, err = storage.New(driver, path)
+			must(err)
+			defer func() { must(raw.Close()) }()
+			next, err := New(raw)
+			must(err)
+			for _, capacity := range []int{1, 2} {
+				if err := next.ConfigurePoP(capacity, 1, 32<<10); err == nil || !strings.Contains(err.Error(), "capacity") {
+					t.Fatalf("reduction hid occupied capacity: %v", err)
+				}
+			}
+			must(next.ConfigurePoP(2, 2, 32<<10))
+			must(next.ReconcilePoP(ctx, time.Now()))
+			refuse(next)
+			if state.claim(next) == nil || next.AbortPoPOrder(ctx, state.account.ID, state.order.ProvisionerID, state.order.ID, state.token) == nil {
+				t.Fatal("previous owner reclaimed or aborted the incident")
+			}
+			order, err := next.GetOrder(ctx, pending.ID)
+			must(err)
+			if order.Status != acme.StatusPending {
+				t.Fatal("reduction changed the live order")
+			}
+			for range 2 {
+				must(next.SweepPoP(ctx, time.Now().Add(48*time.Hour)))
+			}
+			reduced, err := New(raw)
+			must(err)
+			must(reduced.ConfigurePoP(1, 1, 32<<10))
+			must(reduced.ReconcilePoP(ctx, time.Now()))
+			refuse(reduced)
+			index, err := reduced.readPoPCapacityIndex()
+			must(err)
+			trace, err := reduced.readPoPTrace(state.order.ID)
+			must(err)
+			if len(index.Members) != 1 || !index.Members[state.order.ID].Incident ||
+				index.AccountCounts[state.account.ID] != 1 || !trace.Engaged || trace.Phase != popTraceIncident {
+				t.Fatal("quota reduction evicted the incident or double-counted the expired order")
+			}
+		})
+	}
+}
