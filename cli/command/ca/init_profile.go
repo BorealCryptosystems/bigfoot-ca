@@ -16,9 +16,16 @@ import (
 // initX509Profile validates an explicit CA algorithm before init reads keys,
 // creates a context, or writes PKI files. The context profile is unrelated.
 func initX509Profile(ctx *cli.Context) (string, error) {
-	if ctx.IsSet("root-x509-profile") && (!capability.IsComposite(ctx.String("x509-profile")) ||
-		!capability.IsComposite(ctx.String("root-x509-profile")) || ctx.IsSet("root") || ctx.IsSet("key")) {
-		return "", errors.New("root-x509-profile requires two composite profiles and a newly generated root")
+	if ctx.IsSet("root-x509-profile") {
+		if !ctx.IsSet("x509-profile") || ctx.String("root-x509-profile") == "" {
+			return "", errors.New("root-x509-profile requires explicit root and intermediate signing profiles")
+		}
+		if ctx.IsSet("root") != ctx.IsSet("key") {
+			return "", errors.New("root import requires both --root and --key")
+		}
+		if ctx.String("kms") != "" && (!capability.IsComposite(ctx.String("x509-profile")) || !capability.IsComposite(ctx.String("root-x509-profile"))) {
+			return "", errors.New("independent root and intermediate profiles are unavailable on the selected KMS")
+		}
 	}
 	if !ctx.IsSet("x509-profile") {
 		return "", nil
@@ -40,10 +47,13 @@ func initX509Profile(ctx *cli.Context) (string, error) {
 		return "", err
 	}
 	if !capability.IsMLDSA(profile) && !capability.IsComposite(profile) &&
-		!capability.IsSLH(profile) {
+		!capability.IsSLH(profile) && !ctx.IsSet("root-x509-profile") {
 		return profile, nil
 	}
 	algorithm := "ML-DSA"
+	if profile == "classic" {
+		algorithm = "mixed"
+	}
 	if capability.IsComposite(profile) {
 		algorithm = "composite"
 	} else if capability.IsSLH(profile) {

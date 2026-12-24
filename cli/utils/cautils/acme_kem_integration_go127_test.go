@@ -59,6 +59,10 @@ func testKEMLifecycleServer(t *testing.T, binary string, interruption *kemInterr
 }
 
 func testKEMIssuerLifecycle(t *testing.T, binary string, interruption *kemInterruption, issuer composite.Profile) {
+	testKEMWithHierarchy(t, binary, interruption, issuer, nil)
+}
+
+func testKEMWithHierarchy(t *testing.T, binary string, interruption *kemInterruption, issuer composite.Profile, hierarchy *mixedKEMHierarchy) {
 	dir := t.TempDir()
 	cfg, err := config.LoadConfiguration("../../../certificates/ca/testdata/ca.json")
 	if err != nil {
@@ -84,6 +88,13 @@ func testKEMIssuerLifecycle(t *testing.T, binary string, interruption *kemInterr
 		}
 	}
 	var issuerOptions []authority.Option
+	if hierarchy != nil {
+		profiles = []mlkem.Profile{mlkem.MLKEM768, mlkem.Profile(compositekem.MLKEM768X25519)}
+		selected, option := hierarchy.initialize(t, binary, dir)
+		selected.CRL = cfg.CRL
+		cfg = selected
+		issuerOptions = append(issuerOptions, option)
+	}
 	if issuer != 0 {
 		profiles = profiles[:3]
 		issuerOptions = append(issuerOptions, configureKEMCompositeIssuer(t, cfg, issuer, dir))
@@ -110,6 +121,11 @@ func testKEMIssuerLifecycle(t *testing.T, binary string, interruption *kemInterr
 		t.Fatal(err)
 	}
 	t.Cleanup(authorityInstance.CloseForReload)
+	if hierarchy != nil {
+		if _, err := authorityInstance.GetTLSCertificate(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	store, err := nosql.New("bbolt", filepath.Join(dir, "acme.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -262,6 +278,9 @@ func testKEMIssuerLifecycle(t *testing.T, binary string, interruption *kemInterr
 				chain, err := readKEMCertificateBundle(cert + ".rekey")
 				if err != nil {
 					t.Fatal(err)
+				}
+				if hierarchy != nil {
+					verifyHierarchyLifecycle(t, cfg, cert, key, p)
 				}
 				if revoked, err := authorityDB.IsRevoked(chain[0].SerialNumber.String()); err != nil || !revoked {
 					t.Fatal("revocation not recorded")

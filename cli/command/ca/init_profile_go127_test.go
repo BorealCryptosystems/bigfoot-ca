@@ -54,9 +54,12 @@ func TestInitX509Profile(t *testing.T) {
 		wantError  string
 	}{
 		{name: "omitted"},
-		{name: "composite root without issuer", args: []string{"--root-x509-profile=id-MLDSA44-Ed25519-SHA512"}, wantError: "requires two composite profiles"},
-		{name: "composite root with imported root", args: []string{"--x509-profile=id-MLDSA65-ECDSA-P256-SHA512", "--root-x509-profile=id-MLDSA44-Ed25519-SHA512", "--root=anchor.crt"}, wantError: "newly generated root"},
-		{name: "KEM root", args: []string{"--x509-profile=id-MLDSA65-ECDSA-P256-SHA512", "--root-x509-profile=ML-KEM-768"}, wantError: "requires two composite profiles"},
+		{name: "composite root without issuer", args: []string{"--root-x509-profile=id-MLDSA44-Ed25519-SHA512"}, wantError: "requires explicit root and intermediate signing profiles"},
+		{name: "composite root with imported root", args: []string{"--x509-profile=id-MLDSA65-ECDSA-P256-SHA512", "--root-x509-profile=id-MLDSA44-Ed25519-SHA512", "--root=anchor.crt"}, wantError: "both --root and --key"},
+		{name: "KEM root", args: []string{"--x509-profile=id-MLDSA65-ECDSA-P256-SHA512", "--root-x509-profile=ML-KEM-768"}, wantError: "unknown X.509 profile"},
+		{name: "classic to composite", args: []string{"--root-x509-profile=classic", "--x509-profile=id-MLDSA44-Ed25519-SHA512"}, want: "id-MLDSA44-Ed25519-SHA512", deployment: "standalone"},
+		{name: "composite to ML-DSA", args: []string{"--root-x509-profile=id-MLDSA44-Ed25519-SHA512", "--x509-profile=ML-DSA-65"}, want: "ML-DSA-65", deployment: "standalone"},
+		{name: "ML-DSA to classic", args: []string{"--root-x509-profile=ML-DSA-65", "--x509-profile=classic"}, want: "classic", deployment: "standalone"},
 		{name: "mixed composite root", args: []string{"--x509-profile=id-MLDSA65-ECDSA-P256-SHA512", "--root-x509-profile=id-MLDSA44-Ed25519-SHA512"}, want: "id-MLDSA65-ECDSA-P256-SHA512", deployment: "standalone"},
 		{name: "classic", args: []string{"--x509-profile=classic"}, want: "classic"},
 		{name: "omitted PKCS11", args: []string{"--kms=pkcs11"}},

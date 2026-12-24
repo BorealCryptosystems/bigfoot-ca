@@ -147,7 +147,7 @@ func initCommand() cli.Command {
 			},
 			cli.StringFlag{
 				Name:  "root-x509-profile",
-				Usage: "RFC 10073 profile for a new root. Requires a composite --x509-profile for the intermediate. Incompatible with root import.",
+				Usage: "Signing profile for a generated or imported root. Select the intermediate separately with --x509-profile.",
 			},
 			cli.StringFlag{
 				Name: "x509-profile",
@@ -337,6 +337,7 @@ func initAction(ctx *cli.Context) (err error) {
 	var rootKey any
 	var compositeRoot *pki.CompositeRootImport
 	var slhRoot *pki.SLHRootImport
+	var localRoot *pki.LocalRootImport
 
 	caURL := ctx.String("with-ca-url")
 	root := ctx.String("root")
@@ -360,6 +361,28 @@ func initAction(ctx *cli.Context) (err error) {
 	case root == "" && key != "":
 		return errs.RequiredWithFlag(ctx, "key", "root")
 	case root != "" && key != "":
+		if ctx.IsSet("root-x509-profile") {
+			maxBytes, err := utils.CompositeMaxBytes(ctx)
+			if err != nil {
+				return err
+			}
+			der, err := readSLHRootCertificate(root, maxBytes)
+			if err != nil {
+				return err
+			}
+			localRoot = &pki.LocalRootImport{CertificateDER: der, KeyPath: key}
+			if file := ctx.String("key-password-file"); file != "" {
+				localRoot.Password, err = utils.ReadPasswordFromFile(file)
+				if err != nil {
+					return err
+				}
+				defer clear(localRoot.Password)
+				if len(localRoot.Password) == 0 {
+					return errors.New("empty root-key password")
+				}
+			}
+			break
+		}
 		if capability.IsComposite(x509Profile) {
 			maxBytes, limitErr := utils.CompositeMaxBytes(ctx)
 			if limitErr != nil {
@@ -905,7 +928,11 @@ func initAction(ctx *cli.Context) (err error) {
 		}
 	}
 
-	if capability.IsComposite(x509Profile) {
+	if ctx.IsSet("root-x509-profile") && kmsName == "" {
+		if err := p.GenerateLocalHierarchy(name, org, pass, ctx.String("root-x509-profile"), localRoot); err != nil {
+			return err
+		}
+	} else if capability.IsComposite(x509Profile) {
 		if compositeRoot != nil && len(compositeRoot.Password) == 0 {
 			compositeRoot.Password = pass
 		}

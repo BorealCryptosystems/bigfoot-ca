@@ -364,6 +364,7 @@ type PKI struct {
 	options                  *options
 	serviceTLS               *authconfig.ServiceTLSConfig
 	compositeRootFingerprint string
+	mixedRootFingerprint     string
 	slhRootFingerprint       string
 }
 
@@ -840,7 +841,13 @@ func (p *PKI) tellPKI() {
 	case p.casOptions.Is(apiv1.SoftCAS):
 		ui.PrintSelected("Root certificate", p.Root[0])
 		ui.PrintSelected("Root private key", p.RootKey[0])
-		if p.compositeRootFingerprint != "" {
+		if p.mixedRootFingerprint != "" {
+			ui.PrintSelected("Signing root fingerprint", p.mixedRootFingerprint)
+			if p.serviceTLS != nil {
+				ui.PrintSelected("Service TLS root", p.serviceTLS.Root)
+				ui.PrintSelected("Service TLS fingerprint", p.Defaults.Fingerprint)
+			}
+		} else if p.compositeRootFingerprint != "" {
 			ui.PrintSelected("Composite root fingerprint", p.compositeRootFingerprint)
 			if p.serviceTLS != nil {
 				ui.PrintSelected("Service TLS root", p.serviceTLS.Root)
@@ -890,8 +897,11 @@ func (p *PKI) GenerateConfig(opt ...ConfigOption) (*authconfig.Config, error) {
 	}).ValidateListenerAddresses(); err != nil {
 		return nil, err
 	}
-	if p.compositeRootFingerprint != "" || p.slhRootFingerprint != "" {
+	if p.compositeRootFingerprint != "" || p.slhRootFingerprint != "" || p.mixedRootFingerprint != "" {
 		if p.serviceTLS == nil || p.options.pkiOnly {
+			if p.mixedRootFingerprint != "" {
+				return nil, errors.New("mixed hierarchy requires its service TLS identity")
+			}
 			if p.compositeRootFingerprint != "" {
 				return nil, errors.New("composite service TLS identity is unavailable")
 			}
