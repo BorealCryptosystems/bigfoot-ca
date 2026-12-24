@@ -112,6 +112,8 @@ func TestKEMLifecycleInputSelectsOnlyKEMCertificate(t *testing.T) {
 		!strings.Contains(err.Error(), "ML-KEM rekey requires --out-cert and --out-key") {
 		t.Fatalf("rekey action did not select ML-KEM: %v", err)
 	}
+	// KEM revocation uses the account-authenticated ACME command.
+	// Without an explicit directory or account it must fail before any request.
 	revocation := flag.NewFlagSet("kem-revoke", flag.ContinueOnError)
 	revocation.String("cert", path, "")
 	revocation.String("reasonCode", "", "")
@@ -120,7 +122,7 @@ func TestKEMLifecycleInputSelectsOnlyKEMCertificate(t *testing.T) {
 	}
 	if err := revokeCertificateAction(cli.NewContext(cli.NewApp(),
 		revocation, nil)); err == nil ||
-		!strings.Contains(err.Error(), "ML-KEM revocation requires") {
+		err.Error() != "ACME revocation requires its account, certificate and online directory" {
 		t.Fatalf("revoke action did not select ML-KEM: %v", err)
 	}
 }

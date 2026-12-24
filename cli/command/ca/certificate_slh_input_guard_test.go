@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/minica"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/urfave/cli"
 )
@@ -34,6 +36,7 @@ func slhOnlineGuardContext(t *testing.T, profile slhdsa.Profile,
 	parent := cli.NewContext(app, global, nil)
 	local := flag.NewFlagSet("certificate", flag.ContinueOnError)
 	local.String("kty", "", "")
+	local.String("ca-root", "", "")
 	local.String("password-file", "", "")
 	local.String("set-file", "", "")
 	local.Var(new(cli.StringSlice), "set", "")
@@ -107,6 +110,31 @@ func TestSLHOnlineInputLimits(t *testing.T) {
 	}
 }
 
+// Use a real, independent anchor so that the mandatory trust preflight
+// succeeds before these tests reach the file guards.
+const guardInputLimit = 4096
+
+func guardedSLHRequest(t *testing.T, profile slhdsa.Profile, passwordPath, setFile string) *cli.Context {
+	t.Helper()
+	issuer, err := minica.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "anchor.pem")
+	encoded := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Root.Raw})
+	if len(encoded) > guardInputLimit {
+		t.Fatal("test anchor exceeds the guard budget")
+	}
+	if err := os.WriteFile(path, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := slhOnlineGuardContext(t, profile, passwordPath, setFile, guardInputLimit)
+	if err := ctx.Set("ca-root", path); err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
+
 func TestIssueSLHCertificateRejectsOversizedInputsBeforeFlow(t *testing.T) {
 	folder := t.TempDir()
 	passwordPath, password := slhOnlineTestPassword(t, folder)
@@ -117,8 +145,8 @@ func TestIssueSLHCertificateRejectsOversizedInputsBeforeFlow(t *testing.T) {
 	}
 	certPath := filepath.Join(folder, "issued.crt")
 	keyPath := filepath.Join(folder, "issued.key")
-	ctx := slhOnlineGuardContext(t, profile, passwordPath, "", 8)
-	oversized := append(bytes.Clone(password), 'x')
+	ctx := guardedSLHRequest(t, profile, passwordPath, "")
+	oversized := bytes.Repeat(password, guardInputLimit/len(password)+1)[:guardInputLimit+1]
 	defer clear(oversized)
 	if err := os.WriteFile(passwordPath, oversized, 0o600); err != nil {
 		t.Fatal(err)
@@ -131,10 +159,10 @@ func TestIssueSLHCertificateRejectsOversizedInputsBeforeFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	setFile := filepath.Join(folder, "set.json")
-	if err := os.WriteFile(setFile, []byte(`{"x":123}`), 0o600); err != nil {
+	if err := os.WriteFile(setFile, []byte(`{"x":"`+strings.Repeat("a", guardInputLimit-7)+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx = slhOnlineGuardContext(t, profile, passwordPath, setFile, 8)
+	ctx = guardedSLHRequest(t, profile, passwordPath, setFile)
 	if err := issueSLHCertificate(ctx, nil, "", "", nil, certPath, keyPath); err == nil ||
 		!strings.Contains(err.Error(), "exceeds") {
 		t.Fatal("oversized template data was not refused before certificate flow")
@@ -166,7 +194,7 @@ func TestIssueSLHCertificateRejectsAliasedOutputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := slhOnlineGuardContext(t, profile, passwordPath, "", 8)
+	ctx := guardedSLHRequest(t, profile, passwordPath, "")
 	certPath := filepath.Join(real, "output")
 	keyPath := filepath.Join(alias, "output")
 	if err := issueSLHCertificate(ctx, nil, "", "", nil, certPath, keyPath); err == nil ||
@@ -179,7 +207,7 @@ func TestIssueSLHCertificateRejectsAliasedOutputs(t *testing.T) {
 	missingPassword := filepath.Join(alias, "new-password")
 	certPath = filepath.Join(real, "new-password")
 	keyPath = filepath.Join(real, "new-key")
-	ctx = slhOnlineGuardContext(t, profile, missingPassword, "", 8)
+	ctx = guardedSLHRequest(t, profile, missingPassword, "")
 	if err := issueSLHCertificate(ctx, nil, "", "", nil, certPath, keyPath); err == nil ||
 		!strings.Contains(err.Error(), "separate --password-file") {
 		t.Fatal("aliased password and certificate paths were not refused")
