@@ -148,7 +148,9 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 	if _, err := newAdminClient(adminInput).GetProvisionerPolicy("test"); err == nil {
 		t.Fatal("ordinary SLH admin could read a scoped policy")
 	} else if problem, ok := errors.AsType[*clientca.AdminClientError](err); !ok || problem.Type != "unauthorized" {
-		t.Fatalf("expected permission refusal for an ordinary SLH admin, got %T", err)
+		t.Fatalf("ordinary SLH admin policy GET: expected unauthorized, got %T (%v), deadline=%t", err, err, errors.Is(err, context.DeadlineExceeded))
+	} else {
+		t.Logf("ordinary SLH admin policy GET refused: %s", problem.Type)
 	}
 	if _, err := a.UpdateAdmin(context.Background(),
 		registeredAdmin.GetId(), &linkedca.Admin{

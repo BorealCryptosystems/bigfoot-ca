@@ -44,6 +44,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	gojose "github.com/go-jose/go-jose/v4"
 	"github.com/smallstep/nosql"
 	"github.com/urfave/cli"
@@ -237,7 +238,12 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 			ctx := authority.NewContext(r.Context(), a)
 			ctx = admin.NewContext(ctx, a.GetAdminDatabase())
 			ctx = acme.NewDatabaseContext(ctx, acmeStore)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			start := time.Now()
+			recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			next.ServeHTTP(recorder, r.WithContext(ctx))
+			// Use the route template only. Request URLs and proof headers are private.
+			t.Logf("SLH server method=%s route=%s status=%d duration=%s context=%v",
+				r.Method, chi.RouteContext(r.Context()).RoutePattern(), recorder.Status(), time.Since(start), r.Context().Err())
 		})
 	})
 	api.Route(router)
@@ -301,7 +307,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	keyPath := filepath.Join(folder, "issued.key")
 	if err := issueSLHCertificate(ctx, flow, ott, "test.smallstep.com",
 		[]string{"test.smallstep.com"}, certPath, keyPath); err != nil {
-		t.Fatal(err)
+		t.Fatalf("SLH initial issuance failed (%T): %v", err, err)
 	}
 	encoded, err := os.ReadFile(certPath)
 	if err != nil {

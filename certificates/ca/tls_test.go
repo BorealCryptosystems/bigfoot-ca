@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -243,6 +242,18 @@ func TestClient_GetServerTLSConfig_renew(t *testing.T) {
 	reset := setMinCertDuration(1 * time.Second)
 	defer reset()
 
+	// Keep the shared-leaf case: independent renewal callbacks must not
+	// leave one listener serving the original, expired identity.
+	for _, shared := range []bool{true, false} {
+		name := "distinct"
+		if shared {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) { exerciseListenerRenewal(t, shared) })
+	}
+}
+
+func exerciseListenerRenewal(t *testing.T, shared bool) {
 	// Start CA
 	ca := startCATestServer(t)
 	defer ca.Close()
@@ -250,34 +261,49 @@ func TestClient_GetServerTLSConfig_renew(t *testing.T) {
 	clientDomain := "test.domain"
 	client, sr, pk := signDuration(t, ca, "127.0.0.1", 5*time.Second)
 
-	// Start mTLS server
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	tlsConfig, err := client.GetServerTLSConfig(ctx, sr, pk)
+	observe := func(name string, client *Client) {
+		client.transportDecorator = func(base http.RoundTripper) http.RoundTripper {
+			return decoratedRoundTripper(func(r *http.Request) (*http.Response, error) {
+				start := time.Now()
+				response, err := base.RoundTrip(r)
+				if r.URL.Path == "/renew" {
+					status := 0
+					if response != nil {
+						status = response.StatusCode
+					}
+					t.Logf("%s renewal HTTP=%d duration=%s ctx=%v error=%v", name, status, time.Since(start), ctx.Err(), err)
+				}
+				return response, err
+			})
+		}
+	}
+	observe("mTLS", client)
+	mtlsConfig, err := client.GetServerTLSConfig(ctx, sr, pk)
 	require.NoError(t, err)
-
-	srvMTLS := startTestServer(context.Background(), tlsConfig, serverHandler(t, clientDomain))
+	srvMTLS := startTestServer(ctx, mtlsConfig, serverHandler(t, clientDomain))
 	defer srvMTLS.Close()
 
-	// Start TLS server
-	ctx, cancel = context.WithCancel(context.Background())
-	defer cancel()
-	tlsConfig, err = client.GetServerTLSConfig(ctx, sr, pk, VerifyClientCertIfGiven())
+	if !shared {
+		client, sr, pk = signDuration(t, ca, "127.0.0.1", 5*time.Second)
+	}
+	observe("TLS", client)
+	serverConfig, err := client.GetServerTLSConfig(ctx, sr, pk, VerifyClientCertIfGiven())
 	require.NoError(t, err)
-
-	srvTLS := startTestServer(context.Background(), tlsConfig, serverHandler(t, clientDomain))
+	srvTLS := startTestServer(ctx, serverConfig, serverHandler(t, clientDomain))
 	defer srvTLS.Close()
 
 	// Transport
 	client, sr, pk = signDuration(t, ca, clientDomain, 5*time.Second)
-	tr, err := client.Transport(context.Background(), sr, pk)
+	tr, err := client.Transport(ctx, sr, pk)
 	require.NoError(t, err)
 	tr1, ok := tr.(*http.Transport)
 	require.True(t, ok)
 
 	// Transport with tlsConfig
 	client, sr, pk = signDuration(t, ca, clientDomain, 5*time.Second)
-	tlsConfig, err = client.GetClientTLSConfig(context.Background(), sr, pk)
+	tlsConfig, err := client.GetClientTLSConfig(ctx, sr, pk)
 	require.NoError(t, err)
 
 	tr2 := getDefaultTransport(tlsConfig)
@@ -318,81 +344,83 @@ func TestClient_GetServerTLSConfig_renew(t *testing.T) {
 		}},
 	}
 
-	// To count different cert fingerprints
-	fingerprints := map[string]struct{}{}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			for path, wantErr := range tt.wantErr {
-				t.Run(path, func(t *testing.T) {
-					resp, err := tt.client.Get(path)
-					if (err != nil) != wantErr {
-						t.Errorf("http.Client.Get() error = %v", err)
-						return
-					}
-					if wantErr {
-						return
-					}
-					if fp := resp.Header.Get("x-fingerprint"); fp != "" {
-						fingerprints[fp] = struct{}{}
-					}
-
-					defer resp.Body.Close()
-					b, err := io.ReadAll(resp.Body)
-					if err != nil {
-						t.Errorf("io.ReadAll() error = %v", err)
-						return
-					}
-					if !bytes.Equal(b, []byte("ok")) {
-						t.Errorf("response body unexpected, got %s, want ok", b)
-						return
-					}
-				})
+	configs := map[string]*tls.Config{
+		srvMTLS.URL: mtlsConfig,
+		srvTLS.URL:  serverConfig,
+		"transport": tr1.TLSClientConfig,
+		"tlsConfig": tr2.TLSClientConfig,
+	}
+	current := func(config *tls.Config) *x509.Certificate {
+		cert, err := config.GetClientCertificate(nil)
+		require.NoError(t, err)
+		require.NotNil(t, cert.Leaf)
+		return cert.Leaf
+	}
+	initial := make(map[string]*x509.Certificate)
+	for name, config := range configs {
+		initial[name] = current(config)
+		t.Logf("%s initial serial=%s expiry=%s", name, initial[name].SerialNumber, initial[name].NotAfter)
+	}
+	require.Equal(t, shared, initial[srvMTLS.URL].Equal(initial[srvTLS.URL]))
+	fingerprints := make(map[string]struct{})
+	connect := func(phase string, renewed bool) {
+		t.Helper()
+		for _, tt := range tests {
+			t.Run(phase+tt.name, func(t *testing.T) {
+				for path, wantErr := range tt.wantErr {
+					t.Run(path, func(t *testing.T) {
+						req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+						require.NoError(t, err)
+						resp, err := tt.client.Do(req)
+						if wantErr {
+							require.Error(t, err)
+							return
+						}
+						require.NoError(t, err)
+						defer resp.Body.Close()
+						require.Equal(t, http.StatusOK, resp.StatusCode)
+						body, err := io.ReadAll(resp.Body)
+						require.NoError(t, err)
+						require.Equal(t, "ok", string(body))
+						require.NotEmpty(t, resp.TLS.VerifiedChains)
+						leaf := resp.TLS.PeerCertificates[0]
+						address := req.URL.Scheme + "://" + req.URL.Host
+						require.Equal(t, renewed, !leaf.Equal(initial[address]))
+						require.True(t, time.Now().Before(leaf.NotAfter))
+						if fp := resp.Header.Get("x-fingerprint"); fp != "" {
+							fingerprints[fp] = struct{}{}
+						}
+					})
+				}
+			})
+		}
+	}
+	connect("", false)
+	require.Len(t, fingerprints, 2)
+	// A live certificate must be replaced before it expires. Poll the
+	// callbacks, not the network, to avoid triggering any extra renewal.
+	deadline := initial[srvMTLS.URL].NotAfter
+	for _, first := range initial {
+		if first.NotAfter.Before(deadline) {
+			deadline = first.NotAfter
+		}
+	}
+	require.Eventually(t, func() bool {
+		for name, config := range configs {
+			cert, err := config.GetClientCertificate(nil)
+			if err != nil || cert == nil || cert.Leaf == nil || cert.Leaf.SerialNumber.Cmp(initial[name].SerialNumber) == 0 {
+				return false
 			}
-		})
+		}
+		return true
+	}, time.Until(deadline), 20*time.Millisecond, "renewal incomplete before %s, context %v", deadline, ctx.Err())
+	for name, config := range configs {
+		leaf := current(config)
+		t.Logf("%s renewed serial=%s expiry=%s ctx=%v", name, leaf.SerialNumber, leaf.NotAfter, ctx.Err())
+		require.True(t, leaf.NotAfter.After(initial[name].NotAfter))
 	}
-
-	if l := len(fingerprints); l != 2 {
-		t.Errorf("number of fingerprints unexpected, got %d, want 2", l)
-	}
-
-	// Wait for renewal
-	log.Printf("Sleeping for %s ...\n", 5*time.Second)
-	time.Sleep(5 * time.Second)
-
-	for _, tt := range tests {
-		t.Run("renewed "+tt.name, func(t *testing.T) {
-			for path, wantErr := range tt.wantErr {
-				t.Run(path, func(t *testing.T) {
-					resp, err := tt.client.Get(path)
-					if (err != nil) != wantErr {
-						t.Errorf("http.Client.Get() error = %v", err)
-						return
-					}
-					if wantErr {
-						return
-					}
-					if fp := resp.Header.Get("x-fingerprint"); fp != "" {
-						fingerprints[fp] = struct{}{}
-					}
-
-					defer resp.Body.Close()
-					b, err := io.ReadAll(resp.Body)
-					if err != nil {
-						t.Errorf("io.ReadAll() error = %v", err)
-						return
-					}
-					if !bytes.Equal(b, []byte("ok")) {
-						t.Errorf("response body unexpected, got %s, want ok", b)
-						return
-					}
-				})
-			}
-		})
-	}
-
-	if l := len(fingerprints); l != 4 {
-		t.Errorf("number of fingerprints unexpected, got %d, want 4", l)
-	}
+	connect("renewed ", true)
+	require.Len(t, fingerprints, 4)
 }
 
 func TestCertificate(t *testing.T) {

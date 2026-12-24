@@ -20,6 +20,9 @@ import (
 )
 
 func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
+	// DER timestamps have second precision. Signature computation must not
+	// advance one part of this fixture relative to the verification time.
+	now := time.Now().UTC().Truncate(time.Second)
 	profile, err := slhdsa.ProfileFor(slhdsa.SHA2_128s, slhdsa.Pure)
 	if err != nil {
 		t.Fatal(err)
@@ -35,8 +38,8 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	rootTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "SLH test root"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -60,8 +63,8 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	leafTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "SLH signed leaf"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
@@ -76,7 +79,7 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 		maximum = len(leafDER)
 	}
 	options := ChainOptions{
-		Time:            time.Now(),
+		Time:            now,
 		Purpose:         x509.ExtKeyUsageClientAuth,
 		DERLimits:       DERLimits{MaxBytes: maximum, MaxDepth: 32, MaxElements: 10000},
 		MaxCertificates: 3,
@@ -201,8 +204,8 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	}
 	crlTemplate := &x509.RevocationList{
 		Number:     big.NewInt(1),
-		ThisUpdate: time.Now().Add(-time.Hour),
-		NextUpdate: time.Now().Add(time.Hour),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
 	}
 	stagingCRL, err := x509.CreateRevocationList(rand.Reader,
 		crlTemplate, stagingRoot, stagingSigner)
@@ -247,7 +250,7 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	crlTemplate.Number = big.NewInt(2)
 	crlTemplate.RevokedCertificateEntries = []x509.RevocationListEntry{{
 		SerialNumber:   big.NewInt(2),
-		RevocationTime: time.Now().Add(-30 * time.Minute),
+		RevocationTime: now.Add(-30 * time.Minute),
 	}}
 	stagingRevokedCRL, err := x509.CreateRevocationList(rand.Reader,
 		crlTemplate, stagingRoot, stagingSigner)
@@ -267,11 +270,11 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	}
 	baseTemplate := &x509.RevocationList{
 		Number:     big.NewInt(9),
-		ThisUpdate: time.Now().Add(-time.Hour),
-		NextUpdate: time.Now().Add(time.Hour),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
 		RevokedCertificateEntries: []x509.RevocationListEntry{{
 			SerialNumber:   big.NewInt(2),
-			RevocationTime: time.Now().Add(-time.Hour),
+			RevocationTime: now.Add(-time.Hour),
 			ReasonCode:     6,
 		}},
 	}
@@ -287,8 +290,8 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	}
 	deltaTemplate := &x509.RevocationList{
 		Number:     big.NewInt(10),
-		ThisUpdate: time.Now().Add(-time.Minute),
-		NextUpdate: time.Now().Add(time.Hour),
+		ThisUpdate: now.Add(-time.Minute),
+		NextUpdate: now.Add(time.Hour),
 		ExtraExtensions: []pkix.Extension{{
 			Id:       asn1.ObjectIdentifier{2, 5, 29, 27},
 			Critical: true,
@@ -296,7 +299,7 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 		}},
 		RevokedCertificateEntries: []x509.RevocationListEntry{{
 			SerialNumber:   big.NewInt(2),
-			RevocationTime: time.Now().Add(-time.Minute),
+			RevocationTime: now.Add(-time.Minute),
 			ReasonCode:     8,
 		}},
 	}
@@ -311,6 +314,32 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	proof[0].Proofs[0] = DirectCRLProof{CompleteDER: baseCRL, DeltaDER: deltaCRL}
 	if _, err := VerifySLHChainWithRevocation(rootDER, [][]byte{leafDER}, proof, options); err != nil {
 		t.Fatalf("SLH delta hold release refused: %v", err)
+	}
+	for _, tc := range []struct {
+		name                   string
+		thisUpdate, nextUpdate time.Time
+		number                 int64
+	}{
+		{"future", now.Add(time.Minute), now.Add(time.Hour), 10},
+		{"expired", now.Add(-2 * time.Minute), now.Add(-time.Minute), 10},
+		{"non-increasing", now.Add(-time.Minute), now.Add(time.Hour), 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := *deltaTemplate
+			invalid.ThisUpdate, invalid.NextUpdate = tc.thisUpdate, tc.nextUpdate
+			invalid.Number = big.NewInt(tc.number)
+			invalid.RevokedCertificateEntries = append([]x509.RevocationListEntry(nil), deltaTemplate.RevokedCertificateEntries...)
+			invalid.RevokedCertificateEntries[0].RevocationTime = tc.thisUpdate
+			der, err := x509.CreateRevocationList(rand.Reader, &invalid, stagingRoot, stagingSigner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed := signSLHTestCRL(t, der, rootKey)
+			proof[0].Proofs[0] = DirectCRLProof{CompleteDER: baseCRL, DeltaDER: signed}
+			if _, err := VerifySLHChainWithRevocation(rootDER, [][]byte{leafDER}, proof, options); !errors.Is(err, ErrSLHPath) {
+				t.Fatalf("invalid delta accepted: %v", err)
+			}
+		})
 	}
 	proof[0].Proofs[0] = DirectCRLProof{CompleteDER: baseCRL}
 	if _, err := VerifySLHChainWithRevocation(rootDER, [][]byte{leafDER}, proof, options); !errors.Is(err, ErrSLHPath) {
@@ -344,8 +373,8 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 		staging, err := x509.CreateRevocationList(rand.Reader,
 			&x509.RevocationList{
 				Number:     big.NewInt(number),
-				ThisUpdate: time.Now().Add(-time.Minute),
-				NextUpdate: time.Now().Add(time.Hour),
+				ThisUpdate: now.Add(-time.Minute),
+				NextUpdate: now.Add(time.Hour),
 				ExtraExtensions: []pkix.Extension{{
 					Id:       asn1.ObjectIdentifier{2, 5, 29, 28},
 					Critical: true,
@@ -382,8 +411,8 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	signerTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(3),
 		Subject:      pkix.Name{CommonName: "SLH indirect CRL signer"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
 		KeyUsage:     x509.KeyUsageCRLSign,
 		SubjectKeyId: []byte{5, 6, 7, 8},
 	}
@@ -420,8 +449,8 @@ func TestVerifySLHChainWithoutRevocationRealSignatures(t *testing.T) {
 	indirectCRLStaging, err := x509.CreateRevocationList(rand.Reader,
 		&x509.RevocationList{
 			Number:     big.NewInt(20),
-			ThisUpdate: time.Now().Add(-time.Minute),
-			NextUpdate: time.Now().Add(time.Hour),
+			ThisUpdate: now.Add(-time.Minute),
+			NextUpdate: now.Add(time.Hour),
 			ExtraExtensions: []pkix.Extension{{
 				Id:       asn1.ObjectIdentifier{2, 5, 29, 28},
 				Critical: true,
