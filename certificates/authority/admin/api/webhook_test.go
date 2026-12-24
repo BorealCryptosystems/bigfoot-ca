@@ -643,6 +643,12 @@ func TestWebhookAdminResponder_UpdateProvisionerWebhook(t *testing.T) {
 			ctx := admin.NewContext(tc.ctx, tc.adminDB)
 			war := NewWebhookAdminResponder()
 
+			route := chi.NewRouteContext()
+			var input struct{ Name string }
+			if err := json.Unmarshal(tc.body, &input); err == nil {
+				route.URLParams.Add("webhookName", input.Name)
+			}
+			ctx = context.WithValue(ctx, chi.RouteCtxKey, route)
 			req := httptest.NewRequest("PUT", "/foo", io.NopCloser(bytes.NewBuffer(tc.body)))
 			req = req.WithContext(ctx)
 			w := httptest.NewRecorder()

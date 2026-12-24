@@ -179,6 +179,11 @@ func (war *webhookAdminResponder) UpdateProvisionerWebhook(w http.ResponseWriter
 		return
 	}
 
+	if chi.URLParam(r, "webhookName") != newWebhook.Name {
+		render.Error(w, r, admin.NewError(admin.ErrorBadRequestType, "webhook name differs from request path"))
+		return
+	}
+
 	found := false
 	for i, wh := range prov.Webhooks {
 		if wh.Name != newWebhook.Name {

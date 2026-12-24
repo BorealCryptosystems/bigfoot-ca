@@ -94,10 +94,10 @@ func NewAdminClient(endpoint string, opts ...ClientOption) (*AdminClient, error)
 	}
 
 	client := newClient(tr, o.timeout)
-	if o.slhAdminProof {
-		client.Client.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return errors.New("SLH admin proof redirect is not allowed")
-		}
+	// Administrative proofs bind the original URL. Repeating a mutation
+	// after a redirect can also duplicate an effect with a lost response.
+	client.Client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("administrative redirect refused")
 	}
 	return &AdminClient{
 		client:        client,
@@ -312,6 +312,8 @@ func (c *AdminClient) GetAdminsPaginate(opts ...AdminOption) (*adminAPI.GetAdmin
 		Path:     "/admin/admins",
 		RawQuery: o.rawQuery(),
 	})
+
+retry:
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
@@ -321,7 +323,6 @@ func (c *AdminClient) GetAdminsPaginate(opts ...AdminOption) (*adminAPI.GetAdmin
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
@@ -354,7 +355,6 @@ func (c *AdminClient) GetAdmins(opts ...AdminOption) ([]*linkedca.Admin, error) 
 
 // CreateAdmin performs the POST /admin/admins request to the CA.
 func (c *AdminClient) CreateAdmin(createAdminRequest *adminAPI.CreateAdminRequest) (*linkedca.Admin, error) {
-	var retried bool
 	body, err := json.Marshal(createAdminRequest)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -369,16 +369,11 @@ func (c *AdminClient) CreateAdmin(createAdminRequest *adminAPI.CreateAdminReques
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var adm = new(linkedca.Admin)
@@ -390,7 +385,6 @@ retry:
 
 // RemoveAdmin performs the DELETE /admin/admins/{id} request to the CA.
 func (c *AdminClient) RemoveAdmin(id string) error {
-	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "admins", id)})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
@@ -401,24 +395,18 @@ func (c *AdminClient) RemoveAdmin(id string) error {
 		return errors.Wrapf(err, "create DELETE %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
-	return nil
+	return resp.Body.Close()
 }
 
 // UpdateAdmin performs the PATCH /admin/admins/{id} request to the CA.
 func (c *AdminClient) UpdateAdmin(id string, uar *adminAPI.UpdateAdminRequest) (*linkedca.Admin, error) {
-	var retried bool
 	body, err := json.Marshal(uar)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -433,16 +421,11 @@ func (c *AdminClient) UpdateAdmin(id string, uar *adminAPI.UpdateAdminRequest) (
 		return nil, errors.Wrapf(err, "create PATCH %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var adm = new(linkedca.Admin)
@@ -471,6 +454,8 @@ func (c *AdminClient) GetProvisioner(opts ...ProvisionerOption) (*linkedca.Provi
 	default:
 		return nil, errors.New("must set either name or id in method options")
 	}
+
+retry:
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
@@ -480,7 +465,6 @@ func (c *AdminClient) GetProvisioner(opts ...ProvisionerOption) (*linkedca.Provi
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
@@ -510,6 +494,8 @@ func (c *AdminClient) GetProvisionersPaginate(opts ...ProvisionerOption) (*admin
 		Path:     "/admin/provisioners",
 		RawQuery: o.rawQuery(),
 	})
+
+retry:
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
@@ -519,7 +505,6 @@ func (c *AdminClient) GetProvisionersPaginate(opts ...ProvisionerOption) (*admin
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
@@ -584,10 +569,7 @@ func collectAdminPages[T any](opts []AdminOption, fetch func(string, int) ([]T, 
 
 // RemoveProvisioner performs the DELETE /admin/provisioners/{name} request to the CA.
 func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
-	var (
-		u       *url.URL
-		retried bool
-	)
+	var u *url.URL
 
 	o := new(ProvisionerOptions)
 	if err := o.Apply(opts); err != nil {
@@ -617,16 +599,11 @@ func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
 	if o.ProfileRevision != "" {
 		req.Header.Set("If-Match", strconv.Quote(o.ProfileRevision))
 	}
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
@@ -634,7 +611,6 @@ retry:
 
 // CreateProvisioner performs the POST /admin/provisioners request to the CA.
 func (c *AdminClient) CreateProvisioner(prov *linkedca.Provisioner) (*linkedca.Provisioner, error) {
-	var retried bool
 	body, err := protojson.Marshal(prov)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -649,16 +625,11 @@ func (c *AdminClient) CreateProvisioner(prov *linkedca.Provisioner) (*linkedca.P
 		return nil, errors.Wrapf(err, "create POST %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var nuProv = new(linkedca.Provisioner)
@@ -673,7 +644,6 @@ retry:
 
 // UpdateProvisioner performs the PUT /admin/provisioners/{name} request to the CA.
 func (c *AdminClient) UpdateProvisioner(name string, prov *linkedca.Provisioner) error {
-	var retried bool
 	body, err := protojson.Marshal(prov)
 	if err != nil {
 		return errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -688,16 +658,11 @@ func (c *AdminClient) UpdateProvisioner(name string, prov *linkedca.Provisioner)
 		return errors.Wrapf(err, "create PUT %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
 	if !admin.HasProfileControls(prov) {
@@ -729,6 +694,8 @@ func (c *AdminClient) GetExternalAccountKeysPaginate(provisionerName, reference 
 		Path:     p,
 		RawQuery: o.rawQuery(),
 	})
+
+retry:
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
@@ -738,7 +705,6 @@ func (c *AdminClient) GetExternalAccountKeysPaginate(provisionerName, reference 
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
@@ -768,7 +734,6 @@ retry:
 
 // CreateExternalAccountKey performs the POST /admin/acme/eab request to the CA.
 func (c *AdminClient) CreateExternalAccountKey(provisionerName string, eakRequest *adminAPI.CreateExternalAccountKeyRequest) (*linkedca.EABKey, error) {
-	var retried bool
 	body, err := json.Marshal(eakRequest)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -783,16 +748,11 @@ func (c *AdminClient) CreateExternalAccountKey(provisionerName string, eakReques
 		return nil, errors.Wrapf(err, "create POST %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var eabKey = new(linkedca.EABKey)
@@ -804,7 +764,6 @@ retry:
 
 // RemoveExternalAccountKey performs the DELETE /admin/acme/eab/{prov}/{key_id} request to the CA.
 func (c *AdminClient) RemoveExternalAccountKey(provisionerName, keyID string) error {
-	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "acme/eab", provisionerName, "/", keyID)})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
@@ -815,24 +774,21 @@ func (c *AdminClient) RemoveExternalAccountKey(provisionerName, keyID string) er
 		return errors.Wrapf(err, "create DELETE %s request failed", u)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
-	return nil
+	return resp.Body.Close()
 }
 
 func (c *AdminClient) GetAuthorityPolicy() (*linkedca.Policy, error) {
 	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "policy")})
+
+retry:
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
@@ -842,7 +798,6 @@ func (c *AdminClient) GetAuthorityPolicy() (*linkedca.Policy, error) {
 		return nil, fmt.Errorf("creating GET %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
@@ -862,7 +817,6 @@ retry:
 }
 
 func (c *AdminClient) CreateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Policy, error) {
-	var retried bool
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -877,16 +831,11 @@ func (c *AdminClient) CreateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -897,7 +846,6 @@ retry:
 }
 
 func (c *AdminClient) UpdateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Policy, error) {
-	var retried bool
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -912,16 +860,11 @@ func (c *AdminClient) UpdateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -932,7 +875,6 @@ retry:
 }
 
 func (c *AdminClient) RemoveAuthorityPolicy() error {
-	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "policy")})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
@@ -943,24 +885,21 @@ func (c *AdminClient) RemoveAuthorityPolicy() error {
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
-	return nil
+	return resp.Body.Close()
 }
 
 func (c *AdminClient) GetProvisionerPolicy(provisionerName string) (*linkedca.Policy, error) {
 	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", provisionerName, "policy")})
+
+retry:
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
@@ -970,7 +909,6 @@ func (c *AdminClient) GetProvisionerPolicy(provisionerName string) (*linkedca.Po
 		return nil, fmt.Errorf("creating GET %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
@@ -990,7 +928,6 @@ retry:
 }
 
 func (c *AdminClient) CreateProvisionerPolicy(provisionerName string, p *linkedca.Policy) (*linkedca.Policy, error) {
-	var retried bool
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1005,16 +942,11 @@ func (c *AdminClient) CreateProvisionerPolicy(provisionerName string, p *linkedc
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -1025,7 +957,6 @@ retry:
 }
 
 func (c *AdminClient) UpdateProvisionerPolicy(provisionerName string, p *linkedca.Policy) (*linkedca.Policy, error) {
-	var retried bool
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1040,16 +971,11 @@ func (c *AdminClient) UpdateProvisionerPolicy(provisionerName string, p *linkedc
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -1060,7 +986,6 @@ retry:
 }
 
 func (c *AdminClient) RemoveProvisionerPolicy(provisionerName string) error {
-	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", provisionerName, "policy")})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
@@ -1071,23 +996,21 @@ func (c *AdminClient) RemoveProvisionerPolicy(provisionerName string) error {
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
-	return nil
+	return resp.Body.Close()
 }
 
 func (c *AdminClient) GetACMEPolicy(provisionerName, reference, keyID string) (*linkedca.Policy, error) {
 	var retried bool
+	if (reference == "") == (keyID == "") {
+		return nil, errors.New("select exactly one EAB key ID or reference")
+	}
 	var urlPath string
 	switch {
 	case keyID != "":
@@ -1096,6 +1019,8 @@ func (c *AdminClient) GetACMEPolicy(provisionerName, reference, keyID string) (*
 		urlPath = path.Join(adminURLPrefix, "acme", "policy", provisionerName, "reference", reference)
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: urlPath})
+
+retry:
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
@@ -1105,7 +1030,6 @@ func (c *AdminClient) GetACMEPolicy(provisionerName, reference, keyID string) (*
 		return nil, fmt.Errorf("creating GET %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
@@ -1125,10 +1049,12 @@ retry:
 }
 
 func (c *AdminClient) CreateACMEPolicy(provisionerName, reference, keyID string, p *linkedca.Policy) (*linkedca.Policy, error) {
-	var retried bool
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
+	}
+	if (reference == "") == (keyID == "") {
+		return nil, errors.New("select exactly one EAB key ID or reference")
 	}
 	var urlPath string
 	switch {
@@ -1147,16 +1073,11 @@ func (c *AdminClient) CreateACMEPolicy(provisionerName, reference, keyID string,
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -1167,10 +1088,12 @@ retry:
 }
 
 func (c *AdminClient) UpdateACMEPolicy(provisionerName, reference, keyID string, p *linkedca.Policy) (*linkedca.Policy, error) {
-	var retried bool
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
+	}
+	if (reference == "") == (keyID == "") {
+		return nil, errors.New("select exactly one EAB key ID or reference")
 	}
 	var urlPath string
 	switch {
@@ -1189,16 +1112,11 @@ func (c *AdminClient) UpdateACMEPolicy(provisionerName, reference, keyID string,
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -1209,7 +1127,9 @@ retry:
 }
 
 func (c *AdminClient) RemoveACMEPolicy(provisionerName, reference, keyID string) error {
-	var retried bool
+	if (reference == "") == (keyID == "") {
+		return errors.New("select exactly one EAB key ID or reference")
+	}
 	var urlPath string
 	switch {
 	case keyID != "":
@@ -1227,23 +1147,17 @@ func (c *AdminClient) RemoveACMEPolicy(provisionerName, reference, keyID string)
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
 	}
 	req.Header.Add("Authorization", tok)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
-	return nil
+	return resp.Body.Close()
 }
 
 func (c *AdminClient) CreateProvisionerWebhook(provisionerName string, wh *linkedca.Webhook) (*linkedca.Webhook, error) {
-	var retried bool
 	body, err := protojson.Marshal(wh)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1253,7 +1167,6 @@ func (c *AdminClient) CreateProvisionerWebhook(provisionerName string, wh *linke
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-retry:
 	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
@@ -1264,10 +1177,6 @@ retry:
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var webhook = new(linkedca.Webhook)
@@ -1278,7 +1187,6 @@ retry:
 }
 
 func (c *AdminClient) UpdateProvisionerWebhook(provisionerName string, wh *linkedca.Webhook) (*linkedca.Webhook, error) {
-	var retried bool
 	body, err := protojson.Marshal(wh)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1288,7 +1196,6 @@ func (c *AdminClient) UpdateProvisionerWebhook(provisionerName string, wh *linke
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-retry:
 	req, err := http.NewRequest(http.MethodPut, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
@@ -1299,10 +1206,6 @@ retry:
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return nil, readAdminError(resp.Body)
 	}
 	var webhook = new(linkedca.Webhook)
@@ -1313,13 +1216,11 @@ retry:
 }
 
 func (c *AdminClient) DeleteProvisionerWebhook(provisionerName, webhookName string) error {
-	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", provisionerName, "webhooks", webhookName)})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return fmt.Errorf("error generating admin token: %w", err)
 	}
-retry:
 	req, err := http.NewRequest(http.MethodDelete, u.String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
@@ -1330,13 +1231,9 @@ retry:
 		return clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
-			retried = true
-			goto retry
-		}
 		return readAdminError(resp.Body)
 	}
-	return nil
+	return resp.Body.Close()
 }
 
 func readAdminError(r io.ReadCloser) error {

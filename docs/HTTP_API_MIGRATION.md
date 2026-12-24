@@ -62,3 +62,37 @@ inner decoding failed. Check the service and key provider if previously
 valid requests start failing. For a signed SCEP reply, HTTP 200 also covers
 a rejected challenge. Verify the responder signature, transaction ID,
 recipient nonce and PKI status before accepting a certificate.
+
+## Administrative credentials and mutations
+
+Use a dedicated administrator certificate and key for the administrative API.
+For example, read the issuance policy attached to an ACME account binding
+by its reference or by its key ID. Provide exactly one selector.
+
+```sh
+bigfoot ca policy acme view --provisioner enrollment \
+  --eab-key-reference gateway --ca-url https://ca.example.org \
+  --root service-root.pem --admin-cert admin.crt --admin-key admin.key \
+  --admin-password-file /private/admin.pass
+```
+
+For the same administrator flags, `ca policy authority view` selects the
+whole CA and `ca policy provisioner view --provisioner enrollment` selects
+one provisioner. With local administration, authority policy changes and
+scoped policy access require a super administrator. Scoped policies require
+exclusive administration storage. Binding key administration is restricted
+to a super administrator or an administrator of that provisioner. Save the
+one-time HMAC key from creation securely. Neither list nor reference reads
+return it. Remove bindings before disabling the requirement on a provisioner.
+
+For `PUT /admin/provisioners/{name}/webhooks/{webhookName}` the JSON name
+must match the last path segment. A mismatch returns 400 without updating
+any webhook. Keep the generated signing secret from creation in protected
+storage and use a fixed HTTPS receiver without URL credentials. An update
+preserves the secret and omits it from the update response.
+
+The administrative SDK refuses redirects. A configured read retry signs a
+fresh proof. POST, PUT, PATCH and DELETE are never retried by the SDK, even
+with a retry callback. After interruption read the affected resource and
+verify its state before deciding what to do. A lost creation response may
+require replacing the credential if its secret cannot be recovered.

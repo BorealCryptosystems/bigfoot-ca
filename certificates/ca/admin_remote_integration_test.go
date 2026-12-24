@@ -181,6 +181,18 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 		t.Fatal("admin proof was not renewed")
 	}
 
+	attempts = nil
+	_, err = retry.GetProvisioner(WithProvisionerName("baseline"))
+	check("read provisioner after 401", err)
+	if len(attempts) != 2 || attempts[0] == attempts[1] {
+		t.Fatal("provisioner read reused its authorization")
+	}
+	// The same callback may authorize a fresh proof on a read. It must
+	// never repeat a mutation after a missing or rejected credential.
+	attempts = nil
+	if _, err := retry.CreateAdmin(&adminAPI.CreateAdminRequest{Subject: "must-not-retry", Provisioner: "baseline", Type: linkedca.Admin_ADMIN}); err == nil || len(attempts) != 1 {
+		t.Fatal("administrative mutation retried after unauthorized response")
+	}
 	otherCert, otherKey := filepath.Join(dir, "other.crt"), filepath.Join(dir, "other.key")
 	run("issue non-administrator certificate", "ca", "certificate", "other.local", otherCert, otherKey,
 		"--ca-url="+url, "--root="+root, "--issuer=baseline", "--provisioner-password-file="+pw, "--password-file="+pw)
@@ -196,6 +208,9 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 	if _, err := other.GetAdmin(id); err == nil {
 		t.Fatal("read allowed for non-administrator")
 	}
+	t.Run("policy-and-bindings", func(t *testing.T) {
+		exerciseAdminMutations(t, c, other, cli, url, "https://"+acmeAddr, root, crt, key, pw)
+	})
 	exerciseRevocationReads(t, cli, home, url, pw, root, crt, key, otherCert, chain, k, c, other, hc, pool)
 	if _, err := c.GetAdmin("absent"); err == nil {
 		t.Fatal("missing admin accepted")
