@@ -640,11 +640,15 @@ func checkSelection(output string, expected []string, unavailable []string) erro
 		return errors.New("empty test selection")
 	}
 	missing := make(map[string]bool, len(expected)+len(unavailable))
+	parents := make(map[string]bool)
 	for _, name := range expected {
 		if name == "" || missing[name] {
 			return fmt.Errorf("invalid or duplicate test selection %q", name)
 		}
 		missing[name] = true
+		for i := strings.LastIndexByte(name, '/'); i >= 0; i = strings.LastIndexByte(name[:i], '/') {
+			parents[name[:i]] = true
+		}
 	}
 	for _, name := range unavailable {
 		missing["portable build: "+name+" unavailable"] = true
@@ -663,7 +667,7 @@ func checkSelection(output string, expected []string, unavailable []string) erro
 			if event.Test == "" {
 				event.Test = packagePass
 			}
-			if !missing[event.Test] && strings.Count(event.Test, "/") >= 2 {
+			if event.Test != packagePass && !missing[event.Test] && !parents[event.Test] {
 				return fmt.Errorf("duplicate or unselected result %q", event.Test)
 			}
 			if seen[event.Test] {

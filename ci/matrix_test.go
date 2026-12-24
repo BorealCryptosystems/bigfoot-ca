@@ -250,3 +250,15 @@ func TestIncompletePackageEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIssuanceAllowsOnlyAncestorPasses(t *testing.T) {
+	const parent = `{"Action":"pass","Test":"suite/issuer/usage"}`
+	const leaf = `{"Action":"pass","Test":"suite/issuer/usage/RSA"}`
+	want := []string{"suite/issuer/usage/RSA"}
+	if err := checkSelection(leaf+"\n"+parent, want, nil); err != nil {
+		t.Fatal(err)
+	}
+	if checkSelection(leaf+"\n"+strings.Replace(parent, "usage", "other", 1), want, nil) == nil {
+		t.Fatal("unrequested sibling accepted")
+	}
+}
