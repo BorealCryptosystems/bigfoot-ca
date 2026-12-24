@@ -31,25 +31,29 @@ func newOperationMatrix(t *testing.T, tests map[string]bool) *operationMatrix {
 		if !slices.Contains(strings.Fields(options), "client-cert") {
 			continue
 		}
-		pkg, fn, _ := strings.Cut(key, ".")
-		fn, name, _ := strings.Cut(fn, "/")
-		switch {
-		case pkg == "ca/acme" && fn != "renewalInfo":
-			pkg += "/" + fn
-		case key == "ca.retrieveOrderAction/retrieve":
-			pkg = "ca/acme/order"
-		case key == "ca.revocationStatusAction/status":
-			pkg = "ca/revocation"
-		case pkg == "ca/policy/actions":
-			pkg = "ca/policy"
-		}
-		action := pkg + "/" + name
+		action := commandPath(key)
 		if _, found := matrix.options[action]; found {
 			t.Errorf("duplicate action %s", action)
 		}
 		matrix.options[action] = options
 	}
 	return matrix
+}
+
+func commandPath(key string) string {
+	pkg, fn, _ := strings.Cut(key, ".")
+	fn, name, _ := strings.Cut(fn, "/")
+	switch {
+	case pkg == "ca/acme" && fn != "renewalInfo":
+		pkg += "/" + fn
+	case key == "ca.retrieveOrderAction/retrieve":
+		pkg = "ca/acme/order"
+	case key == "ca.revocationStatusAction/status":
+		pkg = "ca/revocation"
+	case pkg == "ca/policy/actions":
+		pkg = "ca/policy"
+	}
+	return pkg + "/" + name
 }
 
 func (m *operationMatrix) record(t *testing.T, binding, listener, auth, business, goClient, commands, effect, scenario string) {
@@ -105,12 +109,12 @@ var accountActions = map[string]string{
 	"NewAccount": "ca/certificate certificate/issue-mtc",
 	"Account":    "ca/acme/account/show ca/acme/account/update ca/acme/account/deactivate",
 	"KeyChange":  "ca/acme/account/rotate-key", "OrdersByAccount": "ca/acme/order/list",
-	"Order":     "ca/acme/order/show ca/acme/order/retrieve certificate/retrieve-mtc",
-	"NewOrder":  "ca/certificate ca/sign certificate/issue-mtc",
+	"Order":     "ca/acme/order/show ca/acme/order/retrieve",
+	"NewOrder":  "ca/certificate ca/sign",
 	"Authz":     "ca/acme/authorization/show ca/acme/authorization/deactivate",
-	"Challenge": "ca/certificate ca/sign certificate/issue-mtc", "Finalize": "ca/certificate ca/sign certificate/issue-mtc",
-	"Certificate": "ca/acme/order/retrieve certificate/retrieve-mtc", "MTCLandmarkCertificate": "certificate/retrieve-mtc",
-	"RevokeCert": "ca/revoke certificate/revoke-mtc", "RenewalInfo": "ca/acme/renewal-info",
+	"Challenge": "ca/certificate ca/sign", "Finalize": "ca/certificate ca/sign",
+	"Certificate": "ca/acme/order/retrieve", "MTCLandmarkCertificate": "certificate/retrieve-mtc",
+	"RevokeCert": "ca/revoke", "RenewalInfo": "ca/acme/renewal-info",
 }
 
 func adminAction(name string) string {
@@ -186,7 +190,7 @@ func (m *operationMatrix) endpoint(t *testing.T, binding, group, name string, re
 		case "NewAccount":
 			auth = "listener TLS, JWK and optional EAB"
 		case "RevokeCert":
-			auth = "account JWS or certificate key"
+			auth = "account JWS for X.509"
 		case "NewNonce", "Directory", "RenewalInfo":
 			auth = "listener TLS policy, protocol discovery"
 		case "OrdersByAccount":
@@ -206,6 +210,11 @@ func (m *operationMatrix) endpoint(t *testing.T, binding, group, name string, re
 		if strings.HasSuffix(name, "Webhook") || name == "getRevocationStatus" {
 			test += " TestStrictTransportCLI"
 		}
+	}
+	if group == "acme" && name == "NewAccount" {
+		name += "/native"
+	} else if group == "acme" && len(acmeSpecializations[name]) > 0 {
+		name += "/X509"
 	}
 	m.record(t, binding, listener, auth, name, ref.sdk, cmd, ref.use, test)
 }

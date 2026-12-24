@@ -38,18 +38,23 @@ func wireInventory(t *testing.T) []string {
 	// Require the return consumers as well as the dispatch call. A handler
 	// returning HTTP 200 alone cannot establish a usable client result.
 	decoders := map[string]string{
-		"GetAdminWithContext":              "readProtoJSON",
-		"RevokeWithContext":                "readJSON",
-		"RekeyWithContext":                 "readJSON",
-		"RenewWithTokenAndContext":         "readJSON",
-		"signWithLimit":                    "ReadAll Unmarshal",
-		"caBundle":                         "readLimitedClientBody",
-		"GetAccountOrdersContext":          "getAccountOrdersPaginated",
-		"ReadManagedOrderContext":          "ValidateAccountResource GetOrderContext",
-		"GetGenericACMEAccountContext":     "parseGenericAccountResponse",
-		"GetGenericAuthorizationContext":   "readGenericAuthorization",
-		"GetSignedCertificateChainContext": "validateResourceURL decodeSLHACMEChain",
-		"GetRenewalInfo":                   "ARIIdentifier readLimitedClientBody Unmarshal",
+		"GetAdminWithContext":                          "readProtoJSON",
+		"RevokeWithContext":                            "readJSON",
+		"RekeyWithContext":                             "readJSON",
+		"RenewWithTokenAndContext":                     "readJSON",
+		"signWithLimit":                                "ReadAll Unmarshal",
+		"caBundle":                                     "readLimitedClientBody",
+		"GetAccountOrdersContext":                      "getAccountOrdersPaginated",
+		"ReadManagedOrderContext":                      "ValidateAccountResource GetOrderContext",
+		"GetGenericACMEAccountContext":                 "parseGenericAccountResponse",
+		"GetGenericAuthorizationContext":               "readGenericAuthorization",
+		"GetSignedCertificateChainContext":             "validateResourceURL decodeSLHACMEChain",
+		"FetchMTCOrderContext":                         "postWithAcceptContext parseMTCOrderResponse",
+		"FetchMTCBundleContext":                        "postWithAcceptContext parseMTCBundleResponseWithPolicy",
+		"FinalizeMTCOrderContext":                      "postMutationContext mtcFinalizeResult",
+		"FinalizeMTCLifecycleOrderWithLifetimeContext": "postMutationContext mtcFinalizeResult",
+		"RevokeMTCCertificateContext":                  "postMutationContext mtcMutationProblem",
+		"GetRenewalInfo":                               "ARIIdentifier readLimitedClientBody Unmarshal",
 	}
 	var routes []string
 	inputs := newCommandInputs()
@@ -101,6 +106,9 @@ func wireInventory(t *testing.T) []string {
 			}
 			if base != "certificates" {
 				inputs.record(base, rel, source)
+				if base == "cli" {
+					checkMTCActionCalls(t, rel, source)
+				}
 				return nil
 			}
 			for _, decl := range source.Decls {
@@ -111,6 +119,9 @@ func wireInventory(t *testing.T) []string {
 						manual[rel+" "+name] = wireText(files, fn)
 					}
 					if filepath.ToSlash(filepath.Dir(rel)) == "ca" {
+						if fn.Recv == nil && name == "NewACMEClientWithAccountKeyContext" {
+							clients[name] = true
+						}
 						if fn.Recv != nil {
 							receiver := wireText(files, fn.Recv.List[0].Type)
 							if slices.Contains([]string{"*Client", "*ACMEClient", "*ACMERevocationClient", "*AdminClient", "*slhAdminProofTransport"}, receiver) {

@@ -59,18 +59,18 @@ var apiEvidence = map[string]operationEvidence{
 var acmeEvidence = map[string]operationEvidence{
 	"Directory":              {"GetDirectory", "protocol discovery, canonical origin and links", "TestListenerContracts"},
 	"NewNonce":               {"GetNonceContext", "protocol client, fresh Replay-Nonce and empty HEAD", "TestListenerContracts"},
-	"NewAccount":             {"RegisterGenericACMEAccountContext", "JWK registration or recovery, account Location", "TestHandler_NewAccount"},
+	"NewAccount":             {"NewACMEClientWithAccountKeyContext", "JWK registration or recovery, account Location", "TestHandler_NewAccount"},
 	"Account":                {"GetGenericACMEAccountContext UpdateGenericACMEAccountContext DeactivateGenericACMEAccountContext", "ca acme account, contacts and status", "TestHandler_GetOrUpdateAccount"},
 	"KeyChange":              {"RotateAccountKeyWithKeyContext", "ca acme account rotate-key, nested JWS and new account key", "TestKeyChangeHandlerBBolt"},
 	"OrdersByAccount":        {"GetAccountOrdersContext", "ca acme order list, signed pagination only, GET refused", "TestAccountOrdersPageLinkAndRefusals"},
 	"Order":                  {"ReadManagedOrderContext", "ca acme order show, selected order and links", "TestHandler_GetOrder"},
 	"NewOrder":               {"NewOrderContext", "ACME issuance, order store and authorization links", "TestHandler_NewOrder"},
 	"Authz":                  {"GetGenericAuthorizationContext DeactivateGenericAuthorizationContext", "ca acme authorization, identifier and authorization state", "TestHandler_GetAuthorization"},
-	"Challenge":              {"GetGenericChallengeContext ActivateGenericChallengeContext", "protocol validation and challenge state", "TestStrictGetChallengeRejectsBodyURLMismatch"},
-	"Finalize":               {"FinalizeGenericOrderContext", "authorized CSR and certificate link", "TestHandler_FinalizeOrder"},
-	"Certificate":            {"GetSignedCertificateChainContext", "ca acme order retrieve, validated certificate chain", "TestHandler_GetCertificate"},
+	"Challenge":              {"GetChallengeContext ValidateChallengeContext ValidateWithPayloadContext", "X.509 validation and challenge state", "TestHandler_GetChallenge"},
+	"Finalize":               {"FinalizeOrderContext", "X.509 authorized CSR and certificate link", "TestHandler_FinalizeOrder"},
+	"Certificate":            {"GetCertificateContext GetSignedCertificateChainContext", "ca acme order retrieve, validated X.509 certificate chain", "TestHandler_GetCertificate"},
 	"MTCLandmarkCertificate": {"FetchMTCBundleContext", "certificate retrieve-mtc, alternate presentation of same issuance", "TestCAStartsMTCSQLFromConfigurationWithRealServices"},
-	"RevokeCert":             {"RevokeCertificateWithAccountKeyContext RevokeCertificateWithCertificateKeyContext", "account or certificate key, durable revocation", "TestHandler_RevokeCert"},
+	"RevokeCert":             {"RevokeCertificateWithAccountKeyContext", "account key, durable X.509 revocation", "TestHandler_RevokeCert"},
 	"RenewalInfo":            {"GetRenewalInfo", "ca acme renewal-info, suggested window for selected certificate", "TestACMEClientGetRenewalInfo"},
 }
 
@@ -133,6 +133,9 @@ func operationTests(t *testing.T) map[string]bool {
 			for _, d := range file.Decls {
 				if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Body != nil {
 					tests[fn.Name.Name] = true
+					if strings.HasPrefix(fn.Name.Name, "Test") {
+						t.Logf("scenario\t%s\t%s", fn.Name.Name, filepath.ToSlash(pkg))
+					}
 				}
 			}
 		}
@@ -169,6 +172,9 @@ func checkOperations(t *testing.T, routes []string, sdk map[string]bool) {
 			t.Errorf("missing reviewed consumer for %s", route)
 		}
 		matrix.endpoint(t, route, group, name, groups[group][name])
+		if group == "acme" {
+			matrix.acmeVariants(t, route, name, sdk)
+		}
 		covered[group+"."+name] = true
 	}
 	matrix.direct(t)
