@@ -269,3 +269,28 @@ func TestIssuanceAllowsOnlyAncestorPasses(t *testing.T) {
 		t.Fatal("unrequested sibling accepted")
 	}
 }
+
+func TestSuiteOutcomes(t *testing.T) {
+	const events = `{"Action":"start","Package":"ca"}
+{"Action":"run","Package":"ca","Test":"SQL"}
+{"Action":"run","Package":"ca","Test":"SQL/mysql"}
+{"Action":"output","Package":"ca","Test":"SQL/mysql","Output":"sensitive input"}
+{"Action":"skip","Package":"ca","Test":"SQL/mysql"}
+{"Action":"pass","Package":"ca","Test":"SQL"}
+{"Action":"pass","Package":"ca"}
+`
+	log, skips, err := suiteOutcomes([]byte(events))
+	if err != nil || len(skips) != 1 || skips[0] != "ca SQL/mysql" || strings.Contains(string(log), "sensitive") {
+		t.Fatalf("wrong event summary: %v %v", skips, err)
+	}
+	for _, broken := range []string{
+		strings.Replace(events, "skip", "fail", 1),
+		strings.Replace(events, "skip", "output", 1),
+		strings.TrimSuffix(events, `{"Action":"pass","Package":"ca"}`+"\n"),
+		events + "{",
+	} {
+		if _, _, err := suiteOutcomes([]byte(broken)); err == nil {
+			t.Fatal("accepted incomplete or failed suite")
+		}
+	}
+}

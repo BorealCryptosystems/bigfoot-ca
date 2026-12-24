@@ -30,11 +30,12 @@ var forbidden = []string{
 }
 
 type commandResult struct {
-	Name     string `json:"name"`
-	Command  string `json:"command"`
-	Dir      string `json:"dir"`
-	ExitCode int    `json:"exit_code"`
-	Log      string `json:"log"`
+	Name     string   `json:"name"`
+	Command  string   `json:"command"`
+	Dir      string   `json:"dir"`
+	ExitCode int      `json:"exit_code"`
+	Log      string   `json:"log"`
+	Skipped  []string `json:"skipped,omitempty"`
 }
 
 type binaryResult struct {
@@ -378,6 +379,9 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 		} else if suite.module == "cli" {
 			args = append(args, "-skip", "^Test(ExpectedEKUACME|ACMEKEMSimpleIssuerBinary|ACMEKEMCompositeIssuerBinary|SoftKMSCompositeLifecycleCLI)$")
 		}
+		if full {
+			args = append(args, "-json")
+		}
 		args = append(args, suite.packages...)
 		if _, err := run(r, out, fmt.Sprintf("openssl-%s-%d", suite.module, i), filepath.Join(root, suite.module), env, "go", withModfile(mods[suite.module], args...)...); err != nil {
 			return fmt.Errorf("OpenSSL %s tests: %w", suite.module, err)
@@ -402,6 +406,14 @@ func run(r *report, out, name, dir string, env []string, program string, args ..
 	command.Dir = dir
 	command.Env = env
 	data, err := command.CombinedOutput()
+	var skipped []string
+	if strings.HasPrefix(name, "openssl-") && slices.Contains(args, "-json") {
+		// General suites include optional fixtures. Keep skips visible even
+		// when their parent passes. Required leaves are checked separately.
+		var evidenceErr error
+		data, skipped, evidenceErr = suiteOutcomes(data)
+		err = errors.Join(err, evidenceErr)
+	}
 	log := filepath.Join(out, name+".txt")
 	if writeErr := os.WriteFile(log, data, 0o644); writeErr != nil {
 		return "", writeErr
@@ -415,11 +427,57 @@ func run(r *report, out, name, dir string, env []string, program string, args ..
 		}
 	}
 	r.Commands = append(r.Commands, commandResult{Name: name, Command: program + " " + strings.Join(args, " "),
-		Dir: dir, ExitCode: exitCode, Log: log})
+		Dir: dir, ExitCode: exitCode, Log: log, Skipped: skipped})
 	if err != nil {
 		return string(data), fmt.Errorf("%s exited %d: %w", name, exitCode, err)
 	}
 	return string(data), nil
+}
+
+// suiteOutcomes omits arbitrary test output, which can contain credentials.
+// A package pass records command completion only, never a verdict on a child.
+func suiteOutcomes(data []byte) ([]byte, []string, error) {
+	var log strings.Builder
+	var skipped []string
+	active := make(map[string]bool)
+	var invalid bool
+	var packages int
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		var event struct{ Package, Test, Action string }
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			invalid = true
+			continue
+		}
+		key := event.Package + " " + event.Test
+		switch event.Action {
+		case "start", "run":
+			if active[key] {
+				invalid = true
+			}
+			active[key] = true
+		case "build-fail":
+			invalid = true
+		case "fail", "pass", "skip":
+			if !active[key] || event.Action == "fail" {
+				invalid = true
+			}
+			delete(active, key)
+			if event.Test == "" {
+				packages++
+			}
+			if event.Action == "skip" {
+				skipped = append(skipped, strings.TrimSpace(key))
+			}
+			fmt.Fprintf(&log, "%s %s\n", event.Action, key)
+		}
+	}
+	if invalid || packages == 0 || len(active) != 0 {
+		return []byte(log.String()), skipped, errors.New("failed or incomplete Go suite")
+	}
+	return []byte(log.String()), skipped, nil
 }
 
 func withModfile(file string, args ...string) []string {
