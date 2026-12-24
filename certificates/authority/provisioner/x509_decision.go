@@ -31,18 +31,69 @@ func AuthenticatedProvisioner(p Interface) Interface {
 	return p
 }
 
-func SubjectPolicy(p Interface) *SignaturePolicy {
+// SignedSubjectSettings deliberately uses concrete adapters. A wrapper
+// implementing Interface cannot inherit the caller's proof capabilities.
+func SignedSubjectSettings(p Interface) (*SignaturePolicy, string, bool) {
+	controls, ok := subjectSettings(p)
+	return controls.policy, controls.revision, ok
+}
+
+type subjectControls struct {
+	policy   *SignaturePolicy
+	revision string
+	options  *Options
+	claims   *Claims
+}
+
+func subjectSettings(p Interface) (subjectControls, bool) {
 	switch v := AuthenticatedProvisioner(p).(type) {
-	case *ACME:
-		if v != nil {
-			return v.SignaturePolicy
-		}
 	case *JWK:
 		if v != nil {
-			return v.SignaturePolicy
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *ACME:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.KEMRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *X5C:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *K8sSA:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *OIDC:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *AWS:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *GCP:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *Azure:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *Nebula:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
+		}
+	case *SCEP:
+		if v != nil {
+			return subjectControls{policy: v.SignaturePolicy, revision: v.PolicyRevision, options: v.Options, claims: v.Claims}, true
 		}
 	}
-	return nil
+	return subjectControls{}, false
+}
+
+func SubjectPolicy(p Interface) *SignaturePolicy {
+	policy, _, _ := SignedSubjectSettings(p)
+	return policy
 }
 
 func (p *SignaturePolicy) AllowsOperation(op X509Operation) bool {
@@ -149,23 +200,33 @@ func SignatureSubjectRestriction(p Interface, issuer, subject string, op X509Ope
 	if reason := AdapterRestriction(p, issuer, op); reason != "" {
 		return reason
 	}
+	if _, _, ok := SignedSubjectSettings(p); !ok {
+		return "unsupported_subject_proof"
+	}
 	switch p.(type) {
 	case *JWK, *ACME:
-		if !AllowsSignatureSubject(p, issuer, subject) {
-			return "signature_profile_denied"
-		}
 	default:
-		if !availableSignatureSubject(subject) || capability.IsComposite(subject) {
-			return "unsupported_subject_proof"
+		if reason := nativeSubjectRestriction(p, issuer, subject); reason != "" {
+			return reason
 		}
-		if capability.IsSLH(subject) {
-			if _, ok := p.(*X5C); !ok {
-				return "slh_proof_required"
-			}
+	}
+	if !allowsSignatureSelection(p, issuer, subject) {
+		return "signature_profile_denied"
+	}
+	return ""
+}
+
+func nativeSubjectRestriction(p Interface, issuer, subject string) string {
+	if !availableSignatureSubject(subject) || capability.IsComposite(subject) {
+		return "unsupported_subject_proof"
+	}
+	if capability.IsSLH(subject) {
+		if _, ok := p.(*X5C); !ok || capability.IsMLDSA(issuer) {
+			return "slh_proof_required"
 		}
-		if capability.IsMLDSA(issuer) && subject != issuer {
-			return "native_issuer_default"
-		}
+	}
+	if SubjectPolicy(p) == nil && capability.IsMLDSA(issuer) && subject != issuer {
+		return "native_issuer_default"
 	}
 	return ""
 }

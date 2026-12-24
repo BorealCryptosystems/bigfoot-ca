@@ -15,10 +15,10 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/smallstep/linkedca"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/gcp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
@@ -94,6 +94,8 @@ type projectValidator interface {
 // Google Identity docs are available at
 // https://cloud.google.com/compute/docs/instances/verifying-instance-identity
 type GCP struct {
+	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
+	PolicyRevision  string           `json:"policyRevision,omitempty"`
 	*base
 	ID                     string   `json:"-"`
 	Type                   string   `json:"type"`
@@ -216,6 +218,9 @@ func (p *GCP) GetIdentityToken(subject, caURL string) (string, error) {
 
 // Init validates and initializes the GCP provisioner.
 func (p *GCP) Init(config Config) (err error) {
+	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+		return err
+	}
 	if p.DisableSSHCAHost == nil {
 		p.DisableSSHCAHost = &DefaultDisableSSHCAHost
 	}

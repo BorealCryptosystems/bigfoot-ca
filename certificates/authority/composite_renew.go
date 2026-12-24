@@ -146,6 +146,9 @@ func (a *Authority) renewComposite(
 	if err != nil || !preservesRenewalIdentity(oldMetadata, newMetadata) {
 		return nil, prov, errs.InternalServer("renewed composite attributes changed")
 	}
+	if err := checkSignedUsages(prov, response.Certificate.RawDER()); err != nil {
+		return nil, prov, err
+	}
 	chain := append([]casapi.X509Certificate{response.Certificate}, response.CertificateChain...)
 	if err := checkCompositeTransportChain(chain); err != nil {
 		return nil, prov, errs.InternalServerErr(err)

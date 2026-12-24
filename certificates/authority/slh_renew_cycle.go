@@ -169,6 +169,9 @@ func (a *Authority) renewSLH(ctx context.Context,
 		!sameRenewalExtensions(oldMetadata.Extensions, newMetadata.Extensions) {
 		return nil, prov, errs.InternalServer("renewed SLH attributes changed")
 	}
+	if err := checkSignedUsages(prov, response.Certificate.RawDER()); err != nil {
+		return nil, prov, err
+	}
 	chain := append([]casapi.X509Certificate{response.Certificate},
 		response.CertificateChain...)
 	projected, err := projectSLHChain(chain)

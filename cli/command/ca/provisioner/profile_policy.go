@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
@@ -29,7 +30,7 @@ func offlineConfigFlag() cli.StringFlag {
 
 var (
 	kemPolicyFlag              = cli.StringFlag{Name: "kem-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set ACME kemEnrollment and kemPolicy from a JSON <file>."}
-	signaturePolicyFlag        = cli.StringFlag{Name: "signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set ACME or JWK signaturePolicy from a JSON <file> with allowedProfiles and optional operation, usage, RSA bit size and ECDSA curve restrictions. Unspecified restrictions are preserved on update."}
+	signaturePolicyFlag        = cli.StringFlag{Name: "signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set X.509 provisioner signaturePolicy from a JSON <file> with allowedProfiles and optional operation, usage, RSA bit size and ECDSA curve restrictions. Unspecified restrictions are preserved on update."}
 	disableKEMFlag             = cli.BoolFlag{Name: "disable-kem", EnvVar: step.IgnoreEnvVar, Usage: "Remove both KEM controls and disable KEM enrollment."}
 	disableSignaturePolicyFlag = cli.BoolFlag{Name: "disable-signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Remove the subject profile allowlist and restore the default subject restrictions."}
 )
@@ -66,15 +67,15 @@ func applyProfileFlags(ctx *cli.Context, p *linkedca.Provisioner) error {
 	if !setKEM && !disableKEM && !setSig && !disableSig {
 		return nil
 	}
-	ac, jwk := p.GetDetails().GetACME(), p.GetDetails().GetJWK()
+	ac := p.GetDetails().GetACME()
 	if setKEM && disableKEM || setSig && disableSig {
 		return errors.New("cannot set and disable the same policy")
 	}
 	if (setKEM || disableKEM) && ac == nil {
 		return errors.New("KEM policy requires an ACME provisioner")
 	}
-	if ac == nil && jwk == nil {
-		return errors.New("signature policy requires ACME or JWK")
+	if !admin.SupportsSignaturePolicy(p) {
+		return errors.New("signature policy requires an X.509 provisioner")
 	}
 	if setKEM {
 		b, err := readPolicy(ctx.String("kem-policy"))
@@ -105,24 +106,17 @@ func applyProfileFlags(ctx *cli.Context, p *linkedca.Provisioner) error {
 			if err != nil {
 				return err
 			}
-			previous := ac.GetSignaturePolicy()
-			if jwk != nil {
-				previous = jwk.GetSignaturePolicy()
-			}
+			previous := admin.SignaturePolicy(p)
 			policy, err = authority.ParseSignaturePolicy(b, previous)
 			if err != nil {
 				return err
 			}
 		}
-		if disableSig && ac.GetSignaturePolicy() == nil && jwk.GetSignaturePolicy() == nil {
+		if disableSig && admin.SignaturePolicy(p) == nil {
 			return errors.New("signature policy is not configured")
 		}
-		if ac != nil {
-			ac.SignaturePolicy = policy
-			ac.DisableSignaturePolicy = disableSig
-		} else {
-			jwk.SignaturePolicy = policy
-			jwk.DisableSignaturePolicy = disableSig
+		if err := admin.SetSignaturePolicy(p, policy, disableSig); err != nil {
+			return err
 		}
 	}
 	converted, err := authority.ProvisionerToCertificates(p)
@@ -136,9 +130,7 @@ func applyProfileFlags(ctx *cli.Context, p *linkedca.Provisioner) error {
 			return err
 		}
 		return cfg.ValidateSignaturePolicy()
-	case *provisioner.JWK:
-		return cfg.SignaturePolicy.Validate(true)
 	default:
-		return errors.New("unsupported provisioner profile policy")
+		return provisioner.SubjectPolicy(converted).Validate(false)
 	}
 }

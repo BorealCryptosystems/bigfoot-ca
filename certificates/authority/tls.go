@@ -367,6 +367,12 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 		return nil, prov, errs.InternalServerErr(err, errs.WithMessage("invalid CA certificate response"))
 	}
 
+	if resp == nil || resp.Certificate == nil {
+		return nil, prov, errs.InternalServer("CAS response is incomplete")
+	}
+	if err := checkSignedUsages(prov, resp.Certificate.Raw); err != nil {
+		return nil, prov, err
+	}
 	chain := append([]*x509.Certificate{resp.Certificate}, resp.CertificateChain...)
 
 	// Wrap provisioner with extra information, if not nil
@@ -595,6 +601,9 @@ func (a *Authority) renewContext(ctx context.Context, oldCert *x509.Certificate,
 		return nil, prov, err
 	}
 
+	if err := checkSignedUsages(prov, resp.Certificate.Raw); err != nil {
+		return nil, prov, err
+	}
 	chain := append([]*x509.Certificate{resp.Certificate}, resp.CertificateChain...)
 
 	if err = a.storeRenewedCertificate(oldCert, chain); err != nil &&

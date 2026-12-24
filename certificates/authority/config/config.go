@@ -528,12 +528,10 @@ func (c *Config) ValidateX509Profile() error {
 		return err
 	}
 	for _, prov := range c.AuthorityConfig.Provisioners {
-		switch selected := prov.(type) {
-		case *provisioner.JWK:
-			if err := selected.SignaturePolicy.Validate(false); err != nil {
-				return err
-			}
-		case *provisioner.ACME:
+		if err := provisioner.ValidateSubjectPolicy(prov, c.AuthorityConfig.X509Profile); err != nil {
+			return err
+		}
+		if selected, ok := prov.(*provisioner.ACME); ok {
 			if err := selected.ValidateProfileSettings(capability.IsComposite(c.AuthorityConfig.X509Profile)); err != nil {
 				return err
 			}

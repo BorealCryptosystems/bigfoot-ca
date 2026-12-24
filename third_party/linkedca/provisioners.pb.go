@@ -1151,19 +1151,22 @@ func (x *JWKProvisioner) GetDisableSignaturePolicy() bool {
 }
 
 type OIDCProvisioner struct {
-	state                 protoimpl.MessageState `protogen:"open.v1"`
-	ClientId              string                 `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	ClientSecret          string                 `protobuf:"bytes,2,opt,name=client_secret,json=clientSecret,proto3" json:"client_secret,omitempty"`
-	ConfigurationEndpoint string                 `protobuf:"bytes,3,opt,name=configuration_endpoint,json=configurationEndpoint,proto3" json:"configuration_endpoint,omitempty"`
-	Admins                []string               `protobuf:"bytes,4,rep,name=admins,proto3" json:"admins,omitempty"`
-	Domains               []string               `protobuf:"bytes,5,rep,name=domains,proto3" json:"domains,omitempty"`
-	Groups                []string               `protobuf:"bytes,6,rep,name=groups,proto3" json:"groups,omitempty"`
-	ListenAddress         string                 `protobuf:"bytes,7,opt,name=listen_address,json=listenAddress,proto3" json:"listen_address,omitempty"`
-	TenantId              string                 `protobuf:"bytes,8,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	Scopes                []string               `protobuf:"bytes,9,rep,name=scopes,proto3" json:"scopes,omitempty"`
-	AuthParams            []string               `protobuf:"bytes,10,rep,name=auth_params,json=authParams,proto3" json:"auth_params,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	ClientId               string                 `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	ClientSecret           string                 `protobuf:"bytes,2,opt,name=client_secret,json=clientSecret,proto3" json:"client_secret,omitempty"`
+	ConfigurationEndpoint  string                 `protobuf:"bytes,3,opt,name=configuration_endpoint,json=configurationEndpoint,proto3" json:"configuration_endpoint,omitempty"`
+	Admins                 []string               `protobuf:"bytes,4,rep,name=admins,proto3" json:"admins,omitempty"`
+	Domains                []string               `protobuf:"bytes,5,rep,name=domains,proto3" json:"domains,omitempty"`
+	Groups                 []string               `protobuf:"bytes,6,rep,name=groups,proto3" json:"groups,omitempty"`
+	ListenAddress          string                 `protobuf:"bytes,7,opt,name=listen_address,json=listenAddress,proto3" json:"listen_address,omitempty"`
+	TenantId               string                 `protobuf:"bytes,8,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Scopes                 []string               `protobuf:"bytes,9,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	AuthParams             []string               `protobuf:"bytes,10,rep,name=auth_params,json=authParams,proto3" json:"auth_params,omitempty"`
+	SignaturePolicy        *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision         string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *OIDCProvisioner) Reset() {
@@ -1266,6 +1269,27 @@ func (x *OIDCProvisioner) GetAuthParams() []string {
 	return nil
 }
 
+func (x *OIDCProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *OIDCProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *OIDCProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
+}
+
 type GCPProvisioner struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	ServiceAccounts        []string               `protobuf:"bytes,1,rep,name=service_accounts,json=serviceAccounts,proto3" json:"service_accounts,omitempty"`
@@ -1276,6 +1300,9 @@ type GCPProvisioner struct {
 	DisableSshCaUser       *bool                  `protobuf:"varint,6,opt,name=disable_ssh_ca_user,json=disableSshCaUser,proto3,oneof" json:"disable_ssh_ca_user,omitempty"`
 	DisableSshCaHost       *bool                  `protobuf:"varint,7,opt,name=disable_ssh_ca_host,json=disableSshCaHost,proto3,oneof" json:"disable_ssh_ca_host,omitempty"`
 	OrganizationId         string                 `protobuf:"bytes,8,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
+	SignaturePolicy        *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision         string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1366,12 +1393,36 @@ func (x *GCPProvisioner) GetOrganizationId() string {
 	return ""
 }
 
+func (x *GCPProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *GCPProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *GCPProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
+}
+
 type AWSProvisioner struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	Accounts               []string               `protobuf:"bytes,1,rep,name=accounts,proto3" json:"accounts,omitempty"`
 	DisableCustomSans      bool                   `protobuf:"varint,2,opt,name=disable_custom_sans,json=disableCustomSans,proto3" json:"disable_custom_sans,omitempty"`
 	DisableTrustOnFirstUse bool                   `protobuf:"varint,3,opt,name=disable_trust_on_first_use,json=disableTrustOnFirstUse,proto3" json:"disable_trust_on_first_use,omitempty"`
 	InstanceAge            string                 `protobuf:"bytes,4,opt,name=instance_age,json=instanceAge,proto3" json:"instance_age,omitempty"`
+	SignaturePolicy        *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision         string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1434,6 +1485,27 @@ func (x *AWSProvisioner) GetInstanceAge() string {
 	return ""
 }
 
+func (x *AWSProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *AWSProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *AWSProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
+}
+
 type AzureProvisioner struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	TenantId               string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -1443,6 +1515,9 @@ type AzureProvisioner struct {
 	DisableTrustOnFirstUse bool                   `protobuf:"varint,5,opt,name=disable_trust_on_first_use,json=disableTrustOnFirstUse,proto3" json:"disable_trust_on_first_use,omitempty"`
 	SubscriptionIds        []string               `protobuf:"bytes,6,rep,name=subscription_ids,json=subscriptionIds,proto3" json:"subscription_ids,omitempty"`
 	ObjectIds              []string               `protobuf:"bytes,7,rep,name=object_ids,json=objectIds,proto3" json:"object_ids,omitempty"`
+	SignaturePolicy        *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision         string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -1524,6 +1599,27 @@ func (x *AzureProvisioner) GetObjectIds() []string {
 		return x.ObjectIds
 	}
 	return nil
+}
+
+func (x *AzureProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *AzureProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *AzureProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
 }
 
 type ACMEProvisioner struct {
@@ -1684,10 +1780,13 @@ func (x *ACMEProvisioner) GetDisableSignaturePolicy() bool {
 }
 
 type X5CProvisioner struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Roots         [][]byte               `protobuf:"bytes,1,rep,name=roots,proto3" json:"roots,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Roots                  [][]byte               `protobuf:"bytes,1,rep,name=roots,proto3" json:"roots,omitempty"`
+	SignaturePolicy        *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision         string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *X5CProvisioner) Reset() {
@@ -1727,11 +1826,35 @@ func (x *X5CProvisioner) GetRoots() [][]byte {
 	return nil
 }
 
+func (x *X5CProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *X5CProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *X5CProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
+}
+
 type K8SSAProvisioner struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PublicKeys    [][]byte               `protobuf:"bytes,1,rep,name=public_keys,json=publicKeys,proto3" json:"public_keys,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	PublicKeys             [][]byte               `protobuf:"bytes,1,rep,name=public_keys,json=publicKeys,proto3" json:"public_keys,omitempty"`
+	SignaturePolicy        *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision         string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *K8SSAProvisioner) Reset() {
@@ -1769,6 +1892,27 @@ func (x *K8SSAProvisioner) GetPublicKeys() [][]byte {
 		return x.PublicKeys
 	}
 	return nil
+}
+
+func (x *K8SSAProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *K8SSAProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *K8SSAProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
 }
 
 type SSHPOPProvisioner struct {
@@ -1885,6 +2029,9 @@ type SCEPProvisioner struct {
 	EncryptionAlgorithmIdentifier int32                  `protobuf:"varint,6,opt,name=encryption_algorithm_identifier,json=encryptionAlgorithmIdentifier,proto3" json:"encryption_algorithm_identifier,omitempty"`
 	Decrypter                     *SCEPDecrypter         `protobuf:"bytes,7,opt,name=decrypter,proto3" json:"decrypter,omitempty"`
 	ExcludeIntermediate           bool                   `protobuf:"varint,8,opt,name=exclude_intermediate,json=excludeIntermediate,proto3" json:"exclude_intermediate,omitempty"`
+	SignaturePolicy               *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision                string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy        bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
@@ -1975,11 +2122,35 @@ func (x *SCEPProvisioner) GetExcludeIntermediate() bool {
 	return false
 }
 
+func (x *SCEPProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *SCEPProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *SCEPProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
+}
+
 type NebulaProvisioner struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Roots         [][]byte               `protobuf:"bytes,1,rep,name=roots,proto3" json:"roots,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Roots                  [][]byte               `protobuf:"bytes,1,rep,name=roots,proto3" json:"roots,omitempty"`
+	SignaturePolicy        *SignaturePolicy       `protobuf:"bytes,20,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	PolicyRevision         string                 `protobuf:"bytes,21,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	DisableSignaturePolicy bool                   `protobuf:"varint,22,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *NebulaProvisioner) Reset() {
@@ -2017,6 +2188,27 @@ func (x *NebulaProvisioner) GetRoots() [][]byte {
 		return x.Roots
 	}
 	return nil
+}
+
+func (x *NebulaProvisioner) GetSignaturePolicy() *SignaturePolicy {
+	if x != nil {
+		return x.SignaturePolicy
+	}
+	return nil
+}
+
+func (x *NebulaProvisioner) GetPolicyRevision() string {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return ""
+}
+
+func (x *NebulaProvisioner) GetDisableSignaturePolicy() bool {
+	if x != nil {
+		return x.DisableSignaturePolicy
+	}
+	return false
 }
 
 type BasicAuth struct {
@@ -2638,7 +2830,7 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\x15encrypted_private_key\x18\x02 \x01(\fR\x13encryptedPrivateKey\x12D\n" +
 	"\x10signature_policy\x18\x03 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
 	"\x0fpolicy_revision\x18\x04 \x01(\tR\x0epolicyRevision\x128\n" +
-	"\x18disable_signature_policy\x18\x05 \x01(\bR\x16disableSignaturePolicy\"\xd1\x02\n" +
+	"\x18disable_signature_policy\x18\x05 \x01(\bR\x16disableSignaturePolicy\"\xfa\x03\n" +
 	"\x0fOIDCProvisioner\x12\x1b\n" +
 	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12#\n" +
 	"\rclient_secret\x18\x02 \x01(\tR\fclientSecret\x125\n" +
@@ -2651,7 +2843,10 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\x06scopes\x18\t \x03(\tR\x06scopes\x12\x1f\n" +
 	"\vauth_params\x18\n" +
 	" \x03(\tR\n" +
-	"authParams\"\xac\x03\n" +
+	"authParams\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\xd5\x04\n" +
 	"\x0eGCPProvisioner\x12)\n" +
 	"\x10service_accounts\x18\x01 \x03(\tR\x0fserviceAccounts\x12\x1f\n" +
 	"\vproject_ids\x18\x02 \x03(\tR\n" +
@@ -2661,14 +2856,20 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\finstance_age\x18\x05 \x01(\tR\vinstanceAge\x122\n" +
 	"\x13disable_ssh_ca_user\x18\x06 \x01(\bH\x00R\x10disableSshCaUser\x88\x01\x01\x122\n" +
 	"\x13disable_ssh_ca_host\x18\a \x01(\bH\x01R\x10disableSshCaHost\x88\x01\x01\x12'\n" +
-	"\x0forganization_id\x18\b \x01(\tR\x0eorganizationIdB\x16\n" +
+	"\x0forganization_id\x18\b \x01(\tR\x0eorganizationId\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicyB\x16\n" +
 	"\x14_disable_ssh_ca_userB\x16\n" +
-	"\x14_disable_ssh_ca_host\"\xbb\x01\n" +
+	"\x14_disable_ssh_ca_host\"\xe4\x02\n" +
 	"\x0eAWSProvisioner\x12\x1a\n" +
 	"\baccounts\x18\x01 \x03(\tR\baccounts\x12.\n" +
 	"\x13disable_custom_sans\x18\x02 \x01(\bR\x11disableCustomSans\x12:\n" +
 	"\x1adisable_trust_on_first_use\x18\x03 \x01(\bR\x16disableTrustOnFirstUse\x12!\n" +
-	"\finstance_age\x18\x04 \x01(\tR\vinstanceAge\"\xaa\x02\n" +
+	"\finstance_age\x18\x04 \x01(\tR\vinstanceAge\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\xd3\x03\n" +
 	"\x10AzureProvisioner\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12'\n" +
 	"\x0fresource_groups\x18\x02 \x03(\tR\x0eresourceGroups\x12\x1a\n" +
@@ -2677,7 +2878,10 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\x1adisable_trust_on_first_use\x18\x05 \x01(\bR\x16disableTrustOnFirstUse\x12)\n" +
 	"\x10subscription_ids\x18\x06 \x03(\tR\x0fsubscriptionIds\x12\x1d\n" +
 	"\n" +
-	"object_ids\x18\a \x03(\tR\tobjectIds\"\xa0\a\n" +
+	"object_ids\x18\a \x03(\tR\tobjectIds\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\xa0\a\n" +
 	"\x0fACMEProvisioner\x12\x19\n" +
 	"\bforce_cn\x18\x01 \x01(\bR\aforceCn\x12\x1f\n" +
 	"\vrequire_eab\x18\x02 \x01(\bR\n" +
@@ -2712,18 +2916,24 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\x05APPLE\x10\x01\x12\b\n" +
 	"\x04STEP\x10\x02\x12\a\n" +
 	"\x03TPM\x10\x03\x12\x0f\n" +
-	"\vANDROID_KEY\x10\x04\"&\n" +
+	"\vANDROID_KEY\x10\x04\"\xcf\x01\n" +
 	"\x0eX5CProvisioner\x12\x14\n" +
-	"\x05roots\x18\x01 \x03(\fR\x05roots\"3\n" +
+	"\x05roots\x18\x01 \x03(\fR\x05roots\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\xdc\x01\n" +
 	"\x10K8sSAProvisioner\x12\x1f\n" +
 	"\vpublic_keys\x18\x01 \x03(\fR\n" +
-	"publicKeys\"\x13\n" +
+	"publicKeys\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\x13\n" +
 	"\x11SSHPOPProvisioner\"\x7f\n" +
 	"\rSCEPDecrypter\x12 \n" +
 	"\vcertificate\x18\x01 \x01(\fR\vcertificate\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\fR\x03key\x12\x17\n" +
 	"\akey_uri\x18\x03 \x01(\tR\x06keyUri\x12!\n" +
-	"\fkey_password\x18\x04 \x01(\fR\vkeyPassword\"\xfe\x02\n" +
+	"\fkey_password\x18\x04 \x01(\fR\vkeyPassword\"\xa7\x04\n" +
 	"\x0fSCEPProvisioner\x12\x19\n" +
 	"\bforce_cn\x18\x01 \x01(\bR\aforceCn\x12\x1c\n" +
 	"\tchallenge\x18\x02 \x01(\tR\tchallenge\x12\"\n" +
@@ -2732,9 +2942,15 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\finclude_root\x18\x05 \x01(\bR\vincludeRoot\x12F\n" +
 	"\x1fencryption_algorithm_identifier\x18\x06 \x01(\x05R\x1dencryptionAlgorithmIdentifier\x125\n" +
 	"\tdecrypter\x18\a \x01(\v2\x17.linkedca.SCEPDecrypterR\tdecrypter\x121\n" +
-	"\x14exclude_intermediate\x18\b \x01(\bR\x13excludeIntermediate\")\n" +
+	"\x14exclude_intermediate\x18\b \x01(\bR\x13excludeIntermediate\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\xd2\x01\n" +
 	"\x11NebulaProvisioner\x12\x14\n" +
-	"\x05roots\x18\x01 \x03(\fR\x05roots\"C\n" +
+	"\x05roots\x18\x01 \x03(\fR\x05roots\x12D\n" +
+	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
+	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"C\n" +
 	"\tBasicAuth\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\x02 \x01(\tR\bpassword\"0\n" +
@@ -2864,26 +3080,34 @@ var file_linkedca_provisioners_proto_depIdxs = []int32{
 	12, // 25: linkedca.SSHClaims.user_durations:type_name -> linkedca.Durations
 	12, // 26: linkedca.SSHClaims.host_durations:type_name -> linkedca.Durations
 	29, // 27: linkedca.JWKProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
-	1,  // 28: linkedca.ACMEProvisioner.challenges:type_name -> linkedca.ACMEProvisioner.ChallengeType
-	2,  // 29: linkedca.ACMEProvisioner.attestation_formats:type_name -> linkedca.ACMEProvisioner.AttestationFormatType
-	30, // 30: linkedca.ACMEProvisioner.kem_enrollment:type_name -> linkedca.KEMEnrollment
-	31, // 31: linkedca.ACMEProvisioner.kem_policy:type_name -> linkedca.KEMPolicy
-	29, // 32: linkedca.ACMEProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
-	23, // 33: linkedca.SCEPProvisioner.decrypter:type_name -> linkedca.SCEPDecrypter
-	3,  // 34: linkedca.Webhook.kind:type_name -> linkedca.Webhook.Kind
-	27, // 35: linkedca.Webhook.bearer_token:type_name -> linkedca.BearerToken
-	26, // 36: linkedca.Webhook.basic_auth:type_name -> linkedca.BasicAuth
-	4,  // 37: linkedca.Webhook.cert_type:type_name -> linkedca.Webhook.CertType
-	32, // 38: linkedca.SignaturePolicy.allowed_operations:type_name -> linkedca.StringRestriction
-	32, // 39: linkedca.SignaturePolicy.allowed_extended_key_usages:type_name -> linkedca.StringRestriction
-	33, // 40: linkedca.SignaturePolicy.allowed_rsa_bits:type_name -> linkedca.BitSizeRestriction
-	32, // 41: linkedca.SignaturePolicy.allowed_ecdsa_curves:type_name -> linkedca.StringRestriction
-	32, // 42: linkedca.SignaturePolicy.allowed_key_usages:type_name -> linkedca.StringRestriction
-	43, // [43:43] is the sub-list for method output_type
-	43, // [43:43] is the sub-list for method input_type
-	43, // [43:43] is the sub-list for extension type_name
-	43, // [43:43] is the sub-list for extension extendee
-	0,  // [0:43] is the sub-list for field type_name
+	29, // 28: linkedca.OIDCProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	29, // 29: linkedca.GCPProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	29, // 30: linkedca.AWSProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	29, // 31: linkedca.AzureProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	1,  // 32: linkedca.ACMEProvisioner.challenges:type_name -> linkedca.ACMEProvisioner.ChallengeType
+	2,  // 33: linkedca.ACMEProvisioner.attestation_formats:type_name -> linkedca.ACMEProvisioner.AttestationFormatType
+	30, // 34: linkedca.ACMEProvisioner.kem_enrollment:type_name -> linkedca.KEMEnrollment
+	31, // 35: linkedca.ACMEProvisioner.kem_policy:type_name -> linkedca.KEMPolicy
+	29, // 36: linkedca.ACMEProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	29, // 37: linkedca.X5CProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	29, // 38: linkedca.K8sSAProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	23, // 39: linkedca.SCEPProvisioner.decrypter:type_name -> linkedca.SCEPDecrypter
+	29, // 40: linkedca.SCEPProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	29, // 41: linkedca.NebulaProvisioner.signature_policy:type_name -> linkedca.SignaturePolicy
+	3,  // 42: linkedca.Webhook.kind:type_name -> linkedca.Webhook.Kind
+	27, // 43: linkedca.Webhook.bearer_token:type_name -> linkedca.BearerToken
+	26, // 44: linkedca.Webhook.basic_auth:type_name -> linkedca.BasicAuth
+	4,  // 45: linkedca.Webhook.cert_type:type_name -> linkedca.Webhook.CertType
+	32, // 46: linkedca.SignaturePolicy.allowed_operations:type_name -> linkedca.StringRestriction
+	32, // 47: linkedca.SignaturePolicy.allowed_extended_key_usages:type_name -> linkedca.StringRestriction
+	33, // 48: linkedca.SignaturePolicy.allowed_rsa_bits:type_name -> linkedca.BitSizeRestriction
+	32, // 49: linkedca.SignaturePolicy.allowed_ecdsa_curves:type_name -> linkedca.StringRestriction
+	32, // 50: linkedca.SignaturePolicy.allowed_key_usages:type_name -> linkedca.StringRestriction
+	51, // [51:51] is the sub-list for method output_type
+	51, // [51:51] is the sub-list for method input_type
+	51, // [51:51] is the sub-list for extension type_name
+	51, // [51:51] is the sub-list for extension extendee
+	0,  // [0:51] is the sub-list for field type_name
 }
 
 func init() { file_linkedca_provisioners_proto_init() }

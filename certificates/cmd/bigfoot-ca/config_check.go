@@ -67,6 +67,10 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 		}
 	default:
 		row.Origin = "adapter"
+		if explicit != nil {
+			row.Signature = explicit
+			row.Origin = "provisioner"
+		}
 		row.Limitation = provisioner.AdapterRestriction(p, r.Issuer, provisioner.IssueX509)
 		if row.Limitation != "" {
 			r.Policies = append(r.Policies, row)
@@ -88,8 +92,10 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 		case *provisioner.Azure:
 			claims = adapter.Claims
 		case *provisioner.SCEP:
-			row.Methods = []string{"scep-cms"}
-			row.Operations = []string{"issue"}
+			if explicit.AllowsOperation(provisioner.IssueX509) && r.Role != "revocation-only" {
+				row.Methods = []string{"scep-cms"}
+				row.Operations = []string{"issue"}
+			}
 			row.Limitation = "CMS response and challenge depend on the SCEP service"
 			r.Policies = append(r.Policies, row)
 			return
@@ -98,7 +104,9 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 			r.Policies = append(r.Policies, row)
 			return
 		}
-		row.Methods = []string{"signed-request"}
+		if explicit.AllowsOperation(provisioner.IssueX509) && r.Role != "revocation-only" {
+			row.Methods = []string{"signed-request"}
+		}
 		row.Limitation = "adapter credential, name policy and proof required"
 	}
 	if explicit != nil {
@@ -117,19 +125,11 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 		disabled = *claims.DisableRenewal
 	}
 	for _, op := range []provisioner.X509Operation{provisioner.IssueX509, provisioner.RenewX509, provisioner.RekeyX509, provisioner.RevokeX509} {
-		if !explicit.AllowsOperation(op) || r.Role == "revocation-only" && op != provisioner.RevokeX509 {
+		if !provisioner.SupportsOperation(p, op) || !explicit.AllowsOperation(op) || r.Role == "revocation-only" && op != provisioner.RevokeX509 {
 			continue
 		}
-		if op == provisioner.RenewX509 || op == provisioner.RekeyX509 {
-			if _, order := p.(*provisioner.ACME); order || disabled {
-				continue
-			}
-		}
-		if op == provisioner.RevokeX509 {
-			switch p.(type) {
-			case *provisioner.GCP, *provisioner.AWS, *provisioner.Azure, *provisioner.Nebula:
-				continue
-			}
+		if disabled && (op == provisioner.RenewX509 || op == provisioner.RekeyX509) {
+			continue
 		}
 		row.Operations = append(row.Operations, string(op))
 	}

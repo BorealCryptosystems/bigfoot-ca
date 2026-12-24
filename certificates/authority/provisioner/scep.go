@@ -12,10 +12,10 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/smallstep/linkedca"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/httptransport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
@@ -24,6 +24,8 @@ import (
 // SCEP is the SCEP provisioner type, an entity that can authorize the
 // SCEP provisioning flow
 type SCEP struct {
+	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
+	PolicyRevision  string           `json:"policyRevision,omitempty"`
 	*base
 	ID                string   `json:"-"`
 	Type              string   `json:"type"`
@@ -248,6 +250,9 @@ func isCertTypeOK(wh *Webhook) bool {
 
 // Init initializes and validates the fields of a SCEP type.
 func (s *SCEP) Init(config Config) (err error) {
+	if err := ValidateSubjectPolicy(s, config.X509Profile); err != nil {
+		return err
+	}
 	switch {
 	case s.Type == "":
 		return errors.New("provisioner type cannot be empty")

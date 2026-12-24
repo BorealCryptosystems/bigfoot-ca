@@ -23,16 +23,11 @@ func verifyProfileResponse(request, response *linkedca.Provisioner) error {
 		request.Name != response.GetName() || request.Type != response.GetType() {
 		return errors.New("unexpected profile policy receipt identity or revision")
 	}
-	expected := proto.Clone(request.Details).(*linkedca.ProvisionerDetails)
-	if ac := expected.GetACME(); ac != nil {
-		ac.KemRevision = revision
-		ac.DisableKem = false
-		ac.DisableSignaturePolicy = false
-	} else if jwk := expected.GetJWK(); jwk != nil {
-		jwk.PolicyRevision = revision
-		jwk.DisableSignaturePolicy = false
+	expected := proto.Clone(request).(*linkedca.Provisioner)
+	if err := admin.SetProfileReceipt(expected, revision); err != nil {
+		return err
 	}
-	if !proto.Equal(expected, response.Details) {
+	if !proto.Equal(expected.Details, response.Details) {
 		return errors.New("profile policy receipt differs from the submitted details")
 	}
 	return nil

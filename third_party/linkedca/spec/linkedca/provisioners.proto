@@ -112,6 +112,9 @@ message OIDCProvisioner {
 	string tenant_id = 8;
 	repeated string scopes = 9;
 	repeated string auth_params = 10;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message GCPProvisioner {
@@ -123,6 +126,9 @@ message GCPProvisioner {
 	optional bool disable_ssh_ca_user = 6;
 	optional bool disable_ssh_ca_host = 7;
 	string organization_id = 8;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message AWSProvisioner {
@@ -130,6 +136,9 @@ message AWSProvisioner {
 	bool disable_custom_sans = 2;
 	bool disable_trust_on_first_use = 3;
 	string instance_age = 4;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message AzureProvisioner {
@@ -140,6 +149,9 @@ message AzureProvisioner {
 	bool disable_trust_on_first_use = 5;
 	repeated string subscription_ids = 6;
 	repeated string object_ids = 7;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message ACMEProvisioner {
@@ -177,10 +189,16 @@ message ACMEProvisioner {
 
 message X5CProvisioner {
 	repeated bytes roots = 1;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message K8sSAProvisioner {
 	repeated bytes public_keys = 1;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message SSHPOPProvisioner {}
@@ -201,10 +219,16 @@ message SCEPProvisioner {
 	int32 encryption_algorithm_identifier = 6;
 	SCEPDecrypter decrypter = 7;
 	bool exclude_intermediate = 8;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message NebulaProvisioner {
 	repeated bytes roots = 1;
+	SignaturePolicy signature_policy = 20;
+	string policy_revision = 21;
+	bool disable_signature_policy = 22;
 }
 
 message BasicAuth {

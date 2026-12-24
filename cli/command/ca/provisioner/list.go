@@ -105,16 +105,11 @@ func printProfileList(list provisioner.List, err error) error {
 	result := make([]item, 0, len(list))
 	for _, p := range list {
 		row := item{Name: p.GetName(), Type: p.GetType().String()}
-		switch v := p.(type) {
-		case *provisioner.ACME:
-			row.Revision = v.KEMRevision
+		row.SignaturePolicy, row.Revision, _ = provisioner.SignedSubjectSettings(p)
+		if v, ok := p.(*provisioner.ACME); ok {
 			row.KEMPolicy = v.KEMPolicy
 			row.KEMEnrollment = v.KEMEnrollment
-			row.SignaturePolicy = v.SignaturePolicy
 			row.PublicDNSOnly = v.PublicDNSOnly
-		case *provisioner.JWK:
-			row.Revision = v.PolicyRevision
-			row.SignaturePolicy = v.SignaturePolicy
 		}
 		result = append(result, row)
 	}

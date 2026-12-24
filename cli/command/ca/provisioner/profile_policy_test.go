@@ -107,7 +107,12 @@ func TestProfileFileLifecycle(t *testing.T) {
 		t.Fatalf("signature profile lost: %v", err)
 	}
 	write(policy, `{"allowedProfiles":["ECDSA","RSA"],"allowedOperations":["issue","revoke"],"allowedKeyUsages":["digitalSignature"],"allowedRSABits":[3072],"allowedECDSACurves":["P-256"],"allowedExtendedKeyUsages":["serverAuth"]}`)
-	run(true, "update", "--signature-policy", policy, "baseline")
+	// The built-in leaf carries both EKUs, so the client must first
+	// reject a server-only ceiling. Pair it with a compatible template.
+	run(false, "update", "--signature-policy", policy, "baseline")
+	tpl := filepath.Join(dir, "server.tpl")
+	write(tpl, `{"subject":{{ toJson .Subject }},"sans":{{ toJson .SANs }},"keyUsage":["digitalSignature"],"extKeyUsage":["serverAuth"]}`)
+	run(true, "update", "--x509-template", tpl, "--signature-policy", policy, "baseline")
 	write(policy, `{"allowedOperations":["issue"]}`)
 	run(true, "update", "--signature-policy", policy, "baseline")
 	write(policy, `{"allowedOperations":[]}`)

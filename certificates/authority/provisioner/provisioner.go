@@ -257,6 +257,8 @@ type SCEPKeyManager interface {
 // Config defines the default parameters used in the initialization of
 // provisioners.
 type Config struct {
+	// X509Profile is selected by the authority, never by a provisioner.
+	X509Profile string
 	// CompositeIssuer indicates the active authority signs with a composite key.
 	CompositeIssuer bool
 	// SSHCompositeCertificateLimitBytes bounds composite SSHPOP certificates
@@ -342,6 +344,9 @@ func (l *List) UnmarshalJSON(data []byte) error {
 		case "nebula":
 			p = &Nebula{}
 		default:
+			if err := validateProfileFields(data, ""); err != nil {
+				return err
+			}
 			// Skip unsupported provisioners. A client using this method may be
 			// compiled with a version of smallstep/certificates that does not
 			// support a specific provisioner type. If we don't skip unknown

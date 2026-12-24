@@ -55,24 +55,14 @@ func availableSignatureSubject(name string) bool {
 	return err == nil && profile.Available()
 }
 
-// AllowsSignatureSubject binds the verified SPKI to a JWK or ACME policy.
+// AllowsSignatureSubject binds the verified SPKI to an authenticated adapter.
 // The caller still enforces proof, provider and transport restrictions.
 func AllowsSignatureSubject(prov Interface, issuer, subject string) bool {
-	var policy *SignaturePolicy
-	switch p := prov.(type) {
-	case *JWK:
-		if p == nil {
-			return false
-		}
-		policy = p.SignaturePolicy
-	case *ACME:
-		if p == nil {
-			return false
-		}
-		policy = p.SignaturePolicy
-	default:
-		return false
-	}
+	return SignatureSubjectRestriction(prov, issuer, subject, IssueX509) == ""
+}
+
+func allowsSignatureSelection(prov Interface, issuer, subject string) bool {
+	policy := SubjectPolicy(prov)
 	if issuer == "" {
 		issuer = "classic"
 	}

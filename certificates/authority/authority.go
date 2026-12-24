@@ -206,6 +206,21 @@ func (a *Authority) ReloadAdminResources(ctx context.Context) (result error) {
 	}
 
 	// Create provisioner collection.
+	if err := provList.ValidateIdentities(); err != nil {
+		return err
+	}
+	// Validate the entire persisted selection before initializing any
+	// provider. An invalid restriction must not publish a disabled wrapper.
+	for _, p := range provList {
+		if err := provisioner.ValidateSubjectPolicy(p, provisionerConfig.X509Profile); err != nil {
+			return err
+		}
+		if ac, ok := p.(*provisioner.ACME); ok {
+			if err := ac.ValidateProfileSettings(provisionerConfig.CompositeIssuer); err != nil {
+				return err
+			}
+		}
+	}
 	provClxn := provisioner.NewCollection(provisionerConfig.Audiences)
 	for _, p := range provList {
 		if err := p.Init(provisionerConfig); err != nil {

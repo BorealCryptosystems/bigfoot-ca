@@ -265,7 +265,9 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	check("write public JWK", os.WriteFile(jwkPath, encoded, 0600))
 	signaturePath := filepath.Join(home, "signature-policy.json")
 	check("initial signature policy", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["ML-DSA-44"],"allowedOperations":["issue","revoke"],"allowedExtendedKeyUsages":["clientAuth"]}`), 0600))
-	command("add", "--type=JWK", "--public-key="+jwkPath, "--signature-policy="+signaturePath, jwkName)
+	templatePath := filepath.Join(home, "client.tpl")
+	check("client-only template", os.WriteFile(templatePath, []byte(`{"subject":{{ toJson .Subject }},"sans":{{ toJson .SANs }},"keyUsage":["digitalSignature"],"extKeyUsage":["clientAuth"]}`), 0600))
+	command("add", "--type=JWK", "--public-key="+jwkPath, "--signature-policy="+signaturePath, "--x509-template="+templatePath, jwkName)
 	readJWK := func(profile string) *linkedca.Provisioner {
 		t.Helper()
 		p, e := client.GetProvisioner(jwkSelected)
@@ -292,6 +294,29 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	requireProfileRevisionConflicts(t, client, currentJWK, admin.ProfileRevision(previousJWK), "active")
 	currentJWK.Details.GetJWK().SignaturePolicy.AllowedProfiles = []string{"Ed25519"}
 	check("authenticated JWK conditional update", client.UpdateProvisioner(jwkName, currentJWK))
+	const x5cName = "holder-proof"
+	x5cSelector := WithProvisionerName(x5cName)
+	check("write native policy", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["ECDSA"],"allowedOperations":["issue","revoke"]}`), 0600))
+	command("add", "--type=X5C", "--x5c-roots="+root, "--signature-policy="+signaturePath, x5cName)
+	firstX5C, err := client.GetProvisioner(x5cSelector)
+	check("read X5C policy", err)
+	if admin.ProfileRevision(firstX5C) == "" || !slices.Equal(admin.SignaturePolicy(firstX5C).GetAllowedProfiles(), []string{"ECDSA"}) {
+		t.Fatal("X5C creation dropped the policy")
+	}
+	check("write X5C restriction", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["Ed25519"]}`), 0600))
+	command("update", "--signature-policy="+signaturePath, x5cName)
+	currentX5C, err := client.GetProvisioner(x5cSelector)
+	check("read X5C update", err)
+	if !slices.Equal(admin.SignaturePolicy(currentX5C).GetAllowedProfiles(), []string{"Ed25519"}) || !slices.Equal(admin.SignaturePolicy(currentX5C).GetAllowedOperations().GetValues(), []string{"issue", "revoke"}) {
+		t.Fatal("incomplete X5C update")
+	}
+	requireProfileRevisionConflicts(t, client, currentX5C, admin.ProfileRevision(firstX5C), "active")
+	dropped := proto.Clone(currentX5C).(*linkedca.Provisioner)
+	dropped.Details.GetX5C().SignaturePolicy = nil
+	if client.UpdateProvisioner(x5cName, dropped) == nil {
+		t.Fatal("unrequested X5C policy loss succeeded")
+	}
+
 	stop()
 	stop = nil
 	stop = start(false)
@@ -301,6 +326,22 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	}
 	if !proto.Equal(readJWK("Ed25519"), currentJWK) {
 		t.Fatal("restart lost JWK policy or revision")
+	}
+	reloadedX5C, err := client.GetProvisioner(x5cSelector)
+	check("read restarted X5C", err)
+	if !proto.Equal(reloadedX5C, currentX5C) {
+		t.Fatal("restart lost X5C controls")
+	}
+	command("update", "--disable-signature-policy", x5cName)
+	disabledX5C, err := client.GetProvisioner(x5cSelector)
+	check("read disabled X5C", err)
+	if admin.SignaturePolicy(disabledX5C) != nil || admin.DisablesSignaturePolicy(disabledX5C) {
+		t.Fatal("X5C disable did not persist")
+	}
+	requireProfileRevisionConflicts(t, client, disabledX5C, admin.ProfileRevision(currentX5C), "disabled")
+	command("remove", x5cName)
+	if _, err := client.GetProvisioner(x5cSelector); err == nil {
+		t.Fatal("deleted X5C still available")
 	}
 	command("update", "--disable-signature-policy", jwkName)
 	disabledJWK, err := client.GetProvisioner(jwkSelected)
@@ -361,6 +402,10 @@ func requireProfileRevisionConflicts(t *testing.T, client *AdminClient, current 
 					if ac := proposal.Details.GetACME(); ac != nil {
 						ac.ForceCn = !ac.ForceCn
 						ac.KemRevision = test.value
+					} else if x5c := proposal.Details.GetX5C(); x5c != nil {
+						field = "policyRevision"
+						x5c.SignaturePolicy = &linkedca.SignaturePolicy{AllowedProfiles: []string{"RSA"}}
+						x5c.PolicyRevision = test.value
 					} else {
 						field = "policyRevision"
 						jwk := proposal.Details.GetJWK()

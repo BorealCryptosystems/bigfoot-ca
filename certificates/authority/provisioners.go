@@ -207,6 +207,7 @@ func (a *Authority) generateProvisionerConfig(ctx context.Context) (provisioner.
 		return provisioner.Config{}, err
 	}
 	return provisioner.Config{
+		X509Profile:                       a.config.AuthorityConfig.X509Profile,
 		CompositeIssuer:                   capability.IsComposite(a.config.AuthorityConfig.X509Profile),
 		SSHCompositeCertificateLimitBytes: a.config.MaxSSHCompositeCertificateBytes(),
 		SLHX5cLimitBytes:                  a.config.MaxCompositeLifecycleBytes(),
@@ -922,6 +923,9 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			Options:         options,
 		}, nil
 	case *linkedca.ProvisionerDetails_X5C:
+		if d.X5C == nil || p.Type != linkedca.Provisioner_X5C {
+			return nil, errors.New("invalid X5C provisioner details")
+		}
 		var roots []byte
 		for i, root := range d.X5C.GetRoots() {
 			if i > 0 {
@@ -930,14 +934,19 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			roots = append(roots, root...)
 		}
 		return &provisioner.X5C{
-			ID:      p.Id,
-			Type:    p.Type.String(),
-			Name:    p.Name,
-			Roots:   roots,
-			Claims:  claims,
-			Options: options,
+			SignaturePolicy: signatureToCertificates(d.X5C.SignaturePolicy),
+			PolicyRevision:  d.X5C.PolicyRevision,
+			ID:              p.Id,
+			Type:            p.Type.String(),
+			Name:            p.Name,
+			Roots:           roots,
+			Claims:          claims,
+			Options:         options,
 		}, nil
 	case *linkedca.ProvisionerDetails_K8SSA:
+		if d.K8SSA == nil || p.Type != linkedca.Provisioner_K8SSA {
+			return nil, errors.New("invalid K8SSA provisioner details")
+		}
 		var publicKeys []byte
 		for i, k := range d.K8SSA.GetPublicKeys() {
 			if i > 0 {
@@ -946,12 +955,14 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			publicKeys = append(publicKeys, k...)
 		}
 		return &provisioner.K8sSA{
-			ID:      p.Id,
-			Type:    p.Type.String(),
-			Name:    p.Name,
-			PubKeys: publicKeys,
-			Claims:  claims,
-			Options: options,
+			SignaturePolicy: signatureToCertificates(d.K8SSA.SignaturePolicy),
+			PolicyRevision:  d.K8SSA.PolicyRevision,
+			ID:              p.Id,
+			Type:            p.Type.String(),
+			Name:            p.Name,
+			PubKeys:         publicKeys,
+			Claims:          claims,
+			Options:         options,
 		}, nil
 	case *linkedca.ProvisionerDetails_SSHPOP:
 		return &provisioner.SSHPOP{
@@ -986,8 +997,13 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			Options:            options,
 		}, nil
 	case *linkedca.ProvisionerDetails_OIDC:
+		if d.OIDC == nil || p.Type != linkedca.Provisioner_OIDC {
+			return nil, errors.New("invalid OIDC provisioner details")
+		}
 		cfg := d.OIDC
 		return &provisioner.OIDC{
+			SignaturePolicy:       signatureToCertificates(d.OIDC.SignaturePolicy),
+			PolicyRevision:        d.OIDC.PolicyRevision,
 			ID:                    p.Id,
 			Type:                  p.Type.String(),
 			Name:                  p.Name,
@@ -1005,12 +1021,17 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			Options:               options,
 		}, nil
 	case *linkedca.ProvisionerDetails_AWS:
+		if d.AWS == nil || p.Type != linkedca.Provisioner_AWS {
+			return nil, errors.New("invalid AWS provisioner details")
+		}
 		cfg := d.AWS
 		instanceAge, err := parseInstanceAge(cfg.InstanceAge)
 		if err != nil {
 			return nil, err
 		}
 		return &provisioner.AWS{
+			SignaturePolicy:        signatureToCertificates(d.AWS.SignaturePolicy),
+			PolicyRevision:         d.AWS.PolicyRevision,
 			ID:                     p.Id,
 			Type:                   p.Type.String(),
 			Name:                   p.Name,
@@ -1022,12 +1043,17 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			Options:                options,
 		}, nil
 	case *linkedca.ProvisionerDetails_GCP:
+		if d.GCP == nil || p.Type != linkedca.Provisioner_GCP {
+			return nil, errors.New("invalid GCP provisioner details")
+		}
 		cfg := d.GCP
 		instanceAge, err := parseInstanceAge(cfg.InstanceAge)
 		if err != nil {
 			return nil, err
 		}
 		return &provisioner.GCP{
+			SignaturePolicy:        signatureToCertificates(d.GCP.SignaturePolicy),
+			PolicyRevision:         d.GCP.PolicyRevision,
 			ID:                     p.Id,
 			Type:                   p.Type.String(),
 			Name:                   p.Name,
@@ -1043,8 +1069,13 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			Options:                options,
 		}, nil
 	case *linkedca.ProvisionerDetails_Azure:
+		if d.Azure == nil || p.Type != linkedca.Provisioner_AZURE {
+			return nil, errors.New("invalid Azure provisioner details")
+		}
 		cfg := d.Azure
 		return &provisioner.Azure{
+			SignaturePolicy:        signatureToCertificates(d.Azure.SignaturePolicy),
+			PolicyRevision:         d.Azure.PolicyRevision,
 			ID:                     p.Id,
 			Type:                   p.Type.String(),
 			Name:                   p.Name,
@@ -1059,8 +1090,13 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			Options:                options,
 		}, nil
 	case *linkedca.ProvisionerDetails_SCEP:
+		if d.SCEP == nil || p.Type != linkedca.Provisioner_SCEP {
+			return nil, errors.New("invalid SCEP provisioner details")
+		}
 		cfg := d.SCEP
 		s := &provisioner.SCEP{
+			SignaturePolicy:               signatureToCertificates(d.SCEP.SignaturePolicy),
+			PolicyRevision:                d.SCEP.PolicyRevision,
 			ID:                            p.Id,
 			Type:                          p.Type.String(),
 			Name:                          p.Name,
@@ -1082,6 +1118,9 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 		}
 		return s, nil
 	case *linkedca.ProvisionerDetails_Nebula:
+		if d.Nebula == nil || p.Type != linkedca.Provisioner_NEBULA {
+			return nil, errors.New("invalid Nebula provisioner details")
+		}
 		var roots []byte
 		for i, root := range d.Nebula.GetRoots() {
 			if i > 0 && !bytes.HasSuffix(root, []byte{'\n'}) {
@@ -1090,12 +1129,14 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			roots = append(roots, root...)
 		}
 		return &provisioner.Nebula{
-			ID:      p.Id,
-			Type:    p.Type.String(),
-			Name:    p.Name,
-			Roots:   roots,
-			Claims:  claims,
-			Options: options,
+			SignaturePolicy: signatureToCertificates(d.Nebula.SignaturePolicy),
+			PolicyRevision:  d.Nebula.PolicyRevision,
+			ID:              p.Id,
+			Type:            p.Type.String(),
+			Name:            p.Name,
+			Roots:           roots,
+			Claims:          claims,
+			Options:         options,
 		}, nil
 	default:
 		return nil, fmt.Errorf("provisioner %s not implemented", p.Type)
@@ -1146,6 +1187,8 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_OIDC{
 					OIDC: &linkedca.OIDCProvisioner{
+						SignaturePolicy:       signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:        p.PolicyRevision,
 						ClientId:              p.ClientID,
 						ClientSecret:          p.ClientSecret,
 						ConfigurationEndpoint: p.ConfigurationEndpoint,
@@ -1176,6 +1219,8 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_GCP{
 					GCP: &linkedca.GCPProvisioner{
+						SignaturePolicy:        signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:         p.PolicyRevision,
 						ServiceAccounts:        p.ServiceAccounts,
 						ProjectIds:             p.ProjectIDs,
 						OrganizationId:         p.OrganizationID,
@@ -1204,6 +1249,8 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_AWS{
 					AWS: &linkedca.AWSProvisioner{
+						SignaturePolicy:        signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:         p.PolicyRevision,
 						Accounts:               p.Accounts,
 						DisableCustomSans:      p.DisableCustomSANs,
 						DisableTrustOnFirstUse: p.DisableTrustOnFirstUse,
@@ -1228,6 +1275,8 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_Azure{
 					Azure: &linkedca.AzureProvisioner{
+						SignaturePolicy:        signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:         p.PolicyRevision,
 						TenantId:               p.TenantID,
 						ResourceGroups:         p.ResourceGroups,
 						SubscriptionIds:        p.SubscriptionIDs,
@@ -1288,7 +1337,9 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_X5C{
 					X5C: &linkedca.X5CProvisioner{
-						Roots: provisionerPEMToLinkedca(p.Roots),
+						SignaturePolicy: signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:  p.PolicyRevision,
+						Roots:           provisionerPEMToLinkedca(p.Roots),
 					},
 				},
 			},
@@ -1309,7 +1360,9 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_K8SSA{
 					K8SSA: &linkedca.K8SSAProvisioner{
-						PublicKeys: provisionerPEMToLinkedca(p.PubKeys),
+						SignaturePolicy: signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:  p.PolicyRevision,
+						PublicKeys:      provisionerPEMToLinkedca(p.PubKeys),
 					},
 				},
 			},
@@ -1342,6 +1395,8 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_SCEP{
 					SCEP: &linkedca.SCEPProvisioner{
+						SignaturePolicy:               signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:                p.PolicyRevision,
 						ForceCn:                       p.ForceCN,
 						Challenge:                     p.ChallengePassword,
 						Capabilities:                  p.Capabilities,
@@ -1375,7 +1430,9 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_Nebula{
 					Nebula: &linkedca.NebulaProvisioner{
-						Roots: provisionerPEMToLinkedca(p.Roots),
+						SignaturePolicy: signatureToLinkedca(p.SignaturePolicy),
+						PolicyRevision:  p.PolicyRevision,
+						Roots:           provisionerPEMToLinkedca(p.Roots),
 					},
 				},
 			},

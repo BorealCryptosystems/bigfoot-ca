@@ -87,7 +87,9 @@ func (a *Authority) checkRenderedIssuance(p provisioner.Interface, op provisione
 	// Internal classic issuance (including the listener certificate) may
 	// have no provisioner. Non-X.509 adapters retain their own authorizers.
 	if (issuer == "" || issuer == "classic") && !acme && !jwk {
-		return nil
+		if _, _, native := provisioner.SignedSubjectSettings(p); !native {
+			return nil
+		}
 	}
 	proof := provisioner.HeldCertificate
 	if op == provisioner.IssueX509 {
@@ -119,6 +121,20 @@ func (a *Authority) checkRenderedIssuance(p provisioner.Interface, op provisione
 	}
 	if err := provisioner.SubjectPolicy(p).CheckTemplate(leaf); err != nil {
 		return errs.ForbiddenErr(err, "X.509 template denied by provisioner")
+	}
+	return nil
+}
+
+// checkSignedUsages validates the actual DER before storing or returning a
+// certificate. A CAS may encode different extensions than the input template.
+func checkSignedUsages(p provisioner.Interface, der []byte) error {
+	policy := provisioner.SubjectPolicy(p)
+	if policy == nil {
+		return nil
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil || policy.CheckTemplate(cert) != nil {
+		return errs.InternalServer("signed certificate violates provisioner policy")
 	}
 	return nil
 }

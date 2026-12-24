@@ -113,7 +113,7 @@ func (a *Authority) validateStoredProfile(p *linkedca.Provisioner) error {
 		return nil
 	}
 	ac := p.GetDetails().GetACME()
-	if admin.ProfileRevision(p) == "" || ac.GetDisableKem() || ac.GetDisableSignaturePolicy() || p.GetDetails().GetJWK().GetDisableSignaturePolicy() {
+	if admin.ProfileRevision(p) == "" || ac.GetDisableKem() || admin.DisablesSignaturePolicy(p) || !admin.SupportsSignaturePolicy(p) {
 		return admin.NewError(admin.ErrorBadRequestType, "invalid stored provisioner profile revision or action")
 	}
 	return a.checkProfileBackend(p)
@@ -136,13 +136,8 @@ func (a *Authority) checkProfileBackend(p *linkedca.Provisioner) error {
 }
 
 func cachedProfileRevision(p provisioner.Interface) string {
-	switch v := p.(type) {
-	case *provisioner.ACME:
-		return v.KEMRevision
-	case *provisioner.JWK:
-		return v.PolicyRevision
-	}
-	return ""
+	_, revision, _ := provisioner.SignedSubjectSettings(p)
+	return revision
 }
 
 func stringValues(r *linkedca.StringRestriction) []string {

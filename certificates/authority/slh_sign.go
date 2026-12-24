@@ -307,6 +307,9 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 		!verifyIssuedSLHPath(a, chainFromSLHResponse(response), slhIssuer) {
 		return nil, prov, errs.InternalServer("signed SLH certificate issuer is invalid")
 	}
+	if err := checkSignedUsages(prov, response.Certificate.RawDER()); err != nil {
+		return nil, prov, err
+	}
 	chain := append([]casapi.X509Certificate{response.Certificate},
 		response.CertificateChain...)
 	projected, err := projectSLHChain(chain)

@@ -8,11 +8,11 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/smallstep/linkedca"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/cryptoutil"
@@ -42,6 +42,8 @@ type k8sSAPayload struct {
 // K8sSA represents a Kubernetes ServiceAccount provisioner; an
 // entity trusted to make signature requests.
 type K8sSA struct {
+	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
+	PolicyRevision  string           `json:"policyRevision,omitempty"`
 	*base
 	ID      string   `json:"-"`
 	Type    string   `json:"type"`
@@ -92,6 +94,9 @@ func (p *K8sSA) GetEncryptedKey() (string, string, bool) {
 
 // Init initializes and validates the fields of a K8sSA type.
 func (p *K8sSA) Init(config Config) (err error) {
+	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+		return err
+	}
 	switch {
 	case p.Type == "":
 		return errors.New("provisioner type cannot be empty")
@@ -205,6 +210,9 @@ func (p *K8sSA) authorizeToken(token string, audiences []string) (*k8sSAPayload,
 // AuthorizeRevoke returns an error if the provisioner does not have rights to
 // revoke the certificate with serial number in the `sub` property.
 func (p *K8sSA) AuthorizeRevoke(_ context.Context, token string) error {
+	if !p.SignaturePolicy.AllowsOperation(RevokeX509) {
+		return errs.Forbidden("revocation disabled by provisioner policy")
+	}
 	_, err := p.authorizeToken(token, p.ctl.Audiences.Revoke)
 	return errs.Wrap(http.StatusInternalServerError, err, "k8ssa.AuthorizeRevoke")
 }

@@ -32,6 +32,8 @@ type x5cPayload struct {
 // X5C is the default provisioner, an entity that can sign tokens necessary for
 // signature requests.
 type X5C struct {
+	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
+	PolicyRevision  string           `json:"policyRevision,omitempty"`
 	*base
 	ID            string   `json:"-"`
 	Type          string   `json:"type"`
@@ -114,6 +116,9 @@ func (p *X5C) GetEncryptedKey() (string, string, bool) {
 
 // Init initializes and validates the fields of a X5C type.
 func (p *X5C) Init(config Config) (err error) {
+	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+		return err
+	}
 	switch {
 	case p.Type == "":
 		return errors.New("provisioner type cannot be empty")
@@ -225,6 +230,9 @@ func (p *X5C) authorizeToken(token string, audiences []string) (*x5cPayload, err
 // AuthorizeRevoke returns an error if the provisioner does not have rights to
 // revoke the certificate with serial number in the `sub` property.
 func (p *X5C) AuthorizeRevoke(_ context.Context, token string) error {
+	if !p.SignaturePolicy.AllowsOperation(RevokeX509) {
+		return errs.Forbidden("revocation disabled by provisioner policy")
+	}
 	_, err := p.authorizeToken(token, p.ctl.Audiences.Revoke)
 	return errs.Wrap(http.StatusInternalServerError, err, "x5c.AuthorizeRevoke")
 }

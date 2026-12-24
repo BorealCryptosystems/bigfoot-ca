@@ -17,11 +17,11 @@ import (
 	nebula "github.com/slackhq/nebula/cert"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/smallstep/linkedca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x25519"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/smallstep/linkedca"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/cast"
@@ -43,18 +43,23 @@ const (
 // https://signal.org/docs/specifications/xeddsa/#xeddsa and implemented by
 // go.step.sm/crypto/x25519.
 type Nebula struct {
-	ID      string   `json:"-"`
-	Type    string   `json:"type"`
-	Name    string   `json:"name"`
-	Roots   []byte   `json:"roots"`
-	Claims  *Claims  `json:"claims,omitempty"`
-	Options *Options `json:"options,omitempty"`
-	caPool  *nebula.CAPool
-	ctl     *Controller
+	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
+	PolicyRevision  string           `json:"policyRevision,omitempty"`
+	ID              string           `json:"-"`
+	Type            string           `json:"type"`
+	Name            string           `json:"name"`
+	Roots           []byte           `json:"roots"`
+	Claims          *Claims          `json:"claims,omitempty"`
+	Options         *Options         `json:"options,omitempty"`
+	caPool          *nebula.CAPool
+	ctl             *Controller
 }
 
 // Init verifies and initializes the Nebula provisioner.
 func (p *Nebula) Init(config Config) (err error) {
+	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+		return err
+	}
 	switch {
 	case p.Type == "":
 		return errors.New("provisioner type cannot be empty")

@@ -259,6 +259,9 @@ func (a *Authority) signCompositeWithPrepared(
 	if err := a.checkSignatureResult(request, response.Certificate, response.CertificateChain); err != nil {
 		return nil, prov, errs.InternalServerErr(err, errs.WithMessage("invalid signed certificate or issuer"))
 	}
+	if err := checkSignedUsages(prov, response.Certificate.RawDER()); err != nil {
+		return nil, prov, err
+	}
 	chain := append([]casapi.X509Certificate{response.Certificate}, response.CertificateChain...)
 	if err := checkCompositeTransportChain(chain); err != nil {
 		return nil, prov, errs.InternalServerErr(err)

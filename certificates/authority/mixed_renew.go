@@ -122,6 +122,9 @@ func (a *Authority) renewMixedSignature(ctx context.Context, oldValue casapi.X50
 	if err != nil || !bytes.Equal(leaf.RawSubjectPublicKeyInfo, spki) || !preservesRenewalIdentity(old, leaf) || composite.CheckMixedIssuer(leaf.Raw, issuer, issuerDERLimits) != nil {
 		return nil, prov, errs.InternalServer("invalid mixed renewal response")
 	}
+	if err := checkSignedUsages(prov, result.Certificate.RawDER()); err != nil {
+		return nil, prov, err
+	}
 	chain := append([]casapi.X509Certificate{result.Certificate}, result.CertificateChain...)
 	if err := checkCompositeTransportChain(chain); err != nil {
 		return nil, prov, errs.InternalServerErr(err)

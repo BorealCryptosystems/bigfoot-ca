@@ -14,7 +14,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
-// JWK and ACME use the subject allowlist. The SLH path additionally
+// Explicit policies select subjects within each adapter’s proof capabilities. SLH
 // admits an active X5C provisioner after its dedicated proof check. A key
 // validator alone never grants another provisioner access to SLH issuance.
 // Other native renewals keep their existing authorization rules.
@@ -28,15 +28,17 @@ func (a *Authority) authorizeSignatureSubject(issuer string, pub crypto.PublicKe
 	case *provisioner.JWK, *provisioner.ACME:
 		// Check the configured instance and its active subject policy below.
 	default:
-		if !slhSubject && !capability.IsSLH(issuer) {
+		if !slhSubject && !capability.IsSLH(issuer) && !hasSubjectPolicy(prov) {
 			return nil
 		}
-		if !a.activeSLHHolder(issuer, prov) {
+		if (slhSubject || capability.IsSLH(issuer)) && !a.activeSLHHolder(issuer, prov) {
 			return &capability.Error{Code: capability.NotIntegratedCode,
 				Reason: "SLH signature subject is unavailable for this provisioner"}
 		}
-		_, err := provisioner.SignatureSubjectName(pub)
-		return err
+		if !hasSubjectPolicy(prov) {
+			_, err := provisioner.SignatureSubjectName(pub)
+			return err
+		}
 	}
 	subject, err := provisioner.SignatureSubjectName(pub)
 	if err != nil || !a.permitsSignatureSubject(prov, issuer, subject) {

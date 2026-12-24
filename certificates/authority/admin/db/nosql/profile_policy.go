@@ -43,31 +43,18 @@ type profileWrite struct {
 	after  *linkedca.Provisioner
 }
 
-func advanceProfileRevision(p *linkedca.Provisioner) {
-	if ac := p.GetDetails().GetACME(); ac != nil {
-		ac.KemRevision = rand.Text()
-		ac.DisableKem = false
-		ac.DisableSignaturePolicy = false
-	} else {
-		jwk := p.GetDetails().GetJWK()
-		jwk.PolicyRevision = rand.Text()
-		jwk.DisableSignaturePolicy = false
-	}
-}
-
 func (db *DB) createProfileRevision(p *linkedca.Provisioner) error {
 	if !admin.HasProfileControls(p) {
 		return nil
 	}
-	ac, jwk := p.GetDetails().GetACME(), p.GetDetails().GetJWK()
+	ac := p.GetDetails().GetACME()
 	if !db.SupportsScopedPolicies() || admin.ProfileRevision(p) != "" ||
-		ac.GetDisableKem() || ac.GetDisableSignaturePolicy() || jwk.GetDisableSignaturePolicy() ||
-		(ac != nil && p.Type != linkedca.Provisioner_ACME) || (jwk != nil && p.Type != linkedca.Provisioner_JWK) ||
+		ac.GetDisableKem() || admin.DisablesSignaturePolicy(p) ||
+		!admin.SupportsSignaturePolicy(p) ||
 		(ac.GetKemPolicy() == nil) != (ac.GetKemEnrollment() == nil) {
 		return admin.NewError(admin.ErrorBadRequestType, "invalid initial profile controls or unsupported administration store")
 	}
-	advanceProfileRevision(p)
-	return nil
+	return admin.SetProfileReceipt(p, rand.Text())
 }
 
 // PrepareProfileUpdate runs under the authority writer lock. The private
@@ -91,10 +78,12 @@ func (db *DB) PrepareProfileUpdate(ctx context.Context, next *linkedca.Provision
 		return ctx, admin.NewError(admin.ErrorConflictType, "provisioner or profile revision changed")
 	}
 	oldAC, ac := current.GetDetails().GetACME(), next.GetDetails().GetACME()
-	oldJWK, jwk := current.GetDetails().GetJWK(), next.GetDetails().GetJWK()
-	prior, updated := oldAC.GetSignaturePolicy(), ac.GetSignaturePolicy()
-	if next.Type == linkedca.Provisioner_JWK {
-		prior, updated = oldJWK.GetSignaturePolicy(), jwk.GetSignaturePolicy()
+	if !admin.SupportsSignaturePolicy(current) || !admin.SupportsSignaturePolicy(next) {
+		return ctx, admin.NewError(admin.ErrorBadRequestType, "unsupported provisioner profile controls")
+	}
+	prior, updated := admin.SignaturePolicy(current), admin.SignaturePolicy(next)
+	if admin.DisablesSignaturePolicy(next) != (prior != nil && updated == nil) {
+		return ctx, admin.NewError(admin.ErrorConflictType, "signature policy cannot be silently removed")
 	}
 	if prior != nil && updated != nil && (prior.AllowedOperations != nil && updated.AllowedOperations == nil ||
 		prior.AllowedKeyUsages != nil && updated.AllowedKeyUsages == nil ||
@@ -103,27 +92,21 @@ func (db *DB) PrepareProfileUpdate(ctx context.Context, next *linkedca.Provision
 		prior.AllowedEcdsaCurves != nil && updated.AllowedEcdsaCurves == nil) {
 		return ctx, admin.NewError(admin.ErrorConflictType, "signature restrictions cannot be silently removed")
 	}
-	switch next.Type {
-	case linkedca.Provisioner_ACME:
+	if next.Type == linkedca.Provisioner_ACME {
 		if ac == nil || oldAC == nil || oldAC.PublicDnsOnly && !ac.PublicDnsOnly ||
 			(ac.KemPolicy == nil) != (ac.KemEnrollment == nil) ||
-			ac.DisableKem != (oldAC.KemPolicy != nil && ac.KemPolicy == nil) ||
-			ac.DisableSignaturePolicy != (oldAC.SignaturePolicy != nil && ac.SignaturePolicy == nil) {
+			ac.DisableKem != (oldAC.KemPolicy != nil && ac.KemPolicy == nil) {
 			return ctx, admin.NewError(admin.ErrorConflictType, "ACME profile controls cannot be silently removed")
 		}
-	case linkedca.Provisioner_JWK:
-		if jwk == nil || oldJWK == nil || jwk.DisableSignaturePolicy != (oldJWK.SignaturePolicy != nil && jwk.SignaturePolicy == nil) {
-			return ctx, admin.NewError(admin.ErrorConflictType, "JWK profile controls cannot be silently removed")
-		}
-	default:
-		return ctx, admin.NewError(admin.ErrorBadRequestType, "unsupported provisioner profile controls")
 	}
-	advanceProfileRevision(next)
+	if err := admin.SetProfileReceipt(next, rand.Text()); err != nil {
+		return ctx, err
+	}
 	return context.WithValue(ctx, profileWriteKey{}, profileWrite{before: current, after: proto.Clone(next).(*linkedca.Provisioner)}), nil
 }
 
 func checkProfileWrite(ctx context.Context, old *dbProvisioner, next *linkedca.Provisioner) error {
-	if old.Type != linkedca.Provisioner_ACME && old.Type != linkedca.Provisioner_JWK && !admin.HasProfileControls(next) {
+	if old.Type == linkedca.Provisioner_SSHPOP && !admin.HasProfileControls(next) {
 		return nil
 	}
 	current, err := old.convert2linkedca()
@@ -141,7 +124,7 @@ func checkProfileWrite(ctx context.Context, old *dbProvisioner, next *linkedca.P
 }
 
 func (db *DB) checkProfileDelete(ctx context.Context, old *dbProvisioner) error {
-	if old.Type != linkedca.Provisioner_ACME && old.Type != linkedca.Provisioner_JWK {
+	if old.Type == linkedca.Provisioner_SSHPOP {
 		return nil
 	}
 	p, err := old.convert2linkedca()

@@ -10,21 +10,109 @@ import (
 	"github.com/smallstep/linkedca"
 )
 
-// ProfileRevision is a public conditional-write token, never an authorization.
-func ProfileRevision(p *linkedca.Provisioner) string {
-	if ac := p.GetDetails().GetACME(); ac != nil {
-		return ac.GetKemRevision()
-	}
-	return p.GetDetails().GetJWK().GetPolicyRevision()
+// All settings live in the concrete details message, the portion persisted
+// by the administration store. SSHPOP has no X.509 policy fields.
+type signatureFields struct {
+	policy   **linkedca.SignaturePolicy
+	revision *string
+	disable  *bool
+	kind     linkedca.Provisioner_Type
 }
 
-// HasProfileControls includes disabled policies with a retained revision.
-// Dropping the revision on disable would make stale unversioned writes valid again.
+func signatureFieldsFor(p *linkedca.Provisioner) signatureFields {
+	d := p.GetDetails()
+	if v := d.GetACME(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.KemRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_ACME}
+	}
+	if v := d.GetJWK(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_JWK}
+	}
+	if v := d.GetX5C(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_X5C}
+	}
+	if v := d.GetK8SSA(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_K8SSA}
+	}
+	if v := d.GetOIDC(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_OIDC}
+	}
+	if v := d.GetAWS(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_AWS}
+	}
+	if v := d.GetGCP(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_GCP}
+	}
+	if v := d.GetAzure(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_AZURE}
+	}
+	if v := d.GetNebula(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_NEBULA}
+	}
+	if v := d.GetSCEP(); v != nil {
+		return signatureFields{&v.SignaturePolicy, &v.PolicyRevision, &v.DisableSignaturePolicy, linkedca.Provisioner_SCEP}
+	}
+	return signatureFields{}
+}
+
+// SupportsSignaturePolicy requires the declared adapter to match its
+// details. A malformed request cannot opt into a different proof path.
+func SupportsSignaturePolicy(p *linkedca.Provisioner) bool {
+	f := signatureFieldsFor(p)
+	return f.policy != nil && f.kind == p.GetType()
+}
+
+func SignaturePolicy(p *linkedca.Provisioner) *linkedca.SignaturePolicy {
+	if f := signatureFieldsFor(p); f.policy != nil {
+		return *f.policy
+	}
+	return nil
+}
+
+func DisablesSignaturePolicy(p *linkedca.Provisioner) bool {
+	f := signatureFieldsFor(p)
+	return f.disable != nil && *f.disable
+}
+
+// SetSignaturePolicy records an explicit request without changing the
+// expected administration revision. Validation precedes persistence.
+func SetSignaturePolicy(p *linkedca.Provisioner, policy *linkedca.SignaturePolicy, disable bool) error {
+	f := signatureFieldsFor(p)
+	if f.policy == nil || f.kind != p.GetType() || disable != (policy == nil) {
+		return NewError(ErrorBadRequestType, "invalid X.509 policy request")
+	}
+	*f.policy = policy
+	*f.disable = disable
+	return nil
+}
+
+// SetProfileReceipt consumes write-only actions after validation.
+func SetProfileReceipt(p *linkedca.Provisioner, revision string) error {
+	f := signatureFieldsFor(p)
+	if f.policy == nil || f.kind != p.GetType() || revision == "" {
+		return NewError(ErrorBadRequestType, "unsupported provisioner profile controls")
+	}
+	if ac := p.GetDetails().GetACME(); ac != nil {
+		ac.DisableKem = false
+	}
+	*f.disable = false
+	*f.revision = revision
+	return nil
+}
+
+// ProfileRevision is a public conditional-write token, never an authorization.
+func ProfileRevision(p *linkedca.Provisioner) string {
+	if f := signatureFieldsFor(p); f.revision != nil {
+		return *f.revision
+	}
+	return ""
+}
+
+// A disabled policy retains its revision, so an old unversioned write
+// cannot silently restore privileges.
 func HasProfileControls(p *linkedca.Provisioner) bool {
-	ac, jwk := p.GetDetails().GetACME(), p.GetDetails().GetJWK()
+	ac := p.GetDetails().GetACME()
 	return ProfileRevision(p) != "" || ac.GetKemPolicy() != nil || ac.GetKemEnrollment() != nil ||
-		ac.GetDisableKem() || ac.GetPublicDnsOnly() || ac.GetSignaturePolicy() != nil || jwk.GetSignaturePolicy() != nil ||
-		ac.GetDisableSignaturePolicy() || jwk.GetDisableSignaturePolicy()
+		ac.GetDisableKem() || ac.GetPublicDnsOnly() || SignaturePolicy(p) != nil || DisablesSignaturePolicy(p)
 }
 
 // CheckProfileAdmin protects writes to the allowed subject and proof profiles.

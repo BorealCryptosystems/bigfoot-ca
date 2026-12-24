@@ -223,7 +223,10 @@ func validateProfileFields(data []byte, typ string) error {
 				return errors.New("duplicate, null or noncanonical provisioner field")
 			}
 			seen[key] = true
-			if key != "type" && typ != "acme" && (typ != "jwk" || key != "signaturePolicy") {
+			if key == "signaturePolicy" && slices.Contains([]string{"jwk", "x5c", "oidc", "azure", "gcp", "aws", "k8ssa", "nebula", "scep"}, typ) {
+				continue
+			}
+			if key != "type" && typ != "acme" {
 				return errors.New("unsupported provisioner policy")
 			}
 		}

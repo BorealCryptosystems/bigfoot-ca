@@ -81,6 +81,54 @@ func testMLDSAServiceAccount(t *testing.T, a *Authority, csr *x509.CertificateRe
 	if len(chain) != 2 || !bytes.Equal(chain[0].RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) || chain[0].CheckSignatureFrom(intermediate) != nil {
 		t.Fatal("invalid service account chain")
 	}
+	// An explicit selection must change the subject without changing the
+	// issuer, including when its own profile is excluded.
+	ecDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: csr.Subject, DNSNames: csr.DNSNames}, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecCSR, err := x509.ParseCertificateRequest(ecDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued, err := a.SignWithContext(t.Context(), ecCSR, request, opts...); err == nil || len(issued) != 0 {
+		t.Fatal("default native profile unexpectedly widened")
+	}
+	activate := func(profile string) []provisioner.SignOption {
+		t.Helper()
+		next := &provisioner.K8sSA{
+			Type: p.Type, Name: p.Name, PubKeys: p.PubKeys,
+			SignaturePolicy: &provisioner.SignaturePolicy{AllowedProfiles: []string{profile}, AllowedOperations: []string{"issue"}},
+		}
+		if err := next.Init(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.provisioners.Update(next); err != nil {
+			t.Fatal(err)
+		}
+		fresh, err := next.AuthorizeSign(t.Context(), token(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fresh
+	}
+	allowed := activate("ECDSA")
+	issued, err := a.SignWithContext(t.Context(), ecCSR, request, allowed...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issued) != 2 || !bytes.Equal(issued[0].RawSubjectPublicKeyInfo, ecCSR.RawSubjectPublicKeyInfo) || !bytes.Equal(issued[1].Raw, intermediate.Raw) || issued[0].CheckSignatureFrom(intermediate) != nil {
+		t.Fatal("subject selection changed the issuer or key")
+	}
+	if issued, err := a.SignWithContext(t.Context(), csr, request, allowed...); err == nil || len(issued) != 0 {
+		t.Fatal("issuer profile was implicitly authorized")
+	}
+	restricted := activate("Ed25519")
+	for _, options := range [][]provisioner.SignOption{allowed, restricted} {
+		if issued, err := a.SignWithContext(t.Context(), ecCSR, request, options...); err == nil || len(issued) != 0 {
+			t.Fatal("stale or restricted authorization accepted")
+		}
+	}
 	clone := *p
 	opts[0] = &clone
 	if refused, err := a.SignWithContext(t.Context(), csr, request, opts...); err == nil || len(refused) != 0 {
