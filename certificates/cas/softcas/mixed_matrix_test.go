@@ -174,21 +174,8 @@ func mixedPathOptions() composite.ChainOptions {
 }
 
 func TestSoftCASMixedSignatureMatrix(t *testing.T) {
-	single := []string{"RSA-3072", "ECDSA-P256", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
-	for _, p := range slhdsa.Profiles() {
-		single = append(single, p.String())
-	}
-	var pairs []string
-	for _, p := range composite.Profiles() {
-		if p.Available() {
-			name, err := p.Name()
-			requireMixed(t, err)
-			pairs = append(pairs, name)
-		}
-	}
-	if len(single) != 30 || len(pairs) == 0 {
-		t.Fatal("incomplete profile inventory")
-	}
+	inv := softwareIssuers(t)
+	single, pairs := inv.singles, inv.pairs
 	t.Logf("selected %d single profiles, %d pairs, %d mixed cases", len(single), len(pairs), 2*len(pairs)*len(single))
 	requests := make(map[string]apiv1.X509Request)
 	for _, name := range append(single, pairs...) {

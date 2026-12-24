@@ -4,6 +4,7 @@
 package softcas
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/x509"
@@ -16,7 +17,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
@@ -29,18 +29,10 @@ func TestKEMIssuerMatrix(t *testing.T) {
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
-	subjects := []mlkem.Profile{mlkem.MLKEM512, mlkem.MLKEM768, mlkem.MLKEM1024}
-	for _, profile := range compositekem.Profiles() {
-		if profile.Available() {
-			subjects = append(subjects, mlkem.Profile(profile))
-		}
-	}
-	exercise := func(t *testing.T, opts apiv1.Options, der []byte) {
+	inv := softwareIssuers(t)
+	subjects := inv.kems
+	exerciseService := func(t *testing.T, svc *SoftCAS, der []byte) {
 		t.Helper()
-		svc, err := New(context.Background(), opts)
-		if err != nil {
-			t.Fatal(err)
-		}
 		ca, err := x509.ParseCertificate(der)
 		if err != nil {
 			t.Fatal(err)
@@ -69,6 +61,11 @@ func TestKEMIssuerMatrix(t *testing.T) {
 				if err != nil || actual.Profile() != p || len(result.CertificateChain) != 1 {
 					t.Fatal("invalid KEM result")
 				}
+				spki, err := mlkem.MarshalSPKI(pub)
+				requireMixed(t, err)
+				if !bytes.Equal(spki, leaf.RawSubjectPublicKeyInfo) || leaf.SerialNumber.Cmp(req.Template.SerialNumber) != 0 || leaf.IsCA || leaf.KeyUsage != x509.KeyUsageKeyEncipherment {
+					t.Fatal("unexpected KEM subject, serial or usage")
+				}
 				if err := composite.VerifyKEMChain([]*x509.Certificate{leaf, ca}, []*x509.Certificate{ca}, now); err != nil {
 					t.Fatal(err)
 				}
@@ -82,11 +79,21 @@ func TestKEMIssuerMatrix(t *testing.T) {
 			})
 		}
 	}
-	for _, p := range composite.Profiles() {
-		if !p.Available() {
-			continue
-		}
-		label, _ := p.Name()
+	for _, name := range inv.native {
+		t.Run(name, func(t *testing.T) {
+			service, der := mixedTestIssuer(t, name)
+			exerciseService(t, service, der)
+		})
+	}
+	exercise := func(t *testing.T, opts apiv1.Options, der []byte) {
+		t.Helper()
+		svc, err := New(context.Background(), opts)
+		requireMixed(t, err)
+		exerciseService(t, svc, der)
+	}
+	for _, label := range inv.pairs {
+		p, err := composite.ProfileFromName(label)
+		requireMixed(t, err)
 		t.Run(label, func(t *testing.T) {
 			password := make([]byte, 32)
 			if _, err := rand.Read(password); err != nil {
