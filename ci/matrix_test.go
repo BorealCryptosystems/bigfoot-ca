@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -148,6 +149,9 @@ func TestCheckSelection(t *testing.T) {
 	}{
 		{"empty", "", false},
 		{"parent only", parent, false},
+		{"duplicate", leaf + "\n" + leaf, false},
+		{"unselected", leaf + "\n" + `{"Action":"pass","Test":"issuer/subject/other"}`, false},
+		{"package failed", leaf + "\n" + `{"Action":"fail"}`, false},
 		{"leaf", leaf + "\n" + parent, true},
 		{"skipped", `{"Test":"order/key","Action":"skip"}`, false},
 		{"output only", `{"Test":"order/key","Action":"output","Output":"PASS"}`, false},
@@ -186,5 +190,63 @@ func TestBrainpoolSelection(t *testing.T) {
 	}
 	if checkBrainpoolCoverage(full, true) == nil || checkBrainpoolCoverage(portable, false) == nil {
 		t.Fatal("incorrect backend accepted")
+	}
+}
+
+func TestIssuanceSelectionPartition(t *testing.T) {
+	seen := make(map[string]bool)
+	logs := make(map[string]bool)
+	var signed, kem, binary, eku, handshakes int
+	for _, group := range issuanceSelections() {
+		if logs[group.name] || len(group.expected) == 0 {
+			t.Fatalf("duplicate or empty group %q", group.name)
+		}
+		logs[group.name] = true
+		var selectors []*regexp.Regexp
+		for part := range strings.SplitSeq(group.pattern, "/") {
+			selectors = append(selectors, regexp.MustCompile(part))
+		}
+		for _, name := range group.expected {
+			path := strings.Split(name, "/")
+			if seen[name] || len(path) != len(selectors)+1 {
+				t.Fatalf("duplicate or invalid leaf %s", name)
+			}
+			seen[name] = true
+			for i, selector := range selectors {
+				if !selector.MatchString(path[i]) {
+					t.Fatalf("filter %s misses %s", group.pattern, name)
+				}
+			}
+			switch path[0] {
+			case "TestSoftCASMixedSignatureMatrix", "TestSoftCASSignatureSquares":
+				signed++
+			case "TestKEMIssuerMatrix":
+				kem++
+			case "TestACMEKEMSimpleIssuerBinary", "TestACMEKEMCompositeIssuerBinary":
+				binary++
+			case "TestExpectedEKUACME":
+				if strings.Contains(path[3], "MLKEM") {
+					handshakes++
+				} else {
+					eku++
+				}
+			default:
+				t.Fatalf("unclassified leaf %s", name)
+			}
+		}
+	}
+	if signed != 48*48 || kem != 48*15 || binary != 48*15 || eku != 6*3*7 || handshakes != 6*3*3 {
+		t.Fatalf("incomplete partition: signed=%d kem=%d binary=%d eku=%d tls=%d", signed, kem, binary, eku, handshakes)
+	}
+}
+
+func TestIncompletePackageEvidence(t *testing.T) {
+	const leaf = `{"Action":"pass","Test":"suite/issuer/leaf"}`
+	wanted := []string{"suite/issuer/leaf", packagePass}
+	if checkSelection(leaf, wanted, nil) == nil {
+		t.Fatal("interrupted package accepted")
+	}
+	if err := checkSelection(leaf+"\n"+`{"Action":"pass"}`, wanted, nil); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,14 +174,33 @@ func mixedPathOptions() composite.ChainOptions {
 	}
 }
 
+// The same immutable CSR may serve several issuers. Construct it only
+// when a selected leaf actually runs, including under a narrow -run filter.
+type matrixRequests struct {
+	mu     sync.Mutex
+	byName map[string]apiv1.X509Request
+}
+
+func (m *matrixRequests) subject(t *testing.T, name string) apiv1.X509Request {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.byName == nil {
+		m.byName = make(map[string]apiv1.X509Request)
+	}
+	if request, ok := m.byName[name]; ok {
+		return request
+	}
+	request := mixedTestSubject(t, name)
+	m.byName[name] = request
+	return request
+}
+
 func TestSoftCASMixedSignatureMatrix(t *testing.T) {
 	inv := softwareIssuers(t)
 	single, pairs := inv.singles, inv.pairs
 	t.Logf("selected %d single profiles, %d pairs, %d mixed cases", len(single), len(pairs), 2*len(pairs)*len(single))
-	requests := make(map[string]apiv1.X509Request)
-	for _, name := range append(single, pairs...) {
-		requests[name] = mixedTestSubject(t, name)
-	}
+	var requests matrixRequests
 	run := func(issuers, subjects []string) {
 		for _, issuer := range issuers {
 			t.Run(issuer, func(t *testing.T) {
@@ -192,7 +212,7 @@ func TestSoftCASMixedSignatureMatrix(t *testing.T) {
 				for i, name := range subjects {
 					t.Run(name, func(t *testing.T) {
 						req := &apiv1.CreateCompositeCertificateRequest{
-							Template: mixedTemplate(int64(2+i), false), CSR: requests[name],
+							Template: mixedTemplate(int64(2+i), false), CSR: requests.subject(t, name),
 							Lifetime: time.Hour, Limits: mixedTestLimits,
 						}
 						response, err := svc.CreateCompositeCertificate(req)

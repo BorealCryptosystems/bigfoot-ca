@@ -13,8 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 )
 
 var modules = []string{"crypto", "cli-utils", "certificates", "cli"}
@@ -369,6 +372,9 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 				continue
 			}
 			args = append(args, "-run", suite.pattern)
+		} else if i == 0 {
+			// These three matrices run in checked partitions below.
+			args = append(args, "-skip", engineTests)
 		} else if suite.module == "cli" {
 			args = append(args, "-skip", "^Test(ExpectedEKUACME|ACMEKEMSimpleIssuerBinary|ACMEKEMCompositeIssuerBinary)$")
 		}
@@ -378,7 +384,7 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 		}
 	}
 	if full {
-		return runIssuanceSelections(r, out, root, env, mods["cli"])
+		return runIssuanceSelections(r, out, root, env, mods)
 	}
 	return nil
 }
@@ -625,16 +631,25 @@ var kemSubjects = []string{
 	"id-MLKEM1024-ECDH-P521-SHA3-256",
 }
 
+const packagePass = "<package>"
+
 // checkSelection only accepts terminal test events. Parent passes, output
 // containing a test name or skipped leaves cannot satisfy coverage.
 func checkSelection(output string, expected []string, unavailable []string) error {
+	if len(expected) == 0 {
+		return errors.New("empty test selection")
+	}
 	missing := make(map[string]bool, len(expected)+len(unavailable))
 	for _, name := range expected {
+		if name == "" || missing[name] {
+			return fmt.Errorf("invalid or duplicate test selection %q", name)
+		}
 		missing[name] = true
 	}
 	for _, name := range unavailable {
 		missing["portable build: "+name+" unavailable"] = true
 	}
+	seen := make(map[string]bool)
 	for line := range strings.SplitSeq(output, "\n") {
 		if line == "" {
 			continue
@@ -645,6 +660,16 @@ func checkSelection(output string, expected []string, unavailable []string) erro
 		}
 		switch event.Action {
 		case "pass":
+			if event.Test == "" {
+				event.Test = packagePass
+			}
+			if !missing[event.Test] && strings.Count(event.Test, "/") >= 2 {
+				return fmt.Errorf("duplicate or unselected result %q", event.Test)
+			}
+			if seen[event.Test] {
+				return fmt.Errorf("duplicate terminal result for %q", event.Test)
+			}
+			seen[event.Test] = true
 			delete(missing, event.Test)
 		case "skip", "fail":
 			return fmt.Errorf("test %q did not pass", event.Test)
@@ -689,32 +714,9 @@ func checkBrainpoolCoverage(output string, portable bool) error {
 	return checkSelection(output, expected, nil)
 }
 
-// Keep supervision per issuer (and per usage for signed ACME), independent
-// of the cumulative runtime of SLH signing and repeated CLI invocations.
-func runIssuanceSelections(r *report, out, root string, env []string, modfile string) error {
-	runOne := func(pkg, selection string, leaves []string) error {
-		pattern := "^" + strings.ReplaceAll(selection, "/", "$/^") + "$"
-		args := withModfile(modfile, "test", "-count=1", "-json", "-mod=readonly", "-timeout=45m", "-run", pattern, pkg)
-		output, err := run(r, out, strings.ReplaceAll(selection, "/", "-"), filepath.Join(root, "cli"), env, "go", args...)
-		if err != nil {
-			return err
-		}
-		expected := make([]string, 0, len(leaves))
-		for _, leaf := range leaves {
-			expected = append(expected, selection+"/"+leaf)
-		}
-		return checkSelection(output, expected, nil)
-	}
-	signed := []string{"RSA", "ECDSA", "Ed25519", "ML-DSA-65", "SLH-DSA-SHA2-128f", "HashSLH-DSA-SHA2-128f", "id-MLDSA65-ECDSA-P256-SHA512"}
-	// These three subtests are TLS groups, separately from the seven subjects.
-	checks := append(signed, "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024")
-	for _, issuer := range []string{"Composite", "RSA-3072", "ECDSA-P256", "Ed25519", "ML-DSA-44", "SLH-DSA-SHA2-128f"} {
-		for _, usage := range []string{"client", "server", "both"} {
-			if err := runOne("./command/ca", "TestExpectedEKUACME/"+issuer+"/"+usage, checks); err != nil {
-				return err
-			}
-		}
-	}
+const engineTests = "^Test(SoftCASSignatureSquares|SoftCASMixedSignatureMatrix|KEMIssuerMatrix)$"
+
+func simpleIssuers() []string {
 	simple := []string{"RSA-3072", "ECDSA-P256", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
 	for _, mode := range []string{"SLH-DSA", "HashSLH-DSA"} {
 		for _, hash := range []string{"SHA2", "SHAKE"} {
@@ -723,15 +725,100 @@ func runIssuanceSelections(r *report, out, root string, env []string, modfile st
 			}
 		}
 	}
-	for _, issuer := range simple {
-		if err := runOne("./utils/cautils", "TestACMEKEMSimpleIssuerBinary/"+issuer, kemSubjects); err != nil {
-			return err
+	return simple
+}
+
+type issuanceSelection struct {
+	module, pkg, name, pattern string
+	expected                   []string
+}
+
+func issuanceSelections() []issuanceSelection {
+	simple := simpleIssuers()
+	issuers := slices.Concat(simple, compositeIssuers)
+	var selections []issuanceSelection
+	// Six profiles per family, with a separate budget for each group.
+	// A complete software run covers all ordered pairs, including KEM.
+	for group := range slices.Chunk(issuers, 6) {
+		var patterns, expected []string
+		for _, issuer := range group {
+			patterns = append(patterns, regexp.QuoteMeta(issuer))
+			for _, subject := range issuers {
+				suite := "TestSoftCASSignatureSquares"
+				if slices.Contains(simple, issuer) != slices.Contains(simple, subject) {
+					suite = "TestSoftCASMixedSignatureMatrix"
+				}
+				expected = append(expected, suite+"/"+issuer+"/"+subject)
+			}
+			for _, subject := range kemSubjects {
+				expected = append(expected, "TestKEMIssuerMatrix/"+issuer+"/"+subject)
+			}
 		}
+		selections = append(selections, issuanceSelection{
+			module: "certificates", pkg: "./cas/softcas",
+			name:     fmt.Sprintf("softcas-%02d", len(selections)),
+			pattern:  engineTests + "/^(" + strings.Join(patterns, "|") + ")$",
+			expected: expected,
+		})
+	}
+	add := func(pkg, path string, leaves []string) {
+		var expected []string
+		for _, leaf := range leaves {
+			expected = append(expected, path+"/"+leaf)
+		}
+		selections = append(selections, issuanceSelection{
+			module: "cli", pkg: pkg, name: strings.ReplaceAll(path, "/", "-"),
+			pattern:  "^" + strings.ReplaceAll(regexp.QuoteMeta(path), "/", "$/^") + "$",
+			expected: expected,
+		})
+	}
+	signed := []string{"RSA", "ECDSA", "Ed25519", "ML-DSA-65", "SLH-DSA-SHA2-128f", "HashSLH-DSA-SHA2-128f", "id-MLDSA65-ECDSA-P256-SHA512"}
+	checks := append(signed, "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024")
+	for _, issuer := range []string{"Composite", "RSA-3072", "ECDSA-P256", "Ed25519", "ML-DSA-44", "SLH-DSA-SHA2-128f"} {
+		for _, usage := range []string{"client", "server", "both"} {
+			add("./command/ca", "TestExpectedEKUACME/"+issuer+"/"+usage, checks)
+		}
+	}
+	for _, issuer := range simple {
+		add("./utils/cautils", "TestACMEKEMSimpleIssuerBinary/"+issuer, kemSubjects)
 	}
 	for _, issuer := range compositeIssuers {
-		if err := runOne("./utils/cautils", "TestACMEKEMCompositeIssuerBinary/"+issuer, kemSubjects); err != nil {
-			return err
-		}
+		add("./utils/cautils", "TestACMEKEMCompositeIssuerBinary/"+issuer, kemSubjects)
 	}
-	return nil
+	return selections
+}
+
+// Private reports keep concurrent output independent. Merge in catalogue
+// order, including failures, only once all selected commands have exited.
+func runIssuanceSelections(r *report, out, root string, env []string, mods map[string]string) error {
+	selections := issuanceSelections()
+	reports := make([]report, len(selections))
+	failures := make([]error, len(selections))
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for range min(4, runtime.GOMAXPROCS(0)) {
+		workers.Go(func() {
+			for i := range jobs {
+				s := selections[i]
+				args := withModfile(mods[s.module], "test", "-count=1", "-json", "-mod=readonly",
+					"-parallel=4", "-timeout=45m", "-run", s.pattern, s.pkg)
+				log, err := run(&reports[i], out, s.name, filepath.Join(root, s.module), env, "go", args...)
+				if err == nil {
+					err = checkSelection(log, append(s.expected, packagePass), nil)
+				}
+				if err != nil {
+					failures[i] = fmt.Errorf("%s: %w", s.name, err)
+				}
+			}
+		})
+	}
+	for i := range selections {
+		jobs <- i
+	}
+	close(jobs)
+	workers.Wait()
+	for _, local := range reports {
+		r.Commands = append(r.Commands, local.Commands...)
+	}
+	return errors.Join(failures...)
 }

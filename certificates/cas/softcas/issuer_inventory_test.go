@@ -132,10 +132,7 @@ func TestSoftwareIssuerInventory(t *testing.T) {
 func TestSoftCASSignatureSquares(t *testing.T) {
 	inv := softwareIssuers(t)
 	for _, names := range [][]string{inv.singles, inv.pairs} {
-		requests := make(map[string]apiv1.X509Request, len(names))
-		for _, name := range names {
-			requests[name] = mixedTestSubject(t, name)
-		}
+		var requests matrixRequests
 		for _, issuer := range names {
 			t.Run(issuer, func(t *testing.T) {
 				t.Parallel()
@@ -143,7 +140,7 @@ func TestSoftCASSignatureSquares(t *testing.T) {
 				svc.SLHDERLimits = mixedTestLimits
 				for i, subject := range names {
 					t.Run(subject, func(t *testing.T) {
-						req := requests[subject]
+						req := requests.subject(t, subject)
 						projection, err := req.SignatureProjection()
 						requireMixed(t, err)
 						template := mixedTemplate(int64(i+2), false)
