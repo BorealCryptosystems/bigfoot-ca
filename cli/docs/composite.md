@@ -21,7 +21,12 @@ A CSR must still prove possession of its own subject key.
 root and intermediate in standalone local mode. Supply the name, DNS,
 provisioner, password and distinct API and ACME listener addresses, plus
 the public HTTPS origin for ACME. See the [initialization example](../../docs/composite-signing-ca.md#create-a-software-ca).
-The two signing keys are stored as
+Omitting `--kms` selects the local file loader. Add `--kms=softkms` at
+initialization to generate managed software pairs instead. Choose two
+composite profiles if selecting the root independently. SoftKMS rejects
+root imports and separate key URIs. Keep its generated pair reference and
+manager selection together. See [storage modes and restrictions](../../docs/composite-signing-ca.md#choose-a-key-manager).
+In both software modes the root and intermediate keys are stored as
 one encrypted PKCS#8 file per CA identity. The service has a separate
 classical TLS identity in `certs/service_tls.crt`; the composite signing root
 is `certs/root_ca.crt`. Keep the password file under the operator's control.

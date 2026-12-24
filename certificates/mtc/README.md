@@ -350,8 +350,9 @@ processing order can be retried with the same account and order URL. The
 command does not create an account or initiate an order. The output path
 must not exist. `--representation landmark-relative` instead follows the
 same order's ACME alternate link and validates the relative form using the
-durable trust state and private mTLS distribution; see the CLI MTC guide
-for the required explicit options. There is no fallback to standalone.
+durable trust state and either private mTLS distribution or the pinned
+public distribution selected by `--public`. See the [CLI MTC guide](../../cli/docs/mtc.md)
+for the required options. There is no fallback to standalone.
 The default response bounds are 1 MiB for the encoded order, 256 KiB for the
 account key and trust policy, and a certificate bundle bound derived from the
 trust policy. `--max-order-bytes`, `--max-account-key-bytes`,
@@ -382,8 +383,10 @@ ACME directory origin before signed MTC requests are sent. This CLI path
 does not configure an MTC CA or enable a TLS MTC peer.
 
 `bigfoot certificate revoke-mtc` accepts an ACME directory URL, its existing
-account URL, the caller's account key file, and a standalone MTC certificate
-file. `--root` selects the ACME TLS root and `--trust-policy` supplies the
+account URL, the caller's account key file and the certificate file.
+Standalone is the default. Select `--representation landmark-relative`
+to authenticate a relative proof with a trusted subtree. `--root` selects
+the ACME TLS root and `--trust-policy` supplies the
 independent MTC validation policy. The CLI verifies the exact certificate
 and Merkle proof before reopening the account and submitting its DER to the
 ACME revocation endpoint. The issuer still checks account and provisioner
@@ -391,8 +394,10 @@ authorization. `--reason` optionally selects an RFC 5280 reason code; the
 default leaves this choice to the server. The policy, account key and
 certificate input limits are configurable using `--max-policy-bytes`,
 `--max-account-key-bytes` and `--max-input-bytes`; the last defaults to a
-bound derived from the trust policy. This command does not revoke a
-landmark-relative representation and does not create a new account.
+bound derived from the trust policy. The command uses the existing account.
+The two representations refer to the same issuance. Verify the revocation
+record and CRL publication separately. See the [revocation examples](../../cli/docs/mtc.md#revoke-an-mtc)
+for the private and public readers, trust inputs and separate TLS identities.
 
 The local MTC CA configuration is described in [LABORATORY_CA.md](LABORATORY_CA.md).
 

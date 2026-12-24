@@ -2,7 +2,12 @@
 
 This is the changelog for the Bigfoot CA repository as a product. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
 
-## 0.4.0 — independent issuer and subject profiles (under qualification)
+## 0.4.0 — independent issuer and subject profiles
+
+- Choose [explicit SoftKMS or local encrypted keys](docs/composite-signing-ca.md#choose-a-key-manager) for all 18 composite CA profiles on builds with the required algorithms.
+- Restore [inherited renewal policy](docs/signature-subjects.md#renewal-overrides) with `--reset-disable-renewal`. A provisioner update without either renewal flag keeps its stored setting.
+- Verify and [revoke standalone or landmark-relative MTCs](cli/docs/mtc.md#revoke-an-mtc) with separate ACME and distribution credentials.
+- Allow [300 seconds for slow signing operations](certificates/HTTPS_CLIENT_AUTH.md#request-and-signature-deadlines) by default. Reconcile an interrupted mutation before taking further action.
 
 - Set [per-provisioner policies](docs/signature-subjects.md) and validate local settings with `bigfoot-ca config check`. Select root and intermediate profiles independently on the supported standalone paths.
 - Use [distinct TLS service credentials](docs/service-identities.md) for discovery, issuance, administration and ACME. A supplied renewal proof now selects its holder independently of the transport credential. A malformed proof fails closed.

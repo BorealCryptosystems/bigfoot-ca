@@ -75,6 +75,42 @@ tracked separately in `crypto/mtctls/PROVENANCE.tsv` and its Go tests. Retain
 existing upstream notices exactly and document deviations before claiming
 compatibility or qualification.
 
+## Check the operation inventory
+
+Run from an isolated, clean checkout of the exact revision under test.
+Keep the evidence directory outside that checkout. Pin the Git tree
+before starting Go. For example, in Bash with Python 3 and Go installed
+
+```bash
+set -euo pipefail
+export BIGFOOT_QUALIFICATION_TREE="$(git rev-parse 'HEAD^{tree}')"
+: "${EVIDENCE_DIR:?select a private existing directory}"
+GO111MODULE=off GOWORK=off go test -count=1 -json -run '^TestHTTPBindings$' ./ci/e2e |
+  python3 -B ci/qualification.py collect >"$EVIDENCE_DIR/inventory.json"
+python3 -B ci/qualification.py plan "$EVIDENCE_DIR/inventory.json" >"$EVIDENCE_DIR/targets.json"
+GO111MODULE=off GOWORK=off go test -count=1 -v -run '^TestFunctionalInventory' ./ci/e2e
+```
+
+Run each package and scenario in the plan with its real prerequisites.
+Capture each distinct `go test -count=1 -json` stream with `collect` in a
+separate file. Include the PostgreSQL and MySQL integration runs for the
+SQL scenarios. The databases are optional for ordinary local operation.
+Pass the inventory first to `python3 -B ci/qualification.py verify` followed
+by the collected files. Keep the plan, inventory and terminal results.
+A failed, skipped, interrupted or missing required case prevents a pass.
+The checked-in [child plan](ci/qualification_children.json) names required
+subtests even when a parent returns early. Review any change to this plan
+against the intended behavior before the run.
+
+The collector checks the pinned tree when reading the stream and again
+before returning. It cannot establish how a previously captured stream
+was produced or detect a temporary substitution during execution. Keep
+the runner, checkout, binaries and evidence under exclusive control.
+The inverse inventory compares names and receivers within each package
+against [reviewed groups](ci/e2e/testdata/function-groups.txt). Review and
+classify changed declarations before updating a group digest. Changes
+inside an existing function still require code review and behavioral tests.
+
 ## Submit a change
 
 Keep changes scoped to one complete behavior. Update the relevant tests and

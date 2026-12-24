@@ -15,7 +15,7 @@ Bigfoot subtree.
 
 ## Project status and maturity
 
-This tree targets Bigfoot CA 0.4.0 on Linux amd64. The changes here are under qualification. Check the signed release record before deploying a build. This version establishes a new storage and client compatibility baseline. Start with a [fresh authority](INSTALL.md#storage-and-client-compatibility).
+Bigfoot CA 0.4.0 supports Linux amd64. Check the signed release record before deploying a build. This version establishes a new storage and client compatibility baseline. Start with a [fresh authority](INSTALL.md#storage-and-client-compatibility).
 
 Maturity is assessed individually for each capability. Published standards, emerging specifications and project-specific protocol extensions are explicitly distinguished. A published standard does not, by itself, establish the production readiness of its implementation. Similarly, inherited functionality remains subject to regression testing in Bigfoot CA.
 

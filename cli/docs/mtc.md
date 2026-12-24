@@ -77,18 +77,18 @@ An existing certificate whose capability covers a different serial range
 must be replaced with one signed by the configured root before enabling
 this configuration; the command does not rewrite or reissue certificates.
 
-`bigfoot certificate verify-mtc` verifies a standalone Merkle Tree Certificate
-using the independent validator in the certificates module. It never falls
-back to the ordinary X.509 path verifier. This command verifies standalone
-MTCs; issuance, landmark-relative retrieval and TLS integration have their
-own workflows and trust requirements.
+## Verify an MTC offline
+
+`bigfoot certificate verify-mtc` verifies either representation without
+network access. It never falls back to ordinary X.509 path verification.
+Standalone is the default. Omit both trust-state paths in this mode.
 
 ```sh
 bigfoot certificate verify-mtc certificate.pem \
   --trust-policy mtc-trust.json
 ```
 
-The trust policy is the versioned JSON accepted by
+The standalone trust policy is the versioned JSON accepted by
 `mtc/transport.DecodeTrustPolicy`. It must specify the exact CA and mirror
 identities and public keys, log number, revocation policy, resource bounds,
 and either a pinned CA key or a complete PKIX trust path. This file is an
@@ -143,6 +143,25 @@ maximum policy read in bytes. This command prepares durable trust state; the
 CLI path that retrieves landmark-relative certificates requires its own
 explicit options; bootstrap alone does not activate it.
 
+For offline relative verification, obtain an independently authenticated
+generic v1 policy containing the trusted landmark subtrees. Pin it once
+with `bootstrap-mtc-trust --local-landmarks` using its authenticated version
+and digest and two new, independently protected paths. Verify with the
+same policy bytes and those existing paths. No checkpoint is downloaded.
+
+```sh
+bigfoot certificate verify-mtc relative.pem --representation landmark-relative \
+  --trust-policy local-landmarks.json --trust-state-config "${LOCAL_STATE:?}" \
+  --trust-state-anchor "${LOCAL_ANCHOR:?}"
+```
+
+For public distribution, bootstrap a separate version-2 policy without an
+embedded CRL using `bootstrap-mtc-trust --public`. The public and
+`--local-landmarks` bootstrap modes are mutually exclusive. A policy
+received in a certificate download cannot replace the operator's pins.
+
+## Retrieve an MTC
+
 `bigfoot certificate retrieve-mtc` uses standalone by default. To retrieve
 the landmark-relative alternative from the same ACME order, select
 `--representation landmark-relative` and supply the two existing trust-state
@@ -182,8 +201,73 @@ multiple alternatives refuse selection. It compares the serial and exact TBS,
 then verifies the relative proof and the advertised landmark properties against
 an authenticated subtree. A `202` response, missing link, mismatched
 properties, inaccessible distributor or failed trust check leaves no output
-file. The distributor requires mTLS. The client key is read from the
+file. The private distributor requires mTLS. The client key is read from the
 operator's file and used in memory; the CLI creates no persistent copy.
+
+For public retrieval, use the reader settings below with `--public`.
+The ACME directory and account still identify the original order.
+
+## Revoke an MTC
+
+Choose one command for the certificate being revoked. Both representations
+identify the same issuance. An existing authorized ACME account must sign
+the revocation. The CLI validates the certificate and Merkle proof before
+opening the account. It does not register a new account.
+
+For a private standalone certificate, the policy contains the proof
+verification inputs. Use no distribution or trust-state options.
+
+```sh
+bigfoot certificate revoke-mtc "${DIRECTORY_URL:?}" "${ACCOUNT_URL:?}" \
+  "${ACCOUNT_KEY_FILE:?}" standalone.pem --root "${ACME_TLS_ROOT:?}" \
+  --trust-policy "${POLICY_FILE:?}"
+```
+
+For a private landmark-relative certificate, the reader must obtain an
+authenticated subtree. Use the existing state and bounds for the same
+distribution as retrieval. This example also authenticates to the ACME
+service with a distinct TLS identity.
+
+```sh
+bigfoot certificate revoke-mtc "${DIRECTORY_URL:?}" "${ACCOUNT_URL:?}" \
+  "${ACCOUNT_KEY_FILE:?}" relative.pem --root "${ACME_TLS_ROOT:?}" \
+  --client-cert "${SERVICE_CERT:?}" --client-key "${SERVICE_KEY:?}" \
+  --trust-policy "${POLICY_FILE:?}" --representation landmark-relative \
+  --trust-state-config "${CONFIG_STATE_FILE:?}" \
+  --trust-state-anchor "${ANCHOR_STATE_FILE:?}" \
+  --distribution-url "${DISTRIBUTION_ORIGIN:?}" \
+  --distribution-root "${DISTRIBUTION_TLS_ROOT:?}" \
+  --distribution-client-cert "${MTLS_CLIENT_CERT:?}" \
+  --distribution-client-key "${MTLS_CLIENT_KEY_FILE:?}" \
+  --distribution-timeout "${DISTRIBUTION_TIMEOUT:?}" \
+  --max-checkpoint-age "${MAX_CHECKPOINT_AGE:?}" \
+  --max-future-skew "${MAX_FUTURE_SKEW:?}" \
+  --max-checkpoint-bytes "${MAX_CHECKPOINT_BYTES:?}" \
+  --max-landmark-bytes "${MAX_LANDMARK_BYTES:?}" \
+  --max-active-landmarks "${MAX_ACTIVE_LANDMARKS:?}" \
+  --max-tile-requests "${MAX_TILE_REQUESTS:?}"
+```
+
+For either representation with public distribution, add `--public`,
+use the pinned public policy and both public trust-state paths, and set
+the same timeout, age, skew, byte, landmark and tile limits. Remove
+`--distribution-url`, `--distribution-root` and both
+`--distribution-client-*` flags. The policy selects the public source.
+Only public readers accept `--max-entry-bundle-bytes`. The public
+standalone reader checks current trust. The relative reader also verifies
+the subtree. An incompatible option is rejected even if its value is empty.
+
+`--root` authenticates the ACME service. If that listener requires mTLS,
+supply `--client-cert` and `--client-key` for either command. Use
+`--client-key-password-file` for an encrypted service key and
+`--password-file` for an encrypted ACME account key. Neither credential
+replaces the private distributor's own mTLS pair. Omit `--reason` to use
+server policy or supply a supported RFC 5280 reason code. A successful
+response does not establish that a new CRL is available. After response
+loss, check the revocation record and published CRL separately. Absence
+from a CRL alone cannot establish that the request failed.
+
+## Renew or rekey an MTC
 
 `bigfoot certificate issue-mtc` can submit an experimental old-key proof
 for `renew` or `rekey` after the normal ACME authorization of a new order.
@@ -212,9 +296,9 @@ an unexpected identifier in an order response.
 
 The previous representation defaults to `standalone`. For
 `--representation landmark-relative`, supply the same trust-state,
-distribution mTLS and explicit checkpoint bounds used by
-`retrieve-mtc`; the CLI validates the authenticated subtree before
-signing. The `--max-proof-bytes` and `--max-proof-header-bytes` flags are
+private distribution mTLS credentials and explicit checkpoint bounds
+used by private `retrieve-mtc`. The CLI validates the authenticated
+subtree before signing. `issue-mtc` does not accept `--public`. The `--max-proof-bytes` and `--max-proof-header-bytes` flags are
 byte maxima for the encoded old-key JWS, initially 64 KiB and 16 KiB;
 the CA's configured maxima can be lower. The old signing key is read into
 memory and is not copied to a new persistent file. A valid prior

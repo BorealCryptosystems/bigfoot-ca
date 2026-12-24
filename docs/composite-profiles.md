@@ -81,6 +81,14 @@ private key or of a single component is refused.
 
 ## Provisioner configuration
 
+For local files and explicit `--kms=softkms`, the software backend supports
+the same 18 profiles when OpenSSL 3 is available. The two Brainpool
+profiles are unavailable on a portable build without that backend.
+PKCS #11 has a separate profile and mechanism selection. Check the
+[key manager configuration](composite-signing-ca.md#choose-a-key-manager)
+before creating keys. For a provisioner, [renewal overrides](signature-subjects.md#renewal-overrides)
+and subject profile selection are separate controls.
+
 For issuer credentials, startup verification, and the ACME authorization
 path, see [Composite signing CA](composite-signing-ca.md).
 

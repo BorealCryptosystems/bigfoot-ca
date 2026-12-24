@@ -33,7 +33,7 @@ bigfoot ca init --deployment-type standalone --name "Example CA" \
 
 The profile becomes `authority.x509Profile` in `config/ca.json` and selects
 the intermediate's key. A newly generated root defaults to this profile.
-For a standalone software CA, select `--root-x509-profile` independently.
+For a standalone CA using local files, select `--root-x509-profile` independently.
 For example, add `--root-x509-profile classic` above for a classical root,
 or use `--root-x509-profile id-MLDSA44-Ed25519-SHA512 --x509-profile ML-DSA-65`
 for a composite root and ML-DSA intermediate. Each role can use a supported
@@ -53,12 +53,52 @@ For the first start with a new, empty local database, follow the
 [local authority storage guide](local-authority-store.md) and use
 `--initialize-local-store` once. Never use it to replace a missing store.
 
+## Choose a key manager
+
+Select the storage mode when initializing the authority. A change of
+manager is an operator-controlled key operation. Editing the reference in
+`ca.json` does not convert an existing key.
+
+| Mode | Selection | Issuer profiles |
+|---|---|---|
+| Local file | Omit `--kms` and use a file path in `key` | All 18 composite profiles with the required software backend |
+| Managed software pair | Add `--kms=softkms` to the initialization example above | All 18 with OpenSSL 3, 16 on the portable build without Brainpool |
+| PKCS #11 | Use `--kms=pkcs11` and the provider and component URIs | Only the supported subset below, subject to the token and mechanisms |
+
+For SoftKMS, start in an empty directory. Use a composite
+`--x509-profile`. An independent `--root-x509-profile` must also be
+composite. The manager generates the two components of each CA key
+together and stores one encrypted PKCS#8 object per pair. Do not pass
+imported root keys, provider URIs or individual component references.
+Keep the generated `kms` and `key` settings together. For example, a
+Linux configuration can contain these top-level fields
+
+```json
+{
+  "kms": {"type": "softkms"},
+  "key": "softkms:composite=%2Fvar%2Flib%2Fbigfoot-ca%2Fsecrets%2Fintermediate_ca_key"
+}
+```
+
+The value following `composite=` is the canonical absolute path encoded
+with Go's `url.QueryEscape`. Use the generated reference for your own
+directory. A plain filesystem path, a missing manager type, extra manager
+options or a mismatched pair fails validation or startup. There is no
+fallback to the local loader. A password or key error does not disclose
+which part failed. At startup the CA rejects a SoftKMS proof
+that takes 300 seconds or longer. This check cannot preempt a synchronous
+cryptographic operation.
+
 Each local CA key is one encrypted PKCS#8 object. Do not keep an additional
 working copy or use an individual component for any other operation. With
 PKCS #11, both signers must be on the same configured KMS instance. The
 current PKCS #11 initialization path accepts only profiles with OIDs ending
 in .39, .45 or .49. Check the provider's support separately. Mixing a local
 key with a KMS key or using two KMS instances is unsupported.
+Keep both roles on the same instance. Never export a component for
+individual use, rotate one component independently or retain an extra
+persistent copy of the private pair. SoftKMS runs in software and needs
+no hardware token. Protect the files, password source and process memory.
 
 At startup the service checks the issuer's public key against the configured
 certificate and verifies both signatures on a fresh challenge. A mismatch

@@ -154,6 +154,24 @@ bigfoot ca acme order retrieve 127.0.0.1 recovered.pem leaf.key "${account[@]}" 
 bigfoot ca acme renewal-info --json "${acme[@]}" recovered.pem
 ```
 
+The example above recovers an initial order. Omit `--previous-certificate`
+for that case. For a signed replacement order, use its saved reference,
+the subject key for that order and the previous leaf followed by its
+issuer chain. In this example the replacement also uses an OKP key and
+the same IP address.
+
+```bash
+bigfoot ca acme order retrieve 127.0.0.1 replacement.pem replacement.key "${account[@]}" \
+  --order-file=replacement.order --previous-certificate=previous-chain.pem \
+  --ca-root="$issuerRoot" --kty=OKP --password-file=replacement.pass --order-json
+```
+
+The CLI verifies the previous chain, the exact ACME `replaces` identifier
+and a shared DNS or IP identifier. The recovered leaf must differ from
+its predecessor. A missing predecessor on a replacement, or a predecessor
+supplied on an initial order, stops recovery. Keep both references and the
+existing certificates intact if verification fails.
+
 For a supplied signed CSR, use that original CSR in place of the subject key
 during recovery. Use the [KEM procedure](../cli/docs/ml-kem.md) for an
 encrypted KEM key. The retrieval command authenticates reads, checks the

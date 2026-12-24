@@ -93,16 +93,51 @@ for example `"allowedOperations":{"values":["issue"]}` inside
 `signaturePolicy`. A stale revision or omission of an existing restriction
 on replacement is a conflict. Read the current configuration before retrying.
 
+## Renewal overrides
+
+A provisioner inherits the authority's `disableRenewal` setting when the
+claim is absent. An explicit `true` disables renewal. An explicit `false`
+clears that prohibition for the provisioner, subject to the remaining
+operation, proof and authorization checks. To restore inheritance on a
+local provisioner named `proof`, run
+
+```sh
+bigfoot ca provisioner update --ca-config ca.json --reset-disable-renewal proof
+bigfoot ca provisioner list --ca-config ca.json
+```
+
+Reload the validated file after a local edit. For an administered CA, use
+the same update flag with your administrator credentials and omit
+`--ca-config`. Omitting both flags preserves the current override.
+`--disable-renewal=true` and `--disable-renewal=false` set explicit values.
+Do not combine either with `--reset-disable-renewal` or pass
+`--reset-disable-renewal=false`. Reset removes only this claim. An inherited
+setting that conflicts with an explicit renewal or rekey policy causes
+the entire update to fail without changing the stored configuration.
+
+For an administrative API or SDK replacement, read the current provisioner
+and preserve its revision and unrelated claims. Omit `claims.disableRenewal`
+to inherit, or send the explicit boolean. In Go, use a nil
+`Claims.DisableRenewal` pointer for inheritance. Check the stored value
+and effective policy after the update.
+
 ## Provisioner and recovery boundaries
 
 | Provisioner | Authorization and limits |
 |---|---|
 | JWK | Signed request for issuance, holder proof for renewal and rekey, explicit revocation authorization. The operations list restricts these grants. |
 | ACME | Signed CSR order or explicitly enabled KEM PoP. A replacement order also consumes `issue`. Use the ACME revocation endpoint with its required proof. |
-| OIDC, Kubernetes service accounts, AWS, Azure, GCP, Nebula and X5C | Native CSR issuance with a verified adapter credential. A native ML-DSA issuer requires a matching ML-DSA subject. These adapters do not consume a JWK or ACME `signaturePolicy`. |
+| OIDC, Kubernetes service accounts, AWS, Azure, GCP, Nebula and X5C | Native CSR issuance with a verified adapter credential. With an ML-DSA issuer and no explicit policy, the subject defaults to that issuer's ML-DSA profile. An explicit `signaturePolicy` replaces this default. |
 | X5C with SLH-DSA | A dedicated verified X5C proof and the active provisioner are required. |
 | SCEP | Uses a separate CMS response. The post-quantum X.509 request path cannot supply that response. |
 | SSHPOP | SSH possession cannot authorize an X.509 request. |
+
+For example, a native adapter using an ML-DSA-44 issuer can explicitly
+allow ECDSA subjects alone. The issuer still signs with ML-DSA-44.
+To admit ML-DSA-44 subjects as well, list both profiles. This selection
+does not add proof mechanisms. Native adapters cannot accept composite
+subject proofs, and a native SLH-DSA subject requires the dedicated X5C
+path. A profile list cannot supply a missing SCEP response mechanism.
 
 The active instance and its authenticated properties matter. A matching
 name or key type alone cannot authorize a request. A service account

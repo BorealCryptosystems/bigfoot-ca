@@ -171,11 +171,13 @@ explicit ML-DSA profile, the server loads an issuer signer only when it
 matches the intermediate certificate,
 checks CSR proof of possession and the exact parameter set before issuance,
 and can present a matching ML-DSA TLS identity. JWK and ACME use the
-[effective provisioner policy](docs/signature-subjects.md). Its default
-under an ML-DSA issuer selects the corresponding subject parameter set.
-An explicit list replaces that default. The native OIDC, Kubernetes service
-account, AWS, Azure, GCP, Nebula and X5C paths require their own verified
-credentials and a matching ML-DSA subject under an ML-DSA issuer.
+[effective provisioner policy](docs/signature-subjects.md). Under an
+ML-DSA issuer the default allows the matching ML-DSA subject profile.
+JWK also has a dedicated SLH-DSA proof path. Native OIDC, Kubernetes
+service account, AWS, Azure, GCP, Nebula and X5C adapters require their
+own verified credentials. For these adapters a matching ML-DSA subject is
+the default under an ML-DSA issuer. An explicit subject list replaces
+the default and cannot enable an unsupported proof or response format.
 An unregistered JWK supplied directly by a caller does not grant access.
 
 Renewal retains the subject key. Rekey requires a distinct replacement key
@@ -190,8 +192,11 @@ publication succeeded.
 Go 1.27.5 is the minimum supported toolchain. Other KMS and CAS
 providers are not qualified here for ML-DSA issuance. All 18 RFC 10073
 profiles are defined for composite X.509 signing. The two Brainpool
-profiles require OpenSSL 3. Use one encrypted composite PKCS#8 file or
-two signers from the same supported KMS instance. Both signatures must
+profiles require OpenSSL 3. Both the local loader and explicit
+[SoftKMS](docs/composite-signing-ca.md#choose-a-key-manager) support all
+18 profiles with that backend. Each software pair uses one encrypted
+composite PKCS#8 file. In managed mode both roles must belong to the same
+KMS instance. Check PKCS #11 profiles and mechanisms separately. Both signatures must
 verify against the configured issuer certificate at startup. The loader
 checks the issuer and root validity periods and CA path length. HTTPS uses a
 separate classical certificate, encrypted key and trust root. The existing

@@ -150,6 +150,36 @@ When Badger is the storage driver, an already running value-log compaction
 can delay that coordinated stop and the return of a listener error. See the
 [Badger storage shutdown limitation](BADGER_STORAGE.md).
 
+## Request and signature deadlines
+
+The built-in CA, administrative and standard ACME clients allow 300 seconds
+per HTTP request by default, including connection setup and response body
+reads. The default transport also allows up to 300 seconds for TLS
+negotiation. Fingerprint bootstrap now uses this overall request budget,
+including the handshake, whose former limit was 10 seconds. Use
+`ca.WithTimeout` to set a shorter client limit. An earlier caller context
+deadline takes precedence for operations that accept one. The generic
+ACME client uses its configured timeout. A workflow can set its own limits.
+
+On the ordinary CA and ACME HTTPS listeners the 300-second write deadline
+starts after HTTP headers have been read. The managed TLS listener allows
+the signature exchange up to 300 seconds after ClientHello. HTTP header,
+body and idle limits remain 15 seconds. An injected TLS configuration
+uses the standard server handshake policy. An auxiliary HTTP listener
+serving SCEP allows 300 seconds for writes. An HTTP listener serving only
+CRLs and the metrics listener keep 15-second write limits. Dedicated MTC
+services retain their own limits. These deadlines do not impose a global
+connection quota. Size the deployment and upstream connection limits for
+concurrent slow handshakes and signing work.
+
+The client can time out before the server finishes signing. A timeout
+does not establish whether a certificate was issued or revoked. Do not
+automatically repeat a mutation. Read the original [RA operation](../docs/RA_OPERATIONS.md)
+or [ACME order](../docs/service-identities.md#acme-orders-and-interruption).
+For an ordinary `/sign` without a recoverable receipt, preserve the request
+reference and investigate the issuance record with the CA operator.
+A token replay error cannot recover the certificate.
+
 ## Independent TLS 1.3 settings
 
 The managed API and ACME listeners share one policy. The following fragment
