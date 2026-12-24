@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pkg/errors"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -23,7 +24,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 	"github.com/smallstep/linkedca"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	adminAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
@@ -172,14 +172,27 @@ func (c *AdminClient) retryOnError(r *http.Response) bool {
 
 // IsEnabled checks if the admin API is enabled.
 func (c *AdminClient) IsEnabled() error {
+	return c.IsEnabledWithContext(context.Background())
+}
+
+// IsEnabledWithContext performs IsEnabled with cancellation throughout the request.
+func (c *AdminClient) IsEnabledWithContext(ctx context.Context) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "admins")})
-	resp, err := c.client.Get(u.String())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := c.client.Do(req)
 	if err != nil {
 		return clientError(err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < http.StatusBadRequest {
+	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 		return nil
 	}
 	switch resp.StatusCode {
@@ -200,10 +213,7 @@ func (c *AdminClient) GetAdmin(id string) (*linkedca.Admin, error) {
 // GetAdminWithContext returns the exact administrator selected by id.
 // Cancellation also applies to authentication retries.
 func (c *AdminClient) GetAdminWithContext(ctx context.Context, id string) (*linkedca.Admin, error) {
-	if ctx == nil {
-		return nil, errors.New("missing administrator request context")
-	}
-	if err := ctx.Err(); err != nil {
+	if err := adminRequestContext(ctx); err != nil {
 		return nil, err
 	}
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\%") || url.PathEscape(id) != id {
@@ -229,8 +239,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -303,6 +313,15 @@ func WithAdminLimit(limit int) AdminOption {
 
 // GetAdminsPaginate returns a page from the GET /admin/admins request to the CA.
 func (c *AdminClient) GetAdminsPaginate(opts ...AdminOption) (*adminAPI.GetAdminsResponse, error) {
+	return c.GetAdminsPaginateWithContext(context.Background(), opts...)
+}
+
+// GetAdminsPaginateWithContext performs GetAdminsPaginate with cancellation throughout the request.
+func (c *AdminClient) GetAdminsPaginateWithContext(ctx context.Context, opts ...AdminOption) (*adminAPI.GetAdminsResponse, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+
 	var retried bool
 	o := new(adminOptions)
 	if err := o.apply(opts); err != nil {
@@ -318,7 +337,7 @@ retry:
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("GET", u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), http.NoBody)
 	if err != nil {
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
@@ -327,8 +346,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -344,8 +363,17 @@ retry:
 // GetAdmins follows GET /admin/admins from the initial cursor until all
 // administrators have been read or a positive total limit is reached.
 func (c *AdminClient) GetAdmins(opts ...AdminOption) ([]*linkedca.Admin, error) {
+	return c.GetAdminsWithContext(context.Background(), opts...)
+}
+
+// GetAdminsWithContext performs GetAdmins with cancellation throughout the request.
+func (c *AdminClient) GetAdminsWithContext(ctx context.Context, opts ...AdminOption) ([]*linkedca.Admin, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+
 	return collectAdminPages(opts, func(cursor string, limit int) ([]*linkedca.Admin, string, error) {
-		page, err := c.GetAdminsPaginate(WithAdminCursor(cursor), WithAdminLimit(limit))
+		page, err := c.GetAdminsPaginateWithContext(ctx, WithAdminCursor(cursor), WithAdminLimit(limit))
 		if err != nil {
 			return nil, "", err
 		}
@@ -355,6 +383,18 @@ func (c *AdminClient) GetAdmins(opts ...AdminOption) ([]*linkedca.Admin, error) 
 
 // CreateAdmin performs the POST /admin/admins request to the CA.
 func (c *AdminClient) CreateAdmin(createAdminRequest *adminAPI.CreateAdminRequest) (*linkedca.Admin, error) {
+	return c.CreateAdminWithContext(context.Background(), createAdminRequest)
+}
+
+// CreateAdminWithContext performs CreateAdmin with cancellation throughout the request.
+func (c *AdminClient) CreateAdminWithContext(ctx context.Context, createAdminRequest *adminAPI.CreateAdminRequest) (*linkedca.Admin, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if createAdminRequest == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := json.Marshal(createAdminRequest)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -364,7 +404,7 @@ func (c *AdminClient) CreateAdmin(createAdminRequest *adminAPI.CreateAdminReques
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("POST", u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
@@ -373,24 +413,39 @@ func (c *AdminClient) CreateAdmin(createAdminRequest *adminAPI.CreateAdminReques
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var adm = new(linkedca.Admin)
 	if err := readProtoJSON(resp.Body, adm); err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", u)
 	}
+	if adm.Id == "" || adm.Subject != createAdminRequest.Subject || adm.Type != createAdminRequest.Type {
+		return nil, errors.New("unexpected administrator response")
+	}
 	return adm, nil
 }
 
 // RemoveAdmin performs the DELETE /admin/admins/{id} request to the CA.
 func (c *AdminClient) RemoveAdmin(id string) error {
+	return c.RemoveAdminWithContext(context.Background(), id)
+}
+
+// RemoveAdminWithContext performs RemoveAdmin with cancellation throughout the request.
+func (c *AdminClient) RemoveAdminWithContext(ctx context.Context, id string) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+	if !validAdminSegment(id) {
+		return errors.New("invalid administrator request parameters")
+	}
+
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "admins", id)})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("DELETE", u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "DELETE", u.String(), http.NoBody)
 	if err != nil {
 		return errors.Wrapf(err, "create DELETE %s request failed", u)
 	}
@@ -399,7 +454,7 @@ func (c *AdminClient) RemoveAdmin(id string) error {
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
@@ -407,6 +462,18 @@ func (c *AdminClient) RemoveAdmin(id string) error {
 
 // UpdateAdmin performs the PATCH /admin/admins/{id} request to the CA.
 func (c *AdminClient) UpdateAdmin(id string, uar *adminAPI.UpdateAdminRequest) (*linkedca.Admin, error) {
+	return c.UpdateAdminWithContext(context.Background(), id, uar)
+}
+
+// UpdateAdminWithContext performs UpdateAdmin with cancellation throughout the request.
+func (c *AdminClient) UpdateAdminWithContext(ctx context.Context, id string, uar *adminAPI.UpdateAdminRequest) (*linkedca.Admin, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(id) || uar == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := json.Marshal(uar)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -416,7 +483,7 @@ func (c *AdminClient) UpdateAdmin(id string, uar *adminAPI.UpdateAdminRequest) (
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("PATCH", u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "PATCH", u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.Wrapf(err, "create PATCH %s request failed", u)
 	}
@@ -425,18 +492,30 @@ func (c *AdminClient) UpdateAdmin(id string, uar *adminAPI.UpdateAdminRequest) (
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var adm = new(linkedca.Admin)
 	if err := readProtoJSON(resp.Body, adm); err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", u)
 	}
+	if adm.Id != id || adm.Type != uar.Type {
+		return nil, errors.New("unexpected administrator response")
+	}
 	return adm, nil
 }
 
 // GetProvisioner performs the GET /admin/provisioners/{name} request to the CA.
 func (c *AdminClient) GetProvisioner(opts ...ProvisionerOption) (*linkedca.Provisioner, error) {
+	return c.GetProvisionerWithContext(context.Background(), opts...)
+}
+
+// GetProvisionerWithContext performs GetProvisioner with cancellation throughout the request.
+func (c *AdminClient) GetProvisionerWithContext(ctx context.Context, opts ...ProvisionerOption) (*linkedca.Provisioner, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+
 	var retried bool
 	o := new(ProvisionerOptions)
 	if err := o.Apply(opts); err != nil {
@@ -450,6 +529,9 @@ func (c *AdminClient) GetProvisioner(opts ...ProvisionerOption) (*linkedca.Provi
 			RawQuery: o.rawQuery(),
 		})
 	case o.Name != "":
+		if !validAdminSegment(o.Name) {
+			return nil, errors.New("invalid provisioner name")
+		}
 		u = c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", o.Name)})
 	default:
 		return nil, errors.New("must set either name or id in method options")
@@ -460,7 +542,7 @@ retry:
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("GET", u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), http.NoBody)
 	if err != nil {
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
@@ -469,8 +551,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -480,11 +562,23 @@ retry:
 	if err := readProtoJSON(resp.Body, prov); err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", u)
 	}
+	if prov.Id == "" || o.ID != "" && prov.Id != o.ID || o.ID == "" && prov.Name != o.Name {
+		return nil, errors.New("unexpected provisioner response")
+	}
 	return prov, nil
 }
 
 // GetProvisionersPaginate performs the GET /admin/provisioners request to the CA.
 func (c *AdminClient) GetProvisionersPaginate(opts ...ProvisionerOption) (*adminAPI.GetProvisionersResponse, error) {
+	return c.GetProvisionersPaginateWithContext(context.Background(), opts...)
+}
+
+// GetProvisionersPaginateWithContext performs GetProvisionersPaginate with cancellation throughout the request.
+func (c *AdminClient) GetProvisionersPaginateWithContext(ctx context.Context, opts ...ProvisionerOption) (*adminAPI.GetProvisionersResponse, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+
 	var retried bool
 	o := new(ProvisionerOptions)
 	if err := o.Apply(opts); err != nil {
@@ -500,7 +594,7 @@ retry:
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("GET", u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), http.NoBody)
 	if err != nil {
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
@@ -509,8 +603,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -526,8 +620,17 @@ retry:
 // GetProvisioners follows GET /admin/provisioners from the initial cursor
 // until all provisioners have been read or a positive total limit is reached.
 func (c *AdminClient) GetProvisioners(opts ...AdminOption) (provisioner.List, error) {
+	return c.GetProvisionersWithContext(context.Background(), opts...)
+}
+
+// GetProvisionersWithContext performs GetProvisioners with cancellation throughout the request.
+func (c *AdminClient) GetProvisionersWithContext(ctx context.Context, opts ...AdminOption) (provisioner.List, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+
 	return collectAdminPages(opts, func(cursor string, limit int) ([]provisioner.Interface, string, error) {
-		page, err := c.GetProvisionersPaginate(WithProvisionerCursor(cursor), WithProvisionerLimit(limit))
+		page, err := c.GetProvisionersPaginateWithContext(ctx, WithProvisionerCursor(cursor), WithProvisionerLimit(limit))
 		if err != nil {
 			return nil, "", err
 		}
@@ -569,6 +672,15 @@ func collectAdminPages[T any](opts []AdminOption, fetch func(string, int) ([]T, 
 
 // RemoveProvisioner performs the DELETE /admin/provisioners/{name} request to the CA.
 func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
+	return c.RemoveProvisionerWithContext(context.Background(), opts...)
+}
+
+// RemoveProvisionerWithContext performs RemoveProvisioner with cancellation throughout the request.
+func (c *AdminClient) RemoveProvisionerWithContext(ctx context.Context, opts ...ProvisionerOption) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+
 	var u *url.URL
 
 	o := new(ProvisionerOptions)
@@ -583,6 +695,9 @@ func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
 			RawQuery: o.rawQuery(),
 		})
 	case o.Name != "":
+		if !validAdminSegment(o.Name) {
+			return errors.New("invalid provisioner name")
+		}
 		u = c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", o.Name)})
 	default:
 		return errors.New("must set either name or id in method options")
@@ -591,7 +706,7 @@ func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
 	if err != nil {
 		return errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("DELETE", u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "DELETE", u.String(), http.NoBody)
 	if err != nil {
 		return errors.Wrapf(err, "create DELETE %s request failed", u)
 	}
@@ -603,7 +718,7 @@ func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
@@ -611,6 +726,18 @@ func (c *AdminClient) RemoveProvisioner(opts ...ProvisionerOption) error {
 
 // CreateProvisioner performs the POST /admin/provisioners request to the CA.
 func (c *AdminClient) CreateProvisioner(prov *linkedca.Provisioner) (*linkedca.Provisioner, error) {
+	return c.CreateProvisionerWithContext(context.Background(), prov)
+}
+
+// CreateProvisionerWithContext performs CreateProvisioner with cancellation throughout the request.
+func (c *AdminClient) CreateProvisionerWithContext(ctx context.Context, prov *linkedca.Provisioner) (*linkedca.Provisioner, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if prov == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(prov)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -620,7 +747,7 @@ func (c *AdminClient) CreateProvisioner(prov *linkedca.Provisioner) (*linkedca.P
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("POST", u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.Wrapf(err, "create POST %s request failed", u)
 	}
@@ -629,7 +756,7 @@ func (c *AdminClient) CreateProvisioner(prov *linkedca.Provisioner) (*linkedca.P
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var nuProv = new(linkedca.Provisioner)
@@ -644,6 +771,18 @@ func (c *AdminClient) CreateProvisioner(prov *linkedca.Provisioner) (*linkedca.P
 
 // UpdateProvisioner performs the PUT /admin/provisioners/{name} request to the CA.
 func (c *AdminClient) UpdateProvisioner(name string, prov *linkedca.Provisioner) error {
+	return c.UpdateProvisionerWithContext(context.Background(), name, prov)
+}
+
+// UpdateProvisionerWithContext performs UpdateProvisioner with cancellation throughout the request.
+func (c *AdminClient) UpdateProvisionerWithContext(ctx context.Context, name string, prov *linkedca.Provisioner) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+	if !validAdminSegment(name) || prov == nil {
+		return errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(prov)
 	if err != nil {
 		return errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -653,7 +792,7 @@ func (c *AdminClient) UpdateProvisioner(name string, prov *linkedca.Provisioner)
 	if err != nil {
 		return errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("PUT", u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "PUT", u.String(), bytes.NewReader(body))
 	if err != nil {
 		return errors.Wrapf(err, "create PUT %s request failed", u)
 	}
@@ -662,11 +801,8 @@ func (c *AdminClient) UpdateProvisioner(name string, prov *linkedca.Provisioner)
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
-	}
-	if !admin.HasProfileControls(prov) {
-		return resp.Body.Close()
 	}
 	updated := new(linkedca.Provisioner)
 	if err := readProtoJSON(resp.Body, updated); err != nil {
@@ -681,10 +817,28 @@ func (c *AdminClient) UpdateProvisioner(name string, prov *linkedca.Provisioner)
 
 // GetExternalAccountKeysPaginate returns a page from the GET /admin/acme/eab request to the CA.
 func (c *AdminClient) GetExternalAccountKeysPaginate(provisionerName, reference string, opts ...AdminOption) (*adminAPI.GetExternalAccountKeysResponse, error) {
+	return c.GetExternalAccountKeysPaginateWithContext(context.Background(), provisionerName, reference, opts...)
+}
+
+// MaxExternalAccountKeyPageSize matches the administrative EAB API.
+const MaxExternalAccountKeyPageSize = 32
+
+// GetExternalAccountKeysPaginateWithContext performs GetExternalAccountKeysPaginate with cancellation throughout the request.
+func (c *AdminClient) GetExternalAccountKeysPaginateWithContext(ctx context.Context, provisionerName, reference string, opts ...AdminOption) (*adminAPI.GetExternalAccountKeysResponse, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || reference != "" && !validAdminSegment(reference) {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	var retried bool
 	o := new(adminOptions)
 	if err := o.apply(opts); err != nil {
 		return nil, err
+	}
+	if o.limit > MaxExternalAccountKeyPageSize || len(o.cursor) > 255 {
+		return nil, errors.New("invalid external account page bounds")
 	}
 	p := path.Join(adminURLPrefix, "acme/eab", provisionerName)
 	if reference != "" {
@@ -700,7 +854,7 @@ retry:
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("GET", u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), http.NoBody)
 	if err != nil {
 		return nil, errors.Wrapf(err, "create GET %s request failed", u)
 	}
@@ -709,8 +863,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -721,6 +875,9 @@ retry:
 		if err := readProtoJSON(resp.Body, key); err != nil {
 			return nil, errors.Wrapf(err, "error reading %s", u)
 		}
+		if key.Reference != reference || key.Id == "" || len(key.HmacKey) != 0 {
+			return nil, errors.New("unexpected external account key response")
+		}
 		return &adminAPI.GetExternalAccountKeysResponse{
 			EAKs: []*linkedca.EABKey{key},
 		}, nil
@@ -729,11 +886,31 @@ retry:
 	if err := readJSON(resp.Body, body); err != nil {
 		return nil, errors.Wrapf(err, "error reading %s", u)
 	}
+	if len(body.EAKs) > MaxExternalAccountKeyPageSize || o.limit > 0 && len(body.EAKs) > o.limit || len(body.NextCursor) > 255 || body.NextCursor != "" && (body.NextCursor == o.cursor || len(body.EAKs) == 0) {
+		return nil, errors.New("invalid external account page")
+	}
+	for _, key := range body.EAKs {
+		if key == nil || key.Id == "" || len(key.HmacKey) != 0 {
+			return nil, errors.New("invalid external account listing")
+		}
+	}
 	return body, nil
 }
 
 // CreateExternalAccountKey performs the POST /admin/acme/eab request to the CA.
 func (c *AdminClient) CreateExternalAccountKey(provisionerName string, eakRequest *adminAPI.CreateExternalAccountKeyRequest) (*linkedca.EABKey, error) {
+	return c.CreateExternalAccountKeyWithContext(context.Background(), provisionerName, eakRequest)
+}
+
+// CreateExternalAccountKeyWithContext performs CreateExternalAccountKey with cancellation throughout the request.
+func (c *AdminClient) CreateExternalAccountKeyWithContext(ctx context.Context, provisionerName string, eakRequest *adminAPI.CreateExternalAccountKeyRequest) (*linkedca.EABKey, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || eakRequest == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := json.Marshal(eakRequest)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "error marshaling request")
@@ -743,7 +920,7 @@ func (c *AdminClient) CreateExternalAccountKey(provisionerName string, eakReques
 	if err != nil {
 		return nil, errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("POST", u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.Wrapf(err, "create POST %s request failed", u)
 	}
@@ -752,7 +929,7 @@ func (c *AdminClient) CreateExternalAccountKey(provisionerName string, eakReques
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var eabKey = new(linkedca.EABKey)
@@ -764,12 +941,24 @@ func (c *AdminClient) CreateExternalAccountKey(provisionerName string, eakReques
 
 // RemoveExternalAccountKey performs the DELETE /admin/acme/eab/{prov}/{key_id} request to the CA.
 func (c *AdminClient) RemoveExternalAccountKey(provisionerName, keyID string) error {
+	return c.RemoveExternalAccountKeyWithContext(context.Background(), provisionerName, keyID)
+}
+
+// RemoveExternalAccountKeyWithContext performs RemoveExternalAccountKey with cancellation throughout the request.
+func (c *AdminClient) RemoveExternalAccountKeyWithContext(ctx context.Context, provisionerName, keyID string) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+	if !validAdminSegment(provisionerName) || !validAdminSegment(keyID) {
+		return errors.New("invalid administrator request parameters")
+	}
+
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "acme/eab", provisionerName, "/", keyID)})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return errors.Wrapf(err, "error generating admin token")
 	}
-	req, err := http.NewRequest("DELETE", u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, "DELETE", u.String(), http.NoBody)
 	if err != nil {
 		return errors.Wrapf(err, "create DELETE %s request failed", u)
 	}
@@ -778,13 +967,22 @@ func (c *AdminClient) RemoveExternalAccountKey(provisionerName, keyID string) er
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
 }
 
 func (c *AdminClient) GetAuthorityPolicy() (*linkedca.Policy, error) {
+	return c.GetAuthorityPolicyWithContext(context.Background())
+}
+
+// GetAuthorityPolicyWithContext performs GetAuthorityPolicy with cancellation throughout the request.
+func (c *AdminClient) GetAuthorityPolicyWithContext(ctx context.Context) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+
 	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "policy")})
 
@@ -793,7 +991,7 @@ retry:
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodGet, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("creating GET %s request failed: %w", u, err)
 	}
@@ -802,8 +1000,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -817,6 +1015,18 @@ retry:
 }
 
 func (c *AdminClient) CreateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Policy, error) {
+	return c.CreateAuthorityPolicyWithContext(context.Background(), p)
+}
+
+// CreateAuthorityPolicyWithContext performs CreateAuthorityPolicy with cancellation throughout the request.
+func (c *AdminClient) CreateAuthorityPolicyWithContext(ctx context.Context, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -826,7 +1036,7 @@ func (c *AdminClient) CreateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
 	}
@@ -835,7 +1045,7 @@ func (c *AdminClient) CreateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -846,6 +1056,18 @@ func (c *AdminClient) CreateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 }
 
 func (c *AdminClient) UpdateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Policy, error) {
+	return c.UpdateAuthorityPolicyWithContext(context.Background(), p)
+}
+
+// UpdateAuthorityPolicyWithContext performs UpdateAuthorityPolicy with cancellation throughout the request.
+func (c *AdminClient) UpdateAuthorityPolicyWithContext(ctx context.Context, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -855,7 +1077,7 @@ func (c *AdminClient) UpdateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPut, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
 	}
@@ -864,7 +1086,7 @@ func (c *AdminClient) UpdateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -875,12 +1097,21 @@ func (c *AdminClient) UpdateAuthorityPolicy(p *linkedca.Policy) (*linkedca.Polic
 }
 
 func (c *AdminClient) RemoveAuthorityPolicy() error {
+	return c.RemoveAuthorityPolicyWithContext(context.Background())
+}
+
+// RemoveAuthorityPolicyWithContext performs RemoveAuthorityPolicy with cancellation throughout the request.
+func (c *AdminClient) RemoveAuthorityPolicyWithContext(ctx context.Context) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "policy")})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodDelete, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u.String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
 	}
@@ -889,13 +1120,25 @@ func (c *AdminClient) RemoveAuthorityPolicy() error {
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
 }
 
 func (c *AdminClient) GetProvisionerPolicy(provisionerName string) (*linkedca.Policy, error) {
+	return c.GetProvisionerPolicyWithContext(context.Background(), provisionerName)
+}
+
+// GetProvisionerPolicyWithContext performs GetProvisionerPolicy with cancellation throughout the request.
+func (c *AdminClient) GetProvisionerPolicyWithContext(ctx context.Context, provisionerName string) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", provisionerName, "policy")})
 
@@ -904,7 +1147,7 @@ retry:
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodGet, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("creating GET %s request failed: %w", u, err)
 	}
@@ -913,8 +1156,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -928,6 +1171,18 @@ retry:
 }
 
 func (c *AdminClient) CreateProvisionerPolicy(provisionerName string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	return c.CreateProvisionerPolicyWithContext(context.Background(), provisionerName, p)
+}
+
+// CreateProvisionerPolicyWithContext performs CreateProvisionerPolicy with cancellation throughout the request.
+func (c *AdminClient) CreateProvisionerPolicyWithContext(ctx context.Context, provisionerName string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || p == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -937,7 +1192,7 @@ func (c *AdminClient) CreateProvisionerPolicy(provisionerName string, p *linkedc
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
 	}
@@ -946,7 +1201,7 @@ func (c *AdminClient) CreateProvisionerPolicy(provisionerName string, p *linkedc
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -957,6 +1212,18 @@ func (c *AdminClient) CreateProvisionerPolicy(provisionerName string, p *linkedc
 }
 
 func (c *AdminClient) UpdateProvisionerPolicy(provisionerName string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	return c.UpdateProvisionerPolicyWithContext(context.Background(), provisionerName, p)
+}
+
+// UpdateProvisionerPolicyWithContext performs UpdateProvisionerPolicy with cancellation throughout the request.
+func (c *AdminClient) UpdateProvisionerPolicyWithContext(ctx context.Context, provisionerName string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || p == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -966,7 +1233,7 @@ func (c *AdminClient) UpdateProvisionerPolicy(provisionerName string, p *linkedc
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPut, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
 	}
@@ -975,7 +1242,7 @@ func (c *AdminClient) UpdateProvisionerPolicy(provisionerName string, p *linkedc
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -986,12 +1253,24 @@ func (c *AdminClient) UpdateProvisionerPolicy(provisionerName string, p *linkedc
 }
 
 func (c *AdminClient) RemoveProvisionerPolicy(provisionerName string) error {
+	return c.RemoveProvisionerPolicyWithContext(context.Background(), provisionerName)
+}
+
+// RemoveProvisionerPolicyWithContext performs RemoveProvisionerPolicy with cancellation throughout the request.
+func (c *AdminClient) RemoveProvisionerPolicyWithContext(ctx context.Context, provisionerName string) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+	if !validAdminSegment(provisionerName) {
+		return errors.New("invalid administrator request parameters")
+	}
+
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", provisionerName, "policy")})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodDelete, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u.String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
 	}
@@ -1000,13 +1279,25 @@ func (c *AdminClient) RemoveProvisionerPolicy(provisionerName string) error {
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
 }
 
 func (c *AdminClient) GetACMEPolicy(provisionerName, reference, keyID string) (*linkedca.Policy, error) {
+	return c.GetACMEPolicyWithContext(context.Background(), provisionerName, reference, keyID)
+}
+
+// GetACMEPolicyWithContext performs GetACMEPolicy with cancellation throughout the request.
+func (c *AdminClient) GetACMEPolicyWithContext(ctx context.Context, provisionerName, reference, keyID string) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || reference != "" && !validAdminSegment(reference) || keyID != "" && !validAdminSegment(keyID) {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	var retried bool
 	if (reference == "") == (keyID == "") {
 		return nil, errors.New("select exactly one EAB key ID or reference")
@@ -1025,7 +1316,7 @@ retry:
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodGet, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("creating GET %s request failed: %w", u, err)
 	}
@@ -1034,8 +1325,8 @@ retry:
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode >= http.StatusBadRequest && ctx.Err() == nil && !retried && c.retryOnError(resp) {
 			retried = true
 			goto retry
 		}
@@ -1049,6 +1340,18 @@ retry:
 }
 
 func (c *AdminClient) CreateACMEPolicy(provisionerName, reference, keyID string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	return c.CreateACMEPolicyWithContext(context.Background(), provisionerName, reference, keyID, p)
+}
+
+// CreateACMEPolicyWithContext performs CreateACMEPolicy with cancellation throughout the request.
+func (c *AdminClient) CreateACMEPolicyWithContext(ctx context.Context, provisionerName, reference, keyID string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || reference != "" && !validAdminSegment(reference) || keyID != "" && !validAdminSegment(keyID) || p == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1068,7 +1371,7 @@ func (c *AdminClient) CreateACMEPolicy(provisionerName, reference, keyID string,
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
 	}
@@ -1077,7 +1380,7 @@ func (c *AdminClient) CreateACMEPolicy(provisionerName, reference, keyID string,
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -1088,6 +1391,18 @@ func (c *AdminClient) CreateACMEPolicy(provisionerName, reference, keyID string,
 }
 
 func (c *AdminClient) UpdateACMEPolicy(provisionerName, reference, keyID string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	return c.UpdateACMEPolicyWithContext(context.Background(), provisionerName, reference, keyID, p)
+}
+
+// UpdateACMEPolicyWithContext performs UpdateACMEPolicy with cancellation throughout the request.
+func (c *AdminClient) UpdateACMEPolicyWithContext(ctx context.Context, provisionerName, reference, keyID string, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || reference != "" && !validAdminSegment(reference) || keyID != "" && !validAdminSegment(keyID) || p == nil {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1107,7 +1422,7 @@ func (c *AdminClient) UpdateACMEPolicy(provisionerName, reference, keyID string,
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPut, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
 	}
@@ -1116,7 +1431,7 @@ func (c *AdminClient) UpdateACMEPolicy(provisionerName, reference, keyID string,
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var policy = new(linkedca.Policy)
@@ -1127,6 +1442,18 @@ func (c *AdminClient) UpdateACMEPolicy(provisionerName, reference, keyID string,
 }
 
 func (c *AdminClient) RemoveACMEPolicy(provisionerName, reference, keyID string) error {
+	return c.RemoveACMEPolicyWithContext(context.Background(), provisionerName, reference, keyID)
+}
+
+// RemoveACMEPolicyWithContext performs RemoveACMEPolicy with cancellation throughout the request.
+func (c *AdminClient) RemoveACMEPolicyWithContext(ctx context.Context, provisionerName, reference, keyID string) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+	if !validAdminSegment(provisionerName) || reference != "" && !validAdminSegment(reference) || keyID != "" && !validAdminSegment(keyID) {
+		return errors.New("invalid administrator request parameters")
+	}
+
 	if (reference == "") == (keyID == "") {
 		return errors.New("select exactly one EAB key ID or reference")
 	}
@@ -1142,7 +1469,7 @@ func (c *AdminClient) RemoveACMEPolicy(provisionerName, reference, keyID string)
 	if err != nil {
 		return fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodDelete, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u.String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
 	}
@@ -1151,13 +1478,25 @@ func (c *AdminClient) RemoveACMEPolicy(provisionerName, reference, keyID string)
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
 }
 
 func (c *AdminClient) CreateProvisionerWebhook(provisionerName string, wh *linkedca.Webhook) (*linkedca.Webhook, error) {
+	return c.CreateProvisionerWebhookWithContext(context.Background(), provisionerName, wh)
+}
+
+// CreateProvisionerWebhookWithContext performs CreateProvisionerWebhook with cancellation throughout the request.
+func (c *AdminClient) CreateProvisionerWebhookWithContext(ctx context.Context, provisionerName string, wh *linkedca.Webhook) (*linkedca.Webhook, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || wh == nil || !validAdminSegment(wh.Name) {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(wh)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1167,7 +1506,7 @@ func (c *AdminClient) CreateProvisionerWebhook(provisionerName string, wh *linke
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating POST %s request failed: %w", u, err)
 	}
@@ -1176,17 +1515,32 @@ func (c *AdminClient) CreateProvisionerWebhook(provisionerName string, wh *linke
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var webhook = new(linkedca.Webhook)
 	if err := readProtoJSON(resp.Body, webhook); err != nil {
 		return nil, fmt.Errorf("error reading %s: %w", u, err)
 	}
+	if webhook.Name != wh.Name {
+		return nil, errors.New("unexpected webhook response")
+	}
 	return webhook, nil
 }
 
 func (c *AdminClient) UpdateProvisionerWebhook(provisionerName string, wh *linkedca.Webhook) (*linkedca.Webhook, error) {
+	return c.UpdateProvisionerWebhookWithContext(context.Background(), provisionerName, wh)
+}
+
+// UpdateProvisionerWebhookWithContext performs UpdateProvisionerWebhook with cancellation throughout the request.
+func (c *AdminClient) UpdateProvisionerWebhookWithContext(ctx context.Context, provisionerName string, wh *linkedca.Webhook) (*linkedca.Webhook, error) {
+	if err := adminRequestContext(ctx); err != nil {
+		return nil, err
+	}
+	if !validAdminSegment(provisionerName) || wh == nil || !validAdminSegment(wh.Name) {
+		return nil, errors.New("invalid administrator request parameters")
+	}
+
 	body, err := protojson.Marshal(wh)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling request: %w", err)
@@ -1196,7 +1550,7 @@ func (c *AdminClient) UpdateProvisionerWebhook(provisionerName string, wh *linke
 	if err != nil {
 		return nil, fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPut, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("creating PUT %s request failed: %w", u, err)
 	}
@@ -1205,23 +1559,38 @@ func (c *AdminClient) UpdateProvisionerWebhook(provisionerName string, wh *linke
 	if err != nil {
 		return nil, clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, readAdminError(resp.Body)
 	}
 	var webhook = new(linkedca.Webhook)
 	if err := readProtoJSON(resp.Body, webhook); err != nil {
 		return nil, fmt.Errorf("error reading %s: %w", u, err)
 	}
+	if webhook.Name != wh.Name {
+		return nil, errors.New("unexpected webhook response")
+	}
 	return webhook, nil
 }
 
 func (c *AdminClient) DeleteProvisionerWebhook(provisionerName, webhookName string) error {
+	return c.DeleteProvisionerWebhookWithContext(context.Background(), provisionerName, webhookName)
+}
+
+// DeleteProvisionerWebhookWithContext performs DeleteProvisionerWebhook with cancellation throughout the request.
+func (c *AdminClient) DeleteProvisionerWebhookWithContext(ctx context.Context, provisionerName, webhookName string) error {
+	if err := adminRequestContext(ctx); err != nil {
+		return err
+	}
+	if !validAdminSegment(provisionerName) || !validAdminSegment(webhookName) {
+		return errors.New("invalid administrator request parameters")
+	}
+
 	u := c.endpoint.ResolveReference(&url.URL{Path: path.Join(adminURLPrefix, "provisioners", provisionerName, "webhooks", webhookName)})
 	tok, err := c.generateAdminToken(u)
 	if err != nil {
 		return fmt.Errorf("error generating admin token: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodDelete, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u.String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("creating DELETE %s request failed: %w", u, err)
 	}
@@ -1230,7 +1599,7 @@ func (c *AdminClient) DeleteProvisionerWebhook(provisionerName, webhookName stri
 	if err != nil {
 		return clientError(err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return readAdminError(resp.Body)
 	}
 	return resp.Body.Close()
@@ -1244,4 +1613,17 @@ func readAdminError(r io.ReadCloser) error {
 		return err
 	}
 	return adminErr
+}
+
+func adminRequestContext(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("missing administrator request context")
+	}
+	return ctx.Err()
+}
+
+// The SDK accepts a single path component, never a path or a pre-escaped
+// reference. Keep query-only identifiers under url.Values instead.
+func validAdminSegment(value string) bool {
+	return value != "" && value != "." && value != ".." && !strings.ContainsAny(value, "/\\%") && strings.IndexFunc(value, unicode.IsControl) < 0
 }

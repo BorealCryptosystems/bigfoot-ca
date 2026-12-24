@@ -87,12 +87,12 @@ func viewAction(ctx context.Context) (err error) {
 
 	switch {
 	case policycontext.IsAuthorityPolicyLevel(ctx):
-		policy, err = client.GetAuthorityPolicy()
+		policy, err = client.GetAuthorityPolicyWithContext(ctx)
 	case policycontext.IsProvisionerPolicyLevel(ctx):
 		if provisioner == "" {
 			return errs.RequiredFlag(clictx, "provisioner")
 		}
-		policy, err = client.GetProvisionerPolicy(provisioner)
+		policy, err = client.GetProvisionerPolicyWithContext(ctx, provisioner)
 	case policycontext.IsACMEPolicyLevel(ctx):
 		if provisioner == "" {
 			return errs.RequiredFlag(clictx, "provisioner")
@@ -100,7 +100,7 @@ func viewAction(ctx context.Context) (err error) {
 		if reference == "" && keyID == "" {
 			return errs.RequiredOrFlag(clictx, "eab-key-reference", "eab-key-id")
 		}
-		policy, err = client.GetACMEPolicy(provisioner, reference, keyID)
+		policy, err = client.GetACMEPolicyWithContext(ctx, provisioner, reference, keyID)
 	default:
 		panic("no context for policy retrieval set")
 	}

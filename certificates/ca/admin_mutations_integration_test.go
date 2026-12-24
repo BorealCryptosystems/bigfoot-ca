@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -69,6 +70,30 @@ func exerciseAdminMutations(t *testing.T, admin, other *AdminClient, cli, origin
 		if len(list.EAKs) != 1 || list.EAKs[0].Id != entry.Id || list.EAKs[0].Reference != reference || len(list.EAKs[0].HmacKey) != 0 {
 			t.Fatal("incorrect or unredacted EAB listing")
 		}
+	}
+	for _, tc := range []struct {
+		name    string
+		pager   string
+		noPager bool
+	}{
+		{name: "without configured pager"},
+		{name: "explicitly disabled pager", pager: "invalid pager", noPager: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"ca", "acme", "eab", "list", "--ca-url=" + origin, "--root=" + root, "--admin-cert=" + cert, "--admin-key=" + key, "--admin-password-file=" + password, "--limit=1"}
+			if tc.noPager {
+				args = append(args, "--no-pager")
+			}
+			cmd := exec.CommandContext(t.Context(), cli, append(args, name)...)
+			cmd.Env = append(cmd.Environ(), "PAGER="+tc.pager)
+			output, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("CLI binding listing: %T", err)
+			}
+			if !bytes.Contains(output, []byte(entry.Id)) || !bytes.Contains(output, []byte(reference)) || !bytes.Contains(output, []byte("*****")) || bytes.Contains(output, []byte(base64.RawURLEncoding.EncodeToString(entry.HmacKey))) {
+				t.Fatal("wrong or unmasked CLI binding listing")
+			}
+		})
 	}
 	selected := probe()
 	selected.GetDetails().GetACME().RequireEab = false

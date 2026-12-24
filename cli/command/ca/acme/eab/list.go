@@ -82,74 +82,79 @@ func listAction(ctx *cli.Context) (err error) {
 	}
 
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return errors.Wrap(err, "error creating admin client")
 	}
 
-	var out io.WriteCloser
+	var out io.Writer = os.Stdout
 	var cmd *exec.Cmd
-
-	usePager := true
-	if ctx.IsSet("no-pager") {
-		usePager = !ctx.Bool("no-pager")
-	}
-
-	// the pipeSignalHandler goroutine ensures that the parent process is closed
-	// whenever one of its children is killed.
-	go pipeSignalHandler()
-
-	// prepare the $PAGER command to run when not disabled and when available
-	pager := os.Getenv("PAGER")
-	if strings.ContainsAny(pager, " \t\n;&|<>") {
-		return errors.New("invalid PAGER environment value")
-	}
-
-	if _, err := exec.LookPath(pager); err != nil {
-		return fmt.Errorf("invalid PAGER environment value: %w", err)
-	}
-
-	if usePager && pager != "" {
-		cmd = exec.Command(pager) // #nosec G702 -- $PAGER is intended to be provided by users; basic validation applied
-		var err error
-		out, err = cmd.StdinPipe()
-		if err != nil {
-			return errors.Wrap(err, "error setting stdin")
+	var pipe io.WriteCloser
+	if pager := os.Getenv("PAGER"); !ctx.Bool("no-pager") && pager != "" {
+		if strings.ContainsAny(pager, " \t\n;&|<>") {
+			return errors.New("invalid PAGER environment value")
 		}
-		defer out.Close()
+		cmd = exec.CommandContext(requestCtx, pager) // #nosec G702 -- operator-selected executable, no shell or arguments.
+		if cmd.Err != nil {
+			return errors.Wrap(cmd.Err, "invalid PAGER environment value")
+		}
+		pipe, err = cmd.StdinPipe()
+		if err != nil {
+			return errors.Wrap(err, "error setting pager input")
+		}
 		cmd.Stdout = os.Stdout
-	} else {
-		out = os.Stdout
+		out = pipe
+		// Reap only our own process. SIGCHLD may belong to an unrelated child
+		// and must never be interpreted as successful completion of this command.
+		defer func() {
+			closeErr := pipe.Close()
+			if cmd.Process != nil {
+				if waitErr := cmd.Wait(); err == nil && waitErr != nil {
+					err = errors.Wrap(waitErr, "error waiting for $PAGER")
+				}
+			}
+			if err == nil && closeErr != nil {
+				err = errors.Wrap(closeErr, "error closing pager input")
+			}
+		}()
 	}
-
-	// default to API paging per 100 entities
-	limit := uint(0)
-	if ctx.IsSet("limit") {
-		limit = ctx.Uint("limit")
+	limit := ctx.Uint("limit")
+	if reference != "" && ctx.IsSet("limit") {
+		return errors.New("--limit applies only when listing external account keys")
 	}
-
+	if limit > ca.MaxExternalAccountKeyPageSize {
+		return fmt.Errorf("external account key page limit exceeds %d", ca.MaxExternalAccountKeyPageSize)
+	}
 	cursor := ""
+	seen := make(map[string]bool)
 	format := "%-40s%-28s%-16s%-30s%-30s%-40s%s\n"
 	firstIteration := true
-	startedPager := false
 
 	for {
+		if seen[cursor] {
+			return errors.New("repeated external account list cursor")
+		}
+		seen[cursor] = true
 		options := []ca.AdminOption{ca.WithAdminCursor(cursor), ca.WithAdminLimit(cast.Int(limit))}
-		eaksResponse, err := client.GetExternalAccountKeysPaginate(provisioner, reference, options...)
+		eaksResponse, err := client.GetExternalAccountKeysPaginateWithContext(requestCtx, provisioner, reference, options...)
 		if err != nil {
 			return errors.Wrap(notImplemented(err), "error retrieving ACME EAB keys")
 		}
 		if firstIteration && len(eaksResponse.EAKs) == 0 {
-			fmt.Printf("No ACME EAB keys stored for provisioner %s\n", provisioner)
-			break
+			_, err = fmt.Printf("No ACME EAB keys stored for provisioner %s\n", provisioner)
+			return err
 		}
 		if shouldStartPager := (firstIteration && cmd != nil); shouldStartPager {
 			if err := cmd.Start(); err != nil {
 				return errors.Wrap(err, "unable to start $PAGER")
 			}
-			startedPager = true
+
 		}
 		if firstIteration {
-			fmt.Fprintf(out, format, "Key ID", "Provisioner", "Key (masked)", "Created At", "Bound At", "Account", "Reference")
+			if _, err = fmt.Fprintf(out, format, "Key ID", "Provisioner", "Key (masked)", "Created At", "Bound At", "Account", "Reference"); err != nil {
+				return errors.Wrap(err, "error writing EAB headings")
+			}
 			firstIteration = false
 		}
 		for _, k := range eaksResponse.EAKs {
@@ -163,15 +168,6 @@ func listAction(ctx *cli.Context) (err error) {
 			break
 		}
 		cursor = eaksResponse.NextCursor
-	}
-
-	// ensure closing the output when at the end of what needs to be output
-	out.Close()
-
-	if startedPager {
-		if err := cmd.Wait(); err != nil {
-			return errors.Wrap(err, "error waiting for $PAGER")
-		}
 	}
 
 	return nil

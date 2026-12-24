@@ -14,14 +14,15 @@ import (
 // A successful HTTP status is insufficient when an older peer drops a
 // protected field. The caller must reconcile a rejected receipt by reading it.
 func verifyProfileResponse(request, response *linkedca.Provisioner) error {
+	if request == nil || response.GetId() == "" || request.GetId() != "" && (request.Id != response.Id || request.AuthorityId != response.AuthorityId) || request.Name != response.GetName() || request.Type != response.GetType() {
+		return errors.New("unexpected provisioner receipt identity")
+	}
 	if !admin.HasProfileControls(request) {
 		return nil
 	}
 	revision := admin.ProfileRevision(response)
-	if revision == "" || revision == admin.ProfileRevision(request) || response.GetId() == "" ||
-		request.GetId() != "" && (request.Id != response.Id || request.AuthorityId != response.AuthorityId) ||
-		request.Name != response.GetName() || request.Type != response.GetType() {
-		return errors.New("unexpected profile policy receipt identity or revision")
+	if revision == "" || revision == admin.ProfileRevision(request) {
+		return errors.New("unexpected profile policy receipt revision")
 	}
 	expected := proto.Clone(request).(*linkedca.Provisioner)
 	if err := admin.SetProfileReceipt(expected, revision); err != nil {

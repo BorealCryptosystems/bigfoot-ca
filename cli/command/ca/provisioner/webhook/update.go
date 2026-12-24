@@ -3,6 +3,7 @@ package webhook
 import (
 	"errors"
 	"fmt"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 
 	"github.com/urfave/cli"
 
@@ -89,7 +90,9 @@ func updateAction(ctx *cli.Context) (err error) {
 
 	provisionerName := args.Get(0)
 
-	client, err := newCRUDClient(ctx, ctx.String("ca-config"))
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
+	client, err := newCRUDClient(requestCtx, ctx, ctx.String("ca-config"))
 	if err != nil {
 		return err
 	}

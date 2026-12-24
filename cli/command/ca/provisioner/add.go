@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"net/url"
 	"os"
 	"strings"
@@ -461,7 +462,9 @@ func addAction(ctx *cli.Context) (err error) {
 	if err := applyProfileFlags(ctx, p); err != nil {
 		return err
 	}
-	client, err := newCRUDClient(ctx, ctx.String("ca-config"))
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
+	client, err := newCRUDClient(requestCtx, ctx, ctx.String("ca-config"))
 	if err != nil {
 		return err
 	}

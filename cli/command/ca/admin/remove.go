@@ -57,18 +57,20 @@ func removeAction(ctx *cli.Context) error {
 	}
 
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return err
 	}
 
-	admins, err := client.GetAdmins()
+	admins, err := client.GetAdminsWithContext(requestCtx)
 	if err != nil {
 		return err
 	}
-	adm, err := adminPrompt(ctx, client, admins)
+	adm, err := adminPrompt(requestCtx, ctx, client, admins)
 	if err != nil {
 		return err
 	}
 
-	return client.RemoveAdmin(adm.Id)
+	return client.RemoveAdminWithContext(requestCtx, adm.Id)
 }

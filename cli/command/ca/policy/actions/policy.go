@@ -50,12 +50,12 @@ func retrieveAndInitializePolicy(ctx context.Context, client *ca.AdminClient, pr
 
 	switch {
 	case policycontext.IsAuthorityPolicyLevel(ctx):
-		policy, err = client.GetAuthorityPolicy()
+		policy, err = client.GetAuthorityPolicyWithContext(ctx)
 	case policycontext.IsProvisionerPolicyLevel(ctx):
 		if provisioner == "" {
 			return nil, errs.RequiredFlag(clictx, "provisioner")
 		}
-		policy, err = client.GetProvisionerPolicy(provisioner)
+		policy, err = client.GetProvisionerPolicyWithContext(ctx, provisioner)
 	case policycontext.IsACMEPolicyLevel(ctx):
 		if provisioner == "" {
 			return nil, errs.RequiredFlag(clictx, "provisioner")
@@ -63,7 +63,7 @@ func retrieveAndInitializePolicy(ctx context.Context, client *ca.AdminClient, pr
 		if reference == "" && keyID == "" {
 			return nil, errs.RequiredOrFlag(clictx, "eab-key-reference", "eab-key-id")
 		}
-		policy, err = client.GetACMEPolicy(provisioner, reference, keyID)
+		policy, err = client.GetACMEPolicyWithContext(ctx, provisioner, reference, keyID)
 	default:
 		panic("no context for policy retrieval set")
 	}
@@ -76,11 +76,11 @@ func retrieveAndInitializePolicy(ctx context.Context, client *ca.AdminClient, pr
 			newPolicy := newPolicy()
 			switch {
 			case policycontext.IsAuthorityPolicyLevel(ctx):
-				policy, err = client.CreateAuthorityPolicy(newPolicy)
+				policy, err = client.CreateAuthorityPolicyWithContext(ctx, newPolicy)
 			case policycontext.IsProvisionerPolicyLevel(ctx):
-				policy, err = client.CreateProvisionerPolicy(provisioner, newPolicy)
+				policy, err = client.CreateProvisionerPolicyWithContext(ctx, provisioner, newPolicy)
 			case policycontext.IsACMEPolicyLevel(ctx):
-				policy, err = client.CreateACMEPolicy(provisioner, reference, keyID, newPolicy)
+				policy, err = client.CreateACMEPolicyWithContext(ctx, provisioner, reference, keyID, newPolicy)
 			}
 			if err != nil {
 				return nil, fmt.Errorf("error creating policy: %w", err)
@@ -175,12 +175,12 @@ func updatePolicy(ctx context.Context, client *ca.AdminClient, policy *linkedca.
 
 	switch {
 	case policycontext.IsAuthorityPolicyLevel(ctx):
-		updatedPolicy, err = client.UpdateAuthorityPolicy(policy)
+		updatedPolicy, err = client.UpdateAuthorityPolicyWithContext(ctx, policy)
 	case policycontext.IsProvisionerPolicyLevel(ctx):
 		if provisioner == "" {
 			return nil, errs.RequiredFlag(clictx, "provisioner")
 		}
-		updatedPolicy, err = client.UpdateProvisionerPolicy(provisioner, policy)
+		updatedPolicy, err = client.UpdateProvisionerPolicyWithContext(ctx, provisioner, policy)
 	case policycontext.IsACMEPolicyLevel(ctx):
 		if provisioner == "" {
 			return nil, errs.RequiredFlag(clictx, "provisioner")
@@ -188,7 +188,7 @@ func updatePolicy(ctx context.Context, client *ca.AdminClient, policy *linkedca.
 		if reference == "" && keyID == "" {
 			return nil, errs.RequiredOrFlag(clictx, "eab-key-reference", "eab-key-id")
 		}
-		updatedPolicy, err = client.UpdateACMEPolicy(provisioner, reference, keyID, policy)
+		updatedPolicy, err = client.UpdateACMEPolicyWithContext(ctx, provisioner, reference, keyID, policy)
 	default:
 		panic("no context for policy update set")
 	}

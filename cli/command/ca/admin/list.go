@@ -79,15 +79,17 @@ func listAction(ctx *cli.Context) (err error) {
 	isNotSuperAdmin := ctx.IsSet("super") && !ctx.Bool("super")
 
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return err
 	}
 
-	admins, err := client.GetAdmins()
+	admins, err := client.GetAdminsWithContext(requestCtx)
 	if err != nil {
 		return err
 	}
-	cliAdmins, err := listToCLI(ctx, client, admins)
+	cliAdmins, err := listToCLI(requestCtx, client, admins)
 	if err != nil {
 		return err
 	}

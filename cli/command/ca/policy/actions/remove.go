@@ -85,12 +85,12 @@ func removeAction(ctx context.Context) (err error) {
 
 	switch {
 	case policycontext.IsAuthorityPolicyLevel(ctx):
-		err = client.RemoveAuthorityPolicy()
+		err = client.RemoveAuthorityPolicyWithContext(ctx)
 	case policycontext.IsProvisionerPolicyLevel(ctx):
 		if provisioner == "" {
 			return errs.RequiredFlag(clictx, "provisioner")
 		}
-		err = client.RemoveProvisionerPolicy(provisioner)
+		err = client.RemoveProvisionerPolicyWithContext(ctx, provisioner)
 	case policycontext.IsACMEPolicyLevel(ctx):
 		if provisioner == "" {
 			return errs.RequiredFlag(clictx, "provisioner")
@@ -98,7 +98,7 @@ func removeAction(ctx context.Context) (err error) {
 		if reference == "" && keyID == "" {
 			return errs.RequiredOrFlag(clictx, "eab-key-reference", "eab-key-id")
 		}
-		err = client.RemoveACMEPolicy(provisioner, reference, keyID)
+		err = client.RemoveACMEPolicyWithContext(ctx, provisioner, reference, keyID)
 	default:
 		panic("no context for policy retrieval set")
 	}

@@ -62,11 +62,13 @@ func listAction(ctx *cli.Context) error {
 		return printProfileList(client.GetProvisioners())
 	}
 	if ctx.Bool("admin") {
+		requestCtx, stop := cautils.AdminCommandContext()
+		defer stop()
 		client, err := cautils.NewAdminClient(ctx)
 		if err != nil {
 			return err
 		}
-		return printProfileList(client.GetProvisioners())
+		return printProfileList(client.GetProvisionersWithContext(requestCtx))
 	}
 	root := ctx.String("root")
 	caURL, err := flags.ParseCaURL(ctx)

@@ -1,6 +1,7 @@
 package provisioner
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"time"
@@ -100,7 +101,7 @@ type crudClient interface {
 	RemoveProvisioner(opts ...ca.ProvisionerOption) error
 }
 
-func newCRUDClient(cliCtx *cli.Context, cfgFile string) (crudClient, error) {
+func newCRUDClient(requestCtx context.Context, cliCtx *cli.Context, cfgFile string) (crudClient, error) {
 	if cliCtx.IsSet("ca-config") {
 		return openConfigClient(cfgFile)
 	}
@@ -111,7 +112,10 @@ func newCRUDClient(cliCtx *cli.Context, cfgFile string) (crudClient, error) {
 
 	var netErr *net.OpError
 
-	err = unauthAdminClient.IsEnabled()
+	err = unauthAdminClient.IsEnabledWithContext(requestCtx)
+	if requestCtx.Err() != nil {
+		return nil, requestCtx.Err()
+	}
 	switch {
 	case errors.As(err, &netErr) || errors.Is(err, ca.ErrAdminAPINotImplemented):
 		if cliCtx.IsSet("kem-policy") || cliCtx.IsSet("signature-policy") || cliCtx.Bool("disable-kem") ||
@@ -121,7 +125,7 @@ func newCRUDClient(cliCtx *cli.Context, cfgFile string) (crudClient, error) {
 		ui.PrintSelected("CA Configuration", cfgFile)
 		return openConfigClient(cfgFile)
 	case errors.Is(err, ca.ErrAdminAPINotAuthorized):
-		return cautils.NewAdminClient(cliCtx)
+		return cautils.NewRemoteProvisionerClient(requestCtx, cliCtx)
 	default:
 		return nil, err
 	}

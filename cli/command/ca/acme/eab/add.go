@@ -71,11 +71,13 @@ func addAction(ctx *cli.Context) (err error) {
 	}
 
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return errors.Wrap(err, "error creating admin client")
 	}
 
-	eak, err := client.CreateExternalAccountKey(provisioner, &adminAPI.CreateExternalAccountKeyRequest{
+	eak, err := client.CreateExternalAccountKeyWithContext(requestCtx, provisioner, &adminAPI.CreateExternalAccountKeyRequest{
 		Reference: reference,
 	})
 	if err != nil {

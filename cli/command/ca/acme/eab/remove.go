@@ -61,11 +61,13 @@ func removeAction(ctx *cli.Context) error {
 	keyID := args.Get(1)
 
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return errors.Wrap(err, "error creating admin client")
 	}
 
-	err = client.RemoveExternalAccountKey(provisioner, keyID)
+	err = client.RemoveExternalAccountKeyWithContext(requestCtx, provisioner, keyID)
 	if err != nil {
 		return errors.Wrap(notImplemented(err), "error removing ACME EAB key")
 	}

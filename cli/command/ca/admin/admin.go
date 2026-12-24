@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -72,21 +73,21 @@ type cliAdmin struct {
 	ProvisionerType string
 }
 
-func toCLI(_ *cli.Context, client *ca.AdminClient, adm *linkedca.Admin) (*cliAdmin, error) {
-	p, err := client.GetProvisioner(ca.WithProvisionerID(adm.ProvisionerId))
+func toCLI(requestCtx context.Context, client *ca.AdminClient, adm *linkedca.Admin) (*cliAdmin, error) {
+	p, err := client.GetProvisionerWithContext(requestCtx, ca.WithProvisionerID(adm.ProvisionerId))
 	if err != nil {
 		return nil, err
 	}
 	return &cliAdmin{Admin: adm, ProvisionerName: p.GetName(), ProvisionerType: p.GetType().String()}, nil
 }
 
-func listToCLI(ctx *cli.Context, client *ca.AdminClient, admins []*linkedca.Admin) ([]*cliAdmin, error) {
+func listToCLI(requestCtx context.Context, client *ca.AdminClient, admins []*linkedca.Admin) ([]*cliAdmin, error) {
 	var (
 		err       error
 		cliAdmins = make([]*cliAdmin, len(admins))
 	)
 	for i, adm := range admins {
-		cliAdmins[i], err = toCLI(ctx, client, adm)
+		cliAdmins[i], err = toCLI(requestCtx, client, adm)
 		if err != nil {
 			return nil, err
 		}
@@ -94,14 +95,14 @@ func listToCLI(ctx *cli.Context, client *ca.AdminClient, admins []*linkedca.Admi
 	return cliAdmins, nil
 }
 
-func adminPrompt(ctx *cli.Context, client *ca.AdminClient, admins []*linkedca.Admin) (*cliAdmin, error) {
+func adminPrompt(requestCtx context.Context, ctx *cli.Context, client *ca.AdminClient, admins []*linkedca.Admin) (*cliAdmin, error) {
 	if len(admins) == 0 {
 		return nil, errors.New("no admins to update")
 	}
 	args := ctx.Args()
 	subject := args[0]
 
-	cliAdmins, err := listToCLI(ctx, client, admins)
+	cliAdmins, err := listToCLI(requestCtx, client, admins)
 	if err != nil {
 		return nil, err
 	}

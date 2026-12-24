@@ -79,15 +79,17 @@ func updateAction(ctx *cli.Context) error {
 	}
 
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return err
 	}
 
-	admins, err := client.GetAdmins()
+	admins, err := client.GetAdminsWithContext(requestCtx)
 	if err != nil {
 		return err
 	}
-	cliAdm, err := adminPrompt(ctx, client, admins)
+	cliAdm, err := adminPrompt(requestCtx, ctx, client, admins)
 	if err != nil {
 		return err
 	}
@@ -99,7 +101,7 @@ func updateAction(ctx *cli.Context) error {
 	if setNotSuperAdmin {
 		typ = linkedca.Admin_ADMIN
 	}
-	adm, err := client.UpdateAdmin(cliAdm.Id, &adminAPI.UpdateAdminRequest{
+	adm, err := client.UpdateAdminWithContext(requestCtx, cliAdm.Id, &adminAPI.UpdateAdminRequest{
 		Type: typ,
 	})
 	if err != nil {

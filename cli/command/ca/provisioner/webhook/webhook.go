@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -93,17 +94,17 @@ type crudClient interface {
 	DeleteProvisionerWebhook(provisionerName string, webhookName string) error
 }
 
-func newCRUDClient(cliCtx *cli.Context, cfgFile string) (crudClient, error) {
+func newCRUDClient(requestCtx context.Context, cliCtx *cli.Context, cfgFile string) (crudClient, error) {
 	// os.Stat("") probably returns os.ErrNotExist, but this behavior is
 	// undocumented so we'll handle this case separately.
 	if cfgFile == "" {
-		return cautils.NewAdminClient(cliCtx)
+		return cautils.NewRemoteProvisionerClient(requestCtx, cliCtx)
 	}
 
 	_, err := os.Stat(cfgFile)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return cautils.NewAdminClient(cliCtx)
+		return cautils.NewRemoteProvisionerClient(requestCtx, cliCtx)
 	case err == nil:
 		ui.PrintSelected("CA Configuration", cfgFile)
 		cfg, err := config.LoadConfiguration(cfgFile)
@@ -111,7 +112,7 @@ func newCRUDClient(cliCtx *cli.Context, cfgFile string) (crudClient, error) {
 			return nil, fmt.Errorf("error loading configuration: %w", err)
 		}
 		if cfg.AuthorityConfig.EnableAdmin {
-			return cautils.NewAdminClient(cliCtx)
+			return cautils.NewRemoteProvisionerClient(requestCtx, cliCtx)
 		}
 		return nil, errors.New("the admin API must be enabled to use webhooks")
 	default:

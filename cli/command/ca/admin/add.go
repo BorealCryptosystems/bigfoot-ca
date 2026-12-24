@@ -78,11 +78,13 @@ func addAction(ctx *cli.Context) (err error) {
 	}
 
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return err
 	}
 
-	adm, err := client.CreateAdmin(&adminAPI.CreateAdminRequest{
+	adm, err := client.CreateAdminWithContext(requestCtx, &adminAPI.CreateAdminRequest{
 		Subject:     subject,
 		Provisioner: provName,
 		Type:        typ,
@@ -91,7 +93,7 @@ func addAction(ctx *cli.Context) (err error) {
 		return err
 	}
 
-	cliAdm, err := toCLI(ctx, client, adm)
+	cliAdm, err := toCLI(requestCtx, client, adm)
 	if err != nil {
 		return err
 	}

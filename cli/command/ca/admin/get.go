@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"fmt"
 	"os"
 
@@ -31,10 +30,12 @@ func getAction(ctx *cli.Context) error {
 		return err
 	}
 	client, err := cautils.NewAdminClient(ctx)
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
 	if err != nil {
 		return err
 	}
-	record, err := client.GetAdminWithContext(context.Background(), ctx.Args().First())
+	record, err := client.GetAdminWithContext(requestCtx, ctx.Args().First())
 	if err != nil {
 		return err
 	}

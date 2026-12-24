@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"fmt"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 
 	"github.com/urfave/cli"
 
@@ -144,7 +145,9 @@ func addAction(ctx *cli.Context) (err error) {
 		wh.CertType = linkedca.Webhook_ALL
 	}
 
-	client, err := newCRUDClient(ctx, ctx.String("ca-config"))
+	requestCtx, stop := cautils.AdminCommandContext()
+	defer stop()
+	client, err := newCRUDClient(requestCtx, ctx, ctx.String("ca-config"))
 	if err != nil {
 		return err
 	}
