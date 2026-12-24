@@ -10,15 +10,18 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/smallstep/nosql/database"
 )
 
-func exerciseMTCRouteClients(t *testing.T, listener net.Listener, rootPath string, cfg *config.Config, root, mtcIssuer *x509.Certificate) {
+func exerciseMTCRouteClients(t *testing.T, listener net.Listener, rootPath string, cfg *config.Config, root, mtcIssuer *x509.Certificate, store *db.DB) {
 	t.Helper()
 	_, port, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil {
@@ -85,8 +88,26 @@ func exerciseMTCRouteClients(t *testing.T, listener net.Listener, rootPath strin
 		crl.Number == nil || crl.Number.Sign() < 0 || crl.ThisUpdate.After(now) || !crl.NextUpdate.After(now) {
 		t.Fatal("MTC CRL signer or freshness mismatch")
 	}
+	// The live bbolt backend returns copies of each key and value in cursor
+	// order. Include overwrites in the check, not just new record counts.
+	snapshot := func() map[string][]*database.Entry {
+		t.Helper()
+		result := make(map[string][]*database.Entry)
+		for _, bucket := range []string{
+			"used_ott", "x509_certs", "x509_certs_data", "revoked_x509_certs", "x509_crl",
+			"ssh_certs", "revoked_ssh_certs", "ssh_users", "ssh_hosts", "ssh_host_principals",
+		} {
+			rows, err := store.List([]byte(bucket))
+			if err != nil {
+				t.Fatalf("cannot inspect %s", bucket)
+			}
+			result[bucket] = rows
+		}
+		return result
+	}
+	before := snapshot()
 	for _, prefix := range []string{"", "/1.0"} {
-		for _, route := range []string{"/sign", "/renew", "/rekey", "/revoke", "/ssh/sign", "/ssh/hosts", "/admin/admins", "/ra/sign", "/ra/revoke", "/ra/operations", "/scep/scep"} {
+		for _, route := range []string{"/sign", "/renew", "/rekey", "/revoke", "/ssh/sign", "/ssh/rekey", "/ssh/renew", "/ssh/revoke", "/ssh/hosts", "/admin/admins", "/ra/sign", "/ra/revoke", "/ra/operations", "/scep/scep"} {
 			method := http.MethodPost
 			if route == "/ssh/hosts" || route == "/admin/admins" || route == "/ra/operations" || route == "/scep/scep" {
 				method = http.MethodGet
@@ -104,5 +125,8 @@ func exerciseMTCRouteClients(t *testing.T, listener net.Listener, rootPath strin
 			}
 		}
 	}
-	t.Log("MTC SDK verified all ten resources and excluded native signing, SSH, RA, SCEP and administration")
+	if !reflect.DeepEqual(before, snapshot()) {
+		t.Fatal("a rejected cross-protocol call changed X.509, SSH or token state")
+	}
+	t.Log("MTC SDK verified all ten resources, rejected cross-protocol routes and preserved X.509, SSH and token records")
 }

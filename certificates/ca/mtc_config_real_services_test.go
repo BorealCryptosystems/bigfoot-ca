@@ -746,7 +746,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	exerciseMTCRouteClients(t, mainListener, rootPath, loaded, configuredRoot, configuredMTCCA)
+	exerciseMTCRouteClients(t, mainListener, rootPath, loaded, configuredRoot, configuredMTCCA, ca.auth.GetDatabase().(*db.DB))
 	client, err := NewACMEClient("https://"+acmeAddress+
 		"/acme/mtc-test/directory", nil, WithRootFile(rootPath))
 	if err != nil {
