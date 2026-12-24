@@ -485,7 +485,7 @@ func TestValidateMTCFinalizeResponse(t *testing.T) {
 				Header:     http.Header{"Content-Type": {sample.mediaType}},
 				Body:       io.NopCloser(strings.NewReader(sample.body)),
 			}
-			err := validateMTCFinalizeResponse(response, true)
+			err := validateMTCFinalizeResponse(response)
 			if (err != nil) != sample.wantError {
 				t.Fatalf("status %d: error %v, want error %t", sample.status, err, sample.wantError)
 			}

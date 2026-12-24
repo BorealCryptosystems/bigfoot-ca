@@ -29,6 +29,7 @@ trusted source. The two state files must be kept in separate restoration
 domains. This command cannot replace or reinitialize existing trust state.`,
 		Action: bootstrapMTCTrustAction,
 		Flags: []cli.Flag{
+			cli.BoolFlag{Name: "local-landmarks", Usage: "Pin an independently authenticated generic v1 policy containing trusted landmark subtrees for offline verification"},
 			cli.BoolFlag{Name: "public", Usage: "Bootstrap a version-2 public MTC trust policy without an embedded CRL"},
 			cli.StringFlag{Name: "policy-version", Usage: "Positive version from the trust authority"},
 			cli.StringFlag{Name: "policy-sha256", Usage: "Hex SHA-256 of the exact policy file from an independent trusted source"},
@@ -63,6 +64,21 @@ func bootstrapMTCTrustAction(ctx *cli.Context) (result error) {
 	if sha256.Sum256(policy) != expected {
 		return errors.New("MTC trust policy digest does not match the independent value")
 	}
+	if ctx.Bool("local-landmarks") {
+		if ctx.Bool("public") {
+			return errors.New("a local landmark policy cannot be a public distribution policy")
+		}
+		document, trust, err := transport.DecodeGenericTrustPolicyV1(policy, time.Now().UTC(), int(limit))
+		if err != nil || document.Distribution != "policy" || document.PolicyVersion != version {
+			return errors.New("invalid local MTC landmark policy or version")
+		}
+		identity, err := mtccert.GenericTrustStateIdentity(trust)
+		if err != nil {
+			return err
+		}
+		validate := transport.ValidateGenericTrustPolicyForIdentity(identity, version, int(limit))
+		return bootstrapMTCPinnedState(ctx, identity, int(limit), version, expected, policy, validate)
+	}
 	var trust mtccert.Trust
 	var validate truststate.Validator
 	if ctx.Bool("public") {
@@ -89,8 +105,14 @@ func bootstrapMTCTrustAction(ctx *cli.Context) (result error) {
 		validate = transport.ValidateTrustPolicyForIdentity(identity,
 			int(limit))
 	}
+	return bootstrapMTCPinnedState(ctx, identity, int(limit), version, expected, policy, validate)
+}
+
+func bootstrapMTCPinnedState(ctx *cli.Context, identity string, limit int, version uint64,
+	expected [sha256.Size]byte, policy []byte, validate truststate.Validator,
+) (result error) {
 	state, err := truststate.Open(ctx.Args().Get(1), ctx.Args().Get(2),
-		identity, int(limit))
+		identity, limit)
 	if err != nil {
 		return fmt.Errorf("open MTC trust state: %w", err)
 	}

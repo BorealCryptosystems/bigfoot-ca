@@ -29,7 +29,7 @@ type mtcIssueLifecycle struct {
 	proofLifetime time.Duration
 }
 
-func readMTCIssueLifecycle(ctx *cli.Context,
+func readMTCIssueLifecycle(operationContext context.Context, ctx *cli.Context,
 	csr *x509.CertificateRequest,
 ) (lifecycle *mtcIssueLifecycle, result error) {
 	operation := ctx.String("lifecycle-operation")
@@ -107,23 +107,18 @@ func readMTCIssueLifecycle(ctx *cli.Context,
 				int(policyLimit))
 		}
 		if err == nil {
-			var parsed *x509.Certificate
-			parsed, err = x509.ParseCertificate(previousDER)
-			if err == nil && (parsed.SerialNumber == nil ||
-				parsed.SerialNumber.Sign() < 0 ||
-				parsed.SerialNumber.BitLen() > 64 ||
-				uint16(parsed.SerialNumber.Uint64()>>48) != trust.LogNumber) {
-				err = errors.New("invalid previous MTC log index")
-			}
+			var index uint64
+			index, err = mtcRelativeIndex(previousDER, relative.trust)
 			if err == nil {
-				requestContext, cancel := context.WithTimeout(
-					context.Background(), relative.timeout)
+				requestContext, cancel := context.WithTimeout(operationContext, relative.timeout)
 				defer cancel()
 				var subtree transport.VerifiedSubtree
-				subtree, err = relative.client.FetchTrustedSubtree(
-					requestContext, parsed.SerialNumber.Uint64()&(1<<48-1))
+				subtree, err = relative.client.FetchTrustedSubtree(requestContext, index)
 				if err == nil {
 					_, err = subtree.VerifyForLifecycle(previousDER)
+				}
+				if err == nil {
+					err = verifyRelativeMTCProperties(encoded, subtree)
 				}
 			}
 		}

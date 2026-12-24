@@ -5,13 +5,13 @@ package certificate
 
 import (
 	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -46,7 +46,7 @@ to the receipt before the challenge; the receipt remains usable for diagnosis
 if a later step fails. After publication, use retrieve-mtc with these URLs,
 the same account key, and an independent MTC trust policy.`,
 		Action: issueMTCAction,
-		Flags: []cli.Flag{
+		Flags: append(cautils.TransportFlags(), []cli.Flag{
 			cli.StringFlag{Name: "root", Usage: "PEM root for the ACME service TLS connection"},
 			cli.StringFlag{Name: "lifecycle-operation", Usage: "Experimental MTC renew or rekey with an old-key proof"},
 			cli.DurationFlag{Name: "proof-lifetime", Value: 120 * time.Second, Usage: "Old-key proof lifetime; must match the CA policy"},
@@ -80,7 +80,7 @@ the same account key, and an independent MTC trust policy.`,
 			cli.Int64Flag{Name: "max-account-key-bytes", Value: mtcDefaultAccountKeyMaxBytes, Usage: "Maximum encoded account key file size in bytes"},
 			cli.Int64Flag{Name: "max-csr-bytes", Value: mtcDefaultCSRMaxBytes, Usage: "Maximum CSR file size in bytes"},
 			cli.Int64Flag{Name: "max-order-bytes", Value: mtcDefaultOrderMaxBytes, Usage: "Maximum encoded ACME order response size in bytes"},
-		},
+		}...),
 	}
 }
 
@@ -91,6 +91,8 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if !mtccert.StandaloneAvailable() {
 		return mtccert.ErrToolchainUnavailable
 	}
+	operation, cancel := cautils.CommandContext()
+	defer cancel()
 	keyLimit := ctx.Int64("max-account-key-bytes")
 	csrLimit := ctx.Int64("max-csr-bytes")
 	orderLimit := ctx.Int64("max-order-bytes")
@@ -107,11 +109,16 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 			return fmt.Errorf("select standalone challenge: %w", err)
 		}
 	}
+	// Do not create an account or order if its recovery reference cannot be
+	// installed. The exclusive write below still protects against races.
+	if _, err := os.Lstat(ctx.Args().Get(3)); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("MTC receipt path must be new and accessible")
+	}
 	csr, err := readMTCIssueCSR(ctx.Args().Get(2), csrLimit)
 	if err != nil {
 		return err
 	}
-	lifecycle, err := readMTCIssueLifecycle(ctx, csr)
+	lifecycle, err := readMTCIssueLifecycle(operation, ctx, csr)
 	if err != nil {
 		return err
 	}
@@ -123,8 +130,12 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	client, err := ca.NewACMEClientWithAccountKey(ctx.Args().Get(0), nil,
-		accountKey, ca.WithRootFile(ctx.String("root")))
+	options, err := cautils.TransportOptions(ctx, ctx.Args().First(), ca.WithRootFile(ctx.String("root")))
+	if err != nil {
+		return err
+	}
+	client, err := ca.NewACMEClientWithAccountKeyContext(operation, ctx.Args().First(), nil,
+		accountKey, options...)
 	if err != nil {
 		return fmt.Errorf("open ACME account: %w", err)
 	}
@@ -146,7 +157,7 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 			return fmt.Errorf("parse verified previous MTC certificate: %w", err)
 		}
 		if time.Now().Before(previous.NotAfter) {
-			info, err := client.GetRenewalInfo(context.Background(), previous)
+			info, err := client.GetRenewalInfo(operation, previous)
 			if err := cautils.ShowManualRenewalInformation(ctx.App.Writer, info, err); err != nil {
 				return fmt.Errorf("display ACME renewal information: %w", err)
 			}
@@ -157,9 +168,29 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if err != nil {
 		return fmt.Errorf("encode ACME order: %w", err)
 	}
-	order, err := client.NewOrder(payload)
+	saveReceipt := func(orderURL string) error {
+		receipt, err := json.MarshalIndent(mtcOrderReceipt{
+			FormatVersion: 1, DirectoryURL: ctx.Args().First(),
+			AccountURL: client.AccountURL(), OrderURL: orderURL,
+		}, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode MTC order receipt: %w", err)
+		}
+		if err := writeExclusiveMTCFile(ctx.Args().Get(3), append(receipt, '\n')); err != nil {
+			return fmt.Errorf("write MTC order receipt: %w", err)
+		}
+		return nil
+	}
+	order, err := client.NewTrackedOrderContext(operation, payload)
 	if err != nil {
+		var uncertain *ca.ACMEOrderCreationUncertainError
+		if errors.As(err, &uncertain) && uncertain.OrderURL != "" {
+			err = errors.Join(err, saveReceipt(uncertain.OrderURL))
+		}
 		return fmt.Errorf("create ACME order: %w", err)
+	}
+	if err := saveReceipt(order.ID); err != nil {
+		return err
 	}
 	if order.ID == "" || order.FinalizeURL == "" {
 		return errors.New("ACME order did not provide its URLs")
@@ -167,7 +198,7 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if err := verifyMTCOrderReplacement(order, replacesID); err != nil {
 		return err
 	}
-	visible, err := client.FetchMTCOrder(order.ID, orderLimit)
+	visible, err := client.FetchMTCOrderContext(operation, order.ID, orderLimit)
 	if err != nil {
 		return fmt.Errorf("verify new ACME order: %w", err)
 	}
@@ -177,20 +208,10 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if err := verifyMTCOrderReplacement(visible, replacesID); err != nil {
 		return err
 	}
-	receipt, err := json.MarshalIndent(mtcOrderReceipt{
-		FormatVersion: 1, DirectoryURL: ctx.Args().Get(0),
-		AccountURL: client.AccountURL(), OrderURL: order.ID,
-	}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode MTC order receipt: %w", err)
-	}
-	if err := writeExclusiveMTCFile(ctx.Args().Get(3), append(receipt, '\n')); err != nil {
-		return fmt.Errorf("write MTC order receipt: %w", err)
-	}
-	if err := cautils.AuthorizeMTCOrder(ctx, client, order); err != nil {
+	if err := cautils.AuthorizeMTCOrderContext(operation, ctx, client, order); err != nil {
 		return fmt.Errorf("authorize MTC ACME order: %w", err)
 	}
-	ready, err := client.FetchMTCOrder(order.ID, orderLimit)
+	ready, err := client.FetchMTCOrderContext(operation, order.ID, orderLimit)
 	if err != nil {
 		return fmt.Errorf("MTC ACME order is not ready after challenge: %w", err)
 	}
@@ -201,20 +222,20 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 		return err
 	}
 	if lifecycle != nil {
-		err = client.FinalizeMTCLifecycleOrderWithLifetime(order.FinalizeURL,
+		err = client.FinalizeMTCLifecycleOrderWithLifetimeContext(operation, order.FinalizeURL,
 			order.ID, lifecycle.operation, csr, lifecycle.previousDER,
 			lifecycle.oldSigner, lifecycle.caID,
 			ctx.Int64("max-proof-bytes"),
 			ctx.Int64("max-proof-header-bytes"), lifecycle.proofLifetime)
 	} else {
-		err = client.FinalizeMTCOrder(order.FinalizeURL, csr)
+		err = client.FinalizeMTCOrderContext(operation, order.FinalizeURL, csr)
 	}
 	if err != nil {
 		return fmt.Errorf("finalize MTC ACME order: %w", err)
 	}
-	finalized, err := client.FetchMTCOrder(order.ID, orderLimit)
+	finalized, err := client.FetchMTCOrderContext(operation, order.ID, orderLimit)
 	if err != nil {
-		return fmt.Errorf("MTC ACME order was not submitted: %w", err)
+		return fmt.Errorf("MTC finalization acknowledged, status unavailable; inspect the saved order: %w", err)
 	}
 	if finalized.Status != acme.StatusProcessing &&
 		finalized.Status != acme.StatusValid {

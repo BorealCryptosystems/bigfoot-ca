@@ -49,7 +49,7 @@ func TestRetrieveMTCRejectsInvalidTrustBeforeNetworkOrOutput(t *testing.T) {
 
 func TestRetrieveRelativeMTCRejectsMissingAlternativeWithoutOutput(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "relative.pem")
-	err := retrieveRelativeMTCBundle(nil, ca.MTCBundle{}, 1,
+	err := retrieveRelativeMTCBundle(t.Context(), nil, ca.MTCBundle{}, 1,
 		&relativeMTCReader{}, output)
 	if err == nil {
 		t.Fatal("landmark-relative retrieval accepted absent ACME alternative")

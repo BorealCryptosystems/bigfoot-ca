@@ -84,7 +84,7 @@ func openPublicMTCReader(ctx *cli.Context, policy []byte,
 	return state, reader, nil
 }
 
-func retrievePublicMTCBundle(ctx *cli.Context, client *ca.ACMEClient,
+func retrievePublicMTCBundle(operation context.Context, ctx *cli.Context, client *ca.ACMEClient,
 	primary ca.MTCBundle, limit int64, policy []byte,
 	initial mtccert.Trust, representation, outputPath string,
 ) (result error) {
@@ -93,7 +93,7 @@ func retrievePublicMTCBundle(ctx *cli.Context, client *ca.ACMEClient,
 		return err
 	}
 	defer func() { result = errors.Join(result, state.Close()) }()
-	requestContext, cancel := context.WithTimeout(context.Background(),
+	requestContext, cancel := context.WithTimeout(operation,
 		reader.Timeout)
 	defer cancel()
 	primaryDER, err := decodeMTCBundle(primary.PEM, initial)
@@ -170,7 +170,7 @@ func fetchPublicMTCAlternative(ctx context.Context,
 		if err := ctx.Err(); err != nil {
 			return ca.MTCBundle{}, err
 		}
-		bundle, err := client.FetchMTCBundle(url, limit)
+		bundle, err := client.FetchMTCBundleContext(ctx, url, limit)
 		if err != nil {
 			return ca.MTCBundle{}, err
 		}
@@ -183,9 +183,7 @@ func fetchPublicMTCAlternative(ctx context.Context,
 		timer := time.NewTimer(bundle.RetryAfter)
 		select {
 		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+			timer.Stop()
 			return ca.MTCBundle{}, ctx.Err()
 		case <-timer.C:
 		}

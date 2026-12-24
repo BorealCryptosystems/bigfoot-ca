@@ -24,6 +24,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 )
 
@@ -135,6 +136,15 @@ func (c *ACMEClient) FetchMTCOrderContext(ctx context.Context,
 func (c *ACMEClient) FinalizeMTCOrder(endpoint string,
 	csr *x509.CertificateRequest,
 ) error {
+	return c.FinalizeMTCOrderContext(context.Background(), endpoint, csr)
+}
+
+// FinalizeMTCOrderContext binds nonce retrieval and the single finalize POST
+// to ctx. An uncertain result must be reconciled by reading the original order.
+func (c *ACMEClient) FinalizeMTCOrderContext(ctx context.Context, endpoint string, csr *x509.CertificateRequest) error {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return err
+	}
 	if c == nil || c.dir == nil || csr == nil || len(csr.Raw) == 0 ||
 		!c.validMTCResourceURL(endpoint) {
 		return errors.New("invalid MTC ACME finalize endpoint or CSR")
@@ -145,36 +155,30 @@ func (c *ACMEClient) FinalizeMTCOrder(endpoint string,
 	if err != nil {
 		return fmt.Errorf("encode MTC finalize request: %w", err)
 	}
-	response, err := c.postWithAccept(payload, endpoint, "application/json", withKid(c))
+	response, err := c.postMutationContext(ctx, payload, endpoint, "application/json", withKid(c))
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
-	if c.strictResources && response.StatusCode >= http.StatusBadRequest {
-		return c.readACMEMutationProblemResponse(response)
-	}
-	return validateMTCFinalizeResponse(response, c.strictResources)
+	return c.mtcFinalizeResult(response)
 }
 
-func validateMTCFinalizeResponse(response *http.Response, strict bool) error {
-	if response == nil || response.Body == nil {
-		if strict {
-			return &ACMEMutationOutcomeUncertainError{}
-		}
-		return errors.New("invalid MTC ACME finalize response")
+func (c *ACMEClient) mtcFinalizeResult(response *http.Response) error {
+	if response.StatusCode >= http.StatusBadRequest {
+		return c.mtcMutationProblem(response, false)
 	}
-	if response.StatusCode != http.StatusOK {
-		if strict {
-			return &ACMEMutationOutcomeUncertainError{}
-		}
-		return fmt.Errorf("MTC ACME finalize returned HTTP %d", response.StatusCode)
+	// Finalization must return an order, including for a Bigfoot account.
+	// A truncated response does not establish a refusal.
+	return validateMTCFinalizeResponse(response)
+}
+
+func validateMTCFinalizeResponse(response *http.Response) error {
+	if response == nil || response.Body == nil || response.StatusCode != http.StatusOK {
+		return &ACMEMutationOutcomeUncertainError{}
 	}
-	if strict {
-		var order acme.Order
-		if err := readStrictACMEJSON(response, &order); err != nil ||
-			!validACMEOrderSnapshot(&order) {
-			return &ACMEMutationOutcomeUncertainError{cause: err}
-		}
+	var order acme.Order
+	if err := readStrictACMEJSON(response, &order); err != nil || !validACMEOrderSnapshot(&order) {
+		return &ACMEMutationOutcomeUncertainError{cause: err}
 	}
 	return nil
 }
@@ -184,6 +188,16 @@ func validateMTCFinalizeResponse(response *http.Response, strict bool) error {
 // the server owns revocation authorization. This method confines the JWS to
 // an approved origin and refuses redirects.
 func (c *ACMEClient) RevokeMTCCertificate(der []byte, reason *int) error {
+	return c.RevokeMTCCertificateContext(context.Background(), der, reason)
+}
+
+// RevokeMTCCertificateContext sends exactly the supplied representation.
+// A successful response confirms revocation, not publication of a new CRL.
+// An interrupted POST does not authorize the caller to repeat it.
+func (c *ACMEClient) RevokeMTCCertificateContext(ctx context.Context, der []byte, reason *int) error {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return err
+	}
 	if c == nil || c.dir == nil || len(der) == 0 ||
 		!c.validMTCResourceURL(c.dir.RevokeCert) {
 		return errors.New("invalid MTC ACME revocation endpoint or certificate")
@@ -195,22 +209,35 @@ func (c *ACMEClient) RevokeMTCCertificate(der []byte, reason *int) error {
 	if err != nil {
 		return fmt.Errorf("encode MTC revocation request: %w", err)
 	}
-	response, err := c.postWithAccept(payload, c.dir.RevokeCert,
+	response, err := c.postMutationContext(ctx, payload, c.dir.RevokeCert,
 		"application/json", withKid(c))
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusBadRequest {
-		return c.readACMEMutationProblemResponse(response)
+		return c.mtcMutationProblem(response, true)
 	}
 	if response.StatusCode != http.StatusOK {
-		if c.strictResources {
-			return &ACMEMutationOutcomeUncertainError{}
-		}
-		return fmt.Errorf("MTC ACME revocation returned HTTP %d", response.StatusCode)
+		return &ACMEMutationOutcomeUncertainError{}
 	}
 	return nil
+}
+
+// Bigfoot's authenticated publication failure is a durable result even though
+// it uses HTTP 500. Other server failures do not establish a terminal state.
+func (c *ACMEClient) mtcMutationProblem(response *http.Response, revoke bool) error {
+	if c.strictResources {
+		return c.readACMEMutationProblemResponse(response)
+	}
+	err := c.readNativeMutationProblem(response)
+	var problem *acme.Error
+	if revoke && response.StatusCode == http.StatusInternalServerError &&
+		errors.As(err, &problem) && problem.Type == "urn:ietf:params:acme:error:serverInternal" &&
+		problem.Detail == authority.ErrMTCRevocationPersisted.Error() {
+		return errors.Join(authority.ErrMTCRevocationPersisted, problem)
+	}
+	return err
 }
 
 func parseMTCOrderResponse(response *http.Response, maxBytes int64) (*acme.Order, error) {

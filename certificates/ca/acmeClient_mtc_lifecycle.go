@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/sha256"
@@ -33,7 +34,17 @@ func (c *ACMEClient) FinalizeMTCLifecycleOrder(endpoint, orderID,
 	operation string, csr *x509.CertificateRequest, previousDER []byte,
 	oldSigner crypto.Signer, caID []byte, proofLimit, headerLimit int64,
 ) error {
-	return c.FinalizeMTCLifecycleOrderWithLifetime(endpoint, orderID,
+	return c.FinalizeMTCLifecycleOrderContext(context.Background(), endpoint, orderID,
+		operation, csr, previousDER, oldSigner, caID, proofLimit, headerLimit)
+}
+
+// FinalizeMTCLifecycleOrderContext uses the default proof lifetime and the
+// caller's cancellation boundary for the entire ACME exchange.
+func (c *ACMEClient) FinalizeMTCLifecycleOrderContext(ctx context.Context, endpoint, orderID,
+	operation string, csr *x509.CertificateRequest, previousDER []byte,
+	oldSigner crypto.Signer, caID []byte, proofLimit, headerLimit int64,
+) error {
+	return c.FinalizeMTCLifecycleOrderWithLifetimeContext(ctx, endpoint, orderID,
 		operation, csr, previousDER, oldSigner, caID, proofLimit,
 		headerLimit, 120*time.Second)
 }
@@ -47,6 +58,20 @@ func (c *ACMEClient) FinalizeMTCLifecycleOrderWithLifetime(endpoint, orderID,
 	oldSigner crypto.Signer, caID []byte, proofLimit, headerLimit int64,
 	proofLifetime time.Duration,
 ) error {
+	return c.FinalizeMTCLifecycleOrderWithLifetimeContext(context.Background(), endpoint,
+		orderID, operation, csr, previousDER, oldSigner, caID, proofLimit, headerLimit, proofLifetime)
+}
+
+// FinalizeMTCLifecycleOrderWithLifetimeContext signs the lifecycle proof only
+// for a live operation. Read the order to reconcile a lost finalize response.
+func (c *ACMEClient) FinalizeMTCLifecycleOrderWithLifetimeContext(ctx context.Context,
+	endpoint, orderID, operation string, csr *x509.CertificateRequest,
+	previousDER []byte, oldSigner crypto.Signer, caID []byte,
+	proofLimit, headerLimit int64, proofLifetime time.Duration,
+) error {
+	if err := validateACMERequestContext(ctx); err != nil {
+		return err
+	}
 	if c == nil || c.dir == nil || c.kid == "" ||
 		c.dir.Meta == nil || c.dir.Meta.BigfootMTCLifecycle == nil ||
 		c.dir.Meta.BigfootMTCLifecycle.Version != 1 ||
@@ -138,20 +163,13 @@ func (c *ACMEClient) FinalizeMTCLifecycleOrderWithLifetime(endpoint, orderID,
 	if err != nil {
 		return err
 	}
-	response, err := c.postWithAccept(payload, endpoint,
+	response, err := c.postMutationContext(ctx, payload, endpoint,
 		"application/json", withKid(c))
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= http.StatusBadRequest {
-		return readACMEError(response.Body)
-	}
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("MTC lifecycle finalize returned HTTP %d",
-			response.StatusCode)
-	}
-	return nil
+	return c.mtcFinalizeResult(response)
 }
 
 // The public ACME client represents an order ID by its Location URL. The

@@ -155,7 +155,7 @@ func prepareRelativeMTCReader(ctx *cli.Context, state *truststate.Store,
 	}, nil
 }
 
-func retrieveRelativeMTCBundle(client *ca.ACMEClient, primary ca.MTCBundle,
+func retrieveRelativeMTCBundle(operation context.Context, client *ca.ACMEClient, primary ca.MTCBundle,
 	limit int64, reader *relativeMTCReader, outputPath string,
 ) error {
 	alternateURL, err := soleMTCAlternateURL(primary)
@@ -171,7 +171,7 @@ func retrieveRelativeMTCBundle(client *ca.ACMEClient, primary ca.MTCBundle,
 	if err != nil {
 		return fmt.Errorf("invalid standalone MTC proof: %w", err)
 	}
-	alternative, err := client.FetchMTCBundle(alternateURL, limit)
+	alternative, err := client.FetchMTCBundleContext(operation, alternateURL, limit)
 	if err != nil {
 		return fmt.Errorf("retrieve landmark-relative MTC certificate: %w", err)
 	}
@@ -196,7 +196,7 @@ func retrieveRelativeMTCBundle(client *ca.ACMEClient, primary ca.MTCBundle,
 	if index >= merkle.MaxTreeSize {
 		return errors.New("invalid landmark-relative MTC index")
 	}
-	requestContext, cancel := context.WithTimeout(context.Background(), reader.timeout)
+	requestContext, cancel := context.WithTimeout(operation, reader.timeout)
 	defer cancel()
 	verified, err := reader.client.FetchTrustedSubtree(requestContext, index)
 	if err != nil {

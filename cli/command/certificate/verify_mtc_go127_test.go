@@ -173,7 +173,7 @@ func TestVerifyMTCCommandWithRealStandaloneCertificate(t *testing.T) {
 	cycleFlags.Int64("max-previous-key-bytes", mtcDefaultAccountKeyMaxBytes, "")
 	cycleFlags.Int64("max-previous-certificate-bytes", 0, "")
 	cycle := cli.NewContext(cli.NewApp(), cycleFlags, nil)
-	prepared, err := readMTCIssueLifecycle(cycle, csr)
+	prepared, err := readMTCIssueLifecycle(t.Context(), cycle, csr)
 	if err != nil || prepared == nil || prepared.oldSigner == nil ||
 		!bytes.Equal(prepared.previousDER, der) ||
 		prepared.proofLifetime != 120*time.Second {
@@ -182,13 +182,13 @@ func TestVerifyMTCCommandWithRealStandaloneCertificate(t *testing.T) {
 	if err := cycleFlags.Set("proof-lifetime", "500ms"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readMTCIssueLifecycle(cycle, csr); err == nil {
+	if _, err := readMTCIssueLifecycle(t.Context(), cycle, csr); err == nil {
 		t.Fatal("MTC CLI accepted an unrepresentable proof lifetime")
 	}
 	if err := cycleFlags.Set("proof-lifetime", "60s"); err != nil {
 		t.Fatal(err)
 	}
-	prepared, err = readMTCIssueLifecycle(cycle, csr)
+	prepared, err = readMTCIssueLifecycle(t.Context(), cycle, csr)
 	if err != nil || prepared == nil ||
 		prepared.proofLifetime != 60*time.Second {
 		t.Fatalf("configured MTC proof lifetime was lost: %v", err)
@@ -196,7 +196,7 @@ func TestVerifyMTCCommandWithRealStandaloneCertificate(t *testing.T) {
 	if err := cycleFlags.Set("lifecycle-operation", "rekey"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readMTCIssueLifecycle(cycle, csr); err == nil {
+	if _, err := readMTCIssueLifecycle(t.Context(), cycle, csr); err == nil {
 		t.Fatal("MTC CLI rekey accepted the unchanged subject key")
 	}
 	retrieved, err := os.ReadFile(retrievedPath)
