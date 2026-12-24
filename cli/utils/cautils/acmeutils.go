@@ -155,7 +155,16 @@ func authorizeOrder(ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order, af *acme
 // MTC order. The caller remains responsible for finalization and deferred
 // certificate retrieval.
 func AuthorizeMTCOrder(ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order) error {
-	return authorizeOrder(ctx, ac, o, nil)
+	return AuthorizeMTCOrderContext(context.Background(), ctx, ac, o)
+}
+
+// AuthorizeMTCOrderContext binds authorization reads, HTTP-01 validation and
+// polling to the caller's context. The caller owns the order receipt.
+func AuthorizeMTCOrderContext(operation context.Context, ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order) error {
+	if operation == nil || ctx == nil || o == nil || ctx.String("attestation-uri") != "" {
+		return errors.New("invalid MTC authorization request")
+	}
+	return authorizeIdentitiesContext(operation, ctx, ac, o, o.Identifiers, nil)
 }
 
 func finalizeOrder(ac *ca.ACMEClient, o *acme.Order, csr *x509.CertificateRequest) (*acme.Order, error) {
@@ -456,15 +465,19 @@ func doDeviceAttestation(clictx *cli.Context, ac *ca.ACMEClient, ch *acme.Challe
 // is the case, for example, when the CA hasn't been able to connect to the
 // HTTP endpoint for some reason.
 func getChallengeStatus(ac *ca.ACMEClient, ch *acme.Challenge, durationBetweenAttempts time.Duration) error {
+	return getChallengeStatusContext(context.Background(), ac, ch, durationBetweenAttempts)
+}
+
+func getChallengeStatusContext(operation context.Context, ac *ca.ACMEClient, ch *acme.Challenge, durationBetweenAttempts time.Duration) error {
 	var (
 		isValid = false
 		vch     *acme.Challenge
 		err     error
 	)
 	for range 10 {
-		vch, err = ac.GetChallenge(ch.URL) // TODO(hs): GetChallenge should return an ACME GetChallenge client response type; not core acme.Challenge type (for safety)
+		vch, err = ac.GetChallengeContext(operation, ch.URL)
 		if err != nil {
-			return errors.Wrapf(err, "error retrieving ACME Challenge at %s", ch.URL)
+			return errors.Wrap(err, "error retrieving ACME challenge")
 		}
 		// break early if challenge validation failed. Due to nature of the `device-attest-01`
 		// challenge validation, this will (currently) happen immediately, as the validation is
@@ -480,7 +493,11 @@ func getChallengeStatus(ac *ca.ACMEClient, ch *acme.Challenge, durationBetweenAt
 			break
 		}
 		ui.Printf(".")
-		time.Sleep(durationBetweenAttempts)
+		select {
+		case <-operation.Done():
+			return operation.Err()
+		case <-time.After(durationBetweenAttempts):
+		}
 	}
 	if !isValid {
 		return errors.New(extractDetailedErrorMessageFromChallenge(vch))
