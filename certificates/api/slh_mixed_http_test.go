@@ -30,6 +30,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -62,15 +63,24 @@ func TestSLHHTTPSubjectUnderClassicalCA(t *testing.T) {
 		{"RSA-2048", "classic", rsaKey},
 	}
 	if mldsa.Supported {
-		key, err := mldsa.GenerateKey(mldsa.MLDSA44())
-		if err != nil {
-			t.Fatal(err)
+		for _, alg := range []struct {
+			name   string
+			params mldsa.Parameters
+		}{
+			{"ML-DSA-44", mldsa.MLDSA44()},
+			{"ML-DSA-65", mldsa.MLDSA65()},
+			{"ML-DSA-87", mldsa.MLDSA87()},
+		} {
+			key, err := mldsa.GenerateKey(alg.params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issuers = append(issuers, struct {
+				name    string
+				profile string
+				key     crypto.Signer
+			}{alg.name, alg.name, key})
 		}
-		issuers = append(issuers, struct {
-			name    string
-			profile string
-			key     crypto.Signer
-		}{"ML-DSA-44", "ML-DSA-44", key})
 	}
 	for _, issuer := range issuers {
 		t.Run(issuer.name, func(t *testing.T) {
@@ -186,6 +196,13 @@ func testSLHHTTPSubjectUnderIssuer(t *testing.T,
 	}
 	if proofV1 {
 		cfg.AuthorityConfig.AuthorityID = randomSLHProofV1ID(t)
+		if capability.IsMLDSA(issuerProfile) {
+			cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, &provisioner.X5C{
+				Type: "X5C", Name: "mixed-holder", Roots: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER}),
+				SignaturePolicy: &provisioner.SignaturePolicy{AllowedProfiles: []string{profile.String()}},
+			})
+		}
+
 		cfg.AuthorityConfig.SLHProof = &config.SLHProofOptions{
 			Enabled:   true,
 			ClockSkew: &provisioner.Duration{Duration: 30 * time.Second},
@@ -323,6 +340,68 @@ func testSLHHTTPSubjectUnderIssuer(t *testing.T,
 	if _, err := composite.VerifySLHChainWithoutRevocation(issuerDER,
 		[][]byte{block.Bytes}, options); err != nil {
 		t.Fatalf("mixed HTTP certificate path: %v", err)
+	}
+	if proofV1 && capability.IsMLDSA(issuerProfile) {
+		t.Run("holder", func(t *testing.T) {
+			credential, err := slhdsa.GenerateKey(rand.Reader, profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now().UTC()
+			authDER, err := composite.CreateSLHSubjectCertificateFromIssuer(&x509.Certificate{
+				SerialNumber: big.NewInt(40), Subject: pkix.Name{CommonName: "x5c-client"},
+				NotBefore: start.Add(-time.Minute), NotAfter: start.Add(time.Hour),
+				KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			}, issuerDER, credential.PublicKey(), issuerKey, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider, err := a.LoadProvisionerByName("mixed-holder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, err := json.Marshal(map[string]any{"subject": "test.smallstep.com", "sans": []string{"test.smallstep.com"}, "csr": string(csrPEM)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := BuildSLHProofV1Envelope(SLHProofV1ClientInput{
+				AuthenticationLeafDER: authDER, PresentedDER: [][]byte{authDER},
+				Signer: credential, Issuer: provider.GetID(), AuthorityID: loaded.AuthorityConfig.AuthorityID,
+				Operation: "sign", Method: http.MethodPost, Route: "x509.sign",
+				Parameters: map[string]string{}, Request: request, Policy: loaded.EffectiveSLHProofPolicy(), DERLimits: limits, Now: start,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			execute := func() *http.Response {
+				response, err := client.Post(server.URL+"/sign", SLHProofV1MediaType, bytes.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { response.Body.Close() })
+				return response
+			}
+			response := execute()
+			if response.StatusCode != http.StatusCreated {
+				t.Fatalf("X5C status %d", response.StatusCode)
+			}
+			var receipt struct {
+				CRT string `json:"crt"`
+			}
+			if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&receipt); err != nil {
+				t.Fatal(err)
+			}
+			leaf, rest := pem.Decode([]byte(receipt.CRT))
+			if leaf == nil || len(rest) != 0 || bytes.Equal(leaf.Bytes, block.Bytes) {
+				t.Fatal("incorrect X5C certificate")
+			}
+			if _, err := composite.VerifySLHChainWithoutRevocation(issuerDER, [][]byte{leaf.Bytes}, options); err != nil {
+				t.Fatal(err)
+			}
+			if repeat := execute(); repeat.StatusCode < 400 || repeat.StatusCode >= 500 {
+				t.Fatalf("X5C replay status %d", repeat.StatusCode)
+			}
+		})
 	}
 	goLeaf, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {

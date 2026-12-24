@@ -259,6 +259,8 @@ type SCEPKeyManager interface {
 type Config struct {
 	// X509Profile is selected by the authority, never by a provisioner.
 	X509Profile string
+	// SLHProofActive indicates that the CA enables the SLH proof v1 route.
+	SLHProofActive bool
 	// CompositeIssuer indicates the active authority signs with a composite key.
 	CompositeIssuer bool
 	// SSHCompositeCertificateLimitBytes bounds composite SSHPOP certificates

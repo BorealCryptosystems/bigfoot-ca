@@ -212,7 +212,7 @@ func (a *Authority) ReloadAdminResources(ctx context.Context) (result error) {
 	// Validate the entire persisted selection before initializing any
 	// provider. An invalid restriction must not publish a disabled wrapper.
 	for _, p := range provList {
-		if err := provisioner.ValidateSubjectPolicy(p, provisionerConfig.X509Profile); err != nil {
+		if err := provisioner.ValidateAdapterSettings(p, provisionerConfig.X509Profile, provisionerConfig.SLHProofActive); err != nil {
 			return err
 		}
 		if ac, ok := p.(*provisioner.ACME); ok {

@@ -99,3 +99,28 @@ func TestStaticSubjectIntersections(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitX5CSLHSubject(t *testing.T) {
+	const profile = "SLH-DSA-SHA2-128s"
+	for _, issuer := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+		t.Run(issuer, func(t *testing.T) {
+			selected := &X5C{Type: "X5C", Name: "holder"}
+			if SignatureSubjectRestriction(selected, issuer, profile, IssueX509) != "native_issuer_default" {
+				t.Fatal("missing explicit grant")
+			}
+			selected.SignaturePolicy = &SignaturePolicy{AllowedProfiles: []string{profile}}
+			if ValidateAdapterSettings(selected, issuer, false) == nil {
+				t.Fatal("missing proof route ignored")
+			}
+			if err := ValidateAdapterSettings(selected, issuer, true); err != nil {
+				t.Fatal(err)
+			}
+			if !AllowsSignatureSubject(selected, issuer, profile) || AllowsSignatureSubject(selected, issuer, issuer) {
+				t.Fatal("explicit selection not applied")
+			}
+			if AllowsSignatureSubject(&K8sSA{SignaturePolicy: selected.SignaturePolicy}, issuer, profile) {
+				t.Fatal("SLH proof unavailable on this adapter")
+			}
+		})
+	}
+}

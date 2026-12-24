@@ -208,6 +208,7 @@ func (a *Authority) generateProvisionerConfig(ctx context.Context) (provisioner.
 	}
 	return provisioner.Config{
 		X509Profile:                       a.config.AuthorityConfig.X509Profile,
+		SLHProofActive:                    a.config.SLHProofActive(),
 		CompositeIssuer:                   capability.IsComposite(a.config.AuthorityConfig.X509Profile),
 		SSHCompositeCertificateLimitBytes: a.config.MaxSSHCompositeCertificateBytes(),
 		SLHX5cLimitBytes:                  a.config.MaxCompositeLifecycleBytes(),

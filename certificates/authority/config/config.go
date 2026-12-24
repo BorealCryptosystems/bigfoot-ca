@@ -528,7 +528,7 @@ func (c *Config) ValidateX509Profile() error {
 		return err
 	}
 	for _, prov := range c.AuthorityConfig.Provisioners {
-		if err := provisioner.ValidateSubjectPolicy(prov, c.AuthorityConfig.X509Profile); err != nil {
+		if err := provisioner.ValidateAdapterSettings(prov, c.AuthorityConfig.X509Profile, c.SLHProofActive()); err != nil {
 			return err
 		}
 		if selected, ok := prov.(*provisioner.ACME); ok {

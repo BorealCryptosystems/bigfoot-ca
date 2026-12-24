@@ -221,7 +221,7 @@ func nativeSubjectRestriction(p Interface, issuer, subject string) string {
 		return "unsupported_subject_proof"
 	}
 	if capability.IsSLH(subject) {
-		if _, ok := p.(*X5C); !ok || capability.IsMLDSA(issuer) {
+		if _, ok := p.(*X5C); !ok {
 			return "slh_proof_required"
 		}
 	}
@@ -267,4 +267,24 @@ func AdapterRestriction(p Interface, issuer string, op X509Operation) string {
 
 	}
 	return "unsupported_issuer_proof_or_response"
+}
+
+// ValidateAdapterSettings checks the route needed for a configured subject.
+// A normal X5C bearer token cannot substitute for the signed SLH envelope.
+func ValidateAdapterSettings(p Interface, issuer string, slhProofActive bool) error {
+	if err := ValidateSubjectPolicy(p, issuer); err != nil {
+		return err
+	}
+	x5c, ok := p.(*X5C)
+	if !ok || x5c == nil || x5c.SignaturePolicy == nil || slhProofActive {
+		return nil
+	}
+	policy := x5c.SignaturePolicy
+	if len(policy.AllowedOperations) == 1 && policy.AllowedOperations[0] == string(RevokeX509) {
+		return nil
+	}
+	if slices.ContainsFunc(policy.AllowedProfiles, capability.IsSLH) {
+		return &ConfigurationConflict{name: x5c.Name, reason: "signaturePolicy requires authority.slhProof.enabled for X5C SLH subjects"}
+	}
+	return nil
 }
