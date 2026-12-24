@@ -25,6 +25,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	stepca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/minica"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
@@ -215,7 +216,7 @@ func TestHealthWithStrictClientAuthentication(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cmds := cli.Commands{tt.cmd}
-			registerTransportFlags(cmds)
+			cautils.RegisterServiceFlags(cmds)
 			run := func(args ...string) error {
 				app := cli.NewApp()
 				app.Commands = cli.Commands{{Name: "ca", Subcommands: cmds}}
