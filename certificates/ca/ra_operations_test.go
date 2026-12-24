@@ -35,6 +35,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ra"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -227,8 +228,74 @@ func runRA(t *testing.T, backend string) {
 		}
 		return out
 	}
+	defaults := cfg.AuthorityConfig.Template
+	expectedName := pkix.Name{
+		CommonName:   name,
+		Country:      []string{defaults.Country},
+		Locality:     []string{defaults.Locality},
+		Organization: []string{defaults.Organization},
+	}
+	expectedDER, e := asn1.Marshal(expectedName.ToRDNSequence())
+	require.NoError(t, e)
+	submit := func(id string, request ra.Request, customize func(map[string]any)) ra.Receipt {
+		t.Helper()
+		token := strings.TrimPrefix(post(id, request, customize).Header.Get("Authorization"), "Bearer ")
+		writerClient := ra.Submitter{
+			Origin:             origin,
+			Root:               root,
+			Credential:         writer,
+			ExpectedSubjectDER: expectedDER,
+		}
+		receipt, err := writerClient.Submit(t.Context(), scope, id, request, token)
+		require.NoError(t, err)
+		readerClient := ra.Observer{
+			Origin:             origin,
+			Root:               root,
+			Credential:         reader,
+			ExpectedSubjectDER: expectedDER,
+		}
+		verified, err := readerClient.Observe(t.Context(), scope, id, request, receipt)
+		require.NoError(t, err)
+		require.NoError(t, readerClient.VerifyReceipt(scope, id, request, verified, receipt))
+		require.Equal(t, receipt.Serial, verified.Serial)
+		return *receipt
+	}
 	r := request(moduleKey)
 	id := randomID()
+	token := strings.TrimPrefix(post(id, r, nil).Header.Get("Authorization"), "Bearer ")
+	writerClient := ra.Submitter{Origin: origin, Root: root, Credential: writer, ExpectedSubjectDER: expectedDER}
+	badScope := scope
+	badScope.Profile = "composite"
+	_, e = writerClient.Submit(t.Context(), badScope, id, r, token)
+	require.ErrorIs(t, e, ra.ErrNotSubmitted)
+	for _, badToken := range []string{"", token + "\r\n", token + "."} {
+		_, e = writerClient.Submit(t.Context(), scope, id, r, badToken)
+		require.ErrorIs(t, e, ra.ErrNotSubmitted)
+	}
+	if mldsa.Supported {
+		pqKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+		require.NoError(t, err)
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}}, pqKey)
+		require.NoError(t, err)
+		unsupported := r
+		unsupported.CSR = enc.EncodeToString(der)
+		_, err = writerClient.Submit(t.Context(), scope, id, unsupported, token)
+		require.ErrorIs(t, err, ra.ErrNotSubmitted)
+		body, err := json.Marshal(unsupported)
+		require.NoError(t, err)
+		q := message("POST", ra.SignPath, id, digest(id, r), body)
+		q.Header.Set("Content-Type", "application/json")
+		q.Header.Set("Authorization", "Bearer "+token)
+		send(write, q, 400)
+	}
+	// A reader credential cannot submit. A non-receipt response is never
+	// permission to retry, even when the peer reports authorization failure.
+	denied := randomID()
+	wrongPeer := writerClient
+	wrongPeer.Credential = reader
+	_, e = wrongPeer.Submit(t.Context(), scope, denied, r, strings.TrimPrefix(post(denied, r, nil).Header.Get("Authorization"), "Bearer "))
+	require.ErrorIs(t, e, ra.ErrSubmissionUnknown)
+	send(read, get(denied, r), 404)
 	send(read, get(id, r), 404)
 	send(client(), get(id, r), 403)
 	send(write, get(id, r), 403)
@@ -281,7 +348,7 @@ func runRA(t *testing.T, backend string) {
 	require.Equal(t, "REJECTED", send(read, get(refused, r), 200).State)
 	send(write, post(refused, r, nil), 409)
 	jti := randomID()
-	issued := send(write, post(id, r, func(c map[string]any) { c["jti"] = jti }), 201)
+	issued := submit(id, r, func(c map[string]any) { c["jti"] = jti })
 	duplicateJTI := randomID()
 	send(write, post(duplicateJTI, r, func(c map[string]any) { c["jti"] = jti }), 409)
 	send(read, get(duplicateJTI, r), 404)
@@ -308,15 +375,24 @@ func runRA(t *testing.T, backend string) {
 	observer := ra.Observer{Origin: origin, Root: ca.auth.GetRootCertificates()[0], Credential: reader}
 	_, e = observer.Observe(t.Context(), scope, id, r, nil)
 	require.Error(t, e, "subject defaults require an explicit expected subject")
-	defaults := cfg.AuthorityConfig.Template
-	expectedName := pkix.Name{CommonName: name, Country: []string{defaults.Country}, Locality: []string{defaults.Locality}, Organization: []string{defaults.Organization}}
-	expectedDER, e := asn1.Marshal(expectedName.ToRDNSequence())
-	require.NoError(t, e)
 	require.Equal(t, expectedDER, leaf.RawSubject)
 	observer.ExpectedSubjectDER = expectedDER
 	verified, e := observer.Observe(t.Context(), scope, id, r, nil)
 	require.NoError(t, e)
 	require.Equal(t, issued, *verified)
+	// A successful HTTP response with an unacceptable subject is still
+	// indeterminate for the submitter. Reconcile only by an authorized read.
+	unverifiedID := randomID()
+	writerClient.Origin = origin
+	writerClient.ExpectedSubjectDER = nil
+	uncertainToken := strings.TrimPrefix(post(unverifiedID, r, nil).Header.Get("Authorization"), "Bearer ")
+	unverified, err := writerClient.Submit(t.Context(), scope, unverifiedID, r, uncertainToken)
+	require.ErrorIs(t, err, ra.ErrSubmissionUnknown)
+	require.Nil(t, unverified)
+	confirmed, err := observer.Observe(t.Context(), scope, unverifiedID, r, nil)
+	require.NoError(t, err)
+	require.Equal(t, "ISSUED", confirmed.State)
+
 	// Two simultaneous submissions use separate tokens and a single operation.
 	concurrent := randomID()
 	barrier := make(chan struct{})
@@ -365,7 +441,7 @@ func runRA(t *testing.T, backend string) {
 	other.Previous = randomID()
 	send(write, post(randomID(), other, nil), 403)
 	rid := randomID()
-	replaced := send(write, post(rid, replace, nil), 201)
+	replaced := submit(rid, replace, nil)
 	require.NotEqual(t, issued.Serial, replaced.Serial)
 	require.Equal(t, replaced, send(read, get(rid, replace), 200))
 	replace.Action = "REKEY"
@@ -374,7 +450,7 @@ func runRA(t *testing.T, backend string) {
 	require.NoError(t, e)
 	replace.CSR = request(newKey).CSR
 	kid := randomID()
-	rekeyed := send(write, post(kid, replace, nil), 201)
+	rekeyed := submit(kid, replace, nil)
 	require.NotEqual(t, replaced.Serial, rekeyed.Serial)
 	require.Equal(t, rekeyed, send(read, get(kid, replace), 200))
 	rev := ra.Request{Action: "REVOKE", Serial: issued.Serial, Previous: issued.Leaf, Passive: true, Reason: 1, Module: "server"}
@@ -383,7 +459,7 @@ func runRA(t *testing.T, backend string) {
 	require.NoError(t, e)
 	vid := randomID()
 	send(write, post(vid, rev, func(c map[string]any) { c["sub"] = replaced.Serial }), 403)
-	revoked := send(write, post(vid, rev, nil), 200)
+	revoked := submit(vid, rev, nil)
 	require.Equal(t, "REVOKED", revoked.State)
 	require.NotNil(t, revoked.CRL)
 	require.Equal(t, "LISTED", revoked.CRL.State)
@@ -437,8 +513,8 @@ func runRA(t *testing.T, backend string) {
 	require.NoError(t, ca.Stop())
 	ca = nil
 	cfg.CRL.Enabled = false
-	// One rejection, five issued leaves and one revocation exhaust the quota.
-	cfg.RAOperations.MaxOperations = 7
+	// One rejection, six issued leaves and one revocation exhaust the quota.
+	cfg.RAOperations.MaxOperations = 8
 	cfg.RAOperations.MaxConcurrent = 1
 	start()
 	overflow := randomID()

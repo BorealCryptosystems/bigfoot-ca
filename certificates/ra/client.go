@@ -51,11 +51,12 @@ var (
 // On error, retain the local intention and any previously accepted receipt.
 // The caller may shorten the default 15-second CA client budget via ctx.
 func (o Observer) Observe(ctx context.Context, scope Scope, id string, request Request, prior *Receipt) (*Receipt, error) {
-	u, err := url.Parse(o.Origin)
-	if ctx == nil || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		o.Origin != "https://"+u.Host || strings.Contains(u.Host, "%") ||
-		o.Root == nil || !o.Root.IsCA || len(o.Credential.Certificate) == 0 || o.Credential.PrivateKey == nil {
+	if ctx == nil {
 		return nil, errObservation
+	}
+	u, err := o.endpoint()
+	if err != nil {
+		return nil, err
 	}
 	digest, err := observationDigest(scope, id, request)
 	if err != nil {
@@ -71,6 +72,40 @@ func (o Observer) Observe(ctx context.Context, scope Scope, id string, request R
 	req.Header.Set(ProvisionerHeader, scope.Provisioner)
 	req.Header.Set(DigestHeader, digest)
 	req.Header.Set("Cache-Control", "no-store")
+	status, data, err := o.exchange(ctx, u, req, http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusNotFound {
+		var unknown struct {
+			State string `json:"state"`
+		}
+		if rajson.Decode(data, &unknown) != nil || unknown.State != "UNKNOWN" ||
+			prior != nil && prior.State != "UNKNOWN" {
+			return nil, errReceipt
+		}
+		return &Receipt{State: "UNKNOWN"}, nil
+	}
+	var receipt Receipt
+	if rajson.Decode(data, &receipt) != nil || o.verify(scope, id, request, digest, &receipt, prior) != nil {
+		return nil, errReceipt
+	}
+	return &receipt, nil
+}
+
+func (o Observer) endpoint() (*url.URL, error) {
+	u, err := url.Parse(o.Origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		o.Origin != "https://"+u.Host || strings.Contains(u.Host, "%") ||
+		o.Root == nil || !o.Root.IsCA || len(o.Credential.Certificate) == 0 || o.Credential.PrivateKey == nil {
+		return nil, errObservation
+	}
+	return u, nil
+}
+
+// A fresh transport per request prevents replay on reused connections.
+// Both reading and submission require the server to request the credential.
+func (o Observer) exchange(ctx context.Context, u *url.URL, req *http.Request, success int) (int, []byte, error) {
 	roots := x509.NewCertPool()
 	roots.AddCert(o.Root)
 	tr := &http.Transport{
@@ -109,36 +144,22 @@ func (o Observer) Observe(ctx context.Context, scope Scope, id string, request R
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return 0, nil, ctx.Err()
 		}
-		return nil, errObservation
+		return 0, nil, errObservation
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound ||
+	if resp.StatusCode != success && !(req.Method == http.MethodGet && resp.StatusCode == http.StatusNotFound) ||
 		!singleValue(resp.Header, "Content-Type", "application/json") ||
 		!singleValue(resp.Header, "Cache-Control", "no-store") ||
 		len(resp.Header.Values("Content-Encoding")) != 0 || resp.ContentLength > MaxReceipt {
-		return nil, errObservation
+		return 0, nil, errObservation
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxReceipt+1))
 	if err != nil || len(data) > MaxReceipt || len(resp.Trailer) != 0 {
-		return nil, errObservation
+		return 0, nil, errObservation
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		var unknown struct {
-			State string `json:"state"`
-		}
-		if rajson.Decode(data, &unknown) != nil || unknown.State != "UNKNOWN" ||
-			prior != nil && prior.State != "UNKNOWN" {
-			return nil, errReceipt
-		}
-		return &Receipt{State: "UNKNOWN"}, nil
-	}
-	var receipt Receipt
-	if rajson.Decode(data, &receipt) != nil || o.verify(scope, id, request, digest, &receipt, prior) != nil {
-		return nil, errReceipt
-	}
-	return &receipt, nil
+	return resp.StatusCode, data, nil
 }
 
 func singleValue(h http.Header, name, value string) bool {

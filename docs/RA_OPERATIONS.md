@@ -110,6 +110,20 @@ Each dedicated RA request receives a fresh server-generated trace identifier. Us
 
 ## Interpreting the receipt
 
+The Go SDK provides [Submitter.Submit](../certificates/ra/submit.go). Construct
+`ra.Submitter` with the exact HTTPS origin, the sole trusted root, the dedicated
+writer TLS credential and the independently approved `ExpectedSubjectDER` when
+defaults change the subject. Keep these immutable during the call. Pass the
+context, typed `Scope`, operation ID, typed `Request` and compact JWS without a
+Bearer prefix. Supply the token from protected memory, never in a URL or log.
+The SDK selects the route from the action, sends at most one POST with a
+15-second budget (shorten it with the context) and verifies the resulting
+receipt. It uses no proxy, redirect, retry or fallback. `ErrNotSubmitted`
+signals a local preflight refusal. `ErrSubmissionUnknown` covers every
+unverified outcome after dispatch, including a non-success HTTP status or an
+invalid receipt. Retain the original intention and observe it using a separate
+reader credential. The SDK does not persist intentions on the caller's behalf.
+
 Use [Observer.Observe](../certificates/ra/client.go) with the exact origin, pinned root, reader credential, original scope, ID and request. Retain the prior verified receipt and supply it on subsequent reads. If authority defaults enrich the subject, set `ExpectedSubjectDER` from the independently approved subject. Do not copy this value from the response. Check current validity and revocation separately before using a certificate.
 
 All receipts include the version, revision, operation ID, request digest, authority, owner, provisioner, profile, issuer fingerprint, module, action and state. Issuance returns the CSR hash, serial, leaf hash, ordered base64url DER chain and recorded time. The issuance receipt remains immutable after revocation. A revocation returns the serial, leaf hash, recorded time, reason code and a separate observation of the existing CRL. Compare number, DER hash and times with the signed CRL served at `/1.0/crl`. Only LISTED establishes inclusion in the observed current list. DISABLED, UNAVAILABLE, STALE and NOT_LISTED leave the durable revocation intact. GET never regenerates the CRL.
