@@ -24,7 +24,8 @@ import (
 
 type mixedKEMHierarchy struct{ root, issuer string }
 
-func TestMixedHierarchyKEMLifecycle(t *testing.T) {
+func buildHierarchyCLI(t *testing.T) string {
+	t.Helper()
 	binary := os.Getenv("BIGFOOT_CLI_BIN")
 	if binary == "" {
 		binary = filepath.Join(t.TempDir(), "bigfoot")
@@ -37,6 +38,11 @@ func TestMixedHierarchyKEMLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return binary
+}
+
+func TestMixedHierarchyKEMLifecycle(t *testing.T) {
+	binary := buildHierarchyCLI(t)
 	const pair = "id-MLDSA44-Ed25519-SHA512"
 	for _, tc := range []mixedKEMHierarchy{{"classic", pair}, {pair, "ML-DSA-65"}, {"ML-DSA-65", "classic"}} {
 		t.Run(tc.root+"/"+tc.issuer, func(t *testing.T) { testKEMWithHierarchy(t, binary, nil, 0, &tc) })

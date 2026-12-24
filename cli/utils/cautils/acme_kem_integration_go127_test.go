@@ -63,6 +63,12 @@ func testKEMIssuerLifecycle(t *testing.T, binary string, interruption *kemInterr
 }
 
 func testKEMWithHierarchy(t *testing.T, binary string, interruption *kemInterruption, issuer composite.Profile, hierarchy *mixedKEMHierarchy) {
+	testKEMWithChallengeProbe(t, binary, interruption, issuer, hierarchy, nil)
+}
+
+type identityProbe func(*testing.T, string, []string, string, string)
+
+func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInterruption, issuer composite.Profile, hierarchy *mixedKEMHierarchy, probe identityProbe) {
 	dir := t.TempDir()
 	cfg, err := config.LoadConfiguration("../../../certificates/ca/testdata/ca.json")
 	if err != nil {
@@ -112,6 +118,11 @@ func testKEMWithHierarchy(t *testing.T, binary string, interruption *kemInterrup
 			KEMEnrollment: &provisioner.KEMEnrollment{AllowedMethods: []string{"acme-pop-01"}, DefaultMethod: "acme-pop-01", RequireCryptographicProof: true},
 			KEMPolicy:     &provisioner.KEMPolicy{AllowedProfiles: allowed},
 		})
+	if probe != nil {
+		cfg.AuthorityConfig.AuthorityID = "test-identity"
+		prov := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.ACME)
+		prov.SignaturePolicy = &provisioner.SignaturePolicy{AllowedProfiles: []string{"Ed25519", "ML-DSA-65", "SLH-DSA-SHA2-128f", "id-MLDSA65-ECDSA-P256-SHA512"}}
+	}
 	authorityDB, err := db.New(&db.Config{
 		Type: "bbolt", DataSource: filepath.Join(dir, "authority.db"),
 	})
@@ -130,11 +141,16 @@ func testKEMWithHierarchy(t *testing.T, binary string, interruption *kemInterrup
 			t.Fatal(err)
 		}
 	}
-	store, err := nosql.New("bbolt", filepath.Join(dir, "acme.db"))
-	if err != nil {
-		t.Fatal(err)
+	var store nosql.DB
+	if probe != nil {
+		store = authorityDB.(nosql.DB)
+	} else {
+		store, err = nosql.New("bbolt", filepath.Join(dir, "acme.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
 	}
-	t.Cleanup(func() { _ = store.Close() })
 	acmeDB, err := acmeNoSQL.New(store)
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +244,10 @@ func testKEMWithHierarchy(t *testing.T, binary string, interruption *kemInterrup
 		t.Setenv("BIGFOOTPATH", dir)
 		common := []string{"--acme", server.URL + "/acme/pop-acme/directory", "--root", rootFile, "--acme-account-file", accountFile, "--acme-account-password-file", accountPasswordFile}
 		trusted := append(append([]string{}, common...), "--ca-root", cfg.Root[0], "--password-file", passwordFile)
+		if probe != nil {
+			probe(t, binary, trusted, dir, webroot)
+			return
+		}
 		if interruption != nil {
 			fixture := kemObservationFixture{
 				binary: binary, dir: dir, webroot: webroot, directory: server.URL + "/acme/pop-acme/directory",

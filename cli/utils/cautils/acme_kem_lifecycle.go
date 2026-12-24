@@ -73,14 +73,6 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 				sameKEMPath(accountPasswordPath, keyOutput)) {
 		return errors.New("ML-KEM lifecycle requires ACME, a CA root and distinct key/account paths")
 	}
-	if ctx.Bool("standalone") && ctx.String("webroot") != "" {
-		return errors.New("ML-KEM lifecycle cannot combine standalone and webroot challenges")
-	}
-	if !ctx.Bool("standalone") && ctx.String("webroot") == "" {
-		if err := ctx.Set("standalone", "true"); err != nil {
-			return err
-		}
-	}
 	outputPaths := []string{certOutput}
 	if operation == "rekey" {
 		outputPaths = append(outputPaths, keyOutput)
@@ -97,6 +89,9 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 		return err
 	}
 	old := chain[0]
+	if err := checkChallengeIdentifiers(ctx, old.DNSNames, old.IPAddresses); err != nil {
+		return err
+	}
 	oldPublic, err := mlkem.ParseSPKI(old.RawSubjectPublicKeyInfo)
 	if err != nil || old.KeyUsage != x509.KeyUsageKeyEncipherment || old.IsCA {
 		return errors.New("certificate does not contain a valid KEM subject key and usage")

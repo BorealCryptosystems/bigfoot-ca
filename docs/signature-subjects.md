@@ -197,6 +197,29 @@ The pinned path validates the returned chain against the signing anchor and
 checks the public key and requested identity before saving the certificate.
 This validation alone does not establish current revocation status.
 
+## ACME identity validation
+
+For ACME issuance with `ca certificate` or `ca sign` and for KEM
+`ca renew` and `ca rekey`, select `--acme-challenge` independently of
+the subject key. Every requested DNS name or IP address must be authorized.
+Use ASCII DNS names without a trailing dot and quote wildcard names in
+the shell. These options are unavailable during read-only order recovery.
+
+| Selection | Operator action |
+| --- | --- |
+| `auto` (default) | Select the first compatible method offered by the CA in preference order HTTP, TLS-ALPN, DNS. An explicit webroot or HTTP listen address selects HTTP. A TLS-ALPN listen address selects TLS-ALPN. |
+| `http-01` | Serve `/.well-known/acme-challenge/` from `--webroot`, or allow the CLI to listen on TCP port 80. `--http-listen` changes the local binding behind a proxy. |
+| `dns-01` | Publish the exact TXT name and value printed by the CLI. Wait until visible to the CA, type `yes` and press Enter. Remove only that value after validation. No DNS provider account is needed by the CLI. |
+| `tls-alpn-01` | Allow the CLI to listen on TCP port 443. Use `--tls-alpn-listen=127.0.0.1:8443` behind a TCP forwarder. Pass through TLS without terminating it. |
+
+Wildcards require DNS-01. IP addresses require HTTP-01 or TLS-ALPN-01.
+With `--standalone` only the two listener methods are eligible. An explicit
+method never falls back. The CLI uses the account key for challenge binding,
+an ephemeral certificate for TLS-ALPN and a separate subject key. A KEM
+order still requires its own cryptographic proof of possession. If a
+challenge fails, retain the order reference and inspect the order before
+starting any new operation.
+
 ## Use an ACME account for a signed request
 
 Choose an account password separate from the subject key password. Use the

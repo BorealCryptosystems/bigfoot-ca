@@ -83,7 +83,7 @@ An ML-KEM certificate is rekeyed through a new ACME PoP-01 order using a
 fresh key of the same profile. Provide **--acme**, **--acme-account-file**,
 **--password-file** for the existing ML-KEM key and **--ca-root** for the
 issuer. **--acme-account-password-file** supplies the account password;
-without it the CLI prompts. Use **--webroot** or **--standalone** for HTTP-01.
+without it the CLI prompts. Select **--acme-challenge** for the identity proof. Use **--webroot** or **--standalone** for HTTP-01.
 The new private key is encrypted with the existing key password. Provide
 **--out-cert** and **--out-key** as unused paths; this flow does not overwrite
 the previous certificate or key, including with **--force**. Daemon and
@@ -270,6 +270,8 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeStandaloneFlag,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
+			acmeChallengeFlag,
+			acmeTLSALPNListenFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for verifying the old and replacement chains."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},

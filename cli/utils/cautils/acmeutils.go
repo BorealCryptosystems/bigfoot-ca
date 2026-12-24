@@ -45,11 +45,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 )
 
-type issueMode interface {
-	Run() error
-	Cleanup() error
-}
-
 type standaloneMode struct {
 	identifier, token string
 	key               *jose.JSONWebKey
@@ -131,131 +126,32 @@ func (sm *standaloneMode) Cleanup() error {
 	}
 }
 
-type webrootMode struct {
-	dir, token, identifier string
-	key                    *jose.JSONWebKey
-}
-
-func newWebrootMode(dir, token, identifier string, key *jose.JSONWebKey) *webrootMode {
-	return &webrootMode{
-		dir:        dir,
-		token:      token,
-		identifier: identifier,
-		key:        key,
-	}
-}
-
-func (wm *webrootMode) Run() error {
-	ui.Printf("Using Webroot Mode HTTP challenge to validate %s", wm.identifier)
-	keyAuth, err := acme.KeyAuthorization(wm.token, wm.key)
-	if err != nil {
-		return errors.Wrap(err, "error generating ACME key authorization")
-	}
-	_, err = os.Stat(wm.dir)
-	switch {
-	case os.IsNotExist(err):
-		return errors.Errorf("webroot directory %s does not exist", wm.dir)
-	case err != nil:
-		return errors.Wrapf(err, "error checking for directory %s", wm.dir)
-	}
-
-	// NOTE: Use 0755 and 0644 (rather than 0700 and 0600) for directory and file
-	// respectively because the process running the file server, and therefore
-	// reading/serving the file, may be owned by a different user than
-	// the one running the `step` command that will write the file.
-	chPath := fmt.Sprintf("%s/.well-known/acme-challenge", wm.dir)
-	if _, err = os.Stat(chPath); os.IsNotExist(err) {
-		if err = os.MkdirAll(chPath, 0o755); err != nil {
-			return errors.Wrapf(err, "error creating directory path %s", chPath)
-		}
-	}
-
-	//nolint:gosec // See note above.
-	return errors.Wrapf(os.WriteFile(fmt.Sprintf("%s/%s", chPath, wm.token), []byte(keyAuth), 0o644),
-		"error writing key authorization file %s", chPath+wm.token)
-}
-
-func (wm *webrootMode) Cleanup() error {
-	return errors.Wrap(os.Remove(fmt.Sprintf("%s/.well-known/acme-challenge/%s",
-		wm.dir, wm.token)), "error removing ACME challenge file")
-}
-
-func serveAndValidateHTTPChallenge(ctx *cli.Context, ac *ca.ACMEClient, ch *acme.Challenge, identifier string) error {
-	var mode issueMode
-	if ctx.Bool("standalone") {
-		mode = newStandaloneMode(identifier, ctx.String("http-listen"), ch.Token, ac.Key)
-	} else {
-		mode = newWebrootMode(ctx.String("webroot"), ch.Token, identifier, ac.Key)
-	}
-	if err := mode.Run(); err != nil {
-		ui.Printf(" Error!\n\n")
-		mode.Cleanup()
-		return err
-	}
-	ui.Printf(" .") // Indicates passage of time.
-
-	if err := ac.ValidateChallenge(ch.URL); err != nil {
-		ui.Printf(" Error!\n\n")
-		mode.Cleanup()
-		return errors.Wrapf(err, "error validating ACME Challenge at %s", ch.URL)
-	}
-
-	time.Sleep(time.Second) // brief sleep to allow server time to validate challenge.
-
-	durationBetweenAttempts := 5 * time.Second
-	if err := getChallengeStatus(ac, ch, durationBetweenAttempts); err != nil {
-		ui.Printf(" Error!\n\n")
-		mode.Cleanup()
-		return err
-	}
-
-	if err := mode.Cleanup(); err != nil {
-		return err
-	}
-
-	ui.Printf(" done!\n")
-	return nil
-}
-
 func authorizeOrder(ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order, af *acmeFlow) error {
-	isAttest := (ctx.String("attestation-uri") != "")
-	for _, azURL := range o.AuthorizationURLs {
-		az, err := ac.GetAuthz(azURL)
-		if err != nil {
-			return errors.Wrapf(err, "error retrieving ACME Authz at %s", azURL)
-		}
-
-		ident := az.Identifier.Value
-		if az.Wildcard {
-			ident = "*." + ident
-		}
-
-		chValidated := false
-		for _, ch := range az.Challenges {
-			// TODO: Allow other types of challenges (not just http).
-			if ch.Type == "http-01" && !isAttest {
-				if err := serveAndValidateHTTPChallenge(ctx, ac, ch, ident); err != nil {
-					return err
-				}
-				chValidated = true
-				break
-			}
-			if ch.Type == "device-attest-01" && isAttest {
-				if err := doDeviceAttestation(ctx, ac, ch, ident, af); err != nil {
-					return err
-				}
-				chValidated = true
-				break
-			}
-		}
-		if !chValidated {
-			return errors.Errorf("unable to validate any challenges for identifier: %s", ident)
+	if o == nil {
+		return errors.New("missing ACME order")
+	}
+	if ctx.String("attestation-uri") == "" {
+		return authorizeIdentities(ctx, ac, o, o.Identifiers, nil)
+	}
+	if af == nil || len(o.AuthorizationURLs) != 1 {
+		return errors.New("unexpected ACME device authorization")
+	}
+	az, err := ac.GetAuthz(o.AuthorizationURLs[0])
+	if err != nil {
+		return err
+	}
+	if az == nil || az.Identifier.Type != acme.PermanentIdentifier || az.Identifier.Value != af.subject || az.Wildcard {
+		return errors.New("incorrect device identifier")
+	}
+	for _, ch := range az.Challenges {
+		if ch != nil && ch.Type == "device-attest-01" {
+			return doDeviceAttestation(ctx, ac, ch, az.Identifier.Value, af)
 		}
 	}
-	return nil
+	return errors.New("device attestation unavailable")
 }
 
-// AuthorizeMTCOrder uses the existing ACME HTTP-01 challenge modes for an
+// AuthorizeMTCOrder uses the shared ACME identity challenge selection for an
 // MTC order. The caller remains responsible for finalization and deferred
 // certificate retrieval.
 func AuthorizeMTCOrder(ctx *cli.Context, ac *ca.ACMEClient, o *acme.Order) error {
@@ -318,12 +214,6 @@ func validateSANsForACME(sans []string) ([]string, []net.IP, error) {
 	if len(emails) > 0 || len(uris) > 0 {
 		return nil, nil, errors.New("Email Address and URI SANs are not supported for ACME flow")
 	}
-	for _, dns := range dnsNames {
-		if strings.Contains(dns, "*") {
-			return nil, nil, errors.Errorf("wildcard dnsnames (%s) require dns validation, "+
-				"which is currently not implemented in this client", dns)
-		}
-	}
 	return dnsNames, ips, nil
 }
 
@@ -375,6 +265,9 @@ func createNewOrderRequest(ctx *cli.Context, acmeDir, subject string, sans []str
 			})
 		}
 
+		if err := checkChallengeIdentifiers(ctx, dnsNames, ips); err != nil {
+			return nil, nil, nil, err
+		}
 		return struct {
 			Identifiers []acme.Identifier
 		}{Identifiers: idents}, dnsNames, ips, nil
@@ -414,6 +307,9 @@ func createNewOrderRequest(ctx *cli.Context, acmeDir, subject string, sans []str
 		}
 	}
 
+	if err := checkChallengeIdentifiers(ctx, dnsNames, ips); err != nil {
+		return nil, nil, nil, err
+	}
 	return acmeAPI.NewOrderRequest{
 		Identifiers: idents,
 		NotAfter:    naf.Time(),
@@ -671,15 +567,8 @@ func newACMEFlow(ctx *cli.Context, ops ...acmeFlowOp) (*acmeFlow, error) {
 	if ctx.Bool("offline") {
 		return nil, errors.New("offline mode and ACME are mutually exclusive")
 	}
-	// One of --standalone or --webroot must be selected for use with ACME protocol.
-	isStandalone, webroot := ctx.Bool("standalone"), ctx.String("webroot")
-	switch {
-	case isStandalone && webroot != "":
-		return nil, errs.MutuallyExclusiveFlags(ctx, "standalone", "webroot")
-	case !isStandalone && webroot == "":
-		if err := ctx.Set("standalone", "true"); err != nil {
-			return nil, errors.Wrap(err, "error setting 'standalone' value in cli ctx")
-		}
+	if err := checkChallengeFlags(ctx); err != nil {
+		return nil, err
 	}
 
 	af := new(acmeFlow)
@@ -812,7 +701,16 @@ func (af *acmeFlow) GetCertificate() ([]*x509.Certificate, error) {
 		return nil, errors.Wrapf(err, "error creating new ACME order")
 	}
 
-	if err := authorizeOrder(af.ctx, ac, o, af); err != nil {
+	if attestationURI == "" {
+		var requested struct{ Identifiers []acme.Identifier }
+		if err := json.Unmarshal(orderPayload, &requested); err != nil {
+			return nil, errors.New("invalid original ACME order")
+		}
+		err = authorizeIdentities(af.ctx, ac, o, requested.Identifiers, nil)
+	} else {
+		err = authorizeOrder(af.ctx, ac, o, af)
+	}
+	if err != nil {
 		return nil, err
 	}
 

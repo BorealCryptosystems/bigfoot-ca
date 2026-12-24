@@ -512,7 +512,8 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		record := dbAuthz{
 			ID: authorization.ID, AccountID: authorization.AccountID,
 			Identifier: authorization.Identifier, Status: authorization.Status,
-			Token: authorization.Token, ChallengeIDs: challengeIDs,
+			Wildcard: authorization.Wildcard,
+			Token:    authorization.Token, ChallengeIDs: challengeIDs,
 			CreatedAt: createdAt, ExpiresAt: authorization.ExpiresAt,
 			PoPOrderID: order.ID,
 		}

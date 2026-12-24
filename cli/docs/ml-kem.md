@@ -143,8 +143,8 @@ bigfoot ca certificate example.test example.crt example.key \
 The CLI requires unused certificate and key paths, generates the ML-KEM key,
 writes one encrypted PKCS#8 key file, then
 creates an ACME order containing the public key and the usual DNS or IP
-identifiers. It answers the `pop-01` proof and the identifier's HTTP-01
-challenge. PoP finalization sends the empty JSON object `{}`. The server
+identifiers. The CLI completes the identity challenges and independently
+answers the key possession challenge. PoP finalization sends the empty JSON object `{}`. The server
 rejects `{"pop":true}` and CSRs for ready PoP orders. Signature orders
 still require a signed CSR.
 
@@ -158,9 +158,9 @@ irrelevant flags, including `--force`, template data, attestation options
 and external signing keys. Contact and account algorithm options apply
 only when creating the account.
 
-`--standalone` can be used instead of `--webroot` where its normal
-HTTP listener is appropriate. The CLI does not support a DNS-01-only or
-device-attestation challenge for this flow. A failed order may leave the
+See [ACME identity validation](../../docs/signature-subjects.md#acme-identity-validation)
+for standalone HTTP, webroot, manual DNS and TLS-ALPN. Device attestation
+cannot replace the KEM proof. A failed order may leave the
 encrypted key file. Preserve it and the order reference while the outcome
 is uncertain. Use the read-only command below. Never create another order
 to resolve uncertainty.
@@ -236,7 +236,7 @@ On Windows, the account file uses the directory's native access controls;
 place it in a directory accessible only to the intended account.
 
 Renewal and certificate rekey use **new ACME orders** with fresh PoP and
-HTTP-01 authorizations. Renewal keeps the ML-KEM key and writes a new
+identity authorizations. Renewal keeps the ML-KEM key and writes a new
 certificate. Rekey generates a different key of the same ML-KEM profile.
 The CLI selects this flow by the subject key even when the issuing CA uses
 a composite signature. It verifies the previous leaf and issuer chain

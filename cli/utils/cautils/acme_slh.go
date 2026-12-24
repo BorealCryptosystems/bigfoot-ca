@@ -11,8 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,43 +197,7 @@ func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmea
 
 // Only expose challenges for identifiers requested by this invocation.
 func authorizeSignedOrder(ctx *cli.Context, client *ca.ACMEClient, order *acme.Order, identifiers []acme.Identifier) error {
-	pending := make(map[acme.Identifier]bool, len(identifiers))
-	for _, id := range identifiers {
-		pending[id] = true
-	}
-	if order == nil || len(pending) == 0 || len(order.AuthorizationURLs) != len(pending) {
-		return errors.New("unexpected ACME authorization count")
-	}
-	for _, endpoint := range order.AuthorizationURLs {
-		auth, err := client.GetAuthz(endpoint)
-		if err != nil {
-			return err
-		}
-		if auth == nil || auth.Wildcard || !pending[auth.Identifier] {
-			return errors.New("unexpected ACME authorization")
-		}
-		delete(pending, auth.Identifier)
-		if auth.Status == acme.StatusValid {
-			continue
-		}
-		if auth.Status != acme.StatusPending {
-			return errors.New("ACME authorization is not pending")
-		}
-		var selected *acme.Challenge
-		for _, ch := range auth.Challenges {
-			if ch != nil && ch.Type == "http-01" && ch.Status == acme.StatusPending {
-				selected = ch
-				break
-			}
-		}
-		if selected == nil || selected.URL == "" || !validSLHACMEToken(selected.Token) {
-			return errors.New("missing or invalid ACME HTTP-01 challenge")
-		}
-		if err := validateSLHHTTPChallenge(ctx, client, selected); err != nil {
-			return err
-		}
-	}
-	return nil
+	return authorizeIdentities(ctx, client, order, identifiers, nil)
 }
 
 // RFC 8555 section 8.3 requires at least 128 bits and the base64url alphabet.
@@ -247,7 +209,7 @@ func validSLHACMEToken(token string) bool {
 	return strings.Trim(token, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
 }
 
-func validateSLHHTTPChallenge(ctx *cli.Context, client *ca.ACMEClient, ch *acme.Challenge) (result error) {
+func validateHTTPChallenge(ctx *cli.Context, client *ca.ACMEClient, ch *acme.Challenge, identifier string) (result error) {
 	answer, err := acme.KeyAuthorization(ch.Token, client.Key)
 	if err != nil {
 		return err
@@ -274,31 +236,11 @@ func validateSLHHTTPChallenge(ctx *cli.Context, client *ca.ACMEClient, ch *acme.
 			return err
 		}
 	} else {
-		listener, err := net.Listen("tcp", ctx.String("http-listen"))
-		if err != nil {
+		listener := newStandaloneMode(identifier, ctx.String("http-listen"), ch.Token, client.Key)
+		if err := listener.Run(); err != nil {
 			return err
 		}
-		mux := http.NewServeMux()
-		mux.HandleFunc("GET /.well-known/acme-challenge/"+ch.Token, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = w.Write([]byte(answer))
-		})
-		server := &http.Server{
-			Handler:           mux,
-			ReadHeaderTimeout: 15 * time.Second,
-			WriteTimeout:      15 * time.Second,
-		}
-		done := make(chan error, 1)
-		go func() { done <- server.Serve(listener) }()
-		defer func() {
-			result = errors.Join(result, server.Close())
-			if err := <-done; !errors.Is(err, http.ErrServerClosed) {
-				result = errors.Join(result, err)
-			}
-		}()
+		defer func() { result = errors.Join(result, listener.Cleanup()) }()
 	}
-	if err := client.ValidateChallenge(ch.URL); err != nil {
-		return err
-	}
-	return getChallengeStatus(client, ch, 5*time.Second)
+	return activateIdentity(client, ch)
 }

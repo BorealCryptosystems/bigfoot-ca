@@ -153,17 +153,16 @@ serving ACME challenges. The default address is :80, which requires super user
 flag.`,
 		Value: ":80",
 	}
-	/*
-			TODO: Not implemented yet.
-			acmeHTTPSListenFlag = cli.StringFlag{
-				Name: "https-listen",
-				Usage: `Use a non-standard https address, behind a reverse proxy or load balancer, for
-		serving ACME challenges. The default address is :443, which requires super user
-		(sudo) privileges. This flag must be used in conjunction with the '--standalone'
-		flag.`,
-				Value: ":443",
-			}
-	*/
+	acmeChallengeFlag = cli.StringFlag{
+		Name:  "acme-challenge",
+		Value: "auto",
+		Usage: "Select an offered ACME identity challenge: auto, http-01, dns-01 (manual TXT), or tls-alpn-01. Wildcards require DNS. IP addresses cannot use DNS.",
+	}
+	acmeTLSALPNListenFlag = cli.StringFlag{
+		Name:  "tls-alpn-listen",
+		Value: ":443",
+		Usage: "Listen on this TCP address for TLS-ALPN-01 only. Forward external port 443 without terminating TLS.",
+	}
 	acmeStandaloneFlag = cli.BoolFlag{
 		Name: "standalone",
 		Usage: `Get a certificate using the ACME protocol and standalone mode for validation.

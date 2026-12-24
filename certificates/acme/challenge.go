@@ -1868,10 +1868,16 @@ func searchSerialNumber(cert *x509.Certificate) (string, error) {
 // should be the ARPA address https://datatracker.ietf.org/doc/html/rfc8738#section-6.
 // It also references TLS Extensions [RFC6066].
 func serverName(ch *Challenge) string {
-	if ip := net.ParseIP(ch.Value); ip != nil {
+	return TLSALPN01ServerName(ch.Value)
+}
+
+// TLSALPN01ServerName returns the SNI name for an authorized DNS name or
+// IP address. RFC 8738 section 6 requires reverse DNS form for IP addresses.
+func TLSALPN01ServerName(identifier string) string {
+	if ip := net.ParseIP(identifier); ip != nil {
 		return reverseAddr(ip)
 	}
-	return ch.Value
+	return identifier
 }
 
 // reverseaddr returns the in-addr.arpa. or ip6.arpa. hostname of the IP

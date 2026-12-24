@@ -90,7 +90,7 @@ An ML-KEM certificate is renewed through a new ACME PoP-01 order using the
 same subject key. Provide **--acme**, **--acme-account-file**,
 **--password-file** for the ML-KEM key and **--ca-root** for the issuer.
 **--acme-account-password-file** supplies the separate account password;
-without it the CLI prompts. Use **--webroot** or **--standalone** for HTTP-01.
+without it the CLI prompts. Select **--acme-challenge** for the identity proof. Use **--webroot** or **--standalone** for HTTP-01.
 The account URL and key are read from the encrypted account file and no new
 account is registered. Provide **--out** at an unused path: this flow does
 not overwrite the previous ML-KEM certificate. Daemon and external KMS modes
@@ -259,6 +259,8 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeStandaloneFlag,
 			acmeWebrootFlag,
 			acmeHTTPListenFlag,
+			acmeChallengeFlag,
+			acmeTLSALPNListenFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for verifying the old and renewed chains."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},

@@ -184,47 +184,13 @@ func writeEncryptedKEMKey(path string, block *pem.Block) error {
 func authorizeKEMOrder(ctx *cli.Context, client *ca.ACMEClient,
 	order *acme.Order, key *mlkem.PrivateKey, payload []byte,
 ) error {
-	proved := false
-	for _, authorizationURL := range order.AuthorizationURLs {
-		authorization, err := client.GetAuthz(authorizationURL)
-		if err != nil {
-			return err
-		}
-		if authorization.Identifier.Type == acme.PoP {
-			if proved || len(authorization.Challenges) != 1 ||
-				authorization.Challenges[0] == nil || authorization.Challenges[0].Type != acme.POP01 {
-				return errors.New("ML-KEM order PoP challenge is ambiguous")
-			}
-			challenge := authorization.Challenges[0]
-			if err := client.ValidateKEMChallenge(challenge, key, payload); err != nil {
-				return err
-			}
-			proved = true
-			continue
-		}
-		identifier := authorization.Identifier.Value
-		if authorization.Wildcard {
-			identifier = "*." + identifier
-		}
-		validated := false
-		for _, challenge := range authorization.Challenges {
-			if challenge.Type == acme.HTTP01 {
-				if err := serveAndValidateHTTPChallenge(ctx, client,
-					challenge, identifier); err != nil {
-					return err
-				}
-				validated = true
-				break
-			}
-		}
-		if !validated {
-			return errors.New("no supported ACME identifier challenge")
-		}
+	var requested acmeapi.NewOrderRequest
+	if err := json.Unmarshal(payload, &requested); err != nil {
+		return errors.New("invalid original KEM order")
 	}
-	if !proved {
-		return errors.New("ML-KEM order has no PoP challenge")
-	}
-	return nil
+	return authorizeIdentities(ctx, client, order, requested.Identifiers, func(ch *acme.Challenge) error {
+		return client.ValidateKEMChallenge(ch, key, payload)
+	})
 }
 
 func sameKEMPath(a, b string) bool {

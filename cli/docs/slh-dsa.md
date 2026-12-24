@@ -181,7 +181,9 @@ HTTP-01 requires a reachable DNS name or IP address. Each additional
 `--san` must also pass authorization. Use an existing trusted webroot or
 `--standalone` (the default, listening on port 80). Behind a proxy, set
 `--http-listen` to the local address that receives challenge requests.
-Wildcard identifiers are unsupported.
+Use DNS-01 for wildcard identifiers. See
+[ACME identity validation](../../docs/signature-subjects.md#acme-identity-validation)
+for manual TXT and standalone TLS-ALPN validation.
 
 The CLI checks the signed CSR, returned key, identifiers and server
 authentication path before installing the certificate. It does not check

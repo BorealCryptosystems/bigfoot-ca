@@ -24,6 +24,9 @@ import (
 // In particular, replacement orders always derive the key profile and
 // identifiers from the previous certificate.
 func checkKEMOptions(ctx *cli.Context, operation string) error {
+	if err := checkChallengeFlags(ctx); err != nil {
+		return err
+	}
 	options := ctx.FlagNames()
 	if len(options) == 0 {
 		// Library callers may construct a CLI context from a Go flag set
@@ -41,8 +44,8 @@ func checkKEMOptions(ctx *cli.Context, operation string) error {
 		switch name {
 		case "f", "force":
 			return errors.New("--force is not supported for KEM orders")
-		case "client-cert", "client-key", "context", "acme", "root", "ca-root", "password-file", "acme-account-file", "acme-account-password-file",
-			"order-file", "webroot", "standalone", "http-listen":
+		case "client-cert", "client-key", "client-key-password-file", "context", "acme", "root", "ca-root", "password-file", "acme-account-file", "acme-account-password-file",
+			"order-file", "webroot", "standalone", "http-listen", "acme-challenge", "tls-alpn-listen":
 			continue
 		case "kty", "kem-enrollment", "provisioner", "issuer", "san", "contact", "acme-account-algorithm",
 			"ca-url", "not-before", "not-after":

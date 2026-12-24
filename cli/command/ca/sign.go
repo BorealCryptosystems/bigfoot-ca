@@ -31,7 +31,8 @@ func signCertificateCommand() cli.Command {
 [**--acme**=<uri>] [**--standalone**] [**--webroot**=<file>]
 [**--acme-account-file**=<file>] [**--acme-account-password-file**=<file>]
 [**--order-file**=<file>]
-[**--contact**=<email>] [**--http-listen**=<address>] [**--console**]
+[**--contact**=<email>] [**--http-listen**=<address>]
+[**--acme-challenge**=<type>] [**--tls-alpn-listen**=<address>] [**--console**]
 [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--k8ssa-token-path**=<file>]
 [**--offline**] [**--password-file**=<file>] [**--ca-url**=<uri>]
 [**--root**=<file>] [**--context**=<name>]`,
@@ -162,6 +163,8 @@ $ bigfoot ca sign foo.csr foo.crt \
 			acmeAccountPasswordFileFlag,
 			cli.StringFlag{Name: "order-file", Usage: "Private composite ACME order URL file (default <crt-file>.order)."},
 			acmeHTTPListenFlag,
+			acmeChallengeFlag,
+			acmeTLSALPNListenFlag,
 			flags.K8sSATokenPathFlag,
 			flags.CaConfig,
 			flags.CaURL,

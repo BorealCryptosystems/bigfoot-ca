@@ -35,6 +35,7 @@ func certificateCommand() cli.Command {
 [**--acme-account-file**=<file>] [**--acme-account-password-file**=<file>]
 [**--order-file**=<file>]
 [**--contact**=<email>] [**--http-listen**=<address>]
+[**--acme-challenge**=<type>] [**--tls-alpn-listen**=<address>]
 [**--kty**=<type>] [**--curve**=<curve>] [**--size**=<size>] [**--console**]
 [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--k8ssa-token-path**=<file>]
 [**--offline**] [**--password-file**] [**--ca-url**=<uri>] [**--root**=<file>]
@@ -239,6 +240,8 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			acmeAccountFileFlag,
 			acmeAccountPasswordFileFlag,
 			acmeHTTPListenFlag,
+			acmeChallengeFlag,
+			acmeTLSALPNListenFlag,
 			flags.K8sSATokenPathFlag,
 		},
 	}
