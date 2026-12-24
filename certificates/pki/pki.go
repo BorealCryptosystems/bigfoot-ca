@@ -134,17 +134,22 @@ func GetTemplatesPath() string {
 
 // GetProvisioners returns the map of provisioners on the given CA.
 func GetProvisioners(caURL, rootFile string) (provisioner.List, error) {
+	return GetProvisionersContext(context.Background(), caURL, rootFile)
+}
+
+// GetProvisionersContext uses the caller's authenticated service transport for discovery.
+func GetProvisionersContext(ctx context.Context, caURL, rootFile string, opts ...ca.ClientOption) (provisioner.List, error) {
 	if rootFile == "" {
 		rootFile = GetRootCAPath()
 	}
-	client, err := ca.NewClient(caURL, ca.WithRootFile(rootFile))
+	client, err := ca.NewClient(caURL, append([]ca.ClientOption{ca.WithRootFile(rootFile)}, opts...)...)
 	if err != nil {
 		return nil, err
 	}
 	cursor := ""
 	provisioners := provisioner.List{}
 	for {
-		resp, err := client.Provisioners(ca.WithProvisionerCursor(cursor), ca.WithProvisionerLimit(100))
+		resp, err := client.ProvisionersWithContext(ctx, ca.WithProvisionerCursor(cursor), ca.WithProvisionerLimit(100))
 		if err != nil {
 			return nil, err
 		}
@@ -159,14 +164,19 @@ func GetProvisioners(caURL, rootFile string) (provisioner.List, error) {
 // GetProvisionerKey returns the encrypted provisioner key with the for the
 // given kid.
 func GetProvisionerKey(caURL, rootFile, kid string) (string, error) {
+	return GetProvisionerKeyContext(context.Background(), caURL, rootFile, kid)
+}
+
+// GetProvisionerKeyContext uses the caller's authenticated service transport for discovery.
+func GetProvisionerKeyContext(ctx context.Context, caURL, rootFile, kid string, opts ...ca.ClientOption) (string, error) {
 	if rootFile == "" {
 		rootFile = GetRootCAPath()
 	}
-	client, err := ca.NewClient(caURL, ca.WithRootFile(rootFile))
+	client, err := ca.NewClient(caURL, append([]ca.ClientOption{ca.WithRootFile(rootFile)}, opts...)...)
 	if err != nil {
 		return "", err
 	}
-	resp, err := client.ProvisionerKey(kid)
+	resp, err := client.ProvisionerKeyWithContext(ctx, kid)
 	if err != nil {
 		return "", err
 	}

@@ -115,7 +115,7 @@ func NewTokenFlow(ctx *cli.Context, tokType int, subject string, sans []string, 
 		return generateRenewToken(ctx, audience, subject)
 	}
 
-	provisioners, err := pki.GetProvisioners(caURL, root)
+	provisioners, err := OnlineProvisioners(ctx, caURL, root)
 	if err != nil {
 		return "", err
 	}
@@ -185,7 +185,7 @@ func NewTokenFlow(ctx *cli.Context, tokType int, subject string, sans []string, 
 // NewIdentityTokenFlow implements the flow to generate a token using only an
 // OIDC provisioner.
 func NewIdentityTokenFlow(ctx *cli.Context, caURL, root string) (string, error) {
-	provisioners, err := pki.GetProvisioners(caURL, root)
+	provisioners, err := OnlineProvisioners(ctx, caURL, root)
 	if err != nil {
 		return "", err
 	}

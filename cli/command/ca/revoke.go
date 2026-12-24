@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -512,6 +513,13 @@ func (f *revokeFlow) Revoke(ctx *cli.Context, serial, token string) error {
 		}
 		if len(cert.Certificate) == 0 {
 			return errors.New("error loading certificate: certificate chain is empty")
+		}
+		_, servicePair, err := cautils.TransportIdentity(ctx)
+		if err != nil {
+			return err
+		}
+		if servicePair != nil && !bytes.Equal(servicePair.Certificate[0], cert.Certificate[0]) {
+			return errors.New("peer revocation requires the holder certificate as TLS client identity")
 		}
 		root := ctx.String("root")
 		if root == "" {

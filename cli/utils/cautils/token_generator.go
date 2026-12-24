@@ -17,7 +17,7 @@ import (
 	"github.com/urfave/cli"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
@@ -496,7 +496,7 @@ func loadJWK(ctx *cli.Context, p *provisioner.JWK, tokAttrs tokenAttrs) (jwk *jo
 			}
 		} else {
 			// Get private key from CA.
-			encryptedKey, err = pki.GetProvisionerKey(tokAttrs.caURL, tokAttrs.root, kid)
+			encryptedKey, err = OnlineProvisionerKey(ctx, tokAttrs.caURL, tokAttrs.root, kid)
 			if err != nil {
 				return nil, "", err
 			}

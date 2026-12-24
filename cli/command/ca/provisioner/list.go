@@ -8,7 +8,7 @@ import (
 	"github.com/urfave/cli"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 
@@ -74,7 +74,7 @@ func listAction(ctx *cli.Context) error {
 		return err
 	}
 
-	provisioners, err := pki.GetProvisioners(caURL, root)
+	provisioners, err := cautils.OnlineProvisioners(ctx, caURL, root)
 	if err != nil {
 		return errors.Wrap(err, "error getting the provisioners")
 	}

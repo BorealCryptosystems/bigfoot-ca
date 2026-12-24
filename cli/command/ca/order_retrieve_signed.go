@@ -42,7 +42,7 @@ func retrieveOrderAction(cmd *cli.Context) error {
 			continue
 		}
 		switch flag {
-		case "client-cert", "client-key", "retrieve-order", "order-file", "order-json", "acme", "context", "root", "ca-root", "acme-account-file", "acme-account-password-file", "password-file", "san", "provisioner", "issuer", "kty", "expected-eku":
+		case "client-cert", "client-key", "client-key-password-file", "retrieve-order", "order-file", "order-json", "acme", "context", "root", "ca-root", "acme-account-file", "acme-account-password-file", "password-file", "san", "provisioner", "issuer", "kty", "expected-eku":
 		default:
 			return errors.New("incompatible option in signed order recovery")
 		}

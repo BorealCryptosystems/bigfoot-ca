@@ -41,7 +41,7 @@ func RetrieveKEMOrder(ctx *cli.Context) error {
 			continue
 		}
 		switch flag {
-		case "client-cert", "client-key", "context", "retrieve-order", "order-file", "previous-certificate", "order-json", "acme", "root", "ca-root", "acme-account-file", "acme-account-password-file", "password-file", "san", "provisioner", "issuer", "kty":
+		case "client-cert", "client-key", "client-key-password-file", "context", "retrieve-order", "order-file", "previous-certificate", "order-json", "acme", "root", "ca-root", "acme-account-file", "acme-account-password-file", "password-file", "san", "provisioner", "issuer", "kty":
 		default:
 			return errors.New("incompatible option in KEM order recovery")
 		}

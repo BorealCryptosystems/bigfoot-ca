@@ -6,8 +6,8 @@ import (
 	"github.com/pkg/errors"
 	"github.com/urfave/cli"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
 )
@@ -49,7 +49,7 @@ func getEncryptedKeyAction(ctx *cli.Context) error {
 		return err
 	}
 
-	key, err := pki.GetProvisionerKey(caURL, root, kid)
+	key, err := cautils.OnlineProvisionerKey(ctx, caURL, root, kid)
 	if err != nil {
 		return errors.Wrap(err, "error getting the provisioning key")
 	}
