@@ -3,10 +3,11 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
+failed=0
 check() {
     if ! cmp -s "$1" "$2"; then
         printf 'release notice differs: %s vs %s\n' "$1" "$2" >&2
-        exit 1
+        failed=1
     fi
 }
 
@@ -37,4 +38,7 @@ check cli/release-notices/BLACKFRIDAY-LICENSE cli-utils/pkg/blackfriday/LICENSE.
 check cli/release-notices/BCRYPT-PBKDF-LICENSE cli/pkg/bcrypt_pbkdf/LICENSE
 check cli/release-notices/UTFBOM-LICENSE cli/utils/internal/utfbom/LICENSE
 
+if [ "$failed" -ne 0 ]; then
+    exit 1
+fi
 printf 'release notices match their sources\n'
