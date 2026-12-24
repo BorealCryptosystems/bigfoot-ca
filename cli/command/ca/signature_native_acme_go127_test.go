@@ -92,7 +92,7 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 		t.Fatal(err)
 	}
 	anchor := write("issuer.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root}))
-	policy := &provisioner.SignaturePolicy{AllowedProfiles: []string{"Ed25519", "ML-DSA-65", "HashSLH-DSA-SHA2-128f"}}
+	policy := &provisioner.SignaturePolicy{AllowedProfiles: []string{"Ed25519", "ML-DSA-65", "SLH-DSA-SHA2-128f", "HashSLH-DSA-SHA2-128f"}}
 	cfg := &config.Config{
 		Root: []string{anchor}, IntermediateCert: anchor, IntermediateKey: keyPath("issuer.key", signer),
 		Address: "127.0.0.1:0", ACMEAddress: "127.0.0.1:9001", ACMEPublicURL: "https://127.0.0.1:9001",
@@ -117,7 +117,8 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 		service = write("service.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))
 		cfg.ServiceTLS = &config.ServiceTLSConfig{Cert: service, Key: keyPath("service.key", key), Root: service}
 	}
-	server, _, webroot := newSignedACMEServer(t, cfg, password)
+	var requests signedRecoveryRequests
+	server, _, webroot := newSignedACMEServer(t, cfg, password, requests.observe)
 	invoke := runCompositeCLI(t, binary, dir)
 	account := filepath.Join(dir, "account.jwe")
 	accountPass := write("account.pass", []byte(rand.Text()))
@@ -158,12 +159,29 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 				return leaf
 			}
 			leaf := read(path + ".pem")
+			before := requests.snapshot()
+			state := requests.state(t)
 			retrieve := func(source, proof, output string, options ...string) error {
 				args := []string{"acme", "order", "retrieve", "--acme=" + server.URL + "/acme/test/directory",
 					"--acme-account-file=" + account, "--acme-account-password-file=" + accountPass,
 					"--root=" + service, "--ca-root=" + anchor, "--order-file=" + source + ".order", "--kty=" + kty}
 				args = append(args, options...)
-				return invoke(append(args, "127.0.0.1", output, proof)...)
+				if err := invoke(append(args, "127.0.0.1", output, proof)...); err != nil {
+					return err
+				}
+				inferred := []string{"certificate", "--retrieve-order"}
+				for _, arg := range args[3:] {
+					if arg != "--kty="+kty {
+						inferred = append(inferred, arg)
+					}
+				}
+				if err := invoke(append(inferred, "127.0.0.1", output+".inferred", proof)...); err != nil {
+					return err
+				}
+				if !bytes.Equal(read(output).Raw, read(output+".inferred").Raw) {
+					t.Fatal("inferred recovery changed certificate")
+				}
+				return nil
 			}
 			if err := retrieve(path+".pem", path+".key", path+".copy", "--password-file="+pass); err != nil {
 				t.Fatal(err)
@@ -171,11 +189,17 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 			if !bytes.Equal(read(path+".copy").Raw, leaf.Raw) {
 				t.Fatal("recovered certificate differs")
 			}
+			if err := retrieve(path+".pem", path+".key", path+".wrong", "--password-file="+pass, "--expected-eku=codeSigning"); err == nil {
+				t.Fatal("wrong usage accepted")
+			}
 			if err := retrieve(path+".pem", path+".key", path+".wrong", "--password-file="+pass, "--san=other.invalid"); err == nil {
 				t.Fatal("wrong identity accepted")
 			}
 			if _, err := os.Stat(path + ".wrong"); !os.IsNotExist(err) {
 				t.Fatal("installed mismatched certificate")
+			}
+			if requests.snapshot() != before || requests.state(t) != state {
+				t.Fatal("subject recovery initiated a mutation")
 			}
 			keyPEM, err := os.ReadFile(path + ".key")
 			if err != nil {
@@ -200,6 +224,8 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 				t.Fatal(err)
 			}
 			other := read(path + ".signed")
+			before = requests.snapshot()
+			state = requests.state(t)
 			if err := retrieve(path+".signed", supplied, path+".signed-copy"); err != nil {
 				t.Fatal(err)
 			}
@@ -208,6 +234,13 @@ func exerciseNativeSigningACME(t *testing.T, binary, issuer string) {
 			}
 			if !bytes.Equal(leaf.RawSubjectPublicKeyInfo, other.RawSubjectPublicKeyInfo) || leaf.SerialNumber.Cmp(other.SerialNumber) == 0 {
 				t.Fatal("supplied CSR changed key or reused serial")
+			}
+			if requests.snapshot() != before || requests.state(t) != state {
+				t.Fatal("CSR recovery initiated a mutation")
+			}
+			if issuer == "classic" && name == "Ed25519" {
+				exerciseSignedReplacement(t, &requests, invoke, server.URL, webroot, service,
+					anchor, account, accountPass, path, supplied, leaf, der)
 			}
 		})
 	}

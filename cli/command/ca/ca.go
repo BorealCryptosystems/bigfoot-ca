@@ -71,7 +71,7 @@ $ bigfoot ca renew internal.crt internal.key \
 			initCommand(),
 			bootstrapCommand(),
 			tokenCommand(),
-			certificateCommand(),
+			certificateWithRecovery(),
 			rekeyCertificateCommand(),
 			renewCertificateCommand(),
 			revokeCertificateCommand(),

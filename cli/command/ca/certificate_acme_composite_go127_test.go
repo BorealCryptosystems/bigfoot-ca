@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -292,6 +293,32 @@ func exerciseCLIWithOptions(t *testing.T, classic bool,
 	reused := checkSignedOrderFiles(t, server.URL, accountPath, signedRef)
 	if !bytes.Equal(credential, reused) {
 		t.Fatal("ca sign replaced the ACME credential")
+	}
+	beforeRecovery = observedOrders.Load()
+	for _, mode := range [][]string{{"certificate", "--retrieve-order"}, {"acme", "order", "retrieve"}} {
+		for _, material := range []string{keyPath, requestPath} {
+			args := append(slices.Clone(mode), "--acme="+server.URL+"/acme/test/directory",
+				"--acme-account-file="+accountPath, "--acme-account-password-file="+accountPass,
+				"--root="+servicePath, "--ca-root="+issuerPath, "--order-file="+signedRef)
+			if material == keyPath {
+				args = append(args, "--password-file="+filepath.Join(dir, "pass"))
+			}
+			for _, explicit := range []bool{false, true} {
+				options := slices.Clone(args)
+				if explicit {
+					options = append(options, "--kty="+subjectName)
+				}
+				dest := filepath.Join(t.TempDir(), "recovered.pem")
+				if err := invoke(append(options, "127.0.0.1", dest, material)...); err != nil {
+					t.Fatal(err)
+				}
+				original, err := os.ReadFile(signedPath)
+				actual, readErr := os.ReadFile(dest)
+				if err != nil || readErr != nil || !bytes.Equal(original, actual) || observedOrders.Load() != beforeRecovery {
+					t.Fatal("composite recovery changed chain or submitted an order")
+				}
+			}
+		}
 	}
 	signed := verify(signedPath)
 	if !bytes.Equal(leaf.SubjectPublicKey().Bytes(), signed.SubjectPublicKey().Bytes()) ||

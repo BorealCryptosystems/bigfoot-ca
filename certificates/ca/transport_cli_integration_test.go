@@ -9,7 +9,9 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -67,7 +69,7 @@ func TestStrictTransportCLI(t *testing.T) {
 			// Report a controlled diagnostic category only. No command line, token,
 			// private response or untrusted raw process output belongs in test logs.
 			reason := "unexpected result"
-			for _, category := range []string{"flag provided but not defined", "invalid pair", "invalid value", "unknown flag", "permission denied", "certificate required", "password", "bad certificate", "forbidden", "unauthorized", "connection refused", "not authorized", "unknown authority", "invalid token", "expected", "missing", "error reading", "cannot load", "error connecting", "not found", "unsupported", "already exists", "invalid", "required"} {
+			for _, category := range []string{"incompatible option", "signed subject", "cannot read", "cannot authenticate", "cannot decrypt", "unrecognized", "different", "too many", "requires", "incorrect", "not match", "not permit", "differs", "too few", "flag provided but not defined", "invalid pair", "invalid value", "unknown flag", "permission denied", "certificate required", "password", "bad certificate", "forbidden", "unauthorized", "connection refused", "not authorized", "unknown authority", "invalid token", "expected", "missing", "error reading", "cannot load", "error connecting", "not found", "unsupported", "already exists", "invalid", "required"} {
 				if strings.Contains(strings.ToLower(stderr.String()), category) {
 					reason = category
 					break
@@ -100,10 +102,21 @@ func TestStrictTransportCLI(t *testing.T) {
 		return res.StatusCode, res.TLS, b
 	}
 	var serverLog bytes.Buffer
+	var challengeAddress string
+	serverArgs := []string{cfgFile, "--password-file=" + pw}
+	if os.Getenv("BIGFOOT_LOOPBACK_HTTP01") == "1" {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		check(err)
+		challengeAddress = listener.Addr().String()
+		_, port, err := net.SplitHostPort(challengeAddress)
+		check(err)
+		check(listener.Close())
+		serverArgs = append(serverArgs, "--acme-http-port="+port, "--insecure")
+	}
 	start := func() func() {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
-		cmd := exec.CommandContext(ctx, server, cfgFile, "--password-file="+pw)
+		cmd := exec.CommandContext(ctx, server, serverArgs...)
 		cmd.Stdout, cmd.Stderr = &serverLog, &serverLog
 		err := cmd.Start()
 		if err != nil {
@@ -221,47 +234,111 @@ func TestStrictTransportCLI(t *testing.T) {
 			t.Fatal("accepted disjoint key exchange")
 		}
 	}
-	// A standalone ACME server validates HTTP-01 on the standard port.
+	// Route HTTP-01 to this test’s unprivileged loopback port.
 	// Exercise it only on an explicitly isolated loopback network.
 	var privateOrders [][]byte
 	if os.Getenv("BIGFOOT_LOOPBACK_HTTP01") == "1" {
-		for i, endpoint := range []string{directory, "https://" + acme + "/2.0/acme/acme/directory"} {
-			prefix := []string{"first", "second"}[i]
-			accountPass := file(prefix + ".account-pass")
-			subjectPass := file(prefix + ".subject-pass")
-			check(os.WriteFile(accountPass, []byte(rand.Text()), 0600))
-			check(os.WriteFile(subjectPass, []byte(rand.Text()), 0600))
-			leaf, key, account := file(prefix+".pem"), file(prefix+".key"), file(prefix+".jwe")
-			common := []string{"--acme=" + endpoint, "--root=" + root, "--ca-root=" + root, "--acme-account-file=" + account, "--acme-account-password-file=" + accountPass, "--kty=OKP", "--password-file=" + subjectPass}
-			args := slices.Concat([]string{"ca", "certificate", "--standalone", "--http-listen=127.0.0.1:80"}, common, service, []string{"127.0.0.1", leaf, key})
-			run(true, args...)
-			reference := leaf + ".order"
-			orderURL, err := os.ReadFile(reference)
-			check(err)
-			privateOrders = append(privateOrders, bytes.TrimSpace(orderURL))
-			recovery := slices.Concat([]string{"ca", "acme", "order", "retrieve", "--order-file=" + reference}, common, service, []string{"127.0.0.1", leaf + ".copy", key})
-			run(true, recovery...)
-			collision := slices.Clone(recovery)
-			collision[len(collision)-2] = file("service.crt")
-			collision = append(collision, "--order-json")
-			cmd := exec.CommandContext(t.Context(), cli, collision...)
-			raw, err := cmd.Output()
-			var exit *exec.ExitError
-			var result struct {
-				Installed *bool
-				Effect    string
-				Serial    string
+		for _, family := range []string{"EC", "OKP", "RSA"} {
+			for i, endpoint := range []string{directory, "https://" + acme + "/2.0/acme/acme/directory"} {
+				prefix := family + []string{"first", "second"}[i]
+				accountPass := file(prefix + ".account-pass")
+				subjectPass := file(prefix + ".subject-pass")
+				check(os.WriteFile(accountPass, []byte(rand.Text()), 0600))
+				check(os.WriteFile(subjectPass, []byte(rand.Text()), 0600))
+				leaf, key, account := file(prefix+".pem"), file(prefix+".key"), file(prefix+".jwe")
+				common := []string{"--acme=" + endpoint, "--root=" + root, "--ca-root=" + root, "--acme-account-file=" + account, "--acme-account-password-file=" + accountPass, "--kty=" + family, "--password-file=" + subjectPass}
+				args := slices.Concat([]string{"ca", "certificate", "--standalone", "--http-listen=" + challengeAddress}, common, service, []string{"127.0.0.1", leaf, key})
+				run(true, args...)
+				reference := leaf + ".order"
+				orderURL, err := os.ReadFile(reference)
+				check(err)
+				privateOrders = append(privateOrders, bytes.TrimSpace(orderURL))
+				recovery := slices.Concat([]string{"ca", "acme", "order", "retrieve", "--order-file=" + reference}, common, service, []string{"127.0.0.1", leaf + ".copy", key})
+				run(true, recovery...)
+				t.Logf("strict mTLS prefix %d, family %s", i, family)
+				secret, err := os.ReadFile(subjectPass)
+				check(err)
+				subjectKey, err := pemutil.Read(key, pemutil.WithPassword(secret))
+				clear(secret)
+				check(err)
+				csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+					Subject:     pkix.Name{CommonName: "127.0.0.1"},
+					IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+				}, subjectKey)
+				check(err)
+				check(os.WriteFile(leaf+".csr", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}), 0600))
+				for _, verb := range [][]string{{"ca", "certificate", "--retrieve-order"}, {"ca", "acme", "order", "retrieve"}} {
+					args := slices.Concat(verb, recovery[4:])
+					run(true, args...)
+					inferred := slices.DeleteFunc(slices.Clone(args), func(arg string) bool {
+						return strings.HasPrefix(arg, "--kty=")
+					})
+					run(true, inferred...)
+					for _, variant := range [][]string{args, inferred} {
+						proof := slices.DeleteFunc(slices.Clone(variant), func(arg string) bool {
+							return strings.HasPrefix(arg, "--password-file=")
+						})
+						proof[len(proof)-1] = leaf + ".csr"
+						proof[len(proof)-2] = leaf + ".from-csr"
+						run(true, proof...)
+						if !read(prefix + ".pem")[0].Equal(read(prefix + ".pem.from-csr")[0]) {
+							t.Fatal("CSR recovery changed original certificate")
+						}
+					}
+					wrong := slices.Clone(inferred)
+					wrong[len(wrong)-2] = leaf + ".denied"
+					run(false, append(wrong, "--kty=ML-DSA-44")...)
+					if verb[1] == "certificate" {
+						run(false, append(wrong, "--ca-url="+api)...)
+					}
+					run(false, append(wrong, "--kty=ECDSA-unknown")...)
+					run(false, append(wrong, "--provisioner=another")...)
+					if i == 1 {
+						other := slices.Clone(wrong)
+						other[len(other)-1] = file(family + "first.key")
+						for idx, option := range other {
+							if strings.HasPrefix(option, "--password-file=") {
+								other[idx] = "--password-file=" + file(family+"first.subject-pass")
+							}
+						}
+						run(false, other...)
+						foreign := slices.Clone(wrong)
+						foreign[len(verb)] = "--order-file=" + file(family+"first.pem.order")
+						run(false, foreign...)
+					}
+					if family == "EC" {
+						run(true, append(args, "--curve=P-256")...)
+						run(false, append(wrong, "--curve=P-384")...)
+					}
+					if family == "RSA" {
+						run(false, append(wrong, "--size=1024")...)
+					}
+					if _, err := os.Lstat(leaf + ".denied"); !os.IsNotExist(err) {
+						t.Fatal("installed with incompatible recovery constraints")
+					}
+				}
+				collision := slices.Clone(recovery)
+				collision[len(collision)-2] = file("service.crt")
+				collision = append(collision, "--order-json")
+				cmd := exec.CommandContext(t.Context(), cli, collision...)
+				raw, err := cmd.Output()
+				var exit *exec.ExitError
+				var result struct {
+					Installed *bool
+					Effect    string
+					Serial    string
+				}
+				if !errors.As(err, &exit) || exit.ExitCode() != 5 || json.Unmarshal(raw, &result) != nil || result.Installed == nil || *result.Installed || result.Effect != "issued" || result.Serial != read(prefix + ".pem")[0].SerialNumber.String() {
+					t.Fatal("verified issuance and conflicting local output not distinguished")
+				}
+				if !read("service.crt")[0].Equal(cfg.Certificates[0].Leaf) {
+					t.Fatal("overwrote existing transport identity")
+				}
+				if !read(prefix + ".pem")[0].Equal(read(prefix + ".pem.copy")[0]) {
+					t.Fatal("recovered another leaf")
+				}
+				run(true, slices.Concat([]string{"ca", "acme", "order", "show", "--acme=" + endpoint, "--root=" + root, "--acme-account-file=" + account, "--acme-account-password-file=" + accountPass, "--order-file=" + reference}, service)...)
 			}
-			if !errors.As(err, &exit) || exit.ExitCode() != 5 || json.Unmarshal(raw, &result) != nil || result.Installed == nil || *result.Installed || result.Effect != "issued" || result.Serial != read(prefix + ".pem")[0].SerialNumber.String() {
-				t.Fatal("verified issuance and conflicting local output not distinguished")
-			}
-			if !read("service.crt")[0].Equal(cfg.Certificates[0].Leaf) {
-				t.Fatal("overwrote existing transport identity")
-			}
-			if !read(prefix + ".pem")[0].Equal(read(prefix + ".pem.copy")[0]) {
-				t.Fatal("recovered another leaf")
-			}
-			run(true, slices.Concat([]string{"ca", "acme", "order", "show", "--acme=" + endpoint, "--root=" + root, "--acme-account-file=" + account, "--acme-account-password-file=" + accountPass, "--order-file=" + reference}, service)...)
 		}
 	}
 	issue("holder.local", "holder", service)

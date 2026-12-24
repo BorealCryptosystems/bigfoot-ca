@@ -74,7 +74,11 @@ func validateACMEPath(ctx *cli.Context, root []byte, chain [][]byte, limits comp
 	if composite.ValidateMixedTrustAnchor(root, now, limits) != nil {
 		return errors.New("invalid ACME signing anchor")
 	}
-	if _, err := verifySigningChain(ctx, root, chain, limits, now); err != nil {
+	leaf, err := verifySigningChain(ctx, root, chain, limits, now)
+	if err == nil {
+		err = checkSignedOrderKey(ctx, leaf.PublicKey)
+	}
+	if err != nil {
 		return fmt.Errorf("ACME certificate issued, validation failed, not installed. Retain the order file and do not resubmit: %w", err)
 	}
 	return nil

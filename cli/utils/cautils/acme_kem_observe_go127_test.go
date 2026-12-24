@@ -335,7 +335,10 @@ func (f *kemObservationFixture) exercise(t *testing.T) {
 		}
 	}
 	f.observe(t, signedCert, acme.StatusInvalid, "orderNotReady")
-	t.Run("chain-and-output", func(t *testing.T) { f.verifiedResult(t) })
+	t.Run("chain-and-output", func(t *testing.T) {
+		f.verifiedResult(t)
+		f.recoverReplacements(t)
+	})
 	account, err := gate.GetAccount(t.Context(), pending.AccountID)
 	if err != nil {
 		t.Fatal(err)
@@ -412,6 +415,54 @@ func (f *kemObservationFixture) verifiedResult(t *testing.T) {
 		want, err := os.ReadFile(cert)
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatal("recovered file differs from original issuance")
+		}
+	}
+}
+
+func (f *kemObservationFixture) recoverReplacements(t *testing.T) {
+	t.Helper()
+	initial := filepath.Join(f.dir, "original.crt")
+	renewed, changed := initial+".renewed", initial+".changed"
+	key := initial + ".key"
+	run := func(want bool, verb []string, args ...string) {
+		t.Helper()
+		cmd := append([]string{"ca"}, verb...)
+		cmd = append(cmd, f.trusted...)
+		cmd = append(cmd, args...)
+		err := exec.CommandContext(t.Context(), f.binary, cmd...).Run()
+		if (err == nil) != want {
+			t.Fatalf("%s unexpected replacement result: %v", verb[0], err)
+		}
+	}
+	run(true, []string{"renew"}, "--webroot", f.webroot, "--out", renewed, initial, key)
+	run(true, []string{"rekey"}, "--webroot", f.webroot, "--out-cert", changed, "--out-key", changed+".key", renewed, key)
+	f.reading.Store(true)
+	defer f.reading.Store(false)
+	signed := f.gate.signed.Load()
+	for _, tc := range []struct{ cert, prior, key string }{
+		{renewed, initial, key}, {changed, renewed, changed + ".key"},
+	} {
+		want, err := os.ReadFile(tc.cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, verb := range [][]string{{"certificate", "--retrieve-order"}, {"acme", "order", "retrieve"}} {
+			dst := tc.cert + ".copy-" + verb[0]
+			for _, predecessor := range []string{"", tc.cert, tc.prior} {
+				args := []string{"--order-file", tc.cert + ".order", "--provisioner", "pop-acme", "--kty", string(mlkem.MLKEM768)}
+				if predecessor != "" {
+					args = append(args, "--previous-certificate", predecessor)
+				}
+				ok := predecessor == tc.prior
+				run(ok, verb, append(args, "127.0.0.1", dst, tc.key)...)
+				if f.unexpected.Load() != 0 || f.gate.otherRead.Load() != 0 || f.gate.signed.Load() != signed {
+					t.Fatal("KEM replacement recovery attempted a new effect")
+				}
+				got, err := os.ReadFile(dst)
+				if ok && (err != nil || !bytes.Equal(want, got)) || !ok && !os.IsNotExist(err) {
+					t.Fatal("incorrect KEM replacement installation")
+				}
+			}
 		}
 	}
 }
