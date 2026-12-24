@@ -76,7 +76,7 @@ func TestCompositeHTTPSignRenewRekeyRevoke(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite HTTP cycle requires Go 1.27")
 	}
-	for _, suite := range compositeHTTPProfiles() {
+	for _, suite := range compositeHTTPProfiles(t) {
 		profile := suite.issuer
 		name, _ := profile.Name()
 		subjectName, _ := suite.subject.Name()

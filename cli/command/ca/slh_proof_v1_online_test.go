@@ -412,6 +412,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	}
 	renewedPath := filepath.Join(folder, "renewed.crt")
 	set := flag.NewFlagSet("slh-cli-renew", flag.ContinueOnError)
+	set.Var(new(cli.StringSlice), "expected-eku", "")
 	set.String("password-file", "", "")
 	set.String("ca-url", "", "")
 	set.String("root", "", "")
@@ -498,6 +499,7 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	newCertPath := filepath.Join(folder, "rekeyed.crt")
 	newKeyPath := filepath.Join(folder, "rekeyed.key")
 	rekeySet := flag.NewFlagSet("slh-cli-rekey", flag.ContinueOnError)
+	rekeySet.Var(new(cli.StringSlice), "expected-eku", "")
 	rekeySet.String("password-file", "", "")
 	rekeySet.String("ca-url", "", "")
 	rekeySet.String("root", "", "")

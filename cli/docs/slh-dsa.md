@@ -337,12 +337,11 @@ keep the supplied encrypted key at its existing path and write only the
 new certificate with `--out-cert`.
 
 When the old certificate has an SLH subject key, omitting `--kty` creates
-a new key of the same SLH profile. An explicit `--kty=OKP`, `EC`, `RSA`
-or supported `ML-DSA-*` key type instead requests a classical or ML-DSA
-subject key. The old SLH key still signs the rekey proof; the new signed
-CSR binds the replacement key. The CA may sign the resulting certificate
-with an SLH, classical or ML-DSA issuer according to its existing
-configuration. A new key is written to one encrypted PEM file, with the
+a new key of the same SLH profile. A different profile requires a separate
+issuance authorization. The old key signs the rekey proof and the new key
+signs the replacement CSR. The CA can use an SLH, classical, ML-DSA or
+composite issuer according to its existing configuration.
+A new key is written to one encrypted PEM file, with the
 inherited encrypted PEM representation for RSA and ECDSA. A supplied
 `--private-key` remains at its original path. The command verifies the
 returned SPKI, signing path, issuer, new serial, subject, SAN and usages

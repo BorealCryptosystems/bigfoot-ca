@@ -44,9 +44,43 @@ func SignatureSubjectName(pub crypto.PublicKey) (string, error) {
 			return key.Profile().Name()
 		}
 	case *slhdsa.PublicKey:
+		if key == nil {
+			break
+		}
 		if _, err := key.Profile().OID(); err == nil {
 			return key.Profile().String(), nil
 		}
 	}
 	return "", errors.New("unsupported signature subject key")
+}
+
+// ValidateSignatureReplacement checks a verified old key and a proposed
+// replacement. A new profile requires a new issuance authorization. Proof
+// of possession, policy and certificate identity must be checked separately.
+func ValidateSignatureReplacement(previous, replacement crypto.PublicKey) error {
+	before, err := SignatureSubjectName(previous)
+	after, nextErr := SignatureSubjectName(replacement)
+	if err != nil || nextErr != nil || before != after {
+		return errors.New("rekey must preserve the signature subject profile")
+	}
+	switch old := previous.(type) {
+	case *composite.PublicKey:
+		if !replacement.(*composite.PublicKey).Replaces(old) {
+			return errors.New("both composite components must change")
+		}
+		return nil
+	case *rsa.PublicKey:
+		if old.N.BitLen() != replacement.(*rsa.PublicKey).N.BitLen() {
+			return errors.New("rekey must preserve the RSA modulus size")
+		}
+	case *ecdsa.PublicKey:
+		if old.Curve != replacement.(*ecdsa.PublicKey).Curve {
+			return errors.New("rekey must preserve the ECDSA curve")
+		}
+	}
+	key, ok := previous.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || key.Equal(replacement) {
+		return errors.New("rekey requires a different public key")
+	}
+	return nil
 }

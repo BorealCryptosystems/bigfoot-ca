@@ -89,9 +89,8 @@ func (a *Authority) renewMixedSignature(ctx context.Context, oldValue casapi.X50
 		if err != nil || !bytes.Equal(csr.RawSubject, old.RawSubject) || bytes.Equal(csr.RawSubjectPublicKeyInfo, spki) {
 			return nil, prov, errs.BadRequest("invalid replacement proof or identity")
 		}
-		next, err := provisioner.SignatureSubjectName(csr.PublicKey)
-		if err != nil || subject != next {
-			return nil, prov, errs.Forbidden("replacement profile changed")
+		if err := provisioner.ValidateSignatureReplacement(old.PublicKey, csr.PublicKey); err != nil {
+			return nil, prov, errs.ForbiddenErr(err, "invalid signature key replacement")
 		}
 		key = csr.PublicKey
 		spki = csr.RawSubjectPublicKeyInfo

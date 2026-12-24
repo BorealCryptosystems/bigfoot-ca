@@ -88,8 +88,12 @@ func (a *Authority) renewSLH(ctx context.Context,
 			return nil, prov, errs.BadRequest("old SLH subject key is invalid")
 		}
 	}
-	// The proof-authorized SLH cycle permits cross-family rekey even on
-	// an ML-DSA CA. An explicit policy replaces that existing permission.
+	if replacement != nil {
+		previous, err := old.SubjectPublicKey()
+		if err != nil || provisioner.ValidateSignatureReplacement(previous, newKey) != nil {
+			return nil, prov, errs.Forbidden("invalid signature key replacement")
+		}
+	}
 	if hasSubjectPolicy(prov) {
 		if err := a.authorizeSignatureSubject(name, newKey, prov); err != nil {
 			return nil, prov, errs.ForbiddenErr(err, "renewal subject profile is not authorized")

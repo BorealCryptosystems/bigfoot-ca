@@ -118,6 +118,24 @@ func testSLHProofV1HTTPRenewPresented(t *testing.T, client *http.Client,
 	if status, _ := post(body, "application/json"); status != http.StatusBadRequest {
 		t.Fatalf("SLH issuer accepted missing v1 media type: %d", status)
 	}
+	for _, markers := range [][]string{{"composite-x5c"}, {"composite-x5c", "composite-x5c"}} {
+		request, err := http.NewRequest(http.MethodPost, baseURL+"/renew", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", SLHProofV1MediaType)
+		request.Header["Bigfoot-Proof"] = markers
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := response.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("ambiguous proof returned %d", response.StatusCode)
+		}
+	}
 	status, result := post(body, SLHProofV1MediaType)
 	if status != http.StatusCreated {
 		parsed, parseErr := parseSLHProofV1Envelope(body,
@@ -217,12 +235,32 @@ func testSLHProofV1HTTPRenewPresented(t *testing.T, client *http.Client,
 		t.Fatalf("unknown fingerprint SLH renewal returned %d", status)
 	}
 	input.AuthenticationLeafDER = oldDER
-	newPublic, newKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	var csrDER, expectedSPKI []byte
+	request := &x509.CertificateRequest{Subject: old.Subject}
+	switch prior := oldKey.Public().(type) {
+	case *slhdsa.PublicKey:
+		replacement, keyErr := slhdsa.GenerateKey(rand.Reader, prior.Profile())
+		if keyErr != nil {
+			t.Fatal(keyErr)
+		}
+		expectedSPKI, err = slhdsa.MarshalSPKI(replacement.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		csrDER, err = composite.CreateSLHCertificateRequest(request, replacement, input.DERLimits)
+	case ed25519.PublicKey:
+		pub, key, keyErr := ed25519.GenerateKey(rand.Reader)
+		if keyErr != nil {
+			t.Fatal(keyErr)
+		}
+		expectedSPKI, err = x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		csrDER, err = x509.CreateCertificateRequest(rand.Reader, request, key)
+	default:
+		t.Fatalf("missing replacement fixture for %T", prior)
 	}
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader,
-		&x509.CertificateRequest{Subject: old.Subject}, newKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,10 +310,6 @@ func testSLHProofV1HTTPRenewPresented(t *testing.T, client *http.Client,
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedSPKI, err := x509.MarshalPKIXPublicKey(newPublic)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if !bytes.Equal(rekeyCert.RawSubjectPublicKeyInfo, expectedSPKI) {
 		t.Fatal("SLH rekey did not bind the replacement CSR key")
 	}
@@ -307,6 +341,17 @@ func testSLHProofV1HTTPRenewPresented(t *testing.T, client *http.Client,
 	}
 	if status, _ := postRekey(changedCSR); status != http.StatusUnauthorized {
 		t.Fatalf("CSR replacement without matching proof returned %d", status)
+	}
+	if _, isSLH := oldKey.Public().(*slhdsa.PublicKey); isSLH {
+		input.Request = otherRequest
+		input.Now = time.Now().UTC()
+		changedProfile, err := BuildSLHProofV1Envelope(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, _ := postRekey(changedProfile); status != http.StatusForbidden {
+			t.Fatalf("signed cross-profile replacement returned %d", status)
+		}
 	}
 	input.Request = json.RawMessage(`{}`)
 	input.Operation = "renew"

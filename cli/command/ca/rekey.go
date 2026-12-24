@@ -12,10 +12,12 @@ import (
 	"github.com/pkg/errors"
 	"github.com/urfave/cli"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
@@ -44,15 +46,15 @@ to disk - either overwriting <crt-file> and <key-file> positional arguments
 or using new files when the **--out-cert**=<file> and **--out-key**=<file>
 flags are used.
 
-With the **--daemon** flag the command will periodically update the given
-certificate. By default, it will rekey the certificate before 2/3 of the validity
-period of the certificate has elapsed. A random jitter is used to avoid multiple
-instances running at the same time. The amount of time between rekey and
-certificate expiration can be configured using the **--expires-in** flag, or a
-fixed period can be set with the **--rekey-period** flag.
+Rekey preserves the signature subject profile, including the curve or RSA
+modulus size. Use a new issuance to change the profile. An explicit
+**--password-file** also protects the generated replacement key.
 
-The **--daemon** flag can be combined with **--pid**, **--signal**, or **--exec**
-to provide certificate reloads on your services.
+Only the SLH proof lifecycle with a local key and a non-composite issuer
+supports **--daemon** for rekey. Other paths cannot safely install and
+resume a replacement pair automatically. Use single-run rekey and verify
+the pair before reloading a service. For scheduled renewal with the same
+key, use **bigfoot ca renew --daemon** where supported.
 
 The **--kms** flag rekeys an existing key in a KMS with another key from the same
 KMS. It does not support generating new keys, using the **--daemon** flag, or
@@ -150,33 +152,6 @@ Rekey a certificate only if it expires within the given time frame:
 $ bigfoot ca rekey --expires-in 8h internal.crt internal.key
 '''
 
-Rekey the certificate before 2/3 of the validity has passed:
-'''
-$ bigfoot ca rekey --daemon internal.crt internal.key
-'''
-
-Rekey the certificate before 8 hours and 30m of the expiration time:
-'''
-$ bigfoot ca rekey --daemon --expires-in 8h30m internal.crt internal.key
-'''
-
-Rekey the certificate every 16h:
-'''
-$ bigfoot ca rekey --daemon --rekey-period 16h internal.crt internal.key
-'''
-
-Rekey the certificate and reload nginx:
-'''
-$ bigfoot ca rekey --daemon --exec "nginx -s reload" internal.crt internal.key
-'''
-
-Rekey the certificate and convert it to DER:
-'''
-$ bigfoot ca rekey --daemon --rekey-period 16h \
-  --exec "bigfoot certificate format --force --out internal.der internal.crt" \
-  internal.crt internal.key
-'''
-
 Rekey a certificate using the offline mode, requires the configuration
 files, certificates, and keys created with **bigfoot ca init**:
 '''
@@ -242,11 +217,8 @@ configuration and load the new certificate. Default value is SIGHUP (1)`,
 				Usage: "The <command> to run after the certificate has been rekeyed.",
 			},
 			cli.BoolFlag{
-				Name: "daemon",
-				Usage: `Run the rekey command as a daemon, rekeying and overwriting the certificate
-periodically. By default the daemon will rekey a certificate before 2/3 of the
-time to expiration has elapsed. The period can be configured using the
-**--rekey-period** or **--expires-in** flags.`,
+				Name:  "daemon",
+				Usage: `Run the local-key SLH proof rekey loop with a non-composite issuer. Other rekey paths reject this flag before requesting a new certificate.`,
 			},
 			cli.StringFlag{
 				Name: "rekey-period",
@@ -334,28 +306,37 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, _, selected, err := slhLifecycleInput(certFile, maxSLHBytes); err != nil {
+	if _, leaf, selected, err := slhLifecycleInput(certFile, maxSLHBytes); err != nil {
 		return err
 	} else if selected {
+		if ctx.Bool("daemon") {
+			metadata, err := leaf.Metadata()
+			if err != nil {
+				return err
+			}
+			if composite.HasRFC10073CertificateSignature(metadata.Raw) {
+				return errors.New("a composite issuer requires fresh output paths for each rekey, use single-run mode")
+			}
+		}
 		return slhRekey(ctx, certFile, keyFile)
 	}
+	// The standard renewal loop retains the original key. It cannot
+	// safely install, recover and reload a replacement key pair.
+	if ctx.Bool("daemon") || ctx.IsSet("rekey-period") {
+		return errors.New("this rekey path cannot install and recover a replacement pair in daemon mode, use single-run rekey")
+	}
 	passFile := ctx.String("password-file")
-	isDaemon := ctx.Bool("daemon")
 	execCmd := ctx.String("exec")
 	givenPrivate := ctx.String("private-key")
 	kmsURI := ctx.String("kms")
 
-	// For now, if the --kms flag is given, do not allow to generate a new key
-	// and write it on disk. We can't use the daemon mode because we
-	// cannot generate new keys.
+	// Locally generating a key would move it outside the KMS.
 	if kmsURI != "" || cryptoutil.IsKMS(keyFile) {
 		switch {
 		case givenPrivate == "":
 			return errs.RequiredWithFlag(ctx, "kms", "private-key")
 		case ctx.IsSet("out-key"):
 			return errs.IncompatibleFlagWithFlag(ctx, "kms", "out-key")
-		case isDaemon:
-			return errs.IncompatibleFlagWithFlag(ctx, "kms", "daemon")
 		}
 	}
 
@@ -378,24 +359,12 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 		return err
 	}
 
-	var expiresIn, rekeyPeriod time.Duration
+	var expiresIn time.Duration
 	if s := ctx.String("expires-in"); s != "" {
 		if expiresIn, err = time.ParseDuration(s); err != nil {
 			return errs.InvalidFlagValue(ctx, "expires-in", s, "")
 		}
 	}
-	if s := ctx.String("rekey-period"); s != "" {
-		if rekeyPeriod, err = time.ParseDuration(s); err != nil {
-			return errs.InvalidFlagValue(ctx, "rekey-period", s, "")
-		}
-	}
-	if expiresIn > 0 && rekeyPeriod > 0 {
-		return errs.IncompatibleFlagWithFlag(ctx, "expires-in", "rekey-period")
-	}
-	if rekeyPeriod > 0 && !isDaemon {
-		return errs.RequiredWithFlag(ctx, "rekey-period", "daemon")
-	}
-
 	if ctx.IsSet("pid") && ctx.IsSet("pid-file") {
 		return errs.MutuallyExclusiveFlags(ctx, "pid", "pid-file")
 	}
@@ -433,9 +402,6 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if isDaemon && (mlDSAKeyType != "" || utils.MixedMLDSA(leaf) || ctx.String("ca-root") != "") {
-		return errors.New("native ML-DSA and pinned rekey cannot atomically replace both files in daemon mode, use single-run mode and verify the new pair")
-	}
 	if err := validateRekeyMLDSAExistingSigner(leaf, cert.PrivateKey); err != nil {
 		return err
 	}
@@ -443,25 +409,12 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if leaf.NotAfter.Before(time.Now()) {
 		return errors.New("cannot rekey an expired certificate")
 	}
-	cvp := leaf.NotAfter.Sub(leaf.NotBefore)
-	if rekeyPeriod > 0 && rekeyPeriod >= cvp {
-		return errors.Errorf("flag '--rekey-period' must be within (lower than) the certificate "+
-			"validity period; rekey-period=%v, cert-validity-period=%v", rekeyPeriod, cvp)
-	}
-
 	renewer, err := newRenewer(ctx, caURL, cert, rootFile)
 	if err != nil {
 		return err
 	}
 
 	afterRekey := getAfterRenewFunc(pid, signum, execCmd)
-	if isDaemon {
-		// Force is always enabled when daemon mode is used
-		ctx.Set("force", "true")
-		next := nextRenewDuration(leaf, expiresIn, rekeyPeriod)
-		return renewer.Daemon(outCert, next, expiresIn, rekeyPeriod, afterRekey)
-	}
-
 	// Do not rekey if (cert.notAfter - now) > (expiresIn + jitter)
 	if expiresIn > 0 {
 		//nolint:gosec // The random number below is not being used for crypto.
@@ -481,6 +434,7 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 		if mlDSAKeyType != "" {
 			kty = mlDSAKeyType
 		}
+		kty, crv, size = defaultRekeyProfile(ctx, leaf.PublicKey, kty, crv, size)
 		signer, err = keyutil.GenerateSigner(kty, crv, size)
 		if err != nil {
 			return err
@@ -498,16 +452,16 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if err := validateRekeyMLDSASigner(leaf, signer); err != nil {
 		return err
 	}
+	if err := provisioner.ValidateSignatureReplacement(leaf.PublicKey, signer.Public()); err != nil {
+		return err
+	}
 	writeKey := ctx.IsSet("out-key") || givenPrivate == ""
 	var staged *signatureKey
-	if renewer.signingContext != nil {
+	if renewer.signingContext != nil || ctx.IsSet("password-file") {
 		if givenPrivate != "" && ctx.IsSet("out-key") || slhLifecyclePathsAlias(outCert, outKey) ||
 			slhLifecyclePathsAlias(outCert, keyFile) || slhLifecyclePathsAlias(outKey, certFile) ||
 			givenPrivate != "" && slhLifecyclePathsAlias(outCert, givenPrivate) {
 			return errors.New("protected rekey requires distinct outputs without copying a supplied key")
-		}
-		if equal, ok := leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || equal.Equal(signer.Public()) {
-			return errors.New("protected rekey requires a new key")
 		}
 		if givenPrivate == "" {
 			password, err := slhReadPassword(passFile, maxSLHBytes)

@@ -681,6 +681,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	}
 	renewedPath := filepath.Join(folder, "renewed.crt")
 	renewSet := flag.NewFlagSet("slh-renew", flag.ContinueOnError)
+	renewSet.Var(new(cli.StringSlice), "expected-eku", "")
 	renewSet.String("password-file", "", "")
 	renewSet.String("ca-url", "", "")
 	renewSet.String("root", "", "")
@@ -719,6 +720,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	rekeyedPath := filepath.Join(folder, "rekeyed.crt")
 	rekeyedKeyPath := filepath.Join(folder, "rekeyed.key")
 	rekeySet := flag.NewFlagSet("slh-rekey", flag.ContinueOnError)
+	rekeySet.Var(new(cli.StringSlice), "expected-eku", "")
 	rekeySet.String("password-file", "", "")
 	rekeySet.String("ca-url", "", "")
 	rekeySet.String("root", "", "")
@@ -781,6 +783,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	providedKeyHash := sha256.Sum256(providedKeyBefore)
 	providedCertPath := filepath.Join(folder, "provided-rekey.crt")
 	providedSet := flag.NewFlagSet("slh-rekey-provided", flag.ContinueOnError)
+	providedSet.Var(new(cli.StringSlice), "expected-eku", "")
 	providedSet.String("password-file", "", "")
 	providedSet.String("ca-url", "", "")
 	providedSet.String("root", "", "")
@@ -832,6 +835,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 		t.Fatalf("SLH rekey with existing key path: %v", err)
 	}
 	duplicateSet := flag.NewFlagSet("slh-rekey-duplicate", flag.ContinueOnError)
+	duplicateSet.Var(new(cli.StringSlice), "expected-eku", "")
 	duplicateSet.String("private-key", "", "")
 	duplicateSet.String("out-key", "", "")
 	if err := duplicateSet.Parse([]string{
@@ -876,31 +880,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 			})
 		}
 	}
-	for _, subject := range []struct {
-		name  string
-		curve string
-		size  int
-	}{
-		{name: "OKP"},
-		{name: "EC", curve: "P-256"},
-		{name: "RSA", size: 2048},
-	} {
-		t.Run("slh-to-classical-rekey-"+subject.name, func(t *testing.T) {
-			testSLHToClassicalRekeyCLI(t, subject.name,
-				subject.curve, subject.size, server.URL,
-				clientTLSRootPath, issuerPath, passwordPath,
-				renewedPath, keyPath, authorityID,
-				adminProvisionerID, password, issuerDER)
-		})
-	}
-	if mldsa.Supported {
-		t.Run("slh-to-classical-rekey-ML-DSA-44", func(t *testing.T) {
-			testSLHToClassicalRekeyCLI(t, "ML-DSA-44", "", 0,
-				server.URL, clientTLSRootPath, issuerPath, passwordPath,
-				renewedPath, keyPath, authorityID,
-				adminProvisionerID, password, issuerDER)
-		})
-	}
+	testSLHProfileChangeRefusals(t, server.URL, clientTLSRootPath, issuerPath, passwordPath, renewedPath, keyPath, authorityID, adminProvisionerID, password, issuerDER)
 	revokeNow := time.Now().UTC()
 	revokeClaims := jose.Claims{
 		ID: "slh-cli-revoke", Issuer: "test",

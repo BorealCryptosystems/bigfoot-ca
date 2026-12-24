@@ -12,25 +12,30 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/urfave/cli"
 )
 
-func testSLHToClassicalRekeyCLI(t *testing.T, keyType, curve string,
+// Check denial of a change from SLH and preserve the positive checks on
+// generated replacement keys by applying them to same-profile subjects.
+func testSLHReplacementCLI(t *testing.T, keyType, curve string,
 	keySize int, caURL, serviceRootPath, issuerPath, passwordPath,
 	oldCertPath, oldKeyPath, authorityID, provisionerID string,
-	password []byte, issuerDER []byte,
+	password []byte, issuerDER []byte, changingProfile bool,
 ) {
 	t.Helper()
 	folder := t.TempDir()
 	newCertPath := filepath.Join(folder, "rekeyed.crt")
 	newKeyPath := filepath.Join(folder, "rekeyed.key")
 	set := flag.NewFlagSet("slh-to-classical-rekey", flag.ContinueOnError)
+	set.Var(new(cli.StringSlice), "expected-eku", "")
 	set.String("password-file", "", "")
 	set.String("ca-url", "", "")
 	set.String("root", "", "")
@@ -66,8 +71,20 @@ func testSLHToClassicalRekeyCLI(t *testing.T, keyType, curve string,
 		t.Fatal(err)
 	}
 	context := cli.NewContext(cli.NewApp(), set, nil)
+	if changingProfile {
+		err := rekeyCertificateAction(context)
+		if err == nil || !strings.Contains(err.Error(), "profile must match the existing subject") {
+			t.Fatalf("SLH to %s did not fail on a profile mismatch: %v", keyType, err)
+		}
+		for _, path := range []string{newCertPath, newKeyPath} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatal("cross-profile refusal wrote an output")
+			}
+		}
+		return
+	}
 	if err := rekeyCertificateAction(context); err != nil {
-		t.Fatalf("CLI SLH-to-%s rekey: %v", keyType, err)
+		t.Fatalf("CLI same-profile %s rekey: %v", keyType, err)
 	}
 	encodedCert, err := os.ReadFile(newCertPath)
 	if err != nil {
@@ -144,5 +161,35 @@ func testSLHToClassicalRekeyCLI(t *testing.T, keyType, curve string,
 	response.CertChainPEM[1] = api.NewCertificate(issued)
 	if err := validateSLHResponseSPKI(context, spki, response); err == nil {
 		t.Fatal("CLI accepted replacement certificate with wrong issuer path")
+	}
+}
+
+func testSLHProfileChangeRefusals(t *testing.T, endpoint, clientTLSRootPath, issuerPath, passwordPath,
+	renewedPath, keyPath, authorityID, adminProvisionerID string, password, issuerDER []byte) {
+	t.Helper()
+	for _, subject := range []struct {
+		name  string
+		curve string
+		size  int
+	}{
+		{name: "OKP"},
+		{name: "EC", curve: "P-256"},
+		{name: "RSA", size: 2048},
+	} {
+		t.Run("deny-slh-profile-change-"+subject.name, func(t *testing.T) {
+			testSLHReplacementCLI(t, subject.name,
+				subject.curve, subject.size, endpoint,
+				clientTLSRootPath, issuerPath, passwordPath,
+				renewedPath, keyPath, authorityID,
+				adminProvisionerID, password, issuerDER, true)
+		})
+	}
+	if mldsa.Supported {
+		t.Run("deny-slh-profile-change-ML-DSA-44", func(t *testing.T) {
+			testSLHReplacementCLI(t, "ML-DSA-44", "", 0,
+				endpoint, clientTLSRootPath, issuerPath, passwordPath,
+				renewedPath, keyPath, authorityID,
+				adminProvisionerID, password, issuerDER, true)
+		})
 	}
 }

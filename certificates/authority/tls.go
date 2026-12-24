@@ -479,6 +479,9 @@ func (a *Authority) renewContext(ctx context.Context, oldCert *x509.Certificate,
 
 	selectedKey := oldCert.PublicKey
 	if isRekey {
+		if err := provisioner.ValidateSignatureReplacement(oldCert.PublicKey, pk); err != nil {
+			return nil, prov, errs.ForbiddenErr(err, "invalid signature key replacement")
+		}
 		selectedKey = pk
 	}
 	if err := a.authorizeSignatureSubject(profile, selectedKey, prov); err != nil {

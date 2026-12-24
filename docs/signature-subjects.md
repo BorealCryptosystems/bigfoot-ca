@@ -260,6 +260,23 @@ The pinned path validates the returned chain against the signing anchor and
 checks the public key and requested identity before saving the certificate.
 This validation alone does not establish current revocation status.
 
+For online native issuance without `--ca-root`, specify `--token` or use
+a separate `--provisioner-password-file` alongside `--password-file` to
+protect the generated subject key. Without either of these disambiguating
+options, a lone `--password-file` continues to supply the provisioner
+password on the historical unpinned path. The resulting key on that path
+is unencrypted. Use a signing anchor and a distinct password for each role.
+
+Rekey requires a fresh key in the same subject profile, including the same
+curve or RSA modulus size. For a composite subject both components change.
+Use a new issuance authorization to change profiles. Supplying
+`--password-file` at rekey also protects the new local key.
+
+Use single-run rekey unless using the local-key SLH proof loop with a
+non-composite issuer. The ordinary renewal daemon retains its key. Its
+schedule is unsuitable for a two-file key replacement, so the CLI rejects
+`ca rekey --daemon` on that path before requesting a certificate.
+
 ## ACME identity validation
 
 For ACME issuance with `ca certificate` or `ca sign` and for KEM

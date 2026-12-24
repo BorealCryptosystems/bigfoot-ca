@@ -44,6 +44,9 @@ func certificateCommand() cli.Command {
 
 Use --ca-root for the signing CA and --root for HTTPS when requesting
 a mixed chain. Set --password-file for a new protected subject key.
+For online native issuance without --ca-root, pass an explicit --token
+or a separate --provisioner-password-file to distinguish the subject
+password from the provisioner password.
 Composite, SLH and pinned ACME requests require --acme-account-file. A new encrypted
 account is saved before ordering. Use a separate --acme-account-password-file
 or enter the password when prompted. The private order URL is recorded
@@ -380,19 +383,26 @@ func certificateAction(ctx *cli.Context) error {
 		return errors.New("token is not supported")
 	}
 
-	if ctx.String("ca-root") != "" && !offline {
+	// A historical provisioner-only --password-file must not silently
+	// become the subject password. The two roles are unambiguous with a
+	// supplied OTT or a separate provisioner password.
+	pinned := ctx.String("ca-root") != ""
+	protect := ctx.IsSet("password-file") && (ctx.String("token") != "" || ctx.String("provisioner-password-file") != "")
+	if (pinned || protect) && !offline {
 		if slhLifecyclePathsAlias(crtFile, keyFile) || slhLifecyclePathsAlias(ctx.String("password-file"), keyFile) {
 			return errors.New("signature subject key and certificate paths must differ")
 		}
 		if err := newSignatureOutput(crtFile); err != nil {
 			return err
 		}
-		maxBytes, err := utils.SLHMaxBytes(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := signingAnchor(ctx, maxBytes, utils.SLHDERLimits(maxBytes), time.Now()); err != nil {
-			return err
+		if pinned {
+			maxBytes, err := utils.SLHMaxBytes(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := signingAnchor(ctx, maxBytes, utils.SLHDERLimits(maxBytes), time.Now()); err != nil {
+				return err
+			}
 		}
 		if err := protectNativeSubjectKey(ctx, keyFile, pk); err != nil {
 			return err

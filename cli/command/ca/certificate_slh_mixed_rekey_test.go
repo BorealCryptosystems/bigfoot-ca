@@ -138,6 +138,14 @@ func testClassicSubjectRekeyUnderSLH(t *testing.T, keyType, curve string,
 	if err := os.WriteFile(oldKeyPath, pem.EncodeToMemory(oldKeyBlock), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("generated-key", func(t *testing.T) {
+		kty := keyType
+		if kty == "Ed25519" {
+			kty = "OKP"
+		}
+		testSLHReplacementCLI(t, kty, curve, keySize, caURL, serviceRootPath, issuerPath, passwordPath,
+			oldCertPath, oldKeyPath, authorityID, provisionerID, password, issuerDER, false)
+	})
 	newKey, err := keyutil.GenerateSigner(keyType, curve, keySize)
 	if err != nil {
 		t.Fatal(err)
@@ -233,6 +241,7 @@ func testClassicSubjectRekeyUnderSLH(t *testing.T, keyType, curve string,
 	}
 	newCertPath := filepath.Join(folder, "mixed-rekey-new.crt")
 	set := flag.NewFlagSet("mixed-rekey", flag.ContinueOnError)
+	set.Var(new(cli.StringSlice), "expected-eku", "")
 	set.String("password-file", "", "")
 	set.String("ca-url", "", "")
 	set.String("root", "", "")

@@ -160,7 +160,11 @@ only when creating the account.
 
 See [ACME identity validation](../../docs/signature-subjects.md#acme-identity-validation)
 for standalone HTTP, webroot, manual DNS and TLS-ALPN. Device attestation
-cannot replace the KEM proof. A failed order may leave the
+cannot replace the KEM proof. Use `--acme-challenge=dns-01` for a quoted
+wildcard, or `--acme-challenge=tls-alpn-01` for a DNS name or IP when
+port 443 is forwarded to the CLI. Do not combine those choices with
+`--webroot`. A KEM key uses key encipherment only. `--expected-eku`
+is for signing subjects and is rejected for KEM orders. A failed order may leave the
 encrypted key file. Preserve it and the order reference while the outcome
 is uncertain. Use the read-only command below. Never create another order
 to resolve uncertainty.

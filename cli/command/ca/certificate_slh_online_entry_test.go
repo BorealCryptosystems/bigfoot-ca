@@ -46,6 +46,7 @@ func testSLHOfflineCLIChild(t *testing.T, folder string) {
 	t.Helper()
 	flags := func(name string) *flag.FlagSet {
 		set := flag.NewFlagSet(name, flag.ContinueOnError)
+		set.Var(new(cli.StringSlice), "expected-eku", "")
 		set.Bool("offline", false, "")
 		set.Bool("force", false, "")
 		set.String("ca-config", "", "")

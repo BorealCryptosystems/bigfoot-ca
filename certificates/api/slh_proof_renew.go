@@ -50,6 +50,16 @@ func cycleSLHProofV1IfSelected(w http.ResponseWriter, r *http.Request,
 		render.Error(w, r, errs.BadRequest("invalid SLH proof content type"))
 		return true
 	}
+	// An SLH issuer can certify a composite subject. Dispatch only the
+	// explicitly marked old-key proof to the composite verifier. Never
+	// reinterpret a malformed or ambiguous SLH proof as a different one.
+	if markers := r.Header.Values("Bigfoot-Proof"); len(markers) > 0 {
+		if len(markers) != 1 || markers[0] != "composite-x5c" || selected {
+			render.Error(w, r, errs.BadRequest("ambiguous renewal proof"))
+			return true
+		}
+		return false
+	}
 	if !selected {
 		if capability.IsSLH(configuration.AuthorityConfig.X509Profile) {
 			render.Error(w, r, errs.BadRequest("SLH cycle requires proof v1 content type"))

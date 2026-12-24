@@ -122,13 +122,9 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		(!ctx.IsSet("kty") || ctx.String("kty") == oldPublic.Profile().String())
 	if isSLHSubject {
 		if !sameSLHProfile {
-			for _, candidate := range slhdsa.Profiles() {
-				if candidate.String() == ctx.String("kty") {
-					return errors.New("SLH rekey profile must match the existing subject")
-				}
-			}
+			return errors.New("SLH rekey profile must match the existing subject")
 		}
-		if sameSLHProfile && (ctx.IsSet("curve") || ctx.IsSet("size")) {
+		if ctx.IsSet("curve") || ctx.IsSet("size") {
 			return errors.New("SLH rekey does not accept curve or size")
 		}
 	}
@@ -153,16 +149,7 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		} else if mldsaType != "" {
 			keyType = mldsaType
 		}
-		if mixed && !ctx.IsSet("kty") && !ctx.IsSet("curve") && !ctx.IsSet("size") {
-			switch old := oldSigner.Public().(type) {
-			case ed25519.PublicKey:
-				keyType, curve, size = "OKP", "Ed25519", 0
-			case *ecdsa.PublicKey:
-				keyType, curve, size = "EC", old.Curve.Params().Name, 0
-			case *rsa.PublicKey:
-				keyType, curve, size = "RSA", "", old.N.BitLen()
-			}
-		}
+		keyType, curve, size = defaultRekeyProfile(ctx, oldSigner.Public(), keyType, curve, size)
 		newKey, err = keyutil.GenerateSigner(keyType, curve, size)
 	}
 	if err != nil {
@@ -174,10 +161,10 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if err := validateRekeyMLDSASigner(oldMetadata, newKey); err != nil {
 		return err
 	}
-	newPublic, isNewSLH := newKey.Public().(*slhdsa.PublicKey)
-	if isSLHSubject && isNewSLH && newPublic.Profile() != oldPublic.Profile() {
-		return errors.New("new SLH rekey signer has a different profile")
+	if err := provisioner.ValidateSignatureReplacement(oldSigner.Public(), newKey.Public()); err != nil {
+		return err
 	}
+	newPublic, isNewSLH := newKey.Public().(*slhdsa.PublicKey)
 	csrTemplate := &x509.CertificateRequest{
 		Subject: oldMetadata.Subject, RawSubject: oldMetadata.RawSubject,
 		DNSNames: oldMetadata.DNSNames, IPAddresses: oldMetadata.IPAddresses,
@@ -218,16 +205,6 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	}
 	if err != nil {
 		return err
-	}
-	if mixed {
-		previous, err := provisioner.SignatureSubjectName(oldSigner.Public())
-		if err != nil {
-			return err
-		}
-		next, err := provisioner.SignatureSubjectName(newKey.Public())
-		if err != nil || previous != next {
-			return errors.New("mixed rekey must preserve the subject profile")
-		}
 	}
 	var staged *signatureKey
 	if givenPrivate == "" {
@@ -295,4 +272,20 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 		ui.Printf("Your certificate has been saved in %s.\n", outCert)
 	}
 	return afterRekey()
+}
+
+// Without an explicit key choice, preserve the certified algorithm and
+// parameters regardless of the issuer's signature family.
+func defaultRekeyProfile(ctx *cli.Context, previous crypto.PublicKey, kty, curve string, size int) (string, string, int) {
+	if !ctx.IsSet("kty") && !ctx.IsSet("curve") && !ctx.IsSet("size") {
+		switch old := previous.(type) {
+		case ed25519.PublicKey:
+			return "OKP", "Ed25519", 0
+		case *ecdsa.PublicKey:
+			return "EC", old.Curve.Params().Name, 0
+		case *rsa.PublicKey:
+			return "RSA", "", old.N.BitLen()
+		}
+	}
+	return kty, curve, size
 }
