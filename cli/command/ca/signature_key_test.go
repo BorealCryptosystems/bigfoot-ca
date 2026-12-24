@@ -128,6 +128,7 @@ func TestMixedRenewalIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	flags := flag.NewFlagSet("pinned", flag.ContinueOnError)
+	flags.Var(new(cli.StringSlice), "expected-eku", "")
 	flags.String("ca-root", "", "")
 	ctx := cli.NewContext(cli.NewApp(), flags, nil)
 	pair := tls.Certificate{Certificate: [][]byte{old.Raw, root}, Leaf: old}

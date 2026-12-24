@@ -30,6 +30,13 @@ func compositeResponseFixture(t *testing.T, profile composite.Profile) (
 	*cli.Context, *composite.PublicKey, [][]byte,
 ) {
 	t.Helper()
+	return compositeResponseWithUsage(t, profile, x509.ExtKeyUsageServerAuth)
+}
+
+func compositeResponseWithUsage(t *testing.T, profile composite.Profile, usages ...x509.ExtKeyUsage) (
+	*cli.Context, *composite.PublicKey, [][]byte,
+) {
+	t.Helper()
 	rootKey, err := composite.Generate(profile)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +82,8 @@ func compositeResponseFixture(t *testing.T, profile composite.Profile) (
 	leafDER, err := composite.CreateCertificateFromIssuer(&x509.Certificate{
 		SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "leaf"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature,
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: usages,
 	}, issuer, leafPublic, issuerKey, compositeCLILimits)
 	if err != nil {
 		t.Fatal(err)
@@ -93,6 +101,25 @@ func compositeResponseFixture(t *testing.T, profile composite.Profile) (
 	}
 	return cli.NewContext(cli.NewApp(), set, nil), leafPublic,
 		[][]byte{leafDER, issuerDER}
+}
+
+func TestCompositeResponseMissingUsage(t *testing.T) {
+	profile := composite.MLDSA44Ed25519
+	for _, tc := range []struct {
+		name   string
+		usages []x509.ExtKeyUsage
+	}{
+		{"absent", nil},
+		{"client only", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, public, chain := compositeResponseWithUsage(t, profile, tc.usages...)
+			err := validateCompositeSignResponse(ctx, profile, public, compositeAPIResponse(chain))
+			if err == nil || !strings.Contains(err.Error(), "lacks a required usage") {
+				t.Fatalf("default usage not enforced: %v", err)
+			}
+		})
+	}
 }
 
 func TestCompositeResponseValidation(t *testing.T) {
@@ -219,7 +246,8 @@ func TestCompositeResponseLongerIssuerChain(t *testing.T) {
 	leafDER, err := composite.CreateCertificateFromIssuer(&x509.Certificate{
 		SerialNumber: big.NewInt(4), Subject: pkix.Name{CommonName: "leaf"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature,
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}, issuer, leafPublic, issuerKey, compositeCLILimits)
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +260,9 @@ func TestCompositeResponseLongerIssuerChain(t *testing.T) {
 	}
 	set := flag.NewFlagSet("composite", flag.ContinueOnError)
 	set.String("ca-root", "", "")
-	if err := set.Parse([]string{"--ca-root=" + rootPath}); err != nil {
+	// This chain authenticates the holder of a JOSE renewal proof.
+	set.Var(new(cli.StringSlice), "expected-eku", "")
+	if err := set.Parse([]string{"--ca-root=" + rootPath, "--expected-eku=clientAuth"}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := cli.NewContext(cli.NewApp(), set, nil)
@@ -340,7 +370,8 @@ func TestCompositeResponseMaximumIssuerChain(t *testing.T) {
 	leafDER, err := composite.CreateCertificateFromIssuer(&x509.Certificate{
 		SerialNumber: big.NewInt(33), Subject: pkix.Name{CommonName: "leaf"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature,
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}, parent, leafPublic, parentKey, compositeCLILimits)
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +391,9 @@ func TestCompositeResponseMaximumIssuerChain(t *testing.T) {
 	}
 	set := flag.NewFlagSet("composite", flag.ContinueOnError)
 	set.String("ca-root", "", "")
-	if err := set.Parse([]string{"--ca-root=" + rootPath}); err != nil {
+	// This chain authenticates the holder of a JOSE renewal proof.
+	set.Var(new(cli.StringSlice), "expected-eku", "")
+	if err := set.Parse([]string{"--ca-root=" + rootPath, "--expected-eku=clientAuth"}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := cli.NewContext(cli.NewApp(), set, nil)
