@@ -339,7 +339,7 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 	if hasSubjectPolicy(prov) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(profile, leaf.PublicKey, prov) != nil) {
 		return nil, prov, errs.Forbidden("certificate template changed the authorized subject key")
 	}
-	if err := a.checkRenderedPolicy(prov, provisioner.IssueX509, leaf); err != nil {
+	if err := a.checkRenderedIssuance(prov, provisioner.IssueX509, leaf, issuer != nil); err != nil {
 		return nil, prov, err
 	}
 	if err := validateMLDSAIssuanceTemplate(profile, csr, leaf); err != nil {

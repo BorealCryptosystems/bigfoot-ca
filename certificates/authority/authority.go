@@ -115,6 +115,8 @@ type Authority struct {
 	configuredPolicy  *policy.Engine
 
 	adminMutex sync.RWMutex
+	// The dedicated RA verifier is never registered for ordinary authentication.
+	raVerifier *provisioner.JWK
 
 	// If true, do not initialize the authority
 	skipInit bool

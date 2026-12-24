@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
@@ -32,7 +33,30 @@ func (a *Authority) NewRAProvisioner(ctx context.Context, sign, revoke string) (
 	if e = p.Init(pc); e != nil {
 		return nil, e
 	}
+	a.adminMutex.Lock()
+	a.raVerifier = p
+	a.adminMutex.Unlock()
 	return p, nil
+}
+
+// A private RA verifier is active only on the reserved callback path. Never
+// admit it to an ordinary sign, renewal or revocation by ID or key alone.
+func (a *Authority) activeRAIssuance(p provisioner.Interface, preauthorized bool, op provisioner.X509Operation) bool {
+	v, ok := p.(*provisioner.JWK)
+	if !ok || v == nil || v.Key == nil || !preauthorized || op != provisioner.IssueX509 || a == nil || a.config == nil || a.config.AuthorityConfig == nil {
+		return false
+	}
+	if profile := a.config.AuthorityConfig.X509Profile; profile != "" && profile != "classic" {
+		return false
+	}
+	a.adminMutex.RLock()
+	defer a.adminMutex.RUnlock()
+	cfg := a.config.RAOperations
+	if cfg == nil || a.raVerifier != v || v.GetID() != cfg.Provisioner || v.Name != cfg.Provisioner || v.SignaturePolicy != nil {
+		return false
+	}
+	public, err := cfg.VerificationKey()
+	return err == nil && reflect.DeepEqual(v.Key, public)
 }
 
 // MatchesLocalCRLScope requires the exact, full issuing distribution point

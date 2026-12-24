@@ -67,6 +67,10 @@ func renewalOperation(rekey bool) provisioner.X509Operation {
 // issuer and provider have been checked by their respective owners. A
 // provisioner replacement while a webhook was pending invalidates the grant.
 func (a *Authority) checkRenderedPolicy(p provisioner.Interface, op provisioner.X509Operation, leaf *x509.Certificate) error {
+	return a.checkRenderedIssuance(p, op, leaf, false)
+}
+
+func (a *Authority) checkRenderedIssuance(p provisioner.Interface, op provisioner.X509Operation, leaf *x509.Certificate, preauthorized bool) error {
 	if a == nil || a.config == nil || a.config.AuthorityConfig == nil || leaf == nil {
 		return errs.Forbidden("missing X.509 context")
 	}
@@ -101,7 +105,7 @@ func (a *Authority) checkRenderedPolicy(p provisioner.Interface, op provisioner.
 	}
 	reason := provisioner.ResolveX509(provisioner.X509RequestDecision{
 		Provisioner: p, Operation: op, Proof: proof, Issuer: issuer, Subject: subject,
-		RevocationOnly: a.retiredIssuer != nil, Active: a.activeX509Provisioner(p),
+		RevocationOnly: a.retiredIssuer != nil, Active: a.activeX509Provisioner(p) || a.activeRAIssuance(p, preauthorized, op),
 		ProviderReady: a.x509CAService != nil, EngineReady: !a.mtcRole, StorageReady: storage,
 	})
 	if reason != "" {
