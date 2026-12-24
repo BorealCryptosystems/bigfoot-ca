@@ -22,31 +22,40 @@ import (
 	"time"
 )
 
-// Keep both listeners open until the OS has allocated distinct loopback ports.
 func testListenerAddresses(t *testing.T) (string, string) {
+	addresses := reserveTestAddresses(t, 2)
+	return addresses[0], addresses[1]
+}
+
+// Hold all requested loopback ports until the OS has chosen distinct addresses.
+func reserveTestAddresses(t *testing.T, count int) []string {
 	t.Helper()
-	api, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := api.Close(); err != nil {
-			t.Errorf("close API listener: %v", err)
+	addrs := make([]string, count)
+	for i := range addrs {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	acme, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+		defer func() {
+			if err := ln.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		addrs[i] = ln.Addr().String()
 	}
-	defer func() {
-		if err := acme.Close(); err != nil {
-			t.Errorf("close ACME listener: %v", err)
-		}
-	}()
-	return api.Addr().String(), acme.Addr().String()
+	return addrs
 }
 
 func TestClassicCAAndCLI(t *testing.T) {
+	exerciseClassicCA(t, false)
+}
+
+func TestListenerContracts(t *testing.T) {
+	exerciseClassicCA(t, true)
+}
+
+func exerciseClassicCA(t *testing.T, withACME bool) {
+	t.Helper()
 	stepBin := os.Getenv("BIGFOOT_CLI_BIN")
 	caBin := os.Getenv("BIGFOOT_CA_BIN")
 	if stepBin == "" || caBin == "" {
@@ -65,22 +74,31 @@ func TestClassicCAAndCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	address, acmeAddress := testListenerAddresses(t)
+	ports := 2
+	if withACME {
+		ports = 4
+	}
+	addresses := reserveTestAddresses(t, ports)
+	address, acmeAddress := addresses[0], addresses[1]
 	caURL := "https://" + address
 	env := append(os.Environ(), "BIGFOOTPATH="+stepPath, "TEMP="+dir, "TMP="+dir)
 
-	run(t, env, stepBin, "ca init",
+	args := []string{
 		"ca", "init",
 		"--deployment-type=standalone",
 		"--name=bigfoot-classic",
 		"--dns=127.0.0.1",
-		"--address="+address,
-		"--acme-address="+acmeAddress,
-		"--acme-public-url=https://"+acmeAddress,
+		"--address=" + address,
+		"--acme-address=" + acmeAddress,
+		"--acme-public-url=https://" + acmeAddress,
 		"--provisioner=baseline",
-		"--password-file="+passwordFile,
-		"--provisioner-password-file="+passwordFile,
-	)
+		"--password-file=" + passwordFile,
+		"--provisioner-password-file=" + passwordFile,
+	}
+	if withACME {
+		args = append(args, "--acme")
+	}
+	run(t, env, stepBin, "ca init", args...)
 
 	configFile := filepath.Join(stepPath, "config", "ca.json")
 	// Exercise the explicit classic profile on the real server.
@@ -91,6 +109,15 @@ func TestClassicCAAndCLI(t *testing.T) {
 	var configData map[string]json.RawMessage
 	if err := json.Unmarshal(configBytes, &configData); err != nil {
 		t.Fatal(err)
+	}
+	if withACME {
+		configData["crl"] = json.RawMessage(`{"enabled":true}`)
+		for key, addr := range map[string]string{"insecureAddress": addresses[2], "metricsAddress": addresses[3]} {
+			configData[key], err = json.Marshal(addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	var authorityData map[string]json.RawMessage
 	if err := json.Unmarshal(configData["authority"], &authorityData); err != nil {
@@ -155,6 +182,17 @@ func TestClassicCAAndCLI(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Log("real CA health: PASS")
+	t.Cleanup(client.CloseIdleConnections)
+	if withACME {
+		intermediatePEM, err := os.ReadFile(intermediateFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probeListeners(t, client, caURL, "https://"+acmeAddress, "http://"+addresses[2], "http://"+addresses[3], rootPEM, intermediatePEM)
+		probeCLIOptions(t, env, stepBin, rootFile, rootPEM, caURL, "https://"+acmeAddress)
+		probeRootBinding(t, env, stepBin, caURL, client, rootPEM)
+		return
+	}
 
 	certFile := filepath.Join(dir, "leaf.crt")
 	keyFile := filepath.Join(dir, "leaf.key")

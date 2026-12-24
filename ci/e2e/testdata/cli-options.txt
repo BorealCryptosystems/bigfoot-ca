@@ -1,0 +1,141 @@
+api/token.createAction/create api-url audience
+base64.base64Action/base64 d,decode r,raw u,url
+ca.bootstrapAction/bootstrap authority ca-url context f,force fingerprint install no-context profile redirect-url team team-authority team-url
+ca.certificateAction/certificate acme acme-account-algorithm acme-account-file acme-account-password-file acme-challenge attestation-ca-insecure attestation-ca-root attestation-ca-url attestation-uri ca-config ca-root ca-url client-cert client-key client-key-password-file console contact context crv,curve expected-eku f,force http-listen k8ssa-token-path kem-enrollment kms kty nebula-cert nebula-key not-after not-before offline order-file order-json password-file previous-certificate provisioner,issuer provisioner-password-file retrieve-order root san set set-file size standalone tls-alpn-listen token tpm-storage-directory webroot x5c-cert x5c-chain x5c-key
+ca.federationAction/federation ca-url client-cert client-key client-key-password-file context f,force root
+ca.healthAction/health ca-url client-cert client-key client-key-password-file context root
+ca.initAction/init acme acme-address acme-public-url address admin-subject,admin-name authority context credentials-file deployment-type dns helm issuer issuer-fingerprint issuer-provisioner key key-password-file kms kms-intermediate kms-intermediate-traditional kms-root kms-root-traditional kms-ssh-host kms-ssh-user kms-uri mtc-ca-certificate mtc-ca-id mtc-ca-public mtc-log-number mtc-max-entries mtc-not-after mtc-not-before mtc-prefix-url name no-context no-db password-file pki profile provisioner provisioner-password-file ra remote-management root root-x509-profile ssh with-ca-url x509-profile
+ca.inline/intermediates ca-root ca-url client-cert client-key client-key-password-file context f,force pem root
+ca.rekeyCertificateAction/rekey acme acme-account-file acme-account-password-file acme-challenge authority-id ca-config ca-root ca-url client-cert client-key client-key-password-file crv,curve daemon exec expected-eku expires-in f,force http-listen kms kty offline order-file out-cert out-key password-file pid pid-file private-key provisioner-id rekey-period root signal size slh-proof-lifetime slh-proof-max-application-bytes slh-proof-max-body-bytes slh-proof-max-certificate-bytes slh-proof-max-certificates slh-proof-max-chain-bytes slh-proof-max-csr-bytes slh-proof-max-header-bytes slh-proof-max-jws-bytes slh-proof-max-response-bytes slh-proof-reference-only slh-proof-request-timeout standalone tls-alpn-listen webroot
+ca.renewCertificateAction/renew acme acme-account-file acme-account-password-file acme-challenge authority-id ca-config ca-root ca-url client-cert client-key client-key-password-file context daemon exec expected-eku expires-in f,force http-listen kms mtls offline order-file out,output-file password-file pid pid-file provisioner-id renew-period root signal slh-proof-lifetime slh-proof-max-application-bytes slh-proof-max-body-bytes slh-proof-max-certificate-bytes slh-proof-max-certificates slh-proof-max-chain-bytes slh-proof-max-csr-bytes slh-proof-max-header-bytes slh-proof-max-jws-bytes slh-proof-max-response-bytes slh-proof-reference-only slh-proof-request-timeout standalone tls-alpn-listen webroot
+ca.retrieveOrderAction/retrieve acme acme-account-file acme-account-password-file ca-root client-cert client-key client-key-password-file context crv,curve expected-eku kty order-file order-json password-file previous-certificate provisioner,issuer root san size
+ca.revocationStatusAction/status admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name authority-id ca-config ca-url client-cert client-key client-key-password-file context issuer-sha256 json offline root
+ca.revokeCertificateAction/revoke acme acme-account-file acme-account-password-file authority-id ca-config ca-root ca-url cert check-crl client-cert client-key client-key-password-file context key offline password-file provisioner,issuer provisioner-id provisioner-password-file reason reasonCode root slh-proof-lifetime slh-proof-max-application-bytes slh-proof-max-body-bytes slh-proof-max-certificate-bytes slh-proof-max-certificates slh-proof-max-chain-bytes slh-proof-max-csr-bytes slh-proof-max-header-bytes slh-proof-max-jws-bytes slh-proof-max-response-bytes slh-proof-reference-only slh-proof-request-timeout target-chain token
+ca.rootAction/root ca-url client-cert client-key client-key-password-file context f,force fingerprint root
+ca.rootsAction/roots ca-url client-cert client-key client-key-password-file context f,force pem root
+ca.signCertificateAction/sign acme acme-account-algorithm acme-account-file acme-account-password-file acme-challenge authority-id ca-config ca-root ca-url client-cert client-key client-key-password-file console contact context expected-eku f,force http-listen k8ssa-token-path kms nebula-cert nebula-key not-after not-before offline order-file password-file provisioner,issuer provisioner-id provisioner-password-file root set set-file slh-proof-lifetime slh-proof-max-application-bytes slh-proof-max-body-bytes slh-proof-max-certificate-bytes slh-proof-max-certificates slh-proof-max-chain-bytes slh-proof-max-csr-bytes slh-proof-max-header-bytes slh-proof-max-jws-bytes slh-proof-max-response-bytes slh-proof-reference-only slh-proof-request-timeout standalone tls-alpn-listen token webroot x5c-cert x5c-chain x5c-key
+ca.tokenAction/token ca-config ca-url cert-not-after cert-not-before client-cert client-key client-key-password-file cnf cnf-file context f,force host k8ssa-token-path key kid kms nebula-cert nebula-key not-after not-before offline output-file password-file principal,n provisioner,issuer provisioner-password-file rekey renew revoke root san set set-file ssh sshpop-cert sshpop-key x5c-cert x5c-insecure x5c-key
+ca/acme.account/deactivate acme acme-account-file acme-account-password-file client-cert client-key client-key-password-file context root
+ca/acme.account/rotate-key acme acme-account-algorithm acme-account-file acme-account-password-file client-cert client-key client-key-password-file context new-account-file root
+ca/acme.account/show acme acme-account-file acme-account-password-file client-cert client-key client-key-password-file context root
+ca/acme.account/update acme acme-account-file acme-account-password-file clear-contacts client-cert client-key client-key-password-file contact context root
+ca/acme.authorization/deactivate acme acme-account-file acme-account-password-file authorization-file client-cert client-key client-key-password-file context root
+ca/acme.authorization/show acme acme-account-file acme-account-password-file authorization-file client-cert client-key client-key-password-file context root
+ca/acme.order/list acme acme-account-file acme-account-password-file client-cert client-key client-key-password-file context root
+ca/acme.order/show acme acme-account-file acme-account-password-file client-cert client-key client-key-password-file context order-file root
+ca/acme.popStatus/status ca-config json maintenance-config maintenance-principal order-file writer-principal
+ca/acme.renewalInfo/renewal-info acme client-cert client-key client-key-password-file context json root
+ca/acme/eab.addAction/add admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context root
+ca/acme/eab.listAction/list admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context limit no-pager root
+ca/acme/eab.removeAction/remove admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context root
+ca/admin.addAction/add admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context root super
+ca/admin.getAction/get admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context root
+ca/admin.listAction/list admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context provisioner root super
+ca/admin.removeAction/remove admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context provisioner root
+ca/admin.updateAction/update admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context provisioner root super
+ca/policy/actions.AllowWildcardsAction/allow admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context eab-key-id eab-key-reference provisioner root
+ca/policy/actions.DenyWildcardsAction/deny admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context eab-key-id eab-key-reference provisioner root
+ca/policy/actions.commonNamesAction/cn admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context eab-key-id eab-key-reference provisioner,issuer remove root
+ca/policy/actions.dnsAction/dns admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context eab-key-id eab-key-reference provisioner,issuer remove root
+ca/policy/actions.emailAction/email admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context provisioner,issuer remove root
+ca/policy/actions.ipAction/ip admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context eab-key-id eab-key-reference provisioner,issuer remove root
+ca/policy/actions.principalAction/principal admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context provisioner,issuer remove root
+ca/policy/actions.removeAction/remove admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context eab-key-id eab-key-reference provisioner,issuer root
+ca/policy/actions.uriAction/uri admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context provisioner,issuer remove root
+ca/policy/actions.viewAction/view admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-url client-cert client-key client-key-password-file context eab-key-id eab-key-reference provisioner,issuer root
+ca/provisioner.addAction/add admin admin-cert admin-key admin-password-file admin-provisioner,admin-issuer admin-subject,admin-name allow-renewal-after-expiry attestation-format attestation-roots aws-account azure-audience azure-object-id azure-resource-group azure-subscription-id azure-tenant ca-config ca-url capabilities challenge client-cert client-id client-key client-key-password-file client-secret configuration-endpoint context create disable-custom-sans disable-renewal disable-smallstep-extensions disable-ssh-ca-host disable-ssh-ca-user disable-trust-on-first-use,disable-tofu domain encryption-algorithm-identifier exclude-intermediate force-cn gcp-organization gcp-project gcp-service-account group include-root instance-age kem-policy listen-address min-public-key-length nebula-root password-file private-key public-key require-eab root scep-decrypter-certificate-file scep-decrypter-key-file scep-decrypter-key-password-file scep-decrypter-key-uri signature-policy ssh ssh-host-default-dur ssh-host-max-dur ssh-host-min-dur ssh-template ssh-template-data ssh-user-default-dur ssh-user-max-dur ssh-user-min-dur tenant-id type x509-default-dur x509-max-dur x509-min-dur x509-template x509-template-data x5c-roots,x5c-root
+ca/provisioner.getEncryptedKeyAction/jwe-key ca-url client-cert client-key client-key-password-file context root
+ca/provisioner.listAction/list admin admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-config ca-url client-cert client-key client-key-password-file context root
+ca/provisioner.removeAction/remove admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-config ca-url client-cert client-key client-key-password-file context root
+ca/provisioner.updateAction/update admin admin-cert admin-key admin-password-file admin-provisioner,admin-issuer admin-subject,admin-name allow-renewal-after-expiry attestation-format attestation-roots auth-param aws-account azure-audience azure-object-id azure-resource-group azure-subscription-id azure-tenant ca-config ca-url capabilities challenge client-cert client-id client-key client-key-password-file client-secret configuration-endpoint context create disable-custom-sans disable-kem disable-renewal disable-signature-policy disable-smallstep-extensions disable-ssh-ca-host disable-ssh-ca-user disable-trust-on-first-use,disable-tofu domain encryption-algorithm-identifier exclude-intermediate force-cn gcp-organization gcp-project gcp-service-account group include-root instance-age kem-policy listen-address min-public-key-length name nebula-root password-file private-key public-key remove-admin remove-attestation-format remove-aws-account remove-azure-object-id remove-azure-resource-group remove-azure-subscription-id remove-challenge remove-domain remove-gcp-project remove-gcp-service-account remove-scope require-eab root scep-decrypter-certificate-file scep-decrypter-key-file scep-decrypter-key-password-file scep-decrypter-key-uri scope signature-policy ssh ssh-host-default-dur ssh-host-max-dur ssh-host-min-dur ssh-template ssh-template-data ssh-user-default-dur ssh-user-max-dur ssh-user-min-dur tenant-id x509-default-dur x509-max-dur x509-min-dur x509-template x509-template-data x5c-roots,x5c-root
+ca/provisioner/webhook.addAction/add admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name basic-auth-password-file basic-auth-username bearer-token-file ca-config ca-url cert-type client-cert client-key client-key-password-file context disable-tls-client-auth kind root url
+ca/provisioner/webhook.removeAction/remove admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-config ca-url client-cert client-key client-key-password-file context root
+ca/provisioner/webhook.updateAction/update admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name basic-auth-password-file basic-auth-username bearer-token-file ca-config ca-url cert-type client-cert client-key client-key-password-file context disable-tls-client-auth kind root url
+capabilities.inline/capabilities
+certificate.bootstrapMTCTrustAction/bootstrap-mtc-trust max-policy-bytes policy-sha256 policy-version public
+certificate.bundleAction/bundle f,force
+certificate.createAction/create bundle ca ca-key ca-kms ca-password-file crv,curve csr f,force insecure key kms kty no-password not-after not-before password-file profile san set set-file size skip-csr-signature subtle template
+certificate.fingerprintAction/fingerprint bundle format insecure roots servername sha1
+certificate.formatAction/format f,force out
+certificate.inspectAction/inspect bundle format insecure roots servername short
+certificate.installAction/install all firefox java no-system prefix
+certificate.issueMTCAction/issue-mtc distribution-client-cert distribution-client-key distribution-root distribution-timeout distribution-url http-listen lifecycle-operation max-account-key-bytes max-active-landmarks max-checkpoint-age max-checkpoint-bytes max-csr-bytes max-future-skew max-landmark-bytes max-order-bytes max-policy-bytes max-previous-certificate-bytes max-previous-key-bytes max-proof-bytes max-proof-header-bytes max-tile-requests password-file previous-certificate previous-key previous-key-password-file proof-lifetime representation root standalone trust-policy trust-state-anchor trust-state-config webroot
+certificate.keyAction/key f,force out,output-file
+certificate.lintAction/lint insecure roots servername
+certificate.needsRenewalAction/needs-renewal bundle expires-in roots servername verbose,v
+certificate.p12Action/p12 ca f,force insecure legacy no-password password-file
+certificate.retrieveMTCAction/retrieve-mtc distribution-client-cert distribution-client-key distribution-root distribution-timeout distribution-url max-account-key-bytes max-active-landmarks max-checkpoint-age max-checkpoint-bytes max-entry-bundle-bytes max-future-skew max-input-bytes max-landmark-bytes max-order-bytes max-policy-bytes max-tile-requests password-file public representation root trust-policy trust-state-anchor trust-state-config
+certificate.revokeMTCAction/revoke-mtc max-account-key-bytes max-input-bytes max-policy-bytes password-file reason root trust-policy
+certificate.signAction/sign bundle kms not-after not-before omit-cn-san password-file path-len profile set set-file template
+certificate.uninstallAction/uninstall all firefox java no-system prefix
+certificate.verifyAction/verify crl-endpoint crl-file expected-eku host insecure issuing-ca ocsp-endpoint roots servername verbose,v verify-crl verify-ocsp
+certificate.verifyMTCAction/verify-mtc max-input-bytes max-policy-bytes trust-policy
+completion.Completion/completion no-context
+context.currentAction/current json no-context
+context.listAction/list no-context
+context.removeAction/remove f,force no-context
+context.selectAction/select no-context
+crl.inspectAction/inspect ca ca-url client-cert client-key client-key-password-file format from insecure minimum-number root roots target-chain
+crl.regenerateAction/regenerate ca-config issuer-sha256 json password-file
+crypto.changePassAction/change-pass f,force insecure new-password-file no-password out,output-file password-file
+crypto.createAction/keypair crv,curve f,force from-jwk insecure kty no-password password-file size
+crypto/hash.compareAction/compare alg insecure
+crypto/hash.digestAction/digest alg insecure
+crypto/jose.formatAction/format
+crypto/jwe.decryptAction/decrypt jwks key kid password-file
+crypto/jwe.encryptAction/encrypt alg,algorithm cty,content-type enc,encryption-algorithm jwks key kid subtle typ,type
+crypto/jwk.createAction/create alg,algorithm crv,curve f,force from-pem insecure kid kty,type no-password password-file size subtle use
+crypto/jwk.keysetAddAction/add
+crypto/jwk.keysetFindAction/find kid
+crypto/jwk.keysetListAction/list
+crypto/jwk.keysetRemoveAction/remove kid
+crypto/jwk.publicAction/public
+crypto/jwk.thumbprintAction/thumbprint
+crypto/jws.inspectAction/inspect insecure json
+crypto/jws.signAction/sign alg,algorithm cty jku jwk jwks key,x5c-key,x5t-key kid no-kid password-file subtle typ,type x5c-cert x5t-cert
+crypto/jws.verifyAction/verify alg,algorithm insecure json jwks key kid
+crypto/jwt.inspectAction/inspect insecure
+crypto/jwt.signAction/sign alg,algorithm aud,audience exp,expiration header iat,issued-at iss,issuer jti,jwt-id jwks key,x5c-key,x5t-key kid nbf,not-before no-kid password-file sub,subject subtle x5c-cert x5c-insecure x5t-cert
+crypto/jwt.verifyAction/verify alg,algorithm aud,audience insecure iss,issuer jwks key kid no-exp-check password-file subtle
+crypto/kdf.compareAction/compare insecure
+crypto/kdf.hashAction/hash alg insecure
+crypto/key.decapsulateAction/decapsulate password-file secret-out
+crypto/key.encapsulateAction/encapsulate secret-out
+crypto/key.fingerprintAction/fingerprint format password-file pkix raw sha1 ssh
+crypto/key.formatAction/format der f,force insecure jwk no-password out password-file pem pkcs8 ssh
+crypto/key.inspectAction/inspect password-file
+crypto/key.publicAction/public f,force out password-file
+crypto/key.signAction/sign alg key password-file pss raw
+crypto/key.verifyAction/verify alg key pss signature,sig
+crypto/nacl.authDigestAction/digest
+crypto/nacl.authVerifyAction/verify
+crypto/nacl.boxKeypairAction/keypair f,force
+crypto/nacl.boxOpenAction/open raw
+crypto/nacl.boxSealAction/seal raw
+crypto/nacl.secretboxOpenAction/open raw
+crypto/nacl.secretboxSealAction/seal raw
+crypto/nacl.signKeypairAction/keypair f,force
+crypto/nacl.signOpenAction/open raw
+crypto/nacl.signSignAction/sign raw
+crypto/otp.generateAction/generate account alg,algorithm f,force issuer,iss length,digits period qr secret-size url
+crypto/otp.verifyAction/verify alg,algorithm insecure length,digits period secret skew time
+crypto/rand.randAction/rand dictionary,dict format
+crypto/winpe.extractPEAction/extract
+fileserver.fileServerAction/fileserver address cert key pidfile roots
+oauth.oauthCmd/oauth account auth-param authorization-endpoint bare browser client-id client-secret console,c console-flow device-authorization-endpoint email,e header implicit insecure jwt listen listen-url oidc prompt provider,idp redirect-url scope token-endpoint
+path.inline/path base profile
+ssh.certificateAction/certificate add-user authority-id ca-config ca-root ca-url comment console context crv,curve f,force host host-id insecure k8ssa-token-path kms kty min-password-length nebula-cert nebula-key no-agent no-password not-after not-before offline password-file principal,n private-key provisioner,issuer provisioner-id provisioner-password-file root set set-file sign size slh-proof-lifetime slh-proof-max-application-bytes slh-proof-max-body-bytes slh-proof-max-certificate-bytes slh-proof-max-certificates slh-proof-max-chain-bytes slh-proof-max-csr-bytes slh-proof-max-header-bytes slh-proof-max-jws-bytes slh-proof-max-response-bytes slh-proof-reference-only slh-proof-request-timeout ssh-algorithm token x5c-cert x5c-chain x5c-key
+ssh.checkHostAction/check-host ca-config ca-url context offline root verbose,v
+ssh.configAction/config authority ca-config ca-url console context dry-run f,force federation host no-context offline profile root roots set set-file team team-authority team-url
+ssh.fingerprint/fingerprint certificate format
+ssh.hostsAction/hosts ca-config ca-url console context offline root set set-file
+ssh.inspectAction/inspect format
+ssh.listAction/list raw
+ssh.loginAction/login add-user ca-config ca-url comment console context crv,curve f,force identity insecure kty not-after not-before offline principal,n provisioner,issuer provisioner-password-file,password-file root set set-file size token
+ssh.logoutAction/logout all ca-config ca-url context identity offline root
+ssh.needsRenewalAction/needs-renewal expires-in verbose,v
+ssh.proxycommandAction/proxycommand ca-config ca-url console context offline provisioner,issuer provisioner-password-file,password-file root set set-file
+ssh.rekeyAction/rekey ca-config ca-url context f,force insecure no-password offline out password-file provisioner,issuer provisioner-password-file root ssh-composite-certificate-limit sshpop-cert sshpop-key
+ssh.renewAction/renew ca-config ca-url context f,force offline out,output-file password-file provisioner,issuer provisioner-password-file root ssh-composite-certificate-limit sshpop-cert sshpop-key
+ssh.revokeAction/revoke ca-config ca-url context offline provisioner,issuer provisioner-password-file reason reasonCode root set set-file ssh-composite-certificate-limit sshpop-cert sshpop-key token
+version.Command/version no-context
