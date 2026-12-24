@@ -34,12 +34,6 @@ func readMTCIssueLifecycle(operationContext context.Context, ctx *cli.Context,
 ) (lifecycle *mtcIssueLifecycle, result error) {
 	operation := ctx.String("lifecycle-operation")
 	if operation == "" {
-		if ctx.String("previous-certificate") != "" ||
-			ctx.String("previous-key") != "" ||
-			ctx.String("trust-policy") != "" ||
-			ctx.IsSet("proof-lifetime") {
-			return nil, errors.New("MTC lifecycle inputs require --lifecycle-operation")
-		}
 		return nil, nil
 	}
 	proofLifetime := ctx.Duration("proof-lifetime")

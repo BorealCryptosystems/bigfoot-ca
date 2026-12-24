@@ -43,6 +43,9 @@ func bootstrapMTCTrustAction(ctx *cli.Context) (result error) {
 		ctx.String("policy-sha256") == "" {
 		return errors.New("bootstrap-mtc-trust requires three paths, a version and a SHA-256 digest")
 	}
+	if ctx.Bool("local-landmarks") && ctx.Bool("public") {
+		return errors.New("a local landmark policy cannot be a public distribution policy")
+	}
 	limit := ctx.Int64("max-policy-bytes")
 	if limit <= 0 || limit >= math.MaxInt {
 		return errors.New("invalid MTC trust policy limit")
@@ -65,9 +68,6 @@ func bootstrapMTCTrustAction(ctx *cli.Context) (result error) {
 		return errors.New("MTC trust policy digest does not match the independent value")
 	}
 	if ctx.Bool("local-landmarks") {
-		if ctx.Bool("public") {
-			return errors.New("a local landmark policy cannot be a public distribution policy")
-		}
 		document, trust, err := transport.DecodeGenericTrustPolicyV1(policy, time.Now().UTC(), int(limit))
 		if err != nil || document.Distribution != "policy" || document.PolicyVersion != version {
 			return errors.New("invalid local MTC landmark policy or version")

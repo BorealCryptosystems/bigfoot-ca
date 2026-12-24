@@ -84,15 +84,9 @@ func openPublicMTCReader(ctx *cli.Context, policy []byte,
 	return state, reader, nil
 }
 
-func retrievePublicMTCBundle(operation context.Context, ctx *cli.Context, client *ca.ACMEClient,
-	primary ca.MTCBundle, limit int64, policy []byte,
-	initial mtccert.Trust, representation, outputPath string,
-) (result error) {
-	state, reader, err := openPublicMTCReader(ctx, policy, initial)
-	if err != nil {
-		return err
-	}
-	defer func() { result = errors.Join(result, state.Close()) }()
+func retrievePublicMTCBundle(operation context.Context, reader transport.PublicDistributionClient, client *ca.ACMEClient,
+	primary ca.MTCBundle, limit int64, initial mtccert.Trust, representation, outputPath string,
+) error {
 	requestContext, cancel := context.WithTimeout(operation,
 		reader.Timeout)
 	defer cancel()

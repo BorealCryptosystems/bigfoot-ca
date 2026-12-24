@@ -88,6 +88,9 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 	if ctx.NArg() != 4 || ctx.String("root") == "" {
 		return errors.New("issue-mtc requires four arguments and --root")
 	}
+	if err := validateMTCIssueOptions(ctx); err != nil {
+		return err
+	}
 	if !mtccert.StandaloneAvailable() {
 		return mtccert.ErrToolchainUnavailable
 	}
@@ -100,9 +103,6 @@ func issueMTCAction(ctx *cli.Context) (result error) {
 		csrLimit <= 0 || csrLimit >= math.MaxInt ||
 		orderLimit <= 0 || orderLimit >= math.MaxInt {
 		return errors.New("invalid MTC input size limit")
-	}
-	if ctx.Bool("standalone") && ctx.String("webroot") != "" {
-		return errors.New("--standalone and --webroot are mutually exclusive")
 	}
 	if ctx.String("webroot") == "" {
 		if err := ctx.Set("standalone", "true"); err != nil {

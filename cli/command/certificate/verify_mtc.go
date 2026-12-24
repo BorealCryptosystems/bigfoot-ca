@@ -43,6 +43,9 @@ func verifyMTCAction(ctx *cli.Context) error {
 	if ctx.NArg() != 1 || ctx.String("trust-policy") == "" {
 		return errors.New("verify-mtc requires a certificate file and --trust-policy")
 	}
+	if err := validateMTCDistributionOptions(ctx); err != nil {
+		return err
+	}
 	policyLimit := ctx.Int64("max-policy-bytes")
 	if policyLimit <= 0 || policyLimit >= math.MaxInt {
 		return errors.New("invalid MTC trust policy limit")
@@ -53,10 +56,6 @@ func verifyMTCAction(ctx *cli.Context) error {
 	}
 	if ctx.String("representation") == "landmark-relative" {
 		return verifyOfflineRelativeMTC(ctx, policyBytes, int(policyLimit))
-	}
-	if ctx.String("representation") != "standalone" && (ctx.IsSet("representation") || ctx.String("representation") != "") ||
-		ctx.IsSet("trust-state-config") || ctx.IsSet("trust-state-anchor") {
-		return errors.New("invalid MTC representation or unused landmark state")
 	}
 	trust, err := transport.DecodeTrustPolicy(policyBytes, time.Now(), int(policyLimit))
 	if err != nil {

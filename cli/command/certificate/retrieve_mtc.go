@@ -90,6 +90,9 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 		ctx.String("trust-policy") == "" {
 		return errors.New("retrieve-mtc requires five arguments, --root and --trust-policy")
 	}
+	if err := validateMTCDistributionOptions(ctx); err != nil {
+		return err
+	}
 	policyLimit := ctx.Int64("max-policy-bytes")
 	operation, cancel := cautils.CommandContext()
 	defer cancel()
@@ -103,9 +106,6 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 	policyBytes, err := readBoundedMTCFile(ctx.String("trust-policy"), policyLimit)
 	if err != nil {
 		return fmt.Errorf("read MTC trust policy: %w", err)
-	}
-	if err := validateMTCDistributionOptions(ctx); err != nil {
-		return err
 	}
 	var trust mtccert.Trust
 	if ctx.Bool("public") {
@@ -123,7 +123,15 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 		return errors.New("invalid MTC certificate representation")
 	}
 	var relative *relativeMTCReader
-	if representation == "landmark-relative" && !ctx.Bool("public") {
+	var publicReader transport.PublicDistributionClient
+	if ctx.Bool("public") {
+		state, reader, err := openPublicMTCReader(ctx, policyBytes, trust)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, state.Close()) }()
+		publicReader = reader
+	} else if representation == "landmark-relative" {
 		relative, err = openRelativeMTCReader(ctx, trust, int(policyLimit))
 		if err != nil {
 			return err
@@ -173,8 +181,8 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 		return errors.New("MTC certificate representation is still pending")
 	}
 	if ctx.Bool("public") {
-		return retrievePublicMTCBundle(operation, ctx, client, bundle,
-			bundleLimit, policyBytes, trust, representation,
+		return retrievePublicMTCBundle(operation, publicReader, client, bundle,
+			bundleLimit, trust, representation,
 			ctx.Args().Get(4))
 	}
 	if relative != nil {

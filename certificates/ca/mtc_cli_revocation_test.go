@@ -113,6 +113,12 @@ func (p *mtcCLIProbe) observe(t *testing.T, handler http.Handler, peer []byte) h
 	})
 }
 
+func (p *mtcCLIProbe) requestCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.requests
+}
+
 func (p *mtcCLIProbe) check(t *testing.T, expected ...[]byte) {
 	t.Helper()
 	p.mu.Lock()
@@ -257,6 +263,10 @@ func exerciseRevocationCLI(t *testing.T, binary, mode string, instance *CA, cfg 
 	}
 	base := cfg.ACMEPublicURL + "/acme/mtc-test"
 	directory := base + "/directory"
+	if mode == "lost-response" {
+		// Both discovery prefixes must return the same canonical resource URLs.
+		directory = cfg.ACMEPublicURL + "/2.0/acme/mtc-test/directory"
+	}
 	newClient := func() (*ACMEClient, string) {
 		client, err := NewACMEClient(directory, nil, WithRootFile(cfg.MTC.TransportRoot), WithNoDefaultIdentity(), WithTransportIdentity(directory, service))
 		if err != nil {
@@ -330,6 +340,44 @@ func exerciseRevocationCLI(t *testing.T, binary, mode string, instance *CA, cfg 
 	if mode == "immediate" {
 		exerciseOfflineMTC(t, cli, instance, trust, first)
 		probe.cancelBeforePOST(t, client, first.standalone.Raw)
+		start := probe.requestCount()
+		for _, invalid := range [][]string{
+			{"--trust-state-config=" + state}, {"--trust-state-anchor=" + anchor},
+			{"--trust-state-config="}, {"--trust-state-anchor="}, {"--distribution-timeout="},
+			{"--distribution-timeout=not-a-duration"}, {"--distribution-timeout=300s"},
+			{"--max-checkpoint-age=1h"}, {"--max-future-skew=1m"},
+			{"--max-checkpoint-bytes=65536"}, {"--max-landmark-bytes=65536"},
+			{"--max-active-landmarks=8"}, {"--max-tile-requests=32"}, {"--max-entry-bundle-bytes=10000"},
+			{"--distribution-url="}, {"--distribution-root="}, {"--distribution-client-cert="}, {"--distribution-client-key="},
+			{"--trust-state-config=" + state, "--trust-state-anchor=" + anchor, "--distribution-timeout=not-a-duration"},
+		} {
+			invalidFlags := append(serviceFlags[:len(serviceFlags):len(serviceFlags)], invalid...)
+			option, _, _ := strings.Cut(invalid[0], "=")
+			cli.execute(t, option+":", args(client, account, firstPath, policyFile, invalidFlags...)...)
+			if probe.requestCount() != start {
+				t.Fatalf("unexpected ACME request on invalid %s", option)
+			}
+			probe.check(t)
+			check(first, false, false)
+		}
+		extra := append(relativeFlags[:len(relativeFlags):len(relativeFlags)], serviceFlags...)
+		extra = append(extra, "--max-entry-bundle-bytes=1")
+		cli.execute(t, "--max-entry-bundle-bytes:", args(client, account, secondPath, policyFile, extra...)...)
+		if probe.requestCount() != start {
+			t.Fatal("unexpected ACME request on public-only entry limit")
+		}
+		check(second, false, false)
+		for _, representation := range []string{"standalone", "landmark-relative"} {
+			for _, flag := range []string{"--distribution-url", "--distribution-root", "--distribution-client-cert", "--distribution-client-key"} {
+				flags := append(serviceFlags[:len(serviceFlags):len(serviceFlags)], "--public", "--representation="+representation, flag+"=unused")
+				cli.execute(t, flag+":", args(client, account, firstPath, policyFile, flags...)...)
+				if probe.requestCount() != start {
+					t.Fatalf("unexpected ACME request for public %s and %s", representation, flag)
+				}
+				probe.check(t)
+				check(first, false, false)
+			}
+		}
 		cli.execute(t, "private distribution options", args(client, account, secondPath, policyFile, append(relativeFlags, "--public")...)...)
 		cli.execute(t, "failure", args(client, account, secondPath, policyFile, serviceFlags...)...)
 		cli.execute(t, "failure", args(client, account, firstPath, policyFile)...)

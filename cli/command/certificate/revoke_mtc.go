@@ -53,6 +53,9 @@ func revokeMTCAction(ctx *cli.Context) error {
 	if !mtccert.StandaloneAvailable() {
 		return mtccert.ErrToolchainUnavailable
 	}
+	if err := validateMTCDistributionOptions(ctx); err != nil {
+		return err
+	}
 	policyLimit := ctx.Int64("max-policy-bytes")
 	operation, cancel := cautils.CommandContext()
 	defer cancel()
@@ -68,9 +71,6 @@ func revokeMTCAction(ctx *cli.Context) error {
 	policyBytes, err := readBoundedMTCFile(ctx.String("trust-policy"), policyLimit)
 	if err != nil {
 		return fmt.Errorf("read MTC trust policy: %w", err)
-	}
-	if err := validateMTCDistributionOptions(ctx); err != nil {
-		return err
 	}
 	der, err := verifiedMTCRevocationInput(operation, ctx, policyBytes, int(policyLimit))
 	if err != nil {
@@ -127,22 +127,6 @@ func (e *mtcRevocationError) Error() string {
 	default:
 		return "MTC revocation request failed"
 	}
-}
-
-func validateMTCDistributionOptions(ctx *cli.Context) error {
-	relative := ctx.String("representation") == "landmark-relative"
-	if !relative && ctx.String("representation") != "standalone" &&
-		(ctx.IsSet("representation") || ctx.String("representation") != "") {
-		return errors.New("invalid MTC certificate representation")
-	}
-	if ctx.Bool("public") || !relative {
-		for _, option := range []string{"distribution-url", "distribution-root", "distribution-client-cert", "distribution-client-key"} {
-			if ctx.IsSet(option) {
-				return errors.New("private distribution options require a private landmark-relative proof")
-			}
-		}
-	}
-	return nil
 }
 
 func verifiedMTCRevocationInput(operation context.Context, ctx *cli.Context,
