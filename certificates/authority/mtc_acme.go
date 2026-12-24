@@ -57,7 +57,7 @@ func NewACMEMTCIssuer(a *Authority, engine *issuer.Issuer,
 	provisionerID string, maxOutstanding int, groupPatterns [][]byte,
 	landmarkRetry time.Duration,
 ) (*ACMEMTCIssuer, error) {
-	if a == nil || engine == nil || engine.Origin() == "" ||
+	if a == nil || !a.mtcRole || engine == nil || engine.Origin() == "" ||
 		provisionerID == "" || maxOutstanding <= 0 ||
 		landmarkRetry < time.Second {
 		return nil, errors.New("ACME MTC authority or issuer is unavailable")

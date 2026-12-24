@@ -563,6 +563,16 @@ func TestSubmitMTCRequiresRealProvisionerAuthorization(t *testing.T) {
 	acmeOptions = append(acmeOptions, templateOption)
 	var acmeRequestID [32]byte
 	acmeRequestID[0] = 77
+	a.mtcRole = false
+	if _, err := NewACMEMTCIssuer(a, engine, acmeProvisioner.GetID(), 32, nil, time.Minute); err == nil {
+		t.Fatal("ordinary authority accepted an MTC issuer")
+	}
+	if _, err := a.SubmitACMEMTCWithContext(context.Background(), engine,
+		acmeRequestID, acmeProvisioner.GetID(), csr,
+		provisioner.SignOptions{}, acmeOptions...); err == nil {
+		t.Fatal("ordinary authority accepted an MTC submission")
+	}
+	a.mtcRole = true
 	if _, err := a.SubmitACMEMTCWithContext(context.Background(), engine,
 		acmeRequestID, "wrong-provisioner", csr,
 		provisioner.SignOptions{}, acmeOptions...); err == nil {

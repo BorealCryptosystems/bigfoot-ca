@@ -115,7 +115,7 @@ func (a *Authority) SubmitACMEMTCWithContext(ctx context.Context,
 	csr *x509.CertificateRequest, options provisioner.SignOptions,
 	extra ...provisioner.SignOption,
 ) (uint64, error) {
-	if a == nil || engine == nil || engine.Origin() == "" ||
+	if a == nil || !a.mtcRole || engine == nil || engine.Origin() == "" ||
 		requestID == [32]byte{} || provisionerID == "" ||
 		csr == nil || ctx == nil || ctx.Err() != nil ||
 		len(csr.Raw) == 0 || len(csr.Raw) > engine.MaxCSRBytes() {

@@ -78,6 +78,12 @@ func (a *Authority) checkRenderedIssuance(p provisioner.Interface, op provisione
 	p = provisioner.AuthenticatedProvisioner(p)
 	_, acme := p.(*provisioner.ACME)
 	_, jwk := p.(*provisioner.JWK)
+	// Only the MTC submission helpers can supply an issuer callback in
+	// this role. Their engine checks precede this shared rendering step.
+	mtc := a.mtcRole && preauthorized && op == provisioner.IssueX509 && (acme || jwk)
+	if a.mtcRole && !mtc {
+		return errs.Forbidden("MTC issuance requires an authorized submission")
+	}
 	// Internal classic issuance (including the listener certificate) may
 	// have no provisioner. Non-X.509 adapters retain their own authorizers.
 	if (issuer == "" || issuer == "classic") && !acme && !jwk {
@@ -106,7 +112,7 @@ func (a *Authority) checkRenderedIssuance(p provisioner.Interface, op provisione
 	reason := provisioner.ResolveX509(provisioner.X509RequestDecision{
 		Provisioner: p, Operation: op, Proof: proof, Issuer: issuer, Subject: subject,
 		RevocationOnly: a.retiredIssuer != nil, Active: a.activeX509Provisioner(p) || a.activeRAIssuance(p, preauthorized, op),
-		ProviderReady: a.x509CAService != nil, EngineReady: !a.mtcRole, StorageReady: storage,
+		ProviderReady: a.x509CAService != nil, EngineReady: !a.mtcRole || mtc, StorageReady: storage,
 	})
 	if reason != "" {
 		return errs.Forbidden("X.509 request denied: %s", reason)
