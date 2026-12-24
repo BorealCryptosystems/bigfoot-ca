@@ -326,11 +326,27 @@ func main() {
 func softwareTests(r *report, out, root string, env []string, mods map[string]string, cliName, caName string, full bool) error {
 	env = setEnv(env, "BIGFOOT_CLI_BIN", filepath.Join(out, cliName))
 	env = setEnv(env, "BIGFOOT_CA_BIN", filepath.Join(out, caName))
+	env = setEnv(env, "BIGFOOT_MTC_SERVICE_BINARY", filepath.Join(out, caName))
 	// This test requires explicit failure when the backend is absent.
 	if _, err := run(r, out, "brainpool-backend", filepath.Join(root, "crypto"), env, "go", withModfile(mods["crypto"], "test", "-count=1", "-mod=readonly", "./internal/brainpool")...); err != nil {
 		return err
 	}
-	if r.Profile != "pqc-openssl" {
+	// Go accepts a filter matching no tests. Verify the actual named
+	// issuer/subject pairs, including in the quick selection.
+	portable := r.Profile != "pqc-openssl"
+	pattern := "^TestSoftwareIssuerInventory$"
+	if !portable {
+		pattern += "|^TestKEMIssuerMatrix$/.*brainpool.*/.*brainpool.*"
+	}
+	inventory, err := run(r, out, "brainpool-coverage", filepath.Join(root, "certificates"), env, "go",
+		withModfile(mods["certificates"], "test", "-count=1", "-mod=readonly", "-json", "-run", pattern, "./cas/softcas")...)
+	if err != nil {
+		return err
+	}
+	if err := checkBrainpoolCoverage(inventory, portable); err != nil {
+		return err
+	}
+	if portable {
 		return nil
 	}
 	if full {
@@ -341,7 +357,7 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 		packages []string
 		pattern  string
 	}{
-		{"certificates", []string{"./cas/softcas"}, "^TestSoftwareIssuerInventory$|^TestKEMIssuerMatrix$/.*brainpool.*/.*brainpool.*"},
+		{"certificates", []string{"./cas/softcas"}, ""},
 		{"certificates", []string{"./acme/api", "./acme/db/nosql", "./authority", "./ca"}, "^Test(AccountOrdersPageLinkAndRefusals|OrderProfileV3PersistenceAndImmutability|ValidateKEMOrderIdentity|TransportIdentityScope|GetAccountOrdersFollowsSignedRFCObjectPages)$"},
 		{"cli", []string{"./command/ca/...", "./utils/cautils"}, "^Test(HealthWithStrictClientAuthentication|KEMAccountCredentialJWERoundTrip|InitCompositeProfiles)$"},
 	}
@@ -349,12 +365,20 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 		// Use the existing ceiling for SLH-DSA issuance and renewal.
 		args := []string{"test", "-mod=readonly", "-count=1", "-parallel=4", "-timeout=45m"}
 		if !full {
+			if suite.pattern == "" {
+				continue
+			}
 			args = append(args, "-run", suite.pattern)
+		} else if suite.module == "cli" {
+			args = append(args, "-skip", "^Test(ExpectedEKUACME|ACMEKEMSimpleIssuerBinary|ACMEKEMCompositeIssuerBinary)$")
 		}
 		args = append(args, suite.packages...)
 		if _, err := run(r, out, fmt.Sprintf("openssl-%s-%d", suite.module, i), filepath.Join(root, suite.module), env, "go", withModfile(mods[suite.module], args...)...); err != nil {
 			return fmt.Errorf("OpenSSL %s tests: %w", suite.module, err)
 		}
+	}
+	if full {
+		return runIssuanceSelections(r, out, root, env, mods["cli"])
 	}
 	return nil
 }
@@ -559,4 +583,155 @@ func checkEnvironmentForCGO(env []string, mode, cgo string) error {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, err)
 	os.Exit(1)
+}
+
+// Explicit contract, independent of the algorithms selected by the provider.
+var compositeIssuers = []string{
+	"id-MLDSA44-RSA2048-PSS-SHA256",
+	"id-MLDSA44-RSA2048-PKCS15-SHA256",
+	"id-MLDSA44-Ed25519-SHA512",
+	"id-MLDSA44-ECDSA-P256-SHA256",
+	"id-MLDSA65-RSA3072-PSS-SHA512",
+	"id-MLDSA65-RSA3072-PKCS15-SHA512",
+	"id-MLDSA65-RSA4096-PSS-SHA512",
+	"id-MLDSA65-RSA4096-PKCS15-SHA512",
+	"id-MLDSA65-ECDSA-P256-SHA512",
+	"id-MLDSA65-ECDSA-P384-SHA512",
+	"id-MLDSA65-ECDSA-brainpoolP256r1-SHA512",
+	"id-MLDSA65-Ed25519-SHA512",
+	"id-MLDSA87-ECDSA-P384-SHA512",
+	"id-MLDSA87-ECDSA-brainpoolP384r1-SHA512",
+	"id-MLDSA87-Ed448-SHAKE256",
+	"id-MLDSA87-RSA3072-PSS-SHA512",
+	"id-MLDSA87-RSA4096-PSS-SHA512",
+	"id-MLDSA87-ECDSA-P521-SHA512",
+}
+
+var kemSubjects = []string{
+	"ML-KEM-512",
+	"ML-KEM-768",
+	"ML-KEM-1024",
+	"id-MLKEM768-RSA2048-SHA3-256",
+	"id-MLKEM768-RSA3072-SHA3-256",
+	"id-MLKEM768-RSA4096-SHA3-256",
+	"id-MLKEM768-X25519-SHA3-256",
+	"id-MLKEM768-ECDH-P256-SHA3-256",
+	"id-MLKEM768-ECDH-P384-SHA3-256",
+	"id-MLKEM768-ECDH-brainpoolP256r1-SHA3-256",
+	"id-MLKEM1024-RSA3072-SHA3-256",
+	"id-MLKEM1024-ECDH-P384-SHA3-256",
+	"id-MLKEM1024-ECDH-brainpoolP384r1-SHA3-256",
+	"id-MLKEM1024-X448-SHA3-256",
+	"id-MLKEM1024-ECDH-P521-SHA3-256",
+}
+
+// checkSelection only accepts terminal test events. Parent passes, output
+// containing a test name or skipped leaves cannot satisfy coverage.
+func checkSelection(output string, expected []string, unavailable []string) error {
+	missing := make(map[string]bool, len(expected)+len(unavailable))
+	for _, name := range expected {
+		missing[name] = true
+	}
+	for _, name := range unavailable {
+		missing["portable build: "+name+" unavailable"] = true
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		if line == "" {
+			continue
+		}
+		var event struct{ Action, Test, Output string }
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			return fmt.Errorf("invalid test event: %w", err)
+		}
+		switch event.Action {
+		case "pass":
+			delete(missing, event.Test)
+		case "skip", "fail":
+			return fmt.Errorf("test %q did not pass", event.Test)
+		case "output":
+			if event.Test == "TestSoftwareIssuerInventory" {
+				if _, suffix, found := strings.Cut(event.Output, "portable build: "); found {
+					delete(missing, "portable build: "+strings.TrimSpace(suffix))
+				}
+			}
+		}
+	}
+	for name := range missing {
+		return fmt.Errorf("missing test evidence for %q", name)
+	}
+	return nil
+}
+
+func checkBrainpoolCoverage(output string, portable bool) error {
+	var issuers, subjects []string
+	for _, issuer := range compositeIssuers {
+		if strings.Contains(issuer, "brainpool") {
+			issuers = append(issuers, issuer)
+		}
+	}
+	for _, subject := range kemSubjects {
+		if strings.Contains(subject, "brainpool") {
+			subjects = append(subjects, subject)
+		}
+	}
+	if len(issuers) != 2 || len(subjects) != 2 {
+		return errors.New("incomplete Brainpool inventory")
+	}
+	expected := []string{"TestSoftwareIssuerInventory"}
+	if portable {
+		return checkSelection(output, expected, append(issuers, subjects...))
+	}
+	for _, issuer := range issuers {
+		for _, subject := range subjects {
+			expected = append(expected, "TestKEMIssuerMatrix/"+issuer+"/"+subject)
+		}
+	}
+	return checkSelection(output, expected, nil)
+}
+
+// Keep supervision per issuer (and per usage for signed ACME), independent
+// of the cumulative runtime of SLH signing and repeated CLI invocations.
+func runIssuanceSelections(r *report, out, root string, env []string, modfile string) error {
+	runOne := func(pkg, selection string, leaves []string) error {
+		pattern := "^" + strings.ReplaceAll(selection, "/", "$/^") + "$"
+		args := withModfile(modfile, "test", "-count=1", "-json", "-mod=readonly", "-timeout=45m", "-run", pattern, pkg)
+		output, err := run(r, out, strings.ReplaceAll(selection, "/", "-"), filepath.Join(root, "cli"), env, "go", args...)
+		if err != nil {
+			return err
+		}
+		expected := make([]string, 0, len(leaves))
+		for _, leaf := range leaves {
+			expected = append(expected, selection+"/"+leaf)
+		}
+		return checkSelection(output, expected, nil)
+	}
+	signed := []string{"RSA", "ECDSA", "Ed25519", "ML-DSA-65", "SLH-DSA-SHA2-128f", "HashSLH-DSA-SHA2-128f", "id-MLDSA65-ECDSA-P256-SHA512"}
+	// These three subtests are TLS groups, separately from the seven subjects.
+	checks := append(signed, "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024")
+	for _, issuer := range []string{"Composite", "RSA-3072", "ECDSA-P256", "Ed25519", "ML-DSA-44", "SLH-DSA-SHA2-128f"} {
+		for _, usage := range []string{"client", "server", "both"} {
+			if err := runOne("./command/ca", "TestExpectedEKUACME/"+issuer+"/"+usage, checks); err != nil {
+				return err
+			}
+		}
+	}
+	simple := []string{"RSA-3072", "ECDSA-P256", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
+	for _, mode := range []string{"SLH-DSA", "HashSLH-DSA"} {
+		for _, hash := range []string{"SHA2", "SHAKE"} {
+			for _, size := range []string{"128s", "128f", "192s", "192f", "256s", "256f"} {
+				simple = append(simple, mode+"-"+hash+"-"+size)
+			}
+		}
+	}
+	for _, issuer := range simple {
+		if err := runOne("./utils/cautils", "TestACMEKEMSimpleIssuerBinary/"+issuer, kemSubjects); err != nil {
+			return err
+		}
+	}
+	for _, issuer := range compositeIssuers {
+		if err := runOne("./utils/cautils", "TestACMEKEMCompositeIssuerBinary/"+issuer, kemSubjects); err != nil {
+			return err
+		}
+	}
+	return nil
 }

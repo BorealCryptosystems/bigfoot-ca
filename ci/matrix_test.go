@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -135,5 +136,55 @@ func TestCheckEnvironment(t *testing.T) {
 		if err := checkEnvironment(modified, "modfile"); err == nil {
 			t.Fatalf("accepted unsafe environment mutation %s", mutation)
 		}
+	}
+}
+
+func TestCheckSelection(t *testing.T) {
+	const parent = `{"Test":"order","Action":"pass"}`
+	const leaf = `{"Test":"order/key","Action":"pass"}`
+	for _, tc := range []struct {
+		name, log string
+		success   bool
+	}{
+		{"empty", "", false},
+		{"parent only", parent, false},
+		{"leaf", leaf + "\n" + parent, true},
+		{"skipped", `{"Test":"order/key","Action":"skip"}`, false},
+		{"output only", `{"Test":"order/key","Action":"output","Output":"PASS"}`, false},
+		{"malformed", leaf + "\ninvalid", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if (checkSelection(tc.log, []string{"order/key"}, nil) == nil) != tc.success {
+				t.Fatal("incorrect terminal coverage decision")
+			}
+		})
+	}
+}
+
+func TestBrainpoolSelection(t *testing.T) {
+	const entry = `{"Test":"TestSoftwareIssuerInventory","Action":"pass"}`
+	if checkBrainpoolCoverage(entry, false) == nil || checkBrainpoolCoverage(entry, true) == nil {
+		t.Fatal("missing profiles accepted")
+	}
+	const assertion = `{"Test":"TestKEMIssuerMatrix/%s/%s","Action":"pass"}`
+	issuers := []string{"id-MLDSA65-ECDSA-brainpoolP256r1-SHA512", "id-MLDSA87-ECDSA-brainpoolP384r1-SHA512"}
+	subjects := []string{"id-MLKEM768-ECDH-brainpoolP256r1-SHA3-256", "id-MLKEM1024-ECDH-brainpoolP384r1-SHA3-256"}
+	portable, full := entry, entry
+	for _, issuer := range issuers {
+		for _, subject := range subjects {
+			full += "\n" + fmt.Sprintf(assertion, issuer, subject)
+		}
+	}
+	for _, profile := range append(issuers, subjects...) {
+		portable += "\n" + fmt.Sprintf(`{"Test":"TestSoftwareIssuerInventory","Action":"output","Output":"portable build: %s unavailable"}`, profile)
+	}
+	if err := checkBrainpoolCoverage(full, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkBrainpoolCoverage(portable, true); err != nil {
+		t.Fatal(err)
+	}
+	if checkBrainpoolCoverage(full, true) == nil || checkBrainpoolCoverage(portable, false) == nil {
+		t.Fatal("incorrect backend accepted")
 	}
 }
