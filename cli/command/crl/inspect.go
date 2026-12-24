@@ -18,15 +18,19 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/internal/crlutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 )
 
 func inspectCommand() cli.Command {
+	endpoint, root := flags.CaURL, flags.Root
+	endpoint.EnvVar, root.EnvVar = step.IgnoreEnvVar, step.IgnoreEnvVar
 	return cli.Command{
 		Name:      "inspect",
 		Action:    command.ActionFunc(inspectAction),
@@ -62,7 +66,10 @@ Inspect the CRL from the CRL distribution point of a given url:
 '''
 $ bigfoot crl inspect --from https://www.google.com
 '''`,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
+			endpoint, root,
+			cli.StringFlag{Name: "target-chain", Usage: "Leaf-first public PEM bundle for an authenticated serial check under --ca"},
+			cli.StringFlag{Name: "minimum-number", Value: "0", Usage: "Lowest trusted CRL number for --target-chain"},
 			cli.StringFlag{
 				Name:  "format",
 				Value: "text",
@@ -105,7 +112,7 @@ authenticity of the remote server.
 	:  Relative or full path to a directory. Every PEM encoded certificate from each file in the directory will be used for path validation.`,
 			},
 			flags.Insecure,
-		},
+		}, cautils.TransportFlags()...),
 	}
 }
 
@@ -114,6 +121,9 @@ func inspectAction(ctx *cli.Context) error {
 		return err
 	}
 
+	if ctx.IsSet("target-chain") || ctx.IsSet("minimum-number") || ctx.IsSet("ca-url") || ctx.IsSet("client-cert") || ctx.IsSet("client-key") || ctx.IsSet("root") {
+		return inspectPublication(ctx)
+	}
 	isFrom := ctx.Bool("from")
 
 	// Require --insecure

@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -311,6 +312,10 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 		}
 	}
 
+	if err := a.applyDistributionPoint(leaf); err != nil {
+		return nil, prov, errs.ForbiddenErr(err, "invalid CRL distribution point")
+	}
+
 	// Check if authority is allowed to sign the certificate
 	if err = a.isAllowedToSignX509Certificate(leaf); err != nil {
 		var ee *errs.Error
@@ -531,7 +536,7 @@ func (a *Authority) renewContext(ctx context.Context, oldCert *x509.Certificate,
 	//  extension will be calculated for the new public key by
 	//  x509util.CreateCertificate()
 	for _, ext := range oldCert.Extensions {
-		if ext.Id.Equal(oidAuthorityKeyIdentifier) {
+		if ext.Id.Equal(oidAuthorityKeyIdentifier) || a.config.CRL.IsEnabled() && ext.Id.Equal([]int{2, 5, 29, 31}) {
 			continue
 		}
 		if ext.Id.Equal(oidSubjectKeyIdentifier) && isRekey {
@@ -539,6 +544,10 @@ func (a *Authority) renewContext(ctx context.Context, oldCert *x509.Certificate,
 			continue
 		}
 		newCert.ExtraExtensions = append(newCert.ExtraExtensions, ext)
+	}
+
+	if err := a.applyDistributionPoint(newCert); err != nil {
+		return nil, prov, errs.ForbiddenErr(err, "invalid CRL distribution point")
 	}
 
 	// Check if the certificate is allowed to be renewed, name constraints might
@@ -1088,6 +1097,20 @@ func (a *Authority) GenerateCertificateRevocationList() error {
 		return errors.Wrap(err, "could not create CRL")
 	}
 
+	if a.offlineCRLIssuer != "" {
+		issuer := a.GetIntermediateCertificate()
+		if certificateRevocationList == nil || issuer == nil {
+			return errors.New("missing local signed CRL")
+		}
+		signed, verificationErr := composite.VerifyIssuerCRL(issuer.Raw, certificateRevocationList.CRL, fullName, now)
+		if verificationErr != nil || signed.Number.Cmp(&bn) != 0 || len(signed.RevokedCertificateEntries) != len(revokedCertificateEntries) {
+			return errors.New("local CRL does not match its scope or number")
+		}
+		store, ok := a.db.(*db.DB)
+		if !ok || store.CheckPublishedRevocations(signed.RevokedCertificateEntries) != nil {
+			return errors.New("local CRL does not match the durable revocations")
+		}
+	}
 	if a.retiredIssuer != nil {
 		if certificateRevocationList == nil || !retiredCRLMatches(
 			certificateRevocationList.CRL, a.retiredIssuer, &revocationList) {

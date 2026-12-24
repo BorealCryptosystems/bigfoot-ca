@@ -81,6 +81,8 @@ func Route(r api.Router, options ...RouterOption) {
 	r.MethodFunc("PUT", "/provisioners/{name}", authnz(UpdateProvisioner))
 	r.MethodFunc("DELETE", "/provisioners/{name}", authnz(DeleteProvisioner))
 
+	r.MethodFunc("GET", "/revocations/{authority}/{issuer}/{serial}", authnz(getRevocationStatus))
+
 	// Admins
 	r.MethodFunc("GET", "/admins/{id}", authnz(GetAdmin))
 	r.MethodFunc("GET", "/admins", authnz(GetAdmins))

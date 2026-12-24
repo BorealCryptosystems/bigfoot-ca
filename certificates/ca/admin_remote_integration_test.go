@@ -62,6 +62,7 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 		"--acme-public-url=https://"+acmeAddr, "--provisioner=baseline",
 		"--password-file="+pw, "--provisioner-password-file="+pw, "--ssh", "--acme",
 		"--remote-management", "--admin-subject="+subject)
+	configureStatusTest(t, home, "https://"+addr+"/1.0/crl")
 	roots, err := pemutil.ReadCertificateBundle(root)
 	check("read root", err)
 	pool := x509.NewCertPool()
@@ -193,6 +194,7 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 	if _, err := other.GetAdmin(id); err == nil {
 		t.Fatal("read allowed for non-administrator")
 	}
+	exerciseRevocationReads(t, cli, home, url, pw, root, crt, key, otherCert, chain, k, c, other, hc, pool)
 	if _, err := c.GetAdmin("absent"); err == nil {
 		t.Fatal("missing admin accepted")
 	}

@@ -75,6 +75,7 @@ $ bigfoot ca renew internal.crt internal.key \
 			rekeyCertificateCommand(),
 			renewCertificateCommand(),
 			revokeCertificateCommand(),
+			revocationCommand(),
 			provisioner.Command(),
 			signCertificateCommand(),
 			rootCommand(),

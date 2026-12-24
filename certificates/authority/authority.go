@@ -91,9 +91,10 @@ type Authority struct {
 	sshCAHostFederatedCerts []ssh.PublicKey
 
 	// CRL vars
-	crlTicker  *time.Ticker
-	crlStopper chan struct{}
-	crlMutex   sync.Mutex
+	offlineCRLIssuer string
+	crlTicker        *time.Ticker
+	crlStopper       chan struct{}
+	crlMutex         sync.Mutex
 
 	// If true, do not re-initialize
 	initOnce  bool
@@ -512,6 +513,11 @@ func (a *Authority) init() (err error) {
 		}
 	}
 
+	// One-shot offline publication owns a fully initialized signer but
+	// must not bootstrap administration, run services or start a ticker.
+	if a.offlineCRLIssuer != "" {
+		return nil
+	}
 	// Read root certificates and store them in the certificates map.
 	if len(a.rootX509Certs) == 0 {
 		a.rootX509Certs = make([]*x509.Certificate, 0, len(a.config.Root))
