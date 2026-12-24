@@ -64,6 +64,7 @@ func exerciseCLIWithOptions(t *testing.T, classic bool,
 	configure func(*config.Config),
 	runAdditional func(*config.Config, func(string, ...string) error, string, string, *atomic.Int32),
 	retirement func(*config.Config, []byte, string, string, string),
+	issuerVariant ...string,
 ) {
 	dir := t.TempDir()
 	password := []byte(rand.Text())
@@ -122,6 +123,16 @@ func exerciseCLIWithOptions(t *testing.T, classic bool,
 		}
 		issuerKeyPath = write("classic.key", pem.EncodeToMemory(block))
 	}
+	if len(issuerVariant) > 0 {
+		if len(issuerVariant) != 1 || runAdditional == nil {
+			t.Fatal("invalid extended issuer test")
+		}
+		switch name := issuerVariant[0]; name {
+		case "Composite", "Ed25519":
+		default:
+			issuerName, root, issuerKeyPath = makeUsageIssuer(t, name, template, password, write)
+		}
+	}
 	issuerPath := writeCert("issuer.crt", root)
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -162,7 +173,7 @@ func exerciseCLIWithOptions(t *testing.T, classic bool,
 		ServiceTLS: &config.ServiceTLSConfig{Cert: servicePath, Key: write("service.key", pem.EncodeToMemory(protected)), Root: servicePath},
 		DB:         &db.Config{Type: "bbolt", DataSource: filepath.Join(dir, "ca.db")},
 	}
-	if classic {
+	if issuerName == "classic" || issuerName == "ML-DSA-44" {
 		cfg.ServiceTLS = nil
 		servicePath = issuerPath
 	} else {

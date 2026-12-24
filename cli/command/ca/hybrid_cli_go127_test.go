@@ -34,6 +34,12 @@ import (
 
 func buildCompositeCLI(t *testing.T, dir string) string {
 	t.Helper()
+	if selected := os.Getenv("BIGFOOT_CLI_BIN"); selected != "" {
+		if !filepath.IsAbs(selected) {
+			t.Fatal("BIGFOOT_CLI_BIN must be absolute")
+		}
+		return selected
+	}
 	binary := filepath.Join(dir, "bigfoot")
 	if runtime.GOOS == "windows" {
 		binary += ".exe"

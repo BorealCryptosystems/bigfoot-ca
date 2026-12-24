@@ -7,7 +7,11 @@ package ca
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -21,8 +25,10 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
@@ -38,7 +44,7 @@ func TestExpectedEKUACME(t *testing.T) {
 		{"ML-DSA-65", "ML-DSA-65"},
 		{"HashSLH-DSA-SHA2-128f", "HashSLH-DSA-SHA2-128f"},
 	}
-	for _, issuer := range []string{"Composite", "Ed25519"} {
+	for _, issuer := range []string{"Composite", "Ed25519", "RSA-3072", "ECDSA-P256", "ML-DSA-44", "SLH-DSA-SHA2-128f"} {
 		for _, tc := range []struct {
 			label  string
 			names  []string
@@ -182,8 +188,51 @@ func TestExpectedEKUACME(t *testing.T) {
 							}
 						})
 					}
-				}, nil)
+				}, nil, issuer)
 			})
 		}
 	}
+}
+
+// Keep HTTPS service credentials independent of the certificate issuer.
+func makeUsageIssuer(t *testing.T, name string, template *x509.Certificate, password []byte, write func(string, []byte) string) (string, []byte, string) {
+	t.Helper()
+	var signer crypto.Signer
+	var err error
+	profile := name
+	switch name {
+	case "RSA-3072":
+		profile = "classic"
+		signer, err = rsa.GenerateKey(rand.Reader, 3072)
+	case "ECDSA-P256":
+		profile = "classic"
+		signer, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "ML-DSA-44":
+		signer, err = mldsa.GenerateKey(mldsa.MLDSA44())
+	case "SLH-DSA-SHA2-128f":
+		p, e := slhSubjectProfile(name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		signer, err = slhdsa.GenerateKey(rand.Reader, p)
+	default:
+		t.Fatal("unknown signing issuer")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var der []byte
+	if _, ok := signer.(*slhdsa.PrivateKey); ok {
+		der, err = composite.CreateSLHCertificateFromIssuer(template, nil, signer.Public(), signer, utils.SLHDERLimits(1<<20))
+	} else {
+		der, err = x509.CreateCertificate(rand.Reader, template, template, signer.Public(), signer)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := pemutil.Serialize(signer, pemutil.WithPassword(password))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return profile, der, write("selected.key", pem.EncodeToMemory(block))
 }
