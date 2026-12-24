@@ -57,6 +57,29 @@ func TestDeferredKEMEnrollmentPolicy(t *testing.T) {
 			if p.ValidateKEMPolicy(false) == nil || p.PoPEnabled() || p.AllowsPoPProfile("ML-KEM-768") {
 				t.Fatal("unimplemented enrollment method enabled")
 			}
+			cfg, err := config.LoadConfiguration("testdata/ca.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "new.db")}
+			cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, p)
+			checkFile := func() {
+				t.Helper()
+				raw, err := json.Marshal(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := config.ParseConfigurationBytes(raw, "deferred.json"); err == nil || !strings.Contains(err.Error(), "KEM enrollment requires explicit ACME PoP-01") {
+					t.Fatalf("missing enrollment policy refusal: %v", err)
+				}
+				if _, err := os.Stat(cfg.DB.DataSource); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("unsupported policy accessed the store")
+				}
+			}
+			checkFile()
+			p.KEMEnrollment.DefaultMethod = "acme-pop-01"
+			p.KEMEnrollment.AllowedMethods = []string{"acme-pop-01", method}
+			checkFile()
 		})
 	}
 }
@@ -107,20 +130,25 @@ func checkDeferredKEMRoutes(t *testing.T, client *http.Client, caAddr, acmeAddr 
 	}
 	for _, addr := range []string{caAddr, acmeAddr} {
 		for _, prefix := range []string{"", "/1.0"} {
-			call(addr, http.MethodPost, prefix+"/kem/enroll", []byte("{}"), http.StatusNotFound)
-			call(addr, http.MethodPost, prefix+"/kem/cmp", []byte("{}"), http.StatusNotFound)
+			for _, route := range []string{"/kem/enroll", "/kem/cmp", "/kem/import", "/kem/offline", "/kem/operations"} {
+				call(addr, http.MethodPost, prefix+route, []byte("{}"), http.StatusNotFound)
+			}
+			call(addr, http.MethodGet, prefix+"/kem/operations", nil, http.StatusNotFound)
 			call(addr, http.MethodGet, prefix+"/kem/operations/unknown", nil, http.StatusNotFound)
 		}
 	}
-	directory := call(acmeAddr, http.MethodGet, "/acme/pop-reload-test/directory", nil, http.StatusOK)
-	if !json.Valid(directory) || !bytes.Contains(directory, []byte(`"newOrder"`)) {
-		t.Fatal("invalid ACME directory")
-	}
-	for _, forbidden := range []string{"/kem/", "rfc9883", "cmp", "offline", "popsupported"} {
-		if strings.Contains(strings.ToLower(string(directory)), forbidden) {
-			t.Fatalf("unexpected directory capability %s", forbidden)
+	for _, prefix := range []string{"/acme/", "/2.0/acme/"} {
+		directory := call(acmeAddr, http.MethodGet, prefix+"pop-reload-test/directory", nil, http.StatusOK)
+		if !json.Valid(directory) || !bytes.Contains(directory, []byte(`"newOrder"`)) {
+			t.Fatal("invalid ACME directory")
+		}
+		for _, forbidden := range []string{"/kem/", "rfc9883", "cmp", "offline", "popsupported"} {
+			if strings.Contains(strings.ToLower(string(directory)), forbidden) {
+				t.Fatalf("unexpected directory capability %s", forbidden)
+			}
 		}
 	}
+	t.Log("deferred KEM routes absent on both listeners and unadvertised on both ACME directories")
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(validSign, &fields); err != nil {
 		t.Fatal(err)
