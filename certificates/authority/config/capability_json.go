@@ -21,6 +21,7 @@ func checkProfileJSON(input io.Reader) error {
 	if token != json.Delim('{') {
 		return nil
 	}
+	restorationSeen := false
 	raSeen := false
 	authoritySeen := false
 	mtcSeen := false
@@ -38,6 +39,13 @@ func checkProfileJSON(input io.Reader) error {
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return err
+		}
+		if strings.EqualFold(field, "restoration") {
+			var state string
+			if restorationSeen || field != "restoration" || json.Unmarshal(value, &state) != nil || !validRestorationState(state) {
+				return fmt.Errorf("invalid or duplicate restoration guard")
+			}
+			restorationSeen = true
 		}
 		if strings.EqualFold(field, "raOperations") {
 			if raSeen || field != "raOperations" || string(value) == "null" {

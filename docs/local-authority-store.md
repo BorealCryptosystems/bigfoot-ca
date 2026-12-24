@@ -81,3 +81,44 @@ continuity evidence against independent protected records before resuming.
 A schema marker does not establish freshness. A complete rollback of both
 storage and configuration cannot be detected from those same inputs. Never
 reuse an outgoing issuer key to initialize a replacement database.
+
+## Suspending and restoring a local authority
+
+1. Stop every process using the authority, including offline writers, disable
+   automatic restarts and isolate the service from clients. Work on a private
+   copy. Set the top-level field `"restoration": "suspended"` in the owner-only
+   configuration before restoring any data. Startup refuses to create handlers,
+   including order reads and CRL distribution. A reload is rejected and leaves
+   the **previous** service running, so it cannot suspend a live instance.
+2. Reconcile the offline copy against independent protected records of the
+   issuer and authority, committed serials, outstanding and uncertain operations,
+   revoked certificates, published CRL contents and highest CRL number.
+   Keep unresolved claims and never sign again for an uncertain commitment.
+   Leave the authority suspended if any record is missing or inconsistent.
+3. On the independently reconciled, stopped reference copy, run
+   `bigfoot-ca recovery digest /absolute/path/to/ca.json`. The configuration must
+   be suspended. The command reads the complete store twice without opening a
+   writer. It prints a single `sha256:` value with 64 lowercase hexadecimal
+   digits. Retain that value separately under operator control. It binds file
+   contents, relative names, sizes, database type, configured authority ID and
+   issuer profile. Keep the original CA configuration and issuing certificate
+   under separate protection. The digest cannot authenticate them or determine
+   freshness. Never compute approval from the suspect copy.
+4. Stage the exact reconciled bytes in the isolated destination. Replace
+   `suspended` with the retained value and start normally without initialization
+   flags. Only a cold start can check this value. A mismatch blocks startup.
+   Confirm the expected identity, order states, revocations and advancing CRL
+   number before restoring access. Remove the field from the configuration
+   after successful startup. The service never rewrites it and legitimate
+   database changes will invalidate the value on the next start.
+
+The digest supports a single absolute local bbolt file or Badger v1/v2
+directory with no separate value directory. The Badger OS lock is excluded.
+Use a private parent directory and an operator-controlled path with no links
+or concurrent renames. The two reads cost two full scans of the store.
+The procedure excludes MTC, RA operations, remote databases and injected
+stores. A guard on those deployments keeps startup blocked. Follow the
+deployment's own reconciliation procedure and maintain isolation until its
+operator has established continuity. Restoring the database and configuration
+together can remove the guard or reproduce an old valid pair. Protect the
+checkpoint and the recovery procedure independently of the backup.

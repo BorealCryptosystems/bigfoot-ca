@@ -61,6 +61,9 @@ func LoadOwnerOnlyCAConfig(path string) (*config.Config, error) {
 	if err != nil {
 		return nil, errors.New("cannot parse CA configuration")
 	}
+	if err := cfg.CheckRecoverySuspension(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 

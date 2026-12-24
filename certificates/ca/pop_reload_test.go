@@ -256,6 +256,17 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	checkRoute(http.MethodGet, "/acme/pop-reload-test/directory", "")
 	checkRoute(http.MethodPost, "/sign", "{}")
 	liveRoute("/acme/pop-reload-test/directory")
+	selected := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.JWK)
+	selected.SignaturePolicy = &provisioner.SignaturePolicy{
+		AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"unsupported"},
+	}
+	write()
+	if err := instance.Reload(); err == nil || instance.auth != before || instance.pop != beforeWorker {
+		t.Fatal("invalid signature policy replaced the live authority")
+	}
+	liveRoute("/acme/pop-reload-test/directory")
+	signClassic()
+	selected.SignaturePolicy = nil
 	cfg.ACMEPoP.MaxActiveOrders++
 	write()
 	if err := instance.Reload(); err == nil ||

@@ -7,10 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"io"
 	"strings"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
 
 type checkResult struct {
@@ -111,7 +112,9 @@ func inspectConfiguration(path string) checkResult {
 		result.Incompatibilities = []string{"cannot load configuration or incompatible issuer, listener, challenge or provisioner policy"}
 		return result
 	}
-	if err := c.Validate(); err != nil {
+	if c.Restoration != "" {
+		result.Incompatibilities = append(result.Incompatibilities, "restoration guard in effect, cold startup verification required")
+	} else if err := c.Validate(); err != nil {
 		result.Incompatibilities = append(result.Incompatibilities, "invalid authority, addresses, templates or service configuration")
 	}
 	auth := c.AuthorityConfig

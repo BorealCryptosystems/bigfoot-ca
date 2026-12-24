@@ -95,6 +95,9 @@ func (s *k04CrashDB) StageSignedPoPOrder(ctx context.Context,
 		provisionerID, orderID, token, chain); err != nil {
 		return err
 	}
+	if instrumentCrashSignatures() && isInvalidatedCut(s.phase) {
+		s.signal(s.phase, orderID, chain[0])
+	}
 	s.signal("mixed-signed", orderID, chain[0])
 	s.signal("signed", orderID, chain[0])
 	return nil
@@ -104,6 +107,9 @@ func (s *k04CrashDB) StageStoredPoPOrder(ctx context.Context,
 	accountID, provisionerID, orderID, token string,
 	chain []*x509.Certificate,
 ) error {
+	if instrumentCrashSignatures() {
+		recordCrashEvent(s.directory, "authority-stored")
+	}
 	s.signal("before-stored", orderID, chain[0])
 	if s.phase == "late-storage" {
 		if err := s.DB.SweepPoP(ctx, time.Now().Add(48*time.Hour)); err != nil {
@@ -130,6 +136,9 @@ func (s *k04CrashDB) PublishPoPCertificate(ctx context.Context,
 	order, err := s.DB.PublishPoPCertificate(ctx, accountID,
 		provisionerID, orderID, token, certificate)
 	if err == nil {
+		if instrumentCrashSignatures() {
+			recordCrashEvent(s.directory, "published")
+		}
 		s.signal("published", orderID, certificate.Leaf)
 	}
 	return order, err
@@ -144,7 +153,7 @@ func TestK04ProcessKillChild(t *testing.T) {
 		t.Fatal("invalid crash driver")
 	}
 	profile := mlkem.MLKEM512
-	if os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") == "mixed-signed" {
+	if mixedCrashIssuer(os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE")) {
 		profile = mixedPoPKEM
 	}
 	testPoPRealACMEIssuance(t, driver, profile,
@@ -154,10 +163,18 @@ func TestK04ProcessKillChild(t *testing.T) {
 
 func TestK04RealProcessKillAcrossIssuancePhases(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
-		for _, phase := range []string{
+		phases := []string{
 			"before-reserved", "reserved", "before-trace", "signed", "before-stored",
 			"stored", "before-published", "published", "late-signature", "late-storage", "mixed-signed",
-		} {
+		}
+		if instrumentCrashSignatures() {
+			for _, cut := range []string{"between", "signed"} {
+				for _, reason := range []string{"expiry", "authorization", "account"} {
+					phases = append(phases, cut+"-"+reason)
+				}
+			}
+		}
+		for _, phase := range phases {
 			t.Run(driver+"/"+phase, func(t *testing.T) {
 				directory := t.TempDir()
 				maintenancetest.PrivateDirectory(t, directory)
@@ -206,6 +223,9 @@ func TestK04RealProcessKillAcrossIssuancePhases(t *testing.T) {
 				if err := <-finished; err == nil {
 					t.Fatal("child exited cleanly instead of being killed")
 				}
+				if instrumentCrashSignatures() {
+					checkCrashCounters(t, directory, phase)
+				}
 				verifyK04CrashOutcome(t, driver, phase, directory, marker)
 			})
 		}
@@ -240,7 +260,7 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 	configuration.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
 	configuration.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
 	profile := mlkem.MLKEM512
-	if phase == "mixed-signed" {
+	if mixedCrashIssuer(phase) {
 		profile = mixedPoPKEM
 		// Only the previous public root survives this issuer change. The
 		// recovery authority has no access to the earlier signing secret.
@@ -279,6 +299,10 @@ func verifyK04CrashOutcome(t *testing.T, driver, phase, directory string,
 		time.Now())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if instrumentCrashSignatures() && isInvalidatedCut(phase) {
+		checkInvalidatedCut(t, phase, session, marker, authorityStore.(*db.DB), a)
+		return
 	}
 	wantAction := "recover-signed"
 	if phase == "late-signature" {

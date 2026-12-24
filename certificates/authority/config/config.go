@@ -114,6 +114,7 @@ type Config struct {
 	RAOperations             *RAOperationsConfig    `json:"raOperations,omitempty"`
 	ACMEPoP                  *ACMEPoPConfig         `json:"acmePoP,omitempty"`
 	ACMEOrderLimits          *ACMEOrderLimitsConfig `json:"acmeOrderLimits,omitempty"`
+	Restoration              string                 `json:"restoration,omitempty"`
 	Password                 string                 `json:"password,omitempty"`
 	Templates                *templates.Templates   `json:"templates,omitempty"`
 	CommonName               string                 `json:"commonName,omitempty"`
@@ -407,6 +408,9 @@ func (c *Config) Filepath() string {
 
 // Validate validates the configuration.
 func (c *Config) Validate() error {
+	if err := c.CheckRecoverySuspension(); err != nil {
+		return err
+	}
 	if err := c.ValidateExclusiveSQLAdmin(); err != nil {
 		return err
 	}

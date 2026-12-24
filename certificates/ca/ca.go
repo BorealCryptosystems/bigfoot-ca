@@ -238,6 +238,17 @@ func New(cfg *config.Config, opts ...Option) (*CA, error) {
 
 // Init initializes the CA with the given configuration.
 func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
+	if cfg != nil && cfg.Restoration != "" {
+		if ca.opts.database != nil || ca.opts.initializingLocalStore() {
+			return nil, errors.New("recovery requires a stopped local store")
+		}
+		verified, err := verifyRecoveryCopy(cfg)
+		if err != nil {
+			return nil, err
+		}
+		cfg = verified
+		ca.config = verified
+	}
 	role, err := selectAuthorityRole(cfg, ca.opts)
 	if err != nil {
 		return nil, err
@@ -1099,6 +1110,9 @@ func (ca *CA) Reload() (reloadErr error) {
 	cfg, err := config.LoadConfiguration(ca.opts.configFile)
 	if err != nil {
 		return fmt.Errorf("error reloading ca configuration: %w", err)
+	}
+	if err := cfg.CheckRecoverySuspension(); err != nil {
+		return errors.New("recovery requires a complete stop before replacing any data")
 	}
 	if (cfg.AuthorityConfig != nil && cfg.AuthorityConfig.ExclusiveSQLAdmin) ||
 		(ca.config.AuthorityConfig != nil && ca.config.AuthorityConfig.ExclusiveSQLAdmin) {

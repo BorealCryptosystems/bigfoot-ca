@@ -241,10 +241,20 @@ func testPoPRealACMEIssuanceWithHook(t *testing.T, driver string,
 	}
 	t.Cleanup(func() { _ = authStore.Shutdown() })
 	options := []authority.Option{authority.WithDatabase(authStore)}
-	if os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") == "mixed-signed" {
+	if mixedCrashIssuer(os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE")) {
 		options = append(options, configureMixedPoPIssuer(t, cfg, dir))
 	}
+	if os.Getenv("BIGFOOT_TEST_POP_CRASH_PHASE") != "" && instrumentCrashSignatures() {
+		if err := os.Setenv("BIGFOOT_TEST_POP_STAGE", "activation"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	authorityInstance, err := authority.New(cfg, options...)
+	if os.Getenv("BIGFOOT_TEST_POP_STAGE") == "activation" {
+		if err := os.Setenv("BIGFOOT_TEST_POP_STAGE", "ready"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
