@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run the complete Linux OpenSSL test selection
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,12 +22,18 @@ jobs:
           - os: ubuntu-24.04
             go: '1.27.5'
             profile: pqc
+            cgo: '0'
+          - os: ubuntu-24.04
+            go: '1.27.5'
+            profile: pqc-openssl
+            cgo: '1'
           - os: windows-2025
+            cgo: '0'
             go: '1.27.5'
             profile: pqc
     runs-on: ${{ matrix.os }}
     env:
-      CGO_ENABLED: '0'
+      CGO_ENABLED: ${{ matrix.cgo }}
       GOAUTH: 'off'
       GOENV: 'off'
       GOFLAGS: ''
@@ -45,6 +56,12 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
+      - name: Check Linux OpenSSL development environment
+        if: matrix.profile == 'pqc-openssl'
+        run: |
+          test "$(uname -m)" = x86_64
+          pkg-config --atleast-version=3.0 openssl
+          pkg-config --modversion openssl
       - name: Check Linux shell scripts
         if: runner.os == 'Linux'
         run: ./ci/check-shell-scripts.sh
@@ -63,7 +80,7 @@ jobs:
         if: runner.os == 'Linux'
         run: ./ci/test-sbom-package.sh
       - name: Build and inspect the four modules
-        run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --out "${{ runner.temp }}/bigfoot-ca-ci"
+        run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --full=${{ inputs.full || false }} --out "${{ runner.temp }}/bigfoot-ca-ci"
       - name: Preserve qualification results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

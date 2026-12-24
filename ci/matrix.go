@@ -54,7 +54,7 @@ type report struct {
 }
 
 func validateCompilerProfile(profile, version string) error {
-	if profile != "pqc" || version == "" {
+	if (profile != "pqc" && profile != "pqc-openssl") || version == "" {
 		return errors.New("pqc profile and exact Go version are required")
 	}
 	if version != "1.27.5" {
@@ -64,8 +64,9 @@ func validateCompilerProfile(profile, version string) error {
 }
 
 func main() {
+	full := flag.Bool("full", false, "run the full OpenSSL qualification selection")
 	mode := flag.String("mode", "modfile", "modfile or isolated")
-	profile := flag.String("profile", "", "pqc compiler profile")
+	profile := flag.String("profile", "", "pqc or pqc-openssl compiler profile")
 	wantGo := flag.String("go-version", "", "expected exact Go version")
 	out := flag.String("out", "", "absolute output directory")
 	flag.Parse()
@@ -103,9 +104,21 @@ func main() {
 	}
 	env := setEnv(append([]string{}, os.Environ()...), "GOWORK", "off")
 	env = setEnv(env, "GOTOOLCHAIN", "local")
-	env = setEnv(env, "CGO_ENABLED", "0")
-	if err := checkEnvironment(env, *mode); err != nil {
+	cgo := "0"
+	if *profile == "pqc-openssl" {
+		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+			stop(errors.New("OpenSSL job requires Linux amd64"))
+		}
+		cgo = "1"
+	}
+	env = setEnv(env, "CGO_ENABLED", cgo)
+	if err := checkEnvironmentForCGO(env, *mode, cgo); err != nil {
 		stop(err)
+	}
+	if cgo == "1" {
+		// The software profile uses libcrypto without the optional PC/SC stack.
+		env = setEnv(env, "GOFLAGS", "-tags=noyubikey")
+		env = setEnv(env, "BIGFOOT_REQUIRE_OPENSSL", "1")
 	}
 	modFiles := make(map[string]string, len(modules))
 	if _, err := run(&r, *out, "go-env", root, env, "go", "env", "-json",
@@ -300,11 +313,47 @@ func main() {
 	if err != nil {
 		stop(fmt.Errorf("capability and classic CA/CLI scenario: %w", err))
 	}
+	if err := softwareTests(&r, *out, root, env, modFiles, stepName, caName, *full); err != nil {
+		stop(err)
+	}
 	r.Result = "PASS"
 	if err := writeReport(*out, r); err != nil {
 		fail(err)
 	}
 	fmt.Printf("PASS %s %s %s: %d binaries\n", runtime.GOOS, *wantGo, *profile, len(r.Binaries))
+}
+
+func softwareTests(r *report, out, root string, env []string, mods map[string]string, cliName, caName string, full bool) error {
+	env = setEnv(env, "BIGFOOT_CLI_BIN", filepath.Join(out, cliName))
+	env = setEnv(env, "BIGFOOT_CA_BIN", filepath.Join(out, caName))
+	// This test requires explicit failure when the backend is absent.
+	if _, err := run(r, out, "brainpool-backend", filepath.Join(root, "crypto"), env, "go", withModfile(mods["crypto"], "test", "-count=1", "-mod=readonly", "./internal/brainpool")...); err != nil {
+		return err
+	}
+	if r.Profile != "pqc-openssl" {
+		return nil
+	}
+	suites := []struct {
+		module   string
+		packages []string
+		pattern  string
+	}{
+		{"certificates", []string{"./cas/softcas"}, "^TestSoftwareIssuerInventory$|^TestKEMIssuerMatrix$/.*brainpool.*/.*brainpool.*"},
+		{"certificates", []string{"./acme/api", "./acme/db/nosql", "./authority", "./ca"}, "^Test(AccountOrdersPageLinkAndRefusals|OrderProfileV3PersistenceAndImmutability|ValidateKEMOrderIdentity|TransportIdentityScope|GetAccountOrdersFollowsSignedRFCObjectPages)$"},
+		{"cli", []string{"./command/ca/...", "./utils/cautils"}, "^Test(HealthWithStrictClientAuthentication|KEMAccountCredentialJWERoundTrip|InitCompositeProfiles)$"},
+	}
+	for i, suite := range suites {
+		// Use the existing ceiling for SLH-DSA issuance and renewal.
+		args := []string{"test", "-mod=readonly", "-count=1", "-parallel=4", "-timeout=45m"}
+		if !full {
+			args = append(args, "-run", suite.pattern)
+		}
+		args = append(args, suite.packages...)
+		if _, err := run(r, out, fmt.Sprintf("openssl-%s-%d", suite.module, i), filepath.Join(root, suite.module), env, "go", withModfile(mods[suite.module], args...)...); err != nil {
+			return fmt.Errorf("OpenSSL %s tests: %w", suite.module, err)
+		}
+	}
+	return nil
 }
 
 func writeReport(out string, r report) error {
@@ -452,6 +501,10 @@ func setEnv(env []string, key, value string) []string {
 }
 
 func checkEnvironment(env []string, mode string) error {
+	return checkEnvironmentForCGO(env, mode, "0")
+}
+
+func checkEnvironmentForCGO(env []string, mode, cgo string) error {
 	values := make(map[string]string, len(env))
 	for _, entry := range env {
 		key, value, found := strings.Cut(entry, "=")
@@ -461,7 +514,7 @@ func checkEnvironment(env []string, mode string) error {
 	}
 	expected := map[string]string{
 		"GOWORK": "off", "GOENV": "off", "GOFLAGS": "", "GOINSECURE": "",
-		"GOTOOLCHAIN": "local", "CGO_ENABLED": "0", "GOAUTH": "off", "GOVCS": "*:off",
+		"GOTOOLCHAIN": "local", "CGO_ENABLED": cgo, "GOAUTH": "off", "GOVCS": "*:off",
 	}
 	forkPattern := "github.com/BorealCryptosystems/bigfoot-ca/*"
 	if mode == "modfile" {

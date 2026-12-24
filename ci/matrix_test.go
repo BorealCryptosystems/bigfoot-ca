@@ -6,6 +6,9 @@ import (
 )
 
 func TestValidateCompilerProfile(t *testing.T) {
+	if err := validateCompilerProfile("pqc-openssl", "1.27.5"); err != nil {
+		t.Fatal(err)
+	}
 	if err := validateCompilerProfile("pqc", "1.27.5"); err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +105,16 @@ func TestCheckEnvironment(t *testing.T) {
 		"GONOPROXY=github.com/BorealCryptosystems/bigfoot-ca/*",
 		"GONOSUMDB=github.com/BorealCryptosystems/bigfoot-ca/*",
 		"GOPROXY=file:///tmp/frozen-proxy", "GOSUMDB=off",
+	}
+	if err := checkEnvironmentForCGO(env, "modfile", "1"); err == nil {
+		t.Fatal("OpenSSL accepted CGO disabled")
+	}
+	enabled := setEnv(append([]string(nil), env...), "CGO_ENABLED", "1")
+	if err := checkEnvironmentForCGO(enabled, "modfile", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEnvironment(enabled, "modfile"); err == nil {
+		t.Fatal("portable build accepted CGO")
 	}
 	if err := checkEnvironment(env, "modfile"); err != nil {
 		t.Fatal(err)
