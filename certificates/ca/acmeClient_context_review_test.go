@@ -88,46 +88,72 @@ func TestGenericACMEContextDeadlineBeforeNonce(t *testing.T) {
 }
 
 func TestGenericACMEContextDeadlineDuringNonce(t *testing.T) {
-	started := make(chan struct{})
-	stopped := make(chan struct{})
+	instance, listener, directory := budgetACMEAuthority(t)
 	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if requests.Add(1) != 1 || r.URL.Path != "/nonce" || r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusBadRequest)
+	var mutations atomic.Int32
+	started := make(chan time.Time, 1)
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	handler := instance.acmeSrv.Handler
+	instance.acmeSrv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			mutations.Add(1)
+		}
+		if r.URL.Path == "/acme/budget/new-nonce" && requests.Add(1) == 2 {
+			started <- time.Now()
+			select {
+			case <-r.Context().Done():
+				close(stopped)
+			case <-release:
+			}
 			return
 		}
-		close(started)
-		<-r.Context().Done()
-		close(stopped)
-	}))
-	defer server.Close()
-	client := contextTestAccountClient(t, server)
-	ctx, cancel := context.WithCancelCause(t.Context())
-	defer cancel(context.Canceled)
-	result := make(chan error, 1)
-	go func() {
-		_, err := client.GetNonceContext(ctx)
-		result <- err
-	}()
-	// The TLS handshake is outside the deadline under test. Forward the
-	// actual timer's cause once the server is waiting on the nonce request.
-	select {
-	case <-started:
-	case err := <-result:
-		t.Fatalf("nonce request stopped before dispatch: %v", err)
-	case <-time.After(defaultRequestTimeout):
-		t.Fatal("nonce request did not arrive within the request budget")
+		handler.ServeHTTP(w, r)
+	})
+	roots := serveBudgetListener(t, instance, instance.acmeSrv, listener)
+	defer close(release)
+	key, err := newACMEAccountKey("ES256")
+	if err != nil {
+		t.Fatal(err)
 	}
-	deadline, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer stop()
-	<-deadline.Done()
-	cancel(deadline.Err())
-	if err := waitContextTestResult(t, result); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("in-flight nonce deadline error = %v", err)
+	client, err := NewGenericACMEClientWithContext(t.Context(), GenericACMEClientConfig{
+		DirectoryURL: directory,
+		RootCAs:      roots,
+		AccountKey:   key,
+		Timeout:      defaultRequestTimeout,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.client.CloseIdleConnections()
+	// Complete real directory and nonce requests before starting the short
+	// deadline. The measured request must reach the CA while still active.
+	if nonce, err := client.GetNonceContext(t.Context()); err != nil || nonce == "" || requests.Load() != 1 {
+		t.Fatalf("nonce warmup failed: %v, requests=%d", err, requests.Load())
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("missing caller deadline")
+	}
+	send := time.Now()
+	_, err = client.GetNonceContext(ctx)
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("in-flight nonce deadline: context=%v error=%v", ctx.Err(), err)
+	}
+	select {
+	case received := <-started:
+		if !received.Before(deadline) {
+			t.Fatal("nonce request arrived after the deadline")
+		}
+		t.Logf("GET nonce dispatch=%s expiry=%s", received.Sub(send), time.Since(send))
+	default:
+		t.Fatal("nonce deadline elapsed before the CA received the request")
 	}
 	waitContextTestSignal(t, stopped)
-	if requests.Load() != 1 {
-		t.Fatalf("nonce request count = %d", requests.Load())
+	if requests.Load() != 2 || mutations.Load() != 0 {
+		t.Fatalf("nonce requests=%d, unexpected mutations=%d", requests.Load(), mutations.Load())
 	}
 }
 

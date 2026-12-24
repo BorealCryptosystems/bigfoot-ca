@@ -757,6 +757,11 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		// will probably introduce more complexity in terms of graceful
 		// reload.
 		ca.insecureSrv = server.New(cfg.InsecureAddress, insecureHandler, nil)
+		if ca.shouldServeSCEPEndpoints() {
+			// SCEP can issue a certificate over HTTP. A CRL-only listener
+			// has no such signing path and retains its shorter deadline.
+			ca.insecureSrv.WriteTimeout = defaultRequestTimeout
+		}
 		ca.insecureSrv.BaseContext = func(net.Listener) context.Context {
 			return baseContext
 		}

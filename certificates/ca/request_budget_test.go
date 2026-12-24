@@ -6,7 +6,6 @@ package ca
 import (
 	"encoding/pem"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -14,18 +13,13 @@ import (
 )
 
 func TestCAClientRequestBudgets(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/directory" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if _, err := w.Write([]byte("{}")); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer server.Close()
-	roots := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	instance, listener, directory := budgetACMEAuthority(t)
+	serveBudgetListener(t, instance, instance.acmeSrv, listener)
+	endpoint := "https://" + listener.Addr().String()
+	roots := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: instance.auth.GetRootCertificates()[0].Raw,
+	})
 	key, err := newACMEAccountKey("ES256")
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -38,11 +32,11 @@ func TestCAClientRequestBudgets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := append([]ClientOption{WithNoDefaultIdentity(), WithCABundle(roots)}, tc.options...)
-			client, err := NewClient(server.URL, options...)
+			client, err := NewClient(endpoint, options...)
 			require.NoError(t, err)
-			admin, err := NewAdminClient(server.URL, options...)
+			admin, err := NewAdminClient(endpoint, options...)
 			require.NoError(t, err)
-			acme, err := newACMEClientWithKey(server.URL+"/directory", key, options...)
+			acme, err := newACMEClientWithKey(directory, key, options...)
 			require.NoError(t, err)
 			for _, c := range []*http.Client{client.client.Client, admin.client.Client, acme.client} {
 				defer c.CloseIdleConnections()
@@ -52,5 +46,18 @@ func TestCAClientRequestBudgets(t *testing.T) {
 				require.Equal(t, 300*time.Second, transport.TLSHandshakeTimeout)
 			}
 		})
+	}
+}
+
+func TestFingerprintBootstrapBudget(t *testing.T) {
+	for _, tc := range []struct{ timeout, want time.Duration }{
+		{0, 300 * time.Second},
+		{time.Second, time.Second},
+		{600 * time.Second, 300 * time.Second},
+	} {
+		bootstrap := newInsecureClient(tc.timeout)
+		require.Equal(t, tc.want, bootstrap.Client.Timeout)
+		require.Equal(t, 300*time.Second, bootstrap.Client.Transport.(*http.Transport).TLSHandshakeTimeout)
+		require.ErrorIs(t, bootstrap.Client.CheckRedirect(nil, nil), http.ErrUseLastResponse)
 	}
 }

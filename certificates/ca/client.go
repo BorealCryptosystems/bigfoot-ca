@@ -74,13 +74,13 @@ func newClient(transport http.RoundTripper, timeout time.Duration) *uaClient {
 }
 
 //nolint:gosec // used in bootstrap protocol
-func newInsecureClient() *uaClient {
-	return &uaClient{
-		Client: &http.Client{
-			Transport:     getDefaultTransport(&tls.Config{InsecureSkipVerify: true}),
-			CheckRedirect: rejectCARedirect,
-		},
+func newInsecureClient(timeout time.Duration) *uaClient {
+	// A fingerprint bootstrap must bound the response body as well as the
+	// handshake. Keep the operation bounded even for a zero-value Client.
+	if timeout <= 0 || timeout > defaultRequestTimeout {
+		timeout = defaultRequestTimeout
 	}
+	return newClient(getDefaultTransport(&tls.Config{InsecureSkipVerify: true}), timeout)
 }
 
 func (c *uaClient) GetTransport() http.RoundTripper {
@@ -248,7 +248,7 @@ func (o *clientOptions) getTransport(endpoint string) (tr http.RoundTripper, err
 		if o.identityOrigin != nil {
 			return nil, errors.New("TLS client identity requires trusted roots before bootstrap")
 		}
-		if tr, err = getTransportFromSHA256(endpoint, o.rootSHA256); err != nil {
+		if tr, err = getTransportFromSHA256(endpoint, o.rootSHA256, o.timeout); err != nil {
 			return nil, err
 		}
 	}
@@ -468,12 +468,12 @@ func getTransportFromFile(filename string) (http.RoundTripper, error) {
 	}), nil
 }
 
-func getTransportFromSHA256(endpoint, sum string) (http.RoundTripper, error) {
+func getTransportFromSHA256(endpoint, sum string, timeout time.Duration) (http.RoundTripper, error) {
 	u, err := parseEndpoint(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	caClient := &Client{endpoint: u}
+	caClient := &Client{endpoint: u, timeout: timeout}
 	root, err := caClient.Root(sum)
 	if err != nil {
 		return nil, err
@@ -780,7 +780,7 @@ func (c *Client) RootWithContext(ctx context.Context, sha256Sum string) (*api.Ro
 	sha256Sum = strings.ToLower(strings.ReplaceAll(sha256Sum, "-", ""))
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/root/" + sha256Sum})
 retry:
-	httpClient := newInsecureClient()
+	httpClient := newInsecureClient(c.timeout)
 	if c.client != nil {
 		if _, pinned := c.client.GetTransport().(*originTransport); pinned {
 			httpClient = c.client
