@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 )
 
 func TestCheckConfig(t *testing.T) {
@@ -51,6 +53,84 @@ func TestCheckConfig(t *testing.T) {
 		if err := checkConfiguration([]string{path, "--json"}, &b); err == nil || bytes.Contains(b.Bytes(), []byte("do-not-print")) || !json.Valid(b.Bytes()) {
 			t.Fatal("invalid configuration accepted or secret leaked")
 		}
+	}
+}
+
+func TestCheckConfigCompositeKeySelection(t *testing.T) {
+	base, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "examples", "classic-policy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "untrusted-selection-marker"
+	key := filepath.Join(t.TempDir(), marker)
+	ref, err := softkms.CompositeReference(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const profile = "id-MLDSA44-Ed25519-SHA512"
+	managed := map[string]string{"type": "softkms"}
+	for _, tc := range []struct {
+		name, profile, key string
+		kms                map[string]string
+		want               string
+	}{
+		{"local", profile, key, nil, ""},
+		{"managed", profile, ref, managed, ""},
+		{"empty", profile, key, map[string]string{}, "explicit kms.type=softkms"},
+		{"plain-path", profile, key, managed, "canonical softkms:composite"},
+		{"missing-manager", profile, ref, nil, "requires kms.type=softkms"},
+		{"extra-option", profile, ref, map[string]string{"type": "softkms", "uri": marker}, "without additional provider options"},
+		{"invalid-provider", profile, key, map[string]string{"uri": "invalid://bad%zz;" + marker}, "cannot load configuration"},
+		{"classic-empty", "", key, map[string]string{}, ""},
+		{"classic-softkms", "", key, managed, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg map[string]any
+			if err := json.Unmarshal(base, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if tc.profile != "" {
+				cfg["authority"].(map[string]any)["x509Profile"] = tc.profile
+			}
+			cfg["key"] = tc.key
+			if tc.kms != nil {
+				cfg["kms"] = tc.kms
+			}
+			data, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "ca.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var report, text bytes.Buffer
+			jsonErr := checkConfiguration([]string{"--json", path}, &report)
+			textErr := checkConfiguration([]string{path}, &text)
+			var result checkResult
+			if err := json.Unmarshal(report.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(report.String(), marker) || strings.Contains(text.String(), marker) {
+				t.Fatal("key path or provider option disclosed")
+			}
+			if tc.want == "" {
+				if jsonErr != nil || textErr != nil || !result.Valid || !strings.Contains(text.String(), "Valid: true") {
+					t.Fatalf("valid selection rejected: %v", result.Incompatibilities)
+				}
+				return
+			}
+			if jsonErr == nil || textErr == nil || result.Valid || len(result.Incompatibilities) != 1 {
+				t.Fatal("expected one refusal and a failure status in both formats")
+			}
+			reason := result.Incompatibilities[0]
+			if !strings.Contains(reason, tc.want) || !strings.Contains(text.String(), "Incompatible: "+reason) {
+				t.Fatalf("unexpected selection diagnostic: %s", reason)
+			}
+			if tc.name != "invalid-provider" && !strings.Contains(reason, "omit kms entirely") {
+				t.Fatal("missing local key guidance")
+			}
+		})
 	}
 }
 

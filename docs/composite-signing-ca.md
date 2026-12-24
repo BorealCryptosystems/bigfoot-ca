@@ -65,6 +65,11 @@ manager is an operator-controlled key operation. Editing the reference in
 | Managed software pair | Add `--kms=softkms` to the initialization example above | All 18 with OpenSSL 3, 16 on the portable build without Brainpool |
 | PKCS #11 | Use `--kms=pkcs11` and the provider and component URIs | Only the supported subset below, subject to the token and mechanisms |
 
+For a local composite PKCS#8 file, set `key` to the file path and omit
+`kms` entirely. An empty `"kms": {}` does not select local mode.
+Use `bigfoot-ca config check ca.json` to diagnose a mismatch before
+startup. The offline check does not open the key or prove possession.
+
 For SoftKMS, start in an empty directory. Use a composite
 `--x509-profile`. An independent `--root-x509-profile` must also be
 composite. The manager generates the two components of each CA key

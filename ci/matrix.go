@@ -257,6 +257,10 @@ func main() {
 				_, err = run(&r, *out, "mldsa-test", dir, env, "go",
 					withModfile(modFile, "test", "-mod=readonly", "-count=1", "./mldsa")...)
 			}
+			if err == nil {
+				_, err = run(&r, *out, "tls-provenance-test", dir, env, "go",
+					withModfile(modFile, "test", "-mod=readonly", "-count=1", "-run", "^TestProvenanceManifest", "./mtctls")...)
+			}
 		case "cli-utils":
 			_, err = run(&r, *out, module+"-test", dir, env, "go",
 				withModfile(modFile, "test", "-mod=readonly", "-count=1", "./...")...)
@@ -272,6 +276,10 @@ func main() {
 					"TestLoadConfigurationRejectsNonTextProfile",
 					"TestLoadConfigurationAcceptsLargeClassicJSON",
 					"TestProfileProviderErrorHidesURI",
+					"TestCompositeProviderSelectionDiagnostics",
+					"TestCheckConfig",
+					"TestOfflineConflictDiagnostics",
+					"TestPKI_WriteHelmTemplate",
 					"TestSaveAndCommitLargeConfigurationRoundTrip",
 					"TestConfigurationFileLimitCalculation",
 					"TestLoadConfigurationSizeBoundary",
@@ -280,7 +288,7 @@ func main() {
 					"TestLoadedNearLimitPreservesFileWhenCommitTooLarge",
 				}, "|")
 				_, err = run(&r, *out, "config-capability-test", dir, env, "go",
-					withModfile(modFile, "test", "-mod=readonly", "-count=1", "-run", configTests, "./authority/config")...)
+					withModfile(modFile, "test", "-mod=readonly", "-count=1", "-run", configTests, "./authority/config", "./cmd/bigfoot-ca", "./pki")...)
 			}
 			if err == nil {
 				_, err = run(&r, *out, "authority-constructor-capability-test", dir, env, "go",

@@ -13,6 +13,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 )
 
 type checkResult struct {
@@ -131,6 +133,17 @@ func inspectConfiguration(path string) checkResult {
 			result.Conflict = conflict.Diagnostic
 			result.Incompatibilities = []string{conflict.Error()}
 			return result
+		}
+		var refusal *capability.Error
+		if errors.As(err, &refusal) && refusal.Code == capability.ProviderUnknownCode {
+			// Only these fixed messages are safe to expose in both output formats.
+			switch refusal.Reason {
+			case softkms.CompositeOptionsReason, softkms.CompositeReferenceReason, softkms.CompositeManagerReason:
+				result.Incompatibilities = []string{
+					refusal.Reason + ". For a local composite key file, omit kms entirely. For SoftKMS, keep the generated kms and key fields together.",
+				}
+				return result
+			}
 		}
 		result.Incompatibilities = []string{"cannot load configuration or incompatible issuer, listener, challenge or provisioner policy"}
 		return result

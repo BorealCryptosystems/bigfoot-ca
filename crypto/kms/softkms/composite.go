@@ -21,6 +21,13 @@ const (
 	traditionalPart = ";part=traditional"
 )
 
+// These public selection diagnostics never include a key path, URI or credential.
+const (
+	CompositeOptionsReason   = "composite SoftKMS requires explicit kms.type=softkms without additional provider options"
+	CompositeReferenceReason = "composite SoftKMS requires a canonical softkms:composite reference to an absolute path"
+	CompositeManagerReason   = "a SoftKMS composite reference requires kms.type=softkms"
+)
+
 var errPair = errors.New("invalid SoftKMS composite key reference or credentials")
 
 // CompositeReference returns the canonical reference to one indivisible
@@ -60,16 +67,16 @@ func ValidateCompositeSelection(options *apiv1.Options, ref string) error {
 		}
 		if kind == apiv1.SoftKMS {
 			if *options != (apiv1.Options{Type: apiv1.SoftKMS}) {
-				return errors.New("composite SoftKMS requires explicit kms.type=softkms without additional provider options")
+				return errors.New(CompositeOptionsReason)
 			}
 			if _, err := pairPath(ref); err != nil {
-				return errors.New("composite SoftKMS requires a canonical softkms:composite reference to an absolute path")
+				return errors.New(CompositeReferenceReason)
 			}
 			return nil
 		}
 	}
 	if strings.HasPrefix(strings.ToLower(ref), "softkms:") {
-		return errors.New("a SoftKMS composite reference requires kms.type=softkms")
+		return errors.New(CompositeManagerReason)
 	}
 	return nil
 }
