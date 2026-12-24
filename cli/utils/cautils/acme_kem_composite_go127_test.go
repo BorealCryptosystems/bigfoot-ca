@@ -133,7 +133,7 @@ func (*discardFinalization) Write(b []byte) (int, error) {
 }
 
 func (p *kemLifecycleProof) check(t *testing.T, cfg *config.Config, cert, key string, profile mlkem.Profile,
-	store *acmeNoSQL.DB, from, until time.Time,
+	store *acmeNoSQL.DB, from, until time.Time, compositeIssuer bool,
 ) {
 	t.Helper()
 	anchors, err := readKEMCertificateBundle(cfg.Root[0])
@@ -155,8 +155,8 @@ func (p *kemLifecycleProof) check(t *testing.T, cfg *config.Config, cert, key st
 	for i, suffix := range []string{"", ".renew", ".rekey"} {
 		chain, err := readKEMCertificateBundle(cert + suffix)
 		if err != nil || len(chain) < 2 || composite.VerifyKEMChain(chain, anchors, time.Now()) != nil ||
-			!bytes.Equal(chain[1].Raw, issuer[0].Raw) || !composite.HasRFC10073CertificateSignature(chain[0].Raw) {
-			t.Fatalf("unverified composite issuer for step %d", i)
+			!bytes.Equal(chain[1].Raw, issuer[0].Raw) || composite.HasRFC10073CertificateSignature(chain[0].Raw) != compositeIssuer {
+			t.Fatalf("unverified issuer for step %d", i)
 		}
 		leaf := chain[0]
 		secret := key

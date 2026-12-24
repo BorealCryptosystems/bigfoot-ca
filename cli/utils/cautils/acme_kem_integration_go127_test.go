@@ -94,12 +94,24 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 		}
 	}
 	var issuerOptions []authority.Option
+	fullSimple := hierarchy != nil && os.Getenv("BIGFOOT_FULL_ISSUANCE") == "1" && hierarchy.root == "classic" && !strings.HasPrefix(hierarchy.issuer, "id-")
+	if fullSimple && len(profiles) != 15 {
+		t.Fatal("incomplete KEM inventory")
+	}
+	detailed := issuer != 0 || fullSimple
 	if hierarchy != nil {
-		profiles = []mlkem.Profile{mlkem.MLKEM768, mlkem.Profile(compositekem.MLKEM768X25519)}
-		selected, option := hierarchy.initialize(t, binary, dir)
-		selected.CRL = cfg.CRL
-		cfg = selected
-		issuerOptions = append(issuerOptions, option)
+		if !fullSimple {
+			profiles = []mlkem.Profile{mlkem.MLKEM768, mlkem.Profile(compositekem.MLKEM768X25519)}
+		}
+		switch hierarchy.issuer {
+		case "RSA-3072", "ECDSA-P256", "Ed25519":
+			issuerOptions = append(issuerOptions, classicalKEMIssuer(t, dir, hierarchy.issuer, cfg))
+		default:
+			selected, option := hierarchy.initialize(t, binary, dir)
+			selected.CRL = cfg.CRL
+			cfg = selected
+			issuerOptions = append(issuerOptions, option)
+		}
 	}
 	if issuer != 0 {
 		if os.Getenv("BIGFOOT_FULL_ISSUANCE") != "1" {
@@ -188,7 +200,7 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 		r *http.Request,
 	) {
 		requests.Add(1)
-		if issuer != 0 {
+		if detailed {
 			proof.observe(w, r, router)
 		}
 		if interruption != nil {
@@ -276,7 +288,7 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 				}
 				enroll := []string{"--kem-enrollment", "acme-pop-01", "--provisioner", "pop-acme", "--kty", string(p), "--webroot", webroot}
 				var from, until time.Time
-				if issuer != 0 {
+				if detailed {
 					from = time.Now().UTC().Truncate(time.Second).Add(-15 * time.Second)
 					until = from.Add(2 * time.Hour)
 					enroll = append(enroll, "--not-before", from.Format(time.RFC3339), "--not-after", until.Format(time.RFC3339))
@@ -293,7 +305,7 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 				if err != nil || !bytes.Equal(got, expected) || unexpected.Load() != 0 {
 					t.Fatal("unexpected recovery result")
 				}
-				if issuer != 0 && i == 0 {
+				if detailed && i == 0 {
 					checkKEMLifecycleRefusals(t, binary, trusted, cert, key, rootFile, &requests)
 				}
 				run("renew", trusted, "--webroot", webroot, "--out", cert+".renew", cert, key)
@@ -309,8 +321,8 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 				if revoked, err := authorityDB.IsRevoked(chain[0].SerialNumber.String()); err != nil || !revoked {
 					t.Fatal("revocation not recorded")
 				}
-				if issuer != 0 {
-					proof.check(t, cfg, cert, key, p, acmeDB, from, until)
+				if detailed {
+					proof.check(t, cfg, cert, key, p, acmeDB, from, until, issuer != 0)
 					proof.checkLostResponse(t, binary, trusted, enroll, p, cert+".lost", key+".lost", acmeDB, &reading, &unexpected)
 				}
 				if issuer == 0 && hierarchy == nil && p == mlkem.MLKEM512 {
