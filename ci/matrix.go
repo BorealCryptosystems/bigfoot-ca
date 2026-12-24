@@ -442,11 +442,18 @@ func suiteOutcomes(data []byte) ([]byte, []string, error) {
 	active := make(map[string]bool)
 	var invalid bool
 	var packages int
+	// Keep only a bounded source location from testing.T diagnostics. Never
+	// copy failure messages, absolute paths or arbitrary subprocess output.
+	locations := make(map[string]string)
+	sourceLine := regexp.MustCompile(`^\s*([A-Za-z0-9_]{1,128}_test\.go:[0-9]{1,8}):`)
 	for line := range strings.SplitSeq(string(data), "\n") {
 		if line == "" {
 			continue
 		}
-		var event struct{ Package, Test, Action string }
+		var event struct {
+			Package, Test, Action, Output string
+			Elapsed                       float64
+		}
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			invalid = true
 			continue
@@ -458,12 +465,23 @@ func suiteOutcomes(data []byte) ([]byte, []string, error) {
 				invalid = true
 			}
 			active[key] = true
+		case "output":
+			if active[key] && event.Test != "" {
+				if m := sourceLine.FindStringSubmatch(event.Output); m != nil {
+					locations[key] = m[1]
+				}
+			}
 		case "build-fail":
+			fmt.Fprintln(&log, "build-fail", event.Package)
 			invalid = true
 		case "fail", "pass", "skip":
 			if !active[key] || event.Action == "fail" {
 				invalid = true
 			}
+			if event.Action == "fail" {
+				fmt.Fprintf(&log, "failure elapsed=%.3fs last_test_location=%q\n", event.Elapsed, locations[key])
+			}
+			delete(locations, key)
 			delete(active, key)
 			if event.Test == "" {
 				packages++

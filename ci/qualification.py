@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -17,12 +18,19 @@ SQL = {
 }
 
 
-def source_tree():
+def source_tree(expected=None):
     """Bind each stream to the checked-out tree, including isolated CI snapshots."""
+    if expected is None:
+        expected = os.environ.get("BIGFOOT_QUALIFICATION_TREE", "")
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", expected):
+        raise ValueError("pin the expected Git tree before running the tests")
     subprocess.run(["git", "diff", "--quiet", "--"], check=True)
     if subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"]):
         raise ValueError("untracked sources in qualification checkout")
-    return subprocess.check_output(["git", "write-tree"], text=True).strip()
+    actual = subprocess.check_output(["git", "write-tree"], text=True).strip()
+    if actual != expected:
+        raise ValueError("checkout differs from the pinned source tree")
+    return actual
 
 
 def package_name(package):
@@ -104,7 +112,28 @@ def requirements(inventory):
         yield row, cases
 
 
-def verify(inventory, runs):
+def child_plan(rows, targets):
+    """Pin the minimum named children before execution, including nested cases."""
+    children = {}
+    for row in rows:
+        key = row["package"], row["test"]
+        names = row["children"]
+        if (key in children or not isinstance(names, list)
+                or any(not isinstance(n, str) or not n for n in names)
+                or len(set(names)) != len(names)):
+            raise ValueError("invalid child plan")
+        children[key] = set(names)
+    if set(children) != targets:
+        raise ValueError("test plan and operation inventory disagree")
+    for key, names in SQL.items():
+        if not set(names) <= children.get(key, set()):
+            raise ValueError("missing required database targets")
+    return children
+
+
+def verify(inventory, runs, plan):
+    targets = {key for _, tests in requirements(inventory) for key in tests}
+    children = child_plan(plan, targets)
     cases = {}
     problems = []
     for run in [inventory, *runs]:
@@ -129,7 +158,7 @@ def verify(inventory, runs):
     for row, tests in requirements(inventory):
         expected = set(tests)
         for pkg, name in tests:
-            expected.update((pkg, name + "/" + child) for child in SQL.get((pkg, name), ()))
+            expected.update((pkg, name + "/" + child) for child in children[pkg, name])
             expected.update(key for key in cases if key[0] == pkg and key[1].startswith(name + "/"))
         required.update(expected)
         ok = all(cases.get(key) == "PASS" for key in expected)
@@ -143,25 +172,31 @@ def verify(inventory, runs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tree", default=os.environ.get("BIGFOOT_QUALIFICATION_TREE"),
+                        help="Git tree ID fixed before the run, also BIGFOOT_QUALIFICATION_TREE")
     parser.add_argument("action", choices=["collect", "plan", "verify"])
     parser.add_argument("files", type=Path, nargs="*")
     args = parser.parse_args()
+    tree = source_tree(args.tree)
     if args.action == "collect":
         if args.files:
             parser.error("collect reads go test -json from stdin")
-        data = collect(sys.stdin, source_tree())
-        if data["tree"] != source_tree():
-            raise ValueError("checkout changed during collection")
+        data = collect(sys.stdin, tree)
     else:
         if not args.files:
             parser.error("supply the TestHTTPBindings record first")
         inventory, *runs = [json.loads(path.read_text(encoding="utf-8")) for path in args.files]
-        if inventory["tree"] != source_tree():
+        if inventory["tree"] != tree:
             raise ValueError("inventory does not match checkout")
+        path = Path(__file__).with_name("qualification_children.json")
+        plan = json.loads(path.read_text(encoding="utf-8"))
         if args.action == "plan":
-            data = sorted({key for _, tests in requirements(inventory) for key in tests})
+            targets = {key for _, tests in requirements(inventory) for key in tests}
+            child_plan(plan, targets)
+            data = sorted(targets)
         else:
-            data = verify(inventory, runs)
+            data = verify(inventory, runs, plan)
+    source_tree(tree)
     json.dump(data, sys.stdout, indent=2)
     print()
     if args.action == "verify" and data["result"] != "PASS":

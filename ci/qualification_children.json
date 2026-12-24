@@ -1,0 +1,909 @@
+[
+  {
+    "package": "certificates/acme/api",
+    "test": "TestAccountOrdersPageLinkAndRefusals",
+    "children": [
+      "backend-without-pagination",
+      "empty-page-with-next",
+      "malformed-query-precedes-pager",
+      "next-page-ends-list",
+      "non-advancing-cursor",
+      "oversized-page"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_FinalizeOrder",
+    "children": [
+      "fail/account-id-mismatch",
+      "fail/account-key-reused-in-csr",
+      "fail/db.GetOrder-error",
+      "fail/malformed-payload-error",
+      "fail/mtc-lifecycle-null-unavailable",
+      "fail/mtc-lifecycle-object-unavailable",
+      "fail/mtc-profile-without-mtc-issuer",
+      "fail/nil-account",
+      "fail/nil-payload",
+      "fail/nil-provisioner",
+      "fail/no-account",
+      "fail/no-payload",
+      "fail/no-provisioner",
+      "fail/order-finalize-error",
+      "fail/provisioner-id-mismatch",
+      "fail/unmarshal-payload-error",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_GetAuthorization",
+    "children": [
+      "fail/account-id-mismatch",
+      "fail/db.GetAuthorization-error",
+      "fail/db.UpdateAuthorization-error",
+      "fail/nil-account",
+      "fail/no-account",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_GetCertificate",
+    "children": [
+      "fail/account-id-mismatch",
+      "fail/db.GetCertificate-error",
+      "fail/nil-account",
+      "fail/no-account",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_GetChallenge",
+    "children": [
+      "fail/account-id-mismatch",
+      "fail/db.GetChallenge-error",
+      "fail/missing-provisioner",
+      "fail/nil-account",
+      "fail/nil-authorization",
+      "fail/nil-challenge",
+      "fail/nil-jwk",
+      "fail/nil-payload",
+      "fail/no-account",
+      "fail/no-jwk",
+      "fail/no-payload",
+      "fail/typed-nil-provisioner",
+      "fail/validate-challenge-error",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_GetOrUpdateAccount",
+    "children": [
+      "fail/db.UpdateAccount-error",
+      "fail/malformed-payload-error",
+      "fail/nil-account",
+      "fail/nil-payload",
+      "fail/no-account",
+      "fail/no-payload",
+      "fail/unmarshal-payload-error",
+      "ok/clear-contacts",
+      "ok/deactivate",
+      "ok/post-as-get",
+      "ok/update-contacts",
+      "ok/update-empty"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_GetOrder",
+    "children": [
+      "fail/account-id-mismatch",
+      "fail/db.GetOrder-error",
+      "fail/nil-account",
+      "fail/nil-provisioner",
+      "fail/no-account",
+      "fail/no-provisioner",
+      "fail/order-update-error",
+      "fail/provisioner-id-mismatch",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_NewAccount",
+    "children": [
+      "fail/acmeProvisionerFromContext",
+      "fail/db.CreateAccount-error",
+      "fail/db.CreateAccountWithEAB-error",
+      "fail/malformed-payload-error",
+      "fail/new-account-no-eab-provided",
+      "fail/nil-jwk",
+      "fail/nil-payload",
+      "fail/no-existing-account",
+      "fail/no-jwk",
+      "fail/no-payload",
+      "fail/unmarshal-payload-error",
+      "ok/new-account",
+      "ok/new-account-no-eab-required",
+      "ok/new-account-with-eab",
+      "ok/return-existing"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_NewOrder",
+    "children": [
+      "fail/acmeProvisionerFromContext-error",
+      "fail/ca.AreSANsAllowed-error",
+      "fail/db.GetExternalAccountKeyByAccountID-error",
+      "fail/error-db.CreateOrder",
+      "fail/error-h.newAuthorization",
+      "fail/isIdentifierAllowed-error",
+      "fail/malformed-payload-error",
+      "fail/newACMEPolicyEngine-error",
+      "fail/nil-account",
+      "fail/nil-payload",
+      "fail/nil-provisioner",
+      "fail/no-account",
+      "fail/no-payload",
+      "fail/no-provisioner",
+      "fail/prov.AuthorizeOrderIdentifier-error",
+      "fail/required-EAB-not-bound",
+      "fail/unmarshal-payload-error",
+      "ok/default-naf-nbf",
+      "ok/default-naf-nbf-wireapp",
+      "ok/default-naf-nbf-with-policy",
+      "ok/multiple-authz",
+      "ok/naf-nbf",
+      "ok/naf-nbf-from-ca",
+      "ok/naf-no-nbf",
+      "ok/nbf-no-naf"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestHandler_RevokeCert",
+    "children": [
+      "fail/account-not-authorized",
+      "fail/account-not-valid",
+      "fail/ca.Revoke",
+      "fail/ca.Revoke-already-revoked",
+      "fail/certificate-already-revoked",
+      "fail/certificate-revoked-check-fails",
+      "fail/db.GetCertificateBySerial",
+      "fail/different-certificate-contents",
+      "fail/invalid-reasoncode",
+      "fail/nil-account",
+      "fail/nil-jws",
+      "fail/nil-payload",
+      "fail/nil-provisioner",
+      "fail/no-account",
+      "fail/no-certificate-encoded",
+      "fail/no-jws",
+      "fail/no-payload",
+      "fail/no-provisioner",
+      "fail/prov.AuthorizeRevoke",
+      "fail/unauthorized-certificate-key",
+      "fail/unmarshal-payload",
+      "fail/wrong-certificate-encoding",
+      "ok/using-account-key",
+      "ok/using-certificate-key"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestKeyChangeHandlerBBolt",
+    "children": []
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestPoPCompositeKEMLifecycle",
+    "children": [
+      "id-MLKEM1024-ECDH-P384-SHA3-256",
+      "id-MLKEM1024-ECDH-P521-SHA3-256",
+      "id-MLKEM1024-ECDH-brainpoolP384r1-SHA3-256",
+      "id-MLKEM1024-RSA3072-SHA3-256",
+      "id-MLKEM1024-X448-SHA3-256",
+      "id-MLKEM768-ECDH-P256-SHA3-256",
+      "id-MLKEM768-ECDH-P384-SHA3-256",
+      "id-MLKEM768-ECDH-brainpoolP256r1-SHA3-256",
+      "id-MLKEM768-RSA2048-SHA3-256",
+      "id-MLKEM768-RSA3072-SHA3-256",
+      "id-MLKEM768-RSA4096-SHA3-256",
+      "id-MLKEM768-X25519-SHA3-256"
+    ]
+  },
+  {
+    "package": "certificates/acme/api",
+    "test": "TestPoPRealACMEIssuance",
+    "children": [
+      "badgerv1/ML-KEM-1024",
+      "badgerv1/ML-KEM-512",
+      "badgerv1/ML-KEM-768",
+      "badgerv2/ML-KEM-1024",
+      "badgerv2/ML-KEM-512",
+      "badgerv2/ML-KEM-768",
+      "bbolt/ML-KEM-1024",
+      "bbolt/ML-KEM-512",
+      "bbolt/ML-KEM-768"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "TestPublicRouteContracts",
+    "children": [
+      "classic",
+      "mtc"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "Test_SSHBastion",
+    "children": [
+      "bad_json",
+      "bad_request",
+      "empty",
+      "error",
+      "ok",
+      "ok#01"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "Test_SSHCheckHost",
+    "children": [
+      "badPrincipal",
+      "badRequest",
+      "badType",
+      "error",
+      "false",
+      "true"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "Test_SSHConfig",
+    "children": [
+      "badData",
+      "badType",
+      "error",
+      "host",
+      "noType",
+      "user"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "Test_SSHFederation",
+    "children": [
+      "empty",
+      "error",
+      "host",
+      "many",
+      "ok",
+      "user"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "Test_SSHGetHosts",
+    "children": [
+      "empty_(array)",
+      "empty_(nil)",
+      "error",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "Test_SSHRoots",
+    "children": [
+      "empty",
+      "error",
+      "host",
+      "many",
+      "ok",
+      "user"
+    ]
+  },
+  {
+    "package": "certificates/api",
+    "test": "Test_SSHSign",
+    "children": [
+      "fail-SignSSHAddUser",
+      "fail-authorize",
+      "fail-body",
+      "fail-publicKey",
+      "fail-publicKey#01",
+      "fail-signSSH",
+      "fail-user-identity",
+      "fail-validate",
+      "ok-host",
+      "ok-user",
+      "ok-user-add",
+      "ok-user-identity"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_CreateAdmin",
+    "children": [
+      "fail/ReadJSON",
+      "fail/auth.LoadProvisionerByName",
+      "fail/auth.StoreAdmin",
+      "fail/validate",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_CreateExternalAccountKey",
+    "children": [
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_CreateProvisioner",
+    "children": [
+      "fail/auth.StoreProvisioner",
+      "fail/readProtoJSON",
+      "fail/validateTemplates",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_DeleteAdmin",
+    "children": [
+      "fail/auth.RemoveAdmin",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_DeleteExternalAccountKey",
+    "children": [
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_DeleteProvisioner",
+    "children": [
+      "fail/auth.LoadProvisionerByID",
+      "fail/auth.LoadProvisionerByName",
+      "fail/auth.RemoveProvisioner",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_GetAdmin",
+    "children": [
+      "fail/auth.LoadAdminByID-not-found",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_GetAdmins",
+    "children": [
+      "fail/auth.GetAdmins",
+      "fail/parse-cursor",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_GetExternalAccountKeys",
+    "children": [
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_GetProvisioner",
+    "children": [
+      "fail/auth.LoadProvisionerByID",
+      "fail/auth.LoadProvisionerByName",
+      "fail/db.GetProvisioner",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_GetProvisioners",
+    "children": [
+      "fail/auth.GetProvisioners",
+      "fail/parse-cursor",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_UpdateAdmin",
+    "children": [
+      "fail/ReadJSON",
+      "fail/auth.UpdateAdmin",
+      "fail/validate",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestHandler_UpdateProvisioner",
+    "children": [
+      "fail/auth.LoadProvisionerByName",
+      "fail/auth.UpdateProvisioner",
+      "fail/change-authority-id-error",
+      "fail/change-createdAt-error",
+      "fail/change-deletedAt-error",
+      "fail/change-id-error",
+      "fail/change-type-error",
+      "fail/db.GetProvisioner",
+      "fail/readProtoJSON",
+      "fail/validateTemplates",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_CreateACMEAccountPolicy",
+    "children": [
+      "fail/acmeDB.UpdateExternalAccountKey-error",
+      "fail/existing-policy",
+      "fail/linkedca",
+      "fail/read.ProtoJSON",
+      "fail/validatePolicy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_CreateAuthorityPolicy",
+    "children": [
+      "fail/CreateAuthorityPolicy-error",
+      "fail/CreateAuthorityPolicy-policy-admin-lockout-error",
+      "fail/auth.GetAuthorityPolicy-error",
+      "fail/existing-policy",
+      "fail/linkedca",
+      "fail/read.ProtoJSON",
+      "fail/validatePolicy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_CreateProvisionerPolicy",
+    "children": [
+      "fail/auth.UpdateProvisioner-error",
+      "fail/auth.UpdateProvisioner-policy-admin-lockout-error",
+      "fail/existing-policy",
+      "fail/linkedca",
+      "fail/read.ProtoJSON",
+      "fail/validatePolicy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_DeleteACMEAccountPolicy",
+    "children": [
+      "fail/acmeDB.UpdateExternalAccountKey-error",
+      "fail/linkedca",
+      "fail/no-existing-policy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_DeleteAuthorityPolicy",
+    "children": [
+      "fail/auth.GetAuthorityPolicy-error",
+      "fail/auth.RemoveAuthorityPolicy-error",
+      "fail/linkedca",
+      "fail/no-existing-policy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_DeleteProvisionerPolicy",
+    "children": [
+      "fail/auth.UpdateProvisioner-error",
+      "fail/linkedca",
+      "fail/no-existing-policy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_GetACMEAccountPolicy",
+    "children": [
+      "fail/linkedca",
+      "fail/no-policy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_GetAuthorityPolicy",
+    "children": [
+      "fail/auth.GetAuthorityPolicy-error",
+      "fail/auth.GetAuthorityPolicy-not-found",
+      "fail/linkedca",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_GetProvisionerPolicy",
+    "children": [
+      "fail/linkedca",
+      "fail/prov-no-policy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_UpdateACMEAccountPolicy",
+    "children": [
+      "fail/acmeDB.UpdateExternalAccountKey-error",
+      "fail/linkedca",
+      "fail/no-existing-policy",
+      "fail/read.ProtoJSON",
+      "fail/validatePolicy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_UpdateAuthorityPolicy",
+    "children": [
+      "fail/UpdateAuthorityPolicy-error",
+      "fail/UpdateAuthorityPolicy-policy-admin-lockout-error",
+      "fail/auth.GetAuthorityPolicy-error",
+      "fail/linkedca",
+      "fail/no-existing-policy",
+      "fail/read.ProtoJSON",
+      "fail/validatePolicy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestPolicyAdminResponder_UpdateProvisionerPolicy",
+    "children": [
+      "fail/auth.UpdateProvisioner-error",
+      "fail/auth.UpdateProvisioner-policy-admin-lockout-error",
+      "fail/linkedca",
+      "fail/no-existing-policy",
+      "fail/read.ProtoJSON",
+      "fail/validatePolicy",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestWebhookAdminResponder_CreateProvisionerWebhook",
+    "children": [
+      "fail/auth.UpdateProvisioner-error",
+      "fail/basic-auth-in-url",
+      "fail/existing-webhook",
+      "fail/http-url",
+      "fail/missing-name",
+      "fail/missing-url",
+      "fail/read.ProtoJSON",
+      "fail/relative-url",
+      "fail/secret-in-request",
+      "fail/unsupported-webhook-kind",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestWebhookAdminResponder_DeleteProvisionerWebhook",
+    "children": [
+      "fail/auth.UpdateProvisioner-error",
+      "ok",
+      "ok/not-found"
+    ]
+  },
+  {
+    "package": "certificates/authority/admin/api",
+    "test": "TestWebhookAdminResponder_UpdateProvisionerWebhook",
+    "children": [
+      "fail/auth.UpdateProvisioner-error",
+      "fail/basic-auth-in-url",
+      "fail/different-secret-in-request",
+      "fail/http-url",
+      "fail/missing-name",
+      "fail/missing-url",
+      "fail/not-found",
+      "fail/read.ProtoJSON",
+      "fail/relative-url",
+      "ok"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestACMEClientGetRenewalInfo",
+    "children": [
+      "inverted_window",
+      "missing_retry",
+      "missing_start",
+      "overflow_retry",
+      "oversize",
+      "valid",
+      "window_after_certificate_validity",
+      "wrong_content_type"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestCAHTTPSRouteSurfaces",
+    "children": [
+      "ACME_provisioner",
+      "database_without_ACME_provisioner",
+      "no_database"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestCAStartsMTCFromConfigurationWithRealServices",
+    "children": [
+      "CLI-rekey",
+      "CLI-renew",
+      "expired_certificate",
+      "malformed_capability",
+      "rekey",
+      "renew",
+      "same_signer_and_cosigner_key",
+      "wrong_CA_ID",
+      "wrong_capacity",
+      "wrong_cosigner_key",
+      "wrong_log_number",
+      "wrong_public_prefix",
+      "wrong_root"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestCAStartsMTCSQLFromConfigurationWithRealServices",
+    "children": [
+      "mysql",
+      "mysql/expired_certificate",
+      "mysql/malformed_capability",
+      "mysql/same_signer_and_cosigner_key",
+      "mysql/wrong_CA_ID",
+      "mysql/wrong_capacity",
+      "mysql/wrong_cosigner_key",
+      "mysql/wrong_log_number",
+      "mysql/wrong_public_prefix",
+      "mysql/wrong_root",
+      "postgresql",
+      "postgresql/expired_certificate",
+      "postgresql/malformed_capability",
+      "postgresql/same_signer_and_cosigner_key",
+      "postgresql/wrong_CA_ID",
+      "postgresql/wrong_capacity",
+      "postgresql/wrong_cosigner_key",
+      "postgresql/wrong_log_number",
+      "postgresql/wrong_public_prefix",
+      "postgresql/wrong_root"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestGenericOrderProfileSignedRequestAndResponse",
+    "children": [
+      "abc-xyz",
+      "default",
+      "different_response",
+      "malformed",
+      "missing_metadata",
+      "mtcshortlived",
+      "not_advertised",
+      "profile1",
+      "tls-server-auth",
+      "too_long"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestMTCMutationContext",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestMTCRevocationCLI",
+    "children": [
+      "deferred",
+      "deferred/expired_certificate",
+      "deferred/malformed_capability",
+      "deferred/same_signer_and_cosigner_key",
+      "deferred/wrong_CA_ID",
+      "deferred/wrong_capacity",
+      "deferred/wrong_cosigner_key",
+      "deferred/wrong_log_number",
+      "deferred/wrong_public_prefix",
+      "deferred/wrong_root",
+      "immediate",
+      "immediate/expired_certificate",
+      "immediate/malformed_capability",
+      "immediate/same_signer_and_cosigner_key",
+      "immediate/wrong_CA_ID",
+      "immediate/wrong_capacity",
+      "immediate/wrong_cosigner_key",
+      "immediate/wrong_log_number",
+      "immediate/wrong_public_prefix",
+      "immediate/wrong_root",
+      "lost-response",
+      "lost-response/expired_certificate",
+      "lost-response/malformed_capability",
+      "lost-response/same_signer_and_cosigner_key",
+      "lost-response/wrong_CA_ID",
+      "lost-response/wrong_capacity",
+      "lost-response/wrong_cosigner_key",
+      "lost-response/wrong_log_number",
+      "lost-response/wrong_public_prefix",
+      "lost-response/wrong_root",
+      "publication-failure",
+      "publication-failure/expired_certificate",
+      "publication-failure/malformed_capability",
+      "publication-failure/same_signer_and_cosigner_key",
+      "publication-failure/wrong_CA_ID",
+      "publication-failure/wrong_capacity",
+      "publication-failure/wrong_cosigner_key",
+      "publication-failure/wrong_log_number",
+      "publication-failure/wrong_public_prefix",
+      "publication-failure/wrong_root"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRAOperations",
+    "children": [
+      "bbolt",
+      "mysql",
+      "postgresql"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRegisterGenericACMEAccountRequiresConsentAndBinding",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRevocationStatusRejectsContradictoryResponse",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestSLHAdminProofRouteInventory",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestStrictACMEChallengeAndFinalizeSemantics",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestStrictGetChallengeRejectsBodyURLMismatch",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestStrictTransportCLI",
+    "children": [
+      "SSH",
+      "SSH/absent",
+      "SSH/administration",
+      "SSH/agent",
+      "SSH/certificate_only",
+      "SSH/mismatched_key",
+      "SSH/wrong_anchor"
+    ]
+  },
+  {
+    "package": "certificates/mtc/transport",
+    "test": "TestC2SPMirrorOverMutualTLS",
+    "children": []
+  },
+  {
+    "package": "certificates/mtc/transport",
+    "test": "TestMTCInternalRPCBoundaries",
+    "children": [
+      "v1",
+      "v1/guard/confirm",
+      "v1/guard/latest",
+      "v1/guard/lookup",
+      "v1/guard/reserve",
+      "v1/mirror/apply",
+      "v1/mirror/latest",
+      "v1/mirror/public/refresh",
+      "v1/mirror/state",
+      "v1/mirror/subtree",
+      "v2",
+      "v2/guard/confirm",
+      "v2/guard/effect",
+      "v2/guard/latest",
+      "v2/guard/lookup",
+      "v2/guard/reserve",
+      "v2/mirror/apply",
+      "v2/mirror/effect",
+      "v2/mirror/latest",
+      "v2/mirror/public/current",
+      "v2/mirror/public/promote",
+      "v2/mirror/public/refresh",
+      "v2/mirror/public/restore",
+      "v2/mirror/state",
+      "v2/mirror/subtree",
+      "v2/mirror/verify-checkpoint"
+    ]
+  },
+  {
+    "package": "certificates/mtc/transport",
+    "test": "TestPrivateTrustUpdateOverMutualTLS",
+    "children": []
+  },
+  {
+    "package": "certificates/mtc/transport",
+    "test": "TestPublicClientPinsPrefixAndRequiresServerTrust",
+    "children": []
+  },
+  {
+    "package": "certificates/scep/api",
+    "test": "TestSCEPRequestFailures",
+    "children": [
+      "ambiguous_message",
+      "ambiguous_operation",
+      "empty_GET",
+      "empty_POST",
+      "invalid_base64",
+      "invalid_body",
+      "invalid_envelope",
+      "missing_operation",
+      "oversize_GET",
+      "oversize_POST",
+      "two_payload_sources",
+      "unknown_operation",
+      "wrong_method_for_capabilities"
+    ]
+  },
+  {
+    "package": "certificates/scep/api",
+    "test": "TestSCEPRequestSizeBoundary",
+    "children": []
+  },
+  {
+    "package": "ci/e2e",
+    "test": "TestClassicCAAndCLI",
+    "children": []
+  },
+  {
+    "package": "ci/e2e",
+    "test": "TestListenerContracts",
+    "children": [
+      "offline-admin-cert",
+      "offline-admin-issuer",
+      "offline-admin-key",
+      "offline-admin-name",
+      "offline-admin-password-file",
+      "offline-admin-provisioner",
+      "offline-admin-subject",
+      "offline-ca-url",
+      "offline-client-cert",
+      "offline-client-key",
+      "offline-client-key-password-file",
+      "offline-context",
+      "offline-password-file",
+      "offline-root"
+    ]
+  }
+]

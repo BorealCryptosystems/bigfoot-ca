@@ -4,7 +4,7 @@
 import json
 import unittest
 
-from qualification import CA, ROOT, SQL, collect, verify
+from qualification import CA, ROOT, SQL, collect, source_tree, verify
 
 
 def stream(package, cases):
@@ -23,14 +23,43 @@ class Outcomes(unittest.TestCase):
     def setUp(self):
         self.inventory = collect(stream("_/tmp/src/ci/e2e", [("TestHTTPBindings", "pass")]), "tree")
         self.cases = []
+        self.plan = []
         for (pkg, test), children in SQL.items():
+            self.plan.append(dict(package=pkg, test=test, children=list(children)))
             self.inventory["sources"].append([test, pkg])
             self.inventory["operations"].append(["binding"] * 7 + [test])
             self.cases.append((test, "pass"))
             self.cases.extend((test + "/" + child, "pass") for child in children)
 
     def result(self, cases, package=ROOT + CA):
-        return verify(self.inventory, [collect(stream(package, cases), "tree")])
+        return verify(self.inventory, [collect(stream(package, cases), "tree")], self.plan)
+
+    def test_missing_non_sql_descendant(self):
+        test = "TestPolicy"
+        self.inventory["sources"].append([test, CA])
+        self.inventory["operations"].append(["binding"] * 7 + [test])
+        self.plan.append(dict(package=CA, test=test, children=["local", "local/negative"]))
+        cases = self.cases + [(test, "pass"), (test + "/local", "pass")]
+        report = self.result(cases)
+        self.assertEqual(report["result"], "FAIL")
+        self.assertIn([CA, test + "/local/negative", "NOT RUN"], report["problems"])
+        self.assertEqual(self.result(cases + [(test + "/local/negative", "pass")])["result"], "PASS")
+        self.plan.pop()
+        with self.assertRaises(ValueError):
+            self.result(cases)
+
+    def test_plan_cannot_drop_sql_or_duplicate_a_target(self):
+        self.plan.append(self.plan[0])
+        with self.assertRaises(ValueError):
+            self.result(self.cases)
+        self.plan.pop()
+        self.plan[0]["children"].pop()
+        with self.assertRaises(ValueError):
+            self.result(self.cases)
+
+    def test_invalid_tree_pin(self):
+        with self.assertRaises(ValueError):
+            source_tree("HEAD")
 
     def test_complete(self):
         self.assertEqual(self.result(self.cases)["result"], "PASS")
@@ -55,18 +84,18 @@ class Outcomes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.result(self.cases * 2)
         with self.assertRaises(ValueError):
-            verify(self.inventory, [collect(stream(ROOT + CA, self.cases), "other")])
+            verify(self.inventory, [collect(stream(ROOT + CA, self.cases), "other")], self.plan)
 
     def test_absent_package_cannot_certify_a_case(self):
         run = collect(stream(ROOT + CA, self.cases), "tree")
         run["states"] = [entry for entry in run["states"] if entry[1]]
         with self.assertRaises(ValueError):
-            verify(self.inventory, [run])
+            verify(self.inventory, [run], self.plan)
 
     def test_loss_of_package_trailer(self):
         lines = list(stream(ROOT + CA, self.cases))
         run = collect(lines[:-1], "tree")
-        self.assertEqual(verify(self.inventory, [run])["result"], "FAIL")
+        self.assertEqual(verify(self.inventory, [run], self.plan)["result"], "FAIL")
         with self.assertRaises(ValueError):
             collect(lines[1:], "tree")
 

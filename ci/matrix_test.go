@@ -294,3 +294,17 @@ func TestSuiteOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestSuiteFailureKeepsOnlyLocationAndElapsed(t *testing.T) {
+	const events = `{"Action":"start","Package":"ca"}
+{"Action":"run","Package":"ca","Test":"TestIssuer"}
+{"Action":"output","Package":"ca","Test":"TestIssuer","Output":"    issuer_test.go:57: sensitive input"}
+{"Action":"fail","Package":"ca","Test":"TestIssuer","Elapsed":1.25}
+{"Action":"fail","Package":"ca"}
+`
+	log, _, err := suiteOutcomes([]byte(events))
+	if err == nil || !strings.Contains(string(log), "issuer_test.go:57") ||
+		!strings.Contains(string(log), "1.250s") || strings.Contains(string(log), "sensitive") {
+		t.Fatal("failure evidence lost its location or exposed test output")
+	}
+}
