@@ -218,6 +218,28 @@ func TestStrictTransportCLI(t *testing.T) {
 			t.Fatal("accepted disjoint key exchange")
 		}
 	}
+	// A standalone ACME server validates HTTP-01 on the standard port.
+	// Exercise it only on an explicitly isolated loopback network.
+	if os.Getenv("BIGFOOT_LOOPBACK_HTTP01") == "1" {
+		for i, endpoint := range []string{directory, "https://" + acme + "/2.0/acme/acme/directory"} {
+			prefix := []string{"first", "second"}[i]
+			accountPass := file(prefix + ".account-pass")
+			subjectPass := file(prefix + ".subject-pass")
+			check(os.WriteFile(accountPass, []byte(rand.Text()), 0600))
+			check(os.WriteFile(subjectPass, []byte(rand.Text()), 0600))
+			leaf, key, account := file(prefix+".pem"), file(prefix+".key"), file(prefix+".jwe")
+			common := []string{"--acme=" + endpoint, "--root=" + root, "--ca-root=" + root, "--acme-account-file=" + account, "--acme-account-password-file=" + accountPass, "--kty=OKP", "--password-file=" + subjectPass}
+			args := slices.Concat([]string{"ca", "certificate", "--standalone", "--http-listen=127.0.0.1:80"}, common, service, []string{"127.0.0.1", leaf, key})
+			run(true, args...)
+			reference := leaf + ".order"
+			recovery := slices.Concat([]string{"ca", "acme", "order", "retrieve", "--order-file=" + reference}, common, service, []string{"127.0.0.1", leaf + ".copy", key})
+			run(true, recovery...)
+			if !read(prefix + ".pem")[0].Equal(read(prefix + ".pem.copy")[0]) {
+				t.Fatal("recovered another leaf")
+			}
+			run(true, slices.Concat([]string{"ca", "acme", "order", "show", "--acme=" + endpoint, "--root=" + root, "--acme-account-file=" + account, "--acme-account-password-file=" + accountPass, "--order-file=" + reference}, service)...)
+		}
+	}
 	issue("holder.local", "holder", service)
 	old := read("holder.crt")[0]
 	run(true, "certificate", "create", "peer.local", file("peer.csr"), file("peer.key"), "--csr", "--password-file="+pw)

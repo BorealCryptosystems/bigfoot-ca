@@ -20,7 +20,7 @@ func OpenManagedACMEAccountContext(ctx context.Context, directory, account strin
 	if err != nil {
 		return nil, nil, err
 	}
-	base := strings.TrimSuffix(directory, "/directory")
+	base := managedResourceBase(directory)
 	if client.dir.NewNonce != base+"/new-nonce" || (client.dir.KeyChange != "" && client.dir.KeyChange != base+"/key-change") {
 		return nil, nil, errors.New("directory resources differ from the selected provisioner")
 	}
@@ -95,7 +95,7 @@ func NewRenewalInfoClientContext(ctx context.Context, directory string, opts ...
 	if err != nil {
 		return nil, err
 	}
-	if client.dir.RenewalInfo != strings.TrimSuffix(directory, "/directory")+"/renewal-info" {
+	if client.dir.RenewalInfo != managedResourceBase(directory)+"/renewal-info" {
 		return nil, errors.New("ACME renewal information is unavailable")
 	}
 	client.strictResources = true

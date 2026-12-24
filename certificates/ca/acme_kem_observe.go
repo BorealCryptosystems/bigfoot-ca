@@ -22,6 +22,27 @@ import (
 // KEMOrderReader exposes only authenticated reads on one Bigfoot provisioner.
 type KEMOrderReader struct{ client *ACMEClient }
 
+// Bigfoot mounts the directory under both prefixes. Its canonical linker
+// issues account, order and nonce URLs under /acme, even for discovery via
+// /2.0/acme. Only normalize that exact directory shape. The requested URL,
+// stored credential binding and protected JWS URL remain byte-for-byte exact.
+func managedResourceBase(directory string) string {
+	base := strings.TrimSuffix(directory, "/directory")
+	parsed, err := url.Parse(directory)
+	if err != nil || strings.ContainsAny(directory, "%?#") || parsed.User != nil || path.Clean(parsed.Path) != parsed.Path {
+		return base
+	}
+	provisioner, ok := strings.CutPrefix(parsed.Path, "/2.0/acme/")
+	if !ok {
+		return base
+	}
+	name, ok := strings.CutSuffix(provisioner, "/directory")
+	if !ok || name == "" || strings.Contains(name, "/") {
+		return base
+	}
+	return strings.TrimSuffix(directory, parsed.Path) + "/acme/" + name
+}
+
 func validKEMResource(directory, raw, kind string) bool {
 	if !validACMEResourceSyntax(directory) || !validACMEResourceSyntax(raw) ||
 		validateACMEResourceURL(directory, raw) != nil || strings.ContainsAny(directory+raw, "%?#") {
@@ -31,7 +52,7 @@ func validKEMResource(directory, raw, kind string) bool {
 	if err != nil || path.Clean(d.Path) != d.Path || !strings.HasSuffix(d.Path, "/directory") {
 		return false
 	}
-	prefix := strings.TrimSuffix(directory, "/directory") + "/" + kind + "/"
+	prefix := managedResourceBase(directory) + "/" + kind + "/"
 	id, ok := strings.CutPrefix(raw, prefix)
 	if !ok || len(id) == 0 || len(id) > 256 {
 		return false
@@ -74,7 +95,7 @@ func NewKEMOrderReader(ctx context.Context, directory, account string, key *jose
 	if err != nil {
 		return nil, orderReadError(ctx, "ACME directory unavailable")
 	}
-	if client.dir.NewNonce != strings.TrimSuffix(directory, "/directory")+"/new-nonce" {
+	if client.dir.NewNonce != managedResourceBase(directory)+"/new-nonce" {
 		return nil, errors.New("unexpected ACME nonce resource")
 	}
 	client.kid = account
