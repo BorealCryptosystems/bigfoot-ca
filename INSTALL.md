@@ -1,6 +1,6 @@
 # Install and operate Bigfoot CA on Linux
 
-This guide describes the Bigfoot CA 0.4.0 release for Linux amd64. Before using a published artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
+This guide describes the Linux amd64 package layout for Bigfoot CA 0.4.0. The example filenames do not indicate release or qualification status. Before using a published artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
 
 ## Platforms, artifacts and dependencies
 
@@ -11,6 +11,12 @@ The DEB requires `libpcsclite1` and `libssl3` (3.0 or later). The RPM requires `
 Packages install executables under `/usr/bin` and notices under `/usr/share/doc`. The server package creates the non-login `bigfoot` user and group, private directories under `/etc/bigfoot-ca`, durable `/var/lib/bigfoot-ca/db`, a link from `/etc/bigfoot-ca/db` on a fresh installation, and a vendor `bigfoot-ca.service` unit. It ships a secret-free `ca.json.example` as a protected conffile at `/etc/bigfoot-ca/config/ca.json.example` and a documentation copy under `/usr/share/doc/bigfoot-ca/examples`, but does **not** generate an active CA configuration, password, key, or database content. The unit is disabled and inactive until the operator initializes the CA and explicitly starts it. The CLI renewal units in [`cli/systemd`](cli/systemd/README.md) remain optional operator-managed files. Installation runs no offline repair.
 
 ## Storage and client compatibility
+
+For a new service, review the [mTLS bootstrap and credential separation procedure](docs/service-identities.md).
+Create and test the first transport identity while enrollment is available on a protected listener.
+The service checks the exact issued certificate and its revocation status.
+A trusted chain alone cannot substitute for an issuance record.
+Keep a separately authorized recovery identity and test access before changing the listener.
 
 Bigfoot CA 0.4.0 requires a fresh authority store and matching clients.
 There is no in-place migration from 0.3.x. Keep any earlier authority,

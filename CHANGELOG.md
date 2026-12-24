@@ -2,7 +2,13 @@
 
 This is the changelog for the Bigfoot CA repository as a product. The historical [`certificates/CHANGELOG.md`](certificates/CHANGELOG.md) and [`cli/CHANGELOG.md`](cli/CHANGELOG.md) are retained as upstream Smallstep histories and are not Bigfoot CA release notes. License and contributor attributions remain in their original files and in the package notices.
 
-## 0.4.0 — independent issuer and subject profiles
+## 0.4.0 — independent issuer and subject profiles (under qualification)
+
+- Set [per-provisioner policies](docs/signature-subjects.md) and validate local settings with `bigfoot-ca config check`. Select root and intermediate profiles independently on the supported standalone paths.
+- Use [distinct TLS service credentials](docs/service-identities.md) for discovery, issuance, administration and ACME. A supplied renewal proof now selects its holder independently of the transport credential. A malformed proof fails closed.
+- Request one or more leaf usages with `--expected-eku`. Manage existing ACME accounts and orders, choose identity challenges and recover signed or KEM orders from protected references.
+- Inspect [revocation and CRL publication](docs/issuer-retirement.md) separately. Use offline PoP inspection for interrupted orders. The SDK no longer invokes retry callbacks for certificate or administrative mutations.
+- Review the [administrative API changes](docs/HTTP_API_MIGRATION.md#administrative-credentials-and-mutations) and [retired issuer restrictions](docs/issuer-retirement.md) before switching services.
 
 - Start a fresh authority with matching clients. The [new storage baseline](INSTALL.md#storage-and-client-compatibility) requires explicit initialization. There is no migration of 0.3.x stores or pending KEM orders.
 - Select one signing CA and authorize subject profiles per provisioner. The [composite CA](docs/composite-signing-ca.md) supports 18 RFC 10073 profiles with both signatures required. Provider support varies. Linux amd64 packages use OpenSSL 3 for Brainpool.

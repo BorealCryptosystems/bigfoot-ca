@@ -15,11 +15,11 @@ Bigfoot subtree.
 
 ## Project status and maturity
 
-Bigfoot CA 0.4.0 is released for Linux amd64. This version establishes a new storage and client compatibility baseline. Start with a [fresh authority](INSTALL.md#storage-and-client-compatibility).
+This tree targets Bigfoot CA 0.4.0 on Linux amd64. The changes here are under qualification. Check the signed release record before deploying a build. This version establishes a new storage and client compatibility baseline. Start with a [fresh authority](INSTALL.md#storage-and-client-compatibility).
 
 Maturity is assessed individually for each capability. Published standards, emerging specifications and project-specific protocol extensions are explicitly distinguished. A published standard does not, by itself, establish the production readiness of its implementation. Similarly, inherited functionality remains subject to regression testing in Bigfoot CA.
 
-Features based on Internet-Drafts or otherwise identified as experimental are intended for evaluation, interoperability testing and non-production use. Their specification revisions, known deviations, operational restrictions and qualification status are documented. This release makes no blanket claim of production readiness or independent security certification.
+Features based on Internet-Drafts or otherwise identified as experimental are intended for evaluation, interoperability testing and non-production use. Their specification revisions, known deviations, operational restrictions and qualification status are documented. This project makes no blanket claim of production readiness or independent security certification.
 
 The [capability matrix](CAPABILITIES.md) is the authoritative reference for the capabilities actually available in each build, including supported operations, protocols, key providers, qualification status and reasons for refusal.
 
@@ -107,6 +107,16 @@ bigfoot crypto jwk create mldsa.pub.json mldsa.json --alg ML-DSA-44
 The composite and SLH-DSA proofs serve specific CA operations and do not constitute general-purpose JOSE support for those algorithms. Composite JOSE ACME accounts and ACME revocation authenticated with a composite certificate's subject key are not advertised. ML-DSA JWS/JWT support does not imply COSE support or post-quantum JWE encryption. ML-DSA is a signature algorithm, not a JWE encryption key.
 
 ## Certificate lifecycle and protocols
+
+Use the [service identity guide](docs/service-identities.md) to bootstrap mTLS,
+separate transport credentials from issuance credentials, select certificate
+usages and recover an existing ACME order. The [configuration guide](docs/signature-subjects.md)
+includes [classical](docs/examples/classic-policy.json) and
+[mixed](docs/examples/mixed-policy.json) policies. Inspect the local configuration
+with `bigfoot-ca config check --json ca.json` before activation.
+For an interrupted operation, consult the [local PoP diagnostic](docs/local-authority-store.md#inspect-offline-acme-proof-of-possession-state),
+[revocation and CRL procedure](docs/issuer-retirement.md) or [RA receipts](docs/RA_OPERATIONS.md)
+for the relevant authority and issuer.
 
 ### X.509 and command-line workflows
 
@@ -229,7 +239,7 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 ## Installation and building
 
-The 0.4.0 distribution comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
+The 0.4.0 build comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
 The package target is Linux amd64. The release-specific qualification
 record and signed manifest identify which artifacts have been admitted.

@@ -105,6 +105,13 @@ is ready and returns 503 from the gate during reload. On the ACME listener,
 `/livez` also requires the configured
 public ACME `Host`; a request for another authority receives HTTP 421.
 
+For the CLI, select `--client-cert` and `--client-key` as a pair. Add
+`--client-key-password-file` for an encrypted key. The [service identity guide](../docs/service-identities.md)
+covers context defaults, origin checks, enrollment before enforcing mTLS,
+account recovery and the distinction between token renewal and peer authentication.
+A supplied renewal authorization is always checked, including when a separate
+client certificate has been presented. Invalid proofs cannot select a fallback identity.
+
 The bundled Docker image runs `bigfoot ca health` as its health check.
 When strict client authentication is enabled, mount an already issued
 client certificate and private key, then set `BIGFOOT_HEALTH_CLIENT_CERT`
