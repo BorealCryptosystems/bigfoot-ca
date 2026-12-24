@@ -95,6 +95,21 @@ func checkAdminPolicyConflicts(t *testing.T, client *AdminClient, cli, home stri
 		}
 	}
 	run(false, "update", "--disable-renewal=true", name)
+	run(false, "update", "--reset-disable-renewal", name)
+	if !proto.Equal(current, read(name)) {
+		t.Fatal("conflicting reset changed the renewal override or revision")
+	}
+	const resetName = "reset-override"
+	run(true, "add", "--type=ACME", "--disable-renewal=true", "--force-cn", resetName)
+	run(false, "update", "--reset-disable-renewal", "--disable-renewal=false", resetName)
+	if !read(resetName).GetClaims().GetDisableRenewal() {
+		t.Fatal("ambiguous reset changed the stored override")
+	}
+	run(true, "update", "--disable-renewal=false", resetName)
+	if value := read(resetName).GetClaims(); value == nil || value.DisableRenewal == nil || *value.DisableRenewal {
+		t.Fatal("expected explicit false before reset")
+	}
+	run(true, "update", "--reset-disable-renewal", resetName)
 	receipt := proto.Clone(current).(*linkedca.Provisioner)
 	if err := admin.SetProfileReceipt(receipt, admin.ProfileRevision(current)+"-next"); err != nil {
 		t.Fatal(err)
@@ -110,6 +125,10 @@ func checkAdminPolicyConflicts(t *testing.T, client *AdminClient, cli, home stri
 		t.Helper()
 		if !proto.Equal(current, read(name)) || !proto.Equal(persisted, read(acme)) {
 			t.Fatal("rejected write changed persisted profile")
+		}
+		reset := read(resetName)
+		if (reset.Claims != nil && reset.Claims.DisableRenewal != nil) || !reset.GetDetails().GetACME().GetForceCn() {
+			t.Fatal("reset did not preserve inheritance and unrelated settings")
 		}
 		var listing []struct {
 			Name           string

@@ -60,7 +60,29 @@ func TestProfileFileLifecycle(t *testing.T) {
 	if err := stale.UpdateProvisioner("proof", p); err == nil {
 		t.Fatal("stale writer accepted")
 	}
+	run(true, "update", "--disable-renewal=true", "proof")
+	run(false, "update", "--disable-renewal=false", "--reset-disable-renewal", "proof")
+	run(false, "update", "--reset-disable-renewal=false", "proof")
 	run(true, "update", "--force-cn", "proof")
+	checkOverride := func(want *bool) {
+		t.Helper()
+		got, err := load().GetProvisioner(selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value *bool
+		if got.Claims != nil {
+			value = got.Claims.DisableRenewal
+		}
+		if (value == nil) != (want == nil) || (want != nil && *want != *value) {
+			t.Fatal("unexpected renewal override after reopening local configuration")
+		}
+	}
+	checkOverride(new(true))
+	run(true, "update", "--disable-renewal=false", "proof")
+	checkOverride(new(false))
+	run(true, "update", "--reset-disable-renewal", "proof")
+	checkOverride(nil)
 	p, err = load().GetProvisioner(selected)
 	if err != nil || !p.GetDetails().GetACME().GetForceCn() || p.GetDetails().GetACME().GetKemPolicy().GetAllowedProfiles()[0] != "ML-KEM-1024" {
 		t.Fatalf("updated policy lost: %v", err)

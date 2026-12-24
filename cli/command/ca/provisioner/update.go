@@ -203,6 +203,10 @@ SCEP
 			sshHostMaxDurFlag,
 			sshHostDefaultDurFlag,
 			disableRenewalFlag,
+			cli.BoolFlag{
+				Name:  "reset-disable-renewal",
+				Usage: "Remove the local renewal override and inherit the authority setting.",
+			},
 			allowRenewalAfterExpiryFlag,
 			disableSmallstepExtensionsFlag,
 			//enableX509Flag,
@@ -323,6 +327,15 @@ bigfoot ca provisioner update my_scep_provisioner --force-cn
 func updateAction(ctx *cli.Context) (err error) {
 	if err := errs.NumberOfArguments(ctx, 1); err != nil {
 		return err
+	}
+
+	if ctx.IsSet("reset-disable-renewal") {
+		if !ctx.Bool("reset-disable-renewal") {
+			return errors.New("--reset-disable-renewal requires true")
+		}
+		if ctx.IsSet("disable-renewal") {
+			return errs.IncompatibleFlagWithFlag(ctx, "reset-disable-renewal", "disable-renewal")
+		}
 	}
 
 	args := ctx.Args()
@@ -454,7 +467,9 @@ func updateClaims(ctx *cli.Context, p *linkedca.Provisioner) {
 	if p.Claims == nil {
 		p.Claims = &linkedca.Claims{}
 	}
-	if ctx.IsSet("disable-renewal") {
+	if ctx.Bool("reset-disable-renewal") {
+		p.Claims.DisableRenewal = nil
+	} else if ctx.IsSet("disable-renewal") {
 		p.Claims.DisableRenewal = new(ctx.Bool("disable-renewal"))
 	}
 	if ctx.IsSet("allow-renewal-after-expiry") {
