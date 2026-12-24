@@ -57,6 +57,12 @@ class Outcomes(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(self.inventory, [collect(stream(ROOT + CA, self.cases), "other")])
 
+    def test_absent_package_cannot_certify_a_case(self):
+        run = collect(stream(ROOT + CA, self.cases), "tree")
+        run["states"] = [entry for entry in run["states"] if entry[1]]
+        with self.assertRaises(ValueError):
+            verify(self.inventory, [run])
+
     def test_loss_of_package_trailer(self):
         lines = list(stream(ROOT + CA, self.cases))
         run = collect(lines[:-1], "tree")

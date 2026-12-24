@@ -376,7 +376,7 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 			// These three matrices run in checked partitions below.
 			args = append(args, "-skip", engineTests)
 		} else if suite.module == "cli" {
-			args = append(args, "-skip", "^Test(ExpectedEKUACME|ACMEKEMSimpleIssuerBinary|ACMEKEMCompositeIssuerBinary)$")
+			args = append(args, "-skip", "^Test(ExpectedEKUACME|ACMEKEMSimpleIssuerBinary|ACMEKEMCompositeIssuerBinary|SoftKMSCompositeLifecycleCLI)$")
 		}
 		args = append(args, suite.packages...)
 		if _, err := run(r, out, fmt.Sprintf("openssl-%s-%d", suite.module, i), filepath.Join(root, suite.module), env, "go", withModfile(mods[suite.module], args...)...); err != nil {
@@ -765,13 +765,13 @@ func issuanceSelections() []issuanceSelection {
 			expected: expected,
 		})
 	}
-	add := func(pkg, path string, leaves []string) {
+	add := func(module, pkg, path string, leaves []string) {
 		var expected []string
 		for _, leaf := range leaves {
 			expected = append(expected, path+"/"+leaf)
 		}
 		selections = append(selections, issuanceSelection{
-			module: "cli", pkg: pkg, name: strings.ReplaceAll(path, "/", "-"),
+			module: module, pkg: pkg, name: strings.ReplaceAll(path, "/", "-"),
 			pattern:  "^" + strings.ReplaceAll(regexp.QuoteMeta(path), "/", "$/^") + "$",
 			expected: expected,
 		})
@@ -780,15 +780,17 @@ func issuanceSelections() []issuanceSelection {
 	checks := append(signed, "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024")
 	for _, issuer := range []string{"Composite", "RSA-3072", "ECDSA-P256", "Ed25519", "ML-DSA-44", "SLH-DSA-SHA2-128f"} {
 		for _, usage := range []string{"client", "server", "both"} {
-			add("./command/ca", "TestExpectedEKUACME/"+issuer+"/"+usage, checks)
+			add("cli", "./command/ca", "TestExpectedEKUACME/"+issuer+"/"+usage, checks)
 		}
 	}
 	for _, issuer := range simple {
-		add("./utils/cautils", "TestACMEKEMSimpleIssuerBinary/"+issuer, kemSubjects)
+		add("cli", "./utils/cautils", "TestACMEKEMSimpleIssuerBinary/"+issuer, kemSubjects)
 	}
 	for _, issuer := range compositeIssuers {
-		add("./utils/cautils", "TestACMEKEMCompositeIssuerBinary/"+issuer, kemSubjects)
+		add("cli", "./utils/cautils", "TestACMEKEMCompositeIssuerBinary/"+issuer, kemSubjects)
 	}
+	add("crypto", "./composite", "TestKMSSoftKMSRoundTripAllProfiles", compositeIssuers)
+	add("cli", "./command/ca", "TestSoftKMSCompositeLifecycleCLI", compositeIssuers)
 	return selections
 }
 
