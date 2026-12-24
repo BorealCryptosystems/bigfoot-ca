@@ -6,6 +6,11 @@ Run them in a private directory with `umask 077`. Use distinct protected passwor
 files for the issuer, provisioner, transport, subject and account. Paths below
 are examples. Keep order references and JSON responses in that directory.
 Exclude credentials, order URLs and account identifiers from telemetry and shell tracing.
+The built-in access logger records ACME paths as `/acme/[redacted]`. It omits
+request identifiers, client headers, response fields and error details for
+these events. Optional application monitoring reports aggregate ACME timing
+and HTTP status without passing request or response objects to the agent.
+Apply equivalent controls to any reverse proxy and downstream log collector.
 
 ## Bootstrap before requiring mTLS
 

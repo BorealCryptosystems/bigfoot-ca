@@ -280,7 +280,7 @@ func (s *MTCCompletionService) reconcileInvalid(ctx context.Context,
 		return fmt.Errorf("submitted invalid MTC order requires reconciliation: %w",
 			ErrMTCOrderState)
 	}
-	log.Printf("MTC ACME order %s is invalid; journal entry, if any, remains auditable", order.ID)
+	log.Print("MTC ACME order is invalid. Any journal entry remains auditable.")
 	return s.forgetReconciled(ctx, ref)
 }
 

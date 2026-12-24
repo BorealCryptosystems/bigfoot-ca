@@ -66,12 +66,30 @@ func (m *Monitoring) Middleware(next http.Handler) http.Handler {
 func newRelicMiddleware(app *newrelic.Application) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// ACME transactions retain aggregate status and duration only. Do
+			// not give the agent resource URLs, headers or raw error objects.
+			if logging.PrivateACMERequest(r) {
+				txn := app.StartTransaction("ACME")
+				defer txn.End()
+				rw := logging.NewResponseLogger(w)
+				next.ServeHTTP(rw, r)
+				txn.AddAttribute("httpResponseCode", strconv.Itoa(rw.StatusCode()))
+				if rw.StatusCode() >= http.StatusBadRequest {
+					txn.NoticeError(fmt.Errorf("ACME request failed with status code %d", rw.StatusCode()))
+				}
+				return
+			}
 			// Start transaction
 			txn := app.StartTransaction(transactionName(r))
 			defer txn.End()
 
 			w = txn.SetWebResponse(w)
-			txn.SetWebRequestHTTP(r)
+			request := r
+			if logging.PrivateReferer(r) {
+				request = r.Clone(r.Context())
+				request.Header.Del("Referer")
+			}
+			txn.SetWebRequestHTTP(request)
 
 			// Wrap request writer if necessary
 			rw := logging.NewResponseLogger(w)

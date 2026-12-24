@@ -99,10 +99,12 @@ func TestStrictTransportCLI(t *testing.T) {
 		check(err)
 		return res.StatusCode, res.TLS, b
 	}
+	var serverLog bytes.Buffer
 	start := func() func() {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
 		cmd := exec.CommandContext(ctx, server, cfgFile, "--password-file="+pw)
+		cmd.Stdout, cmd.Stderr = &serverLog, &serverLog
 		err := cmd.Start()
 		if err != nil {
 			cancel()
@@ -221,6 +223,7 @@ func TestStrictTransportCLI(t *testing.T) {
 	}
 	// A standalone ACME server validates HTTP-01 on the standard port.
 	// Exercise it only on an explicitly isolated loopback network.
+	var privateOrders [][]byte
 	if os.Getenv("BIGFOOT_LOOPBACK_HTTP01") == "1" {
 		for i, endpoint := range []string{directory, "https://" + acme + "/2.0/acme/acme/directory"} {
 			prefix := []string{"first", "second"}[i]
@@ -233,6 +236,9 @@ func TestStrictTransportCLI(t *testing.T) {
 			args := slices.Concat([]string{"ca", "certificate", "--standalone", "--http-listen=127.0.0.1:80"}, common, service, []string{"127.0.0.1", leaf, key})
 			run(true, args...)
 			reference := leaf + ".order"
+			orderURL, err := os.ReadFile(reference)
+			check(err)
+			privateOrders = append(privateOrders, bytes.TrimSpace(orderURL))
 			recovery := slices.Concat([]string{"ca", "acme", "order", "retrieve", "--order-file=" + reference}, common, service, []string{"127.0.0.1", leaf + ".copy", key})
 			run(true, recovery...)
 			collision := slices.Clone(recovery)
@@ -321,6 +327,16 @@ func TestStrictTransportCLI(t *testing.T) {
 	}
 	exchangeIssuedIdentities(t, pool, replacement, peerPair, "peer.local", crl)
 	stop()
+	if len(privateOrders) > 0 {
+		for _, order := range privateOrders {
+			if len(order) == 0 || bytes.Contains(serverLog.Bytes(), order) {
+				t.Fatal("ACME order reference disclosed by CA logger")
+			}
+		}
+		if !bytes.Contains(serverLog.Bytes(), []byte("/acme/[redacted]")) {
+			t.Fatal("missing redacted ACME access events")
+		}
+	}
 }
 
 // Both endpoints authenticate a complete chain issued by the actual service.
