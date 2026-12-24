@@ -181,7 +181,7 @@ func runSLHDaemon(ctx context.Context, next time.Duration,
 		}
 		following, err := operation()
 		if err != nil {
-			if errors.Is(err, errSLHRekeyRecovery) {
+			if errors.Is(err, errSLHRekeyRecovery) || errors.Is(err, errCompositeRenewalStopped) {
 				return err
 			}
 			errLog.Println(err)

@@ -432,7 +432,7 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 		return err
 	}
 	if isDaemon && (mlDSAKeyType != "" || utils.MixedMLDSA(leaf) || ctx.String("ca-root") != "") {
-		return errors.New("native ML-DSA and pinned rekey require single-run mode")
+		return errors.New("native ML-DSA and pinned rekey cannot atomically replace both files in daemon mode, use single-run mode and verify the new pair")
 	}
 	if err := validateRekeyMLDSAExistingSigner(leaf, cert.PrivateKey); err != nil {
 		return err

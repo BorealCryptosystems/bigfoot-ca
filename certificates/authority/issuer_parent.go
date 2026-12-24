@@ -21,6 +21,22 @@ func (a *Authority) HasCompositeParent() bool {
 	return a != nil && a.compositeParent
 }
 
+// RequiresSeparateServiceTLS reports whether the issuing chain needs an
+// independent HTTPS identity. Native crypto/x509 cannot verify an issuer
+// signed by a composite or SLH-DSA authority, even if its own key is native.
+func (a *Authority) RequiresSeparateServiceTLS() bool {
+	return a != nil && (a.HasCompositeParent() || hasNonNativeSignature(a.intermediateX509Certs))
+}
+
+func hasNonNativeSignature(chain []*x509.Certificate) bool {
+	for _, cert := range chain {
+		if cert != nil && cert.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
+			return true
+		}
+	}
+	return false
+}
+
 func hasCompositeSignature(chain []*x509.Certificate) bool {
 	for _, cert := range chain {
 		if cert != nil && composite.HasRFC10073CertificateSignature(cert.Raw) {
@@ -38,7 +54,7 @@ func validateConfiguredParentSignatures(chain []*x509.Certificate, roots []strin
 		return errors.New("invalid signing certificate chain")
 	}
 	crossProfile := capability.IsMLDSA(profile) && chain[0].SignatureAlgorithm.String() != profile
-	if !hasCompositeSignature(chain) && !crossProfile && !capability.IsMLDSA(chain[0].SignatureAlgorithm.String()) {
+	if !hasNonNativeSignature(chain) && !hasCompositeSignature(chain) && !crossProfile && !capability.IsMLDSA(chain[0].SignatureAlgorithm.String()) {
 		return nil
 	}
 	members := make([]casapi.X509Certificate, 0, len(chain))

@@ -1313,7 +1313,7 @@ func (ca *CA) Reload() (reloadErr error) {
 // same self-renewing certificate.
 func (ca *CA) getTLSConfig(auth *authority.Authority) (*tls.Config, *tls.Config, error) {
 	var serviceRoot *x509.Certificate
-	if ca.config.AuthorityConfig != nil && (capability.IsComposite(ca.config.AuthorityConfig.X509Profile) || auth.HasCompositeParent()) {
+	if ca.config.AuthorityConfig != nil && (capability.IsComposite(ca.config.AuthorityConfig.X509Profile) || auth.RequiresSeparateServiceTLS()) {
 		if ca.config.ServiceTLS == nil {
 			return nil, nil, errors.New("separate service TLS identity is absent")
 		}

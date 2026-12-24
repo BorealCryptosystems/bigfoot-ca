@@ -133,7 +133,18 @@ rekey and revocation use the local authority and its configured provisioner.
 Supply the provisioner and password flags required by that configuration.
 
 These holder operations require a local encrypted key file. They do not
-enable composite mTLS, daemon renewal or daemon rekey. The CA's independent
+enable composite mTLS. Use `ca renew --daemon --password-file=...` with
+the certificate and key paths to renew a composite subject in place.
+Choose either `--renew-period` or `--expires-in`, shorter than the leaf
+validity, or keep the default schedule. The CLI locks the output, checks
+that the original chain has not changed, replaces the certificate with a
+verified, synced file in the same directory and runs the requested reload.
+The replacement belongs to the CLI user with owner-only access on Unix.
+Check service access before enabling automatic renewal. The loop stops on
+an uncertain renewal, installation or reload. Inspect the installed chain
+and CA records before retrying. Automated composite rekey is refused before
+signing because a key and certificate cannot be replaced as one file.
+The CA's independent
 [issuer key configuration](../../docs/composite-signing-ca.md#create-a-software-ca)
 also describes the supported single-instance PKCS #11 option.
 

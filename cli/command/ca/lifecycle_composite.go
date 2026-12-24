@@ -335,11 +335,23 @@ func compositeRenew(ctx *cli.Context, certPath, keyPath string) error {
 	if err != nil {
 		return err
 	}
-	if ctx.Bool("daemon") || ctx.String("kms") != "" ||
-		ctx.IsSet("expires-in") || ctx.IsSet("renew-period") ||
-		ctx.IsSet("exec") || ctx.IsSet("pid") || ctx.IsSet("pid-file") {
-		return errors.New("composite renewal requires one local-key operation without daemon or KMS options")
+	if ctx.String("kms") != "" {
+		return errors.New("composite renewal requires an encrypted local subject key")
 	}
+	after, err := slhAfterLifecycle(ctx, maxBytes)
+	if err != nil {
+		return err
+	}
+	if ctx.Bool("daemon") {
+		return compositeRenewDaemon(ctx, certPath, keyPath, maxBytes, after)
+	}
+	if ctx.IsSet("renew-period") {
+		return errors.New("--renew-period requires --daemon")
+	}
+	return compositeRenewOnce(ctx, certPath, keyPath, maxBytes, after)
+}
+
+func compositeRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64, after func() error) error {
 	output := ctx.String("out")
 	if output == "" {
 		output = certPath
@@ -379,6 +391,23 @@ func compositeRenew(ctx *cli.Context, certPath, keyPath string) error {
 	if err != nil {
 		return err
 	}
+	within, err := slhLifecycleWithinWindow(ctx, metadata.NotBefore, metadata.NotAfter, "renewed")
+	if err != nil || !within {
+		return err
+	}
+	if sameCompositePath(certPath, output) {
+		if output != certPath {
+			return errors.New("composite renewal cannot replace a certificate alias")
+		}
+		if !ctx.Bool("force") && !ctx.Bool("daemon") {
+			confirmed, err := ui.PromptYesNo("Would you like to overwrite " + certPath)
+			if err != nil || !confirmed {
+				return errors.New("renewal canceled before signing")
+			}
+		}
+	} else if err := newSignatureOutput(output); err != nil {
+		return err
+	}
 	var audience string
 	var offline *cautils.OfflineCA
 	var caURL string
@@ -415,11 +444,11 @@ func compositeRenew(ctx *cli.Context, certPath, keyPath string) error {
 	if err := validateCompositeLifecycleIdentity(metadata, response.CertChainPEM[0].Raw, utils.CompositeDERLimits(maxBytes)); err != nil {
 		return err
 	}
-	if err := compositeOutput(ctx, certPath, output, response.CertChainPEM); err != nil {
+	if err := installCompositeRenewal(certPath, output, chain, compositeBundle(response.CertChainPEM), maxBytes); err != nil {
 		return err
 	}
 	ui.Printf("Your certificate has been saved in %s.\n", output)
-	return nil
+	return after()
 }
 
 func compositeAPIChain(chain [][]byte) []api.Certificate {

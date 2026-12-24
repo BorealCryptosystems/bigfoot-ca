@@ -1146,7 +1146,7 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 	if a.config.AuthorityConfig != nil {
 		profile = a.config.AuthorityConfig.X509Profile
 	}
-	if capability.IsComposite(profile) || capability.IsSLH(profile) || a.HasCompositeParent() {
+	if capability.IsComposite(profile) || capability.IsSLH(profile) || a.RequiresSeparateServiceTLS() {
 		identity, err := loadServiceTLSCertificate(a.config.ServiceTLS, a.password)
 		if err != nil {
 			return fatal(err)

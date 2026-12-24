@@ -30,7 +30,10 @@ func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
 		return err
 	}
 	limits := utils.CompositeDERLimits(maxBytes)
-	if ctx.Bool("daemon") || ctx.String("kms") != "" ||
+	if ctx.Bool("daemon") {
+		return errors.New("composite rekey requires two new output paths and operator activation of the verified pair, daemon replacement is unsafe")
+	}
+	if ctx.String("kms") != "" ||
 		ctx.String("private-key") != "" || ctx.IsSet("expires-in") ||
 		ctx.IsSet("rekey-period") || ctx.IsSet("exec") ||
 		ctx.IsSet("pid") || ctx.IsSet("pid-file") ||

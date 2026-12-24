@@ -32,15 +32,21 @@ bigfoot ca init --deployment-type standalone --name "Example CA" \
 ```
 
 The profile becomes `authority.x509Profile` in `config/ca.json` and selects
-the intermediate's key. A newly generated root uses the same profile unless you select a different
-RFC 10073 profile with `--root-x509-profile`. For example, add
-`--root-x509-profile id-MLDSA65-ECDSA-P256-SHA512` to the command
-above. The two profiles must work with the same provider. This option
-cannot accompany a root import.
-To use an existing composite root, pass `--root`, `--key` and
-`--key-password-file` to `ca init`. The imported self-signed root can use
-another composite profile. Its public key must match the complete encrypted
-key. Provide the original protected files in place. Keep the root signing
+the intermediate's key. A newly generated root defaults to this profile.
+For a standalone software CA, select `--root-x509-profile` independently.
+For example, add `--root-x509-profile classic` above for a classical root,
+or use `--root-x509-profile id-MLDSA44-Ed25519-SHA512 --x509-profile ML-DSA-65`
+for a composite root and ML-DSA intermediate. Each role can use a supported
+classical, ML-DSA, SLH-DSA or RFC 10073 profile. Use the independent HTTPS
+trust file when either authority requires a separate service identity.
+With PKCS #11, independent profile selection requires two supported
+composite profiles on the same instance.
+
+For a local import, specify the root's actual profile, `--root`, `--key`
+and `--key-password-file` to `ca init`. The original encrypted key must
+match the entire public key of the self-signed root. Provide the original
+protected files in place. Initialization does not create a second private
+key file for the imported root. Keep the root signing
 key offline after initialization. The intermediate's entire validity
 interval stays within the root's validity, including for imported roots.
 For the first start with a new, empty local database, follow the
