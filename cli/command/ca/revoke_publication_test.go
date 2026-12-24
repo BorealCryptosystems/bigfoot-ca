@@ -35,12 +35,12 @@ func TestRevocationRequiresConfirmedRecording(t *testing.T) {
 	app.Writer = &output
 	ctx := cli.NewContext(app, flag.NewFlagSet("revoke", flag.ContinueOnError), nil)
 	for _, reply := range []*api.RevokeResponse{nil, {}, {Status: "OK"}, {Status: "untrusted reply"}} {
-		err := reportRevocationResponse(ctx, "123", reply)
+		err := reportRevocationResponse(ctx, "123", reply, nil)
 		if err == nil || err.Error() != "revocation recording unconfirmed; CRL publication unknown" || output.Len() != 0 {
 			t.Fatal("unconfirmed response printed success or echoed an untrusted status")
 		}
 	}
-	if err := reportRevocationResponse(ctx, "123", &api.RevokeResponse{Status: "ok"}); err != nil ||
+	if err := reportRevocationResponse(ctx, "123", &api.RevokeResponse{Status: "ok"}, nil); err != nil ||
 		output.String() != "Revocation recorded for serial 123. CRL publication: unknown.\n" {
 		t.Fatal("recording was not distinguished from CRL publication")
 	}
@@ -50,13 +50,13 @@ func TestRevocationRequiresConfirmedRecording(t *testing.T) {
 	}
 	defer writer.Close()
 	app.Writer = writer
-	if err := reportRecordedRevocation(ctx, "123"); err == nil ||
+	if err := reportRevocationResponse(ctx, "123", &api.RevokeResponse{Status: "ok"}, nil); err == nil ||
 		err.Error() != "revocation recorded but output failed; CRL publication unknown" {
 		t.Fatal("lost output obscures a recorded revocation")
 	}
 }
 
-func TestRevocationRefusesACMEFlagsOutsideKEM(t *testing.T) {
+func TestRevocationRefusesUnboundFlags(t *testing.T) {
 	for _, name := range []string{"acme", "acme-account-file", "acme-account-password-file", "check-crl"} {
 		t.Run(name, func(t *testing.T) {
 			for _, value := range []string{"", "example"} {
@@ -72,8 +72,8 @@ func TestRevocationRefusesACMEFlagsOutsideKEM(t *testing.T) {
 					t.Fatal(err)
 				}
 				err := revokeCertificateAction(cli.NewContext(cli.NewApp(), set, nil))
-				if err == nil || !strings.HasPrefix(err.Error(), "--"+name+" requires an ACME KEM certificate") {
-					t.Fatal("non-KEM revocation accepted an ACME flag or took a different path")
+				if err == nil || !strings.HasPrefix(err.Error(), "--"+name+" requires ") {
+					t.Fatal("bare serial accepted flags requiring a certificate or took a different path")
 				}
 			}
 		})

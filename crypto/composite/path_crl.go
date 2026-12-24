@@ -31,7 +31,16 @@ func directCRLStatusForMode(encoded []byte, child, issuer pathCertificate,
 		return RevocationUnknown, ErrChain
 	}
 	view, err := readPathCRLForMode(encoded, options, allowSLH)
-	if err != nil || view.deltaBase != nil ||
+	if err != nil {
+		return RevocationUnknown, ErrChain
+	}
+	return directCRLStatusFromView(view, child, issuer, issuerCertificate, options, allowSLH)
+}
+
+func directCRLStatusFromView(view pathCRLView, child, issuer pathCertificate,
+	issuerCertificate pathSignedCertificate, options ChainOptions, allowSLH bool,
+) (RevocationStatus, error) {
+	if view.deltaBase != nil ||
 		!allowSLH && view.list.Profile() != issuer.profile ||
 		!pathDNEqual(view.issuer, issuer.subject) ||
 		view.list.verifySignature(issuerCertificate) != nil {

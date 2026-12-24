@@ -12,6 +12,7 @@ import (
 	"github.com/urfave/cli"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 )
 
 type slhProofV1RevokeRequest struct {
@@ -21,7 +22,7 @@ type slhProofV1RevokeRequest struct {
 	Passive    bool   `json:"passive"`
 }
 
-func slhRevokeV1(ctx *cli.Context, certFile, keyFile string) (bool, error) {
+func slhRevokeV1(ctx *cli.Context, certFile, keyFile string, publication *cautils.PublicationCheck) (bool, error) {
 	if ctx.Bool("offline") || certFile == "" {
 		return false, nil
 	}
@@ -47,6 +48,9 @@ func slhRevokeV1(ctx *cli.Context, certFile, keyFile string) (bool, error) {
 			return true, errors.New("SLH proof revocation serial is invalid")
 		}
 		serial = value.String()
+	}
+	if !publication.Matches(serial) {
+		return true, errors.New("revocation serial differs from --check-crl target")
 	}
 	reasonCode, err := ReasonCodeToNum(ctx.String("reasonCode"))
 	if err != nil {
@@ -85,5 +89,5 @@ func slhRevokeV1(ctx *cli.Context, certFile, keyFile string) (bool, error) {
 		body, policy.BodyBytes, policy.ResponseBytes); err != nil {
 		return true, err
 	}
-	return true, reportRecordedRevocation(ctx, serial)
+	return true, publication.Report(ctx, serial)
 }

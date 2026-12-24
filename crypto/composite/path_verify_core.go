@@ -31,7 +31,7 @@ func verifyPathNodes(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		role = pathEndEntity
 	}
 	if options.Time.IsZero() ||
-		!unscopedKEM && role != pathIssuer && role != pathRenewal &&
+		!unscopedKEM && role != pathIssuer && role != pathRenewal && role != pathRevocation &&
 			options.Purpose == x509.ExtKeyUsageAny ||
 		options.MaxCertificates < 2 || options.MaxCRLs < 1 ||
 		role == pathEndEntity && len(pathDER) == 0 ||
@@ -41,7 +41,7 @@ func verifyPathNodes(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		return nil, ErrChain
 	}
 	usageOID, ok := extendedUsageOID(options.Purpose)
-	if !ok && role != pathIssuer && role != pathRenewal {
+	if !ok && role != pathIssuer && role != pathRenewal && role != pathRevocation {
 		return nil, ErrChain
 	}
 	certificates := make([]pathSignedCertificate, 0, len(pathDER)+1)
@@ -153,6 +153,11 @@ func verifyPathNodes(anchorDER []byte, pathDER [][]byte, options ChainOptions,
 		if !terminal.isCA ||
 			terminal.pqcSubject && !terminal.keyUsagePresent ||
 			terminal.keyUsagePresent && !terminal.canSignCert {
+			return nil, ErrChain
+		}
+	case pathRevocation:
+		// A public revocation target need not be a TLS signing credential.
+		if !mixed || terminal.isCA || options.Purpose != x509.ExtKeyUsageAny {
 			return nil, ErrChain
 		}
 	case pathRenewal:

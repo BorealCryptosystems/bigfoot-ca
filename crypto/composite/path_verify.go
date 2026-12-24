@@ -62,6 +62,7 @@ const (
 	pathCRLSigner
 	pathIssuer
 	pathRenewal
+	pathRevocation
 	pathKEM
 	pathKEMIssuer
 )

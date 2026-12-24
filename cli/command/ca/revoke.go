@@ -41,7 +41,8 @@ func revokeCertificateCommand() cli.Command {
 [**--reason**=<string>] [**--reasonCode**=<code>] [**--offline**]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
 [**--acme**=<url> **--acme-account-file**=<file> **--ca-root**=<file>
- [**--acme-account-password-file**=<file>] [**--check-crl**]]`,
+ [**--acme-account-password-file**=<file>]]
+[**--check-crl** **--ca-root**=<file> [**--target-chain**=<file>]]`,
 		Description: `
 **bigfoot ca revoke** command revokes a certificate with the given serial
 number.
@@ -51,8 +52,11 @@ on a certificate revocation list (CRL). Relying parties must check current
 revocation information to detect revocation before the certificate expires.
 
 A successful response confirms recording. CRL publication remains unknown
-unless a current, authenticated CRL confirms the serial. For KEM certificates,
-**--check-crl** requests that check after recording. A failed publication
+unless a current, authenticated CRL confirms the serial. Use
+**--check-crl** with **--ca-url**, **--root**, **--ca-root** and the target
+leaf and issuer bundle in **--cert** or, for a serial authorized by a token,
+**--target-chain**. A missing serial only describes the authenticated list
+observed at that moment. A failed publication
 check does not undo a recorded revocation. Do not repeat a request after an
 uncertain response without reconciling the result.
 
@@ -68,9 +72,9 @@ decides whether this identity may revoke the selected certificate.
 After the X5C certificate is indexed, **--slh-proof-reference-only** sends
 its thumbprint without its chain; an unknown thumbprint is refused.
 
-For a KEM certificate, supply **--cert**, **--ca-root**, **--acme** and the encrypted
+For ACME account revocation of any supported leaf, supply **--cert**, **--ca-root**, **--acme** and the encrypted
 **--acme-account-file**. The account signs the ACME revocation request;
-the certificate's KEM key cannot sign a JWS. The optional serial argument
+a KEM subject key cannot sign a JWS. The optional serial argument
 must match **--cert**. **--key**, **--token** and offline mode are refused.
 An expired KEM leaf may be targeted if the complete path was valid at its
 expiry and all its issuers are still valid. ACME account flags are rejected
@@ -214,8 +218,9 @@ attribute certificate have been compromised (reasonCode=10).
 			acmeFlag,
 			acmeAccountFileFlag,
 			acmeAccountPasswordFileFlag,
-			cli.StringFlag{Name: "ca-root", Usage: "Trusted X.509 root PEM for an SLH proof or a KEM certificate."},
-			cli.BoolFlag{Name: "check-crl", Usage: "After ACME KEM revocation, check the serial in a verified CRL from --ca-url."},
+			cli.StringFlag{Name: "ca-root", Usage: "Trust anchors for X.509 proof, ACME revocation or CRL verification."},
+			cli.BoolFlag{Name: "check-crl", Usage: "After revocation, check the serial in the issuer CRL from --ca-url."},
+			cli.StringFlag{Name: "target-chain", Usage: "Leaf-first PEM of the revocation target for --check-crl with a serial."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable X5C provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH X5C certificate already indexed by the CA instead of presenting its chain."},
@@ -252,33 +257,30 @@ func revokeCertificateAction(ctx *cli.Context) error {
 		if err != nil {
 			return err
 		}
-		if selected {
+		if selected || ctx.String("acme") != "" {
 			if ctx.NArg() > 1 {
-				return errors.New("ML-KEM revocation accepts at most one serial")
+				return errors.New("ACME revocation accepts at most one serial")
 			}
 			if serial != "" {
 				number, ok := new(big.Int).SetString(serial, 0)
 				if !ok {
-					return errors.New("ML-KEM revocation serial is invalid")
+					return errors.New("ACME revocation serial is invalid")
 				}
 				serial = number.String()
 			}
-			if err := cautils.KEMRevokeCertificate(ctx, certFile,
-				serial, reasonCode); err != nil {
-				return err
-			}
-			return nil
+			return cautils.RevokeWithACMEAccount(ctx, certFile, serial, reasonCode)
 		}
 	}
 	for _, name := range []string{"acme", "acme-account-file", "acme-account-password-file"} {
 		if ctx.IsSet(name) || ctx.String(name) != "" {
-			return errors.Errorf("--%s requires an ACME KEM certificate", name)
+			return errors.Errorf("--%s requires an ACME certificate and directory", name)
 		}
 	}
-	if ctx.Bool("check-crl") {
-		return errors.New("--check-crl requires an ACME KEM certificate")
+	publication, err := cautils.PreparePublication(ctx, certFile, serial)
+	if err != nil {
+		return err
 	}
-	if selected, err := slhRevokeV1(ctx, certFile, keyFile); selected || err != nil {
+	if selected, err := slhRevokeV1(ctx, certFile, keyFile, publication); selected || err != nil {
 		return err
 	}
 
@@ -339,15 +341,11 @@ func revokeCertificateAction(ctx *cli.Context) error {
 		}
 	}
 
-	return flow.Revoke(ctx, serial, token)
-}
-
-func reportRecordedRevocation(ctx *cli.Context, serial string) error {
-	_, err := fmt.Fprintf(ctx.App.Writer, "Revocation recorded for serial %s. CRL publication: unknown.\n", serial)
-	if err != nil {
-		return errors.New("revocation recorded but output failed; CRL publication unknown")
+	if !publication.Matches(serial) {
+		return errors.New("revocation serial differs from --check-crl target")
 	}
-	return nil
+	flow.publication = publication
+	return flow.Revoke(ctx, serial, token)
 }
 
 type revokeTokenClaims struct {
@@ -356,8 +354,9 @@ type revokeTokenClaims struct {
 }
 
 type revokeFlow struct {
-	offlineCA *cautils.OfflineCA
-	offline   bool
+	publication *cautils.PublicationCheck
+	offlineCA   *cautils.OfflineCA
+	offline     bool
 }
 
 func newRevokeFlow(ctx *cli.Context, certFile, keyFile string) (*revokeFlow, error) {
@@ -424,7 +423,7 @@ func (f *revokeFlow) getClient(ctx *cli.Context, serial, token string) (cautils.
 				options = append(options, ca.WithRootSHA256(claims.SHA))
 			}
 			ui.PrintSelected("CA", caURL)
-			return ca.NewClient(caURL, options...)
+			return cautils.NewOnlineClient(ctx, caURL, options...)
 		}
 	} else if caURL == "" {
 		// If there is no token then caURL is required.
@@ -440,7 +439,7 @@ func (f *revokeFlow) getClient(ctx *cli.Context, serial, token string) (cautils.
 	options = append(options, ca.WithRootFile(rootFile))
 
 	ui.PrintSelected("CA", caURL)
-	return ca.NewClient(caURL, options...)
+	return cautils.NewOnlineClient(ctx, caURL, options...)
 }
 
 func (f *revokeFlow) GenerateToken(ctx *cli.Context, subject *string) (string, error) {
@@ -547,14 +546,14 @@ func (f *revokeFlow) Revoke(ctx *cli.Context, serial, token string) error {
 	if err != nil {
 		return err
 	}
-	return reportRevocationResponse(ctx, serial, response)
+	return reportRevocationResponse(ctx, serial, response, f.publication)
 }
 
-func reportRevocationResponse(ctx *cli.Context, serial string, response *api.RevokeResponse) error {
+func reportRevocationResponse(ctx *cli.Context, serial string, response *api.RevokeResponse, publication *cautils.PublicationCheck) error {
 	if response == nil || response.Status != "ok" {
 		return errors.New("revocation recording unconfirmed; CRL publication unknown")
 	}
-	return reportRecordedRevocation(ctx, serial)
+	return publication.Report(ctx, serial)
 }
 
 // RevocationReasonCodes is a map between string reason codes

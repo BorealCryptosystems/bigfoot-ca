@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/asn1"
 	"math/big"
+	"time"
 )
 
 type pathCRLEntryKey struct {
@@ -21,6 +22,7 @@ type pathCRLView struct {
 	list            pathSignedCRL
 	issuer          []byte
 	number          *big.Int
+	nextUpdate      time.Time
 	deltaBase       *big.Int
 	authorityKey    pathAuthorityKey
 	authorityKeyDER []byte
@@ -60,6 +62,7 @@ func readPathCRLForMode(encoded []byte, options ChainOptions, allowSLH bool) (pa
 	}
 	view := pathCRLView{
 		list:       list,
+		nextUpdate: nextUpdate,
 		issuer:     bytes.Clone(parts[offset+1].full),
 		versionTwo: offset == 1,
 		entries:    make(map[pathCRLEntryKey]pathCRLEntry),
