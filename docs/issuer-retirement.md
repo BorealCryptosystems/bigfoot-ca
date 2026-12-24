@@ -138,7 +138,7 @@ bigfoot crl inspect --target-chain leaf-and-issuers.pem --ca issuer-roots.pem \
   --ca-url https://api.example --root service-roots.pem --format json
 
 bigfoot crl regenerate --ca-config ca.json --issuer-sha256 "$ISSUER" \
-  --password-file issuer.pass
+  --password-file issuer.pass --json
 ```
 
 Inspection accepts a bounded local DER or PEM list or an explicitly selected
@@ -152,8 +152,12 @@ writers stopped, the original signer, and an exclusively locked local store.
 SQL regeneration is refused because the local command cannot ensure that
 no SQL writer is active. Regeneration checks the signed predecessor,
 pinned issuer, original scope and persisted revocations before signing
-once. No network route can request regeneration. If publication is
-uncertain, inspect the current list and reconcile before repeating it.
+once. No network route can request regeneration. A successful `--json`
+response identifies `state` (`PUBLISHED`), `issuerSHA256` and the decimal
+string `number` in the distribution store. Errors exit nonzero. If the
+receipt is missing or publication is uncertain, inspect the current list
+and reconcile before repeating the command. During restoration suspension,
+both offline status and regeneration are refused.
 
 ## Failure and recovery
 

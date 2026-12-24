@@ -146,9 +146,21 @@ func exerciseRevocationReads(t *testing.T, binary, home, endpoint, pw, root, adm
 			t.Fatal("wrong delayed publication")
 		}
 	}
+	var receipt struct {
+		State  string `json:"state"`
+		Issuer string `json:"issuerSHA256"`
+		Number string `json:"number"`
+	}
 	regenerate := func(pin string) error {
-		_, err := run("crl", "regenerate", "--ca-config="+cfgPath, "--issuer-sha256="+pin, "--password-file="+pw)
-		return err
+		out, err := run("crl", "regenerate", "--ca-config="+cfgPath, "--issuer-sha256="+pin, "--password-file="+pw, "--json")
+		if err != nil {
+			if len(out) != 0 {
+				t.Fatal("refused generation emitted a receipt")
+			}
+			return err
+		}
+		check("publication receipt", json.Unmarshal(out, &receipt))
+		return nil
 	}
 	if regenerate(query.IssuerSHA256) == nil {
 		t.Fatal("concurrent writer admitted")
@@ -159,6 +171,14 @@ func exerciseRevocationReads(t *testing.T, binary, home, endpoint, pw, root, adm
 		}
 		previous, err := config.LoadConfiguration(cfgPath)
 		check("load stopped service", err)
+		previous.Restoration = "suspended"
+		if _, err := RevocationStatusOffline(previous, query); err == nil {
+			t.Fatal("suspended authority allowed offline reads")
+		}
+		if _, err := RegenerateLocalCRL(previous, query.IssuerSHA256, nil); err == nil {
+			t.Fatal("suspended authority allowed regeneration")
+		}
+		previous.Restoration = ""
 		previous.AuthorityConfig.AuthorityID = "unrelated"
 		if _, err := RevocationStatusOffline(previous, query); err == nil {
 			t.Fatal("foreign authority read stopped store")
@@ -187,6 +207,9 @@ func exerciseRevocationReads(t *testing.T, binary, home, endpoint, pw, root, adm
 		}
 		check("exclusive offline refresh", regenerate(query.IssuerSHA256))
 		final := status(true, authority.RevocationPublished)
+		if receipt.State != "PUBLISHED" || receipt.Issuer != query.IssuerSHA256 || receipt.Number != final.Publication.Number {
+			t.Fatal("regeneration receipt does not identify the stored publication")
+		}
 		if final.Publication.Number == prior.Publication.Number {
 			t.Fatal("publication number did not advance")
 		}

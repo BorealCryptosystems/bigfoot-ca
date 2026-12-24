@@ -13,6 +13,7 @@ import (
 	"io"
 	"math/big"
 	"runtime"
+	"strconv"
 	"time"
 	"unicode"
 
@@ -34,9 +35,15 @@ func regenerateCommand() cli.Command {
 	cfg.EnvVar = step.IgnoreEnvVar
 	cfg.Usage = "Explicit path to the stopped CA configuration"
 	return cli.Command{Name: "regenerate", Usage: "publish one CRL on a stopped local CA", Action: command.ActionFunc(regenerateAction),
-		UsageText:   "bigfoot crl regenerate --ca-config <path> --issuer-sha256 <hex> [--password-file <path>]",
+		UsageText:   "bigfoot crl regenerate --ca-config <path> --issuer-sha256 <hex> [--password-file <path>] [--json]",
 		Description: "Stop every writer and verify the last publication before running. Only exclusive local stores are supported. No new authority, issuer, signer or distribution point is created.",
-		Flags:       []cli.Flag{cfg, flags.PasswordFile, cli.StringFlag{Name: "issuer-sha256", Usage: "Pinned SHA-256 of the existing issuer certificate DER"}}}
+		Flags: []cli.Flag{
+			cfg,
+			flags.PasswordFile,
+			cli.StringFlag{Name: "issuer-sha256", Usage: "Pinned SHA-256 of the existing issuer certificate DER"},
+			cli.BoolFlag{Name: "json", Usage: "Print the confirmed publication as JSON"},
+		},
+	}
 }
 
 func regenerateAction(ctx *cli.Context) error {
@@ -69,8 +76,23 @@ func regenerateAction(ctx *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(ctx.App.Writer, "Published CRL %d.\n", number)
-	return err
+	if ctx.Bool("json") {
+		err = json.NewEncoder(ctx.App.Writer).Encode(struct {
+			State  string `json:"state"`
+			Issuer string `json:"issuerSHA256"`
+			Number string `json:"number"`
+		}{
+			State:  "PUBLISHED",
+			Issuer: ctx.String("issuer-sha256"),
+			Number: strconv.FormatInt(number, 10),
+		})
+	} else {
+		_, err = fmt.Fprintf(ctx.App.Writer, "Published CRL %d.\n", number)
+	}
+	if err != nil {
+		return errors.New("CRL published but output unavailable; inspect before repeating")
+	}
+	return nil
 }
 
 func readPublicationFile(path string) (raw []byte, err error) {
