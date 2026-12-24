@@ -37,10 +37,20 @@ type functionDecision struct {
 type functionReview struct {
 	decisions map[string]functionDecision
 	seen      map[string]bool
+	groups    map[string]bool
 }
 
 func TestFunctionalInventory(t *testing.T) {
 	r := reviewedFunctions(t)
+	type declaration struct {
+		pkg, receiver, name, location string
+		fn                            *ast.FuncDecl
+		fset                          *token.FileSet
+	}
+	// Keep only the signature and metadata. Bodies are not needed for the
+	// reverse classification and the mount check inspects them separately.
+	var declarations []declaration
+	symbols := make(map[string][]string)
 	counts := make(map[functionClass]int)
 	for _, base := range []string{"certificates", "cli", "cli-utils", "crypto"} {
 		root := filepath.Join("..", "..", base)
@@ -77,20 +87,28 @@ func TestFunctionalInventory(t *testing.T) {
 				if fn.Recv != nil {
 					receiver = strings.TrimPrefix(wireText(fset, fn.Recv.List[0].Type), "*") + "."
 				}
-				key := pkg + "." + receiver + fn.Name.Name
-				decision := r.classify(pkg, receiver, fn, fset)
 				location := fmt.Sprintf("%s:%d", d.Name(), fset.Position(fn.Pos()).Line)
-				if decision.class == unwired || decision.reason == "" {
-					t.Errorf("unreviewed integration function %s (%s)", key, location)
-				}
-				t.Logf("function\t%s@%s\t%s\t%s", key, location, decision.class, decision.reason)
-				counts[decision.class]++
+				fn.Body = nil
+				symbols[pkg] = append(symbols[pkg], receiver+fn.Name.Name)
+				declarations = append(declarations, declaration{
+					pkg: pkg, receiver: receiver, name: fn.Name.Name, location: location, fn: fn, fset: fset,
+				})
 			}
 			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	r.groups = checkReviewedGroups(t, symbols)
+	for _, decl := range declarations {
+		key := decl.pkg + "." + decl.receiver + decl.name
+		decision := r.classify(decl.pkg, decl.receiver, decl.fn, decl.fset)
+		if decision.class == unwired || decision.reason == "" {
+			t.Errorf("unreviewed integration function %s (%s)", key, decl.location)
+		}
+		t.Logf("function\t%s@%s\t%s\t%s", key, decl.location, decision.class, decision.reason)
+		counts[decision.class]++
 	}
 	for key := range r.decisions {
 		if !r.seen[key] {
@@ -108,6 +126,9 @@ func (r *functionReview) classify(pkg, receiver string, fn *ast.FuncDecl, files 
 	if d, ok := r.decisions[key]; ok {
 		r.seen[key] = true
 		return d
+	}
+	if !r.groups[pkg] {
+		return functionDecision{unwired, "package declarations require review"}
 	}
 	if serviceBoundary(pkg, receiver, name) {
 		return functionDecision{unwired, "service integration operation"}
@@ -148,21 +169,12 @@ func (r *functionReview) classify(pkg, receiver string, fn *ast.FuncDecl, files 
 	case pkg == "certificates/pki" && fn.Name.IsExported():
 		return functionDecision{localOnly, "provisioning, hierarchy or file operations on the operator host"}
 	case strings.HasPrefix(pkg, "crypto/kms/") && !strings.Contains(pkg, "/internal/") && fn.Name.IsExported():
-		switch name {
-		case "New", "Close", "CreateSigner", "CreateKey", "GetPublicKey", "CreateDecrypter", "LoadCertificate", "LoadCertificateChain",
-			"CompositeReference", "ValidateCompositeSelection", "CompositeReferences", "CreateCompositePair", "EnrollCompositePair", "OpenCompositePair":
-			return functionDecision{localOnly, "CA-side KMS selection, provisioning and key handles under operator control"}
-		default:
-			if pkg == "crypto/kms/softkms" {
-				return functionDecision{unwired, "software key manager operation"}
-			}
-			return functionDecision{sdkOnly, "provider-specific key or credential operation requires direct access to the selected provider"}
-		}
+		return functionDecision{unwired, "unreviewed key manager operation"}
 	case strings.HasPrefix(pkg, "crypto/") && !strings.Contains(pkg, "/internal/") && fn.Name.IsExported():
 		return functionDecision{localOnly, "library primitive or provider adapter used in process"}
 	case pkg == "certificates/mtc/cosign" || pkg == "certificates/mtc/guard" || pkg == "certificates/mtc/mirror":
 		if fn.Name.IsExported() {
-			return functionDecision{sdkOnly, "service-to-service integration requires the guard, cosigner or mirror authority"}
+			return functionDecision{unwired, "unreviewed MTC service operation"}
 		}
 		return functionDecision{internalOnly, "protected checkpoint, log or signature transition"}
 	case pkg == "certificates/mtc/ledger" || pkg == "certificates/mtc/effect":
@@ -184,7 +196,7 @@ func (r *functionReview) classify(pkg, receiver string, fn *ast.FuncDecl, files 
 	case strings.HasPrefix(pkg, "cli/command/") && strings.HasSuffix(name, "Action"):
 		return functionDecision{unwired, "command action without a reviewed consumer"}
 	case pkg == "certificates/ca" && fn.Name.IsExported() && ast.IsExported(strings.TrimSuffix(receiver, ".")):
-		return functionDecision{sdkOnly, "object lifecycle, typed errors or local credential management for SDK callers"}
+		return functionDecision{unwired, "unreviewed SDK receiver"}
 	default:
 		return functionDecision{internalOnly, "implementation helper without an independent operation"}
 	}
@@ -213,6 +225,9 @@ func (o *Order) finalizeAnother(){}
 func (c *SoftCAS) Execute(){}
 func (k *SoftKMS) Rotate(){}
 func (s *Server) Execute(){}
+func (a *AnyClient) Execute(){}
+func (k *ExternalKMS) Rotate(){}
+func (s *Replica) Rotate(){}
 `)
 	for i, item := range []struct{ pkg, receiver string }{
 		{"certificates/api", ""}, {"certificates/authority", "Authority."},
@@ -220,9 +235,10 @@ func (s *Server) Execute(){}
 		{"certificates/ra", "Service."}, {"certificates/mtc/issuer", "Issuer."},
 		{"certificates/acme", "Order."}, {"certificates/cas/softcas", "SoftCAS."},
 		{"crypto/kms/softkms", "SoftKMS."}, {"certificates/server", "Server."},
+		{"certificates/ca", "AnyClient."}, {"crypto/kms/newkms", "ExternalKMS."}, {"certificates/mtc/mirror", "Replica."},
 	} {
 		fn := f.Decls[i].(*ast.FuncDecl)
-		r := functionReview{}
+		r := functionReview{groups: map[string]bool{item.pkg: true}}
 		if got := r.classify(item.pkg, item.receiver, fn, files); got.class != unwired {
 			t.Errorf("%s: unexpected classification %v", item.pkg, got)
 		}
@@ -235,6 +251,7 @@ func reviewedFunctions(t *testing.T) *functionReview {
 	r.reviewAuthority(t)
 	r.reviewClients(t)
 	r.reviewServices(t)
+	r.reviewIntegrationObjects(t)
 	r.reviewResponders(t)
 	r.reviewCommands(t)
 	return r

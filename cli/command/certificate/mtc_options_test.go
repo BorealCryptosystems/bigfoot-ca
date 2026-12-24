@@ -5,6 +5,8 @@ package certificate
 
 import (
 	"flag"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,7 +31,7 @@ func TestMTCOptionApplicability(t *testing.T) {
 		"max-checkpoint-age", "max-future-skew", "max-checkpoint-bytes",
 		"max-landmark-bytes", "max-active-landmarks", "max-tile-requests"}
 	entry := []string{"max-entry-bundle-bytes"}
-	for _, cmd := range []cli.Command{retrieveMTCCommand(), revokeMTCCommand()} {
+	for _, cmd := range []cli.Command{retrieveMTCCommand(), revokeMTCCommand(), verifyMTCCommand()} {
 		for _, mode := range []struct {
 			name          string
 			flags         []string
@@ -42,6 +44,11 @@ func TestMTCOptionApplicability(t *testing.T) {
 			{"public-standalone", []string{"--public"}, true, false, true},
 			{"public-relative", []string{"--public", "--representation=landmark-relative"}, true, false, true},
 		} {
+			// Offline verification has no public reader. Its only distribution
+			// inputs are the two local state files for a relative proof.
+			if cmd.Name == "verify-mtc" && mode.public {
+				continue
+			}
 			t.Run(cmd.Name+"/"+mode.name, func(t *testing.T) {
 				if err := validateMTCDistributionOptions(mtcOptionContext(t, cmd, mode.flags...)); err != nil {
 					t.Fatalf("default rejected: %v", err)
@@ -55,6 +62,23 @@ func TestMTCOptionApplicability(t *testing.T) {
 							t.Errorf("option %s allowed=%v: %v", name, allowed, err)
 						}
 					}
+				}
+				if cmd.Name == "verify-mtc" {
+					check([]string{"trust-state-config", "trust-state-anchor"}, mode.reads)
+					// The error identifies whether the real action dispatched to
+					// policy loading or rejected the state before any file access.
+					for _, name := range []string{"trust-state-config", "trust-state-anchor"} {
+						args := append(mode.flags, "--"+name+"=unused", "--trust-policy=absent", "certificate")
+						err := cli.HandleAction(cmd.Action, mtcOptionContext(t, cmd, args...))
+						want := "--" + name
+						if mode.reads {
+							want = "read MTC trust policy"
+						}
+						if err == nil || !strings.Contains(err.Error(), want) {
+							t.Errorf("expected %q from verify-mtc: %v", want, err)
+						}
+					}
+					return
 				}
 				check(reader, mode.reads)
 				check(private, mode.privateReader)
@@ -89,6 +113,8 @@ func TestMTCOptionPreflight(t *testing.T) {
 
 func TestMTCOptionLifecycleAndChallenge(t *testing.T) {
 	cmd := issueMTCCommand()
+	dir := t.TempDir()
+	receipt := filepath.Join(dir, "receipt.json")
 	for _, args := range [][]string{
 		{"--lifecycle-operation="}, {"--previous-certificate="}, {"--previous-key=a"},
 		{"--previous-key-password-file="}, {"--trust-policy=a"}, {"--representation=standalone"},
@@ -100,8 +126,17 @@ func TestMTCOptionLifecycleAndChallenge(t *testing.T) {
 		{"--webroot=path", "--http-listen=:8080"}, {"--webroot="}, {"--standalone=false"},
 		{"--standalone", "--webroot=path"},
 	} {
-		if err := validateMTCIssueOptions(mtcOptionContext(t, cmd, args...)); err == nil {
-			t.Errorf("ignored flags: %v", args)
+		want := validateMTCIssueOptions(mtcOptionContext(t, cmd, args...))
+		if want == nil {
+			t.Fatalf("ignored flags: %v", args)
+		}
+		full := append(args, "--root=absent", "directory", "missing-account", "missing-csr", receipt)
+		got := cli.HandleAction(cmd.Action, mtcOptionContext(t, cmd, full...))
+		if got == nil || got.Error() != want.Error() {
+			t.Errorf("issue-mtc %v should reject before CSR/account access: got %v, want %v", args, got, want)
+		}
+		if _, err := os.Stat(receipt); !os.IsNotExist(err) {
+			t.Fatal("refused issuance created or touched the receipt")
 		}
 	}
 	for _, args := range [][]string{

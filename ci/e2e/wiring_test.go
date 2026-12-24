@@ -49,6 +49,24 @@ func wireInventory(t *testing.T) []string {
 		"GetGenericACMEAccountContext":                 "parseGenericAccountResponse",
 		"GetGenericAuthorizationContext":               "readGenericAuthorization",
 		"GetSignedCertificateChainContext":             "validateResourceURL decodeSLHACMEChain",
+		"NewACMEClientWithAccountKeyContext":           "postMutationContext readJSON validateAccountURL",
+		"RegisterGenericACMEAccountContext":            "postWithAcceptContext selectGenericACMEAccount",
+		"NewGenericOrderContext":                       "NewGenericOrderWithProfileContext",
+		"NewGenericOrderWithProfileContext":            "postWithAcceptContext readGenericOrder sameGenericOrderIdentifiers",
+		"NewTrackedOrderContext":                       "newOrderContext",
+		"newOrderContext":                              "postSignedACMERequest readStrictACMEJSON",
+		"GetAuthzContext":                              "postWithAcceptContext readACMESuccessJSON validACMEAuthorizationResponse",
+		"GetChallengeContext":                          "postWithAcceptContext readACMESuccessJSON validACMEChallengeResponse",
+		"ValidateChallengeContext":                     "ValidateWithPayloadContext",
+		"ValidateWithPayloadContext":                   "postMutationContext readACMESuccessJSON validACMEChallengeResponse",
+		"GetGenericChallengeContext":                   "genericChallengeRequest",
+		"ActivateGenericChallengeContext":              "genericChallengeRequest",
+		"genericChallengeRequest":                      "postWithAcceptContext readACMESuccessJSON",
+		"ValidateKEMChallengeContext":                  "ClientProof postMutationContext readStrictACMEJSON",
+		"FinalizeGenericOrderContext":                  "postWithAcceptContext readGenericOrder",
+		"FinalizePoPOrderContext":                      "postMutationContext readPoPOrderResponse",
+		"RevokeCertificateWithCertificateKeyContext":   "validateRevocationCertificateSigner postWithSignerContext completeRevocationResponse",
+		"RevokeCertificateWithAccountKeyContext":       "prepareRevocationPayload postWithAcceptContext completeRevocationResponse",
 		"FetchMTCOrderContext":                         "postWithAcceptContext parseMTCOrderResponse",
 		"FetchMTCBundleContext":                        "postWithAcceptContext parseMTCBundleResponseWithPolicy",
 		"FinalizeMTCOrderContext":                      "postMutationContext mtcFinalizeResult",
@@ -178,6 +196,7 @@ func wireInventory(t *testing.T) []string {
 	checkDirectHandlers(t, manual)
 	rpc.check(t, manual)
 	checkSDKTargets(t, sdk, routes)
+	checkACMEConsumerPaths(t, inputs)
 	checkOperations(t, routes, clients)
 	checkAdminClients(t, admin, routes)
 	inputs.check(t)
