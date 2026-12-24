@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	wireapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
@@ -189,6 +190,17 @@ func TestStrictTransportCLI(t *testing.T) {
 	run(false, health...)
 	run(false, slices.Concat(health, identity("service.crt", "admin.key"))...)
 	run(true, slices.Concat(health, service)...)
+	run(true, slices.Concat(health, admin)...)
+	replayed := false
+	sdk, err := NewClient(api, WithRootFile(root), WithNoDefaultIdentity(), WithTransportIdentity(api, cfg.Certificates[0]), WithRetryFunc(func(int) bool {
+		replayed = true
+		return true
+	}))
+	check(err)
+	// Use a valid TLS client without an authorization for this other serial.
+	if _, err := sdk.RevokeWithContext(t.Context(), &wireapi.RevokeRequest{Serial: read("admin.crt")[0].SerialNumber.String(), Passive: true}, nil); err == nil || replayed {
+		t.Fatal("unauthorized mutation accepted or retried")
+	}
 	run(true, slices.Concat(health, admin)...)
 	for _, url := range []string{api + "/health", api + "/1.0/health", directory, "https://" + acme + "/2.0/acme/acme/directory"} {
 		status, state, _ := get(cfg, url)

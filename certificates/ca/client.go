@@ -158,8 +158,8 @@ func (c *uaClient) Do(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// RetryFunc defines the method used to retry a request. If it returns true, the
-// request will be retried once.
+// RetryFunc permits one new attempt for eligible reads. Issuance, renewal,
+// rekey and revocation never consult it, including when the server returns an error.
 type RetryFunc func(code int) bool
 
 // ClientOption is the type of options passed to the Client constructor.
@@ -431,7 +431,7 @@ func WithAdminX5C(certs []*x509.Certificate, key any, passwordFile string) Clien
 	}
 }
 
-// WithRetryFunc defines a method used to retry a request.
+// WithRetryFunc sets the retry policy for eligible read operations only.
 func WithRetryFunc(fn RetryFunc) ClientOption {
 	return func(o *clientOptions) error {
 		o.retryFunc = fn
@@ -814,22 +814,16 @@ func (c *Client) Sign(req *api.SignRequest) (*api.SignResponse, error) {
 // SignWithContext performs the sign request to the CA with the provided context
 // and returns the api.SignResponse struct.
 func (c *Client) SignWithContext(ctx context.Context, req *api.SignRequest) (*api.SignResponse, error) {
-	var retried bool
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "client.Sign; error marshaling request")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/sign"})
-retry:
 	resp, err := c.client.PostWithContext(ctx, u.String(), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var sign api.SignResponse
@@ -851,10 +845,8 @@ func (c *Client) Renew(tr http.RoundTripper) (*api.SignResponse, error) {
 // RenewWithContext performs the renew request to the CA with the provided context
 // and returns the api.SignResponse struct.
 func (c *Client) RenewWithContext(ctx context.Context, tr http.RoundTripper) (*api.SignResponse, error) {
-	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/renew"})
 	httpClient := newClient(tr, c.timeout)
-retry:
 	req, err := http.NewRequestWithContext(ctx, "POST", u.String(), http.NoBody)
 	if err != nil {
 		return nil, err
@@ -865,10 +857,6 @@ retry:
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var sign api.SignResponse
@@ -889,23 +877,17 @@ func (c *Client) RenewWithToken(token string) (*api.SignResponse, error) {
 // authorization token and context and returns the api.SignResponse struct.
 // This method is generally used to renew an expired certificate.
 func (c *Client) RenewWithTokenAndContext(ctx context.Context, token string) (*api.SignResponse, error) {
-	var retried bool
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/renew"})
 	req, err := http.NewRequestWithContext(ctx, "POST", u.String(), http.NoBody)
 	if err != nil {
 		return nil, errors.Wrapf(err, "create POST %s request failed", u)
 	}
 	req.Header.Add("Authorization", "Bearer "+token)
-retry:
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var sign api.SignResponse
@@ -924,14 +906,12 @@ func (c *Client) Rekey(req *api.RekeyRequest, tr http.RoundTripper) (*api.SignRe
 // RekeyWithContext performs the rekey request to the CA with the provided context
 // and returns the api.SignResponse struct.
 func (c *Client) RekeyWithContext(ctx context.Context, req *api.RekeyRequest, tr http.RoundTripper) (*api.SignResponse, error) {
-	var retried bool
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling request")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/rekey"})
 	httpClient := newClient(tr, c.timeout)
-retry:
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -942,10 +922,6 @@ retry:
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var sign api.SignResponse
@@ -964,13 +940,11 @@ func (c *Client) Revoke(req *api.RevokeRequest, tr http.RoundTripper) (*api.Revo
 // RevokeWithContext performs the revoke request to the CA with the provided context and
 // returns the api.RevokeResponse struct.
 func (c *Client) RevokeWithContext(ctx context.Context, req *api.RevokeRequest, tr http.RoundTripper) (*api.RevokeResponse, error) {
-	var retried bool
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling request")
 	}
 	var uaClient *uaClient
-retry:
 	if tr != nil {
 		uaClient = newClient(tr, c.timeout)
 	} else {
@@ -983,10 +957,6 @@ retry:
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var revoke api.RevokeResponse
@@ -1140,22 +1110,16 @@ func (c *Client) SSHSign(req *api.SSHSignRequest) (*api.SSHSignResponse, error) 
 // SSHSignWithContext performs the POST /ssh/sign request to the CA with the provided context
 // and returns the api.SSHSignResponse struct.
 func (c *Client) SSHSignWithContext(ctx context.Context, req *api.SSHSignRequest) (*api.SSHSignResponse, error) {
-	var retried bool
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling request")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/ssh/sign"})
-retry:
 	resp, err := c.client.PostWithContext(ctx, u.String(), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var sign api.SSHSignResponse
@@ -1174,22 +1138,16 @@ func (c *Client) SSHRenew(req *api.SSHRenewRequest) (*api.SSHRenewResponse, erro
 // SSHRenewWithContext performs the POST /ssh/renew request to the CA with the provided context
 // and returns the api.SSHRenewResponse struct.
 func (c *Client) SSHRenewWithContext(ctx context.Context, req *api.SSHRenewRequest) (*api.SSHRenewResponse, error) {
-	var retried bool
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling request")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/ssh/renew"})
-retry:
 	resp, err := c.client.PostWithContext(ctx, u.String(), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var renew api.SSHRenewResponse
@@ -1208,22 +1166,16 @@ func (c *Client) SSHRekey(req *api.SSHRekeyRequest) (*api.SSHRekeyResponse, erro
 // SSHRekeyWithContext performs the POST /ssh/rekey request to the CA with the provided context
 // and returns the api.SSHRekeyResponse struct.
 func (c *Client) SSHRekeyWithContext(ctx context.Context, req *api.SSHRekeyRequest) (*api.SSHRekeyResponse, error) {
-	var retried bool
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling request")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/ssh/rekey"})
-retry:
 	resp, err := c.client.PostWithContext(ctx, u.String(), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var rekey api.SSHRekeyResponse
@@ -1242,22 +1194,16 @@ func (c *Client) SSHRevoke(req *api.SSHRevokeRequest) (*api.SSHRevokeResponse, e
 // SSHRevokeWithContext performs the POST /ssh/revoke request to the CA with the provided context
 // and returns the api.SSHRevokeResponse struct.
 func (c *Client) SSHRevokeWithContext(ctx context.Context, req *api.SSHRevokeRequest) (*api.SSHRevokeResponse, error) {
-	var retried bool
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling request")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/ssh/revoke"})
-retry:
 	resp, err := c.client.PostWithContext(ctx, u.String(), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, clientError(err)
 	}
 	if resp.StatusCode >= 400 {
-		if !retried && c.retryOnError(resp) { //nolint:contextcheck // deeply nested context; retry using the same context
-			retried = true
-			goto retry
-		}
 		return nil, readError(resp)
 	}
 	var revoke api.SSHRevokeResponse
