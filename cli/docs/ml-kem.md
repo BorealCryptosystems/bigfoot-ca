@@ -296,7 +296,8 @@ to check the serial in a current, signed CRL from the API listener. The
 selected HTTPS root must cover both endpoints. A successful revocation
 and its CRL publication are reported separately. An absent serial or an
 unavailable CRL leaves publication unconfirmed. Do not repeat revocation
-to refresh that observation. See the [server guide](../../certificates/ACME_ACCOUNT_ORDERS.md). The server checks its authorization and rejects a foreign or
+to refresh that observation. Use [scoped status and CRL inspection](../../docs/issuer-retirement.md#read-the-decision-and-the-publication-separately)
+for an independent read. See the [server guide](../../certificates/ACME_ACCOUNT_ORDERS.md). The server checks its authorization and rejects a foreign or
 deactivated account. Another active account of the same ACME provisioner may
 revoke when it holds a current, valid authorization for every DNS or IP name
 in the certificate. The authorization must have reached the persisted
