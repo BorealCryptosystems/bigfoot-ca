@@ -104,6 +104,25 @@ func wireInventory(t *testing.T) ([]string, map[string]bool, map[string]bool) {
 			if err != nil {
 				return err
 			}
+			if base == "cli" && rel == "command/ca/lifecycle_slh_daemon.go" {
+				// The scheduler passes the name through two helpers, so a direct
+				// lookup of a literal in the CLI context would miss this option.
+				calls := map[string]string{
+					"slhRekeyDaemon":    "slhDaemonSchedule(ctx, certPath, \"rekey-period\", maxBytes)",
+					"slhDaemonSchedule": "slhDaemonDuration(ctx, periodFlag)",
+					"slhDaemonDuration": "ctx.String(flagName)",
+				}
+				for _, decl := range source.Decls {
+					if fn, ok := decl.(*ast.FuncDecl); ok {
+						if expr, ok := calls[fn.Name.Name]; ok && strings.Contains(wireText(files, fn), expr) {
+							delete(calls, fn.Name.Name)
+						}
+					}
+				}
+				if len(calls) == 0 {
+					reads["rekey-period"] = true
+				}
+			}
 			for _, decl := range source.Decls {
 				if base == "cli" && rel == "utils/slh_proof_policy.go" {
 					if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "SLHProofPolicy" && !strings.Contains(wireText(files, fn), "ctx.Int64(limit.flag)") {
