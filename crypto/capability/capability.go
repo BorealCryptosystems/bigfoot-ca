@@ -268,6 +268,9 @@ func Current() Matrix {
 			name     string
 			protocol string
 		}{
+			{"key.generate", "local"},
+			{"sign", "local"},
+			{"verify", "local"},
 			{
 				name:     "x509.issue",
 				protocol: "x509",
@@ -303,9 +306,24 @@ func Current() Matrix {
 				Status: status, Reason: reason,
 			})
 		}
+		// The paired token signer only accepts a subset of the software
+		// profiles. Admission is a static guard, never a token probe.
+		status, reason := NotVerified, PKCS11ModuleReason
+		if err := CheckX509Profile(algorithm, "pkcs11"); err != nil {
+			status, reason = Unavailable, err.Error()
+		}
+		matrix.Entries = append(matrix.Entries, Entry{
+			Algorithm: algorithm,
+			Operation: "x509.issue",
+			Protocol:  "x509",
+			Provider:  "pkcs11",
+			MinimumGo: "1.27",
+			Status:    status,
+			Reason:    reason,
+		})
 	}
 	for _, algorithm := range sshCompositeAlgorithms {
-		for _, operation := range []string{"ssh.issue", "ssh.renew", "ssh.rekey"} {
+		for _, operation := range []string{"ssh.issue", "ssh.renew", "ssh.rekey", "ssh.revoke"} {
 			entry := Entry{
 				Algorithm: algorithm,
 				Operation: operation,

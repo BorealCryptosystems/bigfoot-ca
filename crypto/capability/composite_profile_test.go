@@ -65,7 +65,7 @@ func TestCompositeX509ProfilesAndProviderGate(t *testing.T) {
 
 func TestCompositeX509MatrixReportsLocalQualification(t *testing.T) {
 	for _, entry := range capability.Current().Entries {
-		if !capability.IsComposite(entry.Algorithm) {
+		if !capability.IsComposite(entry.Algorithm) || entry.Provider != "softkms" {
 			continue
 		}
 		want := capability.Available
@@ -82,8 +82,14 @@ func TestCompositeX509MatrixReportsLocalQualification(t *testing.T) {
 			want, reason = capability.Unavailable, capability.BrainpoolReason
 		}
 		protocol := "x509"
-		if entry.Operation == "acme.issue" {
+		switch entry.Operation {
+		case "acme.issue":
 			protocol = "acme"
+		case "key.generate", "sign", "verify":
+			protocol = "local"
+		case "x509.issue", "x509.renew", "x509.rekey", "x509.revoke":
+		default:
+			t.Fatalf("unexpected composite operation: %+v", entry)
 		}
 		if entry.Status != want || entry.Reason != reason || entry.MinimumGo != "1.27" ||
 			entry.Provider != "softkms" || entry.Protocol != protocol {

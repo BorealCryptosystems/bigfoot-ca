@@ -43,13 +43,13 @@ func currentFeatures() []Feature {
 			Name: "acme.issue", Algorithm: "ML-DSA-44/65/87", Provider: "softkms",
 			Implementation: "implemented", Build: compiledMLDSA(), Availability: conditionalMLDSA(),
 			Maturity: "stable", Qualification: "not_verified",
-			Conditions: "matching CA profile, ACME provisioner and authorized challenge",
+			Conditions: "authorized subject profile, active issuer and valid ACME challenge",
 		},
 		{
 			Name: "acme.issue", Algorithm: "SLH-DSA", Provider: "softkms",
 			Implementation: "implemented", Build: "compiled", Availability: "conditional",
 			Maturity: "stable", Qualification: "not_verified",
-			Conditions: "matching SLH-DSA CA profile and ACME provisioner",
+			Conditions: "authorized subject profile, active issuer and valid ACME challenge",
 		},
 		{
 			Name: "acme.issue", Algorithm: "composite", Provider: "softkms",
@@ -126,25 +126,10 @@ func currentFeatures() []Feature {
 			Name: "tls.mtls", Algorithm: "X.509", Provider: "local",
 			Implementation: "implemented", Build: "compiled", Availability: "conditional",
 			Maturity: "stable", Qualification: "not_verified",
-			Conditions: "verified client certificate chain and registered certificate",
+			Conditions: "listener permitting client authentication, trusted peer chain and endpoint-specific authorization",
 		},
 	}
-	for _, group := range []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"} {
-		features = append(features, Feature{
-			Name:           "tls.hybrid",
-			Algorithm:      group,
-			Provider:       "local",
-			Role:           "key_exchange",
-			Recognized:     true,
-			Implementation: "implemented",
-			Build:          "compiled",
-			Availability:   "conditional",
-			Activation:     "unknown",
-			Maturity:       "stable",
-			Qualification:  NotVerified,
-			Conditions:     "TLS 1.3 peers with compatible groups and active security policy",
-		})
-	}
+	features = append(features, listenerFeatures()...)
 	for _, profile := range slhdsa.Profiles() {
 		features = append(features, Feature{
 			Name: "slh.sign", Algorithm: profile.String(), Provider: "softkms",
@@ -152,6 +137,19 @@ func currentFeatures() []Feature {
 			Maturity: "stable", Qualification: "not_verified",
 			Conditions: "local key with matching SLH-DSA profile",
 		})
+	}
+	// This report never opens a CA or provider. Even a compiled operation
+	// may be disabled by the selected policy or deployment.
+	for i := range features {
+		f := &features[i]
+		f.Recognized = true
+		f.Activation = "unknown"
+		if f.Build == "disabled" {
+			f.Reason = ToolchainReason
+			if f.Provider == "pkcs11" {
+				f.Reason = PKCS11DisabledReason
+			}
+		}
 	}
 	return features
 }

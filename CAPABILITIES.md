@@ -23,14 +23,50 @@ contact a service, and this summary does not authorize an operation. The
 existing `entries`, their meanings and schema version remain unchanged so
 schema 1 readers can ignore the new array.
 
-The summary includes all 24 SLH-DSA Pure and Hash signing profiles, ACME
-issuance by ML-DSA, SLH-DSA and composite CAs, ACME PoP, local ML-KEM key
-generation, composite SSH revocation, standalone and landmark-relative MTC,
-MTC cosigning and validation, LDP distribution, TLS hybrid key exchange and
-mTLS. These are static path descriptions. MTC and PoP remain experimental.
-Their activation conditions are listed per feature; `not_verified` does not
-assert that the final release campaign has succeeded. PKCS #11 rows reflect
-the CGO build but leave token mechanisms and qualifications unclaimed.
+## Interpret a local report
+
+Run either command without arguments. Compare reports from the same source,
+Go version and build options. A different CGO setting can change the result.
+Neither command reads `ca.json`, contacts a CA or loads a provider module.
+Use [the local configuration check](docs/signature-subjects.md) to evaluate
+the configured issuer, provisioners and restrictions without starting the CA.
+
+Each `features` item has `recognized: true` for an exact registered operation
+or a named family summary. Recognition survives a disabled build. Every
+item reports `activation: "unknown"`, including those with compiled code.
+Use `build`, `availability` and `reason` first. An operation marked
+`disabled` and `unavailable` cannot run on that build. A compiled path
+remains conditional on the constraints in `conditions`. No entry certifies
+an installation, operator policy, credential, peer or provider.
+`minimumGo` is a per-operation compiler floor. The project requires Go
+1.27.5 even where an individual algorithm row mentions an earlier version.
+
+| Scope | Interpretation |
+|---|---|
+| Signature profiles | 3 ML-DSA, 24 SLH-DSA (12 Pure and 12 Hash) and 18 composite profiles. Key generation, signing and verification are distinct from issuance and holder authorization. |
+| Composite profiles | `role` distinguishes issuer, subject and signature operations. A subject CSR requires the corresponding key and effective provisioner policy. A CA requires protected paired keys bound to its certificate. |
+| KEM profiles | All 3 ML-KEM and 12 composite KEM profiles have separate rows for key generation, encapsulation, decapsulation and ACME PoP. These keys cannot sign. A compiled PoP path still requires authorization, a trusted account, proof and order capacity. |
+| Software dependencies | Two composite signature profiles and two composite KEM profiles use Brainpool. They require CGO and OpenSSL 3, selected on Linux amd64 with CGO or explicitly with `bigfoot_openssl`. Their operations are unavailable in a portable build with `CGO_ENABLED=0`. An OpenSSL provider can still refuse a group. |
+| PKCS #11 | Requires CGO without `nopkcs11`. Composite issuer support requires two keys on one KMS instance and is limited to OIDs ending in .39, .45 or .49. Even these rows remain `not_verified` until the actual provider and mechanisms are checked. |
+| SSH | The two composite SSH algorithms have distinct issue, renew, rekey and revoke entries. They use the SSH naming and proof rules below. |
+| MTC and LDP | Experimental paths require their own authority role, trust policy and operating state. A software signing row does not activate these services. |
+
+### Listener choices
+
+For the [configurable API and ACME listeners](certificates/HTTPS_CLIENT_AUTH.md#independent-tls-13-settings),
+`tls.hybrid` covers `X25519MLKEM768`, `SecP256r1MLKEM768` and
+`SecP384r1MLKEM1024`. The separate `tls.group` rows cover `CurveP256`,
+`CurveP384`, `CurveP521`, `X25519` and the pure `MLKEM1024` group. The three
+hybrids and `MLKEM1024` require TLS 1.3. The `tls.cipherSuite13` rows
+describe the three selectable TLS 1.3 suites independently of key exchange.
+
+`tls.handshakeSignature` identifies the 22 choices for CertificateVerify.
+`tls.certificateSignature` identifies the 25 choices for client certificate
+signatures, including three RSA PKCS#1 options restricted to certificates.
+Both lists include 3 ML-DSA and 12 Pure SLH-DSA schemes. Neither includes
+HashSLH-DSA. These names describe listener configuration. Actual negotiation
+also depends on the identity, trust path, peer and runtime security policy.
+They do not describe the CLI's standard HTTPS transport.
 
 ## Composite SSH certificates
 
@@ -134,31 +170,23 @@ select a local `softkms` root, intermediate and X.509 issuing CA. For an
 explicit ML-DSA profile, the server loads an issuer signer only when it
 matches the intermediate certificate,
 checks CSR proof of possession and the exact parameter set before issuance,
-and can present a matching ML-DSA TLS identity. ML-DSA X.509 issuance
-requires a configured JWK or ACME provisioner on the HTTP path; other
-provisioner types and calls without a provisioner are refused before signing.
-The direct authority API accepts a non-nil JWK value supplied by its caller;
-HTTP resolves the configured JWK from the authenticated token. Under an explicit ML-DSA profile, a
-registered certificate issued by the current intermediate can be renewed with
-its existing key or rekeyed with a distinct key of the same parameter set.
-Renewal and rekey require an authorized JWK provisioner and a local issuance
-database that can persist the replacement. An unregistered or revoked
-certificate, a different parameter set, a classical key, or an unchanged key
-submitted as a rekey is refused before signing. An algorithm or issuer rotation
-uses a separate, explicit issuance path. ML-DSA mTLS revocation requires a
-TLS-verified client chain and an exact certificate record. It also accepts a
-registered certificate from an earlier intermediate when its client chain
-still verifies. This earlier-intermediate path has only a unit-level chain
-simulation; an actual intermediate rotation has not been exercised. The
-current issuer signs the new CRL, and third-party handling of an older
-issuer's certificate in that CRL is not qualified. While an ML-DSA profile is
-active, the profile guard refuses mTLS revocation of a certificate registered
-under another algorithm or ML-DSA parameter set. This behavior follows from
-code inspection; a real profile rotation has not been exercised. Switching
-from ML-DSA to a classical profile is outside this statement and is not
-qualified here. The refusal message for a classical certificate can report a
-serial mismatch even when the serial is correct. Plan a separately qualified
-revocation procedure before changing profiles.
+and can present a matching ML-DSA TLS identity. JWK and ACME use the
+[effective provisioner policy](docs/signature-subjects.md). Its default
+under an ML-DSA issuer selects the corresponding subject parameter set.
+An explicit list replaces that default. The native OIDC, Kubernetes service
+account, AWS, Azure, GCP, Nebula and X5C paths require their own verified
+credentials and a matching ML-DSA subject under an ML-DSA issuer.
+An unregistered JWK supplied directly by a caller does not grant access.
+
+Renewal retains the subject key. Rekey requires a distinct replacement key
+of the authorized profile. Both operations require an eligible issuance
+record, holder authentication, effective authorization and storage for the
+replacement. Use a separate issuance for a change of profile. ACME uses a
+new order. For revocation, verify the relevant credential, issuance record
+and issuer. An mTLS peer must present a trusted chain. Retain the historical
+issuer material and CRL service needed for earlier certificates across a
+rotation. The static report does not prove that a particular rotation or
+publication succeeded.
 Go 1.27.5 is the minimum supported toolchain. Other KMS and CAS
 providers are not qualified here for ML-DSA issuance. All 18 RFC 10073
 profiles are defined for composite X.509 signing. The two Brainpool
@@ -392,8 +420,8 @@ its additional parsing. The inherited ACME middleware still reads the outer
 HTTP body in full before this check. SSH issuance remains
 unavailable for ML-DSA. The `x509.issue`, `acme.issue`,
 `x509.renew`, `x509.rekey` and `x509.revoke` matrix entries describe the
-local JWK or ACME provisioner and software CA scope; they do not authorize every
-provisioner, database, CAS provider or protocol.
+software CA paths with the provisioner restrictions described above.
+Other databases, CAS providers or protocols require separate verification.
 Inspect the JSON matrix for the exact status of each combination.
 
 ## ML-DSA command-line workflows
@@ -401,9 +429,11 @@ Inspect the JSON matrix for the exact status of each combination.
 With Go 1.27, `bigfoot ca init --x509-profile=ML-DSA-44`, `ML-DSA-65`, or
 `ML-DSA-87` selects the X.509 profile for a standalone software CA. The
 existing `--profile` flag selects a CLI context and does not select an X.509
-algorithm. Omitting `--x509-profile` keeps the classical default. The ML-DSA
-path requires a local database and a JWK or ACME provisioner and refuses RA, external
-KMS, SSH, remote management, Helm, and linked deployment options. A
+algorithm. Omitting `--x509-profile` keeps the classical default. The standalone software path
+requires a local database and a JWK or ACME provisioner. For token-backed
+issuance, check the [provider requirements](crypto/kms/pkcs11/PQ_PROFILES.md)
+separately. For independently generated root and intermediate profiles,
+see [hierarchy configuration](docs/composite-signing-ca.md). A
 pre-existing root supplied by `--root` and `--key` must be a matching,
 self-signed CA of the selected ML-DSA set; `--key-password-file` decrypts its
 key. An imported ML-DSA root is refused when `--x509-profile` is omitted,
@@ -418,7 +448,7 @@ key and CSR. `--key` can import a PEM key instead; `bigfoot crypto key public`,
 `seed`, `expandedKey`, and `both` forms for all three sets. DER/PEM conversion
 preserves an expanded-only key as expanded-only. `bigfoot ca certificate` creates
 and requests an end-entity certificate; `bigfoot ca sign` submits an existing CSR. The CA still
-resolves the configured JWK or ACME provisioner before calling the authority,
+resolves the active authenticated provisioner before calling the authority,
 which enforces CSR proof of possession and refuses unsupported provisioner types.
 For ACME, initialize with `bigfoot ca init --x509-profile=ML-DSA-44 --acme`
 (or 65/87), then request a certificate with `bigfoot ca certificate localhost
@@ -511,8 +541,8 @@ produces an error without a new certificate. Unsupported provisioners are
 refused before signing.
 The CA profile is
 selected in `ca.json`, not by an individual HTTP request. The server refuses
-a CSR of a different parameter set or with invalid proof of possession; it
-does not silently issue a classical certificate.
+a CSR outside the active subject policy or with invalid proof of possession.
+The issuer profile remains fixed even when the authorized subject differs.
 
 The server validates the new ML-DSA certificate's parameter set, key, issuer
 signature, current validity, a lifetime equal to the previous certificate's,

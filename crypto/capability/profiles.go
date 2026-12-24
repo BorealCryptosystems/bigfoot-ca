@@ -41,15 +41,32 @@ func addKEMFeatures(matrix *Matrix, p mlkem.Profile) {
 	if p == mlkem.Profile(compositekem.MLKEM768BrainpoolP256) || p == mlkem.Profile(compositekem.MLKEM1024BrainpoolP384) {
 		condition += ", OpenSSL 3 provider permitting this group"
 	}
-	for _, op := range []struct{ role, name string }{
-		{"subject", "key.generate"},
-		{"issuer", "kem.encapsulate"},
-		{"subject", "kem.decapsulate"},
-	} {
-		addSoftwareFeature(matrix, string(p), op.role, op.name, condition, p.Available())
+	compiled := p.Available()
+	status, reason := Available, ""
+	if !compiled {
+		status, reason = Unavailable, BrainpoolReason
 	}
-	// Preserve the original ML-KEM-768 row via this same registry.
-	addSoftwareFeature(matrix, string(p), "subject", "acme.pop", condition+", authorized ACME PoP-01 provisioner, trusted account, valid proof and available order capacity", p.Available())
+	for _, op := range []struct{ role, name, protocol string }{
+		{"subject", "key.generate", "local"},
+		{"issuer", "kem.encapsulate", "local"},
+		{"subject", "kem.decapsulate", "local"},
+		{"subject", "acme.pop", "acme"},
+	} {
+		required := condition
+		if op.name == "acme.pop" {
+			required += ", authorized ACME PoP-01 provisioner, trusted account, valid proof and available order capacity"
+		}
+		addSoftwareFeature(matrix, string(p), op.role, op.name, required, compiled)
+		matrix.Entries = append(matrix.Entries, Entry{
+			Algorithm: string(p),
+			Operation: op.name,
+			Protocol:  op.protocol,
+			Provider:  "softkms",
+			MinimumGo: "1.27",
+			Status:    status,
+			Reason:    reason,
+		})
+	}
 }
 
 func addSoftwareFeature(matrix *Matrix, algorithm, role, operation, condition string, compiled bool) {
