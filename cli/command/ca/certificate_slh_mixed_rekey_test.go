@@ -88,7 +88,7 @@ func testClassicSubjectRekeyUnderSLH(t *testing.T, keyType, curve string,
 	if !rootPool.AppendCertsFromPEM(serviceRootPEM) {
 		t.Fatal("invalid service TLS root")
 	}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+	client := &http.Client{Timeout: slhOperationTimeout, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: rootPool},
 	}}
 	response, err := client.Post(caURL+"/sign", "application/json",

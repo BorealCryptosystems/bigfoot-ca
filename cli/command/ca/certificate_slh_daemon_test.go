@@ -153,15 +153,14 @@ func testSLHRealDaemonOperation(t *testing.T,
 			return time.Hour, nil
 		})
 	}()
-	// The HTTP client already has a 30-second timeout; this bound includes
-	// local signing and file verification before the daemon goroutine exits.
+	// Bound the entire iteration, including local signing and file verification.
 	select {
 	case err := <-done:
 		if err != nil || operationError != nil || callbackCount != 1 {
 			t.Fatalf("real daemon iteration: daemon=%v operation=%v callbacks=%d",
 				err, operationError, callbackCount)
 		}
-	case <-time.After(45 * time.Second):
+	case <-time.After(slhOperationTimeout):
 		cancel()
 		t.Fatal("real daemon iteration exceeded the supervision bound")
 	}

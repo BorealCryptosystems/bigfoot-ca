@@ -410,7 +410,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x5cClient := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+	x5cClient := &http.Client{Timeout: slhOperationTimeout, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()},
 	}}
 	x5cTrust, err := os.ReadFile(clientTLSRootPath)
@@ -582,7 +582,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	if err != nil || !serviceRoots.AppendCertsFromPEM(servicePEM) {
 		t.Fatalf("service TLS root: %v", err)
 	}
-	client := &http.Client{Transport: &http.Transport{
+	client := &http.Client{Timeout: slhOperationTimeout, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: serviceRoots},
 	}}
 	getCRL := func() []byte {
@@ -676,10 +676,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 		[][]byte{x5cIssued.ServerPEM.Raw}, revokedCRL, chainOptions); err == nil {
 		t.Fatal("X5C-revoked SLH certificate remained valid")
 	}
-	if _, err := composite.VerifySLHChainWithoutRevocation(issuerDER,
-		[][]byte{block.Bytes}, chainOptions); err != nil {
-		t.Fatalf("issued path without CRL rejected: %v", err)
-	}
+	verifySLHResult(t, "issuance", issuerDER, block.Bytes, chainOptions)
 	chainOptions.Time = time.Now()
 	if _, err := composite.VerifySLHChainWithLeafCRL(issuerDER,
 		[][]byte{block.Bytes}, revokedCRL, chainOptions); err != nil {
@@ -719,10 +716,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	if renewedBlock == nil {
 		t.Fatal("CLI renewal did not write a certificate")
 	}
-	if _, err := composite.VerifySLHChainWithoutRevocation(issuerDER,
-		[][]byte{renewedBlock.Bytes}, chainOptions); err != nil {
-		t.Fatalf("CLI renewed certificate path: %v", err)
-	}
+	verifySLHResult(t, "renewal", issuerDER, renewedBlock.Bytes, chainOptions)
 	rekeyedPath := filepath.Join(folder, "rekeyed.crt")
 	rekeyedKeyPath := filepath.Join(folder, "rekeyed.key")
 	rekeySet := flag.NewFlagSet("slh-rekey", flag.ContinueOnError)
@@ -760,10 +754,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	if rekeyedBlock == nil {
 		t.Fatal("CLI rekey did not write a certificate")
 	}
-	if _, err := composite.VerifySLHChainWithoutRevocation(issuerDER,
-		[][]byte{rekeyedBlock.Bytes}, chainOptions); err != nil {
-		t.Fatalf("CLI rekeyed certificate path: %v", err)
-	}
+	verifySLHResult(t, "rekey", issuerDER, rekeyedBlock.Bytes, chainOptions)
 	newKeyPEM, err := os.ReadFile(rekeyedKeyPath)
 	if err != nil {
 		t.Fatal(err)
@@ -836,10 +827,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	if err != nil || !bytes.Equal(providedCert.SubjectPublicKeyInfoDER(), providedSPKI) {
 		t.Fatalf("SLH rekey with existing key bound wrong SPKI: %v", err)
 	}
-	if _, err := composite.VerifySLHChainWithoutRevocation(issuerDER,
-		[][]byte{providedCertBlock.Bytes}, chainOptions); err != nil {
-		t.Fatalf("SLH rekey with existing key path: %v", err)
-	}
+	verifySLHResult(t, "rekey with supplied key", issuerDER, providedCertBlock.Bytes, chainOptions)
 	duplicateSet := flag.NewFlagSet("slh-rekey-duplicate", flag.ContinueOnError)
 	duplicateSet.Var(new(cli.StringSlice), "expected-eku", "")
 	duplicateSet.String("private-key", "", "")
@@ -938,7 +926,6 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 		if err != nil {
 			t.Fatalf("offline SLH CLI process failed: %v: %s", err, output)
 		}
-		chainOptions.Time = time.Now()
 		for _, name := range []string{
 			"offline-renewed.crt", "offline-rekeyed.crt",
 		} {
@@ -950,10 +937,7 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 			if result == nil {
 				t.Fatalf("offline CLI did not write %s", name)
 			}
-			if _, err := composite.VerifySLHChainWithoutRevocation(issuerDER,
-				[][]byte{result.Bytes}, chainOptions); err != nil {
-				t.Fatalf("offline CLI result %s has invalid path: %v", name, err)
-			}
+			verifySLHResult(t, name, issuerDER, result.Bytes, chainOptions)
 		}
 		rekeyedPEM, err := os.ReadFile(filepath.Join(folder,
 			"offline-rekeyed.crt"))

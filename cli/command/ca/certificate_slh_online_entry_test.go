@@ -8,11 +8,35 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	stepca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/urfave/cli"
 )
+
+const slhOperationTimeout = 300 * time.Second
+
+// A previous request can predate the next leaf's NotBefore on a slow host.
+// Capture a fresh instant for each returned leaf, including CLI subprocesses.
+func verifySLHResult(t *testing.T, action string, issuer, leaf []byte, options composite.ChainOptions) {
+	t.Helper()
+	certificate, err := composite.ParseSLHCertificate(leaf, options.DERLimits)
+	if err != nil {
+		t.Fatalf("%s parse: %v", action, err)
+	}
+	metadata, err := certificate.Metadata()
+	if err != nil {
+		t.Fatalf("%s metadata: %v", action, err)
+	}
+	options.Time = time.Now().UTC()
+	t.Logf("%s NotBefore=%s NotAfter=%s verification=%s", action,
+		metadata.NotBefore, metadata.NotAfter, options.Time)
+	if _, err := composite.VerifySLHChainWithoutRevocation(issuer, [][]byte{leaf}, options); err != nil {
+		t.Fatalf("%s path: %v", action, err)
+	}
+}
 
 // The CLI reopens this store offline after the HTTP authority shuts down.
 func initializeSLHStore(path string, password []byte) (*config.Config, error) {

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -148,7 +149,7 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 	if _, err := newAdminClient(adminInput).GetProvisionerPolicy("test"); err == nil {
 		t.Fatal("ordinary SLH admin could read a scoped policy")
 	} else if problem, ok := errors.AsType[*clientca.AdminClientError](err); !ok || problem.Type != "unauthorized" {
-		t.Fatalf("ordinary SLH admin policy GET: expected unauthorized, got %T (%v), deadline=%t", err, err, errors.Is(err, context.DeadlineExceeded))
+		failSLHPolicy(t, "ordinary provisioner GET (expected unauthorized)", err)
 	} else {
 		t.Logf("ordinary SLH admin policy GET refused: %s", problem.Type)
 	}
@@ -208,25 +209,12 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 		clientca.WithProvisionerName(copyProvisioner.Name)); err != nil {
 		t.Fatalf("SLH admin provisioner DELETE: %v", err)
 	}
-	policy := &linkedca.Policy{
-		X509: &linkedca.X509Policy{
-			Deny: &linkedca.X509Names{Dns: []string{"blocked.invalid"}},
-		},
-	}
-	if _, err := newAdminClient(adminInput).CreateAuthorityPolicy(policy); err != nil {
-		t.Fatalf("SLH admin authority policy POST: %v", err)
-	}
-	if _, err := newAdminClient(adminInput).GetAuthorityPolicy(); err != nil {
-		t.Fatalf("SLH admin authority policy GET: %v", err)
-	}
-	if _, err := newAdminClient(adminInput).UpdateAuthorityPolicy(policy); err != nil {
-		t.Fatalf("SLH admin authority policy PUT: %v", err)
-	}
-	if err := newAdminClient(adminInput).RemoveAuthorityPolicy(); err != nil {
-		t.Fatalf("SLH admin authority policy DELETE: %v", err)
-	}
+	authorityClient := newAdminClient(adminInput)
+	testSLHScopedPolicy(t, "authority", authorityClient.GetAuthorityPolicy,
+		authorityClient.CreateAuthorityPolicy, authorityClient.UpdateAuthorityPolicy,
+		authorityClient.RemoveAuthorityPolicy)
 	provisionerClient := newAdminClient(adminInput)
-	testSLHScopedPolicy(t,
+	testSLHScopedPolicy(t, "provisioner",
 		func() (*linkedca.Policy, error) {
 			return provisionerClient.GetProvisionerPolicy("test")
 		},
@@ -280,7 +268,11 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 		{reference: "slh-admin-test"},
 		{keyID: createdEAB.GetId()},
 	} {
-		testSLHScopedPolicy(t,
+		scope := "ACME by reference"
+		if selector.keyID != "" {
+			scope = "ACME by key ID"
+		}
+		testSLHScopedPolicy(t, scope,
 			func() (*linkedca.Policy, error) {
 				return eabClient.GetACMEPolicy("acme-test", selector.reference, selector.keyID)
 			},
@@ -377,35 +369,71 @@ func testSLHAdminRealCA(t *testing.T, input slhAdminRealCAInput) string {
 }
 
 // Exercise each scoped endpoint through the same proof transport used by the CLI.
-func testSLHScopedPolicy(t *testing.T,
+func testSLHScopedPolicy(t *testing.T, scope string,
 	read func() (*linkedca.Policy, error),
 	create, update func(*linkedca.Policy) (*linkedca.Policy, error),
 	remove func() error,
 ) {
 	t.Helper()
-	apply := func(write func(*linkedca.Policy) (*linkedca.Policy, error), name string) {
+	apply := func(method string, write func(*linkedca.Policy) (*linkedca.Policy, error), name string) {
 		t.Helper()
 		policy := &linkedca.Policy{
 			X509: &linkedca.X509Policy{
 				Deny: &linkedca.X509Names{Dns: []string{name}},
 			},
 		}
-		if _, err := write(policy); err != nil {
-			t.Fatalf("SLH policy write failed: %T", err)
+		written, err := write(policy)
+		if err != nil {
+			failSLHPolicy(t, scope+" "+method, err)
+		}
+		if !proto.Equal(written, policy) {
+			t.Fatalf("SLH %s policy %s returned different content", scope, method)
 		}
 		got, err := read()
-		names := got.GetX509().GetDeny().GetDns()
-		if err != nil || len(names) != 1 || names[0] != name {
-			t.Fatalf("SLH policy readback mismatch: %T", err)
+		if err != nil {
+			failSLHPolicy(t, scope+" GET after "+method, err)
+		}
+		// The EAB store materializes an absent allow list as an empty
+		// X509Names message. No additional name or rule is acceptable.
+		if scope == "ACME by reference" || scope == "ACME by key ID" {
+			policy.X509.Allow = &linkedca.X509Names{}
+		}
+		if !proto.Equal(got, policy) {
+			t.Fatalf("SLH %s policy GET after %s returned different content (denied DNS count %d)",
+				scope, method, len(got.GetX509().GetDeny().GetDns()))
 		}
 	}
-	apply(create, "first.invalid")
-	apply(update, "second.invalid")
+	apply("POST", create, "first.invalid")
+	apply("PUT", update, "second.invalid")
 	if err := remove(); err != nil {
-		t.Fatalf("SLH policy deletion failed: %T", err)
+		failSLHPolicy(t, scope+" DELETE", err)
 	}
 	_, err := read()
 	if problem, ok := errors.AsType[*clientca.AdminClientError](err); !ok || problem.Type != "notFound" {
-		t.Fatalf("expected a missing policy after deletion, got %T", err)
+		failSLHPolicy(t, scope+" GET after DELETE (expected notFound)", err)
 	}
+}
+
+// Avoid printing wrapped URLs, proof headers or remote error messages.
+// The loopback server separately records the route template and HTTP status.
+func failSLHPolicy(t *testing.T, operation string, err error) {
+	t.Helper()
+	switch {
+	case err == nil:
+		t.Fatalf("SLH %s unexpectedly succeeded", operation)
+	case errors.Is(err, context.DeadlineExceeded):
+		t.Fatalf("SLH %s exceeded its deadline", operation)
+	case errors.Is(err, context.Canceled):
+		t.Fatalf("SLH %s canceled", operation)
+	}
+	if _, ok := errors.AsType[*clientca.AdminClientError](err); ok {
+		t.Fatalf("SLH %s rejected by the administrative API", operation)
+	}
+	if transport, ok := errors.AsType[net.Error](err); ok {
+		t.Fatalf("SLH %s transport error (%T, timeout=%t)", operation, transport, transport.Timeout())
+	}
+	for errors.Unwrap(err) != nil {
+		err = errors.Unwrap(err)
+	}
+	t.Fatalf("SLH %s failed locally or while decoding the response (%T)", operation, err)
 }

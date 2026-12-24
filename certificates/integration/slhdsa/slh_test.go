@@ -152,7 +152,7 @@ func testSLHRealCAProcessAndCLI(t *testing.T, cliBin, caBin, profile string) {
 			t.Error("real CA process remains active")
 		}
 	})
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(300 * time.Second)
 	for {
 		response, requestErr := client.Get(caURL + "/health")
 		if requestErr == nil {
@@ -276,7 +276,7 @@ func runSLHBinary(t *testing.T, env []string, binary, label string,
 	args ...string,
 ) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, binary, args...)
 	command.Env = env

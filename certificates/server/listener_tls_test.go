@@ -4,20 +4,62 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 )
+
+func TestListenerSignatureDeadline(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	past := time.Now().Add(-time.Second)
+	if err := conn.SetDeadline(past); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSignatureDeadline(t.Context(), conn, 300*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := peer.Write([]byte{1})
+		result <- err
+	}()
+	var data [1]byte
+	if _, err := conn.Read(data[:]); err != nil || data[0] != 1 {
+		t.Fatalf("signature phase retained the ClientHello deadline: %v", err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	expired, cancel := context.WithDeadline(t.Context(), past)
+	defer cancel()
+	if err := setSignatureDeadline(expired, conn, 300*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(data[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("parent deadline not respected: %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := setSignatureDeadline(t.Context(), conn, 300*time.Second); err == nil {
+		t.Fatal("closed connection accepted for signing")
+	}
+}
 
 func TestListenerTLSHTTPAndReload(t *testing.T) {
 	pub, key, err := ed25519.GenerateKey(rand.Reader)

@@ -48,6 +48,10 @@ func TestListenerTLSLegacyMinimumReload(t *testing.T) {
 		}
 	})
 	for _, endpoint := range []*server.Server{instance.srv, instance.acmeSrv} {
+		if endpoint.WriteTimeout != 300*time.Second || endpoint.ReadHeaderTimeout != 15*time.Second ||
+			endpoint.ReadTimeout != 15*time.Second || endpoint.IdleTimeout != 15*time.Second {
+			t.Fatal("listener signing and input deadlines were not kept separate")
+		}
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -68,7 +72,7 @@ func TestListenerTLSLegacyMinimumReload(t *testing.T) {
 		t.Helper()
 		for _, address := range addresses {
 			for _, version := range []uint16{tls.VersionTLS13, tls.VersionTLS12} {
-				conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 15 * time.Second}, "tcp4", address, &tls.Config{
+				conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 300 * time.Second}, "tcp4", address, &tls.Config{
 					MinVersion: version,
 					MaxVersion: version,
 					RootCAs:    roots,

@@ -73,7 +73,10 @@ func mixedSingleKey(t *testing.T, profile string) crypto.Signer {
 }
 
 func mixedTemplate(n int64, isCA bool) *x509.Certificate {
-	current := time.Now().UTC().Truncate(time.Second)
+	return mixedTemplateAt(n, isCA, time.Now().UTC().Truncate(time.Second))
+}
+
+func mixedTemplateAt(n int64, isCA bool, current time.Time) *x509.Certificate {
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(n),
 		Subject:      pkix.Name{CommonName: "mixed.example"},
@@ -97,8 +100,13 @@ func mixedTemplate(n int64, isCA bool) *x509.Certificate {
 
 func mixedTestIssuer(t *testing.T, name string) (*SoftCAS, []byte) {
 	t.Helper()
+	return mixedTestIssuerAt(t, name, time.Now().UTC().Truncate(time.Second))
+}
+
+func mixedTestIssuerAt(t *testing.T, name string, current time.Time) (*SoftCAS, []byte) {
+	t.Helper()
 	limits := mixedTestLimits
-	ca := mixedTemplate(1, true)
+	ca := mixedTemplateAt(1, true, current)
 	var opts apiv1.Options
 	var der []byte
 	if profile, err := composite.ProfileFromName(name); err == nil {

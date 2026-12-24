@@ -69,28 +69,65 @@ func TestGenericACMEContextStopsWaitingForAccountLock(t *testing.T) {
 	}
 }
 
-func TestGenericACMEContextDeadlineDuringNonce(t *testing.T) {
-	started := make(chan struct{}, 1)
+func TestGenericACMEContextDeadlineBeforeNonce(t *testing.T) {
+	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/nonce" {
-			started <- struct{}{}
-			<-r.Context().Done()
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer server.Close()
 	client := contextTestAccountClient(t, server)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
+	if _, err := client.GetNonceContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("pre-dispatch nonce deadline error = %v", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("a request was sent with an expired context")
+	}
+}
+
+func TestGenericACMEContextDeadlineDuringNonce(t *testing.T) {
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) != 1 || r.URL.Path != "/nonce" || r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		close(started)
+		<-r.Context().Done()
+		close(stopped)
+	}))
+	defer server.Close()
+	client := contextTestAccountClient(t, server)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(context.Canceled)
 	result := make(chan error, 1)
 	go func() {
 		_, err := client.GetNonceContext(ctx)
 		result <- err
 	}()
-	waitContextTestSignal(t, started)
+	// The TLS handshake is outside the deadline under test. Forward the
+	// actual timer's cause once the server is waiting on the nonce request.
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("nonce request stopped before dispatch: %v", err)
+	case <-time.After(defaultRequestTimeout):
+		t.Fatal("nonce request did not arrive within the request budget")
+	}
+	deadline, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	<-deadline.Done()
+	cancel(deadline.Err())
 	if err := waitContextTestResult(t, result); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("nonce deadline error = %v", err)
+		t.Fatalf("in-flight nonce deadline error = %v", err)
+	}
+	waitContextTestSignal(t, stopped)
+	if requests.Load() != 1 {
+		t.Fatalf("nonce request count = %d", requests.Load())
 	}
 }
 

@@ -310,7 +310,7 @@ func createDefaultDialer() *net.Dialer {
 
 // getDefaultTransport returns an http.Transport with the same parameters than
 // http.DefaultTransport, but adds the given tls.Config and configures the
-// transport for HTTP/2.
+// transport for HTTP/2 and allows slow CertificateVerify operations.
 func getDefaultTransport(tlsConfig *tls.Config) *http.Transport {
 	var dialContext func(ctx context.Context, network string, addr string) (net.Conn, error)
 	switch {
@@ -335,7 +335,7 @@ func getDefaultTransport(tlsConfig *tls.Config) *http.Transport {
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
+		TLSHandshakeTimeout:   defaultRequestTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 		TLSClientConfig:       tlsConfig,
 	}

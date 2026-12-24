@@ -292,9 +292,8 @@ func TestPQHandshakeSLHAll(t *testing.T) {
 			client.Certificates[0].PrivateKey = clientSigner
 			t.Logf("prepare=%s", time.Since(start))
 			// Both CertificateVerify signatures depend on this fresh transcript.
-			// The slow-host run completed all twelve pairs within 180 s each,
-			// while seven exceeded 15 s. This is a functional test budget only.
-			a, b := pqHandshakeWithin(t, server, client, 180*time.Second)
+			// Use the functional request budget for the complete exchange.
+			a, b := pqHandshakeWithin(t, server, client, 300*time.Second)
 			t.Logf("sign-server=%s sign-client=%s", serverSigner.duration, clientSigner.duration)
 			want := SignatureScheme(0x0911 + i)
 			checkPQPeer(t, a, identity, want, ca.root)

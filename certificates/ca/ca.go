@@ -732,6 +732,12 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	ca.acmeSrv.RequireHTTPS = true
 	ca.acmeSrv.RequireTLS = cfg.RequireClientCertificate
 	ca.acmeSrv.RequirePQProfile = cfg.PQClientTLSProfile
+	// net/http starts the response deadline before the handler signs.
+	// Keep header, request body, idle and auxiliary listener limits separate.
+	if !role.isMTC() {
+		ca.srv.WriteTimeout = defaultRequestTimeout
+		ca.acmeSrv.WriteTimeout = defaultRequestTimeout
+	}
 	if !role.isMTC() && ca.opts.tlsConfig == nil {
 		for _, listener := range []*server.Server{ca.srv, ca.acmeSrv} {
 			if err := listener.ConfigureListenerTLS(listenerPolicy, auth.GetRootCertificates()); err != nil {

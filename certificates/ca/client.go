@@ -59,6 +59,10 @@ func rejectCARedirect(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// The CA, administration and ACME clients share a per-request budget
+// for slow signatures. WithTimeout and earlier caller deadlines take priority.
+const defaultRequestTimeout = 300 * time.Second
+
 func newClient(transport http.RoundTripper, timeout time.Duration) *uaClient {
 	return &uaClient{
 		Client: &http.Client{

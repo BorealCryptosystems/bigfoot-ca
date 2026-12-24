@@ -4,11 +4,13 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
 	"slices"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	mtctls "github.com/BorealCryptosystems/bigfoot-ca/crypto/mtctls"
@@ -54,8 +56,15 @@ func (srv *Server) ConfigureListenerTLS(policy config.ListenerTLS, roots []*x509
 		src.CurvePreferences = slices.Clone(policy.SupportedGroups)
 	}
 	src.NextProtos = []string{"h2", "http/1.1"}
+	signatureBudget := srv.WriteTimeout
 	cfg := &mtctls.Config{
 		GetCertificate: func(hello *mtctls.ClientHelloInfo) (*mtctls.Certificate, error) {
+			// Configuration preflight has no live connection.
+			if hello.Conn != nil && signatureBudget > 0 {
+				if err := setSignatureDeadline(hello.Context(), hello.Conn, signatureBudget); err != nil {
+					return nil, err
+				}
+			}
 			// The CA renewer selects its current identity independently of SNI.
 			cert, err := src.GetCertificate(&tls.ClientHelloInfo{ServerName: hello.ServerName})
 			if err != nil {
@@ -103,6 +112,17 @@ func (srv *Server) ConfigureListenerTLS(policy config.ListenerTLS, roots []*x509
 	}
 	srv.listenerTLS = cfg
 	return nil
+}
+
+// net/http bounds the initial ClientHello by the shortest read/write limit.
+// Once it arrives, allow time for CertificateVerify on both peers. net/http
+// clears these deadlines after the handshake, before reading HTTP headers.
+func setSignatureDeadline(ctx context.Context, conn net.Conn, budget time.Duration) error {
+	deadline := time.Now().Add(budget)
+	if parent, ok := ctx.Deadline(); ok && parent.Before(deadline) {
+		deadline = parent
+	}
+	return conn.SetDeadline(deadline)
 }
 
 func listenerIdentity(cert *tls.Certificate) *mtctls.Certificate {
