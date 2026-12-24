@@ -146,7 +146,7 @@ func newSLHProofAdminClient(ctx *cli.Context, caURL, root string,
 	}
 	options := append([]ca.ClientOption{ca.WithRootFile(root),
 		ca.WithAdminSLHProofV1(input)}, opts...)
-	client, err := ca.NewAdminClient(caURL, options...)
+	client, err := newOnlineAdminClient(ctx, caURL, options...)
 	return client, true, err
 }
 

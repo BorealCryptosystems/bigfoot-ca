@@ -170,6 +170,7 @@ type ClientOption func(o *clientOptions) error
 type TransportDecorator func(http.RoundTripper) http.RoundTripper
 
 type clientOptions struct {
+	identityOrigin       *url.URL
 	transport            http.RoundTripper
 	transportDecorator   TransportDecorator
 	timeout              time.Duration
@@ -240,6 +241,9 @@ func (o *clientOptions) getTransport(endpoint string) (tr http.RoundTripper, err
 		}
 	}
 	if o.rootSHA256 != "" {
+		if o.identityOrigin != nil {
+			return nil, errors.New("TLS client identity requires trusted roots before bootstrap")
+		}
 		if tr, err = getTransportFromSHA256(endpoint, o.rootSHA256); err != nil {
 			return nil, err
 		}
@@ -263,7 +267,11 @@ func (o *clientOptions) getTransport(endpoint string) (tr http.RoundTripper, err
 	}
 
 	// Add client certificate if available
-	if o.certificate.Certificate != nil {
+	if o.identityOrigin != nil {
+		if tr, err = o.identityTransport(endpoint, tr); err != nil {
+			return nil, err
+		}
+	} else if o.certificate.Certificate != nil {
 		t, ok := tr.(*http.Transport)
 		if !ok {
 			return nil, errors.Errorf("unsupported transport type %T", tr)
@@ -361,6 +369,9 @@ func WithCABundle(bundle []byte) ClientOption {
 // in the client.
 func WithCertificate(cert tls.Certificate) ClientOption {
 	return func(o *clientOptions) error {
+		if o.identityOrigin != nil {
+			return errors.New("cannot replace an origin-bound identity")
+		}
 		o.certificate = cert
 		o.getClientCertificate = nil
 		return nil
@@ -372,6 +383,9 @@ func WithCertificate(cert tls.Certificate) ClientOption {
 // explicit identity for this client without changing global process state.
 func WithNoDefaultIdentity() ClientOption {
 	return func(o *clientOptions) error {
+		if o.identityOrigin != nil {
+			return errors.New("cannot discard an origin-bound identity")
+		}
 		o.certificate = tls.Certificate{}
 		o.getClientCertificate = nil
 		return nil
@@ -663,7 +677,11 @@ func (c *Client) GetCaURL() string {
 // GetRootCAs returns the RootCAs certificate pool from the configured
 // transport.
 func (c *Client) GetRootCAs() *x509.CertPool {
-	if t, ok := c.client.GetTransport().(*http.Transport); ok && t.TLSClientConfig != nil {
+	tr := c.client.GetTransport()
+	if pinned, ok := tr.(*originTransport); ok {
+		tr = pinned.Transport
+	}
+	if t, ok := tr.(*http.Transport); ok && t.TLSClientConfig != nil {
 		return t.TLSClientConfig.RootCAs
 	}
 	return nil
@@ -758,7 +776,13 @@ func (c *Client) RootWithContext(ctx context.Context, sha256Sum string) (*api.Ro
 	sha256Sum = strings.ToLower(strings.ReplaceAll(sha256Sum, "-", ""))
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/root/" + sha256Sum})
 retry:
-	resp, err := newInsecureClient().GetWithContext(ctx, u.String())
+	httpClient := newInsecureClient()
+	if c.client != nil {
+		if _, pinned := c.client.GetTransport().(*originTransport); pinned {
+			httpClient = c.client
+		}
+	}
+	resp, err := httpClient.GetWithContext(ctx, u.String())
 	if err != nil {
 		return nil, clientError(err)
 	}

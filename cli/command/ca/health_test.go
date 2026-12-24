@@ -3,6 +3,7 @@ package ca
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -197,6 +198,40 @@ func TestHealthWithStrictClientAuthentication(t *testing.T) {
 	require.NoError(t, roleStore.StoreCertificate(clientCert))
 	err = newHealthApp().Run(args)
 	require.NoError(t, err)
+	// Exercise the real handlers and compare the installed DER. A
+	// successful health check says nothing about the other commands.
+	for _, tt := range []struct {
+		name  string
+		cmd   cli.Command
+		extra []string
+		want  []byte
+	}{
+		{"root", rootCommand(), []string{"--fingerprint", fmt.Sprintf("%x", sha256.Sum256(mini.Root.Raw))}, mini.Root.Raw},
+		{"roots", rootsCommand(), nil, mini.Root.Raw},
+		{"rootsPEM", rootsCommand(), []string{"--pem"}, mini.Root.Raw},
+		{"intermediates", intermediatesCommand(), []string{"--ca-root", rootFile}, mini.Intermediate.Raw},
+		{"intermediatesPEM", intermediatesCommand(), []string{"--ca-root", rootFile, "--pem"}, mini.Intermediate.Raw},
+		{"federation", federationCommand(), nil, mini.Root.Raw},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmds := cli.Commands{tt.cmd}
+			registerTransportFlags(cmds)
+			run := func(args ...string) error {
+				app := cli.NewApp()
+				app.Commands = cli.Commands{{Name: "ca", Subcommands: cmds}}
+				return app.Run(append([]string{"bigfoot", "ca", tt.cmd.Name, "--root", rootFile, "--ca-url", "https://" + address}, args...))
+			}
+			output := filepath.Join(t.TempDir(), "bundle.pem")
+			require.Error(t, run(append(tt.extra, output)...))
+			require.NoFileExists(t, output)
+			trusted := append([]string{"--client-cert", clientCertFile, "--client-key", clientKeyFile}, tt.extra...)
+			require.NoError(t, run(append(trusted, output)...))
+			bundle, err := pemutil.ReadCertificateBundle(output)
+			require.NoError(t, err)
+			require.NotEmpty(t, bundle)
+			require.Equal(t, tt.want, bundle[0].Raw)
+		})
+	}
 	t.Setenv("BIGFOOT_HEALTH_CLIENT_CERT", clientCertFile)
 	t.Setenv("BIGFOOT_HEALTH_CLIENT_KEY", clientKeyFile)
 	err = newHealthApp().Run([]string{"bigfoot", "ca", "health", "--root", rootFile,

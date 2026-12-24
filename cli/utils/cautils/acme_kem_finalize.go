@@ -41,7 +41,7 @@ func checkKEMOptions(ctx *cli.Context, operation string) error {
 		switch name {
 		case "f", "force":
 			return errors.New("--force is not supported for KEM orders")
-		case "acme", "root", "ca-root", "password-file", "acme-account-file", "acme-account-password-file",
+		case "client-cert", "client-key", "context", "acme", "root", "ca-root", "password-file", "acme-account-file", "acme-account-password-file",
 			"order-file", "webroot", "standalone", "http-listen":
 			continue
 		case "kty", "kem-enrollment", "provisioner", "issuer", "san", "contact", "acme-account-algorithm",

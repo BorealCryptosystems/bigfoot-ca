@@ -195,7 +195,7 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if caURL == "" {
 		return errors.New("SLH certificate requires --ca-url")
 	}
-	client, err := clientca.NewClient(caURL,
+	client, err := cautils.NewOnlineClient(ctx, caURL,
 		clientca.WithRootFile(ctx.String("root")))
 	if err != nil {
 		return err

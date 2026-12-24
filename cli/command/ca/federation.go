@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 )
 
 type flowType int
@@ -153,7 +154,7 @@ func rootsAndFederationFlow(ctx *cli.Context, typ flowType) error {
 		}
 	}
 
-	client, err := ca.NewClient(caURL, ca.WithRootFile(root))
+	client, err := cautils.NewOnlineClient(ctx, caURL, ca.WithRootFile(root))
 	if err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 )
 
 func rootCommand() cli.Command {
@@ -61,6 +62,7 @@ $ bigfoot ca root
 			flags.Force,
 			fingerprintFlag,
 			flags.CaURL,
+			flags.Root,
 			flags.Context,
 		},
 	}
@@ -81,7 +83,18 @@ func rootAction(ctx *cli.Context) error {
 		return errs.RequiredFlag(ctx, "fingerprint")
 	}
 
-	client, err := ca.NewClient(caURL, ca.WithInsecure())
+	_, pair, err := cautils.TransportIdentity(ctx)
+	if err != nil {
+		return err
+	}
+	trust := ca.WithInsecure()
+	if pair != nil {
+		if ctx.String("root") == "" {
+			return errs.RequiredFlag(ctx, "root")
+		}
+		trust = ca.WithRootFile(ctx.String("root"))
+	}
+	client, err := cautils.NewOnlineClient(ctx, caURL, ca.WithNoDefaultIdentity(), trust)
 	if err != nil {
 		return err
 	}

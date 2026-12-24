@@ -164,7 +164,7 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 		if caURL == "" {
 			return errors.New("composite certificate requires --ca-url")
 		}
-		client, clientErr := clientca.NewClient(caURL,
+		client, clientErr := cautils.NewOnlineClient(ctx, caURL,
 			clientca.WithRootFile(ctx.String("root")))
 		if clientErr != nil {
 			return clientErr

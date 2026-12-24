@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"crypto"
 	cryptoRand "crypto/rand"
 	"crypto/tls"
@@ -548,7 +549,22 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 			return nil, err
 		}
 	} else {
-		client, err = ca.NewClient(caURL, ca.WithTransport(tr))
+		origin, pair, loadErr := cautils.TransportIdentity(ctx)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if pair == nil {
+			client, err = ca.NewClient(caURL, ca.WithNoDefaultIdentity(), ca.WithTransport(tr))
+		} else {
+			// Peer-based operations select the leaf from TLS. An unrelated
+			// service credential is valid only with a separate renewal proof.
+			if (ctx.Command.Name == "rekey" || ctx.Bool("mtls") && time.Now().Before(cert.Leaf.NotAfter)) && !bytes.Equal(pair.Certificate[0], cert.Certificate[0]) {
+				return nil, errors.New("peer authentication requires the holder certificate; for token renewal use --mtls=false")
+			}
+			service := tr.Clone()
+			service.TLSClientConfig.Certificates = nil
+			client, err = ca.NewClient(caURL, ca.WithTransport(service), ca.WithNoDefaultIdentity(), ca.WithTransportIdentity(origin, *pair))
+		}
 		if err != nil {
 			return nil, err
 		}

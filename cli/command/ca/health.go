@@ -2,7 +2,6 @@ package ca
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"os"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 )
 
 func healthCommand() cli.Command {
@@ -53,13 +53,7 @@ For an API listener requiring client authentication, provide both
 **--client-cert** and **--client-key** (or BIGFOOT_HEALTH_CLIENT_CERT and
 BIGFOOT_HEALTH_CLIENT_KEY). The pair must be readable by this process.
 The root certificate still verifies the CA server.`,
-		Flags: []cli.Flag{
-			flags.CaURL,
-			flags.Root,
-			flags.Context,
-			cli.StringFlag{Name: "client-cert", EnvVar: "BIGFOOT_HEALTH_CLIENT_CERT", Usage: "Client certificate PEM for an mTLS health request"},
-			cli.StringFlag{Name: "client-key", EnvVar: "BIGFOOT_HEALTH_CLIENT_KEY", Usage: "Client private key PEM for an mTLS health request"},
-		},
+		Flags: append([]cli.Flag{flags.CaURL, flags.Root, flags.Context}, cautils.TransportFlags()...),
 	}
 }
 
@@ -82,21 +76,7 @@ func healthAction(ctx *cli.Context) error {
 		}
 	}
 
-	var options []ca.ClientOption
-	options = append(options, ca.WithRootFile(root))
-	certPath, keyPath := ctx.String("client-cert"), ctx.String("client-key")
-	if (certPath == "") != (keyPath == "") {
-		return fmt.Errorf("client-cert and client-key must be provided together")
-	}
-	if certPath != "" {
-		certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
-		if err != nil {
-			return fmt.Errorf("load health client certificate and key: %w", err)
-		}
-		options = append(options, ca.WithCertificate(certificate))
-	}
-
-	caClient, err := ca.NewClient(caURL, options...)
+	caClient, err := cautils.NewOnlineClient(ctx, caURL, ca.WithRootFile(root))
 	if err != nil {
 		return err
 	}

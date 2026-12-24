@@ -95,7 +95,7 @@ func newGenericACMEClientWithContext(ctx context.Context, cfg GenericACMEClientC
 		if err := validateACMEClientCertificate(cfg.ClientCertificate); err != nil {
 			return nil, err
 		}
-		options = append(options, WithCertificate(*cfg.ClientCertificate))
+		options = append(options, WithTransportIdentity(cfg.DirectoryURL, *cfg.ClientCertificate))
 	}
 	client, err := newACMEClientWithKeyModeContextAllowKeyless(ctx, cfg.DirectoryURL,
 		cfg.AccountKey, true, keylessRevocation, options...)

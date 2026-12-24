@@ -147,7 +147,7 @@ func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott s
 	if caURL == "" {
 		return errors.New("missing CA URL")
 	}
-	client, err := clientca.NewClient(caURL, clientca.WithRootFile(ctx.String("root")))
+	client, err := cautils.NewOnlineClient(ctx, caURL, clientca.WithRootFile(ctx.String("root")))
 	if err != nil {
 		return err
 	}

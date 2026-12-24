@@ -303,7 +303,7 @@ func compositePost(ctx *cli.Context, caURL, proof string, csrDER []byte) (*api.S
 	if len(rootPEM) > 2<<20 {
 		return nil, errors.New("service TLS root exceeds 2 MiB")
 	}
-	client, err := ca.NewClient(caURL, ca.WithCABundle(rootPEM), ca.WithNoDefaultIdentity(), ca.WithTimeout(30*time.Second))
+	client, err := cautils.NewOnlineClient(ctx, caURL, ca.WithCABundle(rootPEM), ca.WithNoDefaultIdentity(), ca.WithTimeout(30*time.Second))
 	if err != nil {
 		return nil, err
 	}

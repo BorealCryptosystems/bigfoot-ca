@@ -160,6 +160,10 @@ func KEMCertificateLifecycle(ctx *cli.Context, operation, certPath,
 	if root := ctx.String("root"); root != "" {
 		options = append(options, ca.WithRootFile(root))
 	}
+	options, err = TransportOptions(ctx, endpoint, append(options, ca.WithNoDefaultIdentity())...)
+	if err != nil {
+		return err
+	}
 	client, err := OpenKEMACMEAccount(endpoint, accountPath,
 		accountPasswordPath, options...)
 	if err != nil {

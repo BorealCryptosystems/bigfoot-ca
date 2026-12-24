@@ -71,19 +71,30 @@ func Renew(w http.ResponseWriter, r *http.Request) {
 }
 
 func getPeerCertificate(r *http.Request) (*x509.Certificate, string, error) {
+	// A TLS certificate can authenticate the transport alone. An explicit
+	// renewal proof must be authorized, never ignored in favor of the peer.
+	var peer *x509.Certificate
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-		peer, err := verifiedTLSPeer(r)
+		var err error
+		peer, err = verifiedTLSPeer(r)
 		if err != nil {
 			return nil, "", errs.ForbiddenErr(err, "client certificate is not authorized")
 		}
-		return peer, "", nil
 	}
-	if s := r.Header.Get(authorizationHeader); s != "" {
-		if parts := strings.SplitN(s, bearerScheme+" ", 2); len(parts) == 2 {
-			ctx := provisioner.NewContextWithMethod(r.Context(), provisioner.RenewMethod)
-			peer, err := mustAuthority(ctx).AuthorizeRenewToken(ctx, parts[1])
-			return peer, parts[1], err
+	if values := r.Header.Values(authorizationHeader); len(values) > 0 {
+		if len(values) != 1 {
+			return nil, "", errs.BadRequest("ambiguous renewal authorization")
 		}
+		scheme, proof, ok := strings.Cut(values[0], " ")
+		if !ok || !strings.EqualFold(scheme, bearerScheme) || proof == "" || strings.ContainsAny(proof, " \t,") {
+			return nil, "", errs.BadRequest("invalid renewal authorization")
+		}
+		ctx := provisioner.NewContextWithMethod(r.Context(), provisioner.RenewMethod)
+		leaf, err := mustAuthority(ctx).AuthorizeRenewToken(ctx, proof)
+		return leaf, proof, err
+	}
+	if peer != nil {
+		return peer, "", nil
 	}
 	return nil, "", errs.BadRequest("missing client certificate")
 }

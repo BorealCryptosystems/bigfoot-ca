@@ -41,7 +41,7 @@ func RetrieveKEMOrder(ctx *cli.Context) error {
 			continue
 		}
 		switch flag {
-		case "retrieve-order", "order-file", "previous-certificate", "order-json", "acme", "root", "ca-root", "acme-account-file", "acme-account-password-file", "password-file", "san", "provisioner", "issuer", "kty":
+		case "client-cert", "client-key", "context", "retrieve-order", "order-file", "previous-certificate", "order-json", "acme", "root", "ca-root", "acme-account-file", "acme-account-password-file", "password-file", "san", "provisioner", "issuer", "kty":
 		default:
 			return errors.New("incompatible option in KEM order recovery")
 		}
@@ -131,7 +131,11 @@ func RetrieveKEMOrder(ctx *cli.Context) error {
 		return err
 	}
 	operation := context.Background()
-	reader, err := ca.NewKEMOrderReader(operation, directory, credential.AccountURL, credential.Key, ca.WithRootFile(ctx.String("root")))
+	opts, err := TransportOptions(ctx, directory, ca.WithNoDefaultIdentity(), ca.WithRootFile(ctx.String("root")))
+	if err != nil {
+		return err
+	}
+	reader, err := ca.NewKEMOrderReader(operation, directory, credential.AccountURL, credential.Key, opts...)
 	if err != nil {
 		return reportKEMResult(ctx, ref, nil, false)
 	}

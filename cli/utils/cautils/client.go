@@ -69,7 +69,7 @@ func NewClient(ctx *cli.Context, opts ...ca.ClientOption) (CaClient, error) {
 		}
 	}
 	opts = append([]ca.ClientOption{ca.WithRootFile(root)}, opts...)
-	return ca.NewClient(caURL, opts...)
+	return NewOnlineClient(ctx, caURL, opts...)
 }
 
 // NewUnauthenticatedAdminClient returns a unauthenticated client for the mgmt API of the online CA.
@@ -91,7 +91,7 @@ func NewUnauthenticatedAdminClient(ctx *cli.Context, opts ...ca.ClientOption) (*
 
 	// Create online client
 	opts = append([]ca.ClientOption{ca.WithRootFile(root)}, opts...)
-	return ca.NewAdminClient(caURL, opts...)
+	return newOnlineAdminClient(ctx, caURL, opts...)
 }
 
 // NewAdminClient returns a client for the mgmt API of the online CA.
@@ -142,7 +142,7 @@ func NewAdminClient(ctx *cli.Context, opts ...ca.ClientOption) (*ca.AdminClient,
 	} else {
 		ui.Printf("No admin credentials found. You must login to execute admin commands.\n")
 		// Generate a new admin cert/key in memory.
-		client, err := ca.NewClient(caURL, ca.WithRootFile(root))
+		client, err := NewOnlineClient(ctx, caURL, ca.WithRootFile(root))
 		if err != nil {
 			return nil, err
 		}
@@ -206,5 +206,5 @@ func NewAdminClient(ctx *cli.Context, opts ...ca.ClientOption) (*ca.AdminClient,
 	opts = append([]ca.ClientOption{ca.WithRootFile(root),
 		ca.WithAdminX5C(adminCert, adminKey, ctx.String("password-file"))},
 		opts...)
-	return ca.NewAdminClient(caURL, opts...)
+	return newOnlineAdminClient(ctx, caURL, opts...)
 }

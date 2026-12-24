@@ -797,8 +797,12 @@ func (af *acmeFlow) GetCertificate() ([]*x509.Certificate, error) {
 	if accountAlgorithm == "" && !af.ctx.IsSet("acme-account-algorithm") {
 		accountAlgorithm = "ES256"
 	}
+	options, err := TransportOptions(af.ctx, af.acmeDir, ca.WithNoDefaultIdentity(), ops)
+	if err != nil {
+		return nil, err
+	}
 	ac, err := ca.NewACMEClientWithAccountAlgorithm(
-		af.acmeDir, af.ctx.StringSlice("contact"), accountAlgorithm, ops)
+		af.acmeDir, af.ctx.StringSlice("contact"), accountAlgorithm, options...)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error initializing ACME client with server %s", af.acmeDir)
 	}

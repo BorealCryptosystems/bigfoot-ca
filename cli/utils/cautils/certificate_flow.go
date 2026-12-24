@@ -3,6 +3,7 @@ package cautils
 import (
 	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -158,7 +159,7 @@ func (f *CertificateFlow) GetClient(ctx *cli.Context, tok string, options ...ca.
 			return nil, errs.RequiredFlag(ctx, "root")
 		}
 		ui.PrintSelected("CA", caURL)
-		return ca.NewClient(caURL, append(options, ca.WithRootFile(root))...)
+		return NewOnlineClient(ctx, caURL, append(options, ca.WithRootFile(root))...)
 	}
 
 	jwt, err := token.ParseInsecure(tok)
@@ -170,7 +171,35 @@ func (f *CertificateFlow) GetClient(ctx *cli.Context, tok string, options ...ca.
 		if caURL == "" {
 			caURL = jwt.Payload.Audience[0]
 		}
-		options = append(options, ca.WithRootSHA256(jwt.Payload.SHA))
+		_, pair, err := TransportIdentity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if pair == nil {
+			options = append(options, ca.WithRootSHA256(jwt.Payload.SHA))
+		} else {
+			// A token is not an authority for disclosing the TLS identity.
+			// Check its pin against an already trusted local root.
+			if root == "" {
+				root = pki.GetRootCAPath()
+			}
+			certs, err := pemutil.ReadCertificateBundle(root)
+			if err != nil {
+				return nil, err
+			}
+			var pinned bool
+			for _, crt := range certs {
+				sum := sha256.Sum256(crt.Raw)
+				if strings.EqualFold(fmt.Sprintf("%x", sum), strings.ReplaceAll(jwt.Payload.SHA, "-", "")) {
+					pinned = true
+					break
+				}
+			}
+			if !pinned {
+				return nil, errors.New("token root fingerprint does not match the selected service trust")
+			}
+			options = append(options, ca.WithRootFile(root))
+		}
 	} else {
 		if caURL == "" {
 			return nil, errs.RequiredFlag(ctx, "ca-url")
@@ -185,7 +214,7 @@ func (f *CertificateFlow) GetClient(ctx *cli.Context, tok string, options ...ca.
 	}
 
 	ui.PrintSelected("CA", caURL)
-	return ca.NewClient(caURL, options...)
+	return NewOnlineClient(ctx, caURL, options...)
 }
 
 // GenerateToken generates a token for immediate use (therefore only default

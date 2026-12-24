@@ -22,6 +22,7 @@ import (
 	clientca "github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
@@ -163,7 +164,7 @@ func slhLifecycleV1Client(ctx *cli.Context, caURL string) (*clientca.Client, err
 		}
 		options = append(options, clientca.WithTimeout(timeout))
 	}
-	client, err := clientca.NewClient(caURL, options...)
+	client, err := cautils.NewOnlineClient(ctx, caURL, options...)
 	if err != nil {
 		return nil, err
 	}

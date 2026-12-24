@@ -124,9 +124,13 @@ func ACMEKEMCreateCertFlow(ctx *cli.Context, profile mlkem.Profile,
 	if algorithm == "" && !ctx.IsSet("acme-account-algorithm") {
 		algorithm = "ES256"
 	}
+	options, err := TransportOptions(ctx, aflow.acmeDir, ca.WithNoDefaultIdentity(), option)
+	if err != nil {
+		return err
+	}
 	client, err := OpenOrCreateKEMACMEAccount(aflow.acmeDir,
 		accountPath, accountPasswordPath, algorithm,
-		ctx.StringSlice("contact"), option)
+		ctx.StringSlice("contact"), options...)
 	if err != nil {
 		return err
 	}

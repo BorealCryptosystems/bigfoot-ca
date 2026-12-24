@@ -153,9 +153,13 @@ func requestSignedACMEChain(ctx *cli.Context, flow *acmeFlow, orderRequest acmea
 		return nil, err
 	}
 	// Match the generic ACME client request ceiling, including signing time.
+	opts, err := TransportOptions(ctx, flow.acmeDir, ca.WithNoDefaultIdentity(), ca.WithCABundle(serviceRoots), ca.WithTimeout(10*time.Minute))
+	if err != nil {
+		return nil, err
+	}
 	client, err := OpenOrCreateKEMACMEAccount(flow.acmeDir, ctx.String("acme-account-file"),
 		ctx.String("acme-account-password-file"), algorithm, ctx.StringSlice("contact"),
-		ca.WithNoDefaultIdentity(), ca.WithCABundle(serviceRoots), ca.WithTimeout(10*time.Minute))
+		opts...)
 	if err != nil {
 		return nil, errors.New("could not open or persist the protected ACME account")
 	}
