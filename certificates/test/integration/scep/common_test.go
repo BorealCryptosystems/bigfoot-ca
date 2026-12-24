@@ -1,6 +1,7 @@
 package sceptest
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -26,13 +27,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/smallstep/pkcs7"
-	"github.com/smallstep/scep"
-	scepx509util "github.com/smallstep/scep/x509util"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/minica"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/smallstep/pkcs7"
+	"github.com/smallstep/scep"
+	scepx509util "github.com/smallstep/scep/x509util"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -208,8 +209,6 @@ func (c *client) getCACert(t *testing.T) error {
 		return fmt.Errorf("failed reading response body: %w", err)
 	}
 
-	t.Log(string(body))
-
 	// SCEP CA/RA certificate selection. If there's only a single certificate, it will
 	// be used as the CA certificate at all times. If there's multiple, the first certificate
 	// is assumed to be the certificate of the recipient to encrypt messages to.
@@ -245,6 +244,7 @@ type certificateParserFunc = func(der []byte) (*x509.Certificate, error)
 type option func(o *options)
 
 type options struct {
+	post              bool
 	commonName        string
 	sans              []string
 	challenge         string
@@ -370,17 +370,20 @@ func (c *client) requestCertificate(t *testing.T, opts ...option) (*x509.Certifi
 		return nil, fmt.Errorf("failed creating SCEP PKCSReq message: %w", err)
 	}
 
-	t.Log(string(msg.Raw))
-
 	u, err := url.Parse(c.caURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed parsing CA URL: %w", err)
 	}
 
-	opURL := u.ResolveReference(&url.URL{RawQuery: fmt.Sprintf("operation=PKIOperation&message=%s", url.QueryEscape(base64.StdEncoding.EncodeToString(msg.Raw)))})
-	resp, err := c.httpClient.Get(opURL.String())
+	var resp *http.Response
+	if o.post {
+		resp, err = c.httpClient.Post(u.String()+"?operation=PKIOperation", "application/x-pki-message", bytes.NewReader(msg.Raw))
+	} else {
+		opURL := u.ResolveReference(&url.URL{RawQuery: fmt.Sprintf("operation=PKIOperation&message=%s", url.QueryEscape(base64.StdEncoding.EncodeToString(msg.Raw)))})
+		resp, err = c.httpClient.Get(opURL.String())
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed get request: %w", err)
+		return nil, errors.New("SCEP enrollment transport failed")
 	}
 	defer resp.Body.Close()
 
@@ -393,14 +396,14 @@ func (c *client) requestCertificate(t *testing.T, opts ...option) (*x509.Certifi
 		return nil, fmt.Errorf("failed reading response body: %w", err)
 	}
 
-	t.Log(string(body))
-
 	signedData, err := pkcs7.Parse(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed parsing response body: %w", err)
 	}
 
-	// TODO: verify the signature?
+	if err := signedData.Verify(); err != nil {
+		return nil, errors.New("SCEP response signature invalid")
+	}
 
 	p7, err := pkcs7.Parse(signedData.Content)
 	if err != nil {
@@ -417,6 +420,9 @@ func (c *client) requestCertificate(t *testing.T, opts ...option) (*x509.Certifi
 		return nil, fmt.Errorf("failed parsing p7 content: %w", err)
 	}
 
+	if len(p7.Certificates) == 0 || !bytes.Equal(p7.Certificates[0].RawSubjectPublicKeyInfo, cr.RawSubjectPublicKeyInfo) {
+		return nil, errors.New("SCEP result does not match the CSR")
+	}
 	cert := p7.Certificates[0]
 
 	return cert, nil

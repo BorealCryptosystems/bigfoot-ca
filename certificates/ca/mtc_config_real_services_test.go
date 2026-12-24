@@ -42,7 +42,13 @@ import (
 )
 
 func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
-	runCAStartsMTCFromConfigurationWithRealServices(t, nil)
+	runConfiguredMTCServiceCase(t, nil, func(cfg *config.Config) {
+		// Keep the fixture CRL within the 30-minute MTC issuer lifetime.
+		cfg.CRL = &config.CRLConfig{
+			Enabled:       true,
+			CacheDuration: &provisioner.Duration{Duration: 10 * time.Minute},
+		}
+	}, nil)
 }
 
 func runCAStartsMTCFromConfigurationWithRealServices(t *testing.T,
@@ -740,6 +746,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	exerciseMTCRouteClients(t, mainListener, rootPath, loaded, configuredRoot, configuredMTCCA)
 	client, err := NewACMEClient("https://"+acmeAddress+
 		"/acme/mtc-test/directory", nil, WithRootFile(rootPath))
 	if err != nil {

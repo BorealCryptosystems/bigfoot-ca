@@ -63,6 +63,7 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 		"--password-file="+pw, "--provisioner-password-file="+pw, "--ssh", "--acme",
 		"--remote-management", "--admin-subject="+subject)
 	configureStatusTest(t, home, "https://"+addr+"/1.0/crl")
+	configureSSHBastion(t, filepath.Join(home, "config", "ca.json"))
 	roots, err := pemutil.ReadCertificateBundle(root)
 	check("read root", err)
 	pool := x509.NewCertPool()
@@ -98,6 +99,7 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	t.Run("SSH", func(t *testing.T) { exerciseSSHClients(t, cli, dir, url, root, pw, hc) })
 	crt, key := filepath.Join(dir, "admin.crt"), filepath.Join(dir, "admin.key")
 	run("issue administrator certificate", "ca", "certificate", subject, crt, key,
 		"--ca-url="+url, "--root="+root, "--issuer=baseline", "--provisioner-password-file="+pw, "--password-file="+pw)

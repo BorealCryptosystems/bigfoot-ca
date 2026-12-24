@@ -25,16 +25,25 @@ func TestIssuesCertificateUsingRegularSCEPConfiguration(t *testing.T) {
 	caClient := newCAClient(t, c.caURL, c.rootFilepath)
 	requireHealthyCA(t, caClient)
 
-	scepClient := createSCEPClient(t, c.caURL, c.root)
-	cert, err := scepClient.requestCertificate(t)
-	require.NoError(t, err)
-	require.NotNil(t, cert)
-
-	assert.Equal(t, "test.localhost", cert.Subject.CommonName)
-	assert.Equal(t, "Step E2E | SCEP Regular Intermediate CA", cert.Issuer.CommonName)
+	for _, suffix := range []string{"", "/enroll"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			t.Run(method+suffix, func(t *testing.T) {
+				client := createSCEPClient(t, c.caURL, c.root)
+				defer client.httpClient.CloseIdleConnections()
+				client.caURL += suffix
+				cert, err := client.requestCertificate(t, func(o *options) { o.post = method == http.MethodPost })
+				require.NoError(t, err)
+				require.NotNil(t, cert)
+				require.NoError(t, client.caCert.CheckSignatureFrom(c.root))
+				require.NoError(t, cert.CheckSignatureFrom(client.caCert))
+				assert.Equal(t, "test.localhost", cert.Subject.CommonName)
+				assert.Equal(t, "Step E2E | SCEP Regular Intermediate CA", cert.Issuer.CommonName)
+			})
+		}
+	}
 
 	// done testing; stop and wait for the server to quit
-	err = c.stop()
+	err := c.stop()
 	require.NoError(t, err)
 
 	wg.Wait()
