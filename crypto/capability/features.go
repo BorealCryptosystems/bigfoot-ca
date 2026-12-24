@@ -112,12 +112,6 @@ func currentFeatures() []Feature {
 			Conditions: "configured distribution endpoint and authenticated policy",
 		},
 		{
-			Name: "tls.hybrid", Algorithm: "X25519MLKEM768", Provider: "local",
-			Implementation: "implemented", Build: "compiled", Availability: "conditional",
-			Maturity: "stable", Qualification: "not_verified",
-			Conditions: "TLS 1.3 peers with compatible groups and active security policy",
-		},
-		{
 			Name:           "tls.identity",
 			Algorithm:      "SLH-DSA",
 			Provider:       "softkms",
@@ -134,6 +128,22 @@ func currentFeatures() []Feature {
 			Maturity: "stable", Qualification: "not_verified",
 			Conditions: "verified client certificate chain and registered certificate",
 		},
+	}
+	for _, group := range []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"} {
+		features = append(features, Feature{
+			Name:           "tls.hybrid",
+			Algorithm:      group,
+			Provider:       "local",
+			Role:           "key_exchange",
+			Recognized:     true,
+			Implementation: "implemented",
+			Build:          "compiled",
+			Availability:   "conditional",
+			Activation:     "unknown",
+			Maturity:       "stable",
+			Qualification:  NotVerified,
+			Conditions:     "TLS 1.3 peers with compatible groups and active security policy",
+		})
 	}
 	for _, profile := range slhdsa.Profiles() {
 		features = append(features, Feature{

@@ -19,7 +19,7 @@ func Command(ctx context.Context) cli.Command {
 		UsageText: "**bigfoot ca policy acme** <subcommand> [arguments] [global-flags] [subcommand-flags]",
 		Description: `**bigfoot ca policy acme** command group provides facilities for managing certificate issuance policies for ACME accounts.
 
-Certificate issuance policies for ACME accounts are not available in Bigfoot CA.
+Select the ACME provisioner and an external account binding by ID or reference. The administrative API must be enabled and the caller authorized.
 
 `,
 		Subcommands: cli.Commands{

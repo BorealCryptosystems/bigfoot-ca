@@ -2,6 +2,7 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -193,6 +194,18 @@ func (c *AdminClient) IsEnabled() error {
 
 // GetAdmin retrieves one administrator from GET /admin/admins/{id}.
 func (c *AdminClient) GetAdmin(id string) (*linkedca.Admin, error) {
+	return c.GetAdminWithContext(context.Background(), id)
+}
+
+// GetAdminWithContext returns the exact administrator selected by id.
+// Cancellation also applies to authentication retries.
+func (c *AdminClient) GetAdminWithContext(ctx context.Context, id string) (*linkedca.Admin, error) {
+	if ctx == nil {
+		return nil, errors.New("missing administrator request context")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\%") || url.PathEscape(id) != id {
 		return nil, errors.New("invalid administrator ID")
 	}
@@ -205,7 +218,7 @@ retry:
 	if err != nil {
 		return nil, errors.Wrap(err, "error generating admin token")
 	}
-	req, err := http.NewRequest(http.MethodGet, u.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody)
 	if err != nil {
 		return nil, errors.Wrap(err, "create administrator request")
 	}
@@ -222,6 +235,10 @@ retry:
 			goto retry
 		}
 		return nil, readAdminError(resp.Body)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, errors.New("unexpected administrator read status")
 	}
 	var adm = new(linkedca.Admin)
 	if err := readProtoJSON(resp.Body, adm); err != nil {

@@ -12,7 +12,7 @@ import (
 	"github.com/smallstep/linkedca"
 )
 
-// Command returns the jwk subcommand.
+// Command returns the administrator commands.
 func Command() cli.Command {
 	return cli.Command{
 		Name:      "admin",
@@ -20,6 +20,7 @@ func Command() cli.Command {
 		UsageText: "**bigfoot ca admin** <subcommand> [arguments] [global-flags] [subcommand-flags]",
 		Subcommands: cli.Commands{
 			listCommand(),
+			getCommand(),
 			addCommand(),
 			removeCommand(),
 			updateCommand(),

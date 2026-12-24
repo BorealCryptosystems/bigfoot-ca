@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"net"
 	"net/http"
 	"os"
@@ -137,10 +139,29 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unsigned GET returned %d", res.StatusCode)
 	}
-	got, err := c.GetAdmin(id)
+	readCLI := func(certPath, keyPath, adminID string) ([]byte, error) {
+		return exec.CommandContext(t.Context(), cli, "ca", "admin", "get", adminID,
+			"--ca-url="+url, "--root="+root, "--admin-cert="+certPath, "--admin-key="+keyPath, "--admin-password-file="+pw).Output()
+	}
+	got, err := c.GetAdminWithContext(t.Context(), id)
 	check("authenticated read", err)
 	if got.Id != id || got.Subject != subject || got.Type != linkedca.Admin_SUPER_ADMIN {
 		t.Fatal("unexpected administrator")
+	}
+	data, err := readCLI(crt, key, id)
+	check("CLI read", err)
+	var viaCLI linkedca.Admin
+	check("CLI JSON", protojson.Unmarshal(data, &viaCLI))
+	if !proto.Equal(&viaCLI, got) {
+		t.Fatal("CLI and SDK administrator differ")
+	}
+	if _, err := readCLI(crt, key, "absent"); err == nil {
+		t.Fatal("CLI accepted missing administrator")
+	}
+	cancelled, cancelRead := context.WithCancel(t.Context())
+	cancelRead()
+	if _, err := c.GetAdminWithContext(cancelled, id); err != context.Canceled {
+		t.Fatal("cancelled administrator request accepted")
 	}
 	// Drop only the first outgoing authorization. The real server must
 	// return 401 and the retry must carry a newly signed proof.
@@ -166,6 +187,9 @@ func TestAdminRemoteManagementIntegration(t *testing.T) {
 	check("other key", err)
 	other, err := NewAdminClient(url, WithRootFile(root), WithAdminX5C(chain, k, pw))
 	check("other client", err)
+	if _, err := readCLI(otherCert, otherKey, id); err == nil {
+		t.Fatal("CLI accepted non-administrator")
+	}
 	if _, err := other.GetAdmin(id); err == nil {
 		t.Fatal("read allowed for non-administrator")
 	}

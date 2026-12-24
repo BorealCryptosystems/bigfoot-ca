@@ -20,7 +20,7 @@ func Command(ctx context.Context) cli.Command {
 		UsageText: "**bigfoot ca policy provisioner** <subcommand> [arguments] [global-flags] [subcommand-flags]",
 		Description: `**bigfoot ca policy provisioner** command group provides facilities for managing certificate issuance policies for provisioners.
 
-Certificate issuance policies at the provisioner level are not available in Bigfoot CA.
+Select the provisioner by name. The administrative API must be enabled and the caller authorized.
 
 `,
 		Subcommands: cli.Commands{

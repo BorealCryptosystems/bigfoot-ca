@@ -44,6 +44,12 @@ func TestFeatureBuildAndQualificationBoundaries(t *testing.T) {
 			t.Fatalf("missing feature %q", name)
 		}
 	}
+	for _, group := range []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"} {
+		f, ok := seen["tls.hybrid/"+group+"/local"]
+		if !ok || !f.Recognized || f.Activation != "unknown" || f.Availability != "conditional" || f.Build != "compiled" || f.Role != "key_exchange" {
+			t.Fatalf("hybrid group not described accurately: %s", group)
+		}
+	}
 	tls, ok := seen["tls.identity/SLH-DSA/softkms"]
 	if !ok || tls.Maturity != "experimental" || tls.Availability != "conditional" ||
 		tls.Build != "compiled" || !strings.Contains(tls.Conditions, "pure SLH-DSA") {
