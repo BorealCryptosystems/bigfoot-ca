@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -161,10 +162,11 @@ func exerciseClassicCA(t *testing.T, withACME bool) {
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		_ = server.Process.Kill()
 		_ = server.Wait()
 	})
+	t.Cleanup(stop)
 
 	// Startup supervision bounds a stalled test; it is not a service SLO.
 	deadline := time.Now().Add(30 * time.Second)
@@ -191,6 +193,17 @@ func exerciseClassicCA(t *testing.T, withACME bool) {
 		probeListeners(t, client, caURL, "https://"+acmeAddress, "http://"+addresses[2], "http://"+addresses[3], rootPEM, intermediatePEM)
 		probeCLIOptions(t, env, stepBin, rootFile, rootPEM, caURL, "https://"+acmeAddress)
 		probeRootBinding(t, env, stepBin, caURL, client, rootPEM)
+		client.CloseIdleConnections()
+		stop()
+		probeOfflineStatus(t, env, stepBin, configFile, intermediatePEM, authorityData)
+		before, err := os.ReadFile(configFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectModeError(t, env, stepBin, "administration unavailable", "ca", "provisioner", "remove", "baseline", "--ca-url="+caURL, "--root="+rootFile)
+		if after, err := os.ReadFile(configFile); err != nil || !bytes.Equal(before, after) {
+			t.Fatal("remote failure changed local provisioners")
+		}
 		return
 	}
 

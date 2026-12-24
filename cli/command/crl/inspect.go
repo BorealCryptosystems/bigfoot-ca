@@ -121,7 +121,7 @@ func inspectAction(ctx *cli.Context) error {
 		return err
 	}
 
-	if ctx.IsSet("target-chain") || ctx.IsSet("minimum-number") || ctx.IsSet("ca-url") || ctx.IsSet("client-cert") || ctx.IsSet("client-key") || ctx.IsSet("root") {
+	if ctx.IsSet("target-chain") || ctx.IsSet("minimum-number") || ctx.IsSet("ca-url") || cautils.TransportFlagsSet(ctx) || ctx.IsSet("root") {
 		return inspectPublication(ctx)
 	}
 	isFrom := ctx.Bool("from")

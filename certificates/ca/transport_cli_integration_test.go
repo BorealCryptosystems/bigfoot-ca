@@ -79,10 +79,11 @@ func TestStrictTransportCLI(t *testing.T) {
 		}
 		return out
 	}
-	run(true, "ca", "init", "--deployment-type=standalone", "--name=wire", "--dns=127.0.0.1", "--address="+addr, "--acme-address="+acme, "--acme-public-url=https://"+acme, "--provisioner=baseline", "--password-file="+pw, "--provisioner-password-file="+pw, "--acme", "--remote-management", "--admin-subject=wire.local")
+	run(true, "ca", "init", "--deployment-type=standalone", "--name=wire", "--dns=127.0.0.1", "--address="+addr, "--acme-address="+acme, "--acme-public-url=https://"+acme, "--provisioner=baseline", "--password-file="+pw, "--provisioner-password-file="+pw, "--ssh", "--acme", "--remote-management", "--admin-subject=wire.local")
 	root := file("home/certs/root_ca.crt")
 	cfgFile := file("home/config/ca.json")
 	configureStatusTest(t, file("home"), api+"/1.0/crl")
+	configureSSHBastion(t, cfgFile)
 	roots, err := pemutil.ReadCertificateBundle(root)
 	check(err)
 	pool := x509.NewCertPool()
@@ -192,6 +193,9 @@ func TestStrictTransportCLI(t *testing.T) {
 	options.CRL.GenerateOnRevoke = true
 	check(options.Save(cfgFile))
 	cfg.Certificates = []tls.Certificate{load("service.crt", "service.key")}
+	t.Run("SSH", func(t *testing.T) {
+		exerciseStrictSSH(t, cli, dir, cfgFile, root, pw, cfg, identity("service.crt", "service.key"))
+	})
 	stop = start()
 
 	cfg.ClientSessionCache = nil

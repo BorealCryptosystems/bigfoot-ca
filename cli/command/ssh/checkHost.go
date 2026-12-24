@@ -4,19 +4,15 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"time"
 
 	"github.com/pkg/errors"
 	"github.com/urfave/cli"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	caErrs "github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
-	"github.com/BorealCryptosystems/bigfoot-ca/cli/token"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 )
 
@@ -69,37 +65,9 @@ func checkHostAction(ctx *cli.Context) error {
 	if err != nil {
 		return contactAdminErr(errors.Wrap(err, "error generating ca client"))
 	}
-	version, err := client.Version()
-	if err != nil {
-		return contactAdminErr(errors.Wrap(err, "error retrieving client version info"))
-	}
-
-	var (
-		tok      string
-		hostname = ctx.Args().First()
-	)
-	if version.RequireClientAuthentication {
-		id, err := ca.LoadDefaultIdentity()
-		if err != nil {
-			return sshConfigErr(errors.Wrap(err, "error loading the default x5c identity"))
-		}
-
-		if id != nil {
-			// Get private key from given key file.
-			jwk, err := jose.ReadKey(id.Key)
-			if err != nil {
-				return debugErr(errors.Wrap(err, "error parsing x5c key from identity file"))
-			}
-			tokenGen := cautils.NewTokenGenerator(jwk.KeyID, "x5c-identity",
-				"/ssh/check-host", "", time.Time{}, time.Time{}, jwk)
-			tok, err = tokenGen.Token(hostname, token.WithX5CInsecureFile(id.Certificate, jwk.Key))
-			if err != nil {
-				return sshConfigErr(errors.Wrap(err, "error generating identity x5c token for /ssh/check-host request"))
-			}
-		}
-	}
-
-	resp, err := client.SSHCheckHost(hostname, tok)
+	// The standalone authority performs a host lookup. Its version
+	// response must not cause an unscoped local identity to sign a JWT.
+	resp, err := client.SSHCheckHost(ctx.Args().First(), "")
 	if err != nil {
 		return caErrs.Wrap(http.StatusInternalServerError, err,
 			"error checking ssh host eligibility")

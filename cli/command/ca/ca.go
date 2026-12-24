@@ -88,30 +88,8 @@ $ bigfoot ca renew internal.crt internal.key \
 		},
 	}
 
-	registerTransportFlags(cmd.Subcommands)
+	cautils.RegisterServiceFlags(cmd.Subcommands)
 	command.Register(cmd)
-}
-
-// Attach credentials only to commands that contact the CA. Initial
-// bootstrap has no trusted server yet and never sends a client identity.
-func registerTransportFlags(commands cli.Commands) {
-	for i := range commands {
-		cmd := &commands[i]
-		if len(cmd.Subcommands) != 0 {
-			registerTransportFlags(cmd.Subcommands)
-			continue
-		}
-		switch cmd.Name {
-		case "init", "bootstrap", "health":
-			continue
-		}
-		for _, flag := range cmd.Flags {
-			if flag.GetName() == "ca-url" {
-				cmd.Flags = append(cmd.Flags, cautils.TransportFlags()...)
-				break
-			}
-		}
-	}
 }
 
 // common flags used in several commands

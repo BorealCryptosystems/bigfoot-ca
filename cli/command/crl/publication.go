@@ -5,7 +5,6 @@ package crl
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -121,6 +120,10 @@ func inspectPublication(ctx *cli.Context) error {
 		(ctx.String("format") != "json" && ctx.String("format") != "text") {
 		return errors.New("verified publication requires --target-chain, --ca and text or json output")
 	}
+	remote := ctx.IsSet("ca-url") && ctx.String("ca-url") != ""
+	if !remote && (ctx.NArg() != 1 || ctx.IsSet("ca-url") || cautils.TransportFlagsSet(ctx) || ctx.IsSet("root")) {
+		return errors.New("supply one local CRL, or --ca-url and --root")
+	}
 	target, err := cautils.ReadRevocationTarget(ctx.String("target-chain"), ctx.String("ca"))
 	if err != nil {
 		return err
@@ -130,7 +133,8 @@ func inspectPublication(ctx *cli.Context) error {
 		return errors.New("invalid minimum CRL number")
 	}
 	var raw []byte
-	if endpoint := ctx.String("ca-url"); endpoint != "" && ctx.IsSet("ca-url") {
+	if remote {
+		endpoint := ctx.String("ca-url")
 		if ctx.NArg() != 0 || ctx.String("root") == "" {
 			return errors.New("select one API and --root without a local file")
 		}
@@ -138,11 +142,13 @@ func inspectPublication(ctx *cli.Context) error {
 		if e != nil {
 			return e
 		}
-		raw, err = client.CRLWithContext(context.Background())
-	} else {
-		if ctx.NArg() != 1 || ctx.IsSet("client-key") || ctx.IsSet("client-cert") || ctx.IsSet("root") {
-			return errors.New("supply one local CRL, or --ca-url and --root")
+		requestCtx, stop := cautils.AdminCommandContext()
+		defer stop()
+		raw, err = client.CRLWithContext(requestCtx)
+		if requestCtx.Err() != nil {
+			return requestCtx.Err()
 		}
+	} else {
 		raw, err = readPublicationFile(ctx.Args().First())
 	}
 	if err != nil {

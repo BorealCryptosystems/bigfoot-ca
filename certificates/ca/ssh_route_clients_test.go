@@ -40,10 +40,21 @@ func exerciseSSHClients(t *testing.T, cli, dir, origin, root, password string, h
 			t.Fatalf("SSH %s: %T", stage, err)
 		}
 	}
-	const hostname = "wire.example.org"
-	ctx := t.Context()
 	client, err := NewClient(origin, WithRootFile(root))
 	must("client", err)
+	verifySSHLifecycle(t, cli, dir, origin, root, password, httpClient, client, nil)
+}
+
+func verifySSHLifecycle(t *testing.T, cli, dir, origin, root, password string, httpClient *http.Client, client *Client, transport []string) {
+	t.Helper()
+	must := func(stage string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("SSH %s: %T", stage, err)
+		}
+	}
+	const hostname = "wire.example.org"
+	ctx := t.Context()
 	roots, err := client.SSHRootsWithContext(ctx)
 	must("roots", err)
 	federation, err := client.SSHFederationWithContext(ctx)
@@ -108,7 +119,7 @@ func exerciseSSHClients(t *testing.T, cli, dir, origin, root, password string, h
 		if op != "revoke" {
 			command = append(command, "--password-file="+password)
 		}
-		return exec.CommandContext(ctx, cli, command...).Run()
+		return exec.CommandContext(ctx, cli, append(command, transport...)...).Run()
 	}
 	parse := func(name string) *ssh.Certificate {
 		t.Helper()
@@ -139,10 +150,18 @@ func exerciseSSHClients(t *testing.T, cli, dir, origin, root, password string, h
 			t.Fatal("host check does not match inventory")
 		}
 	}
-	listing, err := exec.CommandContext(ctx, cli, "ssh", "hosts", "--ca-url="+origin, "--root="+root).Output()
+	listing, err := exec.CommandContext(ctx, cli, append([]string{"ssh", "hosts", "--ca-url=" + origin, "--root=" + root}, transport...)...).Output()
 	must("CLI inventory", err)
 	if !strings.Contains(string(listing), hostname) {
 		t.Fatal("CLI did not list issued host")
+	}
+	for _, mode := range []string{"--roots", "--federation"} {
+		args := []string{"ssh", "config", mode, "--host", "--ca-url=" + origin, "--root=" + root}
+		out, err := exec.CommandContext(ctx, cli, append(args, transport...)...).Output()
+		must("CLI host trust", err)
+		if !bytes.Equal(bytes.TrimSpace(out), bytes.TrimSpace(ssh.MarshalAuthorizedKey(roots.HostKeys[0].PublicKey))) {
+			t.Fatal("CLI returned a different SSH trust anchor")
+		}
 	}
 	renewed := filepath.Join(dir, "renewed.pub")
 	must("renew", run("renew", file+"-cert.pub", file, "--out="+renewed))

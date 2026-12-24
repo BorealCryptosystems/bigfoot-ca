@@ -119,7 +119,7 @@ func newCRUDClient(requestCtx context.Context, cliCtx *cli.Context, cfgFile stri
 	switch {
 	case errors.As(err, &netErr) || errors.Is(err, ca.ErrAdminAPINotImplemented):
 		if cliCtx.IsSet("kem-policy") || cliCtx.IsSet("signature-policy") || cliCtx.Bool("disable-kem") ||
-			cliCtx.Bool("disable-signature-policy") || cliCtx.IsSet("admin-cert") || cliCtx.IsSet("admin-key") {
+			cliCtx.Bool("disable-signature-policy") || cliCtx.IsSet("admin-cert") || cliCtx.IsSet("admin-key") || cautils.ExplicitServiceTarget(cliCtx) {
 			return nil, errors.New("administration unavailable, use --ca-config explicitly for local profile changes")
 		}
 		ui.PrintSelected("CA Configuration", cfgFile)

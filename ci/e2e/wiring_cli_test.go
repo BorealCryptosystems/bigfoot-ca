@@ -251,8 +251,15 @@ func (i *commandInputs) inspect(c commandCode) actionOptions {
 	if key == "cli/command/ca.retrieveOrderAction" {
 		i.recoveryFlags(decl)
 	}
-	if strings.HasPrefix(c.pkg+"/", "cli/command/ca/") && decl["ca-url"] && !slices.Contains([]string{"init", "bootstrap", "health"}, name) {
-		if i.has("cli/command/ca.registerTransportFlags", "cmd.Flags = append(cmd.Flags, cautils.TransportFlags()...)") && i.has("cli/command/ca.init", "registerTransportFlags(cmd.Subcommands)") {
+	group := ""
+	switch {
+	case strings.HasPrefix(c.pkg+"/", "cli/command/ca/"):
+		group = "cli/command/ca"
+	case c.pkg == "cli/command/ssh":
+		group = "cli/command/ssh"
+	}
+	if group != "" && decl["ca-url"] && !slices.Contains([]string{"init", "bootstrap", "health"}, name) {
+		if i.has("cli/utils/cautils.registerServiceFlags", "cmd.Flags = append(cmd.Flags, TransportFlags()...)") && i.has(group+".init", "cautils.RegisterServiceFlags(cmd.Subcommands)") {
 			i.flags(i.symbols["cli/utils/cautils.TransportFlags"], decl, make(map[ast.Node]bool))
 		}
 	}

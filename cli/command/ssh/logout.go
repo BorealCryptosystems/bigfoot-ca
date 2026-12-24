@@ -103,21 +103,24 @@ func logoutAction(ctx *cli.Context) error {
 
 	var opts []sshutil.AgentOption
 	if !all {
-		// Remove only keys signed by the CA. If we cannot get the list of
-		// roots, remove only the ssh certificates.
+		// A failed trust lookup must never widen a scoped removal to
+		// every certificate held by the agent.
 		client, err := cautils.NewClient(ctx)
 		if err != nil {
 			return err
 		}
-		if roots, err := client.SSHRoots(); err == nil && len(roots.UserKeys) > 0 {
-			userKeys := make([]ssh.PublicKey, len(roots.UserKeys))
-			for i, uk := range roots.UserKeys {
-				userKeys[i] = uk.PublicKey
-			}
-			opts = append(opts, sshutil.WithSignatureKey(userKeys))
-		} else {
-			opts = append(opts, sshutil.WithCertsOnly())
+		roots, err := client.SSHRoots()
+		if err != nil {
+			return errors.Wrap(err, "cannot determine SSH issuer for logout")
 		}
+		if len(roots.UserKeys) == 0 {
+			return errors.New("no trusted SSH user issuer for logout")
+		}
+		userKeys := make([]ssh.PublicKey, len(roots.UserKeys))
+		for i, uk := range roots.UserKeys {
+			userKeys[i] = uk.PublicKey
+		}
+		opts = append(opts, sshutil.WithSignatureKey(userKeys))
 	}
 
 	found, err := removeSSHKeys(agent, subject, opts...)

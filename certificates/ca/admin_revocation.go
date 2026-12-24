@@ -26,6 +26,9 @@ func (c *AdminClient) RevocationStatus(ctx context.Context, q authority.Revocati
 	if ctx == nil || c == nil || c.endpoint == nil || c.endpoint.Scheme != "https" || q.Validate() != nil {
 		return nil, errors.New("invalid revocation status request")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: revocationPath(q)})
 	token, err := c.generateAdminToken(u)
 	if err != nil {
@@ -42,6 +45,9 @@ func (c *AdminClient) RevocationStatus(ctx context.Context, q authority.Revocati
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errors.New("revocation status request failed")
 	}
 	defer resp.Body.Close()
@@ -51,6 +57,9 @@ func (c *AdminClient) RevocationStatus(ctx context.Context, q authority.Revocati
 	}
 	// A single scoped report has no certificate, CRL or unbounded list.
 	data, err := readLimitedClientBody(resp.Body, 16<<10)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var report authority.RevocationReport
 	if err != nil || json.Unmarshal(data, &report) != nil || report.RevocationQuery != q || !validRevocationReport(&report) {
 		return nil, errors.New("invalid revocation status response")

@@ -143,6 +143,7 @@ func operationTests(t *testing.T) map[string]bool {
 func checkOperations(t *testing.T, routes []string, sdk map[string]bool) {
 	t.Helper()
 	tests := operationTests(t)
+	matrix := newOperationMatrix(t, tests)
 	groups := map[string]map[string]operationEvidence{"api": apiEvidence, "acme": acmeEvidence, "admin": adminEvidence()}
 	covered := make(map[string]bool)
 	for _, route := range routes {
@@ -157,6 +158,7 @@ func checkOperations(t *testing.T, routes []string, sdk map[string]bool) {
 			_, suffix, _ := strings.Cut(route, "getPath(acme.")
 			name, _, _ = strings.Cut(suffix, "LinkType")
 		default:
+			matrix.protocol(t, route)
 			continue
 		}
 		if group != "acme" {
@@ -166,8 +168,11 @@ func checkOperations(t *testing.T, routes []string, sdk map[string]bool) {
 		if _, ok := groups[group][name]; !ok {
 			t.Errorf("missing reviewed consumer for %s", route)
 		}
+		matrix.endpoint(t, route, group, name, groups[group][name])
 		covered[group+"."+name] = true
 	}
+	matrix.direct(t)
+	matrix.reverse(t)
 	for group, ops := range groups {
 		for key, ref := range ops {
 			id := group + "." + key

@@ -101,6 +101,7 @@ $ ssh internal.example.com
 		},
 	}
 
+	cautils.RegisterServiceFlags(cmd.Subcommands)
 	command.Register(cmd)
 }
 
@@ -277,24 +278,10 @@ func tokenSubject(s string) (string, bool) {
 	return jwt.Payload.Subject, jwt.Payload.Subject != ""
 }
 
-func sshConfigErr(err error) error {
-	return &errs.Error{
-		Err: err,
-		Msg: "There is a problem with your Bigfoot configuration. Please run 'bigfoot ssh config'.",
-	}
-}
-
 func contactAdminErr(err error) error {
 	return &errs.Error{
 		Err: err,
 		Msg: "There is a problem with your Bigfoot configuration. Please contact an administrator.",
-	}
-}
-
-func debugErr(err error) error {
-	return &errs.Error{
-		Err: err,
-		Msg: "An error occurred in the Bigfoot process. Please contact an administrator.",
 	}
 }
 

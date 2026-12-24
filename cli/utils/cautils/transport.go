@@ -175,7 +175,9 @@ func TransportOptions(ctx *cli.Context, endpoint string, opts ...ca.ClientOption
 		return nil, err
 	}
 	if pair == nil {
-		return opts, nil
+		// An ambient SDK identity has no origin binding. Clear it before
+		// applying any explicit holder or protocol credentials.
+		return append([]ca.ClientOption{ca.WithNoDefaultIdentity()}, opts...), nil
 	}
 	if endpoint == "" {
 		return nil, errors.New("missing service URL for TLS client identity")

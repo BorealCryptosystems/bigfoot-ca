@@ -52,24 +52,24 @@ ca/provisioner/webhook.addAction/add admin-cert admin-key admin-password-file,pa
 ca/provisioner/webhook.removeAction/remove admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name ca-config ca-url client-cert client-key client-key-password-file context root
 ca/provisioner/webhook.updateAction/update admin-cert admin-key admin-password-file,password-file admin-provisioner,admin-issuer admin-subject,admin-name basic-auth-password-file basic-auth-username bearer-token-file ca-config ca-url cert-type client-cert client-key client-key-password-file context disable-tls-client-auth kind root url
 capabilities.inline/capabilities
-certificate.bootstrapMTCTrustAction/bootstrap-mtc-trust max-policy-bytes policy-sha256 policy-version public
+certificate.bootstrapMTCTrustAction/bootstrap-mtc-trust local-landmarks max-policy-bytes policy-sha256 policy-version public
 certificate.bundleAction/bundle f,force
 certificate.createAction/create bundle ca ca-key ca-kms ca-password-file crv,curve csr f,force insecure key kms kty no-password not-after not-before password-file profile san set set-file size skip-csr-signature subtle template
 certificate.fingerprintAction/fingerprint bundle format insecure roots servername sha1
 certificate.formatAction/format f,force out
 certificate.inspectAction/inspect bundle format insecure roots servername short
 certificate.installAction/install all firefox java no-system prefix
-certificate.issueMTCAction/issue-mtc distribution-client-cert distribution-client-key distribution-root distribution-timeout distribution-url http-listen lifecycle-operation max-account-key-bytes max-active-landmarks max-checkpoint-age max-checkpoint-bytes max-csr-bytes max-future-skew max-landmark-bytes max-order-bytes max-policy-bytes max-previous-certificate-bytes max-previous-key-bytes max-proof-bytes max-proof-header-bytes max-tile-requests password-file previous-certificate previous-key previous-key-password-file proof-lifetime representation root standalone trust-policy trust-state-anchor trust-state-config webroot
+certificate.issueMTCAction/issue-mtc client-cert client-key client-key-password-file distribution-client-cert distribution-client-key distribution-root distribution-timeout distribution-url http-listen lifecycle-operation max-account-key-bytes max-active-landmarks max-checkpoint-age max-checkpoint-bytes max-csr-bytes max-future-skew max-landmark-bytes max-order-bytes max-policy-bytes max-previous-certificate-bytes max-previous-key-bytes max-proof-bytes max-proof-header-bytes max-tile-requests password-file previous-certificate previous-key previous-key-password-file proof-lifetime representation root standalone trust-policy trust-state-anchor trust-state-config webroot
 certificate.keyAction/key f,force out,output-file
 certificate.lintAction/lint insecure roots servername
 certificate.needsRenewalAction/needs-renewal bundle expires-in roots servername verbose,v
 certificate.p12Action/p12 ca f,force insecure legacy no-password password-file
-certificate.retrieveMTCAction/retrieve-mtc distribution-client-cert distribution-client-key distribution-root distribution-timeout distribution-url max-account-key-bytes max-active-landmarks max-checkpoint-age max-checkpoint-bytes max-entry-bundle-bytes max-future-skew max-input-bytes max-landmark-bytes max-order-bytes max-policy-bytes max-tile-requests password-file public representation root trust-policy trust-state-anchor trust-state-config
-certificate.revokeMTCAction/revoke-mtc max-account-key-bytes max-input-bytes max-policy-bytes password-file reason root trust-policy
+certificate.retrieveMTCAction/retrieve-mtc client-cert client-key client-key-password-file distribution-client-cert distribution-client-key distribution-root distribution-timeout distribution-url max-account-key-bytes max-active-landmarks max-checkpoint-age max-checkpoint-bytes max-entry-bundle-bytes max-future-skew max-input-bytes max-landmark-bytes max-order-bytes max-policy-bytes max-tile-requests password-file public representation root trust-policy trust-state-anchor trust-state-config
+certificate.revokeMTCAction/revoke-mtc client-cert client-key client-key-password-file distribution-client-cert distribution-client-key distribution-root distribution-timeout distribution-url max-account-key-bytes max-active-landmarks max-checkpoint-age max-checkpoint-bytes max-entry-bundle-bytes max-future-skew max-input-bytes max-landmark-bytes max-policy-bytes max-tile-requests password-file public reason representation root trust-policy trust-state-anchor trust-state-config
 certificate.signAction/sign bundle kms not-after not-before omit-cn-san password-file path-len profile set set-file template
 certificate.uninstallAction/uninstall all firefox java no-system prefix
 certificate.verifyAction/verify crl-endpoint crl-file expected-eku host insecure issuing-ca ocsp-endpoint roots servername verbose,v verify-crl verify-ocsp
-certificate.verifyMTCAction/verify-mtc max-input-bytes max-policy-bytes trust-policy
+certificate.verifyMTCAction/verify-mtc max-input-bytes max-policy-bytes representation trust-policy trust-state-anchor trust-state-config
 completion.Completion/completion no-context
 context.currentAction/current json no-context
 context.listAction/list no-context
@@ -124,18 +124,18 @@ crypto/winpe.extractPEAction/extract
 fileserver.fileServerAction/fileserver address cert key pidfile roots
 oauth.oauthCmd/oauth account auth-param authorization-endpoint bare browser client-id client-secret console,c console-flow device-authorization-endpoint email,e header implicit insecure jwt listen listen-url oidc prompt provider,idp redirect-url scope token-endpoint
 path.inline/path base profile
-ssh.certificateAction/certificate add-user authority-id ca-config ca-root ca-url comment console context crv,curve f,force host host-id insecure k8ssa-token-path kms kty min-password-length nebula-cert nebula-key no-agent no-password not-after not-before offline password-file principal,n private-key provisioner,issuer provisioner-id provisioner-password-file root set set-file sign size slh-proof-lifetime slh-proof-max-application-bytes slh-proof-max-body-bytes slh-proof-max-certificate-bytes slh-proof-max-certificates slh-proof-max-chain-bytes slh-proof-max-csr-bytes slh-proof-max-header-bytes slh-proof-max-jws-bytes slh-proof-max-response-bytes slh-proof-reference-only slh-proof-request-timeout ssh-algorithm token x5c-cert x5c-chain x5c-key
-ssh.checkHostAction/check-host ca-config ca-url context offline root verbose,v
-ssh.configAction/config authority ca-config ca-url console context dry-run f,force federation host no-context offline profile root roots set set-file team team-authority team-url
+ssh.certificateAction/certificate add-user authority-id ca-config ca-root ca-url client-cert client-key client-key-password-file comment console context crv,curve f,force host host-id insecure k8ssa-token-path kms kty min-password-length nebula-cert nebula-key no-agent no-password not-after not-before offline password-file principal,n private-key provisioner,issuer provisioner-id provisioner-password-file root set set-file sign size slh-proof-lifetime slh-proof-max-application-bytes slh-proof-max-body-bytes slh-proof-max-certificate-bytes slh-proof-max-certificates slh-proof-max-chain-bytes slh-proof-max-csr-bytes slh-proof-max-header-bytes slh-proof-max-jws-bytes slh-proof-max-response-bytes slh-proof-reference-only slh-proof-request-timeout ssh-algorithm token x5c-cert x5c-chain x5c-key
+ssh.checkHostAction/check-host ca-config ca-url client-cert client-key client-key-password-file context offline root verbose,v
+ssh.configAction/config authority ca-config ca-url client-cert client-key client-key-password-file console context dry-run f,force federation host no-context offline profile root roots set set-file team team-authority team-url
 ssh.fingerprint/fingerprint certificate format
-ssh.hostsAction/hosts ca-config ca-url console context offline root set set-file
+ssh.hostsAction/hosts ca-config ca-url client-cert client-key client-key-password-file console context offline root set set-file
 ssh.inspectAction/inspect format
 ssh.listAction/list raw
-ssh.loginAction/login add-user ca-config ca-url comment console context crv,curve f,force identity insecure kty not-after not-before offline principal,n provisioner,issuer provisioner-password-file,password-file root set set-file size token
-ssh.logoutAction/logout all ca-config ca-url context identity offline root
+ssh.loginAction/login add-user ca-config ca-url client-cert client-key client-key-password-file comment console context crv,curve f,force identity insecure kty not-after not-before offline principal,n provisioner,issuer provisioner-password-file,password-file root set set-file size token
+ssh.logoutAction/logout all ca-config ca-url client-cert client-key client-key-password-file context identity offline root
 ssh.needsRenewalAction/needs-renewal expires-in verbose,v
-ssh.proxycommandAction/proxycommand ca-config ca-url console context offline provisioner,issuer provisioner-password-file,password-file root set set-file
-ssh.rekeyAction/rekey ca-config ca-url context f,force insecure no-password offline out password-file provisioner,issuer provisioner-password-file root ssh-composite-certificate-limit sshpop-cert sshpop-key
-ssh.renewAction/renew ca-config ca-url context f,force offline out,output-file password-file provisioner,issuer provisioner-password-file root ssh-composite-certificate-limit sshpop-cert sshpop-key
-ssh.revokeAction/revoke ca-config ca-url context offline provisioner,issuer provisioner-password-file reason reasonCode root set set-file ssh-composite-certificate-limit sshpop-cert sshpop-key token
+ssh.proxycommandAction/proxycommand ca-config ca-url client-cert client-key client-key-password-file console context offline provisioner,issuer provisioner-password-file,password-file root set set-file
+ssh.rekeyAction/rekey ca-config ca-url client-cert client-key client-key-password-file context f,force insecure no-password offline out password-file provisioner,issuer provisioner-password-file root ssh-composite-certificate-limit sshpop-cert sshpop-key
+ssh.renewAction/renew ca-config ca-url client-cert client-key client-key-password-file context f,force offline out,output-file password-file provisioner,issuer provisioner-password-file root ssh-composite-certificate-limit sshpop-cert sshpop-key
+ssh.revokeAction/revoke ca-config ca-url client-cert client-key client-key-password-file context offline provisioner,issuer provisioner-password-file reason reasonCode root set set-file ssh-composite-certificate-limit sshpop-cert sshpop-key token
 version.Command/version no-context

@@ -4,7 +4,6 @@
 package ca
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,20 +48,12 @@ func revocationStatusAction(ctx *cli.Context) error {
 		if !ctx.IsSet("ca-config") {
 			return errors.New("offline status requires --ca-config")
 		}
-		for _, name := range []string{"ca-url", "root", "admin-cert", "admin-key", "admin-password-file", "admin-subject", "admin-provisioner", "client-cert", "client-key"} {
-			if ctx.IsSet(name) {
-				return errors.New("offline status cannot use online credentials or endpoints")
-			}
-		}
 		cfg, e := config.LoadConfiguration(ctx.String("ca-config"))
 		if e != nil {
 			return errors.New("cannot load authority configuration")
 		}
 		result, err = sdk.RevocationStatusOffline(cfg, query)
 	} else {
-		if ctx.IsSet("ca-config") {
-			return errors.New("--ca-config requires --offline")
-		}
 		if ctx.String("admin-cert") == "" || ctx.String("admin-key") == "" {
 			return errors.New("supply an existing administrator credential for read-only status")
 		}
@@ -70,7 +61,9 @@ func revocationStatusAction(ctx *cli.Context) error {
 		if e != nil {
 			return errors.New("administrative client unavailable")
 		}
-		result, err = client.RevocationStatus(context.Background(), query)
+		requestCtx, stop := cautils.AdminCommandContext()
+		defer stop()
+		result, err = client.RevocationStatus(requestCtx, query)
 	}
 	if err != nil {
 		return err
