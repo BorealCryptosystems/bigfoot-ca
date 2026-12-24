@@ -73,7 +73,6 @@ member its value must match <kid> or verification will fail.`,
 				Usage: `Displays the header, payload and signature as a JSON object. The payload will
 be encoded using Base64.`,
 			},
-			flags.SubtleHidden,
 			flags.InsecureHidden,
 		},
 	}

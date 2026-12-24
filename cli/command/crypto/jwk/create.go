@@ -352,51 +352,6 @@ example. <kid> is a case-sensitive string. If unset, the JWK Thumbprint
 information on JWK Thumbprints.`,
 			},
 			cli.StringFlag{
-				Name:   "key-ops",
-				Hidden: true, // Not currently implemented
-				Usage: `The operation(s) for which the key is intended to be used. Corresponds to
-the "key_ops" JWK parameter. The '--key-ops' flag can be used multiple times
-to indicate multiple intended operations.
-
-  <key-op> can be one of the values defined in RFC7517:
-    sign
-      Compute digital signature or MAC
-    verify
-      Verify digital signature or MAC
-    encrypt
-      Encrypt content
-    decrypt
-      Decrypt content and validate decryption, if applicable
-    wrapKey
-      Encrypt key
-    unwrapKey
-      Decrypt key and validate decryption, if applicable
-    deriveKey
-      Derive key
-    deriveBits
-      Derive bits not to be used as a key
-
-  The key operation values are case-sensitive strings. Other values may be
-used, but values must not be duplicated.
-
-  The '--use' and '--key-ops' flags cannot be used together without also
-passing the '--subtle' flag. The '--subtle' flag allows both flags to be used
-in a consistent way (e.g., '--key-ops=encrypt --key-ops=decrypt --use=enc').
-Multiple unrelated operations (e.g., '--key-ops=encrypt --key-ops=sign') or
-inconsistent combinations of '--use' and '--key-ops' (e.g., '--use=enc
---key-ops=sign') are not allowed without also passing the '--insecure' flag
-because of potential vulnerabilities associated with using the same key with
-multiple algorithms.
-
-  Related operations include:
-    sign + verify
-    encrypt + decrypt
-    wrapKey + unwrapKey
-  If multiple values are passed and at least one is a non-standard value the
-'--subtle' flag is required as you must verify that the operations are
-related.`,
-			},
-			cli.StringFlag{
 				Name: "from-pem",
 				Usage: `Create a JWK representing the key encoded in an
 existing <pem-file> instead of creating a new key.`,

@@ -41,3 +41,11 @@ stderr 'too many positional arguments were provided in ''bigfoot crypto jwk crea
 # same positional args 
 ! exec step crypto jwk create fail.priv fail.priv
 stderr 'positional arguments <public-jwk-file> and <private-jwk-file> cannot be equal in ''bigfoot crypto jwk create <public-jwk-file> <private-jwk-file>'''
+
+# Never accept a policy or verification option without enforcing it.
+! exec step crypto jwk create --password-file password.txt --key-ops=verify unused.pub unused.priv
+stderr 'flag provided but not defined: -key-ops'
+! exists unused.pub
+! exists unused.priv
+! exec step crypto jws verify --subtle
+stderr 'flag provided but not defined: -subtle'
