@@ -256,6 +256,30 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	checkRoute(http.MethodGet, "/acme/pop-reload-test/directory", "")
 	checkRoute(http.MethodPost, "/sign", "{}")
 	liveRoute("/acme/pop-reload-test/directory")
+	// Failed static checks must leave both the live CA and its ACME
+	// worker untouched. Verify actual signing as well as object identity.
+	rejectReload := func(candidate *provisioner.ACME, diagnostic string) {
+		t.Helper()
+		configured := cfg.AuthorityConfig.Provisioners
+		cfg.AuthorityConfig.Provisioners = append(configured, candidate)
+		write()
+		cfg.AuthorityConfig.Provisioners = configured
+		if err := instance.Reload(); err == nil || !strings.Contains(err.Error(), diagnostic) {
+			t.Fatalf("reload must reject %s: %v", diagnostic, err)
+		}
+		if instance.auth != before || instance.pop != beforeWorker {
+			t.Fatal("failed reload replaced active services")
+		}
+		liveRoute("/acme/pop-reload-test/directory")
+		signClassic()
+	}
+	rejectReload(&provisioner.ACME{Name: "pop-reload-test", Type: "ACME"}, "same id")
+	rejectReload(&provisioner.ACME{
+		Name: "unusable-kem", Type: "ACME",
+		SignaturePolicy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedKeyUsages: []string{"digitalSignature"}},
+		KEMEnrollment:   &provisioner.KEMEnrollment{AllowedMethods: []string{"acme-pop-01"}, DefaultMethod: "acme-pop-01", RequireCryptographicProof: true},
+		KEMPolicy:       &provisioner.KEMPolicy{AllowedProfiles: []string{"ML-KEM-768"}},
+	}, "keyEncipherment")
 	selected := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.JWK)
 	selected.SignaturePolicy = &provisioner.SignaturePolicy{
 		AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"unsupported"},
