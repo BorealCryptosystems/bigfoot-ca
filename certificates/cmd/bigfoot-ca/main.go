@@ -93,6 +93,14 @@ The **bigfoot-ca** utility does not send usage statistics.
 `
 
 func main() {
+	// The static checker must not initialize contexts or start the profiler.
+	if len(os.Args) >= 3 && os.Args[1] == "config" && os.Args[2] == "check" {
+		if err := checkConfiguration(os.Args[3:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// initialize step environment.
 	if err := step.Init(); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -124,6 +132,7 @@ func main() {
 [**--issuer-password-file**=<file>] [**--resolver**=<addr>] [**--help**] [**--version**]`
 	app.Description = `**bigfoot-ca** runs the Bigfoot Certificate Authority
 using the given configuration.
+Run **bigfoot-ca config check [--json] <ca.json>** to inspect local X.509 policies without starting services.
 See the README.md for more detailed configuration documentation.
 ## POSITIONAL ARGUMENTS
 <config>

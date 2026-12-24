@@ -14,15 +14,15 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/serialpolicy"
 )
 
 func (a *Authority) bindKEMDecision(p *provisioner.ACME, leaf *x509.Certificate, spki []byte) (apiv1.KEMIssuanceDecision, error) {
 	var d apiv1.KEMIssuanceDecision
-	svc, ok := a.x509CAService.(*softcas.SoftCAS)
-	if !ok {
+	_, svc := a.kemRecoveryBackend()
+	if svc == nil {
 		return d, errors.New("unable to pin KEM authority")
 	}
 	chain, err := svc.KEMIssuerChain()
@@ -69,14 +69,16 @@ func (a *Authority) bindKEMDecision(p *provisioner.ACME, leaf *x509.Certificate,
 		Path                                                                        [][32]byte
 		Enrollment                                                                  *provisioner.KEMEnrollment
 		Policy                                                                      *provisioner.KEMPolicy
-		Names                                                                       []string
-		Addresses                                                                   []string
-		NotBefore, NotAfter                                                         time.Time
+		Restrictions                                                                *provisioner.SignaturePolicy `json:",omitempty"`
+
+		Names               []string
+		Addresses           []string
+		NotBefore, NotAfter time.Time
 	}{
 		Domain: "bigfoot/x509/acme-pop-01/v1", Authority: a.GetID(), Provisioner: p.GetID(),
 		IssuerProfile: a.config.AuthorityConfig.X509Profile, Serial: d.Serial, Revision: d.AdminRevision, AdminScope: d.AdminAuthorityID,
 		IssuerSPKI: sha256.Sum256(issuer.RawSubjectPublicKeyInfo), Root: sha256.Sum256(root), Subject: sha256.Sum256(spki),
-		Path: path, Enrollment: p.KEMEnrollment, Policy: p.KEMPolicy, Names: leaf.DNSNames,
+		Path: path, Enrollment: p.KEMEnrollment, Policy: p.KEMPolicy, Names: leaf.DNSNames, Restrictions: p.SignaturePolicy,
 		NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(),
 	}
 	for _, ip := range leaf.IPAddresses {

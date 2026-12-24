@@ -1,0 +1,200 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"io"
+	"strings"
+)
+
+type checkResult struct {
+	Valid             bool           `json:"valid"`
+	Issuer            string         `json:"issuer,omitempty"`
+	Role              string         `json:"role,omitempty"`
+	API               string         `json:"api,omitempty"`
+	ACME              string         `json:"acme,omitempty"`
+	ClientAuth        string         `json:"clientAuth,omitempty"`
+	CRL               bool           `json:"crl"`
+	Policies          []policyReport `json:"provisioners,omitempty"`
+	Incompatibilities []string       `json:"incompatibilities,omitempty"`
+	Unknowns          []string       `json:"unknowns,omitempty"`
+}
+
+type policyReport struct {
+	Name       string                       `json:"name"`
+	Type       string                       `json:"type"`
+	Origin     string                       `json:"origin"`
+	Operations []string                     `json:"operations"`
+	Methods    []string                     `json:"methods"`
+	Signature  *provisioner.SignaturePolicy `json:"signaturePolicy,omitempty"`
+	Challenges []provisioner.ACMEChallenge  `json:"challenges,omitempty"`
+	KEM        *provisioner.KEMPolicy       `json:"kemPolicy,omitempty"`
+	Limitation string                       `json:"limitation,omitempty"`
+}
+
+func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) {
+	row := policyReport{Name: p.GetName(), Type: p.GetType().String(), Origin: "issuer defaults"}
+	explicit := provisioner.SubjectPolicy(p)
+	var claims *provisioner.Claims
+	if row.Name == "" {
+		r.Incompatibilities = append(r.Incompatibilities, "missing provisioner name")
+	}
+	switch v := p.(type) {
+	case *provisioner.ACME:
+		row.Challenges = v.EffectiveChallenges()
+		row.KEM = v.KEMPolicy
+		if explicit.AllowsOperation(provisioner.IssueX509) && r.Role == "issuer" {
+			row.Methods = append(row.Methods, "acme-order")
+			if v.KEMEnrollment != nil {
+				row.Methods = append(row.Methods, v.KEMEnrollment.AllowedMethods...)
+			}
+		}
+		row.Limitation = "An ACME order only proves issue, including replacement orders"
+	case *provisioner.JWK:
+		claims = v.Claims
+		if v.Key == nil || !v.Key.Valid() || !v.Key.IsPublic() {
+			r.Incompatibilities = append(r.Incompatibilities, "JWK requires a valid public key")
+		}
+		if explicit.AllowsOperation(provisioner.IssueX509) && r.Role == "issuer" {
+			row.Methods = []string{"signed-request"}
+		}
+	default:
+		row.Origin = "adapter"
+		row.Limitation = provisioner.AdapterRestriction(p, r.Issuer, provisioner.IssueX509)
+		if row.Limitation == "" {
+			row.Limitation = "adapter credentials, name policy and proof required"
+		}
+		r.Policies = append(r.Policies, row)
+		return
+	}
+	if explicit != nil {
+		row.Signature = explicit
+		row.Origin = "provisioner"
+	} else {
+		row.Signature = new(provisioner.SignaturePolicy)
+		for _, name := range provisioner.SignatureProfiles() {
+			if provisioner.AllowsSignatureSubject(p, r.Issuer, name) {
+				row.Signature.AllowedProfiles = append(row.Signature.AllowedProfiles, name)
+			}
+		}
+	}
+	disabled := auth.Claims != nil && auth.Claims.DisableRenewal != nil && *auth.Claims.DisableRenewal
+	if claims != nil && claims.DisableRenewal != nil {
+		disabled = *claims.DisableRenewal
+	}
+	for _, op := range []provisioner.X509Operation{provisioner.IssueX509, provisioner.RenewX509, provisioner.RekeyX509, provisioner.RevokeX509} {
+		if !explicit.AllowsOperation(op) || r.Role == "revocation-only" && op != provisioner.RevokeX509 {
+			continue
+		}
+		if op == provisioner.RenewX509 || op == provisioner.RekeyX509 {
+			if _, order := p.(*provisioner.ACME); order || disabled {
+				continue
+			}
+		}
+		row.Operations = append(row.Operations, string(op))
+	}
+	r.Policies = append(r.Policies, row)
+}
+
+// Only public policy is copied to the report. Parser and provider errors
+// may contain user-supplied credentials or URLs, so never echo raw errors.
+func inspectConfiguration(path string) checkResult {
+	var result checkResult
+	c, err := config.LoadConfiguration(path)
+	if err != nil {
+		result.Incompatibilities = []string{"cannot load configuration or incompatible issuer, listener, challenge or provisioner policy"}
+		return result
+	}
+	if err := c.Validate(); err != nil {
+		result.Incompatibilities = append(result.Incompatibilities, "invalid authority, addresses, templates or service configuration")
+	}
+	auth := c.AuthorityConfig
+	result.Role = "issuer"
+	if auth.RevocationOnlyIssuerSHA256 != "" {
+		result.Role = "revocation-only"
+	}
+	if c.MTC != nil {
+		result.Role = "mtc"
+	}
+	if c.RAOperations != nil {
+		result.Role = "ra"
+	}
+	result.Issuer = auth.X509Profile
+	if result.Issuer == "" {
+		result.Issuer = "classic"
+	}
+	result.API = c.Address
+	result.ACME = c.ACMEAddress
+	result.CRL = c.CRL.IsEnabled()
+	tls, err := c.ResolveListenerTLS()
+	if err != nil {
+		result.Incompatibilities = append(result.Incompatibilities, "incompatible listener TLS settings")
+	} else {
+		result.ClientAuth = tls.ClientAuth.String()
+		if !tls.ClientAuthExplicit {
+			result.ClientAuth = "CA default"
+		}
+	}
+	result.Unknowns = []string{"issuer material, live credentials, storage, rendered templates and proof verification require activation"}
+	if auth.EnableAdmin {
+		result.Unknowns = append(result.Unknowns, "administrative store not loaded, file policies only")
+	}
+	for _, p := range auth.Provisioners {
+		result.inspect(p, auth)
+	}
+	result.Valid = len(result.Incompatibilities) == 0
+	return result
+}
+
+func checkConfiguration(args []string, out io.Writer) error {
+	var path string
+	asJSON := false
+	for _, arg := range args {
+		switch {
+		case arg == "--json" && !asJSON:
+			asJSON = true
+		case arg != "" && !strings.HasPrefix(arg, "-") && path == "":
+			path = arg
+		default:
+			return errors.New("usage: bigfoot-ca config check [--json] <ca.json>")
+		}
+	}
+	if path == "" {
+		return errors.New("configuration file required")
+	}
+	result := inspectConfiguration(path)
+	if asJSON {
+		if err := json.NewEncoder(out).Encode(result); err != nil {
+			return err
+		}
+	} else {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Valid: %t\nRole: %s\nIssuer: %s\nAPI: %s\nACME: %s\nClient authentication: %s\nCRL: %t\n", result.Valid, result.Role, result.Issuer, result.API, result.ACME, result.ClientAuth, result.CRL)
+		for _, row := range result.Policies {
+			encoded, err := json.MarshalIndent(row, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&b, "Provisioner %q (%s)\n%s\n", row.Name, row.Origin, encoded)
+		}
+		for _, reason := range result.Incompatibilities {
+			fmt.Fprintf(&b, "Incompatible: %s\n", reason)
+		}
+		for _, unknown := range result.Unknowns {
+			fmt.Fprintf(&b, "Unverified: %s\n", unknown)
+		}
+		if _, err := io.WriteString(out, b.String()); err != nil {
+			return err
+		}
+	}
+	if !result.Valid {
+		return errors.New("configuration check failed")
+	}
+	return nil
+}

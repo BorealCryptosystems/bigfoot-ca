@@ -131,6 +131,9 @@ func (a *Authority) renewSLH(ctx context.Context,
 	if !a.activeSLHHolder(name, prov) {
 		return nil, prov, errs.Forbidden("SLH renewal provisioner changed")
 	}
+	if err := a.checkRenderedPolicy(prov, renewalOperation(replacement != nil), &template); err != nil {
+		return nil, prov, err
+	}
 	response, err := service.RenewSLHCertificate(&casapi.RenewSLHCertificateRequest{
 		Template:       &template,
 		OldCertificate: oldValue,

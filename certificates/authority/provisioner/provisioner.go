@@ -353,6 +353,9 @@ func (l *List) UnmarshalJSON(data []byte) error {
 			// step/certificates and recompile.
 			continue
 		}
+		if err := validateProfileFields(data, strings.ToLower(typ.Type)); err != nil {
+			return err
+		}
 		if err := json.Unmarshal(data, p); err != nil {
 			return errors.Wrap(err, "error unmarshaling provisioner")
 		}

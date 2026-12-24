@@ -131,7 +131,7 @@ func TestMLDSAAuthorityIssuesVerifiedChain(t *testing.T) {
 				cert.NotAfter = now.Add(30 * time.Minute)
 				return nil
 			})
-			jwk := &provisioner.JWK{ID: "test-jwk", Name: "test-jwk"}
+			jwk := registerSigningJWK(t, a)
 			var nilJWK *provisioner.JWK
 			chain, err := a.SignWithContext(context.Background(), csr, provisioner.SignOptions{}, jwk, validity)
 			if err != nil {

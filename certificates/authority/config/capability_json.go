@@ -189,6 +189,7 @@ func checkAuthorityProfileJSON(data []byte) error {
 		return nil
 	}
 	profileSeen := false
+	provisionersSeen := false
 	exclusiveSeen := false
 	for decoder.More() {
 		name, err := decoder.Token()
@@ -202,6 +203,12 @@ func checkAuthorityProfileJSON(data []byte) error {
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return err
+		}
+		if strings.EqualFold(field, "provisioners") {
+			if provisionersSeen || field != "provisioners" {
+				return fmt.Errorf("duplicate or noncanonical provisioners")
+			}
+			provisionersSeen = true
 		}
 		if strings.EqualFold(field, "exclusiveSQLAdmin") {
 			if exclusiveSeen || field != "exclusiveSQLAdmin" || (string(value) != "true" && string(value) != "false") {

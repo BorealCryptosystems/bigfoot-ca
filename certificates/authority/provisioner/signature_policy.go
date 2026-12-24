@@ -10,14 +10,18 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
 // SignaturePolicy restricts the signed subject SPKI without selecting a CA key.
 // An explicit list replaces the issuer's defaults, including when it excludes
 // the issuer's own profile. It cannot select a different CA.
 type SignaturePolicy struct {
-	AllowedProfiles []string `json:"allowedProfiles"`
+	AllowedProfiles          []string `json:"allowedProfiles"`
+	AllowedOperations        []string `json:"allowedOperations,omitempty"`
+	AllowedExtendedKeyUsages []string `json:"allowedExtendedKeyUsages,omitempty"`
+	AllowedKeyUsages         []string `json:"allowedKeyUsages,omitempty"`
+	AllowedRSABits           []uint32 `json:"allowedRSABits,omitempty"`
+	AllowedECDSACurves       []string `json:"allowedECDSACurves,omitempty"`
 }
 
 // Validate checks the entire list, including profiles not requested yet.
@@ -25,7 +29,7 @@ func (p *SignaturePolicy) Validate(_ bool) error {
 	if p == nil {
 		return nil
 	}
-	if len(p.AllowedProfiles) == 0 || len(p.AllowedProfiles) > 6+len(slhdsa.Profiles())+len(composite.Profiles()) {
+	if len(p.AllowedProfiles) == 0 || len(p.AllowedProfiles) > len(SignatureProfiles()) {
 		return errors.New("signature policy requires a nonempty bounded profile list")
 	}
 	for i, name := range p.AllowedProfiles {
@@ -33,7 +37,7 @@ func (p *SignaturePolicy) Validate(_ bool) error {
 			return errors.New("unknown, unavailable or duplicate signature subject profile")
 		}
 	}
-	return nil
+	return p.validateRestrictions()
 }
 
 func availableSignatureSubject(name string) bool {

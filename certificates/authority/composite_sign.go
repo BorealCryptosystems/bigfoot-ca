@@ -81,19 +81,7 @@ func (a *Authority) permitsCompositeSubject(prov provisioner.Interface, issuer, 
 }
 
 func (a *Authority) permitsSignatureSubject(prov provisioner.Interface, issuer, subject string) bool {
-	if a == nil || !provisioner.AllowsSignatureSubject(prov, issuer, subject) {
-		return false
-	}
-	if jwk, ok := prov.(*provisioner.JWK); ok && jwk.Key == nil {
-		return false
-	}
-	a.adminMutex.RLock()
-	defer a.adminMutex.RUnlock()
-	if a.provisioners == nil {
-		return false
-	}
-	current, ok := a.provisioners.Load(prov.GetID())
-	return ok && current == prov
+	return a.activeX509Provisioner(prov) && provisioner.AllowsSignatureSubject(provisioner.AuthenticatedProvisioner(prov), issuer, subject)
 }
 
 func (a *Authority) signComposite(
@@ -235,6 +223,9 @@ func (a *Authority) signCompositeWithPrepared(
 	// provisioner. Re-check before handing the request to the signer.
 	if !a.currentSigningPath() || !a.permitsSignatureSubject(prov, issuerName, subjectName) {
 		return nil, prov, errs.Forbidden("signing path or provisioner is no longer authorized")
+	}
+	if err := a.checkRenderedPolicy(prov, provisioner.IssueX509, leaf); err != nil {
+		return nil, prov, err
 	}
 	lifetime := leaf.NotAfter.Sub(leaf.NotBefore.Add(signOpts.Backdate))
 	signRequest := &casapi.CreateCompositeCertificateRequest{

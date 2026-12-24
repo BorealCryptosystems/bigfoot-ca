@@ -155,6 +155,9 @@ func (p *JWK) authorizeToken(token string, audiences []string) (*jwtPayload, err
 // AuthorizeRevoke returns an error if the provisioner does not have rights to
 // revoke the certificate with serial number in the `sub` property.
 func (p *JWK) AuthorizeRevoke(_ context.Context, token string) error {
+	if !p.SignaturePolicy.AllowsOperation(RevokeX509) {
+		return errs.Forbidden("revocation denied")
+	}
 	_, err := p.authorizeToken(token, p.ctl.Audiences.Revoke)
 	// TODO(hs): authorize the SANs using x509 name policy allow/deny rules (also for other provisioners with AuthorizeRevoke)
 	return errs.Wrap(http.StatusInternalServerError, err, "jwk.AuthorizeRevoke")
@@ -162,6 +165,9 @@ func (p *JWK) AuthorizeRevoke(_ context.Context, token string) error {
 
 // AuthorizeSign validates the given token.
 func (p *JWK) AuthorizeSign(ctx context.Context, token string) ([]SignOption, error) {
+	if !p.SignaturePolicy.AllowsOperation(IssueX509) {
+		return nil, errs.Forbidden("issuance denied")
+	}
 	claims, err := p.authorizeToken(token, p.ctl.Audiences.Sign)
 	if err != nil {
 		return nil, errs.Wrap(http.StatusInternalServerError, err, "jwk.AuthorizeSign")

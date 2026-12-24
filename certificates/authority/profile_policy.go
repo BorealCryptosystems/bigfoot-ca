@@ -17,14 +17,34 @@ func signatureToCertificates(p *linkedca.SignaturePolicy) *provisioner.Signature
 	if p == nil {
 		return nil
 	}
-	return &provisioner.SignaturePolicy{AllowedProfiles: slices.Clone(p.AllowedProfiles)}
+	s := &provisioner.SignaturePolicy{
+		AllowedProfiles:          slices.Clone(p.AllowedProfiles),
+		AllowedOperations:        stringValues(p.AllowedOperations),
+		AllowedKeyUsages:         stringValues(p.AllowedKeyUsages),
+		AllowedExtendedKeyUsages: stringValues(p.AllowedExtendedKeyUsages),
+		AllowedECDSACurves:       stringValues(p.AllowedEcdsaCurves),
+	}
+	if p.AllowedRsaBits != nil {
+		s.AllowedRSABits = append([]uint32{}, p.AllowedRsaBits.Values...)
+	}
+	return s
 }
 
 func signatureToLinkedca(p *provisioner.SignaturePolicy) *linkedca.SignaturePolicy {
 	if p == nil {
 		return nil
 	}
-	return &linkedca.SignaturePolicy{AllowedProfiles: slices.Clone(p.AllowedProfiles)}
+	s := &linkedca.SignaturePolicy{
+		AllowedProfiles:          slices.Clone(p.AllowedProfiles),
+		AllowedOperations:        restriction(p.AllowedOperations),
+		AllowedKeyUsages:         restriction(p.AllowedKeyUsages),
+		AllowedExtendedKeyUsages: restriction(p.AllowedExtendedKeyUsages),
+		AllowedEcdsaCurves:       restriction(p.AllowedECDSACurves),
+	}
+	if p.AllowedRSABits != nil {
+		s.AllowedRsaBits = &linkedca.BitSizeRestriction{Values: slices.Clone(p.AllowedRSABits)}
+	}
+	return s
 }
 
 func enrollmentToCertificates(p *linkedca.KEMEnrollment) *provisioner.KEMEnrollment {
@@ -123,4 +143,35 @@ func cachedProfileRevision(p provisioner.Interface) string {
 		return v.PolicyRevision
 	}
 	return ""
+}
+
+func stringValues(r *linkedca.StringRestriction) []string {
+	if r == nil {
+		return nil
+	}
+	return append([]string{}, r.Values...)
+}
+
+func restriction(values []string) *linkedca.StringRestriction {
+	if values == nil {
+		return nil
+	}
+	return &linkedca.StringRestriction{Values: slices.Clone(values)}
+}
+
+// ParseSignaturePolicy accepts the same policy file as the CA. A partial
+// update retains existing restrictions. Removing the entire policy is an
+// explicit and separately authorized operation.
+func ParseSignaturePolicy(data []byte, current *linkedca.SignaturePolicy) (*linkedca.SignaturePolicy, error) {
+	value := signatureToCertificates(current)
+	if value == nil {
+		value = new(provisioner.SignaturePolicy)
+	}
+	if err := value.UnmarshalJSON(data); err != nil {
+		return nil, err
+	}
+	if err := value.Validate(false); err != nil {
+		return nil, err
+	}
+	return signatureToLinkedca(value), nil
 }

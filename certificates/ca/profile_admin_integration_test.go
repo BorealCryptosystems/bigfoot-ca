@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -263,7 +264,7 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	jwkPath := filepath.Join(home, "signature.jwk")
 	check("write public JWK", os.WriteFile(jwkPath, encoded, 0600))
 	signaturePath := filepath.Join(home, "signature-policy.json")
-	check("initial signature policy", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["ML-DSA-44"]}`), 0600))
+	check("initial signature policy", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["ML-DSA-44"],"allowedOperations":["issue","revoke"],"allowedExtendedKeyUsages":["clientAuth"]}`), 0600))
 	command("add", "--type=JWK", "--public-key="+jwkPath, "--signature-policy="+signaturePath, jwkName)
 	readJWK := func(profile string) *linkedca.Provisioner {
 		t.Helper()
@@ -272,12 +273,19 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 		details := p.GetDetails().GetJWK()
 		allowed := details.GetSignaturePolicy().GetAllowedProfiles()
 		if details.GetPolicyRevision() == "" || details.GetDisableSignaturePolicy() ||
+			!slices.Equal(details.GetSignaturePolicy().GetAllowedOperations().GetValues(), []string{"issue", "revoke"}) ||
+			!slices.Equal(details.GetSignaturePolicy().GetAllowedExtendedKeyUsages().GetValues(), []string{"clientAuth"}) ||
 			len(allowed) != 1 || allowed[0] != profile {
 			t.Fatal("JWK profile policy or revision lost")
 		}
 		return p
 	}
 	previousJWK := readJWK("ML-DSA-44")
+	obsolete := proto.Clone(previousJWK).(*linkedca.Provisioner)
+	obsolete.Details.GetJWK().SignaturePolicy.AllowedOperations = nil
+	if err := client.UpdateProvisioner(jwkName, obsolete); err == nil {
+		t.Fatal("old client silently removed operation restrictions")
+	}
 	check("replace signature policy", os.WriteFile(signaturePath, []byte(`{"allowedProfiles":["id-MLDSA65-ECDSA-P256-SHA512"]}`), 0600))
 	command("update", "--signature-policy="+signaturePath, jwkName)
 	currentJWK := readJWK("id-MLDSA65-ECDSA-P256-SHA512")

@@ -245,6 +245,12 @@ message Webhook {
 // Bigfoot uses a direct ACME proof for KEM enrollment.
 message SignaturePolicy {
 	repeated string allowed_profiles = 1;
+	// A present restriction with no values is invalid, never an implicit default.
+	StringRestriction allowed_operations = 2;
+	StringRestriction allowed_extended_key_usages = 3;
+	BitSizeRestriction allowed_rsa_bits = 4 [json_name = "allowedRSABits"];
+	StringRestriction allowed_ecdsa_curves = 5 [json_name = "allowedECDSACurves"];
+	StringRestriction allowed_key_usages = 6;
 }
 
 message KEMEnrollment {
@@ -258,4 +264,12 @@ message KEMPolicy {
 	bool require_composite_subject = 2;
 	bool require_composite_issuer = 3;
 	bool allow_algorithm_fallback = 4;
+}
+
+message StringRestriction {
+	repeated string values = 1;
+}
+
+message BitSizeRestriction {
+	repeated uint32 values = 1;
 }

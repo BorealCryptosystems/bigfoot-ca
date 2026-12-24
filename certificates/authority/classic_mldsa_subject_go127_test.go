@@ -65,7 +65,7 @@ func TestClassicIssuerAcceptsMLDSASubject(t *testing.T) {
 		cert.NotAfter = now.Add(30 * time.Minute)
 		return nil
 	})
-	jwk := &provisioner.JWK{ID: "test-jwk", Name: "test-jwk"}
+	jwk := registerSigningJWK(t, a)
 	chain, err := a.SignWithContext(context.Background(), csr, provisioner.SignOptions{}, jwk, validity)
 	if err != nil || len(chain) != 2 {
 		t.Fatalf("classic issuer refused ML-DSA subject: chain=%d error=%v", len(chain), err)

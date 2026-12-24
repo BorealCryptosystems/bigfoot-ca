@@ -120,6 +120,9 @@ func (a *Authority) renewComposite(
 	if !a.currentSigningPath() || !a.permitsCompositeSubject(prov, profile, newKey.Profile()) {
 		return nil, prov, errs.Forbidden("composite provisioner has changed")
 	}
+	if err := a.checkRenderedPolicy(prov, renewalOperation(replacement != nil), &template); err != nil {
+		return nil, prov, err
+	}
 	response, err := service.RenewCompositeCertificate(&casapi.RenewCompositeCertificateRequest{
 		Template: &template, OldCertificate: oldValue, NewCSR: replacement,
 		Lifetime: lifetime, Backdate: backdate,

@@ -45,7 +45,6 @@ func (o *Order) FinalizeSLH(ctx context.Context, db DB,
 	subject, err := provisioner.SignatureSubjectName(verified.PublicKey)
 	_, slhSubjectErr := request.SLH()
 	if err != nil || !slhIssuer && slhSubjectErr != nil ||
-		cfg.SignaturePolicy == nil && issuer != subject ||
 		!provisioner.AllowsSignatureSubject(cfg, issuer, subject) {
 		return NewError(ErrorBadCSRType, "signature subject profile is not authorized")
 	}

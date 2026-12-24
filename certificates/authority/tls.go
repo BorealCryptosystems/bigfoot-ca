@@ -334,6 +334,9 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 	if hasSubjectPolicy(prov) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(profile, leaf.PublicKey, prov) != nil) {
 		return nil, prov, errs.Forbidden("certificate template changed the authorized subject key")
 	}
+	if err := a.checkRenderedPolicy(prov, provisioner.IssueX509, leaf); err != nil {
+		return nil, prov, err
+	}
 	if err := validateMLDSAIssuanceTemplate(profile, csr, leaf); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "invalid certificate template")
 	}
@@ -560,6 +563,9 @@ func (a *Authority) renewContext(ctx context.Context, oldCert *x509.Certificate,
 	// mode, this can be used to renew a certificate.
 	token, _ := TokenFromContext(ctx)
 
+	if err := a.checkRenderedPolicy(prov, renewalOperation(isRekey), newCert); err != nil {
+		return nil, prov, err
+	}
 	resp, err := a.x509CAService.RenewCertificate(&casapi.RenewCertificateRequest{
 		Template: newCert,
 		Lifetime: lifetime,
@@ -829,6 +835,15 @@ func (a *Authority) revokeWithCRL(ctx context.Context, revokeOpts *RevokeOptions
 			return failRevoke(err)
 		}
 	} else {
+		if rci.ProvisionerID != "" && a.provisioners != nil {
+			active, err := a.LoadProvisionerByID(rci.ProvisionerID)
+			if err != nil || provisioner.ResolveX509(provisioner.X509RequestDecision{
+				Provisioner: active, Operation: provisioner.RevokeX509, Proof: provisioner.AuthorizedRevocation,
+				Active: active != nil, StorageReady: a.db != nil,
+			}) != "" {
+				return errs.Forbidden("revocation denied by current provisioner")
+			}
+		}
 		// Revoke an X.509 certificate using CAS. If the certificate is not
 		// provided we will try to read it from the db. If the read fails we
 		// won't throw an error as it will be responsibility of the CAS

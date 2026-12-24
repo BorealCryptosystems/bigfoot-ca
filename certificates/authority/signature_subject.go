@@ -22,6 +22,7 @@ func (a *Authority) authorizeSignatureSubject(issuer string, pub crypto.PublicKe
 	if issuer == "" {
 		issuer = "classic"
 	}
+	prov = provisioner.AuthenticatedProvisioner(prov)
 	_, slhSubject := pub.(*slhdsa.PublicKey)
 	switch prov.(type) {
 	case *provisioner.JWK, *provisioner.ACME:
@@ -118,14 +119,7 @@ func (a *Authority) validateNativeCSR(issuer string, csr *x509.CertificateReques
 }
 
 func hasSubjectPolicy(prov provisioner.Interface) bool {
-	switch p := prov.(type) {
-	case *provisioner.ACME:
-		return p != nil && p.SignaturePolicy != nil
-	case *provisioner.JWK:
-		return p != nil && p.SignaturePolicy != nil
-	default:
-		return false
-	}
+	return provisioner.SubjectPolicy(prov) != nil
 }
 
 func matchesSignedSubjectKey(public crypto.PublicKey, spki []byte) bool {

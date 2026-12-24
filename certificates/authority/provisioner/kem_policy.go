@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
@@ -45,7 +46,7 @@ func (p *ACME) ValidateKEMPolicy(compositeIssuer bool) error {
 	if policy.RequireCompositeIssuer && !compositeIssuer {
 		return errors.New("KEM policy requires a composite issuer")
 	}
-	if len(policy.AllowedProfiles) == 0 || len(policy.AllowedProfiles) > 15 {
+	if len(policy.AllowedProfiles) == 0 || len(policy.AllowedProfiles) > len([...]mlkem.Profile{mlkem.MLKEM512, mlkem.MLKEM768, mlkem.MLKEM1024})+len(compositekem.Profiles()) {
 		return errors.New("invalid KEM profile count")
 	}
 	for i, name := range policy.AllowedProfiles {

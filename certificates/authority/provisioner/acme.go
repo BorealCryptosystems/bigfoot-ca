@@ -218,26 +218,8 @@ func (p *ACME) Init(config Config) (err error) {
 		return errors.New("provisioner name cannot be empty")
 	}
 
-	if err := p.SignaturePolicy.Validate(config.CompositeIssuer); err != nil {
+	if err := p.ValidateProfileSettings(config.CompositeIssuer); err != nil {
 		return err
-	}
-	if err := p.ValidateKEMPolicy(config.CompositeIssuer); err != nil {
-		return err
-	}
-	if p.PublicDNSOnly {
-		if len(p.Challenges) == 0 {
-			return errors.New("public DNS validation requires explicit challenges")
-		}
-		for _, c := range p.Challenges {
-			if c != HTTP_01 && c != DNS_01 {
-				return errors.New("public DNS validation requires http-01 or dns-01")
-			}
-		}
-	}
-	for _, c := range p.Challenges {
-		if err := c.Validate(); err != nil {
-			return err
-		}
 	}
 	for _, f := range p.AttestationFormats {
 		if err := f.Validate(); err != nil {
@@ -451,6 +433,9 @@ func (p *ACME) AuthorizeOrderIdentifier(_ context.Context, identifier ACMEIdenti
 // in the ACME protocol. This method returns a list of modifiers / constraints
 // on the resulting certificate.
 func (p *ACME) AuthorizeSign(context.Context, string) ([]SignOption, error) {
+	if !p.SignaturePolicy.AllowsOperation(IssueX509) {
+		return nil, errors.New("ACME issuance denied")
+	}
 	opts := []SignOption{
 		p,
 		// modifiers / withOptions
@@ -472,6 +457,9 @@ func (p *ACME) AuthorizeSign(context.Context, string) ([]SignOption, error) {
 // ACME protocol, revocation authorization is specified and performed as part
 // of the client/server interaction, so this is a no-op.
 func (p *ACME) AuthorizeRevoke(context.Context, string) error {
+	if !p.SignaturePolicy.AllowsOperation(RevokeX509) {
+		return errors.New("ACME revocation denied")
+	}
 	return nil
 }
 
@@ -487,12 +475,7 @@ func (p *ACME) AuthorizeRenew(ctx context.Context, cert *x509.Certificate) error
 // http-01, dns-01 and tls-alpn-01 are enabled, to disable any of them the
 // Challenge provisioner property should have at least one element.
 func (p *ACME) IsChallengeEnabled(_ context.Context, challenge ACMEChallenge) bool {
-	enabledChallenges := []ACMEChallenge{
-		HTTP_01, DNS_01, TLS_ALPN_01,
-	}
-	if len(p.Challenges) > 0 {
-		enabledChallenges = p.Challenges
-	}
+	enabledChallenges := p.EffectiveChallenges()
 	for _, ch := range enabledChallenges {
 		if strings.EqualFold(string(ch), string(challenge)) {
 			return true
@@ -560,4 +543,47 @@ func (p *ACME) IsAndroidCertificateRevoked(ctx context.Context, cert *x509.Certi
 	}
 
 	return crl.contains(cert), nil
+}
+
+// ValidateProfileSettings checks only local policy, without activating a
+// controller or resolving external identity or attestation providers.
+func (p *ACME) ValidateProfileSettings(compositeIssuer bool) error {
+	if err := p.ValidateSignaturePolicy(); err != nil {
+		return err
+	}
+	if err := p.ValidateKEMPolicy(compositeIssuer); err != nil {
+		return err
+	}
+	if p.PublicDNSOnly {
+		if len(p.Challenges) == 0 {
+			return errors.New("public DNS validation requires explicit challenges")
+		}
+		for _, c := range p.Challenges {
+			if c != HTTP_01 && c != DNS_01 {
+				return errors.New("public DNS validation requires http-01 or dns-01")
+			}
+		}
+	}
+	if p.Challenges != nil && len(p.Challenges) == 0 {
+		return errors.New("empty ACME challenge selection")
+	}
+	seen := make(map[string]bool)
+	for _, c := range p.Challenges {
+		if seen[c.String()] {
+			return errors.New("duplicate ACME challenge")
+		}
+		seen[c.String()] = true
+		if err := c.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// EffectiveChallenges applies the defaults used by the ACME authorizer.
+func (p *ACME) EffectiveChallenges() []ACMEChallenge {
+	if p.Challenges != nil {
+		return append([]ACMEChallenge{}, p.Challenges...)
+	}
+	return []ACMEChallenge{HTTP_01, DNS_01, TLS_ALPN_01}
 }

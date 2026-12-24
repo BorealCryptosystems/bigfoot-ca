@@ -393,7 +393,8 @@ func TestACME_IsChallengeEnabled(t *testing.T) {
 	}{
 		{"ok http-01", fields{nil}, args{ctx, HTTP_01}, true},
 		{"ok dns-01", fields{nil}, args{ctx, DNS_01}, true},
-		{"ok tls-alpn-01", fields{[]ACMEChallenge{}}, args{ctx, TLS_ALPN_01}, true},
+		{"ok default tls-alpn-01", fields{nil}, args{ctx, TLS_ALPN_01}, true},
+		{"fail explicit empty", fields{[]ACMEChallenge{}}, args{ctx, TLS_ALPN_01}, false},
 		{"fail device-attest-01", fields{[]ACMEChallenge{}}, args{ctx, "device-attest-01"}, false},
 		{"ok http-01 enabled", fields{[]ACMEChallenge{"http-01"}}, args{ctx, "HTTP-01"}, true},
 		{"ok dns-01 enabled", fields{[]ACMEChallenge{"http-01", "dns-01"}}, args{ctx, DNS_01}, true},

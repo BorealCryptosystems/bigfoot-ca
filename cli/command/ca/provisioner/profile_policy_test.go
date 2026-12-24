@@ -106,6 +106,23 @@ func TestProfileFileLifecycle(t *testing.T) {
 	if err != nil || len(baseline.GetDetails().GetACME().GetSignaturePolicy().GetAllowedProfiles()) != 1 {
 		t.Fatalf("signature profile lost: %v", err)
 	}
+	write(policy, `{"allowedProfiles":["ECDSA","RSA"],"allowedOperations":["issue","revoke"],"allowedKeyUsages":["digitalSignature"],"allowedRSABits":[3072],"allowedECDSACurves":["P-256"],"allowedExtendedKeyUsages":["serverAuth"]}`)
+	run(true, "update", "--signature-policy", policy, "baseline")
+	write(policy, `{"allowedOperations":["issue"]}`)
+	run(true, "update", "--signature-policy", policy, "baseline")
+	write(policy, `{"allowedOperations":[]}`)
+	run(false, "update", "--signature-policy", policy, "baseline")
+	current, err := load().GetProvisioner(ca.WithProvisionerName("baseline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := current.GetDetails().GetACME().GetSignaturePolicy()
+	if len(sig.GetAllowedProfiles()) != 2 || len(sig.GetAllowedOperations().GetValues()) != 1 ||
+		len(sig.GetAllowedKeyUsages().GetValues()) != 1 || len(sig.GetAllowedExtendedKeyUsages().GetValues()) != 1 ||
+		len(sig.GetAllowedRsaBits().GetValues()) != 1 || len(sig.GetAllowedEcdsaCurves().GetValues()) != 1 {
+		t.Fatal("partial update lost restrictions")
+	}
+	run(true, "list")
 	run(true, "update", "--disable-signature-policy", "baseline")
 	run(false, "update", "--disable-signature-policy", "baseline")
 }

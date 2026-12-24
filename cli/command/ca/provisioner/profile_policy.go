@@ -29,7 +29,7 @@ func offlineConfigFlag() cli.StringFlag {
 
 var (
 	kemPolicyFlag              = cli.StringFlag{Name: "kem-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set ACME kemEnrollment and kemPolicy from a JSON <file>."}
-	signaturePolicyFlag        = cli.StringFlag{Name: "signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set ACME or JWK signaturePolicy from a JSON <file> containing allowedProfiles."}
+	signaturePolicyFlag        = cli.StringFlag{Name: "signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Set ACME or JWK signaturePolicy from a JSON <file> with allowedProfiles and optional operation, usage, RSA bit size and ECDSA curve restrictions. Unspecified restrictions are preserved on update."}
 	disableKEMFlag             = cli.BoolFlag{Name: "disable-kem", EnvVar: step.IgnoreEnvVar, Usage: "Remove both KEM controls and disable KEM enrollment."}
 	disableSignaturePolicyFlag = cli.BoolFlag{Name: "disable-signature-policy", EnvVar: step.IgnoreEnvVar, Usage: "Remove the subject profile allowlist and restore the default subject restrictions."}
 )
@@ -105,9 +105,13 @@ func applyProfileFlags(ctx *cli.Context, p *linkedca.Provisioner) error {
 			if err != nil {
 				return err
 			}
-			policy = new(linkedca.SignaturePolicy)
-			if protojson.Unmarshal(b, policy) != nil {
-				return errors.New("invalid signature policy file")
+			previous := ac.GetSignaturePolicy()
+			if jwk != nil {
+				previous = jwk.GetSignaturePolicy()
+			}
+			policy, err = authority.ParseSignaturePolicy(b, previous)
+			if err != nil {
+				return err
 			}
 		}
 		if disableSig && ac.GetSignaturePolicy() == nil && jwk.GetSignaturePolicy() == nil {
@@ -131,7 +135,7 @@ func applyProfileFlags(ctx *cli.Context, p *linkedca.Provisioner) error {
 		if err := cfg.ValidateKEMPolicy(true); err != nil {
 			return err
 		}
-		return cfg.SignaturePolicy.Validate(true)
+		return cfg.ValidateSignaturePolicy()
 	case *provisioner.JWK:
 		return cfg.SignaturePolicy.Validate(true)
 	default:

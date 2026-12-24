@@ -86,3 +86,21 @@ func testMLDSAAllowedSubjects(t *testing.T, a *Authority, issuer string, validit
 		})
 	}
 }
+
+// Register the credential on the tested CA. A bare JWK value is not an
+// authenticated provisioner and cannot authorize an issuance.
+func registerSigningJWK(t *testing.T, a *Authority) *provisioner.JWK {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwk := &provisioner.JWK{
+		ID: "test-jwk", Name: "test-jwk",
+		Key: &jose.JSONWebKey{Key: pub, KeyID: "test-jwk", Use: "sig", Algorithm: string(jose.EdDSA)},
+	}
+	if err := a.provisioners.Store(jwk); err != nil {
+		t.Fatal(err)
+	}
+	return jwk
+}

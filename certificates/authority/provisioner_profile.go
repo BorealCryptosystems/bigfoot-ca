@@ -1,114 +1,114 @@
 package authority
 
 import (
+	"crypto/x509"
+	"reflect"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
-// validateIssuanceProvisionerProfile admits the ACME path only when the
-// authorized provisioner is the instance currently configured on this CA.
-func (a *Authority) validateIssuanceProvisionerProfile(profile string, prov provisioner.Interface) error {
-	if capability.IsSLH(profile) {
-		switch selected := prov.(type) {
-		case *provisioner.JWK:
-			if selected != nil {
-				return nil
-			}
-		case *provisioner.X5C:
-			if selected != nil {
-				return nil
-			}
-		case *provisioner.ACME:
-			if selected != nil && a.provisioners != nil {
-				configured, err := a.LoadProvisionerByID(selected.GetID())
-				if err == nil && configured == prov {
-					return nil
-				}
-			}
-		}
-		return &capability.Error{
-			Code:   capability.NotIntegratedCode,
-			Reason: "SLH X.509 issuance is not integrated for this provisioner",
-		}
+func (a *Authority) activeX509Provisioner(p provisioner.Interface) bool {
+	p = provisioner.AuthenticatedProvisioner(p)
+	if a == nil || p == nil || reflect.ValueOf(p).Kind() != reflect.Pointer || reflect.ValueOf(p).IsNil() {
+		return false
 	}
-	if capability.IsComposite(profile) {
-		switch p := prov.(type) {
-		case *provisioner.JWK:
-			if p != nil {
-				return nil
-			}
-		case *provisioner.ACME:
-			if p != nil && a.provisioners != nil {
-				configured, err := a.LoadProvisionerByID(p.GetID())
-				if err == nil && configured == prov {
-					return nil
-				}
-			}
-		}
-		return &capability.Error{
-			Code:   capability.NotIntegratedCode,
-			Reason: "composite X.509 issuance is not integrated for this provisioner",
-		}
-	}
-	if !capability.IsMLDSA(profile) {
-		return nil
-	}
-	switch p := prov.(type) {
+	switch v := p.(type) {
 	case *provisioner.JWK:
-		if p != nil {
-			return nil
+		if v == nil || v.Key == nil {
+			return false
 		}
 	case *provisioner.ACME:
-		if p != nil && a.provisioners != nil {
-			configured, err := a.LoadProvisionerByID(p.GetID())
-			if err == nil && configured == prov {
-				return nil
-			}
+		if v == nil {
+			return false
 		}
 	}
-	return unsupportedMLDSAProvisioner()
+	a.adminMutex.RLock()
+	defer a.adminMutex.RUnlock()
+	if a.provisioners == nil {
+		return false
+	}
+	current, ok := a.provisioners.Load(p.GetID())
+	return ok && current == p
 }
 
-// validateRenewalProvisionerProfile limits ML-DSA lifecycle operations to the
-// concrete JWK provisioner. ACME renewals use a new authorized order.
-func validateRenewalProvisionerProfile(profile string, prov provisioner.Interface) error {
-	if capability.IsSLH(profile) {
-		switch selected := prov.(type) {
-		case *provisioner.JWK:
-			if selected != nil {
-				return nil
-			}
-		case *provisioner.X5C:
-			if selected != nil {
-				return nil
-			}
-		}
-		return &capability.Error{
-			Code:   capability.NotIntegratedCode,
-			Reason: "SLH X.509 renewal is not integrated for this provisioner",
-		}
+// Called before rendering. A second check using the verified subject and
+// the rendered usages immediately precedes the reservation or signature.
+func (a *Authority) validateIssuanceProvisionerProfile(issuer string, p provisioner.Interface) error {
+	if reason := provisioner.AdapterRestriction(p, issuer, provisioner.IssueX509); reason != "" {
+		return &capability.Error{Code: capability.NotIntegratedCode, Reason: reason}
 	}
-	if capability.IsComposite(profile) {
-		if jwk, ok := prov.(*provisioner.JWK); ok && jwk != nil {
-			return nil
-		}
-		return &capability.Error{
-			Code:   capability.NotIntegratedCode,
-			Reason: "composite X.509 renewal is not integrated for this provisioner",
-		}
+	if !provisioner.SubjectPolicy(p).AllowsOperation(provisioner.IssueX509) {
+		return &capability.Error{Code: capability.InvalidProfileCode, Reason: "operation_denied"}
 	}
-	if !capability.IsMLDSA(profile) {
-		return nil
+	if issuer != "" && issuer != "classic" && !a.activeX509Provisioner(p) {
+		return &capability.Error{Code: capability.NotIntegratedCode, Reason: "inactive_provisioner"}
 	}
-	if jwk, ok := prov.(*provisioner.JWK); ok && jwk != nil {
-		return nil
-	}
-	return unsupportedMLDSAProvisioner()
+	return nil
 }
 
-func unsupportedMLDSAProvisioner() error {
-	return &capability.Error{
-		Code:   capability.NotIntegratedCode,
-		Reason: "ML-DSA X.509 issuance is not integrated for this provisioner",
+func validateRenewalProvisionerProfile(issuer string, p provisioner.Interface) error {
+	if reason := provisioner.AdapterRestriction(p, issuer, provisioner.RenewX509); reason != "" {
+		return &capability.Error{Code: capability.NotIntegratedCode, Reason: reason}
 	}
+	return nil
+}
+
+func renewalOperation(rekey bool) provisioner.X509Operation {
+	if rekey {
+		return provisioner.RekeyX509
+	}
+	return provisioner.RenewX509
+}
+
+// checkRenderedPolicy is called after the credential, CSR or holder proof,
+// issuer and provider have been checked by their respective owners. A
+// provisioner replacement while a webhook was pending invalidates the grant.
+func (a *Authority) checkRenderedPolicy(p provisioner.Interface, op provisioner.X509Operation, leaf *x509.Certificate) error {
+	if a == nil || a.config == nil || a.config.AuthorityConfig == nil || leaf == nil {
+		return errs.Forbidden("missing X.509 context")
+	}
+	issuer := a.config.AuthorityConfig.X509Profile
+	p = provisioner.AuthenticatedProvisioner(p)
+	_, acme := p.(*provisioner.ACME)
+	_, jwk := p.(*provisioner.JWK)
+	// Internal classic issuance (including the listener certificate) may
+	// have no provisioner. Non-X.509 adapters retain their own authorizers.
+	if (issuer == "" || issuer == "classic") && !acme && !jwk {
+		return nil
+	}
+	proof := provisioner.HeldCertificate
+	if op == provisioner.IssueX509 {
+		proof = provisioner.SignedRequest
+		if acme {
+			proof = provisioner.AuthorizedOrder
+		}
+	}
+	var subject string
+	storage := a.db != nil
+	if key, ok := leaf.PublicKey.(*mlkem.PublicKey); ok && key != nil {
+		proof = provisioner.KEMPossession
+		subject = string(key.Profile())
+		storage = a.KEMPoPRecoveryAvailable()
+	} else {
+		var err error
+		subject, err = provisioner.SignatureSubjectName(leaf.PublicKey)
+		if err != nil {
+			return errs.Forbidden("invalid rendered subject")
+		}
+	}
+	reason := provisioner.ResolveX509(provisioner.X509RequestDecision{
+		Provisioner: p, Operation: op, Proof: proof, Issuer: issuer, Subject: subject,
+		RevocationOnly: a.retiredIssuer != nil, Active: a.activeX509Provisioner(p),
+		ProviderReady: a.x509CAService != nil, EngineReady: !a.mtcRole, StorageReady: storage,
+	})
+	if reason != "" {
+		return errs.Forbidden("X.509 request denied: %s", reason)
+	}
+	if err := provisioner.SubjectPolicy(p).CheckTemplate(leaf); err != nil {
+		return errs.ForbiddenErr(err, "X.509 template denied by provisioner")
+	}
+	return nil
 }

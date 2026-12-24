@@ -1404,6 +1404,9 @@ func parseInstanceAge(age string) (provisioner.Duration, error) {
 // challengesToCertificates converts linkedca challenges to provisioner ones
 // skipping the unknown ones.
 func challengesToCertificates(challenges []linkedca.ACMEProvisioner_ChallengeType) []provisioner.ACMEChallenge {
+	if len(challenges) == 0 {
+		return nil
+	}
 	ret := make([]provisioner.ACMEChallenge, 0, len(challenges))
 	for _, ch := range challenges {
 		switch ch {

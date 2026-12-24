@@ -6,6 +6,65 @@ to authorize the exact subject profile before creating a key or an order.
 For example, an ML-DSA-44 CA can authorize an Ed25519 leaf. The resulting
 leaf has an Ed25519 public key and an ML-DSA-44 certificate signature.
 
+## Inspect and restrict issuance
+
+Run `bigfoot-ca config check --json ca.json` to inspect public policy, or
+omit `--json` for a readable report. The command reads local configuration
+without starting the CA, opening the database, initializing a key provider,
+or signing. A nonzero exit indicates an invalid file or incompatible settings.
+A successful check does not verify live keys, template results, storage or
+administrative records. See the [classic](examples/classic-policy.json)
+and [mixed](examples/mixed-policy.json) examples. Supply the certificate
+and protected key files for the selected issuer before starting the service.
+
+Set the following JSON as `signaturePolicy` on a JWK provisioner, or
+save the object in a file for `bigfoot ca provisioner add` or `update`
+with `--signature-policy policy.json`.
+
+```json
+{
+  "allowedProfiles": ["RSA", "ECDSA", "Ed25519"],
+  "allowedOperations": ["issue", "renew", "rekey", "revoke"],
+  "allowedRSABits": [3072, 4096],
+  "allowedECDSACurves": ["P-256", "P-384"],
+  "allowedKeyUsages": ["digitalSignature", "keyEncipherment"],
+  "allowedExtendedKeyUsages": ["clientAuth"]
+}
+```
+
+The profile list is required on creation. Other lists are optional.
+Use exact RSA modulus lengths in bits and the names P-256, P-384 or
+P-521 for standalone ECDSA keys. These settings do not change a composite
+profile. The X.509 template determines the actual usages. The requested
+KU and EKU restrictions each require a nonempty subset in the final
+certificate. An unlimited EKU, unknown purpose or conflicting raw override
+is refused. KEM subjects still require exactly keyEncipherment and the
+separate PoP settings. Authority constraints, claims, proof and name checks
+always apply.
+
+An ACME operation list can select issue and revoke only. Every new
+order is an issuance, including any replacement order. A local renewal
+preference cannot prove a connection to an earlier certificate. Explicit
+lists replace defaults, empty and duplicate entries are invalid. Omitted
+fields in a CLI update preserve the current values. Inspect the result with
+`bigfoot ca provisioner list`. Use `update --disable-signature-policy` to
+remove the entire restriction and restore the defaults. Use `remove` to
+delete the provisioner. With `--ca-config ca.json` these commands use
+the local file. Ensure the server reloads the validated file.
+
+The administrative API retains the existing revision and explicit disable
+contract. Each new optional restriction has a presence-preserving wrapper,
+for example `"allowedOperations":{"values":["issue"]}` inside
+`signaturePolicy`. A stale revision or omission of an existing restriction
+on replacement is a conflict. Read the current configuration before retrying.
+
+Native X.509 adapters for OIDC, Kubernetes service accounts, AWS, Azure,
+GCP, Nebula and X5C use their authenticated native CSR path for ML-DSA
+issuers and matching subjects. Composite envelopes and SLH holder proofs
+need separately integrated adapters. A matching key validator alone cannot
+supply that proof or guarantee handling of the returned chain. SCEP has a
+separate CMS response path and SSHPOP cannot authorize X.509 issuance.
+
 ## Select an enrollment method for an SLH-DSA subject
 
 The following defaults apply when the selected provisioner has no

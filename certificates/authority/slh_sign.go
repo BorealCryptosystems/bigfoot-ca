@@ -252,6 +252,9 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 	if !matchesSignedSubjectKey(leaf.PublicKey, projectedCSR.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(name, leaf.PublicKey, prov) != nil {
 		return nil, prov, errs.Forbidden("SLH certificate template changed the subject key")
 	}
+	if err := a.checkRenderedPolicy(prov, provisioner.IssueX509, leaf); err != nil {
+		return nil, prov, err
+	}
 	service, ok := a.x509CAService.(casapi.SLHCertificateAuthorityService)
 	if !ok {
 		return nil, prov, errs.InternalServer("SLH issuer CAS is unavailable")

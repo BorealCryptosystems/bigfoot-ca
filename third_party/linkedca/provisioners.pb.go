@@ -2257,8 +2257,14 @@ func (*Webhook_BasicAuth) isWebhook_Auth() {}
 type SignaturePolicy struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	AllowedProfiles []string               `protobuf:"bytes,1,rep,name=allowed_profiles,json=allowedProfiles,proto3" json:"allowed_profiles,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// A present restriction with no values is invalid, never an implicit default.
+	AllowedOperations        *StringRestriction  `protobuf:"bytes,2,opt,name=allowed_operations,json=allowedOperations,proto3" json:"allowed_operations,omitempty"`
+	AllowedExtendedKeyUsages *StringRestriction  `protobuf:"bytes,3,opt,name=allowed_extended_key_usages,json=allowedExtendedKeyUsages,proto3" json:"allowed_extended_key_usages,omitempty"`
+	AllowedRsaBits           *BitSizeRestriction `protobuf:"bytes,4,opt,name=allowed_rsa_bits,json=allowedRSABits,proto3" json:"allowed_rsa_bits,omitempty"`
+	AllowedEcdsaCurves       *StringRestriction  `protobuf:"bytes,5,opt,name=allowed_ecdsa_curves,json=allowedECDSACurves,proto3" json:"allowed_ecdsa_curves,omitempty"`
+	AllowedKeyUsages         *StringRestriction  `protobuf:"bytes,6,opt,name=allowed_key_usages,json=allowedKeyUsages,proto3" json:"allowed_key_usages,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *SignaturePolicy) Reset() {
@@ -2294,6 +2300,41 @@ func (*SignaturePolicy) Descriptor() ([]byte, []int) {
 func (x *SignaturePolicy) GetAllowedProfiles() []string {
 	if x != nil {
 		return x.AllowedProfiles
+	}
+	return nil
+}
+
+func (x *SignaturePolicy) GetAllowedOperations() *StringRestriction {
+	if x != nil {
+		return x.AllowedOperations
+	}
+	return nil
+}
+
+func (x *SignaturePolicy) GetAllowedExtendedKeyUsages() *StringRestriction {
+	if x != nil {
+		return x.AllowedExtendedKeyUsages
+	}
+	return nil
+}
+
+func (x *SignaturePolicy) GetAllowedRsaBits() *BitSizeRestriction {
+	if x != nil {
+		return x.AllowedRsaBits
+	}
+	return nil
+}
+
+func (x *SignaturePolicy) GetAllowedEcdsaCurves() *StringRestriction {
+	if x != nil {
+		return x.AllowedEcdsaCurves
+	}
+	return nil
+}
+
+func (x *SignaturePolicy) GetAllowedKeyUsages() *StringRestriction {
+	if x != nil {
+		return x.AllowedKeyUsages
 	}
 	return nil
 }
@@ -2424,6 +2465,94 @@ func (x *KEMPolicy) GetAllowAlgorithmFallback() bool {
 		return x.AllowAlgorithmFallback
 	}
 	return false
+}
+
+type StringRestriction struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Values        []string               `protobuf:"bytes,1,rep,name=values,proto3" json:"values,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StringRestriction) Reset() {
+	*x = StringRestriction{}
+	mi := &file_linkedca_provisioners_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StringRestriction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StringRestriction) ProtoMessage() {}
+
+func (x *StringRestriction) ProtoReflect() protoreflect.Message {
+	mi := &file_linkedca_provisioners_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StringRestriction.ProtoReflect.Descriptor instead.
+func (*StringRestriction) Descriptor() ([]byte, []int) {
+	return file_linkedca_provisioners_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *StringRestriction) GetValues() []string {
+	if x != nil {
+		return x.Values
+	}
+	return nil
+}
+
+type BitSizeRestriction struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Values        []uint32               `protobuf:"varint,1,rep,packed,name=values,proto3" json:"values,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BitSizeRestriction) Reset() {
+	*x = BitSizeRestriction{}
+	mi := &file_linkedca_provisioners_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BitSizeRestriction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BitSizeRestriction) ProtoMessage() {}
+
+func (x *BitSizeRestriction) ProtoReflect() protoreflect.Message {
+	mi := &file_linkedca_provisioners_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BitSizeRestriction.ProtoReflect.Descriptor instead.
+func (*BitSizeRestriction) Descriptor() ([]byte, []int) {
+	return file_linkedca_provisioners_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *BitSizeRestriction) GetValues() []uint32 {
+	if x != nil {
+		return x.Values
+	}
+	return nil
 }
 
 var File_linkedca_provisioners_proto protoreflect.FileDescriptor
@@ -2632,9 +2761,14 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\x03ALL\x10\x00\x12\b\n" +
 	"\x04X509\x10\x01\x12\a\n" +
 	"\x03SSH\x10\x02B\x06\n" +
-	"\x04auth\"<\n" +
+	"\x04auth\"\xc6\x03\n" +
 	"\x0fSignaturePolicy\x12)\n" +
-	"\x10allowed_profiles\x18\x01 \x03(\tR\x0fallowedProfiles\"\x9f\x01\n" +
+	"\x10allowed_profiles\x18\x01 \x03(\tR\x0fallowedProfiles\x12J\n" +
+	"\x12allowed_operations\x18\x02 \x01(\v2\x1b.linkedca.StringRestrictionR\x11allowedOperations\x12Z\n" +
+	"\x1ballowed_extended_key_usages\x18\x03 \x01(\v2\x1b.linkedca.StringRestrictionR\x18allowedExtendedKeyUsages\x12F\n" +
+	"\x10allowed_rsa_bits\x18\x04 \x01(\v2\x1c.linkedca.BitSizeRestrictionR\x0eallowedRSABits\x12M\n" +
+	"\x14allowed_ecdsa_curves\x18\x05 \x01(\v2\x1b.linkedca.StringRestrictionR\x12allowedECDSACurves\x12I\n" +
+	"\x12allowed_key_usages\x18\x06 \x01(\v2\x1b.linkedca.StringRestrictionR\x10allowedKeyUsages\"\x9f\x01\n" +
 	"\rKEMEnrollment\x12'\n" +
 	"\x0fallowed_methods\x18\x01 \x03(\tR\x0eallowedMethods\x12%\n" +
 	"\x0edefault_method\x18\x02 \x01(\tR\rdefaultMethod\x12>\n" +
@@ -2643,7 +2777,11 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\x10allowed_profiles\x18\x01 \x03(\tR\x0fallowedProfiles\x12:\n" +
 	"\x19require_composite_subject\x18\x02 \x01(\bR\x17requireCompositeSubject\x128\n" +
 	"\x18require_composite_issuer\x18\x03 \x01(\bR\x16requireCompositeIssuer\x128\n" +
-	"\x18allow_algorithm_fallback\x18\x04 \x01(\bR\x16allowAlgorithmFallbackB\x1fZ\x1dgithub.com/smallstep/linkedcab\x06proto3"
+	"\x18allow_algorithm_fallback\x18\x04 \x01(\bR\x16allowAlgorithmFallback\"+\n" +
+	"\x11StringRestriction\x12\x16\n" +
+	"\x06values\x18\x01 \x03(\tR\x06values\",\n" +
+	"\x12BitSizeRestriction\x12\x16\n" +
+	"\x06values\x18\x01 \x03(\rR\x06valuesB\x1fZ\x1dgithub.com/smallstep/linkedcab\x06proto3"
 
 var (
 	file_linkedca_provisioners_proto_rawDescOnce sync.Once
@@ -2658,7 +2796,7 @@ func file_linkedca_provisioners_proto_rawDescGZIP() []byte {
 }
 
 var file_linkedca_provisioners_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_linkedca_provisioners_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
+var file_linkedca_provisioners_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_linkedca_provisioners_proto_goTypes = []any{
 	(Provisioner_Type)(0),                      // 0: linkedca.Provisioner.Type
 	(ACMEProvisioner_ChallengeType)(0),         // 1: linkedca.ACMEProvisioner.ChallengeType
@@ -2692,8 +2830,10 @@ var file_linkedca_provisioners_proto_goTypes = []any{
 	(*SignaturePolicy)(nil),                    // 29: linkedca.SignaturePolicy
 	(*KEMEnrollment)(nil),                      // 30: linkedca.KEMEnrollment
 	(*KEMPolicy)(nil),                          // 31: linkedca.KEMPolicy
-	(*timestamppb.Timestamp)(nil),              // 32: google.protobuf.Timestamp
-	(*Policy)(nil),                             // 33: linkedca.Policy
+	(*StringRestriction)(nil),                  // 32: linkedca.StringRestriction
+	(*BitSizeRestriction)(nil),                 // 33: linkedca.BitSizeRestriction
+	(*timestamppb.Timestamp)(nil),              // 34: google.protobuf.Timestamp
+	(*Policy)(nil),                             // 35: linkedca.Policy
 }
 var file_linkedca_provisioners_proto_depIdxs = []int32{
 	0,  // 0: linkedca.Provisioner.type:type_name -> linkedca.Provisioner.Type
@@ -2701,9 +2841,9 @@ var file_linkedca_provisioners_proto_depIdxs = []int32{
 	9,  // 2: linkedca.Provisioner.claims:type_name -> linkedca.Claims
 	13, // 3: linkedca.Provisioner.x509_template:type_name -> linkedca.Template
 	13, // 4: linkedca.Provisioner.ssh_template:type_name -> linkedca.Template
-	32, // 5: linkedca.Provisioner.created_at:type_name -> google.protobuf.Timestamp
-	32, // 6: linkedca.Provisioner.deleted_at:type_name -> google.protobuf.Timestamp
-	33, // 7: linkedca.Provisioner.policy:type_name -> linkedca.Policy
+	34, // 5: linkedca.Provisioner.created_at:type_name -> google.protobuf.Timestamp
+	34, // 6: linkedca.Provisioner.deleted_at:type_name -> google.protobuf.Timestamp
+	35, // 7: linkedca.Provisioner.policy:type_name -> linkedca.Policy
 	28, // 8: linkedca.Provisioner.webhooks:type_name -> linkedca.Webhook
 	0,  // 9: linkedca.ProvisionerIdentity.type:type_name -> linkedca.Provisioner.Type
 	14, // 10: linkedca.ProvisionerDetails.JWK:type_name -> linkedca.JWKProvisioner
@@ -2734,11 +2874,16 @@ var file_linkedca_provisioners_proto_depIdxs = []int32{
 	27, // 35: linkedca.Webhook.bearer_token:type_name -> linkedca.BearerToken
 	26, // 36: linkedca.Webhook.basic_auth:type_name -> linkedca.BasicAuth
 	4,  // 37: linkedca.Webhook.cert_type:type_name -> linkedca.Webhook.CertType
-	38, // [38:38] is the sub-list for method output_type
-	38, // [38:38] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	32, // 38: linkedca.SignaturePolicy.allowed_operations:type_name -> linkedca.StringRestriction
+	32, // 39: linkedca.SignaturePolicy.allowed_extended_key_usages:type_name -> linkedca.StringRestriction
+	33, // 40: linkedca.SignaturePolicy.allowed_rsa_bits:type_name -> linkedca.BitSizeRestriction
+	32, // 41: linkedca.SignaturePolicy.allowed_ecdsa_curves:type_name -> linkedca.StringRestriction
+	32, // 42: linkedca.SignaturePolicy.allowed_key_usages:type_name -> linkedca.StringRestriction
+	43, // [43:43] is the sub-list for method output_type
+	43, // [43:43] is the sub-list for method input_type
+	43, // [43:43] is the sub-list for extension type_name
+	43, // [43:43] is the sub-list for extension extendee
+	0,  // [0:43] is the sub-list for field type_name
 }
 
 func init() { file_linkedca_provisioners_proto_init() }
@@ -2771,7 +2916,7 @@ func file_linkedca_provisioners_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_linkedca_provisioners_proto_rawDesc), len(file_linkedca_provisioners_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   27,
+			NumMessages:   29,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

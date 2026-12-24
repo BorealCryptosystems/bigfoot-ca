@@ -92,6 +92,17 @@ func (db *DB) PrepareProfileUpdate(ctx context.Context, next *linkedca.Provision
 	}
 	oldAC, ac := current.GetDetails().GetACME(), next.GetDetails().GetACME()
 	oldJWK, jwk := current.GetDetails().GetJWK(), next.GetDetails().GetJWK()
+	prior, updated := oldAC.GetSignaturePolicy(), ac.GetSignaturePolicy()
+	if next.Type == linkedca.Provisioner_JWK {
+		prior, updated = oldJWK.GetSignaturePolicy(), jwk.GetSignaturePolicy()
+	}
+	if prior != nil && updated != nil && (prior.AllowedOperations != nil && updated.AllowedOperations == nil ||
+		prior.AllowedKeyUsages != nil && updated.AllowedKeyUsages == nil ||
+		prior.AllowedExtendedKeyUsages != nil && updated.AllowedExtendedKeyUsages == nil ||
+		prior.AllowedRsaBits != nil && updated.AllowedRsaBits == nil ||
+		prior.AllowedEcdsaCurves != nil && updated.AllowedEcdsaCurves == nil) {
+		return ctx, admin.NewError(admin.ErrorConflictType, "signature restrictions cannot be silently removed")
+	}
 	switch next.Type {
 	case linkedca.Provisioner_ACME:
 		if ac == nil || oldAC == nil || oldAC.PublicDnsOnly && !ac.PublicDnsOnly ||

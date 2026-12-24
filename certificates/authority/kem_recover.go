@@ -17,32 +17,52 @@ import (
 	"github.com/smallstep/nosql"
 )
 
+// kemRecoveryStore is the subset needed to finish an already signed
+// order without calling the signer or allocating a serial.
+type kemRecoveryStore interface {
+	GetCertificate(string) (*x509.Certificate, error)
+	GetCertificateData(string) (*db.CertificateData, error)
+	StoreCertificateChain(provisioner.Interface, ...*x509.Certificate) error
+}
+
+type kemBoundIssuer interface {
+	KEMIssuerChain() ([][]byte, error)
+}
+
 // KEMPoPRecoveryAvailable reports whether the authority uses the qualified
 // local certificate store. An external admin store has different read-back
 // semantics and cannot be treated as an equivalent PoP recovery backend.
 func (a *Authority) KEMPoPRecoveryAvailable() bool {
+	store, issuer := a.kemRecoveryBackend()
+	return store != nil && issuer != nil
+}
+
+// Only the local implementations below have demonstrated the required
+// reservation, issuer pin and exact-byte read-back semantics. A matching
+// Go method set alone cannot establish them.
+func (a *Authority) kemRecoveryBackend() (kemRecoveryStore, kemBoundIssuer) {
 	if a == nil {
-		return false
+		return nil, nil
 	}
 	store, ok := a.db.(*db.DB)
 	if !ok || store == nil {
-		return false
+		return nil, nil
 	}
 	service, ok := a.x509CAService.(*softcas.SoftCAS)
 	if !ok || service == nil {
-		return false
+		return nil, nil
 	}
 	if _, ok := a.adminDB.(interface {
 		StoreCertificateChain(provisioner.Interface, ...*x509.Certificate) error
 	}); ok {
-		return false
+		return nil, nil
 	}
 	if _, ok := a.adminDB.(interface {
 		StoreCertificateChain(...*x509.Certificate) error
 	}); ok {
-		return false
+		return nil, nil
 	}
-	return true
+	return store, service
 }
 
 // ConfirmKEMPoPStored never signs again. It compares the exact traced leaf
@@ -68,8 +88,8 @@ func (a *Authority) ConfirmKEMPoPStored(ctx context.Context,
 	if err != nil || !ok || !acmeProv.AllowsPoPProfile(string(key.Profile())) {
 		return errors.New("KEM PoP recovery profile is not authorized")
 	}
-	store, ok := a.db.(*db.DB)
-	if !ok || store == nil || !a.KEMPoPRecoveryAvailable() {
+	store, _ := a.kemRecoveryBackend()
+	if store == nil {
 		return errors.New("ML-KEM PoP local authority store changed")
 	}
 	serial := chain[0].SerialNumber.String()

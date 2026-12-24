@@ -78,8 +78,7 @@ func (f *FinalizeRequest) validateNativeOrSLH(issuer string, configured *provisi
 		return false, acme.WrapError(acme.ErrorBadCSRType, err, "invalid csr metadata")
 	}
 	subject, err := provisioner.SignatureSubjectName(projection.PublicKey)
-	if err != nil || configured.SignaturePolicy == nil && issuer != subject ||
-		!provisioner.AllowsSignatureSubject(configured, issuer, subject) {
+	if err != nil || !provisioner.AllowsSignatureSubject(configured, issuer, subject) {
 		return false, acme.NewError(acme.ErrorBadCSRType, "signature subject profile is not authorized")
 	}
 	f.csr = projection

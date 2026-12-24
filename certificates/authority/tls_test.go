@@ -930,6 +930,18 @@ ZYtQ9Ot36qc=
 	for name, genTestCase := range tests {
 		t.Run(name, func(t *testing.T) {
 			tc := genTestCase(t)
+			// Each independently initialized authority owns its provisioners.
+			// Reused options must carry that instance, not the first CA's grant.
+			if tc.auth != a {
+				tc.extraOpts = append([]provisioner.SignOption(nil), tc.extraOpts...)
+				for i, opt := range tc.extraOpts {
+					if selected, ok := opt.(*provisioner.JWK); ok && selected == p {
+						current, err := tc.auth.LoadProvisionerByID(p.GetID())
+						require.NoError(t, err)
+						tc.extraOpts[i] = current
+					}
+				}
+			}
 
 			certChain, err := tc.auth.SignWithContext(context.Background(), tc.csr, tc.signOpts, tc.extraOpts...)
 			if err != nil {
@@ -1744,11 +1756,11 @@ func TestAuthority_Revoke(t *testing.T) {
 				auth: _a,
 				ctx:  tlsRevokeCtx,
 				opts: &RevokeOptions{
-					Crt:        crt,
-					Serial:     "102012593071130646873265215610956555026",
-					ReasonCode: reasonCode,
-					Reason:     reason,
-					MTLS:       true,
+					Crt:            crt,
+					Serial:         "102012593071130646873265215610956555026",
+					ReasonCode:     reasonCode,
+					Reason:         reason,
+					MTLS:           true,
 					VerifiedChains: [][]*x509.Certificate{{crt}},
 				},
 			}
@@ -1769,11 +1781,11 @@ func TestAuthority_Revoke(t *testing.T) {
 				auth: _a,
 				ctx:  tlsRevokeCtx,
 				opts: &RevokeOptions{
-					Crt:        crt,
-					Serial:     "102012593071130646873265215610956555026",
-					ReasonCode: reasonCode,
-					Reason:     reason,
-					MTLS:       true,
+					Crt:            crt,
+					Serial:         "102012593071130646873265215610956555026",
+					ReasonCode:     reasonCode,
+					Reason:         reason,
+					MTLS:           true,
 					VerifiedChains: [][]*x509.Certificate{{crt}},
 				},
 			}

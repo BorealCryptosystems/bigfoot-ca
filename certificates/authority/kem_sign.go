@@ -13,7 +13,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -211,6 +211,9 @@ func (a *Authority) signKEM(ctx context.Context,
 	if err != nil || current != selected {
 		return nil, prov, errs.Forbidden("KEM provisioner changed before signing")
 	}
+	if err := a.checkRenderedPolicy(prov, provisioner.IssueX509, leaf); err != nil {
+		return nil, prov, err
+	}
 	decision, err := a.bindKEMDecision(selected, leaf, spki)
 	if err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "cannot bind KEM issuance")
@@ -246,6 +249,9 @@ func (a *Authority) signKEM(ctx context.Context,
 		distributionPoint != "" && !slices.Contains(issued.CRLDistributionPoints, distributionPoint) {
 		return nil, prov, errs.InternalServer("signed ML-KEM certificate is invalid")
 	}
+	if err := selected.SignaturePolicy.CheckTemplate(issued); err != nil {
+		return nil, prov, errs.InternalServer("signed KEM certificate violates usage policy")
+	}
 	if err := validateKEMOrderIdentity(template, issued); err != nil {
 		return nil, prov, errs.InternalServerErr(err,
 			errs.WithMessage("signed ML-KEM certificate changed authorized identity"))
@@ -274,8 +280,8 @@ func (a *Authority) signKEM(ctx context.Context,
 		return nil, prov, errs.Wrap(http.StatusInternalServerError,
 			err, "error storing ML-KEM certificate")
 	}
-	store, ok := a.db.(*db.DB)
-	if !ok || store == nil || !a.KEMPoPRecoveryAvailable() {
+	store, _ := a.kemRecoveryBackend()
+	if store == nil {
 		return nil, prov, errs.InternalServer(
 			"ML-KEM local authority store changed after signing")
 	}

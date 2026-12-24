@@ -79,8 +79,7 @@ func (a *Authority) renewMixedSignature(ctx context.Context, oldValue casapi.X50
 	}
 	name, _ := a.CompositeX509Profile()
 	subject, err := provisioner.SignatureSubjectName(old.PublicKey)
-	_, isJWK := prov.(*provisioner.JWK)
-	if err != nil || !isJWK || validateRenewalProvisionerProfile(name, prov) != nil || !a.permitsSignatureSubject(prov, name, subject) {
+	if err != nil || validateRenewalProvisionerProfile(name, prov) != nil || !a.permitsSignatureSubject(prov, name, subject) {
 		return nil, prov, errs.Forbidden("renewal profile is not authorized")
 	}
 	key := old.PublicKey
@@ -106,6 +105,9 @@ func (a *Authority) renewMixedSignature(ctx context.Context, oldValue casapi.X50
 	svc, ok := a.x509CAService.(casapi.CompositeCertificateAuthorityService)
 	if !ok || ctx.Err() != nil || !a.currentSigningPath() || !a.permitsSignatureSubject(prov, name, subject) {
 		return nil, prov, errs.Forbidden("mixed renewal unavailable")
+	}
+	if err := a.checkRenderedPolicy(prov, renewalOperation(replacement != nil), &template); err != nil {
+		return nil, prov, err
 	}
 	result, err := svc.RenewCompositeCertificate(&casapi.RenewCompositeCertificateRequest{
 		Template: &template, OldCertificate: oldValue, OldIssuerDER: issuer, NewCSR: replacement,

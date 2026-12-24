@@ -520,6 +520,18 @@ func (c *Config) ValidateX509Profile() error {
 	if c.AuthorityConfig == nil {
 		return nil
 	}
+	for _, prov := range c.AuthorityConfig.Provisioners {
+		switch selected := prov.(type) {
+		case *provisioner.JWK:
+			if err := selected.SignaturePolicy.Validate(false); err != nil {
+				return err
+			}
+		case *provisioner.ACME:
+			if err := selected.ValidateProfileSettings(capability.IsComposite(c.AuthorityConfig.X509Profile)); err != nil {
+				return err
+			}
+		}
+	}
 	if digest := c.AuthorityConfig.RevocationOnlyIssuerSHA256; digest != "" {
 		binary, err := hex.DecodeString(digest)
 		if err != nil || len(binary) != 32 || hex.EncodeToString(binary) != digest || !capability.IsComposite(c.AuthorityConfig.X509Profile) || !c.CRL.IsEnabled() || c.DB == nil || c.MTC != nil || c.RAOperations != nil {
