@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
 )
@@ -127,6 +129,9 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 					t.Fatal(err)
 				}
 				put(popMetadataTable, popIndexKey, index)
+				if mode == "abort" {
+					requirePoPTraceCounts(t, store, 1, 0)
+				}
 				if mode == "signed-sweep" {
 					if err := initial.ReconcilePoP(context.Background(),
 						time.Now()); err != nil {
@@ -148,6 +153,7 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 					if err := initial.ConfigurePoP(1, 1, 32<<10); err != nil {
 						t.Fatalf("sweep evicted signed incident capacity: %v", err)
 					}
+					requirePoPTraceCounts(t, store, 0, 1)
 					if err := store.Close(); err != nil {
 						t.Fatal(err)
 					}
@@ -292,5 +298,24 @@ func TestPoPInterruptedFinalizationReconcilesAfterReopen(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func requirePoPTraceCounts(t *testing.T, store nosql.DB, reserved, incidents int) {
+	t.Helper()
+	ctx := t.Context()
+	adapter, err := NewForOfflineV3IndexAudit(ctx, &authoritydb.DB{DB: store}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := adapter.InspectPoPOffline(ctx, &config.ACMEPoPConfig{
+		MaxActiveOrders:      1,
+		MaxActivePerAccount:  1,
+		MaxStoredOrderBytes:  32 << 10,
+		SweepBatchSize:       1,
+		SweepIntervalSeconds: 30,
+	}, "", "")
+	if err != nil || status.Used != 1 || status.Reserved != reserved || status.RetainedIncidents != incidents {
+		t.Fatalf("incorrect offline PoP trace counters: %+v (%v)", status, err)
 	}
 }

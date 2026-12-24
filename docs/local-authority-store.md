@@ -122,3 +122,41 @@ deployment's own reconciliation procedure and maintain isolation until its
 operator has established continuity. Restoring the database and configuration
 together can remove the guard or reproduce an old valid pair. Protect the
 checkpoint and the recovery procedure independently of the backup.
+
+## Inspect offline ACME proof-of-possession state
+
+Stop every CA writer and signer first. Use the CA working directory and an
+operator-controlled tree whose ancestors cannot be replaced. Supply absolute,
+owner-only configuration and reference files without symbolic links. The
+reference is the protected order URL saved at submission, never a command-line
+URL. Omit `--order-file` to inspect only the aggregate.
+
+```sh
+bigfoot ca acme pop status --ca-config /private/ca.json \
+  --order-file /private/kem.order --json
+```
+
+The local diagnostic acquires the embedded store lock. For PostgreSQL or
+MySQL also pass `--maintenance-config /private/maintenance.json` containing
+the CA database configuration for a separate maintenance login,
+`--maintenance-principal LOGIN` and one `--writer-principal LOGIN` per
+excluded writer. The inventory must be complete. The maintenance connection
+must target the selected authority. Suspension, missing or conflicting
+metadata and unavailable exclusive access prevent a verified result. The
+command changes no application records and performs no repairs. Embedded
+engines may maintain their own files while opening or closing a store.
+
+On exit 0 stdout contains JSON, compact with `--json`. `capacity`, `perAccount`
+and `maxStoredOrderBytes` are configured limits. `used` counts distinct
+charged orders, `active` counts occupied slots. `reserved`, `engaged`, `signed`,
+`stored` and `retainedIncidents` count finalization traces. An incident may
+still hold an active slot. Do not sum these counters. `sqlQuarantined`
+indicates a persisted SQL quarantine. When requested, `order` contains the
+order and account statuses, the account's charged count and an optional
+trace phase. Absence of a phase does not rule out issuance.
+
+Errors exit 1 on stderr. `POP_REFUSED` means invalid configuration, permissions
+or reference syntax. `POP_UNAVAILABLE` means the store or requested record
+could not be verified, including a foreign provisioner. `POP_OUTPUT` means
+the report could not be written. Discard any incomplete output. Never infer
+that an uncertain operation failed or replay it from these diagnostics.

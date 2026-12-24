@@ -96,7 +96,7 @@ func auditV3IndexOffline(ctx context.Context, cfg *config.Config,
 		if err != nil {
 			return err
 		}
-		store, openErr := db.OpenForRole(cfg.DB)
+		store, openErr := openRoleStore(cfg.DB, false)
 		if openErr != nil {
 			return openErr
 		}
@@ -108,6 +108,11 @@ func auditV3IndexOffline(ctx context.Context, cfg *config.Config,
 		}
 		if err := checkSLHIndexAuditRoleAndMarker(store, expectedRole); err != nil {
 			return err
+		}
+		if cfg.ACMEPoP != nil {
+			if err := CheckKEMStore(store, cfg); err != nil {
+				return err
+			}
 		}
 		acmeStore, err := acmeNoSQL.NewForOfflineV3IndexAudit(
 			ctx, store, "", nil)

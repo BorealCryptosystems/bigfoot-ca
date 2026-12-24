@@ -321,7 +321,8 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	liveRoute("/acme/pop-reload-test/directory")
 }
 
-func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
+func populatedPoPStore(t *testing.T) (*config.Config, string) {
+	t.Helper()
 	cfg, err := authority.LoadConfiguration("testdata/ca.json")
 	if err != nil {
 		t.Fatal(err)
@@ -378,6 +379,7 @@ func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var reference string
 	for index := 0; index < 2; index++ {
 		payload := []byte{byte(index)}
 		proof, err := popkem.NewChallenge(publicKey, payload)
@@ -436,6 +438,7 @@ func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
 			authorizations, proof.Verifier); err != nil {
 			t.Fatal(err)
 		}
+		reference = cfg.ACMEPublicURL + "/acme/" + account.ProvisionerName + "/order/" + order.ID
 	}
 	if _, err := backend.Get([]byte("acme_pop_active"), []byte("1")); err != nil {
 		t.Fatalf("second PoP slot was not reserved: %v", err)
@@ -443,6 +446,11 @@ func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
 	if err := initialStore.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
+	return cfg, reference
+}
+
+func TestPoPCapacityReductionRequiresOperatorCorrection(t *testing.T) {
+	cfg, _ := populatedPoPStore(t)
 	cfg.ACMEPoP = &config.ACMEPoPConfig{
 		MaxActiveOrders: 1, MaxActivePerAccount: 1,
 		MaxStoredOrderBytes: 32 << 10,

@@ -105,8 +105,17 @@ func popCapacityIndexByteLimit(capacity int) int {
 func (db *DB) buildPoPCapacityIndex(capacity, orderBytes int) (*popCapacityIndex,
 	error,
 ) {
+	return db.inspectPoPCapacity(context.Background(), capacity, orderBytes, nil)
+}
+
+func (db *DB) inspectPoPCapacity(ctx context.Context, capacity, orderBytes int,
+	visit func(popTracePhase),
+) (*popCapacityIndex, error) {
 	index := newPoPCapacityIndex(capacity)
 	for slot := 0; slot < capacity; slot++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		ref, err := db.readPoPSlot(slot)
 		if nosql.IsErrNotFound(err) {
 			continue
@@ -114,7 +123,7 @@ func (db *DB) buildPoPCapacityIndex(capacity, orderBytes int) (*popCapacityIndex
 		if err != nil || ref.Version != 1 || ref.OrderID == "" {
 			return nil, errors.New("ACME PoP index has a corrupt active slot")
 		}
-		order, err := db.getPoPDBOrder(context.Background(), ref.OrderID)
+		order, err := db.getPoPDBOrder(ctx, ref.OrderID)
 		if err != nil || len(order.coreRaw) == 0 ||
 			len(order.coreRaw) > orderBytes {
 			return nil, errors.New("ACME PoP index has an oversized active order")
@@ -129,6 +138,12 @@ func (db *DB) buildPoPCapacityIndex(capacity, orderBytes int) (*popCapacityIndex
 		}
 	}
 	err := db.scanPoPTraces(capacity, func(trace *popTrace) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if visit != nil {
+			visit(trace.Phase)
+		}
 		member, exists := index.Members[trace.OrderID]
 		if trace.Phase != popTraceIncident {
 			if !exists || member.AccountID != trace.AccountID ||

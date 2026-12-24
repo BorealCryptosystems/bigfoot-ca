@@ -23,6 +23,7 @@ import (
 func ManagementCommand(retrieve cli.Command) cli.Command {
 	cmd := Command()
 	cmd.Subcommands = append(cmd.Subcommands,
+		popDiagnosticCommand(),
 		cli.Command{Name: "account", Usage: "manage an existing encrypted ACME account", Subcommands: cli.Commands{
 			managed("show", "read account status and contacts", "account", 0),
 			managed("update", "replace all contacts or explicitly clear them", "account", 0,
