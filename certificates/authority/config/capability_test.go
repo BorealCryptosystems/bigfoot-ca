@@ -118,6 +118,32 @@ func TestLoadConfigurationAcceptsLargeClassicJSON(t *testing.T) {
 	}
 }
 
+func TestCompositeProviderSelectionDiagnostics(t *testing.T) {
+	if !mldsa.Supported {
+		t.Skip("requires Go 1.27")
+	}
+	const marker = "untrusted-path-or-option"
+	for _, tc := range []struct {
+		name string
+		opts *kms.Options
+		ref  string
+		want string
+	}{
+		{"missing-type", nil, "softkms:composite=" + marker, "requires kms.type=softkms"},
+		{"additional-options", &kms.Options{Type: kms.SoftKMS, URI: marker}, marker, "without additional provider options"},
+		{"local-key", &kms.Options{Type: kms.SoftKMS}, marker, "canonical softkms:composite"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{AuthorityConfig: &AuthConfig{X509Profile: "id-MLDSA44-Ed25519-SHA512"}, KMS: tc.opts, IntermediateKey: tc.ref}
+			err := cfg.ValidateX509Profile()
+			var refusal *capability.Error
+			if !errors.As(err, &refusal) || refusal.Code != capability.ProviderUnknownCode || !strings.Contains(refusal.Reason, tc.want) || strings.Contains(err.Error(), marker) {
+				t.Fatal("missing or unsafe composite provider diagnostic")
+			}
+		})
+	}
+}
+
 func TestProfileProviderErrorHidesURI(t *testing.T) {
 	const secret = "private-pin-marker"
 	cfg := &Config{AuthorityConfig: &AuthConfig{X509Profile: "ML-DSA-65"},

@@ -96,14 +96,17 @@ func TestKMSSoftKMSRoundTripAllProfiles(t *testing.T) {
 	}
 	defer manager.Close()
 	for _, profile := range composite.Profiles() {
-		if !profile.Available() {
-			if os.Getenv("BIGFOOT_REQUIRE_OPENSSL") == "1" {
-				t.Fatalf("required profile %d unavailable", profile)
-			}
-			continue
+		name, err := profile.Name()
+		if err != nil {
+			t.Fatal(err)
 		}
-		name, _ := profile.Name()
 		t.Run(name, func(t *testing.T) {
+			if !profile.Available() {
+				if os.Getenv("BIGFOOT_REQUIRE_OPENSSL") == "1" || (profile != composite.MLDSA65BrainpoolP256 && profile != composite.MLDSA87BrainpoolP384) {
+					t.Fatalf("required profile %s unavailable", name)
+				}
+				t.Skip("Brainpool requires the OpenSSL backend")
+			}
 			path := filepath.Join(t.TempDir(), "managed pair.key")
 			ref, err := softkms.CompositeReference(path)
 			if err != nil {

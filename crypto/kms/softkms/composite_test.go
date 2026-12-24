@@ -124,7 +124,12 @@ func TestKMSCompositePairIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.OpenCompositePair(profile, left, right, localSPKI); err == nil {
-		t.Fatal("local pair accepted as manager object")
+	// The key format is deliberately shared. Authentication errors must
+	// not reveal whether a file uses the other password domain.
+	if _, err := manager.OpenCompositePair(profile, left, right, localSPKI); err != errPair {
+		t.Fatal("local pair exposed a distinguishable authentication result")
+	}
+	if _, err := manager.OpenCompositePair(profile, badPQ, badTrad, spki); err != errPair {
+		t.Fatal("wrong password exposed a distinguishable authentication result")
 	}
 }

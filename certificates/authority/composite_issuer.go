@@ -21,6 +21,20 @@ import (
 
 const maxCompositeIssuerCertificates = composite.MaxTransportCertificates - 1
 
+// The administrative signing budget applies to a complete software proof.
+// As with a synchronous token, a late proof cannot authorize activation.
+const softKMSProofTimeout = 300 * time.Second
+
+func checkCompositeProofDeadline(start time.Time, timeout time.Duration, proofErr error) error {
+	if proofErr != nil {
+		return proofErr
+	}
+	if time.Since(start) >= timeout {
+		return errors.New("composite issuer activation deadline exceeded")
+	}
+	return nil
+}
+
 func checkCompositeTransportChain(chain []casapi.X509Certificate) error {
 	der := make([][]byte, len(chain))
 	for i, certificate := range chain {
@@ -203,7 +217,8 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 		if err != nil {
 			return nil, nil, errors.New("composite SoftKMS issuer authentication failed")
 		}
-		if err := prove(issuer, signer); err != nil {
+		started := time.Now()
+		if err := checkCompositeProofDeadline(started, softKMSProofTimeout, prove(issuer, signer)); err != nil {
 			return nil, nil, errors.Join(err, signer.Close())
 		}
 		return chain, signer, nil
@@ -237,12 +252,8 @@ func loadCompositeIssuer(cfg *config.Config, password []byte, profile composite.
 			return nil, nil, errors.New("composite PKCS #11 issuer keys do not match certificate")
 		}
 		started := time.Now()
-		err = prove(issuer, signer)
-		// The PQ backend enforces its own deadline. Reject late results
-		// from the full pair, including the synchronous traditional leg.
-		if err == nil && time.Since(started) >= timeout {
-			err = errors.New("composite issuer activation deadline exceeded")
-		}
+		// The PQ backend also enforces its own deadline.
+		err = checkCompositeProofDeadline(started, timeout, prove(issuer, signer))
 		if err != nil {
 			if closeErr := signer.Close(); closeErr != nil {
 				err = errors.Join(err, errors.New("composite PKCS #11 issuer close failed"))

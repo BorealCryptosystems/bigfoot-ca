@@ -596,7 +596,8 @@ func (c *Config) ValidateX509Profile() error {
 	}
 	if capability.IsComposite(profile) {
 		if err := softkms.ValidateCompositeSelection(c.KMS, c.IntermediateKey); err != nil {
-			return &capability.Error{Code: capability.ProviderUnknownCode, Reason: capability.KeyProviderReason}
+			// The selection validator returns only static, public diagnostics.
+			return &capability.Error{Code: capability.ProviderUnknownCode, Reason: err.Error()}
 		}
 	}
 	if !c.AuthorityConfig.Options.Is(cas.SoftCAS) {

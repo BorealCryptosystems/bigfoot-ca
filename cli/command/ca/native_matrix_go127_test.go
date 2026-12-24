@@ -96,6 +96,7 @@ type nativeMatrixCA struct {
 	issuer                          []byte
 	signer                          gojose.Signer
 	database                        atomic.Pointer[db.DB]
+	restart                         *softKMSRestart
 }
 
 func newNativeMatrixCA(t *testing.T, binary, issuer string, subjects []string) *nativeMatrixCA {
@@ -196,7 +197,7 @@ func newNativeCAWithProvider(t *testing.T, binary, issuer string, subjects []str
 		ca.service = cfg.ServiceTLS.Root
 	}
 	if provider == "softkms" {
-		checkSoftKMSStartup(t, ca, password)
+		ca.restart = prepareSoftKMSRestart(t, ca)
 	}
 	server, _, _ := newSignedACMEServer(t, cfg, password, func(s *httptest.Server) {
 		s.TLS.ClientAuth = tls.VerifyClientCertIfGiven
@@ -237,7 +238,7 @@ func (ca *nativeMatrixCA) token(t *testing.T, subject, audience string) string {
 	return "--token=" + value
 }
 
-func (ca *nativeMatrixCA) exercise(t *testing.T, subject string) string {
+func (ca *nativeMatrixCA) exercise(t *testing.T, subject string) [3][]byte {
 	t.Helper()
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
@@ -316,7 +317,7 @@ func (ca *nativeMatrixCA) exercise(t *testing.T, subject string) string {
 	if _, err := os.Lstat(path("refused")); !os.IsNotExist(err) {
 		t.Fatal("unexpected output after refusal")
 	}
-	return serial
+	return [3][]byte{issued.Raw, renewed.Raw, next.Raw}
 }
 
 func (ca *nativeMatrixCA) exerciseExplicitPassword(t *testing.T) {

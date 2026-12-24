@@ -22,6 +22,21 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
+func TestCompositeProofDeadline(t *testing.T) {
+	if softKMSProofTimeout != 300*time.Second {
+		t.Fatal("unexpected software signing budget")
+	}
+	if err := checkCompositeProofDeadline(time.Now(), softKMSProofTimeout, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCompositeProofDeadline(time.Now().Add(-softKMSProofTimeout), softKMSProofTimeout, nil); err == nil {
+		t.Fatal("late proof accepted")
+	}
+	if err := checkCompositeProofDeadline(time.Now(), softKMSProofTimeout, composite.ErrSignature); err != composite.ErrSignature {
+		t.Fatal("proof failure suppressed")
+	}
+}
+
 func TestLoadCompositeIssuer(t *testing.T) {
 	if !mldsa.Supported {
 		t.Skip("composite issuer requires Go 1.27")

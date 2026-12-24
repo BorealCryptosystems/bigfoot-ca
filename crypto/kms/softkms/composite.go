@@ -60,14 +60,16 @@ func ValidateCompositeSelection(options *apiv1.Options, ref string) error {
 		}
 		if kind == apiv1.SoftKMS {
 			if *options != (apiv1.Options{Type: apiv1.SoftKMS}) {
-				return errPair
+				return errors.New("composite SoftKMS requires explicit kms.type=softkms without additional provider options")
 			}
-			_, err := pairPath(ref)
-			return err
+			if _, err := pairPath(ref); err != nil {
+				return errors.New("composite SoftKMS requires a canonical softkms:composite reference to an absolute path")
+			}
+			return nil
 		}
 	}
 	if strings.HasPrefix(strings.ToLower(ref), "softkms:") {
-		return errPair
+		return errors.New("a SoftKMS composite reference requires kms.type=softkms")
 	}
 	return nil
 }
