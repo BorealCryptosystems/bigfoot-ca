@@ -66,7 +66,7 @@ message ProvisionerList {
 message Claims {
 	X509Claims x509 = 1;
 	SSHClaims ssh = 2;
-	bool disable_renewal = 3;
+	optional bool disable_renewal = 3;
 	bool allow_renewal_after_expiry = 4;
 	bool disable_smallstep_extensions = 5;
 }

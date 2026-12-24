@@ -193,7 +193,11 @@ func (db *DB) CreateProvisioner(ctx context.Context, prov *linkedca.Provisioner)
 	if err := db.save(ctx, prov.Id, dbp, nil, "provisioner", provisionersTable); err != nil {
 		return admin.WrapErrorISE(err, "error creating provisioner %s", prov.Name)
 	}
-
+	// The creation receipt must be usable for a conditional update without a
+	// second read. Return only the identity and timestamps actually persisted.
+	prov.AuthorityId = dbp.AuthorityID
+	prov.CreatedAt = timestamppb.New(dbp.CreatedAt)
+	prov.DeletedAt = timestamppb.New(dbp.DeletedAt)
 	return nil
 }
 

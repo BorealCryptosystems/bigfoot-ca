@@ -527,8 +527,13 @@ func (c *Config) ValidateX509Profile() error {
 	if err := c.AuthorityConfig.Provisioners.ValidateIdentities(); err != nil {
 		return err
 	}
+	settings := provisioner.Config{
+		X509Profile:    c.AuthorityConfig.X509Profile,
+		SLHProofActive: c.SLHProofActive(),
+		Claims:         c.AuthorityConfig.RenewalClaims(),
+	}
 	for _, prov := range c.AuthorityConfig.Provisioners {
-		if err := provisioner.ValidateAdapterSettings(prov, c.AuthorityConfig.X509Profile, c.SLHProofActive()); err != nil {
+		if err := settings.ValidateAdapterSettings(prov); err != nil {
 			return err
 		}
 		if selected, ok := prov.(*provisioner.ACME); ok {
@@ -658,4 +663,10 @@ func toHostname(name string) string {
 		name = "[" + name + "]"
 	}
 	return name
+}
+
+// RenewalClaims returns the effective authority renewal flag for offline checks
+// that must run before provider initialization or any other side effect.
+func (a *AuthConfig) RenewalClaims() provisioner.Claims {
+	return provisioner.Claims{DisableRenewal: new(a.Claims.RenewalDisabled(GlobalProvisionerClaims))}
 }

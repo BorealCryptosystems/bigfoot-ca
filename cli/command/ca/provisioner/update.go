@@ -455,7 +455,7 @@ func updateClaims(ctx *cli.Context, p *linkedca.Provisioner) {
 		p.Claims = &linkedca.Claims{}
 	}
 	if ctx.IsSet("disable-renewal") {
-		p.Claims.DisableRenewal = ctx.Bool("disable-renewal")
+		p.Claims.DisableRenewal = new(ctx.Bool("disable-renewal"))
 	}
 	if ctx.IsSet("allow-renewal-after-expiry") {
 		p.Claims.AllowRenewalAfterExpiry = ctx.Bool("allow-renewal-after-expiry")

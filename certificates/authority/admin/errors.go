@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/pkg/errors"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
+	"github.com/pkg/errors"
 )
 
 // ProblemType is the type of the Admin problem.
@@ -110,13 +110,24 @@ var (
 	}
 )
 
+// PolicyDiagnostic describes a conflict without exposing unvalidated inputs,
+// request identities, template contents or credentials.
+type PolicyDiagnostic struct {
+	Provisioner string `json:"provisioner,omitempty"`
+	Operation   string `json:"operation"`
+	Field       string `json:"field"`
+	Profile     string `json:"profile,omitempty"`
+	Reason      string `json:"reason"`
+}
+
 // Error represents an Admin error
 type Error struct {
-	Type    string `json:"type"`
-	Detail  string `json:"detail"`
-	Message string `json:"message"`
-	Err     error  `json:"-"`
-	Status  int    `json:"-"`
+	Conflict *PolicyDiagnostic `json:"conflict,omitempty"`
+	Type     string            `json:"type"`
+	Detail   string            `json:"detail"`
+	Message  string            `json:"message"`
+	Err      error             `json:"-"`
+	Status   int               `json:"-"`
 }
 
 // IsType returns true if the error type matches the input type.

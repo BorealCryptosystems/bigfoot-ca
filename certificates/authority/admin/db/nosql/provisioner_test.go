@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pkg/errors"
-	"github.com/smallstep/assert"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/pkg/errors"
+	"github.com/smallstep/assert"
 	"github.com/smallstep/linkedca"
 	"github.com/smallstep/nosql"
 	nosqldb "github.com/smallstep/nosql/database"
@@ -324,7 +324,7 @@ func defaultDBP(t *testing.T) *dbProvisioner {
 		Name:        "provName",
 		Details:     detailBytes,
 		Claims: &linkedca.Claims{
-			DisableRenewal: true,
+			DisableRenewal: new(true),
 			X509: &linkedca.X509Claims{
 				Enabled: true,
 				Durations: &linkedca.Durations{
@@ -1124,7 +1124,7 @@ func TestDB_UpdateProvisioner(t *testing.T) {
 
 			prov.Name = "new-name"
 			prov.Claims = &linkedca.Claims{
-				DisableRenewal: true,
+				DisableRenewal: new(true),
 				X509: &linkedca.X509Claims{
 					Enabled: true,
 					Durations: &linkedca.Durations{

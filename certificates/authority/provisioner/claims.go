@@ -109,10 +109,16 @@ func (c *Claimer) MaxTLSCertDuration() time.Duration {
 // provisioner. If the property is not set within the provisioner, then the
 // global value from the authority configuration will be used.
 func (c *Claimer) IsDisableRenewal() bool {
-	if c.claims == nil || c.claims.DisableRenewal == nil {
-		return *c.global.DisableRenewal
+	return c.claims.RenewalDisabled(c.global)
+}
+
+// RenewalDisabled resolves this level of claims against its parent. A local
+// false overrides an inherited true. An absent claim carries no override.
+func (claims *Claims) RenewalDisabled(parent Claims) bool {
+	if claims != nil && claims.DisableRenewal != nil {
+		return *claims.DisableRenewal
 	}
-	return *c.claims.DisableRenewal
+	return parent.DisableRenewal != nil && *parent.DisableRenewal
 }
 
 // IsDisableSmallstepExtensions returns whether Smallstep extensions, such as

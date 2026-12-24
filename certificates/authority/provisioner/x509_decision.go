@@ -151,6 +151,12 @@ type X509RequestDecision struct {
 // ResolveX509 returns an empty reason on success and a stable reason on
 // refusal. It has no access to configuration files, keys, network or storage.
 func ResolveX509(r X509RequestDecision) string {
+	return ResolveX509WithClaims(r, Claims{})
+}
+
+// ResolveX509WithClaims applies the authority claims as well as the verified
+// request facts. A valid holder proof does not grant a disabled operation.
+func ResolveX509WithClaims(r X509RequestDecision, parent Claims) string {
 	p := AuthenticatedProvisioner(r.Provisioner)
 	if !r.Active || p == nil || reflect.ValueOf(p).Kind() != reflect.Pointer || reflect.ValueOf(p).IsNil() {
 		return "inactive_provisioner"
@@ -160,6 +166,9 @@ func ResolveX509(r X509RequestDecision) string {
 	}
 	if !SubjectPolicy(p).AllowsOperation(r.Operation) {
 		return "operation_denied"
+	}
+	if RenewalDisabled(p, r.Operation, parent) {
+		return "renewal_disabled"
 	}
 	if r.Operation == RevokeX509 {
 		if r.Proof != AuthorizedRevocation {
@@ -206,17 +215,14 @@ func SignatureSubjectRestriction(p Interface, issuer, subject string, op X509Ope
 	switch p.(type) {
 	case *JWK, *ACME:
 	default:
-		if reason := nativeSubjectRestriction(p, issuer, subject); reason != "" {
+		if reason := nativeSubjectRestriction(p, subject); reason != "" {
 			return reason
 		}
 	}
-	if !allowsSignatureSelection(p, issuer, subject) {
-		return "signature_profile_denied"
-	}
-	return ""
+	return signatureSelectionRestriction(p, issuer, subject)
 }
 
-func nativeSubjectRestriction(p Interface, issuer, subject string) string {
+func nativeSubjectRestriction(p Interface, subject string) string {
 	if !availableSignatureSubject(subject) || capability.IsComposite(subject) {
 		return "unsupported_subject_proof"
 	}
@@ -224,9 +230,6 @@ func nativeSubjectRestriction(p Interface, issuer, subject string) string {
 		if _, ok := p.(*X5C); !ok {
 			return "slh_proof_required"
 		}
-	}
-	if SubjectPolicy(p) == nil && capability.IsMLDSA(issuer) && subject != issuer {
-		return "native_issuer_default"
 	}
 	return ""
 }
@@ -272,11 +275,17 @@ func AdapterRestriction(p Interface, issuer string, op X509Operation) string {
 // ValidateAdapterSettings checks the route needed for a configured subject.
 // A normal X5C bearer token cannot substitute for the signed SLH envelope.
 func ValidateAdapterSettings(p Interface, issuer string, slhProofActive bool) error {
-	if err := ValidateSubjectPolicy(p, issuer); err != nil {
+	return Config{X509Profile: issuer, SLHProofActive: slhProofActive}.ValidateAdapterSettings(p)
+}
+
+// ValidateAdapterSettings validates policy with the authority claims already
+// resolved. Use the same decision for files, initialization and admin writes.
+func (c Config) ValidateAdapterSettings(p Interface) error {
+	if err := validateSubjectPolicy(p, c.X509Profile, c.Claims); err != nil {
 		return err
 	}
 	x5c, ok := p.(*X5C)
-	if !ok || x5c == nil || x5c.SignaturePolicy == nil || slhProofActive {
+	if !ok || x5c == nil || x5c.SignaturePolicy == nil || c.SLHProofActive {
 		return nil
 	}
 	policy := x5c.SignaturePolicy
@@ -284,7 +293,7 @@ func ValidateAdapterSettings(p Interface, issuer string, slhProofActive bool) er
 		return nil
 	}
 	if slices.ContainsFunc(policy.AllowedProfiles, capability.IsSLH) {
-		return &ConfigurationConflict{name: x5c.Name, reason: "signaturePolicy requires authority.slhProof.enabled for X5C SLH subjects"}
+		return policyConflict(x5c, IssueX509, "authority.slhProof.enabled", "", "slh_proof_required", "signaturePolicy requires authority.slhProof.enabled for X5C SLH subjects")
 	}
 	return nil
 }

@@ -55,7 +55,7 @@ func (p *ACME) ValidateKEMPolicy(compositeIssuer bool) error {
 			return err
 		}
 		if usages&x509.KeyUsageKeyEncipherment == 0 {
-			return &ConfigurationConflict{name: p.Name, reason: "signaturePolicy.allowedKeyUsages must include keyEncipherment for ACME PoP-01"}
+			return policyConflict(p, IssueX509, "signaturePolicy.allowedKeyUsages", "", "kem_key_encipherment_required", "signaturePolicy.allowedKeyUsages must include keyEncipherment for ACME PoP-01")
 		}
 	}
 	if policy.RequireCompositeIssuer && !compositeIssuer {

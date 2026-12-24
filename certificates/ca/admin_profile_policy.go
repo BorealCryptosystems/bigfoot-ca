@@ -17,6 +17,14 @@ func verifyProfileResponse(request, response *linkedca.Provisioner) error {
 	if request == nil || response.GetId() == "" || request.GetId() != "" && (request.Id != response.Id || request.AuthorityId != response.AuthorityId) || request.Name != response.GetName() || request.Type != response.GetType() {
 		return errors.New("unexpected provisioner receipt identity")
 	}
+	renewal := func(p *linkedca.Provisioner) (bool, bool) {
+		c := p.GetClaims()
+		return c != nil && c.DisableRenewal != nil, c.GetDisableRenewal()
+	}
+	wantSet, want := renewal(request)
+	if set, value := renewal(response); set != wantSet || value != want {
+		return errors.New("renewal override differs from the submitted claims")
+	}
 	if !admin.HasProfileControls(request) {
 		return nil
 	}

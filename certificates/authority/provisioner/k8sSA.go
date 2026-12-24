@@ -94,7 +94,7 @@ func (p *K8sSA) GetEncryptedKey() (string, string, bool) {
 
 // Init initializes and validates the fields of a K8sSA type.
 func (p *K8sSA) Init(config Config) (err error) {
-	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+	if err := config.ValidateAdapterSettings(p); err != nil {
 		return err
 	}
 	switch {

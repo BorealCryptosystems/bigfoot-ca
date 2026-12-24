@@ -281,6 +281,28 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 		KEMPolicy:       &provisioner.KEMPolicy{AllowedProfiles: []string{"ML-KEM-768"}},
 	}, "keyEncipherment")
 	selected := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.JWK)
+	rejectReload(&provisioner.ACME{
+		Name: "mixed-ku", Type: "ACME",
+		SignaturePolicy: &provisioner.SignaturePolicy{
+			AllowedProfiles:  []string{"ECDSA", "RSA"},
+			AllowedKeyUsages: []string{"digitalSignature"},
+		},
+	}, "keyEncipherment")
+	previousClaims := cfg.AuthorityConfig.Claims
+	cfg.AuthorityConfig.Claims = &provisioner.Claims{DisableRenewal: new(true)}
+	for _, op := range []string{"renew", "rekey"} {
+		selected.SignaturePolicy = &provisioner.SignaturePolicy{
+			AllowedProfiles:   []string{"ECDSA"},
+			AllowedOperations: []string{"issue", op},
+		}
+		write()
+		if err := instance.Reload(); err == nil || !strings.Contains(err.Error(), "claims.disableRenewal") || instance.auth != before || instance.pop != beforeWorker {
+			t.Fatalf("invalid %s policy reload: %v", op, err)
+		}
+		liveRoute("/acme/pop-reload-test/directory")
+		signClassic()
+	}
+	cfg.AuthorityConfig.Claims = previousClaims
 	selected.SignaturePolicy = &provisioner.SignaturePolicy{
 		AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"unsupported"},
 	}

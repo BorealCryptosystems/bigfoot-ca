@@ -218,7 +218,7 @@ func (p *GCP) GetIdentityToken(subject, caURL string) (string, error) {
 
 // Init validates and initializes the GCP provisioner.
 func (p *GCP) Init(config Config) (err error) {
-	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+	if err := config.ValidateAdapterSettings(p); err != nil {
 		return err
 	}
 	if p.DisableSSHCAHost == nil {

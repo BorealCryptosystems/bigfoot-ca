@@ -159,7 +159,7 @@ func (o *OIDC) GetEncryptedKey() (kid, key string, ok bool) {
 
 // Init validates and initializes the OIDC provider.
 func (o *OIDC) Init(config Config) (err error) {
-	if err := ValidateSubjectPolicy(o, config.X509Profile); err != nil {
+	if err := config.ValidateAdapterSettings(o); err != nil {
 		return err
 	}
 	switch {

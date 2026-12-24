@@ -778,7 +778,7 @@ type Claims struct {
 	state                      protoimpl.MessageState `protogen:"open.v1"`
 	X509                       *X509Claims            `protobuf:"bytes,1,opt,name=x509,proto3" json:"x509,omitempty"`
 	Ssh                        *SSHClaims             `protobuf:"bytes,2,opt,name=ssh,proto3" json:"ssh,omitempty"`
-	DisableRenewal             bool                   `protobuf:"varint,3,opt,name=disable_renewal,json=disableRenewal,proto3" json:"disable_renewal,omitempty"`
+	DisableRenewal             *bool                  `protobuf:"varint,3,opt,name=disable_renewal,json=disableRenewal,proto3,oneof" json:"disable_renewal,omitempty"`
 	AllowRenewalAfterExpiry    bool                   `protobuf:"varint,4,opt,name=allow_renewal_after_expiry,json=allowRenewalAfterExpiry,proto3" json:"allow_renewal_after_expiry,omitempty"`
 	DisableSmallstepExtensions bool                   `protobuf:"varint,5,opt,name=disable_smallstep_extensions,json=disableSmallstepExtensions,proto3" json:"disable_smallstep_extensions,omitempty"`
 	unknownFields              protoimpl.UnknownFields
@@ -830,8 +830,8 @@ func (x *Claims) GetSsh() *SSHClaims {
 }
 
 func (x *Claims) GetDisableRenewal() bool {
-	if x != nil {
-		return x.DisableRenewal
+	if x != nil && x.DisableRenewal != nil {
+		return *x.DisableRenewal
 	}
 	return false
 }
@@ -2802,13 +2802,14 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"\x06Nebula\x18\x1e \x01(\v2\x1b.linkedca.NebulaProvisionerH\x00R\x06NebulaB\x06\n" +
 	"\x04data\"L\n" +
 	"\x0fProvisionerList\x129\n" +
-	"\fprovisioners\x18\x01 \x03(\v2\x15.linkedca.ProvisionerR\fprovisioners\"\x81\x02\n" +
+	"\fprovisioners\x18\x01 \x03(\v2\x15.linkedca.ProvisionerR\fprovisioners\"\x9a\x02\n" +
 	"\x06Claims\x12(\n" +
 	"\x04x509\x18\x01 \x01(\v2\x14.linkedca.X509ClaimsR\x04x509\x12%\n" +
-	"\x03ssh\x18\x02 \x01(\v2\x13.linkedca.SSHClaimsR\x03ssh\x12'\n" +
-	"\x0fdisable_renewal\x18\x03 \x01(\bR\x0edisableRenewal\x12;\n" +
+	"\x03ssh\x18\x02 \x01(\v2\x13.linkedca.SSHClaimsR\x03ssh\x12,\n" +
+	"\x0fdisable_renewal\x18\x03 \x01(\bH\x00R\x0edisableRenewal\x88\x01\x01\x12;\n" +
 	"\x1aallow_renewal_after_expiry\x18\x04 \x01(\bR\x17allowRenewalAfterExpiry\x12@\n" +
-	"\x1cdisable_smallstep_extensions\x18\x05 \x01(\bR\x1adisableSmallstepExtensions\"Y\n" +
+	"\x1cdisable_smallstep_extensions\x18\x05 \x01(\bR\x1adisableSmallstepExtensionsB\x12\n" +
+	"\x10_disable_renewal\"Y\n" +
 	"\n" +
 	"X509Claims\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x121\n" +
@@ -3129,6 +3130,7 @@ func file_linkedca_provisioners_proto_init() {
 		(*ProvisionerDetails_SCEP)(nil),
 		(*ProvisionerDetails_Nebula)(nil),
 	}
+	file_linkedca_provisioners_proto_msgTypes[4].OneofWrappers = []any{}
 	file_linkedca_provisioners_proto_msgTypes[11].OneofWrappers = []any{}
 	file_linkedca_provisioners_proto_msgTypes[23].OneofWrappers = []any{
 		(*Webhook_BearerToken)(nil),

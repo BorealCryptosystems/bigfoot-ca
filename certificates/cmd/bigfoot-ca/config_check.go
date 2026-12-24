@@ -10,21 +10,23 @@ import (
 	"io"
 	"strings"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
 
 type checkResult struct {
-	Valid             bool           `json:"valid"`
-	Issuer            string         `json:"issuer,omitempty"`
-	Role              string         `json:"role,omitempty"`
-	API               string         `json:"api,omitempty"`
-	ACME              string         `json:"acme,omitempty"`
-	ClientAuth        string         `json:"clientAuth,omitempty"`
-	CRL               bool           `json:"crl"`
-	Policies          []policyReport `json:"provisioners,omitempty"`
-	Incompatibilities []string       `json:"incompatibilities,omitempty"`
-	Unknowns          []string       `json:"unknowns,omitempty"`
+	Conflict          *admin.PolicyDiagnostic `json:"conflict,omitempty"`
+	Valid             bool                    `json:"valid"`
+	Issuer            string                  `json:"issuer,omitempty"`
+	Role              string                  `json:"role,omitempty"`
+	API               string                  `json:"api,omitempty"`
+	ACME              string                  `json:"acme,omitempty"`
+	ClientAuth        string                  `json:"clientAuth,omitempty"`
+	CRL               bool                    `json:"crl"`
+	Policies          []policyReport          `json:"provisioners,omitempty"`
+	Incompatibilities []string                `json:"incompatibilities,omitempty"`
+	Unknowns          []string                `json:"unknowns,omitempty"`
 }
 
 type policyReport struct {
@@ -42,7 +44,6 @@ type policyReport struct {
 func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) {
 	row := policyReport{Name: p.GetName(), Type: p.GetType().String(), Origin: "issuer defaults"}
 	explicit := provisioner.SubjectPolicy(p)
-	var claims *provisioner.Claims
 	if row.Name == "" {
 		r.Incompatibilities = append(r.Incompatibilities, "missing provisioner name")
 	}
@@ -58,7 +59,6 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 		}
 		row.Limitation = "An ACME order only proves issue, including replacement orders"
 	case *provisioner.JWK:
-		claims = v.Claims
 		if v.Key == nil || !v.Key.Valid() || !v.Key.IsPublic() {
 			r.Incompatibilities = append(r.Incompatibilities, "JWK requires a valid public key")
 		}
@@ -76,21 +76,8 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 			r.Policies = append(r.Policies, row)
 			return
 		}
-		switch adapter := p.(type) {
-		case *provisioner.X5C:
-			claims = adapter.Claims
-		case *provisioner.OIDC:
-			claims = adapter.Claims
-		case *provisioner.K8sSA:
-			claims = adapter.Claims
-		case *provisioner.Nebula:
-			claims = adapter.Claims
-		case *provisioner.AWS:
-			claims = adapter.Claims
-		case *provisioner.GCP:
-			claims = adapter.Claims
-		case *provisioner.Azure:
-			claims = adapter.Claims
+		switch p.(type) {
+		case *provisioner.X5C, *provisioner.OIDC, *provisioner.K8sSA, *provisioner.Nebula, *provisioner.AWS, *provisioner.GCP, *provisioner.Azure:
 		case *provisioner.SCEP:
 			if explicit.AllowsOperation(provisioner.IssueX509) && r.Role != "revocation-only" {
 				row.Methods = []string{"scep-cms"}
@@ -120,15 +107,12 @@ func (r *checkResult) inspect(p provisioner.Interface, auth *config.AuthConfig) 
 			}
 		}
 	}
-	disabled := auth.Claims != nil && auth.Claims.DisableRenewal != nil && *auth.Claims.DisableRenewal
-	if claims != nil && claims.DisableRenewal != nil {
-		disabled = *claims.DisableRenewal
-	}
+	parent := auth.RenewalClaims()
 	for _, op := range []provisioner.X509Operation{provisioner.IssueX509, provisioner.RenewX509, provisioner.RekeyX509, provisioner.RevokeX509} {
 		if !provisioner.SupportsOperation(p, op) || !explicit.AllowsOperation(op) || r.Role == "revocation-only" && op != provisioner.RevokeX509 {
 			continue
 		}
-		if disabled && (op == provisioner.RenewX509 || op == provisioner.RekeyX509) {
+		if provisioner.RenewalDisabled(p, op, parent) {
 			continue
 		}
 		row.Operations = append(row.Operations, string(op))
@@ -144,6 +128,7 @@ func inspectConfiguration(path string) checkResult {
 	if err != nil {
 		var conflict *provisioner.ConfigurationConflict
 		if errors.As(err, &conflict) {
+			result.Conflict = conflict.Diagnostic
 			result.Incompatibilities = []string{conflict.Error()}
 			return result
 		}

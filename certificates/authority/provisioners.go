@@ -262,7 +262,7 @@ func (a *Authority) StoreProvisioner(ctx context.Context, prov *linkedca.Provisi
 	}
 
 	if err := certProv.Init(provisionerConfig); err != nil {
-		return admin.WrapError(admin.ErrorBadRequestType, err, "error validating configuration for provisioner %q", prov.Name)
+		return provisionerValidationError(err, "error validating configuration for provisioner %q", prov.Name)
 	}
 
 	// Store to database -- this will set the ID.
@@ -330,7 +330,7 @@ func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisio
 	}
 
 	if err := certProv.Init(provisionerConfig); err != nil {
-		return admin.WrapError(admin.ErrorBadRequestType, err, "error initializing provisioner %s", nu.Name)
+		return provisionerValidationError(err, "error initializing provisioner %s", nu.Name)
 	}
 
 	// Check the collection's uniqueness constraints without exposing a
@@ -707,6 +707,13 @@ func durationsToLinkedca(d *provisioner.Duration) string {
 	return d.Duration.String()
 }
 
+func cloneRenewalClaim(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	return new(*value)
+}
+
 // claimsToCertificates converts the linkedca provisioner claims type to the
 // certifictes claims type.
 func claimsToCertificates(c *linkedca.Claims) (*provisioner.Claims, error) {
@@ -716,7 +723,7 @@ func claimsToCertificates(c *linkedca.Claims) (*provisioner.Claims, error) {
 	}
 
 	pc := &provisioner.Claims{
-		DisableRenewal:             &c.DisableRenewal,
+		DisableRenewal:             cloneRenewalClaim(c.DisableRenewal),
 		AllowRenewalAfterExpiry:    &c.AllowRenewalAfterExpiry,
 		DisableSmallstepExtensions: &c.DisableSmallstepExtensions,
 	}
@@ -755,13 +762,9 @@ func claimsToLinkedca(c *provisioner.Claims) *linkedca.Claims {
 		return nil
 	}
 
-	disableRenewal := config.DefaultDisableRenewal
 	allowRenewalAfterExpiry := config.DefaultAllowRenewalAfterExpiry
 	disableSmallstepExtensions := config.DefaultDisableSmallstepExtensions
 
-	if c.DisableRenewal != nil {
-		disableRenewal = *c.DisableRenewal
-	}
 	if c.AllowRenewalAfterExpiry != nil {
 		allowRenewalAfterExpiry = *c.AllowRenewalAfterExpiry
 	}
@@ -770,7 +773,7 @@ func claimsToLinkedca(c *provisioner.Claims) *linkedca.Claims {
 	}
 
 	lc := &linkedca.Claims{
-		DisableRenewal:             disableRenewal,
+		DisableRenewal:             cloneRenewalClaim(c.DisableRenewal),
 		AllowRenewalAfterExpiry:    allowRenewalAfterExpiry,
 		DisableSmallstepExtensions: disableSmallstepExtensions,
 	}
@@ -1536,4 +1539,17 @@ func attestationFormatsToLinkedca(formats []provisioner.ACMEAttestationFormat) [
 		}
 	}
 	return ret
+}
+
+func provisionerValidationError(err error, message, name string) *admin.Error {
+	problem := admin.WrapError(admin.ErrorBadRequestType, err, message, name)
+	var conflict *provisioner.ConfigurationConflict
+	if errors.As(err, &conflict) && conflict.Diagnostic != nil {
+		// The operation identifies its target. Do not copy a name supplied in the
+		// request into machine-readable HTTP diagnostics.
+		diagnostic := *conflict.Diagnostic
+		diagnostic.Provisioner = ""
+		problem.Conflict = &diagnostic
+	}
+	return problem
 }

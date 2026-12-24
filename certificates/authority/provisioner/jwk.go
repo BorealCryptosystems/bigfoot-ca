@@ -109,7 +109,7 @@ func (p *JWK) Init(config Config) (err error) {
 		return errors.New("provisioner key cannot be empty")
 	}
 
-	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+	if err := config.ValidateAdapterSettings(p); err != nil {
 		return err
 	}
 	p.ctl, err = NewController(p, p.Claims, config, p.Options)

@@ -24,6 +24,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 	"github.com/smallstep/linkedca"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	adminAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
@@ -54,9 +55,10 @@ var ErrAdminAPINotAuthorized = errors.New("admin API not authorized")
 // AdminClientError is the client side representation of an
 // AdminError returned by the CA.
 type AdminClientError struct {
-	Type    string `json:"type"`
-	Detail  string `json:"detail"`
-	Message string `json:"message"`
+	Conflict *admin.PolicyDiagnostic `json:"conflict,omitempty"`
+	Type     string                  `json:"type"`
+	Detail   string                  `json:"detail"`
+	Message  string                  `json:"message"`
 }
 
 // Error returns the AdminClientError message as the error message

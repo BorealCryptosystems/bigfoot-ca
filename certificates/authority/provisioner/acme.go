@@ -218,7 +218,7 @@ func (p *ACME) Init(config Config) (err error) {
 		return errors.New("provisioner name cannot be empty")
 	}
 
-	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+	if err := config.ValidateAdapterSettings(p); err != nil {
 		return err
 	}
 	if err := p.ValidateProfileSettings(config.CompositeIssuer); err != nil {

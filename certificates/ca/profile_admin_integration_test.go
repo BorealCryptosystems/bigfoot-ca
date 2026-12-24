@@ -30,6 +30,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
@@ -72,6 +73,7 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	cfg, err := config.LoadConfiguration(configFile)
 	check("load configuration", err)
 	cfg.AuthorityConfig.EnableAdmin = true
+	cfg.AuthorityConfig.Claims = &provisioner.Claims{DisableRenewal: new(true)}
 	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
 	cfg.ACMEPoP = &config.ACMEPoPConfig{
 		MaxActiveOrders: 8, MaxActivePerAccount: 2, MaxStoredOrderBytes: 65536,
@@ -90,40 +92,11 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	url := "https://" + addr
 	start := func(initialize bool) func() {
 		t.Helper()
-		ctx, cancel := context.WithCancel(t.Context())
 		args := []string{configFile, "--password-file=" + pw}
 		if initialize {
 			args = append(args, "--initialize-kem-store")
 		}
-		cmd := exec.CommandContext(ctx, server, args...)
-		if err := cmd.Start(); err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-		stop := func() { cancel(); <-done; hc.CloseIdleConnections() }
-		// Same supervision window as TestAdminRemoteManagementIntegration.
-		deadline := time.Now().Add(30 * time.Second)
-		for time.Now().Before(deadline) {
-			select {
-			case err := <-done:
-				cancel()
-				t.Fatalf("server exited during startup: %v", err)
-			default:
-			}
-			res, err := hc.Get(url + "/health")
-			if err == nil {
-				check("health", res.Body.Close())
-				if res.StatusCode == http.StatusOK {
-					return stop
-				}
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		stop()
-		t.Fatal("server readiness deadline")
-		return nil
+		return startProfileCA(t, server, hc, url, args...)
 	}
 	stop := start(true)
 	defer func() {
@@ -203,11 +176,15 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	check("admin key", err)
 	client, err := NewAdminClient(url, WithRootFile(root), WithAdminX5C(chain, k, pw))
 	check("admin client", err)
-	command := func(action string, args ...string) {
+	adminArgs := func(action string, args ...string) []string {
 		t.Helper()
 		argv := []string{"ca", "provisioner", action, "--ca-url=" + url, "--root=" + root,
 			"--admin-cert=" + crt, "--admin-key=" + key, "--admin-password-file=" + pw}
-		run(action, append(argv, args...)...)
+		return append(argv, args...)
+	}
+	command := func(action string, args ...string) {
+		t.Helper()
+		run(action, adminArgs(action, args...)...)
 	}
 	policy := filepath.Join(home, "policy.json")
 	const body = `{"kemEnrollment":{"allowedMethods":["acme-pop-01"],"defaultMethod":"acme-pop-01","requireCryptographicProof":true},"kemPolicy":{"allowedProfiles":["ML-KEM-768"]}}`
@@ -283,6 +260,8 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 		return p
 	}
 	previousJWK := readJWK("ML-DSA-44")
+	verifyOverrides := checkAdminPolicyConflicts(t, client, cli, home, adminArgs, previousJWK)
+	verifyOverrides()
 	obsolete := proto.Clone(previousJWK).(*linkedca.Provisioner)
 	obsolete.Details.GetJWK().SignaturePolicy.AllowedOperations = nil
 	if err := client.UpdateProvisioner(jwkName, obsolete); err == nil {
@@ -320,6 +299,7 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	stop()
 	stop = nil
 	stop = start(false)
+	verifyOverrides()
 	reloaded := read("ML-KEM-1024")
 	if !proto.Equal(reloaded.Details, current.Details) {
 		t.Fatal("restart lost policy or revision")
@@ -464,4 +444,41 @@ func requireProfileRevisionConflicts(t *testing.T, client *AdminClient, current 
 			}
 		}
 	}
+}
+
+func startProfileCA(t *testing.T, server string, hc *http.Client, url string, args ...string) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cmd := exec.CommandContext(ctx, server, args...)
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stop := func() { cancel(); <-done; hc.CloseIdleConnections() }
+	// Same supervision window as TestAdminRemoteManagementIntegration.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			cancel()
+			t.Fatalf("server exited during startup: %v", err)
+		default:
+		}
+		res, err := hc.Get(url + "/health")
+		if err == nil {
+			if err := res.Body.Close(); err != nil {
+				stop()
+				t.Fatal(err)
+			}
+			if res.StatusCode == http.StatusOK {
+				return stop
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	stop()
+	t.Fatal("server readiness deadline")
+	return nil
 }

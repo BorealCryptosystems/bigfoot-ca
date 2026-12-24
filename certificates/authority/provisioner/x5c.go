@@ -116,7 +116,7 @@ func (p *X5C) GetEncryptedKey() (string, string, bool) {
 
 // Init initializes and validates the fields of a X5C type.
 func (p *X5C) Init(config Config) (err error) {
-	if err := ValidateAdapterSettings(p, config.X509Profile, config.SLHProofActive); err != nil {
+	if err := config.ValidateAdapterSettings(p); err != nil {
 		return err
 	}
 	switch {

@@ -96,6 +96,7 @@ func printProfileList(list provisioner.List, err error) error {
 		return err
 	}
 	type item struct {
+		DisableRenewal  *bool                        `json:"disableRenewal,omitempty"`
 		Name            string                       `json:"name"`
 		Type            string                       `json:"type"`
 		Revision        string                       `json:"revision,omitempty"`
@@ -106,7 +107,7 @@ func printProfileList(list provisioner.List, err error) error {
 	}
 	result := make([]item, 0, len(list))
 	for _, p := range list {
-		row := item{Name: p.GetName(), Type: p.GetType().String()}
+		row := item{Name: p.GetName(), Type: p.GetType().String(), DisableRenewal: provisioner.RenewalOverride(p)}
 		row.SignaturePolicy, row.Revision, _ = provisioner.SignedSubjectSettings(p)
 		if v, ok := p.(*provisioner.ACME); ok {
 			row.KEMPolicy = v.KEMPolicy

@@ -398,11 +398,13 @@ func addAction(ctx *cli.Context) (err error) {
 			HostDurations: &linkedca.Durations{},
 			Enabled:       !(ctx.IsSet("ssh") && !ctx.Bool("ssh")), //nolint:staticcheck // TODO(hs): fix this
 		},
-		DisableRenewal:             ctx.Bool("disable-renewal"),
 		AllowRenewalAfterExpiry:    ctx.Bool("allow-renewal-after-expiry"),
 		DisableSmallstepExtensions: ctx.Bool("disable-smallstep-extensions"),
 	}
 
+	if ctx.IsSet("disable-renewal") {
+		p.Claims.DisableRenewal = new(ctx.Bool("disable-renewal"))
+	}
 	if ctx.IsSet("x509-min-dur") {
 		p.Claims.X509.Durations.Min = ctx.String("x509-min-dur")
 	}

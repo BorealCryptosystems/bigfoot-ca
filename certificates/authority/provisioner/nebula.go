@@ -57,7 +57,7 @@ type Nebula struct {
 
 // Init verifies and initializes the Nebula provisioner.
 func (p *Nebula) Init(config Config) (err error) {
-	if err := ValidateSubjectPolicy(p, config.X509Profile); err != nil {
+	if err := config.ValidateAdapterSettings(p); err != nil {
 		return err
 	}
 	switch {

@@ -111,11 +111,11 @@ func (a *Authority) checkRenderedIssuance(p provisioner.Interface, op provisione
 			return errs.Forbidden("invalid rendered subject")
 		}
 	}
-	reason := provisioner.ResolveX509(provisioner.X509RequestDecision{
+	reason := provisioner.ResolveX509WithClaims(provisioner.X509RequestDecision{
 		Provisioner: p, Operation: op, Proof: proof, Issuer: issuer, Subject: subject,
 		RevocationOnly: a.retiredIssuer != nil, Active: a.activeX509Provisioner(p) || a.activeRAIssuance(p, preauthorized, op),
 		ProviderReady: a.x509CAService != nil, EngineReady: !a.mtcRole || mtc, StorageReady: storage,
-	})
+	}, a.config.AuthorityConfig.RenewalClaims())
 	if reason != "" {
 		return errs.Forbidden("X.509 request denied: %s", reason)
 	}

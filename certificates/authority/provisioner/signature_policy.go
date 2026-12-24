@@ -61,32 +61,40 @@ func AllowsSignatureSubject(prov Interface, issuer, subject string) bool {
 	return SignatureSubjectRestriction(prov, issuer, subject, IssueX509) == ""
 }
 
-func allowsSignatureSelection(prov Interface, issuer, subject string) bool {
-	policy := SubjectPolicy(prov)
+// Selection is separate from adapter proof support. Only an absent policy
+// activates issuer-derived defaults. An explicit grant never adds the issuer.
+func signatureSelectionRestriction(prov Interface, issuer, subject string) string {
+	const denied = "signature_profile_denied"
 	if issuer == "" {
 		issuer = "classic"
 	}
-	if issuer != "classic" && !(capability.IsSLH(issuer) || capability.IsMLDSA(issuer) || capability.IsComposite(issuer)) {
-		return false
-	}
 	if issuer != "classic" && !availableSignatureSubject(issuer) || !availableSignatureSubject(subject) {
-		return false
+		return denied
 	}
-	if policy != nil {
-		return policy.Validate(false) == nil && slices.Contains(policy.AllowedProfiles, subject)
+	if policy := SubjectPolicy(prov); policy != nil {
+		if policy.Validate(false) != nil || !slices.Contains(policy.AllowedProfiles, subject) {
+			return denied
+		}
+		return ""
 	}
-	// Without an explicit list, a signed ACME order involving SLH
-	// requires the same SLH profile in both roles, including Pure/Hash.
-	if _, acme := prov.(*ACME); acme && (capability.IsSLH(issuer) || capability.IsSLH(subject)) {
-		return issuer == subject
+	if issuer == subject {
+		return ""
 	}
-	if capability.IsComposite(issuer) || capability.IsComposite(subject) {
-		return issuer == subject
+	_, acme := prov.(*ACME)
+	if acme && (capability.IsSLH(issuer) || capability.IsSLH(subject)) || capability.IsComposite(issuer) || capability.IsComposite(subject) {
+		return denied
 	}
 	if capability.IsMLDSA(issuer) {
-		return issuer == subject || capability.IsSLH(subject)
+		_, jwk := prov.(*JWK)
+		if !jwk && !acme {
+			return "native_issuer_default"
+		}
+		if jwk && capability.IsSLH(subject) {
+			return ""
+		}
+		return denied
 	}
-	return true
+	return ""
 }
 
 // Allows must be called with the profile derived from the verified request

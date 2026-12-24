@@ -250,7 +250,7 @@ func isCertTypeOK(wh *Webhook) bool {
 
 // Init initializes and validates the fields of a SCEP type.
 func (s *SCEP) Init(config Config) (err error) {
-	if err := ValidateSubjectPolicy(s, config.X509Profile); err != nil {
+	if err := config.ValidateAdapterSettings(s); err != nil {
 		return err
 	}
 	switch {
