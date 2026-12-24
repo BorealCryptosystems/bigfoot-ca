@@ -179,9 +179,10 @@ func (c *Collection) LoadEncryptedKey(keyID string) (string, bool) {
 	return key, ok
 }
 
-// Store adds a provisioner to the collection and enforces the uniqueness of
-// provisioner IDs.
-func (c *Collection) Store(p Interface) error {
+// indexIdentity is shared by file validation and activation. It uses separate
+// namespaces for internal IDs, names and token identifiers. No provider, key
+// storage or other provisioner initialization is needed.
+func (c *Collection) indexIdentity(p Interface) error {
 	// Store provisioner always in byID. ID must be unique.
 	if _, loaded := c.byID.LoadOrStore(p.GetID(), p); loaded {
 		return admin.NewError(admin.ErrorBadRequestType,
@@ -201,6 +202,15 @@ func (c *Collection) Store(p Interface) error {
 			"cannot add multiple provisioners with the same token identifier")
 	}
 
+	return nil
+}
+
+// Store adds a provisioner to the collection and enforces the uniqueness of
+// provisioner IDs.
+func (c *Collection) Store(p Interface) error {
+	if err := c.indexIdentity(p); err != nil {
+		return err
+	}
 	// Store provisioner in byKey if EncryptedKey is defined.
 	if kid, _, ok := p.GetEncryptedKey(); ok {
 		c.byKey.Store(kid, p)

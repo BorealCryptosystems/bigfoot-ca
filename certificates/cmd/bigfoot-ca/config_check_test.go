@@ -53,3 +53,45 @@ func TestCheckConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineConflictDiagnostics(t *testing.T) {
+	base, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "examples", "classic-policy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, provisioners, diagnostic string
+	}{
+		{"duplicate", `[{"type":"ACME","name":"orders"},{"type":"ACME","name":"orders"}]`, "same id"},
+		{"usage", `[{"type":"ACME","name":"orders","signaturePolicy":{"allowedProfiles":["ECDSA"],"allowedKeyUsages":["digitalSignature"]},"kemPolicy":{"allowedProfiles":["ML-KEM-768"]},"kemEnrollment":{"allowedMethods":["acme-pop-01"],"defaultMethod":"acme-pop-01","requireCryptographicProof":true}}]`, "signaturePolicy.allowedKeyUsages must include keyEncipherment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "ca.json")
+			var config map[string]any
+			if err := json.Unmarshal(base, &config); err != nil {
+				t.Fatal(err)
+			}
+			config["authority"].(map[string]any)["provisioners"] = json.RawMessage(tc.provisioners)
+			config["db"].(map[string]any)["dataSource"] = filepath.Join(dir, "untouched.db")
+			data, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if checkConfiguration([]string{"--json", path}, &out) == nil {
+				t.Fatal("conflict accepted")
+			}
+			var result checkResult
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Valid || len(result.Incompatibilities) != 1 || !strings.Contains(result.Incompatibilities[0], "orders") || !strings.Contains(result.Incompatibilities[0], tc.diagnostic) {
+				t.Fatalf("missing diagnostic %s", out.Bytes())
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatal("unexpected store mutation")
+			}
+		})
+	}
+}

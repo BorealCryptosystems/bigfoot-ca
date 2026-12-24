@@ -142,6 +142,11 @@ func inspectConfiguration(path string) checkResult {
 	var result checkResult
 	c, err := config.LoadConfiguration(path)
 	if err != nil {
+		var conflict *provisioner.ConfigurationConflict
+		if errors.As(err, &conflict) {
+			result.Incompatibilities = []string{conflict.Error()}
+			return result
+		}
 		result.Incompatibilities = []string{"cannot load configuration or incompatible issuer, listener, challenge or provisioner policy"}
 		return result
 	}

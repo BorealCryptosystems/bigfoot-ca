@@ -524,6 +524,9 @@ func (c *Config) ValidateX509Profile() error {
 	if c.AuthorityConfig == nil {
 		return nil
 	}
+	if err := c.AuthorityConfig.Provisioners.ValidateIdentities(); err != nil {
+		return err
+	}
 	for _, prov := range c.AuthorityConfig.Provisioners {
 		switch selected := prov.(type) {
 		case *provisioner.JWK:

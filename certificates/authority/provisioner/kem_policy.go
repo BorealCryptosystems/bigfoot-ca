@@ -4,6 +4,7 @@
 package provisioner
 
 import (
+	"crypto/x509"
 	"errors"
 	"slices"
 
@@ -42,6 +43,20 @@ func (p *ACME) ValidateKEMPolicy(compositeIssuer bool) error {
 		enrollment.AllowedMethods[0] != acmePoPMethod || enrollment.DefaultMethod != acmePoPMethod ||
 		!enrollment.RequireCryptographicProof || policy.AllowAlgorithmFallback {
 		return errors.New("KEM enrollment requires explicit ACME PoP-01 without fallback")
+	}
+	if err := p.ValidateSignaturePolicy(); err != nil {
+		return err
+	}
+	if signed := p.SignaturePolicy; signed != nil && signed.AllowedKeyUsages != nil {
+		// The same KU ceiling applies to all leaves. KEM leaves can only
+		// carry keyEncipherment, independently of signed subject profiles.
+		usages, _, err := signed.usages()
+		if err != nil {
+			return err
+		}
+		if usages&x509.KeyUsageKeyEncipherment == 0 {
+			return &ConfigurationConflict{name: p.Name, reason: "signaturePolicy.allowedKeyUsages must include keyEncipherment for ACME PoP-01"}
+		}
 	}
 	if policy.RequireCompositeIssuer && !compositeIssuer {
 		return errors.New("KEM policy requires a composite issuer")
