@@ -3,9 +3,12 @@ package cautils
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +19,7 @@ import (
 
 // The lifecycle fixture owns a real provisioner and two distinct accounts.
 // Never disable the account used for the remaining lifecycle cases.
-func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []string, cert, key string) {
+func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []string, cert, key string, rotation *rotationInterruption) {
 	t.Helper()
 	run := func(ok bool, args ...string) []byte {
 		t.Helper()
@@ -50,8 +53,12 @@ func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []str
 	if json.Unmarshal(data, &orders) != nil || orders.Orders == nil {
 		t.Fatal("invalid order list")
 	}
+	ref := filepath.Join(t.TempDir(), "authorization")
 	for _, url := range snapshot.Authorizations {
-		if !bytes.Contains(invoke(true, common, "authorization", "show", url), []byte("valid")) {
+		if err := os.WriteFile(ref, []byte(url), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(invoke(true, common, "authorization", "show", "--authorization-file", ref), []byte("valid")) {
 			t.Fatal("authorization is not valid")
 		}
 	}
@@ -88,7 +95,19 @@ func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []str
 		t.Fatal(err)
 	}
 	invoke(false, second, "order", "show", "--order-file", cert+".order")
-	invoke(false, second, "authorization", "deactivate", snapshot.Authorizations[0])
+	invoke(false, second, "authorization", "deactivate", "--authorization-file", ref)
+	if !bytes.Contains(invoke(true, common, "authorization", "show", "--authorization-file", ref), []byte("valid")) {
+		t.Fatal("other account changed authorization")
+	}
+	if !bytes.Contains(invoke(true, common, "authorization", "deactivate", "--authorization-file", ref), []byte("deactivated")) {
+		t.Fatal("authorization not deactivated")
+	}
+	if !bytes.Contains(invoke(true, common, "authorization", "show", "--authorization-file", ref), []byte("deactivated")) {
+		t.Fatal("deactivation not durable")
+	}
+	if !bytes.Contains(invoke(true, common, "order", "show", "--order-file", cert+".order"), []byte(snapshot.Certificate)) {
+		t.Fatal("committed certificate lost after authorization deactivation")
+	}
 	invoke(true, second, "account", "update", "--contact", "mailto:ops@example.test")
 	if !bytes.Contains(invoke(true, second, "account", "show"), []byte("ops@example.test")) {
 		t.Fatal("missing contact update")
@@ -98,7 +117,37 @@ func checkMaintenanceCommands(t *testing.T, binary string, common, trusted []str
 	invoke(false, second, "account", "show")
 	second[5] = next
 	invoke(true, second, "account", "show")
+	rotation.drop.Store(true)
+	pending := next + ".pending"
+	invoke(false, second, "account", "rotate-key", "--new-account-file", pending)
+	if rotation.drop.Load() || rotation.calls.Load() != 2 {
+		t.Fatal("missing or repeated key change")
+	}
+	invoke(false, second, "account", "show")
+	second[5] = pending
+	invoke(true, second, "account", "show")
+	if rotation.calls.Load() != 2 {
+		t.Fatal("read retried a key change")
+	}
 	if !bytes.Contains(invoke(true, second, "account", "deactivate"), []byte("deactivated")) {
 		t.Fatal("deactivation not confirmed")
+	}
+}
+
+// Discard the response only after the actual ACME handler has processed the
+// change. The next request is authenticated with the staged key.
+type rotationInterruption struct {
+	drop  atomic.Bool
+	calls atomic.Int32
+}
+
+func (p *rotationInterruption) observe(w http.ResponseWriter, r *http.Request, router http.Handler) {
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/key-change") {
+		return
+	}
+	p.calls.Add(1)
+	if p.drop.CompareAndSwap(true, false) {
+		router.ServeHTTP(&discardFinalization{ResponseWriter: w}, r)
+		panic(http.ErrAbortHandler)
 	}
 }

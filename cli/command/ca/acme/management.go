@@ -41,14 +41,18 @@ func ManagementCommand(retrieve cli.Command) cli.Command {
 			retrieve,
 		}},
 		cli.Command{Name: "authorization", Usage: "inspect or deactivate an ACME authorization by URL", Subcommands: cli.Commands{
-			managed("show", "read one authorization by URL", "authorization", 1),
-			managed("deactivate", "deactivate one authorization by URL", "authorization", 1),
+			managed("show", "read one authorization", "authorization", 0, authorizationFileFlag()),
+			managed("deactivate", "deactivate one authorization", "authorization", 0, authorizationFileFlag()),
 		}},
 		cli.Command{Name: "renewal-info", Usage: "read the renewal window for an unexpired certificate",
 			Flags:  append(serviceFlags(), cli.BoolFlag{Name: "json", Usage: "Print a structured result including the next consultation time"}),
 			Action: cli.ActionFunc(renewalInfo)},
 	)
 	return cmd
+}
+
+func authorizationFileFlag() cli.Flag {
+	return cli.StringFlag{Name: "authorization-file", Usage: "Private file containing the exact authorization URL from order show"}
 }
 
 func serviceFlags() []cli.Flag {
@@ -120,7 +124,10 @@ func managed(name, usage, category string, narg int, extra ...cli.Flag) cli.Comm
 				"order": ref, "status": order.Status, "identifiers": order.Identifiers, "authorizations": order.AuthorizationURLs, "certificate": order.CertificateURL,
 			})
 		case "authorization":
-			ref := cmd.Args().First()
+			ref, err := cautils.ReadManagedOrderReference(cmd.String("authorization-file"))
+			if err != nil {
+				return errors.New("a private --authorization-file is required")
+			}
 			if err := client.ValidateAccountResource(ref, "authz"); err != nil {
 				return err
 			}

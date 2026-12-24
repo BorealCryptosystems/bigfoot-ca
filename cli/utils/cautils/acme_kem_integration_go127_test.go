@@ -194,12 +194,14 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 	router.Get("/crl", api.CRL)
 	router.Route("/acme", func(r chi.Router) { acmeapi.Route(r) })
 	var proof kemLifecycleProof
+	var rotation rotationInterruption
 	var requests, unexpected atomic.Int64
 	var reading atomic.Bool
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,
 		r *http.Request,
 	) {
 		requests.Add(1)
+		rotation.observe(w, r, router)
 		if detailed {
 			proof.observe(w, r, router)
 		}
@@ -326,7 +328,7 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 					proof.checkLostResponse(t, binary, trusted, enroll, p, cert+".lost", key+".lost", acmeDB, &reading, &unexpected)
 				}
 				if issuer == 0 && hierarchy == nil && p == mlkem.MLKEM512 {
-					checkMaintenanceCommands(t, binary, common, trusted, cert, key)
+					checkMaintenanceCommands(t, binary, common, trusted, cert, key, &rotation)
 				}
 			})
 		}
