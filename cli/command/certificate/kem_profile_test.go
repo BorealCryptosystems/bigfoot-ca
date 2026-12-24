@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +69,21 @@ func TestKEMCertificateInspectionAndVerification(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Encapsulation keys must never be converted into CSR signers.
+			app := cli.NewApp()
+			app.Commands = []cli.Command{createCommand()}
+			app.ExitErrHandler = func(*cli.Context, error) {}
+			csrPath := filepath.Join(dir, "forbidden.csr")
+			keyPath := filepath.Join(dir, "forbidden.key")
+			err := app.Run([]string{"certificate", "create", "--csr", "--kty=" + string(profile), "kem.example", csrPath, keyPath})
+			if err == nil || !strings.Contains(err.Error(), "--kty") {
+				t.Fatalf("unexpected KEM CSR result: %v", err)
+			}
+			for _, path := range []string{csrPath, keyPath} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatal("KEM CSR refusal left an output")
+				}
+			}
 			private, err := mlkem.Generate(profile)
 			check(err)
 			defer private.Destroy()
@@ -82,6 +98,16 @@ func TestKEMCertificateInspectionAndVerification(t *testing.T) {
 			check(os.WriteFile(leafFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600))
 			leaf, err := x509.ParseCertificate(der)
 			check(err)
+			chainFile := filepath.Join(t.TempDir(), "chain.pem")
+			bundle := flag.NewFlagSet("bundle", flag.ContinueOnError)
+			check(bundle.Parse([]string{leafFile, caFile, chainFile}))
+			check(bundleAction(cli.NewContext(cli.NewApp(), bundle, nil)))
+			bundled, err := os.ReadFile(chainFile)
+			check(err)
+			want := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})...)
+			if !bytes.Equal(bundled, want) {
+				t.Fatal("KEM bundle changed the certified DER")
+			}
 			for _, format := range []string{"json", "text", "pem"} {
 				set := flag.NewFlagSet("inspect", flag.ContinueOnError)
 				set.String("format", format, "")
@@ -89,8 +115,7 @@ func TestKEMCertificateInspectionAndVerification(t *testing.T) {
 				var out bytes.Buffer
 				check(inspectCertificates(ctx, []*x509.Certificate{leaf, root}, &out))
 				if format == "pem" {
-					first, rest := pem.Decode(out.Bytes())
-					if first == nil || !bytes.Equal(first.Bytes, der) || len(rest) == 0 {
+					if !bytes.Equal(out.Bytes(), want) {
 						t.Fatal("inspection changed DER")
 					}
 				} else if !bytes.Contains(out.Bytes(), []byte(profile)) || !bytes.Contains(out.Bytes(), []byte("id-MLDSA44-Ed25519-SHA512")) {
@@ -109,6 +134,7 @@ func TestKEMCertificateInspectionAndVerification(t *testing.T) {
 				}
 			}
 			verify(true, "--roots", caFile, "--host", "kem.example", "--verify-crl", "--crl-file", crlFile)
+			verify(false, "--roots", caFile, "--expected-eku=clientAuth")
 			verify(false, "--roots", caFile, "--host", "wrong.example")
 			verify(false)
 			verify(false, "--roots", caFile, "--verify-ocsp")

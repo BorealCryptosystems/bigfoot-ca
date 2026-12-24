@@ -92,8 +92,19 @@ direct CSR extension copying, unsupported critical extensions, constrained
 issuer policies and token references are rejected by this offline path.
 A default lifetime is capped by the issuer's expiration. The command
 rejects an explicit validity interval extending beyond the issuer.
-A bundle contains the original leaf followed by its immediate issuer.
-Checking that direct link does not establish trust or revocation status.
+The two bundle inputs contain only PEM certificates. Put the leaf first
+and the immediate issuer first in the second file, followed by any higher
+issuers in order. The command preserves the original DER, checks each
+direct issuer and signature, and refuses repeated certificates, malformed
+blocks, trailing data and output paths that alias an input. The complete
+chain must fit the transport limit of 33 certificates and 256 KiB including
+TLS framing. Keep the output directory under operator control.
+
+Use `certificate inspect --bundle --format pem` to read back every DER
+object. Local PEM input for this operation and for `certificate verify`
+must contain certificates only. Assembly and inspection do not establish
+trust or revocation status. Verify separately against an explicit trust
+anchor and supply the expected leaf usage.
 
 ## Authorize subjects
 

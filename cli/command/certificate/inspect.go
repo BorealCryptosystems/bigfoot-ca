@@ -1,6 +1,7 @@
 package certificate
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -36,6 +37,7 @@ before relying on the output of this command.
 If crt-file contains multiple certificates (i.e., it is a certificate "bundle")
 the first certificate in the bundle will be output. Pass the --bundle option to
 print all certificates in the order in which they appear in the bundle.
+With --bundle a local PEM file must contain only certificates.
 
 ## POSITIONAL ARGUMENTS
 
@@ -234,6 +236,13 @@ func inspectAction(ctx *cli.Context) error {
 			return errors.Wrapf(err, "error reading file %s", crtFile)
 		}
 
+		if bundle && bytes.Contains(b, []byte("-----BEGIN ")) {
+			chain, err := decodeCertificatePEM(b)
+			if err != nil {
+				return errs.FileError(err, crtFile)
+			}
+			return inspectCertificates(ctx, chain, os.Stdout)
+		}
 		var pemError *pemutil.InvalidPEMError
 		crts, err := pemutil.ParseCertificateBundle(b)
 		switch {
