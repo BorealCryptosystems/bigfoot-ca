@@ -700,7 +700,7 @@ func (a *Authority) Revoke(ctx context.Context, revokeOpts *RevokeOptions) error
 	if a.mtcRole {
 		return errs.Forbidden("classical revocation is unavailable in an MTC authority")
 	}
-	if a.scopedLists != nil && provisioner.MethodFromContext(ctx) != provisioner.SSHRevokeMethod {
+	if a.hasScopedLists() && provisioner.MethodFromContext(ctx) != provisioner.SSHRevokeMethod {
 		_, err := a.RevokeScoped(ctx, [16]byte{}, revokeOpts)
 		return err
 	}
@@ -954,7 +954,7 @@ type CertificateRevocationListInfo struct {
 // GetCertificateRevocationList will return the currently generated CRL from the DB, or a not implemented
 // error if the underlying AuthDB does not support CRLs
 func (a *Authority) GetCertificateRevocationList() (*CertificateRevocationListInfo, error) {
-	if a.scopedLists != nil {
+	if a.hasScopedLists() {
 		return nil, errs.BadRequest("an exact CRL location is required")
 	}
 	if !a.config.CRL.IsEnabled() {
@@ -995,8 +995,8 @@ func (a *Authority) GetCertificateRevocationList() (*CertificateRevocationListIn
 // GenerateCertificateRevocationList generates a DER representation of a signed CRL and stores it in the
 // database. Returns nil if CRL generation has been disabled in the config
 func (a *Authority) GenerateCertificateRevocationList() error {
-	if a.scopedLists != nil && !a.mtcRole {
-		return a.scopedLists.Refresh(context.Background(), true)
+	if a.hasScopedLists() && !a.mtcRole {
+		return a.refreshScoped(context.Background(), true)
 	}
 	if a.mtcRole {
 		return errs.Forbidden("classical CRL generation is unavailable in an MTC authority")

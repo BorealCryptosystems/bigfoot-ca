@@ -98,13 +98,27 @@ func openPublisher(t *testing.T, f fixture, historical *ecdsa.PrivateKey) listFi
 	if profile != f.source.Algorithm() || provider != f.source.Reference() {
 		t.Fatal("issuer binding changed")
 	}
+	guard, err := registry.NewGuard([]*registry.Store{s}, 300*time.Second, 64)
+	must(t, err)
+	a := listAuthorization(t, s, path, ref, provider, profile)
+	return listFixture{
+		catalog:       catalog,
+		store:         s,
+		guard:         guard,
+		auth:          a,
+		at:            at,
+		issuer:        issuer,
+		revokedParent: root.list(t, 2, at, 2),
+	}
+}
+
+func listAuthorization(t *testing.T, s *registry.Store, path registry.Path, ref, provider registry.Digest, profile decision.Algorithm) registry.PublicationAuthorization {
+	t.Helper()
 	h, err := s.CRLStatus(ref)
 	must(t, err)
 	num, err := h.NextNumber()
 	must(t, err)
 	head, err := s.CurrentRevision()
-	must(t, err)
-	guard, err := registry.NewGuard([]*registry.Store{s}, 300*time.Second, 64)
 	must(t, err)
 	scope := decision.Scope{
 		Protocol:    decision.Publisher,
@@ -113,7 +127,7 @@ func openPublisher(t *testing.T, f fixture, historical *ecdsa.PrivateKey) listFi
 		Provisioner: "crl",
 		Population:  "all",
 	}
-	a := registry.PublicationAuthorization{
+	return registry.PublicationAuthorization{
 		Reservation: registry.CRLReservation{
 			Scope:     ref,
 			Owner:     path,
@@ -140,15 +154,6 @@ func openPublisher(t *testing.T, f fixture, historical *ecdsa.PrivateKey) listFi
 			Global:     decision.Rights{PublishCRL: decision.Allow},
 			CRLSigning: decision.Permitted,
 		},
-	}
-	return listFixture{
-		catalog:       catalog,
-		store:         s,
-		guard:         guard,
-		auth:          a,
-		at:            at,
-		issuer:        issuer,
-		revokedParent: root.list(t, 2, at, 2),
 	}
 }
 

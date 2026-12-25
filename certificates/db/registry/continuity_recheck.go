@@ -70,6 +70,9 @@ func (s *Store) continuitySource(tx transaction, v continuityReceipt, at time.Ti
 	if err != nil || o.Scope != v.SourceScope || o.Reserved != v.Issuances || o.Fulfilled != o.Reserved {
 		return ErrConflict
 	}
+	if err = requireAbsent(tx, idx("issuer-trial-serial", v.Name[:], []byte(v.TrialSerial))); err != nil {
+		return err
+	}
 	if err = requireAbsent(tx, idx("serial", []byte(v.TrialSerial))); err != nil {
 		return err
 	}
@@ -77,9 +80,9 @@ func (s *Store) continuitySource(tx transaction, v continuityReceipt, at time.Ti
 		return err
 	}
 	h, err := s.crlHead(tx, v.SourceScope)
-	if err != nil || h.Change != v.SourceChange || h.Policy.Owner != v.Source ||
+	if err != nil || h.Policy.Owner != v.Source ||
 		h.Phase != CRLOpen || h.Pending != nil || h.Published.Number == "" || h.Published.Covered != h.Sequence ||
-		h.Published.Number != h.Reserved || v.Policy.Owner != v.Target {
+		(h.Change != v.SourceChange || h.Published.Number != h.Reserved) && !s.continuityCharge(tx, v, h) || v.Policy.Owner != v.Target {
 		return ErrConflict
 	}
 	if _, err = v.Policy.reference(s.config); err != nil {
@@ -89,6 +92,11 @@ func (s *Store) continuitySource(tx transaction, v continuityReceipt, at time.Ti
 	case ContinuousList:
 		old := v.Policy
 		old.Owner = v.Source
+		origin, err := s.scopeOrigin(tx, v.Source.Generation, v.SourceScope)
+		if err != nil {
+			return err
+		}
+		old.Owner.Generation = origin
 		ref, err := old.reference(s.config)
 		if err != nil || ref != v.SourceScope || ref != v.Scope {
 			return ErrConflict

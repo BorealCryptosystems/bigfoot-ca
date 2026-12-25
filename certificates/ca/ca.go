@@ -49,6 +49,7 @@ import (
 )
 
 type options struct {
+	issuerService        *IssuerService
 	initializeLocalStore bool
 
 	initializeKEMStore bool
@@ -387,6 +388,12 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		authority.WithSSHHostPassword(ca.opts.sshHostPassword),
 		authority.WithSSHUserPassword(ca.opts.sshUserPassword),
 		authority.WithIssuerPassword(ca.opts.issuerPassword),
+	}
+	if service := ca.opts.issuerService; service != nil {
+		if !service.matches(cfg) || role.isMTC() || ca.opts.linkedCAToken != "" || ca.opts.x509CAService != nil {
+			return nil, errors.New("issuer service requires matching local X.509 listeners and authority")
+		}
+		opts = append(opts, authority.WithIssuerRuntime(service.runtime))
 	}
 	if ca.opts.linkedCAToken != "" {
 		opts = append(opts, authority.WithLinkedCAToken(ca.opts.linkedCAToken))
@@ -1106,6 +1113,9 @@ func (ca *CA) shutdownServers() error {
 func (ca *CA) Reload() (reloadErr error) {
 	ca.reloadMu.Lock()
 	defer ca.reloadMu.Unlock()
+	if ca.opts != nil && ca.opts.issuerService != nil {
+		return errors.New("use an approved issuer revision for hot changes")
+	}
 	if ca.role.isMTC() {
 		return errors.New("MTC authority reload requires a full CA restart")
 	}

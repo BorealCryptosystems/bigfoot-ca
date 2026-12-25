@@ -169,6 +169,8 @@ type continuityReceipt struct {
 	Inventory    Digest
 	TrialSerial  string
 	TrialLeaf    Digest
+	Sample       Digest
+	Clients      []Digest
 	TrialList    Digest
 	Parent       Digest
 	SourceParent Digest
@@ -274,6 +276,7 @@ func (s *Store) PrepareContinuity(req ContinuityRequest, proof ContinuityProof, 
 		SourceChange: proof.SourceChange, Scope: scope, Mode: req.Mode, Checked: at.UTC(),
 		Policy:    CRLScope{Owner: target, IDP: req.IDP, Aliases: slices.Clone(req.Aliases)},
 		TrialLeaf: sha256.Sum256(proof.TrialLeaf), TrialList: sha256.Sum256(proof.TrialCRL),
+		Clients: slices.Clone(req.Clients),
 	}}
 	if err = p.parentStatus(chain, proof.ParentCRL, req.MaxAgeSeconds); err != nil {
 		return Path{}, err
@@ -307,7 +310,22 @@ func (s *Store) checkDNAuthority(tx transaction, id uuid.UUID) error {
 		return ErrStore
 	}
 	if owner != id {
-		return ErrConflict
+		member, err := s.membership(tx, id)
+		if err == ErrMissing {
+			return ErrConflict
+		}
+		if err != nil || member.Name != name {
+			return ErrStore
+		}
+		mandate, err := read[ContinuityTransfer](tx, s.config.index("continuity-transfer", id[:]))
+		if err != nil || mandate.Target.Generation != id || mandate.Candidate != member.Candidate ||
+			publicHash(mandate) != member.Mandate {
+			return ErrStore
+		}
+		first, err := read[generation](tx, s.config.index("generation", owner[:]))
+		if err != nil || !bytes.Equal(first.Name, g.Name) {
+			return ErrStore
+		}
 	}
 	return nil
 }

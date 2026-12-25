@@ -137,6 +137,10 @@ func (s *Store) checkKey(tx transaction, key identity.PublicKey, expected KeySta
 func (s *Store) guardCA(tx transaction, key identity.PublicKey) error {
 	owner := key.Canonical()
 	for _, part := range guardParts(key) {
+		hash := roleDigest(part)
+		if err := requireAbsent(tx, s.config.index("managed-role", hash[:])); err != nil {
+			return err
+		}
 		g, err := s.guard(tx, part)
 		if err != nil {
 			return err

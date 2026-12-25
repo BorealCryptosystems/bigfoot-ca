@@ -258,6 +258,7 @@ func (s *Store) continuityEvidence(p *continuityPlan, req ContinuityRequest, pro
 	if err != nil {
 		return err
 	}
+	v.Sample = sample
 	if v.Uses != proof.SourceUses {
 		return ErrConflict
 	}

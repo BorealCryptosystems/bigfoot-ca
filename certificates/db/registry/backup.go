@@ -189,7 +189,22 @@ func (s *Store) inventory(ctx context.Context, tx transaction, l RecoveryLimits,
 			}
 			f.Scopes = append(f.Scopes, scope)
 		case bytes.HasPrefix(k, idx("crl-owner")):
-			bindings++
+			fields, err := decode(k, 4)
+			if err != nil || len(fields[3]) != 16 {
+				return ErrStore
+			}
+			id := uuid.UUID(fields[3])
+			ref, err := read[Digest](tx, k)
+			if err != nil {
+				return ErrStore
+			}
+			h, err := s.crlHead(tx, ref)
+			if err != nil || !s.scopeMember(tx, h, id) {
+				return ErrStore
+			}
+			if h.Policy.Owner.Generation == id {
+				bindings++
+			}
 		case bytes.HasPrefix(k, idx("crl-decision")):
 			decisions++
 		case bytes.HasPrefix(k, idx("compromise")):
@@ -319,7 +334,7 @@ func (s *Store) frozenScope(ctx context.Context, tx transaction, ref Digest, l R
 		}
 		d, err := s.crlDecision(tx, link.Issuance)
 		if err != nil || !link.matches(d) || d.Previous != previous || d.Sequence != n || d.Scope != ref ||
-			d.Generation != h.Policy.Owner.Generation {
+			!s.scopeMember(tx, h, d.Generation) {
 			return FrozenScope{}, ErrStore
 		}
 		previous = link.Decision

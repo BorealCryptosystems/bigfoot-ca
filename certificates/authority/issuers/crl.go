@@ -96,7 +96,7 @@ func (c *Catalog) SignCRL(ctx context.Context, guard *registry.Guard, s *registr
 	if err != nil || now.Before(issuer.NotBefore) || now.After(issuer.NotAfter) {
 		return empty, zero, ErrPath
 	}
-	list, err := publicationList(ctx, s, r, thisUpdate.UTC(), nextUpdate.UTC())
+	list, err := publicationList(ctx, s, a, thisUpdate.UTC(), nextUpdate.UTC())
 	if err != nil {
 		return empty, zero, err
 	}
@@ -132,15 +132,36 @@ func (b *bound) signList(issuer *x509.Certificate, list *x509.RevocationList) ([
 	}
 }
 
-func publicationList(ctx context.Context, s *registry.Store, r registry.CRLReservation,
+// A new same-name generation has no ordinary right to the source scope.
+// Only its candidate-bound continuity plan can supply the proposed owner,
+// number and decision prefix before the revision is switched.
+func publicationStatus(s *registry.Store, a registry.PublicationAuthorization) (registry.CRLStatus, error) {
+	r := a.Reservation
+	if a.Candidate != (registry.Digest{}) {
+		p, err := s.LoadProposal(a.Candidate)
+		if err != nil {
+			return registry.CRLStatus{}, err
+		}
+		for _, spec := range p.Spec.Issuers {
+			if spec.Path == r.Owner && spec.ContinuityFrom != uuid.Nil {
+				status, _, err := s.ContinuityPublication(a.Candidate, r.Owner)
+				return status, err
+			}
+		}
+	}
+	return s.CRLStatus(r.Scope)
+}
+
+func publicationList(ctx context.Context, s *registry.Store, a registry.PublicationAuthorization,
 	thisUpdate, nextUpdate time.Time,
 ) (*x509.RevocationList, error) {
-	h, err := s.CRLStatus(r.Scope)
+	r := a.Reservation
+	h, err := publicationStatus(s, a)
 	if err != nil {
 		return nil, err
 	}
 	number, err := h.NextNumber()
-	if err != nil || number != r.Number || h.Pending != nil || h.Phase == registry.CRLSuspended ||
+	if err != nil || h.Scope != r.Scope || number != r.Number || h.Pending != nil || h.Phase == registry.CRLSuspended ||
 		h.Policy.Owner != r.Owner || h.Term != r.Term || h.Sequence != r.Sequence || h.Decisions != r.Decisions {
 		return nil, registry.ErrConflict
 	}

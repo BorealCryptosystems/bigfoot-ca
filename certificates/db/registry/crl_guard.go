@@ -19,6 +19,9 @@ import (
 // decoded from the wire. Provider identifies the actual shared signing
 // handle. The reservation names the exact TBS, prefix, producer and term.
 type PublicationAuthorization struct {
+	// Candidate permits only an isolated, explicitly authorized publication
+	// of a new scope before the proposal can be activated.
+	Candidate   Digest
 	Reservation CRLReservation
 	Provider    Digest
 	Facts       decision.Request
@@ -26,23 +29,26 @@ type PublicationAuthorization struct {
 }
 
 type publicationPlan struct {
-	owner    *Guard
-	store    *Store
-	auth     PublicationAuthorization
-	hash     Digest
-	start    time.Time
-	issuer   IssuerSpec
-	checked  checkedPath
-	versions []Revision
-	scope    CRLScope
+	continuity bool
+	owner      *Guard
+	store      *Store
+	auth       PublicationAuthorization
+	hash       Digest
+	start      time.Time
+	issuer     IssuerSpec
+	checked    checkedPath
+	versions   []Revision
+	scope      CRLScope
 }
 
 // A provider fence is durable across a crash in the signing call. A
 // verified staged result or exclusion of the former producer releases it.
 type publicationFence struct {
-	Scope  Digest
-	Term   uint64
-	Number string
+	Candidate Digest `json:",omitzero"`
+	Owner     Path   `json:",omitzero"`
+	Scope     Digest
+	Term      uint64
+	Number    string
 }
 
 func (s *Store) checkCRLProvider(tx transaction, provider Digest) error {
@@ -52,6 +58,9 @@ func (s *Store) checkCRLProvider(tx transaction, provider Digest) error {
 	}
 	if err != nil || !validCounter(f.Term) || !validSerial(f.Number) {
 		return ErrStore
+	}
+	if present(f.Candidate) {
+		return s.checkContinuityFence(tx, f)
 	}
 	h, err := s.crlHead(tx, f.Scope)
 	if err != nil || h.Term < f.Term || crlLess(h.Reserved, f.Number) {
@@ -104,7 +113,7 @@ func (g *Guard) preparePublication(s *Store, a PublicationAuthorization) (public
 	if !present(p.hash) || !decision.Evaluate(f, a.Policy).Allowed() {
 		return zero, ErrConflict
 	}
-	h, err := s.CRLStatus(r.Scope)
+	h, err := p.publicationStatus()
 	if err != nil {
 		return zero, err
 	}
@@ -220,14 +229,24 @@ func (p *publicationPlan) checkPeer(s *Store, tx transaction, want Revision, res
 		return nil
 	}
 	r := p.auth.Reservation
-	state, err := s.issuerState(tx, r.Owner.Generation, head, active)
-	if err != nil {
-		return err
-	}
-	if state != p.auth.Facts.State || head.Number != r.Revision {
+	if head.Number != r.Revision {
 		return ErrConflict
 	}
-	if present(head.Candidate) {
+	if present(p.auth.Candidate) {
+		active, err = p.checkProposal(tx, head, active)
+		if err != nil {
+			return err
+		}
+	} else {
+		state, err := s.issuerState(tx, r.Owner.Generation, head, active)
+		if err != nil {
+			return err
+		}
+		if state != p.auth.Facts.State {
+			return ErrConflict
+		}
+	}
+	if present(head.Candidate) || present(p.auth.Candidate) {
 		spec := active.issuer(r.Owner.Generation)
 		if spec.Path != r.Owner || spec.CRLScope != r.Scope || spec.KeyRef != p.issuer.KeyRef || spec.Profile != p.issuer.Profile || spec.MaxAgeSeconds != p.issuer.MaxAgeSeconds {
 			return ErrConflict
@@ -244,6 +263,11 @@ func (p *publicationPlan) checkPeer(s *Store, tx transaction, want Revision, res
 	}
 	if err := s.recheckIssuer(tx, p.issuer, p.checked, now); err != nil {
 		return err
+	}
+	if p.continuity {
+		if err := s.checkContinuityProducer(tx, r, p.auth.Candidate, now); err != nil {
+			return err
+		}
 	}
 	if !reserve {
 		hash, err := read[Digest](tx, s.config.index("crl-authorization", r.Scope[:], []byte(r.Number)))
@@ -334,13 +358,25 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 	}
 	r := a.Reservation
 	t, err := p.admit(ctx, true, true, func(tx transaction) error {
-		if err := s.reserveCRL(tx, r); err != nil {
+		fence := publicationFence{Scope: r.Scope, Term: r.Term, Number: r.Number}
+		if p.continuity {
+			fence.Candidate = p.auth.Candidate
+			fence.Owner = r.Owner
+			if err := s.reserveContinuityCRL(tx, r, p.auth.Candidate); err != nil {
+				return err
+			}
+		} else if err := s.reserveCRL(tx, r); err != nil {
 			return err
+		}
+		if present(p.auth.Candidate) && !p.continuity {
+			if err := write(tx, s.config.index("prepublication", r.Scope[:]), p.auth.Candidate); err != nil {
+				return err
+			}
 		}
 		if err := insert(tx, s.config.index("crl-authorization", r.Scope[:], []byte(r.Number)), p.hash); err != nil {
 			return err
 		}
-		return write(tx, s.config.index("crl-provider", a.Provider[:]), publicationFence{Scope: r.Scope, Term: r.Term, Number: r.Number})
+		return write(tx, s.config.index("crl-provider", a.Provider[:]), fence)
 	})
 	if err != nil {
 		return Digest{}, err
@@ -359,6 +395,9 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 		return Digest{}, ErrUncertain
 	}
 	der = bytes.Clone(der)
+	if p.continuity {
+		return p.stageContinuity(ctx, der)
+	}
 	if err = s.verifyCRL(p.scope, r, der, s.now().UTC()); err != nil {
 		return Digest{}, ErrUncertain
 	}

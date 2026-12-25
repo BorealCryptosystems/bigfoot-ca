@@ -27,6 +27,9 @@ func (g *Guard) ReadbackCRL(s *Store, a PublicationAuthorization, rawURL string)
 	if err != nil {
 		return nil, err
 	}
+	if p.continuity {
+		return p.readContinuity(context.Background(), rawURL)
+	}
 	if !slices.Contains(p.scope.urls(), rawURL) {
 		return nil, ErrConflict
 	}
@@ -65,6 +68,9 @@ func (g *Guard) ConfirmCRL(ctx context.Context, s *Store, a PublicationAuthoriza
 	p, err := g.preparePublication(s, a)
 	if err != nil {
 		return err
+	}
+	if p.continuity {
+		return p.confirmContinuity(ctx, observed)
 	}
 	r := a.Reservation
 	der, err := s.stagedCRL(r, p.start, true)
@@ -172,6 +178,9 @@ func (g *Guard) DistributionCRL(s *Store, rawURL string) ([]byte, error) {
 					return err
 				}
 			}
+			if err := s.checkDistributionOwner(tx, owner, scope); err != nil {
+				return err
+			}
 			return s.crlKey(tx, owner)
 		})
 		if err != nil {
@@ -216,9 +225,20 @@ func (s *Store) checkPublicationEvidence(tx transaction, scope Digest, at time.T
 		return err
 	}
 	pub := h.Published
-	if h.Phase != CRLOpen || h.Pending != nil || pub.Number == "" || pub.Number != h.Reserved || pub.Owner != h.Policy.Owner || pub.Covered != h.Sequence {
+	if h.Phase != CRLOpen || h.Pending != nil || pub.Number == "" || pub.Number != h.Reserved && !s.isolatedDebit(tx, h) || pub.Owner.Generation != h.Policy.Owner.Generation || pub.Covered != h.Sequence {
 		return ErrConflict
 	}
+	if pub.Owner != h.Policy.Owner {
+		if err := s.crlKey(tx, h.Policy.Owner); err != nil {
+			return err
+		}
+	}
+	return s.checkConfirmedPublication(tx, h, at)
+}
+
+// The caller checks whether an isolated successor may have consumed a higher number.
+func (s *Store) checkConfirmedPublication(tx transaction, h CRLStatus, at time.Time) error {
+	scope, pub := h.Scope, h.Published
 	n := []byte(pub.Number)
 	proof, err := read[CRLProof](tx, s.config.index("crl-proof", scope[:], n))
 	if err != nil || proof != pub {

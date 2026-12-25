@@ -109,7 +109,7 @@ func (s *Store) recordDecision(tx transaction, r RevocationRequest, v Reservatio
 	if err != nil {
 		return err
 	}
-	if v.Request.Path.Generation != h.Policy.Owner.Generation || !validCounter(h.Sequence+1) {
+	if !s.scopeMember(tx, h, v.Request.Path.Generation) || !validCounter(h.Sequence+1) {
 		return ErrConflict
 	}
 	d := CRLDecision{
@@ -164,7 +164,7 @@ func (s *Store) Revocation(id uuid.UUID) (CRLDecision, error) {
 			return err
 		}
 		h, err := s.crlHead(tx, d.Scope)
-		if err != nil || h.Sequence < d.Sequence || h.Policy.Owner.Generation != d.Generation {
+		if err != nil || h.Sequence < d.Sequence || !s.scopeMember(tx, h, d.Generation) {
 			return ErrStore
 		}
 		link, err := read[crlDecisionLink](tx, s.config.index("crl-sequence", d.Scope[:], number(d.Sequence)))
@@ -202,7 +202,7 @@ func (s *Store) CRLDecisions(ref Digest, through, after uint64, limit int) ([]CR
 				return ErrStore
 			}
 			d, err := s.crlDecision(tx, link.Issuance)
-			if err != nil || !link.matches(d) || d.Sequence != after || d.Scope != ref || d.Generation != h.Policy.Owner.Generation {
+			if err != nil || !link.matches(d) || d.Sequence != after || d.Scope != ref || !s.scopeMember(tx, h, d.Generation) {
 				return ErrStore
 			}
 			entries = append(entries, d)

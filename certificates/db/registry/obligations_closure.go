@@ -102,7 +102,7 @@ func (s *Store) checkClosedScope(tx transaction, o obligations) error {
 	ref := o.Scope
 	idx := s.config.index
 	h, err := s.crlHead(tx, ref)
-	if err != nil || h.Policy.Owner.Generation != o.Generation {
+	if err != nil || !s.scopeMember(tx, h, o.Generation) {
 		return ErrStore
 	}
 	if h.Phase != CRLOpen || h.Pending != nil || h.Reserved != h.Published.Number || h.Published.Covered != h.Sequence {
@@ -121,20 +121,48 @@ func (s *Store) checkClosedScope(tx transaction, o obligations) error {
 	publication := []byte("publication")
 	cursor, err := read[head](tx, idx("head", publication, ref[:]))
 	local := o.Reserved - o.BeforeScope
-	if local == 0 {
-		if err != ErrMissing {
+	// A continuous handover shares the global publication index. The
+	// end of the old generation is the frozen offset of its successor.
+	var offset uint64
+	binding, bindErr := s.membership(tx, o.Generation)
+	if bindErr == nil {
+		if binding.Scope != ref {
 			return ErrStore
 		}
-	} else {
-		if err != nil || cursor.Count != local || len(cursor.Material) != 0 {
+		offset = binding.Offset
+	} else if bindErr != ErrMissing {
+		return bindErr
+	}
+	end := offset + local
+	if end < offset {
+		return ErrStore
+	}
+	if h.Policy.Owner.Generation != o.Generation {
+		next, err := read[uuid.UUID](tx, idx("continuity-successor", o.Generation[:]))
+		if err != nil {
 			return ErrStore
 		}
-		last, err := read[uuid.UUID](tx, idx("entry", publication, ref[:], number(cursor.Count)))
+		successor, err := s.membership(tx, next)
+		if err != nil || successor.Scope != ref || successor.Offset != end {
+			return ErrStore
+		}
+	} else if cursor.Count != end {
+		return ErrStore
+	}
+	if cursor.Count == 0 {
+		if err != ErrMissing || end != 0 {
+			return ErrStore
+		}
+	} else if err != nil || cursor.Count < end || len(cursor.Material) != 0 {
+		return ErrStore
+	}
+	if local != 0 {
+		last, err := read[uuid.UUID](tx, idx("entry", publication, ref[:], number(end)))
 		if err != nil || last != o.LastReservation {
 			return ErrStore
 		}
 	}
-	if requireAbsent(tx, idx("entry", publication, ref[:], number(local+1))) != nil ||
+	if requireAbsent(tx, idx("entry", publication, ref[:], number(cursor.Count+1))) != nil ||
 		requireAbsent(tx, idx("crl-sequence", ref[:], number(h.Sequence+1))) != nil {
 		return ErrStore
 	}
@@ -144,7 +172,7 @@ func (s *Store) checkClosedScope(tx transaction, o obligations) error {
 			return ErrStore
 		}
 		d, err := s.crlDecision(tx, link.Issuance)
-		if err != nil || !link.matches(d) || d.Scope != ref || d.Generation != o.Generation || d.Sequence != h.Sequence {
+		if err != nil || !link.matches(d) || d.Scope != ref || !s.scopeMember(tx, h, d.Generation) || d.Sequence != h.Sequence {
 			return ErrStore
 		}
 	}

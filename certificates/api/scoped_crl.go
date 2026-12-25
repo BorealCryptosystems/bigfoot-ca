@@ -47,9 +47,17 @@ func ScopedCRL(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	raw := scheme + "://" + r.Host + r.URL.Path
-	der, err := a.ScopedLists().Distribution(raw)
+	serveList(w, a.ScopedLists(), raw, r.Header.Get("If-None-Match"))
+}
+
+func serveList(w http.ResponseWriter, x *authority.ScopedLists, raw, validator string) {
+	if x == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	der, err := x.Distribution(raw)
 	if errors.Is(err, registry.ErrMissing) || errors.Is(err, registry.ErrInvalid) {
-		http.NotFound(w, r)
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	if err != nil {
@@ -72,7 +80,7 @@ func ScopedCRL(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Expires", list.NextUpdate.UTC().Format(http.TimeFormat))
 	w.Header().Set("Content-Type", "application/pkix-crl")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.Header.Get("If-None-Match") == tag {
+	if validator == tag {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

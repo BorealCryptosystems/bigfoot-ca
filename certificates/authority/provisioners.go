@@ -231,6 +231,9 @@ func (a *Authority) generateProvisionerConfig(ctx context.Context) (provisioner.
 
 // StoreProvisioner stores a provisioner to the authority.
 func (a *Authority) StoreProvisioner(ctx context.Context, prov *linkedca.Provisioner) error {
+	if a.issuerRuntime != nil {
+		return ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 
@@ -293,6 +296,9 @@ func (a *Authority) StoreProvisioner(ctx context.Context, prov *linkedca.Provisi
 // UpdateProvisioner validates the replacement under the writer lock and
 // publishes it to readers only after the store confirms persistence.
 func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisioner) error {
+	if a.issuerRuntime != nil {
+		return ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 
@@ -365,6 +371,9 @@ func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisio
 
 // RemoveProvisioner removes an provisioner.Interface from the authority.
 func (a *Authority) RemoveProvisioner(ctx context.Context, id string) error {
+	if a.issuerRuntime != nil {
+		return ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 

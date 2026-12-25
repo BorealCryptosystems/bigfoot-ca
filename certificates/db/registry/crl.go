@@ -258,7 +258,13 @@ func (s *Store) crlHead(tx transaction, ref Digest) (CRLStatus, error) {
 		requireAbsent(tx, s.config.index("crl-change", ref[:], number(h.Change+1))) != nil {
 		return zero, ErrStore
 	}
-	derived, err := h.Policy.reference(s.config)
+	origin, err := s.scopeOrigin(tx, h.Policy.Owner.Generation, ref)
+	if err != nil {
+		return zero, ErrStore
+	}
+	original := h.Policy
+	original.Owner.Generation = origin
+	derived, err := original.reference(s.config)
 	if err != nil || h.Scope != ref || derived != ref || !validCounter(h.Term) ||
 		h.Reserved != "" && !validSerial(h.Reserved) || h.Sequence != 0 && !validCounter(h.Sequence) ||
 		(h.Sequence != 0) != present(h.Decisions) || (h.Phase != CRLOpen) != validID(h.Recovery) ||
@@ -323,7 +329,7 @@ func (s *Store) checkPublication(tx transaction, r Request, historical bool) err
 		return ErrConflict
 	}
 	h, err := s.crlHead(tx, ref)
-	if err != nil || h.Policy.Owner.Generation != r.Path.Generation {
+	if err != nil || !s.scopeMember(tx, h, r.Path.Generation) {
 		return ErrStore
 	}
 	if historical {
@@ -420,6 +426,9 @@ func (s *Store) RefreshCRLPath(ref Digest, expected, next Path) error {
 		return ErrInvalid
 	}
 	return s.run(true, func(tx transaction) error {
+		if err := s.unguardedCRL(tx); err != nil {
+			return err
+		}
 		h, err := s.crlHead(tx, ref)
 		if err != nil {
 			return err

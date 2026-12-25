@@ -79,7 +79,7 @@ func (x *ScopedLists) resolve(id uuid.UUID, serial string) (registry.Reservation
 // revoke its own exact leaf. The caller supplies the verified TLS chain.
 func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOptions) (RevocationResult, error) {
 	var out RevocationResult
-	x := a.scopedLists
+	x := a.ScopedLists()
 	if x == nil || a.mtcRole || o == nil || !o.PassiveOnly || o.ReasonCode < 0 || o.ReasonCode > 10 ||
 		o.ReasonCode == 7 || o.ReasonCode == 8 || id == uuid.Nil && o.Serial == "" || o.MTLS == (o.OTT != "") || o.ACME {
 		return out, registry.ErrInvalid
@@ -161,7 +161,7 @@ func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 	if _, ok := x.rules[r.Publication]; !ok {
 		return out, registry.ErrConflict
 	}
-	rev, err := x.store.CurrentRevision()
+	rev, err := x.revision()
 	if err != nil {
 		return out, err
 	}

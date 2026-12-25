@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
@@ -36,31 +35,37 @@ type ReadList func(context.Context, string) ([]byte, error)
 // retains ownership of its guard, catalog and store until all requests stop.
 // Every publication rechecks the revision, actual owner and allowed state.
 type ScopedLists struct {
-	store    *registry.Store
-	guard    *registry.Guard
-	signers  *issuers.Catalog
-	rules    map[registry.Digest]decision.Policy
-	order    []registry.Digest
-	grants   map[revocationKey]RevocationGrant
-	lifetime time.Duration
-	read     ReadList
+	pinned      registry.Revision
+	preparation *publicationSetup
+	store       *registry.Store
+	guard       *registry.Guard
+	signers     *issuers.Catalog
+	rules       map[registry.Digest]decision.Policy
+	order       []registry.Digest
+	grants      map[revocationKey]RevocationGrant
+	lifetime    time.Duration
+	read        ReadList
 }
 
 // NewScopedLists constructs the local multi-issuer service. lifetime is
 // the validity of each list, in whole seconds. No URL is contacted here.
 // Readback is mandatory, including for the original single-issuer URL.
 func NewScopedLists(s *registry.Store, g *registry.Guard, keys *issuers.Catalog, policies []ListPolicy, grants []RevocationGrant, lifetime time.Duration, read ReadList) (*ScopedLists, error) {
-	if s == nil || g == nil || keys == nil || len(policies) == 0 || len(policies) > registry.MaxPlanIssuers ||
-		len(grants) > registry.MaxPlanBindings || lifetime <= 0 || lifetime%time.Second != 0 || read == nil {
+	return newScopedLists(s, g, keys, policies, grants, lifetime, read, nil)
+}
+
+func newScopedLists(s *registry.Store, g *registry.Guard, keys *issuers.Catalog, policies []ListPolicy, grants []RevocationGrant, lifetime time.Duration, read ReadList, setup *publicationSetup) (*ScopedLists, error) {
+	if s == nil || g == nil || keys == nil || len(policies) == 0 && setup == nil || len(policies) > registry.MaxPlanIssuers ||
+		len(grants) > registry.MaxPlanBindings || lifetime <= 0 || lifetime%time.Second != 0 || read == nil && setup == nil {
 		return nil, registry.ErrInvalid
 	}
-	x := &ScopedLists{store: s, guard: g, signers: keys, lifetime: lifetime, read: read,
+	x := &ScopedLists{preparation: setup, store: s, guard: g, signers: keys, lifetime: lifetime, read: read,
 		rules: make(map[registry.Digest]decision.Policy), grants: make(map[revocationKey]RevocationGrant)}
 	for _, rule := range policies {
 		if _, ok := x.rules[rule.Scope]; ok {
 			return nil, registry.ErrConflict
 		}
-		h, err := s.CRLStatus(rule.Scope)
+		h, err := x.status(rule.Scope)
 		if err != nil {
 			return nil, err
 		}
@@ -73,13 +78,8 @@ func NewScopedLists(s *registry.Store, g *registry.Guard, keys *issuers.Catalog,
 			return nil, registry.ErrInvalid
 		}
 		for _, raw := range locations(h.Policy) {
-			u, err := url.Parse(raw)
-			if err != nil || !listRoute(u.Path) {
-				return nil, registry.ErrInvalid
-			}
-			ref, err := s.CRLForURL(raw)
-			if err != nil || ref != rule.Scope {
-				return nil, registry.ErrConflict
+			if err := x.checkLocation(rule.Scope, raw); err != nil {
+				return nil, err
 			}
 		}
 		x.rules[rule.Scope] = copyListPolicy(rule.Policy)
@@ -119,7 +119,7 @@ func copyListPolicy(p decision.Policy) decision.Policy {
 // a fallback. The caller provides authenticated policies before startup.
 func WithScopedLists(lists *ScopedLists) Option {
 	return func(a *Authority) error {
-		if lists == nil || len(lists.rules) == 0 || a.scopedLists != nil || a.mtcRole {
+		if lists == nil || len(lists.rules) == 0 || a.hasScopedLists() || a.mtcRole {
 			return registry.ErrInvalid
 		}
 		a.scopedLists = lists
@@ -129,7 +129,15 @@ func WithScopedLists(lists *ScopedLists) Option {
 
 // ScopedLists reports the selected service. A nil service denotes the
 // original single-issuer configuration and does not serve qualified URLs.
-func (a *Authority) ScopedLists() *ScopedLists { return a.scopedLists }
+func (a *Authority) ScopedLists() *ScopedLists {
+	if a.issuerRuntime != nil {
+		if snap := a.issuerRuntime.snapshot(); snap != nil {
+			return snap.lists
+		}
+		return nil
+	}
+	return a.scopedLists
+}
 
 // Distribution selects by exact, registered absolute location. The bytes
 // may be staged for readback. Their visibility does not prove confirmation.
@@ -150,12 +158,12 @@ func (x *ScopedLists) authorization(ref registry.Digest, h registry.CRLStatus) (
 	if !ok || h.Policy.Owner.Generation != p.Scope.Generation {
 		return a, registry.ErrConflict
 	}
-	rev, err := x.store.CurrentRevision()
+	rev, err := x.revision()
 	if err != nil {
 		return a, err
 	}
 	id := h.Policy.Owner.Generation
-	state, err := x.store.IssuerState(id)
+	state, err := x.publicationState(ref, id, &a)
 	if err != nil {
 		return a, err
 	}
@@ -203,7 +211,7 @@ func (x *ScopedLists) Publish(ctx context.Context, ref registry.Digest) error {
 	// Rechecking after the proposed list expires cannot prove freshness.
 	ctx, cancel := context.WithTimeout(ctx, x.lifetime)
 	defer cancel()
-	h, err := x.store.CRLStatus(ref)
+	h, err := x.status(ref)
 	if err != nil {
 		return err
 	}
@@ -226,8 +234,8 @@ func (x *ScopedLists) Publish(ctx context.Context, ref registry.Digest) error {
 			return err
 		}
 		var der []byte
-		if h.Phase == registry.CRLRepublishing {
-			// During declared recovery only the isolated local owner may
+		if h.Phase == registry.CRLRepublishing || x.preparation != nil {
+			// Before activation or during recovery only the local owner may
 			// observe the new candidate. Ordinary distribution remains shut.
 			der, err = x.guard.ReadbackCRL(x.store, a, raw)
 		} else {
@@ -270,10 +278,21 @@ func (x *ScopedLists) Refresh(ctx context.Context, force bool) error {
 	}
 	var failures []error
 	for _, ref := range x.order {
+		// Prepared issuers have no live publication mandate.
+		if x.pinned.Number != 0 && x.preparation == nil {
+			state, err := x.store.IssuerState(x.rules[ref].Scope.Generation)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			if state == decision.Prepared {
+				continue
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		h, err := x.store.CRLStatus(ref)
+		h, err := x.status(ref)
 		if err == nil && !force && h.Pending == nil && h.Phase == registry.CRLOpen &&
 			h.Sequence == h.Published.Covered {
 			evidence := x.store.CheckPublicationEvidence(ref)

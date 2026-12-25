@@ -132,7 +132,7 @@ func (s *Store) historicalList(h CRLStatus, bound FrozenScope, der []byte, at ti
 		}
 		if published.Fingerprint != fp || !published.ThisUpdate.Equal(list.ThisUpdate) ||
 			!published.NextUpdate.Equal(list.NextUpdate) || published.Covered != r.Sequence ||
-			published.Owner.Generation != h.Policy.Owner.Generation {
+			published.Owner.Generation != h.Policy.Owner.Generation && !s.historicalMember(h, published.Owner.Generation) {
 			return ErrConflict
 		}
 		r.Owner = published.Owner
@@ -216,4 +216,13 @@ func (s *Store) verifyHistory(ctx context.Context, p RestoreProof) error {
 		return ErrConflict
 	}
 	return nil
+}
+
+func (s *Store) historicalMember(h CRLStatus, id uuid.UUID) bool {
+	return s.run(false, func(tx transaction) error {
+		if !s.scopeMember(tx, h, id) {
+			return ErrConflict
+		}
+		return nil
+	}) == nil
 }

@@ -461,8 +461,14 @@ func (s *Store) revisionScope(tx transaction, v IssuerSpec) error {
 	if err != nil {
 		return err
 	}
-	if head.Policy.Owner.Generation != v.Path.Generation || head.Phase != CRLOpen {
+	if !s.scopeMember(tx, head, v.Path.Generation) || head.Phase != CRLOpen {
 		return ErrConflict
+	}
+	if head.Policy.Owner.Generation != v.Path.Generation {
+		if v.State != decision.RevocationOnly {
+			return ErrConflict
+		}
+		return nil
 	}
 	if head.Policy.Owner != v.Path && head.Pending != nil {
 		return ErrConflict

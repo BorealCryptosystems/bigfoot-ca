@@ -4,9 +4,11 @@
 package issuers
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -45,6 +47,7 @@ type bound struct {
 	path     registry.Path
 	keys     []identity.PublicKey
 	key      signingKey
+	keyRef   registry.Digest
 	provider registry.Digest
 	profile  decision.Algorithm
 }
@@ -52,7 +55,9 @@ type bound struct {
 // Open rechecks the archived path and the local parent observation, then
 // binds the signing key to the exact issuing certificate. A stale mandatory
 // observation prepares only a revocation-capable candidate. Opening neither
-// activates the generation nor authorizes signing.
+// activates the generation nor authorizes signing. Shared PKCS#11 devices
+// require the site's guard before opening so an existing operation cannot
+// overlap possession checks on the same provider.
 func Open(store *registry.Store, path registry.Path, source Source, at time.Time) (*Handle, error) {
 	if store == nil || at.IsZero() {
 		return nil, ErrPath
@@ -67,6 +72,7 @@ func Open(store *registry.Store, path registry.Path, source Source, at time.Time
 	b := &bound{
 		store:    store,
 		path:     path,
+		keyRef:   chain.KeyRef,
 		provider: chain.KeyRef,
 		profile:  source.Algorithm(),
 	}
@@ -101,7 +107,18 @@ func Open(store *registry.Store, path registry.Path, source Source, at time.Time
 	if _, err = rand.Read(challenge[:]); err != nil {
 		return nil, ErrProof
 	}
-	b.key, err = source.bind(issuer.RawSubjectPublicKeyInfo, challenge[:], path.Version)
+	bind := func() error {
+		key, err := source.bind(issuer.RawSubjectPublicKeyInfo, challenge[:], path.Version)
+		if err == nil {
+			b.key = key
+		}
+		return err
+	}
+	if source.mode == token {
+		err = store.WithProvider(context.Background(), b.provider, bind)
+	} else {
+		err = bind()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +176,24 @@ func separate(a identity.PublicKey, others []identity.PublicKey) bool {
 // Catalog is a prepared set for one registry. Each generation has an
 // independent lifecycle. Copying the catalog does not copy ownership.
 type Catalog struct {
-	entries map[uuid.UUID]*entry
+	entries    map[uuid.UUID]*entry
+	membership *membership
+}
+
+// This lock protects the lifetime of a candidate during an activation.
+// Never hold a signer mutex while waiting for a provider claim.
+type membership struct {
+	sync.RWMutex
+	store  *registry.Store
+	roles  []identity.PublicKey
+	closed bool
+}
+
+// SharesOwner reports whether two catalogs share handle lifetimes. A copy
+// by value is still the same owner, including after closure. Two zero-value
+// catalogs have no owner and cannot be activated.
+func (c *Catalog) SharesOwner(other *Catalog) bool {
+	return c != nil && other != nil && c.membership != nil && c.membership == other.membership
 }
 
 type entry struct {
@@ -173,7 +207,24 @@ type entry struct {
 // including reserved and retired roles. A nil inventory is unknown. An
 // explicitly empty inventory is permitted for a standalone offline setup.
 func NewCatalog(handles []*Handle, otherRoles []identity.PublicKey, limit int) (*Catalog, error) {
-	c := &Catalog{entries: make(map[uuid.UUID]*entry)}
+	return newCatalog(nil, handles, otherRoles, limit)
+}
+
+// NewRetiredCatalog checks and retains the public role inventory when the
+// candidate withdraws its final signer. A zero-value Catalog cannot prove
+// that these checks took place.
+func NewRetiredCatalog(store *registry.Store, otherRoles []identity.PublicKey) (*Catalog, error) {
+	if store == nil {
+		return nil, ErrConflict
+	}
+	return newCatalog(store, nil, otherRoles, registry.MaxPlanBindings)
+}
+
+func newCatalog(store *registry.Store, handles []*Handle, otherRoles []identity.PublicKey, limit int) (*Catalog, error) {
+	c := &Catalog{
+		entries:    make(map[uuid.UUID]*entry),
+		membership: &membership{},
+	}
 	reject := func(reason error) (*Catalog, error) {
 		for _, h := range handles {
 			if h.Close() != nil {
@@ -182,7 +233,7 @@ func NewCatalog(handles []*Handle, otherRoles []identity.PublicKey, limit int) (
 		}
 		return nil, errors.Join(reason, c.Close())
 	}
-	if len(handles) == 0 || otherRoles == nil || limit < len(handles) || len(otherRoles) > limit-len(handles) {
+	if store == nil && len(handles) == 0 || otherRoles == nil || limit < len(handles) || len(otherRoles) > limit-len(handles) {
 		return reject(ErrConflict)
 	}
 	for i, key := range otherRoles {
@@ -190,7 +241,6 @@ func NewCatalog(handles []*Handle, otherRoles []identity.PublicKey, limit int) (
 			return reject(ErrConflict)
 		}
 	}
-	var store *registry.Store
 	for _, h := range handles {
 		b := h.take()
 		if b == nil {
@@ -211,6 +261,8 @@ func NewCatalog(handles []*Handle, otherRoles []identity.PublicKey, limit int) (
 			return reject(ErrConflict)
 		}
 	}
+	c.membership.store = store
+	c.membership.roles = slices.Clone(otherRoles)
 	return c, nil
 }
 
@@ -275,6 +327,8 @@ func (c *Catalog) Retire(id uuid.UUID) error {
 	if e == nil {
 		return ErrClosed
 	}
+	c.membership.Lock()
+	defer c.membership.Unlock()
 	return e.close()
 }
 
@@ -284,6 +338,9 @@ func (c *Catalog) Close() error {
 	if c == nil || c.entries == nil {
 		return nil
 	}
+	c.membership.Lock()
+	defer c.membership.Unlock()
+	c.membership.closed = true
 	var result error
 	for _, e := range c.entries {
 		if e.close() != nil {

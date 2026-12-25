@@ -83,19 +83,7 @@ func (p *IssuerPlan) Prepare(store *registry.Store, sources map[registry.Digest]
 		handles = append(handles, h)
 	}
 	if len(handles) == 0 {
-		// A final withdrawal leaves only the archived paths. Preserve the role
-		// checks even though there will be no signer to transfer.
-		for i, role := range otherRoles {
-			if store.CheckNonCAKey(role) != nil {
-				return nil, issuers.ErrConflict
-			}
-			for _, prior := range otherRoles[:i] {
-				if shares, err := role.SharesMaterial(prior); err != nil || shares {
-					return nil, issuers.ErrConflict
-				}
-			}
-		}
-		return &issuers.Catalog{}, nil
+		return issuers.NewRetiredCatalog(store, otherRoles)
 	}
 	return issuers.NewCatalog(handles, otherRoles, registry.MaxPlanIssuers+registry.MaxPlanBindings)
 }

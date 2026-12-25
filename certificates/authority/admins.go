@@ -33,6 +33,9 @@ func (a *Authority) GetAdmins(cursor string, limit int) ([]*linkedca.Admin, stri
 
 // StoreAdmin stores an *linkedca.Admin to the authority.
 func (a *Authority) StoreAdmin(ctx context.Context, adm *linkedca.Admin, prov provisioner.Interface) error {
+	if a.issuerRuntime != nil {
+		return ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 
@@ -59,6 +62,9 @@ func (a *Authority) StoreAdmin(ctx context.Context, adm *linkedca.Admin, prov pr
 
 // UpdateAdmin stores an *linkedca.Admin to the authority.
 func (a *Authority) UpdateAdmin(ctx context.Context, id string, nu *linkedca.Admin) (*linkedca.Admin, error) {
+	if a.issuerRuntime != nil {
+		return nil, ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 	return a.admins.UpdateWithPersistence(id, nu, func(adm *linkedca.Admin) error {
@@ -74,6 +80,9 @@ func (a *Authority) UpdateAdmin(ctx context.Context, id string, nu *linkedca.Adm
 
 // RemoveAdmin removes an *linkedca.Admin from the authority.
 func (a *Authority) RemoveAdmin(ctx context.Context, id string) error {
+	if a.issuerRuntime != nil {
+		return ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 

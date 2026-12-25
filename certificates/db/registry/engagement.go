@@ -97,6 +97,9 @@ func (s *Store) effect(tx transaction, v Reservation) (effectRecord, error) {
 }
 
 func (s *Store) saveEffect(tx transaction, e effectRecord) error {
+	if err := s.transitionOutstanding(tx, e); err != nil {
+		return err
+	}
 	idx := s.config.index
 	e.Version++
 	if !validCounter(e.Version) {

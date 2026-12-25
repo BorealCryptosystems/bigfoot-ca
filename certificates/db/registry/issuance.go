@@ -225,6 +225,11 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 		}
 	}
 	dn := sha256.Sum256(gen.Name)
+	// The activated successor also signed its isolated rehearsal leaf.
+	// That serial cannot later identify a different certificate.
+	if err := requireAbsent(tx, idx("issuer-trial-serial", dn[:], []byte(r.Serial))); err != nil {
+		return err
+	}
 	if err := insert(tx, idx("issuer-serial", dn[:], []byte(r.Serial)), v.ID); err != nil {
 		return err
 	}

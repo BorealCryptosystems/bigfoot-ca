@@ -57,6 +57,9 @@ func (a *Authority) refreshSQLAdminAfterWriteError(ctx context.Context) {
 }
 
 func (a *Authority) CreateAuthorityPolicy(ctx context.Context, adm *linkedca.Admin, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if a.issuerRuntime != nil {
+		return nil, ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 
@@ -84,6 +87,9 @@ func (a *Authority) CreateAuthorityPolicy(ctx context.Context, adm *linkedca.Adm
 }
 
 func (a *Authority) UpdateAuthorityPolicy(ctx context.Context, adm *linkedca.Admin, p *linkedca.Policy) (*linkedca.Policy, error) {
+	if a.issuerRuntime != nil {
+		return nil, ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 
@@ -111,6 +117,9 @@ func (a *Authority) UpdateAuthorityPolicy(ctx context.Context, adm *linkedca.Adm
 }
 
 func (a *Authority) RemoveAuthorityPolicy(ctx context.Context) error {
+	if a.issuerRuntime != nil {
+		return ErrRevisionRequired
+	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
 
