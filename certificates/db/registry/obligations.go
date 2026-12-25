@@ -26,6 +26,7 @@ type obligations struct {
 	Reserved           uint64
 	LastReservation    uuid.UUID
 	Fulfilled          uint64
+	Rejected           uint64 `json:",omitempty"`
 	LastExpiry         time.Time
 	Longest            uuid.UUID
 	LongestPublication Digest
@@ -33,12 +34,12 @@ type obligations struct {
 }
 
 func (o obligations) valid() bool {
-	if !validID(o.Generation) || !validCounter(o.Change) || o.Fulfilled > o.Reserved ||
+	if !validID(o.Generation) || !validCounter(o.Change) || o.Fulfilled > o.Reserved || o.Rejected > o.Reserved-o.Fulfilled ||
 		o.Reserved >= o.Change || o.Fulfilled >= o.Change ||
 		o.BeforeScope > o.Reserved || !present(o.Scope) && o.BeforeScope != 0 {
 		return false
 	}
-	changes := uint64(1) + o.Reserved + o.Fulfilled
+	changes := uint64(1) + o.Reserved + o.Fulfilled + o.Rejected
 	if present(o.Scope) {
 		changes++
 	}

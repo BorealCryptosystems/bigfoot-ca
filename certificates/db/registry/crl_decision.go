@@ -31,13 +31,15 @@ type RevocationRequest struct {
 // independently of publication. Confirmed coverage means Sequence is at most
 // Published.Covered in the same scope, not that the list is still fresh.
 type CRLDecision struct {
-	Request     RevocationRequest
-	Scope       Digest
-	Generation  uuid.UUID
-	Serial      string
-	Fingerprint Digest
-	Sequence    uint64
-	Previous    Digest
+	Request    RevocationRequest
+	Scope      Digest
+	Generation uuid.UUID
+	Serial     string
+	// Conservatory decisions cover an uncertain serial, not a proven DER.
+	Conservatory bool `json:",omitempty"`
+	Fingerprint  Digest
+	Sequence     uint64
+	Previous     Digest
 }
 
 type crlDecisionLink struct {
@@ -74,45 +76,55 @@ func (s *Store) RecordRevocation(r RevocationRequest) error {
 		r.Epoch != s.config.Epoch || r.Revision != s.config.Revision {
 		return ErrInvalid
 	}
-	return s.run(true, func(tx transaction) error {
-		v, err := s.reservation(tx, r.Issuance)
-		if err != nil {
-			return err
-		}
-		receipt, err := s.result(tx, r.Issuance)
-		if err != nil {
-			return err
-		}
-		h, err := s.crlHead(tx, v.Request.Publication)
-		if err != nil {
-			return err
-		}
-		if v.Request.Path.Generation != h.Policy.Owner.Generation || !validCounter(h.Sequence+1) {
-			return ErrConflict
-		}
-		d := CRLDecision{
-			Request: r, Scope: h.Scope, Generation: v.Request.Path.Generation,
-			Serial: v.Request.Serial, Fingerprint: receipt.Fingerprint, Sequence: h.Sequence + 1, Previous: h.Decisions,
-		}
-		if err := insert(tx, s.config.index("crl-decision", r.Issuance[:]), d); err != nil {
-			return err
-		}
-		h.Sequence = d.Sequence
-		h.Decisions, err = d.digest()
-		if err != nil {
-			return err
-		}
-		link := crlDecisionLink{Issuance: r.Issuance, Decision: h.Decisions}
-		if err := insert(tx, s.config.index("crl-sequence", h.Scope[:], number(d.Sequence)), link); err != nil {
-			return err
-		}
-		if r.Reason == 1 {
-			if err := s.blockRevocation(tx, r.Issuance, r.At, r.Actor, r.Proof, r.Component); err != nil {
-				return err
-			}
-		}
-		return s.updateCRL(tx, h)
+	return s.withRevocation(r, func() error {
+		return s.run(true, func(tx transaction) error { return s.recordRevocation(tx, r) })
 	})
+}
+
+// recordRevocation also accepts authenticated historical decisions from
+// the exclusive import path. It does not perform admission on its own.
+func (s *Store) recordRevocation(tx transaction, r RevocationRequest) error {
+	v, err := s.reservation(tx, r.Issuance)
+	if err != nil {
+		return err
+	}
+	receipt, err := s.result(tx, r.Issuance)
+	if err != nil {
+		return err
+	}
+	return s.recordDecision(tx, r, v, receipt.Fingerprint, false)
+}
+
+func (s *Store) recordDecision(tx transaction, r RevocationRequest, v Reservation, fingerprint Digest, conservatory bool) error {
+	h, err := s.crlHead(tx, v.Request.Publication)
+	if err != nil {
+		return err
+	}
+	if v.Request.Path.Generation != h.Policy.Owner.Generation || !validCounter(h.Sequence+1) {
+		return ErrConflict
+	}
+	d := CRLDecision{
+		Request: r, Scope: h.Scope, Generation: v.Request.Path.Generation,
+		Serial: v.Request.Serial, Fingerprint: fingerprint, Conservatory: conservatory, Sequence: h.Sequence + 1, Previous: h.Decisions,
+	}
+	if err := insert(tx, s.config.index("crl-decision", r.Issuance[:]), d); err != nil {
+		return err
+	}
+	h.Sequence = d.Sequence
+	h.Decisions, err = d.digest()
+	if err != nil {
+		return err
+	}
+	link := crlDecisionLink{Issuance: r.Issuance, Decision: h.Decisions}
+	if err := insert(tx, s.config.index("crl-sequence", h.Scope[:], number(d.Sequence)), link); err != nil {
+		return err
+	}
+	if r.Reason == 1 {
+		if err := s.blockRevocation(tx, r.Issuance, r.At, r.Actor, r.Proof, r.Component); err != nil {
+			return err
+		}
+	}
+	return s.updateCRL(tx, h)
 }
 
 func (s *Store) crlDecision(tx transaction, id uuid.UUID) (CRLDecision, error) {
@@ -121,7 +133,8 @@ func (s *Store) crlDecision(tx transaction, id uuid.UUID) (CRLDecision, error) {
 		return CRLDecision{}, err
 	}
 	if d.Request.Issuance != id || !d.Request.valid() || d.Request.Authority != s.config.Site.Authority ||
-		!present(d.Scope) || !validID(d.Generation) || !validSerial(d.Serial) || !present(d.Fingerprint) ||
+		!present(d.Scope) || !validID(d.Generation) || !validSerial(d.Serial) || present(d.Fingerprint) == d.Conservatory ||
+		d.Conservatory && d.Request.Reason != 6 ||
 		!validCounter(d.Sequence) || (d.Sequence > 1) != present(d.Previous) {
 		return CRLDecision{}, ErrStore
 	}

@@ -1,0 +1,355 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package registry
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/google/uuid"
+)
+
+// Guard coordinates a fixed, locally owned set of registries. It is
+// installed offline before serving. Reopening any member requires reopening
+// the entire set. No transaction is held while waiting on a resource.
+type Guard struct {
+	mu          sync.Mutex
+	stores      []*Store
+	domains     []uuid.UUID
+	wait        time.Duration
+	capacity    int
+	changed     chan struct{}
+	queue       []*ticket
+	running     map[*ticket]bool
+	closed      bool
+	maintenance bool
+	frozen      map[resource]bool
+}
+
+type resource struct {
+	Rank byte
+	Key  Digest
+}
+
+type access struct {
+	Resource  resource
+	Exclusive bool
+}
+
+type resources map[resource]bool
+
+func (r resources) add(rank byte, exclusive bool, tag string, parts ...[]byte) {
+	k := resource{Rank: rank, Key: sha256.Sum256(encode(append([][]byte{[]byte(tag)}, parts...)...))}
+	r[k] = exclusive || r[k]
+}
+func (r resources) key(part identity.PublicKey, exclusive bool) {
+	hash := sha256.Sum256(part.GuardMaterial())
+	r.add(2, exclusive, "material", hash[:])
+}
+func (r resources) ordered() []access {
+	out := make([]access, 0, len(r))
+	for k, x := range r {
+		out = append(out, access{Resource: k, Exclusive: x})
+	}
+	slices.SortFunc(out, func(a, b access) int { return compareResource(a.Resource, b.Resource) })
+	return out
+}
+func compareResource(a, b resource) int {
+	if a.Rank != b.Rank {
+		return int(a.Rank) - int(b.Rank)
+	}
+	return bytes.Compare(a.Key[:], b.Key[:])
+}
+func conflicts(a, b []access) bool {
+	for len(a) > 0 && len(b) > 0 {
+		switch n := compareResource(a[0].Resource, b[0].Resource); {
+		case n < 0:
+			a = a[1:]
+		case n > 0:
+			b = b[1:]
+		default:
+			if a[0].Exclusive || b[0].Exclusive {
+				return true
+			}
+			a = a[1:]
+			b = b[1:]
+		}
+	}
+	return false
+}
+
+// NewGuard pins the exact participant set in each store. A failed partial
+// installation never enables signing. Repeat with the same set offline.
+// wait bounds acquisition, not signature duration. capacity bounds admitted
+// work and queued requests. Security declarations take priority.
+func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error) {
+	if len(stores) == 0 || len(stores) > MaxPlanIssuers || wait <= 0 || capacity < 1 || capacity > MaxPlanBindings {
+		return nil, ErrInvalid
+	}
+	g := &Guard{
+		stores:   slices.Clone(stores),
+		wait:     wait,
+		capacity: capacity,
+		changed:  make(chan struct{}),
+		running:  make(map[*ticket]bool),
+		frozen:   make(map[resource]bool),
+	}
+	for _, s := range stores {
+		if s == nil || s.importing || !s.config.valid() || s.effects.Load() != nil {
+			return nil, ErrInvalid
+		}
+	}
+	slices.SortFunc(g.stores, func(a, b *Store) int { return bytes.Compare(a.config.Site.Domain[:], b.config.Site.Domain[:]) })
+	for _, s := range g.stores {
+		if slices.Contains(g.domains, s.config.Site.Domain) {
+			return nil, ErrConflict
+		}
+		g.domains = append(g.domains, s.config.Site.Domain)
+	}
+	for _, s := range g.stores {
+		err := s.run(false, func(tx transaction) error {
+			err := g.checkDomains(s, tx)
+			if err == ErrMissing {
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range g.stores {
+		err := s.run(true, func(tx transaction) error {
+			if err := g.checkDomains(s, tx); err != ErrMissing {
+				return err
+			}
+			return insert(tx, s.config.index("effect-domains"), g.domains)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range g.stores {
+		if !s.effects.CompareAndSwap(nil, g) {
+			for _, other := range g.stores {
+				other.effects.CompareAndSwap(g, nil)
+			}
+			return nil, ErrBusy
+		}
+	}
+	return g, nil
+}
+
+func (g *Guard) checkDomains(s *Store, tx transaction) error {
+	ids, err := read[[]uuid.UUID](tx, s.config.index("effect-domains"))
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(ids, g.domains) {
+		return ErrConflict
+	}
+	return nil
+}
+
+type ticket struct {
+	claims   []access
+	priority bool
+}
+
+func (g *Guard) signal() {
+	close(g.changed)
+	g.changed = make(chan struct{})
+}
+
+func (g *Guard) available(t *ticket) bool {
+	for running := range g.running {
+		if conflicts(t.claims, running.claims) {
+			return false
+		}
+	}
+	for _, q := range g.queue {
+		if q == t {
+			break
+		}
+		if conflicts(t.claims, q.claims) {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *Guard) blocked(claims []access) bool {
+	for _, a := range claims {
+		if g.frozen[a.Resource] {
+			return true
+		}
+	}
+	return false
+}
+
+// Atomic admission of a sorted, coalesced footprint precludes promotion
+// and partial holds. A queued block overtakes readers, never a prior block.
+func (g *Guard) acquire(ctx context.Context, claims []access, priority bool) (*ticket, error) {
+	if ctx == nil || len(claims) == 0 {
+		return nil, ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, g.wait)
+	defer cancel()
+	t := &ticket{claims: claims, priority: priority}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return nil, ErrClosed
+	}
+	if g.maintenance {
+		return nil, ErrBusy
+	}
+	if !priority && len(g.queue)+len(g.running) >= g.capacity {
+		return nil, ErrBusy
+	}
+	if priority {
+		if len(g.queue)+len(g.running) >= 2*g.capacity {
+			g.freeze(claims)
+			return nil, ErrBusy
+		}
+		pos := 0
+		for pos < len(g.queue) && g.queue[pos].priority {
+			pos++
+		}
+		g.queue = slices.Insert(g.queue, pos, t)
+	} else {
+		g.queue = append(g.queue, t)
+	}
+	g.signal()
+	defer func() {
+		i := slices.Index(g.queue, t)
+		g.queue = slices.Delete(g.queue, i, i+1)
+		g.signal()
+	}()
+	for {
+		if g.closed {
+			return nil, ErrClosed
+		}
+		if err := ctx.Err(); err != nil {
+			if priority {
+				g.freeze(claims)
+			}
+			return nil, err
+		}
+		if !priority && g.blocked(claims) {
+			return nil, ErrConflict
+		}
+		if g.available(t) {
+			g.running[t] = true
+			return t, nil
+		}
+		changed := g.changed
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		}
+		g.mu.Lock()
+	}
+}
+
+func (g *Guard) freeze(claims []access) {
+	for _, a := range claims {
+		if !a.Exclusive {
+			continue
+		}
+		if len(g.frozen) >= g.capacity {
+			// Exhaustion requires offline examination rather than dropping fences.
+			g.closed = true
+			break
+		}
+		g.frozen[a.Resource] = true
+	}
+	g.signal()
+}
+
+func (g *Guard) release(t *ticket) {
+	g.mu.Lock()
+	delete(g.running, t)
+	g.signal()
+	g.mu.Unlock()
+}
+
+// Retain only the provider handle during the potentially slow call. The
+// durable journal, not this transient ticket, protects against a replay.
+func (g *Guard) signing(t *ticket) {
+	g.mu.Lock()
+	t.claims = slices.DeleteFunc(t.claims, func(a access) bool { return a.Resource.Rank != 5 })
+	g.signal()
+	g.mu.Unlock()
+}
+
+func (s *Store) withBlock(key identity.PublicKey, component Digest, write func() error) error {
+	g := s.effects.Load()
+	if g == nil {
+		return write()
+	}
+	parts, err := compromisedParts(key, component)
+	if err != nil {
+		return err
+	}
+	claims := make(resources)
+	for _, part := range parts {
+		claims.key(part, true)
+	}
+	return g.priority(claims, write)
+}
+
+func (s *Store) withRevocation(r RevocationRequest, write func() error) error {
+	g := s.effects.Load()
+	if g == nil {
+		return write()
+	}
+	claims := make(resources)
+	claims.add(3, true, "issuance", s.config.Site.Domain[:], r.Issuance[:])
+	if r.Reason == 1 {
+		err := s.run(false, func(tx transaction) error {
+			v, err := s.reservation(tx, r.Issuance)
+			if err != nil {
+				return err
+			}
+			key, err := identity.ParseSPKI(v.Request.SPKI)
+			if err != nil {
+				return ErrStore
+			}
+			parts, err := compromisedParts(key, r.Component)
+			if err != nil {
+				return err
+			}
+			for _, part := range parts {
+				claims.key(part, true)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return g.priority(claims, write)
+}
+
+func (g *Guard) priority(claims resources, write func() error) error {
+	t, err := g.acquire(context.Background(), claims.ordered(), true)
+	if err != nil {
+		return err
+	}
+	defer g.release(t)
+	err = write()
+	if err == ErrUncertain || err == ErrStore {
+		g.mu.Lock()
+		g.freeze(t.claims)
+		g.mu.Unlock()
+	}
+	return err
+}

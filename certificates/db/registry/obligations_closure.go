@@ -38,17 +38,17 @@ func (s *Store) checkClosure(tx transaction, id uuid.UUID, scope Digest, at time
 		return err
 	}
 	// NotAfter is inclusive, even for a certificate already revoked.
-	if scope != o.Scope || o.Reserved != o.Fulfilled || o.Fulfilled != 0 && !at.After(o.LastExpiry) {
+	if scope != o.Scope || o.Reserved != o.Fulfilled+o.Rejected || o.Fulfilled != 0 && !at.After(o.LastExpiry) {
 		return ErrConflict
 	}
 	if o.Fulfilled != 0 {
 		if err := s.checkClosedLeaf(tx, o, o.Longest); err != nil {
 			return err
 		}
-		if o.LastReservation != o.Longest {
-			if err := s.checkClosedLeaf(tx, o, o.LastReservation); err != nil {
-				return err
-			}
+	}
+	if o.Reserved != 0 && o.LastReservation != o.Longest {
+		if err := s.checkClosedLeaf(tx, o, o.LastReservation); err != nil {
+			return err
 		}
 	}
 	if !present(scope) {
@@ -68,6 +68,13 @@ func (s *Store) checkClosedLeaf(tx transaction, o obligations, id uuid.UUID) err
 		return ErrStore
 	}
 	r, err := s.result(tx, id)
+	if err == ErrMissing && o.Rejected != 0 && id != o.Longest {
+		record, err := s.effect(tx, v)
+		if err != nil || record.State != EffectRejected {
+			return ErrStore
+		}
+		return nil
+	}
 	if err != nil {
 		return ErrStore
 	}

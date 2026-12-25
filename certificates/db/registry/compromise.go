@@ -159,8 +159,10 @@ func (s *Store) declare(spki []byte, d CompromiseDeclaration, source CompromiseS
 	if err != nil || s.importing {
 		return ErrInvalid
 	}
-	return s.run(true, func(tx transaction) error {
-		return s.blockKey(tx, key, d, source)
+	return s.withBlock(key, d.Component, func() error {
+		return s.run(true, func(tx transaction) error {
+			return s.blockKey(tx, key, d, source)
+		})
 	})
 }
 
@@ -201,7 +203,7 @@ func (s *Store) blockKey(tx transaction, key identity.PublicKey, d CompromiseDec
 	d.At = d.At.UTC()
 	ref := CompromiseRef{Source: source, ID: d.ID}
 	if !ref.valid() || !d.valid() || d.Authority != s.config.Site.Authority ||
-		d.Epoch != s.config.Epoch || d.Revision != s.config.Revision || d.Key != key.Digest() || s.importing {
+		d.Epoch != s.config.Epoch || d.Revision != s.config.Revision || d.Key != key.Digest() || s.importing && source != RevocationCompromise {
 		return ErrInvalid
 	}
 	// Check the whole object and its role before narrowing the decision.

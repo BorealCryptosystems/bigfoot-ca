@@ -5,6 +5,7 @@ package registry
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,6 +49,18 @@ func TestCRLHistoricalSerial(t *testing.T) {
 		if err = importer.RecordRevocation(rev); err != ErrInvalid {
 			t.Fatal("live mutation during conversion", err)
 		}
+		if err := importer.ImportRevocationOnly(a.path, digest("other key")); err != ErrConflict {
+			t.Fatal("unrelated restriction accepted", err)
+		}
+		must(t, importer.ImportRevocationOnly(a.path, sha256.Sum256(a.cert.RawSubjectPublicKeyInfo)))
+		if err := importer.ImportEvidence(InventoryArchive, inventory, []byte("[]")); err != ErrInvalid {
+			t.Fatal("non-object evidence accepted", err)
+		}
+		payload := []byte(`{"records":2}`)
+		must(t, importer.ImportEvidence(InventoryArchive, inventory, payload))
+		if err := importer.ImportEvidence(InventoryArchive, inventory, payload); err == nil {
+			t.Fatal("duplicate evidence accepted")
+		}
 		must(t, importer.SealConversion(inventory))
 		must(t, importer.Close())
 		s := f.open(t)
@@ -70,6 +83,16 @@ func TestCRLHistoricalSerial(t *testing.T) {
 				Term: h.Term, Attempt: h.Recovery, Final: final, Evidence: inventory,
 				Exclusion: digest("old owner stopped"),
 			}))
+		}
+		got, err := s.ImportedEvidence(InventoryArchive, inventory)
+		must(t, err)
+		if !bytes.Equal(got, payload) || s.ImportEvidence(InventoryArchive, inventory, payload) != ErrInvalid {
+			t.Fatal("invalid live archive state")
+		}
+		blocked, _ := plan(t, a, 58, "restricted generation")
+		blocked.Publication = first
+		if _, err := s.Reserve(blocked); err != ErrConflict {
+			t.Fatal("retired issuer admitted", err)
 		}
 		must(t, s.RecordRevocation(rev))
 		crlPublish(t, s, a, first)

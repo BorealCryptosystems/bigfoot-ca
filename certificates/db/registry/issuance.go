@@ -134,6 +134,9 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 		return err
 	}
 	if !v.Historical {
+		if err := s.checkImportedRole(tx, r.Path.Generation); err != nil {
+			return err
+		}
 		head, current, err := s.active(tx)
 		if err != nil {
 			return err
@@ -440,6 +443,11 @@ func (s *Store) Complete(id uuid.UUID, der []byte, at time.Time) error {
 		return err
 	}
 	return s.run(true, func(tx transaction) error {
+		// A guarded site may only persist signed results through its
+		// winning commitment or offline evidence reconciliation.
+		if requireAbsent(tx, s.config.index("effect-domains")) != nil {
+			return ErrConflict
+		}
 		current, err := s.reservation(tx, id)
 		if err != nil || !reflect.DeepEqual(current, v) {
 			return ErrStore

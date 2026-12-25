@@ -404,6 +404,11 @@ func (s *Store) checkRevision(tx transaction, p Proposal, ref Digest, checked ma
 	}
 	for _, v := range p.Spec.Issuers {
 		id := v.Path.Generation
+		if v.State != decision.RevocationOnly && v.State != decision.Retired {
+			if err := s.checkImportedRole(tx, id); err != nil {
+				return err
+			}
+		}
 		if err = s.recheckIssuer(tx, v, checked[id], at); err != nil {
 			return err
 		}

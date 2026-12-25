@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -50,6 +51,7 @@ type Store struct {
 	// The registry owns the clock. Set at open and never replaced by a
 	// request, configuration field or provider.
 	now       func() time.Time
+	effects   atomic.Pointer[Guard]
 	mu        sync.RWMutex
 	writer    sync.Mutex
 	db        backend
@@ -60,6 +62,16 @@ type Store struct {
 
 // Close waits for current storage transactions. A closed store cannot be reused.
 func (s *Store) Close() error {
+	if g := s.effects.Load(); g != nil {
+		g.mu.Lock()
+		if len(g.running) > 0 || g.maintenance {
+			g.mu.Unlock()
+			return ErrBusy
+		}
+		g.closed = true
+		g.signal()
+		g.mu.Unlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.owner == nil {
