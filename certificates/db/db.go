@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	stderrors "errors"
@@ -11,17 +12,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/cast"
 	"github.com/pkg/errors"
-	"golang.org/x/crypto/ssh"
-
 	"github.com/smallstep/nosql"
 	badgerV1 "github.com/smallstep/nosql/badger/v1"
 	badgerV2 "github.com/smallstep/nosql/badger/v2"
 	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
-
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/cast"
+	"golang.org/x/crypto/ssh"
 )
 
 var (
@@ -130,6 +129,8 @@ type DB struct {
 	slhProofHandlesEnabled   atomic.Bool
 	slhProofHandleMu         sync.Mutex
 	slhProofCertificateMu    sync.Mutex
+	sqlSource                [sha256.Size]byte
+	sqlDatabase              string
 	slhProofPostgreSQL       slhProofSQLIndex
 	slhProofMySQL            slhProofSQLIndex
 }
@@ -269,6 +270,11 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 		DB:                      db,
 		isUp:                    true,
 		sqlSchemaValidationOnly: sqlStore,
+	}
+	if sqlStore {
+		// Bind the legacy proof activation arguments without retaining a second DSN.
+		opened.sqlSource = sha256.Sum256([]byte(c.DataSource))
+		opened.sqlDatabase = c.Database
 	}
 	if prepareTables {
 		if err := opened.PrepareAuthorityTables(); err != nil {

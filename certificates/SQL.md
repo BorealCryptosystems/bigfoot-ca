@@ -374,28 +374,30 @@ the maintenance target independently before any invocation. The tool
 suppresses raw SQL errors on its public output because drivers can include
 secrets. No PostgreSQL or MySQL execution is qualified by this code.
 
-## SLH proof-v1 on MySQL
+## SLH proof-v1 on PostgreSQL and MySQL
 
-When the SLH proof protocol is enabled, MySQL uses a dedicated, bounded SQL
-pool for one-time `jti` reservations, certificate-path lookup and
-administrative handle creation/consumption. The issuer leaf and each issuer
-path are stored under separate SHA-256 based binary keys in the authority
-transaction. A lookup limits each value before transfer and bounds the total
-bytes and number of rows examined. A one-time operation with an uncertain
-COMMIT is accepted only if an invocation-specific marker is read back exactly;
-otherwise it fails closed. No bearer or full JWS is stored in these tables.
+All PostgreSQL and MySQL access goes through the included `nosql` adapters.
+SLH proof-v1 shares the authority pool for one-time `jti` reservations,
+certificate paths and administrative handles. Size `db.maxOpenConns` for
+the combined workload. A proof operation observes the pool wait and
+`db.sqlOperationTimeout`. A shorter request or proof deadline applies to
+the initial operation. MySQL can perform a separate bounded read after an
+uncertain write. The original data source and database override must match
+when calling the Go activation methods. Closing a proof view leaves the
+authority pool open until authority shutdown.
 
-Run `bigfoot-sql-init` offline for an authority that enables this protocol.
-It widens the proof leaf, path and handle tables to `MEDIUMBLOB` when MySQL's
-ordinary `BLOB` cannot hold the 1 MiB record bound. Startup checks table
-shape, value capacity, strict SQL mode, packet limits and that the separate
-proof pool selects the same server and schema as the authority pool. Startup
-does not modify the schema. The active source path is not a claim of MySQL
-qualification.
-SQL pool identity checks do not pin all future connections to one server if a
-load balancer may switch targets. Configure a stable endpoint and qualify
-concurrent reservations, path writes, deadlocks and interrupted COMMITs on a
-real MySQL service before admission.
+The leaf, issuer paths and issuance metadata commit together. Reads limit
+each value before transfer and enforce the aggregate byte budget and path
+count. PostgreSQL refuses uncertain writes. MySQL accepts an uncertain
+write only after matching the operation's exact marker. No bearer or full
+JWS is retained in these tables.
+
+Run `bigfoot-sql-init` offline for a new authority. The service validates
+the PostgreSQL path index or the MySQL table capacity, strict mode and
+packet limits. It never migrates the schema at startup. MySQL needs
+`MEDIUMBLOB` for 1 MiB proof records. Use a stable database endpoint.
+Sharing one pool cannot keep a load balancer from routing new sessions
+to a different database.
 
 ## MTC SQL CRL storage
 

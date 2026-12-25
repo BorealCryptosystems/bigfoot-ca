@@ -6,9 +6,7 @@ package db
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/sqltest"
 )
 
 func TestBigfootSQLOperationTimeoutConfiguration(t *testing.T) {
@@ -84,35 +83,7 @@ func TestBigfootSQLOperationTimeoutOnLockedRow(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			driver := "pgx"
-			identifier := `"` + string(table) + `"`
-			statement := fmt.Sprintf("UPDATE %s SET nvalue = $1 WHERE nkey = $2", identifier)
-			if backend.name == "mysql" {
-				driver = "mysql"
-				identifier = "`" + string(table) + "`"
-				statement = fmt.Sprintf("UPDATE %s SET nvalue = ? WHERE nkey = ?", identifier)
-			}
-			direct, err := sql.Open(driver, backend.dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := direct.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			locker, err := direct.Begin()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := locker.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-					t.Error(err)
-				}
-			})
-			if _, err := locker.Exec(statement, []byte("held"), key); err != nil {
-				t.Fatal(err)
-			}
+			release := sqltest.LockRow(t, backend.name, backend.dsn, table, key)
 
 			const contenders = 8
 			start := make(chan struct{})
@@ -140,7 +111,7 @@ func TestBigfootSQLOperationTimeoutOnLockedRow(t *testing.T) {
 			if elapsed > 3*time.Second {
 				t.Fatalf("blocked write took %v despite %v timeout", elapsed, operationTimeout)
 			}
-			if err := locker.Rollback(); err != nil {
+			if err := release(); err != nil {
 				t.Fatal(err)
 			}
 			stored, err := store.Get(table, key)
@@ -184,33 +155,7 @@ func TestBigfootSQLOperationTimeoutInTransaction(t *testing.T) {
 						t.Fatal(err)
 					}
 
-					driver := "pgx"
-					statement := fmt.Sprintf("UPDATE %q SET nvalue = $1 WHERE nkey = $2", table)
-					if backend.name == "mysql" {
-						driver = "mysql"
-						statement = fmt.Sprintf("UPDATE `%s` SET nvalue = ? WHERE nkey = ?", table)
-					}
-					direct, err := sql.Open(driver, backend.dsn)
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() {
-						if err := direct.Close(); err != nil {
-							t.Error(err)
-						}
-					})
-					locker, err := direct.Begin()
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() {
-						if err := locker.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-							t.Error(err)
-						}
-					})
-					if _, err := locker.Exec(statement, []byte("held"), key); err != nil {
-						t.Fatal(err)
-					}
+					release := sqltest.LockRow(t, backend.name, backend.dsn, table, key)
 
 					attempt := func() error {
 						if operation == "cmp-and-swap" {
@@ -232,7 +177,7 @@ func TestBigfootSQLOperationTimeoutInTransaction(t *testing.T) {
 					if elapsed > 3*time.Second {
 						t.Fatalf("locked transaction took %v despite %v timeout", elapsed, operationTimeout)
 					}
-					if err := locker.Rollback(); err != nil {
+					if err := release(); err != nil {
 						t.Fatal(err)
 					}
 					stored, err := store.Get(table, key)

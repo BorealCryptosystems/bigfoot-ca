@@ -9,6 +9,7 @@ same source candidate when running the real CA integration suites.
 | --- | --- | --- |
 | ML-DSA CA integration | `BIGFOOT_TEST_MLDSA_PROFILE` | `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87` |
 | SLH-DSA PostgreSQL integration | `BIGFOOT_TEST_SLH_POSTGRES_DSN` | DSN of an isolated test database |
+| SQL proof adapter and HTTP integration | `BIGFOOT_DISPOSABLE_PROOF_SQL=1` | Disposable TLS databases only. Run `TestSQLProofAdapter` in `certificates/db` first with both `BIGFOOT_SQL_TEST_POSTGRES_DSN` and `BIGFOOT_SQL_TEST_MYSQL_DSN` and the test CA in `BIGFOOT_SQL_TEST_MYSQL_TLS_CA_FILE`. The HTTP tests in `certificates/api` use these prepared stores. Set `BIGFOOT_TEST_SLH_POSTGRES_DSN` to the same PostgreSQL target. Fixture preparation creates tables and indexes and can widen MySQL columns. |
 | ML-KEM ACVP | `BIGFOOT_TEST_MLKEM_ACVP_DIR` | Directory containing the ACVP corpus |
 | Composite interop | `BIGFOOT_TEST_COMPOSITE_INTEROP_DIR` | Interop export directory |
 | Composite interop | `BIGFOOT_TEST_COMPOSITE_BC_FIXTURE_DIR` | Bouncy Castle fixture directory |
