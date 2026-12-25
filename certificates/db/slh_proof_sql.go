@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -36,8 +37,16 @@ func (db *DB) matchesProofSource(source, name string) bool {
 }
 
 func (store *sqlProofStore) available() bool {
-	return store != nil && store.records != nil && !store.closed.Load() &&
-		(store.format == postgresProofFormat || store.format == mysqlProofFormat)
+	if store == nil || store.closed.Load() {
+		return false
+	}
+	driver, ok := store.records.(nosql.DB)
+	if !ok {
+		return false
+	}
+	backend := sqlBackend(driver)
+	return store.format == postgresProofFormat && backend == nosql.PostgreSQLDriver ||
+		store.format == mysqlProofFormat && backend == nosql.MySQLDriver
 }
 
 func (store *sqlProofStore) Close() error {

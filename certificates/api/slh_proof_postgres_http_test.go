@@ -120,7 +120,14 @@ func testSLHProofHTTPAuthorities(t *testing.T, engine, dataSource string) {
 		// The service runs in schema validation mode. Provision the three admin
 		// tables on the disposable fixture before constructing either authority.
 		func() {
-			setup, err := nosql.New(engine, dataSource)
+			owner := dataSource
+			if engine == "postgresql" {
+				owner = os.Getenv("BIGFOOT_SQL_TEST_POSTGRES_DSN")
+				if owner == "" || owner == dataSource {
+					t.Fatal("separate PostgreSQL preparation role required")
+				}
+			}
+			setup, err := nosql.New(engine, owner)
 			if err != nil {
 				t.Fatal("opening isolated admin fixture failed")
 			}
@@ -133,6 +140,9 @@ func testSLHProofHTTPAuthorities(t *testing.T, engine, dataSource string) {
 				if err := setup.CreateTable(table); err != nil {
 					t.Fatalf("preparing admin schema %s: %T", table, err)
 				}
+			}
+			if engine == "postgresql" {
+				sqltest.PreparePostgreSQLProofFixture(t, owner, dataSource)
 			}
 		}()
 	}

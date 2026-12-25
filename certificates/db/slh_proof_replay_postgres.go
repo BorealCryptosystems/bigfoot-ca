@@ -23,7 +23,8 @@ func NewPostgreSQLSLHProofReplayStore(database *DB, driver, dataSource,
 		return nil, errors.New("SLH proof PostgreSQL backend is not qualified")
 	}
 	pool, ok := database.DB.(*postgresql.DB)
-	if !ok || !database.matchesProofSource(dataSource, databaseName) {
+	if !ok || pool == nil || !database.SQLSchemaValidationOnly() || !pool.ProofSchemaReadOnly() ||
+		!database.matchesProofSource(dataSource, databaseName) {
 		return nil, errors.New("SLH proof PostgreSQL configuration differs from the authority")
 	}
 	if err := database.CreateTable(slhProofReplayTable); err != nil {

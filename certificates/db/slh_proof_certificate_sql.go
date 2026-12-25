@@ -76,6 +76,9 @@ func (store *sqlProofStore) getCertificate(ctx context.Context,
 
 	leafDER, err := store.records.ReadProofLeaf(ctx, thumbprint, min(maxRecordBytes, maxSLHProofStoredValueBytes))
 	if err != nil {
+		if store.format == mysqlProofFormat {
+			return nil, errors.New("SLH proof MySQL leaf is unavailable")
+		}
 		return nil, err
 	}
 	if sha256.Sum256(leafDER) != thumbprint {

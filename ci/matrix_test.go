@@ -308,3 +308,15 @@ func TestSuiteFailureKeepsOnlyLocationAndElapsed(t *testing.T) {
 		t.Fatal("failure evidence lost its location or exposed test output")
 	}
 }
+
+func TestSQLImports(t *testing.T) {
+	const adapter = "bigfoot-dep github.com/smallstep/nosql/postgresql github.com/jackc/pgx/v5\n"
+	if err := checkSQLImports(adapter + "bigfoot-dep github.com/jackc/pgx/v5 github.com/jackc/puddle/v2\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", adapter + "bigfoot-dep x github.com/go-sql-driver/mysql", adapter + "bigfoot-dep github.com/smallstep/nosql/mysql github.com/smallstep/nosql/sqltest", adapter + "bigfoot-dep github.com/smallstep/nosql/sqltest testing"} {
+		if checkSQLImports(bad) == nil {
+			t.Fatal("accepted missing or unsafe dependency graph")
+		}
+	}
+}

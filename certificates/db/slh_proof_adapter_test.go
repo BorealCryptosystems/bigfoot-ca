@@ -16,6 +16,7 @@ import (
 
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/sqltest"
 )
 
 // The fixture must be a disposable pair of databases. DDL runs on the
@@ -26,6 +27,7 @@ func TestSQLProofAdapter(t *testing.T) {
 	}
 	for _, backend := range sqlCASBackends(t) {
 		t.Run(backend.name, func(t *testing.T) {
+			source := backend.dsn
 			prepare, err := nosql.New(backend.name, backend.dsn)
 			if err != nil {
 				t.Fatal("opening disposable database failed")
@@ -46,15 +48,27 @@ func TestSQLProofAdapter(t *testing.T) {
 					if err := owner.EnsureMySQLSLHProofCapacity(true); err != nil {
 						t.Fatal(err)
 					}
-				} else if err := prepare.(interface{ PrepareProofPathIndex() error }).PrepareProofPathIndex(); err != nil {
-					t.Fatal(err)
+				} else {
+					source = os.Getenv("BIGFOOT_SQL_TEST_POSTGRES_RUNTIME_DSN")
+					if source == "" {
+						t.Fatal("missing restricted PostgreSQL proof fixture")
+					}
+					sqltest.PreparePostgreSQLProofFixture(t, backend.dsn, source)
+					candidate := &DB{
+						DB:                      prepare,
+						sqlSchemaValidationOnly: true,
+						sqlSource:               sha256.Sum256([]byte(backend.dsn)),
+					}
+					if _, err := candidate.EnablePostgreSQLSLHProofCertificateIndex(backend.dsn, ""); err == nil {
+						t.Fatal("runtime activation allowed a schema-writing adapter")
+					}
 				}
 			}()
 			open := func() (*DB, SLHProofReplayStore) {
 				t.Helper()
 				value, err := New(&Config{
 					Type:         backend.name,
-					DataSource:   backend.dsn,
+					DataSource:   source,
 					MaxOpenConns: 1,
 				})
 				if err != nil {
@@ -70,13 +84,13 @@ func TestSQLProofAdapter(t *testing.T) {
 				if backend.name == "mysql" {
 					enable = store.EnableMySQLSLHProofCertificateIndex
 				}
-				if _, err := enable(backend.dsn, "different"); err == nil {
+				if _, err := enable(source, "different"); err == nil {
 					t.Fatal("accepted a different authority database")
 				}
-				if _, err := enable(backend.dsn+"-changed", ""); err == nil {
+				if _, err := enable(source+"-changed", ""); err == nil {
 					t.Fatal("accepted a different data source")
 				}
-				replay, err := enable(backend.dsn, "")
+				replay, err := enable(source, "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -139,6 +153,12 @@ func TestSQLProofAdapter(t *testing.T) {
 			for _, issuer := range []string{"issuer A", "issuer B"} {
 				if err := a.StorePresentedLocalSLHProofCertificate("test", leaf, [][]byte{[]byte(issuer)}, 1024, 4096, 2); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if backend.name == "mysql" {
+				_, err := b.GetSLHProofCertificate(sha256.Sum256([]byte(id+"-absent")), 4096)
+				if err == nil || err.Error() != "SLH proof MySQL leaf is unavailable" || database.IsErrNotFound(err) {
+					t.Fatal("missing MySQL leaf disclosed its absence")
 				}
 			}
 			key := sha256.Sum256(leaf)

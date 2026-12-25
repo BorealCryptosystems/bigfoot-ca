@@ -27,7 +27,7 @@ func (db *DB) EnableMySQLSLHProofCertificateIndex(dataSource,
 		return nil, errors.New("SLH proof certificate index is already enabled")
 	}
 	driver, ok := db.DB.(*mysql.DB)
-	if !ok {
+	if !ok || driver == nil || !db.SQLSchemaValidationOnly() {
 		return nil, errors.New("SLH proof MySQL driver does not match")
 	}
 	if !db.matchesProofSource(dataSource, databaseName) {

@@ -41,7 +41,7 @@ func (db *DB) EnablePostgreSQLSLHProofCertificateIndex(dataSource,
 		}
 	}
 	driver, ok := db.DB.(*postgresql.DB)
-	if !ok || driver.PrepareProofPathIndex() != nil {
+	if !ok || driver == nil || driver.ValidateProofPathIndex() != nil {
 		_ = store.Close()
 		return nil, errors.New("SLH proof PostgreSQL certificate path index is unavailable")
 	}

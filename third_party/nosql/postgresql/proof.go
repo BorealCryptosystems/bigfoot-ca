@@ -18,9 +18,6 @@ INSERT INTO slh_proof_replay_v1 (nkey, nvalue)
 VALUES ($1, $2)
 ON CONFLICT (nkey) DO NOTHING
 RETURNING 1`
-const createSLHProofPostgreSQLPathIndex = `
-CREATE INDEX IF NOT EXISTS slh_proof_certificate_path_thumb_v1_idx
-ON slh_proof_certificate_path_v1 ((substring(nkey from 1 for 32)))`
 const selectSLHProofPostgreSQLPaths = `
 SELECT nkey,
        CASE WHEN octet_length(nvalue) <= $2 THEN nvalue ELSE NULL END
@@ -44,14 +41,19 @@ UPDATE slh_proof_handle_v1 SET nvalue = $3
 WHERE nkey = $1 AND nvalue = $2
 RETURNING 1`
 
-// PrepareProofPathIndex only validates the index on a runtime connection.
-func (db *DB) PrepareProofPathIndex() error {
+// ProofSchemaReadOnly reports whether this adapter can serve runtime proofs.
+func (db *DB) ProofSchemaReadOnly() bool {
+	return db != nil && db.db != nil && db.schemaValidationOnly
+}
+
+// ValidateProofPathIndex never creates an index. Only offline initialization
+// is allowed to prepare this schema.
+func (db *DB) ValidateProofPathIndex() error {
+	if !db.ProofSchemaReadOnly() {
+		return errors.New("PostgreSQL proof service requires schema validation only")
+	}
 	ctx, cancel := db.operationContext()
 	defer cancel()
-	if !db.schemaValidationOnly {
-		_, err := db.db.ExecContext(ctx, createSLHProofPostgreSQLPathIndex)
-		return err
-	}
 	var exists bool
 	err := db.db.QueryRowContext(ctx, `SELECT EXISTS (
     SELECT 1 FROM pg_indexes WHERE schemaname = current_schema()

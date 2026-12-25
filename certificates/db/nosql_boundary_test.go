@@ -11,10 +11,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+var sqlProgram = regexp.MustCompile(`(?i)(?:^|[\\/ ;|&])(?:psql|mysql|mysqladmin|mysqldump|pg_dump)(?:\.exe)?(?:$|[ ;|&])`)
 
 // Inspect every source variant, including tests and disabled build tags.
 // A driver import can register itself even when its name is blank.
@@ -24,12 +27,24 @@ func checkSQLBoundary(name string, src []byte) error {
 		return err
 	}
 	aliases := map[string]bool{}
+	commands := map[string]bool{}
 	for _, spec := range file.Imports {
 		path, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
 			return err
 		}
+		if path == "os/exec" {
+			name := "exec"
+			if spec.Name != nil {
+				name = spec.Name.Name
+			}
+			if name == "." {
+				return fmt.Errorf("uninspectable command import")
+			}
+			commands[name] = true
+		}
 		for _, root := range []string{
+			"github.com/jackc/pgproto3", "github.com/jackc/pgtype", "github.com/jackc/puddle",
 			"github.com/go-sql-driver/mysql", "github.com/jackc/pgx", "github.com/jackc/pgconn",
 			"github.com/lib/pq", "github.com/jmoiron/sqlx", "github.com/go-pg/pg",
 			"gorm.io", "database/sql/driver"} {
@@ -51,7 +66,7 @@ func checkSQLBoundary(name string, src []byte) error {
 			aliases[alias] = true
 		}
 	}
-	if len(aliases) == 0 {
+	if len(aliases) == 0 && len(commands) == 0 {
 		return nil
 	}
 	// NSS stores browser keys and certificates in local SQLite files.
@@ -61,6 +76,29 @@ func checkSQLBoundary(name string, src []byte) error {
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch v := node.(type) {
 		case *ast.CallExpr:
+			if sel, ok := v.Fun.(*ast.SelectorExpr); ok {
+				id, named := sel.X.(*ast.Ident)
+				if named && commands[id.Name] && (sel.Sel.Name == "Command" || sel.Sel.Name == "CommandContext") {
+					index := 0
+					if sel.Sel.Name == "CommandContext" {
+						index++
+					}
+					for i := index; i < len(v.Args); i++ {
+						arg, ok := v.Args[i].(*ast.BasicLit)
+						if !ok || arg.Kind != token.STRING {
+							continue
+						}
+						value, _ := strconv.Unquote(arg.Value)
+						if sqlProgram.MatchString(value) {
+							err = fmt.Errorf("direct SQL command outside nosql")
+							return false
+						}
+						if i == index && value != "sh" && value != "bash" && value != "cmd" && value != "powershell" && value != "/bin/sh" && value != "/bin/bash" {
+							break
+						}
+					}
+				}
+			}
 			if nss && len(v.Args) == 2 {
 				sel, ok := v.Fun.(*ast.SelectorExpr)
 				lit, isString := v.Args[0].(*ast.BasicLit)
@@ -100,14 +138,8 @@ func TestNoSQLBoundary(t *testing.T) {
 		}
 		name := filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel != "." && !strings.Contains(name, "/") {
-				switch name {
-				case "certificates", "cli", "cli-utils", "third_party", "crypto", "ci":
-				default:
-					return filepath.SkipDir
-				}
-			}
-			if rel != "." && (strings.HasPrefix(d.Name(), ".") || name == "third_party/nosql") {
+			switch name {
+			case ".git", ".codex-cache", "third_party/nosql":
 				return filepath.SkipDir
 			}
 			return nil
@@ -134,6 +166,11 @@ func TestNoSQLBoundary(t *testing.T) {
 func TestNoSQLBoundaryRejectsDirectAccess(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"app.go", `import _ "github.com/go-sql-driver/mysql"`},
+		{"newroot/app.go", `import _ "github.com/jackc/pgproto3/v2"`},
+		{"newroot/app_test.go", `import osproc "os/exec"
+ var cmd = osproc.Command("/usr/bin/psql")`},
+		{"app.go", `import "os/exec"
+ var cmd = exec.CommandContext(ctx, "sh", "-c", "mysql --version")`},
 		{"app.go", `import x "github.com/jackc/pgx/v5/stdlib"`},
 		{"app.go", `import "github.com/smallstep/nosql/sqltest"`},
 		{"app_test.go", `import . "database/sql"`},

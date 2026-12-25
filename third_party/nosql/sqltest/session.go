@@ -119,3 +119,27 @@ func LockRow(t *testing.T, engine, dsn string, table, key []byte) func() error {
 	}
 	return tx.Rollback
 }
+
+// PreparePostgreSQLProofFixture separates the table owner and the runtime
+// role on the disposable proof database. It never grants schema creation.
+func PreparePostgreSQLProofFixture(t *testing.T, owner, service string) {
+	t.Helper()
+	db := openFixture(t, "postgresql", owner)
+	runtimeDB := openFixture(t, "postgresql", service)
+	const check = `SELECT current_user = 'proof_runtime' AND current_database() = 'proofs'
+ AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
+ AND NOT has_database_privilege(current_user, current_database(), 'CREATE')`
+	var restricted bool
+	if err := runtimeDB.QueryRowContext(t.Context(), check).Scan(&restricted); err != nil || !restricted {
+		t.Fatal("PostgreSQL proof runtime requires an unprivileged role")
+	}
+	for _, statement := range []string{
+		`CREATE INDEX IF NOT EXISTS slh_proof_certificate_path_thumb_v1_idx
+ ON slh_proof_certificate_path_v1 ((substring(nkey from 1 for 32)))`,
+		`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO proof_runtime`,
+	} {
+		if _, err := db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal("cannot prepare disposable PostgreSQL proof fixture")
+		}
+	}
+}

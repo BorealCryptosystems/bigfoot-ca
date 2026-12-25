@@ -4,6 +4,7 @@
 package db
 
 import (
+	"crypto/sha256"
 	"testing"
 
 	"github.com/smallstep/nosql"
@@ -14,7 +15,22 @@ import (
 
 func TestSQLDriverBoundary(t *testing.T) {
 	for _, store := range []nosql.DB{nil, (*mysql.DB)(nil), (*postgresql.DB)(nil), &database.NotSupportedDB{}} {
-		owner := &DB{DB: store}
+		const source = "unused"
+		owner := &DB{DB: store, sqlSchemaValidationOnly: true, sqlSource: sha256.Sum256([]byte(source))}
+		if _, err := owner.EnableMySQLSLHProofCertificateIndex(source, ""); err == nil {
+			t.Fatal("invalid MySQL proof adapter")
+		}
+		if _, err := owner.EnablePostgreSQLSLHProofCertificateIndex(source, ""); err == nil {
+			t.Fatal("invalid PostgreSQL proof adapter")
+		}
+		if records, ok := store.(database.ProofRecords); ok {
+			for _, format := range []proofFormat{postgresProofFormat, mysqlProofFormat} {
+				view := &sqlProofStore{records: records, format: format}
+				if view.available() {
+					t.Fatal("typed nil proof store is available")
+				}
+			}
+		}
 		if sqlBackend(store) != "" || owner.CanCheckClientRevocation() || owner.qualifiedCRLOwnership() ||
 			owner.EnsureClassicSQLValueCapacity([]byte("test"), 64, false) == nil ||
 			owner.VerifyACMESQLTransportCapacity(64) == nil {
