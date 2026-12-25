@@ -15,10 +15,12 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -113,6 +115,17 @@ func metadata[T any](dir, file string) (T, error) {
 
 // Publish without replacing another attempt. The temporary inode contains
 // only public references and is flushed before the atomic hard link.
+// Preserve the uncertain outcome without returning a provider message,
+// path, or serialized record. The phase is a constant owned by this package.
+// Operators must reconcile the existing intent before taking further action.
+func uncertainSite(phase string, cause error) error {
+	var code syscall.Errno
+	if errors.As(cause, &code) {
+		return fmt.Errorf("%w: %s (system code %d)", ErrUncertain, phase, code)
+	}
+	return fmt.Errorf("%w: %s", ErrUncertain, phase)
+}
+
 func publish(dir, name string, value any) error {
 	b, err := json.Marshal(value)
 	if err != nil || len(b) > maxRecord {
@@ -128,14 +141,17 @@ func publish(dir, name string, value any) error {
 		err = f.Sync()
 	}
 	if e := f.Close(); e != nil || err != nil {
-		if os.Remove(temp) != nil {
-			return ErrUncertain
+		if cleanup := os.Remove(temp); cleanup != nil {
+			return uncertainSite("marker rollback", cleanup)
 		}
 		return ErrStore
 	}
 	err = os.Link(temp, filepath.Join(dir, name))
-	if os.Remove(temp) != nil || syncDirectory(dir) != nil {
-		return ErrUncertain
+	if cleanup := os.Remove(temp); cleanup != nil {
+		return uncertainSite("marker cleanup", cleanup)
+	}
+	if syncErr := syncDirectory(dir); syncErr != nil {
+		return uncertainSite("marker directory sync", syncErr)
 	}
 	if errors.Is(err, os.ErrExist) {
 		return ErrConflict
@@ -164,8 +180,8 @@ func beginSite(dir string, engine Engine, plan, configuration, source Digest, au
 		if !errors.Is(err, os.ErrExist) || !privateDir(dir) {
 			return empty, ErrConflict
 		}
-	} else if syncDirectory(filepath.Dir(dir)) != nil {
-		return empty, ErrUncertain
+	} else if syncErr := syncDirectory(filepath.Dir(dir)); syncErr != nil {
+		return empty, uncertainSite("site parent sync", syncErr)
 	}
 	f, err := os.Open(dir)
 	if err != nil {
@@ -418,11 +434,21 @@ func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, err
 			}
 			return insert(tx, encode([]byte("site")), c)
 		})
-		if closeErr := db.close(); err != nil || closeErr != nil || syncDirectory(stage) != nil {
-			return empty, ErrUncertain
+		closeErr := db.close()
+		if err != nil {
+			return empty, uncertainSite("initial transaction", err)
 		}
-		if os.Rename(stage, path) != nil || syncDirectory(dir) != nil {
-			return empty, ErrUncertain
+		if closeErr != nil {
+			return empty, uncertainSite("initial database close", closeErr)
+		}
+		if syncErr := syncDirectory(stage); syncErr != nil {
+			return empty, uncertainSite("staging sync", syncErr)
+		}
+		if err = installSite(stage, path); err != nil {
+			return empty, err
+		}
+		if syncErr := syncDirectory(dir); syncErr != nil {
+			return empty, uncertainSite("site sync", syncErr)
 		}
 	}
 	if err = probe(path, c); err != nil {
@@ -437,6 +463,13 @@ func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, err
 		return empty, err
 	}
 	return c, nil
+}
+
+func installSite(stage, path string) error {
+	if err := os.Rename(stage, path); err != nil {
+		return uncertainSite("staging rename", err)
+	}
+	return nil
 }
 
 // Published reads the public local configuration without opening a driver.

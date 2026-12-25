@@ -40,15 +40,17 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 		}
 		return nil
 	}
-	if s.effects.Load() == nil {
-		return ErrClosed
-	}
 	if !a.Valid() || a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() || a.Revision.Number > head.Number || a.Path != r.Path {
 		return ErrConflict
 	}
 	v := current.issuer(r.Path.Generation)
 	if v.Path != r.Path || !usableForBinding(v.State) {
 		return ErrConflict
+	}
+	// Selection and lifecycle conflicts apply independently of a live
+	// signer. Only an otherwise eligible request needs an attached guard.
+	if s.effects.Load() == nil {
+		return ErrClosed
 	}
 	row, err := current.requestBinding(r)
 	if err != nil {
