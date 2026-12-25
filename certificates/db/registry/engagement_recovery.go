@@ -165,7 +165,7 @@ func (g *Guard) Reconcile(s *Store, p RecoveryProof) (Observation, error) {
 			return none, err
 		}
 	}
-	err = s.run(true, func(tx transaction) error {
+	err = s.runReconciliation(func(tx transaction) error {
 		current, err := s.effect(tx, v)
 		if err != nil {
 			return err

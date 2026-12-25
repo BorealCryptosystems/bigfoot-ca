@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
@@ -40,10 +41,12 @@ type pending struct {
 }
 
 type bound struct {
-	store *registry.Store
-	path  registry.Path
-	keys  []identity.PublicKey
-	key   signingKey
+	store    *registry.Store
+	path     registry.Path
+	keys     []identity.PublicKey
+	key      signingKey
+	provider registry.Digest
+	profile  decision.Algorithm
 }
 
 // Open rechecks the archived path and the local parent observation, then
@@ -61,7 +64,17 @@ func Open(store *registry.Store, path registry.Path, source Source, at time.Time
 	if chain.KeyRef != source.Reference() {
 		return nil, ErrSource
 	}
-	b := &bound{store: store, path: path}
+	b := &bound{
+		store:    store,
+		path:     path,
+		provider: chain.KeyRef,
+		profile:  source.Algorithm(),
+	}
+	// Token references can share a single non-reentrant device. Local and
+	// software handles each own their independent key material.
+	if source.mode == token {
+		b.provider = source.instance
+	}
 	var issuer *x509.Certificate
 	for _, der := range chain.DER {
 		issuer, err = x509.ParseCertificate(der)

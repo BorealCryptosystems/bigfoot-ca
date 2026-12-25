@@ -142,6 +142,22 @@ func openV1(dir string, ro bool) (backend, error) {
 						return value, nil
 					},
 					set: tx.Set,
+					walk: func(visit func([]byte, []byte) error) error {
+						opts := v1.DefaultIteratorOptions
+						opts.PrefetchValues = false
+						it := tx.NewIterator(opts)
+						defer it.Close()
+						for it.Rewind(); it.Valid(); it.Next() {
+							item := it.Item()
+							if item.ValueSize() > maxRecord || item.ExpiresAt() != 0 {
+								return ErrStore
+							}
+							if err := item.Value(func(value []byte) error { return visit(item.Key(), value) }); err != nil {
+								return err
+							}
+						}
+						return nil
+					},
 				})
 			})
 		}
@@ -176,6 +192,22 @@ func openV2(dir string, ro bool) (backend, error) {
 						return value, nil
 					},
 					set: tx.Set,
+					walk: func(visit func([]byte, []byte) error) error {
+						opts := v2.DefaultIteratorOptions
+						opts.PrefetchValues = false
+						it := tx.NewIterator(opts)
+						defer it.Close()
+						for it.Rewind(); it.Valid(); it.Next() {
+							item := it.Item()
+							if item.ValueSize() > maxRecord || item.ExpiresAt() != 0 {
+								return ErrStore
+							}
+							if err := item.Value(func(value []byte) error { return visit(item.Key(), value) }); err != nil {
+								return err
+							}
+						}
+						return nil
+					},
 				})
 			})
 		}

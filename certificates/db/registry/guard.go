@@ -30,6 +30,7 @@ type Guard struct {
 	closed      bool
 	maintenance bool
 	frozen      map[resource]bool
+	producers   sync.Map // liveProducer to context.Context, scoped to this guard lifetime
 }
 
 type resource struct {
@@ -112,10 +113,15 @@ func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error)
 		}
 		g.domains = append(g.domains, s.config.Site.Domain)
 	}
+	var missing []*Store
 	for _, s := range g.stores {
 		err := s.run(false, func(tx transaction) error {
 			err := g.checkDomains(s, tx)
 			if err == ErrMissing {
+				if s.recovering() && len(g.domains) != 1 {
+					return ErrConflict
+				}
+				missing = append(missing, s)
 				return nil
 			}
 			return err
@@ -124,8 +130,8 @@ func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error)
 			return nil, err
 		}
 	}
-	for _, s := range g.stores {
-		err := s.run(true, func(tx transaction) error {
+	for _, s := range missing {
+		err := s.runPublication(func(tx transaction) error {
 			if err := g.checkDomains(s, tx); err != ErrMissing {
 				return err
 			}
@@ -306,12 +312,14 @@ func (s *Store) withBlock(key identity.PublicKey, component Digest, write func()
 	return g.priority(claims, write)
 }
 
-func (s *Store) withRevocation(r RevocationRequest, write func() error) error {
+func (s *Store) withRevocation(ctx context.Context, r RevocationRequest, scope Digest, write func() error) error {
 	g := s.effects.Load()
 	if g == nil {
-		return write()
+		return ErrClosed
 	}
 	claims := make(resources)
+	claims.add(1, false, "policy", s.config.Site.Domain[:])
+	claims.add(4, true, "publication", s.config.Site.Domain[:], scope[:])
 	claims.add(3, true, "issuance", s.config.Site.Domain[:], r.Issuance[:])
 	if r.Reason == 1 {
 		err := s.run(false, func(tx transaction) error {
@@ -336,11 +344,15 @@ func (s *Store) withRevocation(r RevocationRequest, write func() error) error {
 			return err
 		}
 	}
-	return g.priority(claims, write)
+	return g.priorityContext(ctx, claims, write)
 }
 
 func (g *Guard) priority(claims resources, write func() error) error {
-	t, err := g.acquire(context.Background(), claims.ordered(), true)
+	return g.priorityContext(context.Background(), claims, write)
+}
+
+func (g *Guard) priorityContext(ctx context.Context, claims resources, write func() error) error {
+	t, err := g.acquire(ctx, claims.ordered(), true)
 	if err != nil {
 		return err
 	}

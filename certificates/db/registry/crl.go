@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/google/uuid"
@@ -60,6 +61,12 @@ type CRLProof struct {
 	Fingerprint Digest
 	Covered     uint64
 	Owner       Path
+	// The validity window is taken from the verified DER at confirmation.
+	// Issuance can recheck it without reading every revoked serial.
+	ThisUpdate    time.Time
+	NextUpdate    time.Time
+	Reservation   Digest
+	Authorization Digest
 }
 
 // CRLStatus is an owned snapshot. Term fences earlier producers. A pending
@@ -264,7 +271,7 @@ func (s *Store) crlHead(tx transaction, ref Digest) (CRLStatus, error) {
 	}
 	pub := h.Published
 	if pub != (CRLProof{}) && (!validSerial(pub.Number) || !present(pub.Fingerprint) ||
-		pub.Owner.Generation != h.Policy.Owner.Generation || pub.Covered > h.Sequence || crlLess(h.Reserved, pub.Number)) {
+		!present(pub.Reservation) || pub.ThisUpdate.IsZero() || !pub.ThisUpdate.Before(pub.NextUpdate) || pub.Owner.Generation != h.Policy.Owner.Generation || pub.Covered > h.Sequence || crlLess(h.Reserved, pub.Number)) {
 		return zero, ErrStore
 	}
 	if h.Pending != nil {
@@ -319,7 +326,47 @@ func (s *Store) checkPublication(tx transaction, r Request, historical bool) err
 	if err != nil || h.Policy.Owner.Generation != r.Path.Generation {
 		return ErrStore
 	}
-	if !historical && (h.Phase != CRLOpen || h.Policy.Owner != r.Path) {
+	if historical {
+		return nil
+	}
+	if h.Phase != CRLOpen || h.Policy.Owner != r.Path {
+		return ErrConflict
+	}
+	g := s.effects.Load()
+	if g == nil {
+		if err := requireAbsent(tx, s.config.index("effect-domains")); err != nil {
+			return err
+		}
+		// The offline bootstrap predates guarded publications. Its first
+		// reserved number has no service-level producer or operator mandate.
+		if h.Published.Number == "" {
+			return nil
+		}
+	}
+	if h.Published.Number == "" {
+		// Bootstrap without a published list is distinct from a lost
+		// initial attempt or a subsequent lapse of freshness.
+		if h.Pending != nil {
+			return ErrConflict
+		}
+		return nil
+	}
+	now := s.now().UTC()
+	pub := h.Published
+	if now.Before(pub.ThisUpdate) || !now.Before(pub.NextUpdate) {
+		return ErrConflict
+	}
+	proof, err := read[CRLProof](tx, s.config.index("crl-proof", ref[:], []byte(pub.Number)))
+	if err != nil || proof != pub {
+		return ErrStore
+	}
+	if present(pub.Authorization) {
+		hash, err := read[Digest](tx, s.config.index("crl-authorization", ref[:], []byte(pub.Number)))
+		if err != nil || hash != pub.Authorization {
+			return ErrStore
+		}
+	}
+	if h.Pending != nil && !present(h.Staged) && (g == nil || !g.producing(s, *h.Pending)) {
 		return ErrConflict
 	}
 	return nil

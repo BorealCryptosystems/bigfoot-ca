@@ -110,7 +110,8 @@ func TestGuardInFlight(t *testing.T) {
 		}
 		// No transaction, rank-two read lock or global provider lock can
 		// be held by the callback while these independent writes commit.
-		must(t, s.RecordRevocation(revoke))
+		_, err = g.Revoke(ctx, s, crlRevokeGrant(t, s, revoke))
+		must(t, err)
 		_, err = s.Revocation(revoke.Issuance)
 		must(t, err)
 		_, err = g.Commit(ctx, separate, func() ([]byte, error) {

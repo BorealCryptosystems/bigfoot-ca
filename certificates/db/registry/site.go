@@ -306,7 +306,7 @@ func inspectMarker(path string, c Config, mode *bool) error {
 		if mode == nil {
 			return checkMarker(tx, c)
 		}
-		return checkMode(tx, c, *mode)
+		return checkLiveFiles(tx, filepath.Dir(path), c, *mode)
 	})
 	if closeErr := db.close(); closeErr != nil || err != nil {
 		return ErrStore
@@ -480,6 +480,9 @@ func openSite(dir string, c Config, importing bool) (*Store, error) {
 			return nil, ErrStore
 		}
 	}
+	if err = checkRestoreFiles(dir, c); err != nil {
+		return nil, err
+	}
 	if err = inspect(path, c, importing); err != nil {
 		return nil, err
 	}
@@ -487,7 +490,7 @@ func openSite(dir string, c Config, importing bool) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = db.view(func(tx transaction) error { return checkMode(tx, c, importing) }); err != nil {
+	if err = db.view(func(tx transaction) error { return checkLiveFiles(tx, dir, c, importing) }); err != nil {
 		db.close()
 		return nil, ErrStore
 	}

@@ -98,8 +98,12 @@ func (s *Store) compromise(tx transaction, ref CompromiseRef) (CompromiseRecord,
 		return CompromiseRecord{}, err
 	}
 	d := record.Declaration
+	rev, _, err := s.active(tx)
+	if err != nil {
+		return CompromiseRecord{}, err
+	}
 	if record.Ref != ref || d.ID != ref.ID || !d.valid() || d.Authority != s.config.Site.Authority ||
-		d.Epoch > s.config.Epoch || d.Revision > s.config.Revision || !validCounter(record.Version) || d.KeyVersion >= record.Version {
+		d.Epoch > s.config.Epoch || d.Revision > rev.Number || !validCounter(record.Version) || d.KeyVersion >= record.Version {
 		return CompromiseRecord{}, ErrStore
 	}
 	bound, err := read[CompromiseRef](tx, s.config.index("compromise-sequence", number(record.Version)))
@@ -184,12 +188,16 @@ func (s *Store) blockRevocation(tx transaction, id uuid.UUID, at time.Time, acto
 	if err != nil {
 		return err
 	}
+	rev, _, err := s.active(tx)
+	if err != nil {
+		return err
+	}
 	d := CompromiseDeclaration{
 		KeyVersion: status.Version,
 		ID:         id,
 		Authority:  s.config.Site.Authority,
 		Epoch:      s.config.Epoch,
-		Revision:   s.config.Revision,
+		Revision:   rev.Number,
 		Key:        key.Digest(),
 		Component:  component,
 		Actor:      actor,
@@ -202,8 +210,12 @@ func (s *Store) blockRevocation(tx transaction, id uuid.UUID, at time.Time, acto
 func (s *Store) blockKey(tx transaction, key identity.PublicKey, d CompromiseDeclaration, source CompromiseSource) error {
 	d.At = d.At.UTC()
 	ref := CompromiseRef{Source: source, ID: d.ID}
+	rev, _, err := s.active(tx)
+	if err != nil {
+		return err
+	}
 	if !ref.valid() || !d.valid() || d.Authority != s.config.Site.Authority ||
-		d.Epoch != s.config.Epoch || d.Revision != s.config.Revision || d.Key != key.Digest() || s.importing && source != RevocationCompromise {
+		d.Epoch != s.config.Epoch || d.Revision != rev.Number || d.Key != key.Digest() || s.importing && source != RevocationCompromise {
 		return ErrInvalid
 	}
 	// Check the whole object and its role before narrowing the decision.

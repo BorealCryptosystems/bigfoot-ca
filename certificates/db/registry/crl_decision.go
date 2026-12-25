@@ -60,6 +60,9 @@ func (r RevocationRequest) valid() bool {
 		!r.At.IsZero() && r.At.Year() > 0 && r.At.Year() <= 9999 && r.At.Location() == time.UTC && r.At.Nanosecond() == 0
 }
 
+// Digest returns the canonical journal hash for verifying an ordered prefix.
+func (d CRLDecision) Digest() (Digest, error) { return d.digest() }
+
 func (d CRLDecision) digest() (Digest, error) {
 	raw, err := json.Marshal(d)
 	if err != nil {
@@ -73,11 +76,17 @@ func (d CRLDecision) digest() (Digest, error) {
 // receipt, never from the active issuer. Conflicts require reading Revocation.
 func (s *Store) RecordRevocation(r RevocationRequest) error {
 	if s.importing || !r.valid() || r.Authority != s.config.Site.Authority ||
-		r.Epoch != s.config.Epoch || r.Revision != s.config.Revision {
+		r.Epoch != s.config.Epoch {
 		return ErrInvalid
 	}
-	return s.withRevocation(r, func() error {
-		return s.run(true, func(tx transaction) error { return s.recordRevocation(tx, r) })
+	return s.run(true, func(tx transaction) error {
+		if err := s.unguardedCRL(tx); err != nil {
+			return err
+		}
+		if err := s.crlRevision(tx, r.Revision); err != nil {
+			return err
+		}
+		return s.recordRevocation(tx, r)
 	})
 }
 

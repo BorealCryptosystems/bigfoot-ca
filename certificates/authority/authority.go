@@ -44,6 +44,7 @@ import (
 
 // Authority implements the Certificate Authority internal interface.
 type Authority struct {
+	scopedLists            *ScopedLists
 	config                 *config.Config
 	mtcRole                bool
 	keyManager             kms.KeyManager
@@ -94,6 +95,8 @@ type Authority struct {
 	offlineCRLIssuer string
 	crlTicker        *time.Ticker
 	crlStopper       chan struct{}
+	crlCancel        context.CancelFunc
+	crlDone          chan struct{}
 	crlMutex         sync.Mutex
 
 	// If true, do not re-initialize
@@ -921,6 +924,9 @@ func (a *Authority) init() (err error) {
 	}
 
 	// Start the CRL generator, we can assume the configuration is validated.
+	if a.scopedLists != nil && a.mtcRole {
+		return errors.New("scoped lists require an X.509 authority")
+	}
 	if a.config.CRL.IsEnabled() && !a.mtcRole {
 		// Default cache duration to the default one
 		if v := a.config.CRL.CacheDuration; v == nil || v.Duration <= 0 {
@@ -1013,6 +1019,10 @@ func (a *Authority) Shutdown() error {
 	if a.crlTicker != nil {
 		a.crlTicker.Stop()
 		close(a.crlStopper)
+		if a.crlCancel != nil {
+			a.crlCancel()
+			<-a.crlDone
+		}
 	}
 
 	if err := a.keyManager.Close(); err != nil {
@@ -1032,6 +1042,10 @@ func (a *Authority) CloseForReload() {
 	if a.crlTicker != nil {
 		a.crlTicker.Stop()
 		close(a.crlStopper)
+		if a.crlCancel != nil {
+			a.crlCancel()
+			<-a.crlDone
+		}
 	}
 
 	if err := a.keyManager.Close(); err != nil {
@@ -1101,23 +1115,43 @@ func (a *Authority) startCRLGenerator() error {
 	// Check that there is a valid CRL in the DB right now. If it doesn't exist
 	// or is expired, generate one now
 	_, ok := a.db.(db.CertificateRevocationListDB)
-	if !ok {
+	if !ok && a.scopedLists == nil {
 		return errors.Errorf("CRL Generation requested, but database does not support CRL generation")
 	}
 
 	// Always create a new CRL on startup in case the CA has been down and the
 	// time to next expected CRL update is less than the cache duration.
-	if err := a.GenerateCertificateRevocationList(); err != nil {
+	if a.scopedLists != nil {
+		if a.config.CRL.TickerDuration() <= 0 || a.config.CRL.TickerDuration() >= a.scopedLists.lifetime {
+			return errors.New("scoped CRL renewal must precede expiration")
+		}
+		if err := a.scopedLists.Refresh(context.Background(), false); err != nil {
+			return errors.Wrap(err, "scoped CRL startup")
+		}
+	} else if err := a.GenerateCertificateRevocationList(); err != nil {
 		return errors.Wrap(err, "could not generate a CRL")
 	}
 
 	a.crlStopper = make(chan struct{}, 1)
 	a.crlTicker = time.NewTicker(a.config.CRL.TickerDuration())
-
+	var scopedContext context.Context
+	if a.scopedLists != nil {
+		scopedContext, a.crlCancel = context.WithCancel(context.Background())
+		a.crlDone = make(chan struct{})
+	}
 	go func() {
+		if scopedContext != nil {
+			defer close(a.crlDone)
+		}
 		for {
 			select {
 			case <-a.crlTicker.C:
+				if scopedContext != nil {
+					if err := a.scopedLists.Refresh(scopedContext, true); err != nil && scopedContext.Err() == nil {
+						log.Printf("scoped CRL refresh failed: %v", err)
+					}
+					continue
+				}
 				log.Println("Regenerating CRL")
 				if err := a.GenerateCertificateRevocationList(); err != nil {
 					log.Printf("error regenerating the CRL: %v", err)

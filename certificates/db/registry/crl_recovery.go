@@ -25,22 +25,43 @@ type CRLRecovery struct {
 // number. The same attempt may be resumed after a lost acknowledgement.
 // Old records, including any staged DER, remain available for audit.
 func (s *Store) SuspendCRL(ref Digest, expectedTerm uint64, attempt uuid.UUID) error {
+	if s.effects.Load() != nil || s.recovering() {
+		return ErrConflict
+	}
+	return s.suspendCRL(ref, expectedTerm, attempt, Digest{})
+}
+func (s *Store) suspendCRL(ref Digest, expectedTerm uint64, attempt uuid.UUID, actor Digest) error {
+	if (s.effects.Load() != nil || s.recovering()) && !present(actor) {
+		return ErrInvalid
+	}
 	if s.importing || !validCounter(expectedTerm) || !validCounter(expectedTerm+1) || !validID(attempt) {
 		return ErrInvalid
 	}
-	return s.run(true, func(tx transaction) error {
+	return s.runPublication(func(tx transaction) error {
+		if !present(actor) {
+			if err := s.unguardedCRL(tx); err != nil {
+				return err
+			}
+		}
 		h, err := s.crlHead(tx, ref)
 		if err != nil {
 			return err
 		}
 		if h.Phase == CRLSuspended {
 			if h.Term == expectedTerm+1 && h.Recovery == attempt {
+				prior, err := read[Digest](tx, s.config.index("crl-hold-actor", ref[:], attempt[:]))
+				if err != nil || prior != actor {
+					return ErrConflict
+				}
 				return nil
 			}
 			return ErrConflict
 		}
 		if h.Term != expectedTerm {
 			return ErrConflict
+		}
+		if err = insert(tx, s.config.index("crl-hold-actor", ref[:], attempt[:]), actor); err != nil {
+			return err
 		}
 		if err = insert(tx, s.config.index("crl-hold", ref[:], attempt[:]), h); err != nil {
 			return err
@@ -59,8 +80,17 @@ func (s *Store) SuspendCRL(ref Digest, expectedTerm uint64, attempt uuid.UUID) e
 // facts independently before retrying. Site-wide recovery and advancing
 // the authority epoch remain the offline recovery owner's responsibility.
 func (s *Store) ReconcileCRL(proof CRLRecovery) error {
+	if s.effects.Load() != nil || s.recovering() {
+		return ErrConflict
+	}
+	return s.reconcileCRL(proof, Digest{})
+}
+func (s *Store) reconcileCRL(proof CRLRecovery, actor Digest) error {
+	if (s.effects.Load() != nil || s.recovering()) && !present(actor) {
+		return ErrInvalid
+	}
 	if s.importing || proof.Authority != s.config.Site.Authority || proof.Epoch != s.config.Epoch ||
-		proof.Revision != s.config.Revision || !validID(proof.Attempt) || !present(proof.Evidence) ||
+		!validCounter(proof.Revision) || !validID(proof.Attempt) || !present(proof.Evidence) ||
 		!present(proof.Exclusion) || !validCounter(proof.Term) {
 		return ErrInvalid
 	}
@@ -68,7 +98,19 @@ func (s *Store) ReconcileCRL(proof CRLRecovery) error {
 	if _, err := bound.NextNumber(); err != nil {
 		return err
 	}
-	return s.run(true, func(tx transaction) error {
+	return s.runPublication(func(tx transaction) error {
+		if !present(actor) {
+			if err := s.unguardedCRL(tx); err != nil {
+				return err
+			}
+		}
+		rev, _, err := s.active(tx)
+		if err != nil {
+			return err
+		}
+		if rev.Number != proof.Revision {
+			return ErrConflict
+		}
 		h, err := s.crlHead(tx, bound.Scope)
 		if err != nil {
 			return err
@@ -77,6 +119,9 @@ func (s *Store) ReconcileCRL(proof CRLRecovery) error {
 			crlLess(bound.Reserved, h.Reserved) || h.Sequence != bound.Sequence ||
 			h.Decisions != bound.Decisions || h.Published != bound.Published {
 			return ErrConflict
+		}
+		if err = insert(tx, s.config.index("crl-recovery-actor", bound.Scope[:], proof.Attempt[:]), actor); err != nil {
+			return err
 		}
 		if err = insert(tx, s.config.index("crl-recovery", bound.Scope[:], proof.Attempt[:]), proof); err != nil {
 			return err

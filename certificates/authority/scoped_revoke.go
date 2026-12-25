@@ -1,0 +1,204 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package authority
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/google/uuid"
+)
+
+// ErrRevocationCredential indicates that no verified identity is available.
+var ErrRevocationCredential = errors.New("revocation credential required")
+
+// ErrRevocationDenied is returned only for an authenticated, owned object.
+var ErrRevocationDenied = errors.New("revocation permission denied")
+
+// RevocationGrant is a trusted, exact historical policy. The provisioner
+// identifier is its stable ID. The issuer's current issuance permissions
+// do not confer a revocation right. Self and Token are separate permissions.
+type RevocationGrant struct {
+	Policy decision.Policy
+	Self   bool
+	Token  bool
+}
+
+type revocationKey struct {
+	generation  uuid.UUID
+	provisioner registry.Digest
+	protocol    decision.Protocol
+	profile     decision.Profile
+}
+
+func (x *ScopedLists) addGrant(grant RevocationGrant) error {
+	s := grant.Policy.Scope
+	k := revocationKey{s.Generation, sha256.Sum256([]byte(s.Provisioner)), s.Protocol, s.Subject}
+	if !grant.Self && !grant.Token || s.Protocol != decision.Native && s.Protocol != decision.ACME ||
+		len(s.Provisioner) == 0 || len(s.Provisioner) > registry.MaxProvisionerBytes || s.Population == "" ||
+		len(s.Population) > registry.MaxProvisionerBytes || s.Subject.Algorithm.Name == "" || s.Generation == uuid.Nil {
+		return registry.ErrInvalid
+	}
+	if _, ok := x.grants[k]; ok {
+		return registry.ErrConflict
+	}
+	grant.Policy = copyListPolicy(grant.Policy)
+	x.grants[k] = grant
+	return nil
+}
+
+// RevocationResult distinguishes durable recording from verified coverage.
+// A pending publication is resumed separately, never by replaying the POST.
+type RevocationResult struct {
+	Issuance  uuid.UUID
+	Recorded  bool
+	Published bool
+}
+
+func (x *ScopedLists) resolve(id uuid.UUID, serial string) (registry.Reservation, error) {
+	if id == uuid.Nil {
+		return x.store.Resolve(serial, uuid.Nil)
+	}
+	v, err := x.store.Issuance(id)
+	if err != nil {
+		return registry.Reservation{}, err
+	}
+	return v, nil
+}
+
+// RevokeScoped authenticates the operation at the same boundary as its
+// object. For a bearer mandate the signed subject must select this issuance
+// UUID or an independently unambiguous serial. A verified TLS peer can only
+// revoke its own exact leaf. The caller supplies the verified TLS chain.
+func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOptions) (RevocationResult, error) {
+	var out RevocationResult
+	x := a.scopedLists
+	if x == nil || a.mtcRole || o == nil || !o.PassiveOnly || o.ReasonCode < 0 || o.ReasonCode > 10 ||
+		o.ReasonCode == 7 || o.ReasonCode == 8 || id == uuid.Nil && o.Serial == "" || o.MTLS == (o.OTT != "") || o.ACME {
+		return out, registry.ErrInvalid
+	}
+	var provisionerID, subject string
+	if o.MTLS {
+		if o.Crt == nil || len(o.VerifiedChains) == 0 || len(o.VerifiedChains[0]) == 0 || o.VerifiedChains[0][0] == nil ||
+			!bytes.Equal(o.VerifiedChains[0][0].Raw, o.Crt.Raw) {
+			return out, ErrRevocationCredential
+		}
+	} else {
+		if provisioner.MethodFromContext(ctx) != provisioner.RevokeMethod {
+			return out, ErrRevocationCredential
+		}
+		p, err := a.authorizeToken(ctx, o.OTT)
+		if err != nil || p == nil || p.AuthorizeRevoke(ctx, o.OTT) != nil {
+			return out, ErrRevocationCredential
+		}
+		_, claims, err := a.getProvisionerFromToken(o.OTT)
+		if err != nil || claims == nil {
+			return out, ErrRevocationCredential
+		}
+		provisionerID, subject = p.GetID(), claims.Subject
+	}
+	v, err := x.resolve(id, o.Serial)
+	if err != nil {
+		return out, err
+	}
+	r := v.Request
+	var actor registry.Digest
+	if !o.MTLS {
+		if sha256.Sum256([]byte(provisionerID)) != r.Provisioner {
+			return out, registry.ErrMissing
+		}
+		if subject != v.ID.String() {
+			if subject != r.Serial {
+				return out, registry.ErrMissing
+			}
+			bySerial, err := x.store.Resolve(r.Serial, uuid.Nil)
+			if err != nil {
+				return out, err
+			}
+			if bySerial.ID != v.ID {
+				return out, registry.ErrMissing
+			}
+		}
+		actor = r.Provisioner
+	}
+	leaf, err := x.store.Receipt(v.ID)
+	if err != nil {
+		return out, err
+	}
+	if o.MTLS {
+		if !bytes.Equal(o.Crt.Raw, leaf.Leaf) {
+			return out, registry.ErrMissing
+		}
+		actor = leaf.Fingerprint
+	}
+	if o.Serial != "" && r.Serial != o.Serial {
+		return out, registry.ErrConflict
+	}
+	var protocol decision.Protocol
+	switch r.Protocol {
+	case registry.Native:
+		protocol = decision.Native
+	case registry.ACME:
+		protocol = decision.ACME
+	default:
+		return out, ErrRevocationDenied
+	}
+	profile, err := x.store.IssuedProfile(v.ID)
+	if err != nil {
+		return out, err
+	}
+	grant, ok := x.grants[revocationKey{r.Path.Generation, r.Provisioner, protocol, profile}]
+	if !ok || o.MTLS && !grant.Self || !o.MTLS && !grant.Token {
+		return out, ErrRevocationDenied
+	}
+	if _, ok := x.rules[r.Publication]; !ok {
+		return out, registry.ErrConflict
+	}
+	rev, err := x.store.CurrentRevision()
+	if err != nil {
+		return out, err
+	}
+	state, err := x.store.IssuerState(r.Path.Generation)
+	if err != nil {
+		return out, err
+	}
+	// Only public, fixed-size facts are retained, never the token or its hash.
+	h := sha256.New()
+	h.Write([]byte("scoped-revocation/v1"))
+	h.Write(actor[:])
+	h.Write(v.ID[:])
+	h.Write(leaf.Fingerprint[:])
+	h.Write([]byte{byte(o.ReasonCode)})
+	request := registry.RevocationRequest{Authority: x.store.AuthorityID(), Epoch: x.store.Epoch(), Revision: rev.Number,
+		Issuance: v.ID, Reason: o.ReasonCode, At: time.Now().UTC().Truncate(time.Second), Actor: actor, Proof: registry.Digest(h.Sum(nil))}
+	auth := registry.RevocationAuthorization{Request: request, Policy: copyListPolicy(grant.Policy),
+		Facts: decision.Request{Scope: grant.Policy.Scope, Intent: decision.Revoke, Proof: decision.AuthorizedRevocation, Authorized: true, State: state}}
+	auth.Facts.Now = request.At
+	if !decision.Evaluate(auth.Facts, auth.Policy).Allowed() {
+		return out, ErrRevocationDenied
+	}
+	d, err := x.guard.Revoke(ctx, x.store, auth)
+	if err != nil {
+		return out, err
+	}
+	out.Issuance = v.ID
+	out.Recorded = true
+	if a.config != nil && a.config.CRL != nil && a.config.CRL.GenerateOnRevoke {
+		if err := x.Publish(ctx, d.Scope); err != nil {
+			return out, errors.Join(registry.ErrUncertain, err)
+		}
+	}
+	status, err := x.store.CRLStatus(d.Scope)
+	if err != nil {
+		return out, err
+	}
+	out.Published = status.Published.Covered >= d.Sequence && x.store.CheckPublicationEvidence(d.Scope) == nil
+	return out, nil
+}

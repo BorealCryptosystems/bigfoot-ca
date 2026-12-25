@@ -70,7 +70,10 @@ func (s *Store) crlPending(tx transaction, r CRLReservation) (CRLStatus, error) 
 	if err != nil {
 		return CRLStatus{}, err
 	}
-	if s.importing || h.Pending == nil || *h.Pending != r || r.Epoch != s.config.Epoch || r.Revision != s.config.Revision {
+	if err = s.crlRevision(tx, r.Revision); err != nil {
+		return CRLStatus{}, err
+	}
+	if s.importing || h.Pending == nil || *h.Pending != r || r.Epoch != s.config.Epoch {
 		return CRLStatus{}, ErrConflict
 	}
 	if err = s.crlKey(tx, r.Owner); err != nil {
@@ -98,27 +101,43 @@ func (s *Store) StoreCRL(r CRLReservation, der []byte, at time.Time) error {
 		return err
 	}
 	return s.run(true, func(tx transaction) error {
-		current, err := s.crlPending(tx, r)
-		if err != nil {
+		if err := s.unguardedCRL(tx); err != nil {
 			return err
 		}
-		if present(current.Staged) {
-			return ErrConflict
-		}
-		if err = s.saveList(tx, der); err != nil {
-			return err
-		}
-		current.Staged = sha256.Sum256(der)
-		return s.updateCRL(tx, current)
+		return s.stageCRL(tx, r, der)
 	})
+}
+
+func (s *Store) stageCRL(tx transaction, r CRLReservation, der []byte) error {
+	current, err := s.crlPending(tx, r)
+	if err != nil {
+		return err
+	}
+	if present(current.Staged) {
+		return ErrConflict
+	}
+	if err = s.saveList(tx, der); err != nil {
+		return err
+	}
+	current.Staged = sha256.Sum256(der)
+	return s.updateCRL(tx, current)
 }
 
 // StagedCRL returns the exact verified candidate to the authorized publisher
 // for readback or retransmission. It never signs or advances the watermark.
 func (s *Store) StagedCRL(r CRLReservation, at time.Time) ([]byte, error) {
+	return s.stagedCRL(r, at, false)
+}
+
+func (s *Store) stagedCRL(r CRLReservation, at time.Time, guarded bool) ([]byte, error) {
 	var der []byte
 	var policy CRLScope
 	err := s.run(false, func(tx transaction) error {
+		if !guarded {
+			if err := s.unguardedCRL(tx); err != nil {
+				return err
+			}
+		}
 		h, err := s.crlPending(tx, r)
 		if err != nil {
 			return err
@@ -165,7 +184,23 @@ func (s *Store) ConfirmCRL(r CRLReservation, observed map[string][]byte, at time
 	if err != nil {
 		return err
 	}
-	urls := h.Policy.urls()
+	if err = matchObserved(h.Policy, observed, der); err != nil {
+		return err
+	}
+	list, err := x509.ParseRevocationList(der)
+	if err != nil {
+		return ErrStore
+	}
+	return s.run(true, func(tx transaction) error {
+		if err := s.unguardedCRL(tx); err != nil {
+			return err
+		}
+		return s.confirmCRL(tx, r, fingerprint, list, Digest{})
+	})
+}
+
+func matchObserved(policy CRLScope, observed map[string][]byte, der []byte) error {
+	urls := policy.urls()
 	if len(observed) != len(urls) {
 		return ErrConflict
 	}
@@ -174,26 +209,30 @@ func (s *Store) ConfirmCRL(r CRLReservation, observed map[string][]byte, at time
 			return ErrConflict
 		}
 	}
-	return s.run(true, func(tx transaction) error {
-		h, err := s.crlPending(tx, r)
-		if err != nil {
-			return err
-		}
-		if h.Staged != fingerprint || !crlLess(h.Published.Number, r.Number) {
-			return ErrConflict
-		}
-		h.Published = CRLProof{
-			Number: r.Number, Fingerprint: fingerprint, Covered: r.Sequence, Owner: r.Owner,
-		}
-		if err = insert(tx, s.config.index("crl-proof", r.Scope[:], []byte(r.Number)), h.Published); err != nil {
-			return err
-		}
-		h.Staged = Digest{}
-		h.Pending = nil
-		h.Phase = CRLOpen
-		h.Recovery = uuid.Nil
-		return s.updateCRL(tx, h)
-	})
+	return nil
+}
+
+func (s *Store) confirmCRL(tx transaction, r CRLReservation, fingerprint Digest, list *x509.RevocationList, authorization Digest) error {
+	h, err := s.crlPending(tx, r)
+	if err != nil {
+		return err
+	}
+	if h.Staged != fingerprint || !crlLess(h.Published.Number, r.Number) {
+		return ErrConflict
+	}
+	h.Published = CRLProof{
+		Number: r.Number, Fingerprint: fingerprint, Covered: r.Sequence, Owner: r.Owner,
+		ThisUpdate: list.ThisUpdate.UTC(), NextUpdate: list.NextUpdate.UTC(),
+		Reservation: publicHash(r), Authorization: authorization,
+	}
+	if err = insert(tx, s.config.index("crl-proof", r.Scope[:], []byte(r.Number)), h.Published); err != nil {
+		return err
+	}
+	h.Staged = Digest{}
+	h.Pending = nil
+	h.Phase = CRLOpen
+	h.Recovery = uuid.Nil
+	return s.updateCRL(tx, h)
 }
 
 // PublishedCRL returns only a confirmed, current list, including during a
@@ -221,8 +260,14 @@ func (s *Store) PublishedCRL(ref Digest, at time.Time) ([]byte, error) {
 			return ErrStore
 		}
 		r, err = read[CRLReservation](tx, s.config.index("crl-reservation", ref[:], n))
-		if err != nil || r.Scope != ref || r.Number != pub.Number || r.Owner != pub.Owner || r.Sequence != pub.Covered {
+		if err != nil || publicHash(r) != pub.Reservation || r.Scope != ref || r.Number != pub.Number || r.Owner != pub.Owner || r.Sequence != pub.Covered {
 			return ErrStore
+		}
+		if present(pub.Authorization) {
+			d, err := read[Digest](tx, s.config.index("crl-authorization", ref[:], n))
+			if err != nil || d != pub.Authorization {
+				return ErrStore
+			}
 		}
 		der, err = s.loadList(tx, pub.Fingerprint)
 		if err != nil {

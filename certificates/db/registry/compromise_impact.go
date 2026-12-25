@@ -49,17 +49,21 @@ func (s *Store) KeyImpacts(ref CompromiseRef, cursor ImpactCursor, limit int) ([
 		if err != nil {
 			return err
 		}
+		rev, _, err := s.active(tx)
+		if err != nil {
+			return err
+		}
 		if cursor == (ImpactCursor{}) {
 			cursor = ImpactCursor{
 				authority: s.config.Site.Authority,
 				epoch:     s.config.Epoch,
-				revision:  s.config.Revision,
+				revision:  rev.Number,
 				ref:       ref,
 				version:   record.Version,
 			}
 		}
 		if cursor.authority != s.config.Site.Authority || cursor.epoch != s.config.Epoch ||
-			cursor.revision != s.config.Revision || cursor.ref != ref || cursor.version != record.Version ||
+			cursor.revision != rev.Number || cursor.ref != ref || cursor.version != record.Version ||
 			cursor.part < 0 || cursor.part >= len(record.Selectors) {
 			return ErrInvalid
 		}

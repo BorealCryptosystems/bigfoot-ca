@@ -552,6 +552,10 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	// Mount the CRL to the insecure mux
 	insecureMux.Get("/crl", api.CRL)
 	insecureMux.Get("/1.0/crl", api.CRL)
+	if auth.ScopedLists() != nil {
+		insecureMux.Get("/crl/{scope}", api.ScopedCRL)
+		insecureMux.Get("/1.0/crl/{scope}", api.ScopedCRL)
+	}
 
 	// Add ACME endpoints only to the ACME listener.
 	// ACME Router is only available if we have a database.

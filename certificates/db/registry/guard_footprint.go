@@ -296,20 +296,14 @@ func (f Footprint) checkPeer(peer *Store, tx transaction, want stamp) error {
 		// One open, potentially late operation on this provider or journal
 		// is enough to hold the corresponding logical resource. Its
 		// original owner keeps the marker across an unclean shutdown.
-		pending, err := read[uuid.UUID](tx, peer.config.index("effect-provider", f.plan.Binding.Provider[:]))
-		if err == nil {
-			reserved, err := peer.reservation(tx, pending)
-			if err != nil {
-				return ErrStore
-			}
-			current, err := peer.effect(tx, reserved)
-			if err != nil || current.Plan.Binding.Provider != f.plan.Binding.Provider {
-				return ErrStore
-			}
-			if current.State == EffectUncertain && (peer != f.store || pending != f.plan.ID) {
-				return ErrBusy
-			}
-		} else if err != ErrMissing {
+		except := uuid.Nil
+		if peer == f.store {
+			except = f.plan.ID
+		}
+		if err := peer.checkEffectProvider(tx, f.plan.Binding.Provider, except); err != nil {
+			return err
+		}
+		if err := peer.checkCRLProvider(tx, f.plan.Binding.Provider); err != nil {
 			return err
 		}
 	}
@@ -354,7 +348,7 @@ func (f Footprint) checkPeer(peer *Store, tx transaction, want stamp) error {
 	if err = peer.checkDNAuthority(tx, r.Path.Generation); err != nil {
 		return err
 	}
-	if err = peer.checkPublication(tx, r, false); err != nil {
+	if err = peer.checkPublication(tx, r, f.delivery); err != nil {
 		return err
 	}
 	return peer.checkEffectRevocation(tx, f.reserved)

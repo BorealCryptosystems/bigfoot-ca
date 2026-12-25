@@ -11,6 +11,10 @@ import (
 
 // CRL is an HTTP handler that returns the current CRL in DER or PEM format
 func CRL(w http.ResponseWriter, r *http.Request) {
+	if scopedAuthority(r) != nil {
+		ScopedCRL(w, r)
+		return
+	}
 	crlInfo, err := mustAuthority(r.Context()).GetCertificateRevocationList()
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")

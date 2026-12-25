@@ -103,7 +103,7 @@ func (g *Guard) observeAppend(e effectRecord) (appendFact, error) {
 	if s == nil {
 		return fact, ErrConflict
 	}
-	err := s.run(true, func(tx transaction) error {
+	err := s.runReconciliation(func(tx transaction) error {
 		if err := g.checkDomains(s, tx); err != nil {
 			return err
 		}

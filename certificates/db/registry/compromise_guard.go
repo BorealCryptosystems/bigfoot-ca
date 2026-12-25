@@ -87,10 +87,14 @@ func (s *Store) putGuard(tx transaction, g keyGuard) error {
 }
 
 func (s *Store) keyStatus(tx transaction, key identity.PublicKey) (KeyStatus, error) {
+	rev, _, err := s.active(tx)
+	if err != nil {
+		return KeyStatus{}, err
+	}
 	status := KeyStatus{
 		Authority: s.config.Site.Authority,
 		Epoch:     s.config.Epoch,
-		Revision:  s.config.Revision,
+		Revision:  rev.Number,
 		Key:       key.Digest(),
 	}
 	for _, part := range guardParts(key) {

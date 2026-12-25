@@ -21,6 +21,7 @@ type RevokeResponse struct {
 
 // RevokeRequest is the request body for a revocation request.
 type RevokeRequest struct {
+	IssuanceID string `json:"issuanceId,omitempty"`
 	Serial     string `json:"serial"`
 	OTT        string `json:"ott"`
 	ReasonCode int    `json:"reasonCode"`
@@ -31,6 +32,9 @@ type RevokeRequest struct {
 // Validate checks the fields of the RevokeRequest and returns nil if they are ok
 // or an error if something is wrong.
 func (r *RevokeRequest) Validate() (err error) {
+	if r.IssuanceID != "" {
+		return errs.BadRequest("issuanceId requires a scoped authority")
+	}
 	if r.Serial == "" {
 		return errs.BadRequest("missing serial")
 	}
@@ -55,6 +59,10 @@ func (r *RevokeRequest) Validate() (err error) {
 //
 // TODO: Add CRL and OCSP support.
 func Revoke(w http.ResponseWriter, r *http.Request) {
+	if a := scopedAuthority(r); a != nil {
+		revokeScoped(w, r, a)
+		return
+	}
 	if revokeSLHProofV1IfSelected(w, r) {
 		return
 	}
