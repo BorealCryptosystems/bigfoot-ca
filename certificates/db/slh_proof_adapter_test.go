@@ -67,6 +67,21 @@ func TestSQLProofAdapter(t *testing.T) {
 					if _, err := candidate.EnablePostgreSQLSLHProofCertificateIndex(backend.dsn, ""); err == nil || err.Error() != "SLH proof PostgreSQL configuration differs from the authority" {
 						t.Fatal("expected a configuration refusal for the schema-writing adapter")
 					}
+					// Hold the DSN, database name and wrapper constant. Change only
+					// the driver's schema mode for the positive control.
+					checked, err := nosql.New(backend.name, backend.dsn, nosql.WithSQLSchemaValidationOnly())
+					if err != nil {
+						t.Fatal("opening schema validation control failed")
+					}
+					defer func() {
+						if err := checked.Close(); err != nil {
+							t.Error("closing schema validation control failed")
+						}
+					}()
+					candidate.DB = checked
+					if _, err := candidate.EnablePostgreSQLSLHProofCertificateIndex(backend.dsn, ""); err != nil {
+						t.Fatal("same source with validation-only adapter was rejected")
+					}
 				}
 			}()
 			open := func() (*DB, SLHProofReplayStore) {

@@ -94,6 +94,9 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 	if dataSource == "" {
 		t.Skip("real PostgreSQL DSN is not configured")
 	}
+	if os.Getenv("BIGFOOT_DISPOSABLE_PROOF_SQL") != "1" {
+		sqltest.CheckPostgreSQLProofRuntime(t, dataSource, false)
+	}
 	testSLHProofHTTPAuthorities(t, "postgresql", dataSource)
 }
 

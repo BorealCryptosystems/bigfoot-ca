@@ -17,7 +17,44 @@ import (
 	"testing"
 )
 
-var sqlProgram = regexp.MustCompile(`(?i)(?:^|[\\/ ;|&])(?:psql|mysql|mysqladmin|mysqldump|mariadb|mysqlsh|pg_dumpall|pg_restore|pg_dump)(?:\.exe)?(?:$|[ ;|&])`)
+var sqlProgram = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])(?:psql|mysql|mysqladmin|mysqlcheck|mysqldump|mariadb|mariadb-dump|mysqlsh|pg_dumpall|pg_restore|pg_dump)(?:\.exe)?(?:$|[^A-Za-z0-9_.-])`)
+
+// Follow simple file-local aliases and constants without executing the
+// program. Values constructed at run time are outside this lexical check.
+func localSQLBindings(file *ast.File) map[string]ast.Expr {
+	bindings := make(map[string]ast.Expr)
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.ValueSpec:
+			if len(n.Values) == len(n.Names) {
+				for i, name := range n.Names {
+					bindings[name.Name] = n.Values[i]
+				}
+			}
+		case *ast.AssignStmt:
+			if len(n.Lhs) == len(n.Rhs) {
+				for i, expr := range n.Lhs {
+					if name, ok := expr.(*ast.Ident); ok {
+						bindings[name.Name] = n.Rhs[i]
+					}
+				}
+			}
+		}
+		return true
+	})
+	return bindings
+}
+
+func resolveSQLBinding(expr ast.Expr, bindings map[string]ast.Expr) ast.Expr {
+	for i := 0; i < len(bindings); i++ {
+		id, ok := expr.(*ast.Ident)
+		if !ok || bindings[id.Name] == nil {
+			break
+		}
+		expr = bindings[id.Name]
+	}
+	return expr
+}
 
 // Inspect every source variant, including tests and disabled build tags.
 // A driver import can register itself even when its name is blank.
@@ -71,12 +108,16 @@ func checkSQLBoundary(name string, src []byte) error {
 	}
 	// NSS stores browser keys and certificates in local SQLite files.
 	// Permit only its fixed SQLite constructor, never a variable driver.
+	var bindings map[string]ast.Expr
+	if len(commands) != 0 {
+		bindings = localSQLBindings(file)
+	}
 	nss := name == "crypto/nssdb/nssdb.go"
 	sqlite := make(map[*ast.SelectorExpr]bool)
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch v := node.(type) {
 		case *ast.CallExpr:
-			if sel, ok := v.Fun.(*ast.SelectorExpr); ok {
+			if sel, ok := resolveSQLBinding(v.Fun, bindings).(*ast.SelectorExpr); ok {
 				id, named := sel.X.(*ast.Ident)
 				if named && commands[id.Name] && (sel.Sel.Name == "Command" || sel.Sel.Name == "CommandContext") {
 					index := 0
@@ -84,7 +125,7 @@ func checkSQLBoundary(name string, src []byte) error {
 						index++
 					}
 					for i := index; i < len(v.Args); i++ {
-						arg, ok := v.Args[i].(*ast.BasicLit)
+						arg, ok := resolveSQLBinding(v.Args[i], bindings).(*ast.BasicLit)
 						if !ok || arg.Kind != token.STRING {
 							continue
 						}
@@ -163,6 +204,13 @@ func TestNoSQLBoundary(t *testing.T) {
 func TestNoSQLBoundaryRejectsDirectAccess(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"app.go", `import _ "github.com/go-sql-driver/mysql"`},
+		{"app.go", `import "os/exec"
+ const cmd="mysqlcheck"
+ func f(){ run:=exec.Command;run(cmd) }`},
+		{"app.go", `import ex "os/exec"
+ var cmd=ex.Command("sh","-c","$(psql\t-d test)")`},
+		{"app.go", `import "os/exec"
+ var cmd=exec.Command("sh","-c","(mariadb-dump)\n")`},
 		{"newroot/app.go", `import "os/exec"
  var cmd=exec.Command("docker","exec","db","psql")`},
 		{"newroot/app.go", `import "os/exec"

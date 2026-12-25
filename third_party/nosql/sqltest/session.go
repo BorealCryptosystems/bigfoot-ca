@@ -125,14 +125,7 @@ func LockRow(t *testing.T, engine, dsn string, table, key []byte) func() error {
 func PreparePostgreSQLProofFixture(t *testing.T, owner, service string) {
 	t.Helper()
 	db := openFixture(t, "postgresql", owner)
-	runtimeDB := openFixture(t, "postgresql", service)
-	const check = `SELECT current_user = 'proof_runtime' AND current_database() = 'proofs'
- AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
- AND NOT has_database_privilege(current_user, current_database(), 'CREATE')`
-	var restricted bool
-	if err := runtimeDB.QueryRowContext(t.Context(), check).Scan(&restricted); err != nil || !restricted {
-		t.Fatal("PostgreSQL proof runtime requires an unprivileged role")
-	}
+	CheckPostgreSQLProofRuntime(t, service, true)
 	for _, statement := range []string{
 		`CREATE INDEX IF NOT EXISTS slh_proof_certificate_path_thumb_v1_idx
  ON slh_proof_certificate_path_v1 ((substring(nkey from 1 for 32)))`,
@@ -171,5 +164,19 @@ func CheckMySQLProofRuntime(t *testing.T, service string) {
 	}
 	if rows.Err() != nil || len(expected) != 0 {
 		t.Fatal("incomplete MySQL proof grants")
+	}
+}
+
+// CheckPostgreSQLProofRuntime also checks pre-provisioned integration
+// stores, without assuming their role name or modifying their grants.
+func CheckPostgreSQLProofRuntime(t *testing.T, service string, disposable bool) {
+	t.Helper()
+	runtimeDB := openFixture(t, "postgresql", service)
+	const check = `SELECT NOT has_schema_privilege(current_user, current_schema(), 'CREATE')
+ AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
+ AND (NOT $1::boolean OR (current_user = 'proof_runtime' AND current_database() = 'proofs' AND current_schema()='public'))`
+	var restricted bool
+	if err := runtimeDB.QueryRowContext(t.Context(), check, disposable).Scan(&restricted); err != nil || !restricted {
+		t.Fatal("PostgreSQL proof runtime requires an unprivileged role")
 	}
 }
