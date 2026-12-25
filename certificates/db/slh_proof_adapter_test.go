@@ -44,6 +44,11 @@ func TestSQLProofAdapter(t *testing.T) {
 					}
 				}
 				if backend.name == "mysql" {
+					source = os.Getenv("BIGFOOT_SQL_TEST_MYSQL_RUNTIME_DSN")
+					if source == "" || source == backend.dsn {
+						t.Fatal("missing restricted MySQL proof fixture")
+					}
+					sqltest.CheckMySQLProofRuntime(t, source)
 					owner := &DB{DB: prepare}
 					if err := owner.EnsureMySQLSLHProofCapacity(true); err != nil {
 						t.Fatal(err)
@@ -59,8 +64,8 @@ func TestSQLProofAdapter(t *testing.T) {
 						sqlSchemaValidationOnly: true,
 						sqlSource:               sha256.Sum256([]byte(backend.dsn)),
 					}
-					if _, err := candidate.EnablePostgreSQLSLHProofCertificateIndex(backend.dsn, ""); err == nil {
-						t.Fatal("runtime activation allowed a schema-writing adapter")
+					if _, err := candidate.EnablePostgreSQLSLHProofCertificateIndex(backend.dsn, ""); err == nil || err.Error() != "SLH proof PostgreSQL configuration differs from the authority" {
+						t.Fatal("expected a configuration refusal for the schema-writing adapter")
 					}
 				}
 			}()

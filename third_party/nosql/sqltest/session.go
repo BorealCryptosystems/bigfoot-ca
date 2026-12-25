@@ -143,3 +143,33 @@ func PreparePostgreSQLProofFixture(t *testing.T, owner, service string) {
 		}
 	}
 }
+
+// CheckMySQLProofRuntime checks the complete grants of the disposable
+// account. Its only permissions are row operations in the proof database.
+func CheckMySQLProofRuntime(t *testing.T, service string) {
+	t.Helper()
+	db := openFixture(t, "mysql", service)
+	var restricted bool
+	if err := db.QueryRowContext(t.Context(), `SELECT CURRENT_USER()='proof_runtime@%' AND DATABASE()='proofs'`).Scan(&restricted); err != nil || !restricted {
+		t.Fatal("expected dedicated MySQL proof account")
+	}
+	rows, err := db.QueryContext(t.Context(), "SHOW GRANTS")
+	if err != nil {
+		t.Fatal("cannot inspect MySQL proof grants")
+	}
+	defer rows.Close()
+	expected := map[string]bool{
+		"GRANT USAGE ON *.* TO `proof_runtime`@`%`":                                 true,
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON `proofs`.* TO `proof_runtime`@`%`": true,
+	}
+	for rows.Next() {
+		var grant string
+		if err := rows.Scan(&grant); err != nil || !expected[grant] {
+			t.Fatal("unexpected MySQL proof privileges")
+		}
+		delete(expected, grant)
+	}
+	if rows.Err() != nil || len(expected) != 0 {
+		t.Fatal("incomplete MySQL proof grants")
+	}
+}

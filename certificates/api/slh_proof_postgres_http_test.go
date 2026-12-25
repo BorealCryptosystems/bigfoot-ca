@@ -88,6 +88,9 @@ func (instance *slhSQLHTTPAuthority) close() error {
 
 func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 	dataSource := os.Getenv("BIGFOOT_TEST_SLH_POSTGRES_DSN")
+	if dataSource == "" && os.Getenv("BIGFOOT_DISPOSABLE_PROOF_SQL") == "1" {
+		t.Fatal("missing PostgreSQL proof runtime DSN")
+	}
 	if dataSource == "" {
 		t.Skip("real PostgreSQL DSN is not configured")
 	}
@@ -95,9 +98,12 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 }
 
 func TestSLHProofV1MySQLTwoHTTPAuthorities(t *testing.T) {
-	dataSource := os.Getenv("BIGFOOT_SQL_TEST_MYSQL_DSN")
-	if os.Getenv("BIGFOOT_DISPOSABLE_PROOF_SQL") != "1" || dataSource == "" {
+	dataSource := os.Getenv("BIGFOOT_SQL_TEST_MYSQL_RUNTIME_DSN")
+	if os.Getenv("BIGFOOT_DISPOSABLE_PROOF_SQL") != "1" {
 		t.Skip("disposable MySQL proof store is not configured")
+	}
+	if dataSource == "" {
+		t.Fatal("missing MySQL proof runtime DSN")
 	}
 	ca, err := os.ReadFile(os.Getenv("BIGFOOT_SQL_TEST_MYSQL_TLS_CA_FILE"))
 	roots := x509.NewCertPool()
@@ -120,12 +126,13 @@ func testSLHProofHTTPAuthorities(t *testing.T, engine, dataSource string) {
 		// The service runs in schema validation mode. Provision the three admin
 		// tables on the disposable fixture before constructing either authority.
 		func() {
-			owner := dataSource
-			if engine == "postgresql" {
-				owner = os.Getenv("BIGFOOT_SQL_TEST_POSTGRES_DSN")
-				if owner == "" || owner == dataSource {
-					t.Fatal("separate PostgreSQL preparation role required")
-				}
+			owner := os.Getenv("BIGFOOT_SQL_TEST_POSTGRES_DSN")
+			if engine == "mysql" {
+				owner = os.Getenv("BIGFOOT_SQL_TEST_MYSQL_DSN")
+				sqltest.CheckMySQLProofRuntime(t, dataSource)
+			}
+			if owner == "" || owner == dataSource {
+				t.Fatal("separate preparation role required")
 			}
 			setup, err := nosql.New(engine, owner)
 			if err != nil {

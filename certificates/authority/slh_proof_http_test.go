@@ -80,7 +80,7 @@ func TestConfigureSLHProofHTTP(t *testing.T) {
 			if (err == nil) != test.accept {
 				t.Fatalf("HTTP SLH-DSA gate: %v", err)
 			}
-			if test.accept && configuration.SLHProofActive() && a.slhProofReplay == nil {
+			if test.accept && test.db && a.slhProofReplay == nil {
 				t.Fatal("HTTP SLH-DSA replay store was not configured")
 			}
 		})

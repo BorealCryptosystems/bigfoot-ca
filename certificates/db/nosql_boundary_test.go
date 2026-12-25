@@ -17,7 +17,7 @@ import (
 	"testing"
 )
 
-var sqlProgram = regexp.MustCompile(`(?i)(?:^|[\\/ ;|&])(?:psql|mysql|mysqladmin|mysqldump|pg_dump)(?:\.exe)?(?:$|[ ;|&])`)
+var sqlProgram = regexp.MustCompile(`(?i)(?:^|[\\/ ;|&])(?:psql|mysql|mysqladmin|mysqldump|mariadb|mysqlsh|pg_dumpall|pg_restore|pg_dump)(?:\.exe)?(?:$|[ ;|&])`)
 
 // Inspect every source variant, including tests and disabled build tags.
 // A driver import can register itself even when its name is blank.
@@ -93,9 +93,6 @@ func checkSQLBoundary(name string, src []byte) error {
 							err = fmt.Errorf("direct SQL command outside nosql")
 							return false
 						}
-						if i == index && value != "sh" && value != "bash" && value != "cmd" && value != "powershell" && value != "/bin/sh" && value != "/bin/bash" {
-							break
-						}
 					}
 				}
 			}
@@ -166,6 +163,12 @@ func TestNoSQLBoundary(t *testing.T) {
 func TestNoSQLBoundaryRejectsDirectAccess(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"app.go", `import _ "github.com/go-sql-driver/mysql"`},
+		{"newroot/app.go", `import "os/exec"
+ var cmd=exec.Command("docker","exec","db","psql")`},
+		{"newroot/app.go", `import "os/exec"
+ var cmd=exec.Command("env","pg_restore")`},
+		{"newroot/app.go", `import "os/exec"
+ var cmd=exec.Command("sh","-c","mariadb --help")`},
 		{"newroot/app.go", `import _ "github.com/jackc/pgproto3/v2"`},
 		{"newroot/app_test.go", `import osproc "os/exec"
  var cmd = osproc.Command("/usr/bin/psql")`},
