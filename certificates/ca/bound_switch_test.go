@@ -117,7 +117,11 @@ func (f issuerListenerFixture) switchOrderIssuer(t *testing.T, provisioner strin
 	next, source, _ := registerNextIssuer(t, f.store, f.url+"-next")
 	spec := current.Spec
 	spec.Issuers = append(spec.Issuers, next)
-	spec.Bindings = []registry.IssuerBinding{{Protocol: registry.ACME, Provisioner: provisioner, Fixed: next.Path.Generation}}
+	for i, b := range spec.Bindings {
+		if b.Protocol == registry.ACME && b.Provisioner == provisioner {
+			spec.Bindings[i].Fixed = next.Path.Generation
+		}
+	}
 	c, _ := f.changeListener(t, spec, listenerRules(spec.Issuers), []issuers.Source{f.source, source}, next.CRLScope)
 	head, err := f.store.CurrentRevision()
 	require.NoError(t, err)

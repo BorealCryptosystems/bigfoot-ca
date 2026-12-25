@@ -110,6 +110,11 @@ func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner st
 		q.Spec.Bindings = []registry.IssuerBinding{{
 			Protocol: registry.ACME, Provisioner: acmeProvisioner, Fixed: path.Generation,
 		}}
+		for _, prov := range cfg.AuthorityConfig.Provisioners {
+			if prov.GetID() == "acme/legacy" {
+				q.Spec.Bindings = append(q.Spec.Bindings, registry.IssuerBinding{Protocol: registry.ACME, Provisioner: prov.GetID(), Fixed: path.Generation})
+			}
+		}
 	}
 	candidate, err := s.PrepareRevision(q, time.Now())
 	require.NoError(t, err)

@@ -58,6 +58,9 @@ func (p Proposal) binding(protocol Protocol, name string) (IssuerBinding, error)
 
 func (k routingKey) resolve(p Proposal) (IssuerSpec, error) {
 	b, err := p.binding(k.Protocol, k.Provisioner)
+	if err != nil && k.Protocol == ACME {
+		return IssuerSpec{}, ErrNoOrderBinding
+	}
 	if err != nil {
 		return IssuerSpec{}, err
 	}

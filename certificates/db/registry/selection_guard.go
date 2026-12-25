@@ -5,8 +5,23 @@ package registry
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
+
+// ErrStaleOrderRevision means the active revision changed before the order
+// insertion callback. No order was written. A fresh request can be evaluated.
+var ErrStaleOrderRevision = fmt.Errorf("%w: stale order revision", ErrConflict)
+
+// ErrNoOrderBinding reports that this provisioner lacks an ACME binding.
+var ErrNoOrderBinding = fmt.Errorf("%w: no ACME issuer binding", ErrConflict)
+
+func (k routingKey) staleRevision() error {
+	if k.Protocol == ACME {
+		return ErrStaleOrderRevision
+	}
+	return ErrConflict
+}
 
 type routePlan struct {
 	key     routingKey
@@ -26,7 +41,10 @@ func (g *Guard) assign(ctx context.Context, s *Store, expected Revision, k routi
 		if err != nil {
 			return err
 		}
-		if rev != expected || !present(rev.Candidate) {
+		if rev != expected {
+			return k.staleRevision()
+		}
+		if !present(rev.Candidate) {
 			return ErrConflict
 		}
 		p.issuer, err = k.resolve(current)
@@ -156,7 +174,10 @@ func (p routePlan) local(s *Store, tx transaction) error {
 	if err != nil {
 		return err
 	}
-	if head != p.binding.Revision || current.Policy != p.binding.Policy {
+	if head != p.binding.Revision {
+		return p.key.staleRevision()
+	}
+	if current.Policy != p.binding.Policy {
 		return ErrConflict
 	}
 	if _, err = s.activationRecord(tx, head); err != nil {

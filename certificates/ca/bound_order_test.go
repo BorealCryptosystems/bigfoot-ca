@@ -23,7 +23,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 )
 
-const boundDirectory = "/acme/bound/directory"
+const boundProvisioner = "acme/bound"
 
 func enableBoundOrders(t *testing.T, cfg *config.Config, listener net.Listener) string {
 	t.Helper()
@@ -37,15 +37,20 @@ func enableBoundOrders(t *testing.T, cfg *config.Config, listener net.Listener) 
 // The client keeps the account key in memory. Only the server can inspect
 // the initial assignment. All client-facing reads are signed POST-as-GETs.
 type boundOrder struct {
-	client   *ACMEClient
-	location string
+	client      *ACMEClient
+	location    string
+	provisioner string
 }
 
 func newBoundOrder(t *testing.T, instance *CA) boundOrder {
 	t.Helper()
+	return newProvisionerOrder(t, instance, boundProvisioner)
+}
+func newProvisionerOrder(t *testing.T, instance *CA, id string) boundOrder {
+	t.Helper()
 	cfg := instance.config
 	ctx := t.Context()
-	directory := instance.acmePublicURL + boundDirectory
+	directory := instance.acmePublicURL + "/" + id + "/directory"
 	register := func() *ACMEClient {
 		client, err := NewACMEClientWithAccountAlgorithmContext(ctx, directory, nil, jose.ES256, WithRootFile(cfg.Root[0]))
 		require.NoError(t, err)
@@ -72,7 +77,7 @@ func newBoundOrder(t *testing.T, instance *CA) boundOrder {
 	var problem *acme.Error
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "urn:ietf:params:acme:error:unauthorized", problem.Type)
-	return boundOrder{client: client, location: created.ID}
+	return boundOrder{client: client, location: created.ID, provisioner: id}
 }
 
 func (o boundOrder) check(t *testing.T, instance *CA, want registry.Assignment) {
@@ -91,7 +96,7 @@ func (o boundOrder) check(t *testing.T, instance *CA, want registry.Assignment) 
 	require.NoError(t, err)
 	require.True(t, want.Valid())
 	require.Equal(t, &want, stored.Assignment)
-	require.Equal(t, "acme/bound", stored.ProvisionerID)
+	require.Equal(t, o.provisioner, stored.ProvisionerID)
 	require.Equal(t, path.Base(o.client.AccountURL()), stored.AccountID)
 	require.Equal(t, order.Status, stored.Status)
 	require.Empty(t, stored.CertificateID)
@@ -101,7 +106,7 @@ func (o *boundOrder) reopen(t *testing.T, instance *CA, want registry.Assignment
 	t.Helper()
 	previous := o.client.AccountURL()
 	o.client.client.CloseIdleConnections()
-	client, err := OpenACMEClientWithAccountKeyContext(t.Context(), instance.acmePublicURL+boundDirectory,
+	client, err := OpenACMEClientWithAccountKeyContext(t.Context(), instance.acmePublicURL+"/"+o.provisioner+"/directory",
 		previous, o.client.Key, WithRootFile(instance.config.Root[0]))
 	require.NoError(t, err)
 	t.Cleanup(client.client.CloseIdleConnections)
@@ -136,7 +141,7 @@ func TestBoundOrderListener(t *testing.T) {
 	provisionerID := enableBoundOrders(t, cfg, listener)
 	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, &provisioner.ACME{
 		Type: "ACME", Name: "unassigned",
-	})
+	}, &provisioner.ACME{Type: "ACME", Name: "legacy"})
 	f := activateIssuerListener(t, cfg, provisionerID)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
@@ -155,7 +160,14 @@ func TestBoundOrderListener(t *testing.T) {
 	o := newBoundOrder(t, instance)
 	o.check(t, instance, f.assignment)
 	o.checkNoFallback(t)
+	legacy := newProvisionerOrder(t, instance, "acme/legacy")
+	legacy.check(t, instance, f.assignment)
 	next := f.switchOrderIssuer(t, provisionerID)
+	legacy.check(t, instance, f.assignment)
+	kept := next
+	kept.Path = f.assignment.Path
+	fixed := newProvisionerOrder(t, instance, "acme/legacy")
+	fixed.check(t, instance, kept)
 	o.check(t, instance, f.assignment)
 	newer := newBoundOrder(t, instance)
 	newer.check(t, instance, next)
@@ -175,4 +187,6 @@ func TestBoundOrderListener(t *testing.T) {
 	serveBudgetListener(t, restarted, restarted.acmeSrv, reopened)
 	o.reopen(t, restarted, f.assignment)
 	newer.reopen(t, restarted, next)
+	legacy.reopen(t, restarted, f.assignment)
+	fixed.reopen(t, restarted, kept)
 }

@@ -47,11 +47,6 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 	if v.Path != r.Path || !usableForBinding(v.State) {
 		return ErrConflict
 	}
-	// Selection and lifecycle conflicts apply independently of a live
-	// signer. Only an otherwise eligible request needs an attached guard.
-	if s.effects.Load() == nil {
-		return ErrClosed
-	}
 	row, err := current.requestBinding(r)
 	if err != nil {
 		return err
@@ -96,6 +91,11 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 	original, err := key.resolve(initial)
 	if err != nil || original.Path != r.Path {
 		return ErrConflict
+	}
+	// Selection and lifecycle conflicts apply independently of a live
+	// signer. Only an otherwise eligible request needs an attached guard.
+	if s.effects.Load() == nil {
+		return ErrClosed
 	}
 	return nil
 }

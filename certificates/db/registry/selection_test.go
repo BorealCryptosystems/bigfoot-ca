@@ -43,6 +43,7 @@ func selectionPair(t *testing.T, engine Engine) *selectionSite {
 		{Protocol: Native, Provisioner: "provisioner", Allowed: []uuid.UUID{e1.path.Generation, e3.path.Generation}, Default: e1.path.Generation},
 		{Protocol: Native, Provisioner: "fixed", Fixed: e1.path.Generation},
 		{Protocol: RA, Provisioner: "provisioner", Fixed: e1.path.Generation},
+		{Protocol: ACME, Provisioner: "legacy", Fixed: e1.path.Generation},
 	}
 	d := &selectionSite{site: f, s: s, g: g, e1: e1, e3: e3, q: q}
 	d.activate(t)
@@ -181,6 +182,26 @@ func TestSelectionReplay(t *testing.T) {
 		if next, err := d.g.AssignIssuer(ctx, d.s, d.head, choice("new")); err != nil || next.Path != d.e3.path {
 			t.Fatal("new default ignored", err)
 		}
+		fixed := choice("new fixed")
+		fixed.Provisioner = "fixed"
+		got, err := d.g.AssignIssuer(ctx, d.s, d.head, fixed)
+		must(t, err)
+		if got.Path != d.e1.path || got.Revision != d.head {
+			t.Fatal("native fixed binding followed default")
+		}
+		must(t, d.g.AssignOrder(ctx, d.s, d.head, "legacy", func(v Assignment) error {
+			if v.Path != d.e1.path || v.Revision != d.head {
+				t.Fatal("ACME fixed binding followed default")
+			}
+			return nil
+		}))
+		blocked := func(Assignment) error { t.Fatal("unexpected order insertion"); return nil }
+		if err := d.g.AssignOrder(ctx, d.s, a.Revision, "legacy", blocked); !errors.Is(err, ErrStaleOrderRevision) {
+			t.Fatal("stale revision", err)
+		}
+		if err := d.g.AssignOrder(ctx, d.s, d.head, "absent", blocked); !errors.Is(err, ErrNoOrderBinding) {
+			t.Fatal("missing binding", err)
+		}
 		if next := d.order(t); next.Path != d.e3.path || order.Path != d.e1.path || next.Revision.Number != order.Revision.Number+1 {
 			t.Fatal("incorrect order revision")
 		}
@@ -240,6 +261,53 @@ func TestSelectionContention(t *testing.T) {
 		key.Principal = digest("foreign observer")
 		if _, err := d.g.AssignIssuer(t.Context(), d.s, d.head, key); err != ErrMissing {
 			t.Fatal("foreign proof disclosure", err)
+		}
+	})
+}
+
+// Reopen the real store without a guard. A late guard check must never
+// mask a stale policy, a changed request, or a forbidden issuer.
+func TestSelectionDetachedGuard(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		d := selectionPair(t, engine)
+		k := choose(choice("continuity42"), d.e3.path.Generation)
+		a, err := d.g.AssignIssuer(t.Context(), d.s, d.head, k)
+		must(t, err)
+		d.q.Spec.Bindings = append(d.q.Spec.Bindings, IssuerBinding{
+			Protocol: Native, Provisioner: "other", Allowed: []uuid.UUID{d.e1.path.Generation}, Default: d.e1.path.Generation,
+		})
+		d.activate(t)
+		r, _ := continuityLeafPlan(t, d.e3, 42, crlNextURL)
+		r.Protocol = Native
+		r.Account = Digest{}
+		r.Order = Digest{}
+		r.Revision = d.head.Number
+		r.Publication = d.q.Spec.Issuers[1].CRLScope
+		r.Assignment = a
+		r.CSRHash = k.CSRHash
+		must(t, d.s.Close())
+		s := d.site.open(t)
+		for name, alter := range map[string]func(*Request){
+			"missing binding":  func(v *Request) { v.Provisioner = digest("unbound") },
+			"fixed binding":    func(v *Request) { v.Provisioner = sha256.Sum256([]byte("fixed")) },
+			"allowed binding":  func(v *Request) { v.Provisioner = sha256.Sum256([]byte("other")) },
+			"initial revision": func(v *Request) { v.Assignment.Revision.Candidate = digest("uncommitted") },
+			"initial policy":   func(v *Request) { v.Assignment.Policy = digest("foreign") },
+			"changed proof":    func(v *Request) { v.CSRHash = digest("other") },
+			"missing route":    func(v *Request) { v.Intent = digest("unused") },
+			"changed request":  func(v *Request) { v.RequestHash = digest("other") },
+		} {
+			bad := r
+			alter(&bad)
+			if _, err := s.Reserve(bad); err != ErrConflict {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if _, err := s.Reserve(r); err != ErrClosed {
+			t.Fatal("expected detached guard refusal", err)
+		}
+		if _, err := s.Resolve(r.Serial, r.Path.Generation); err != ErrMissing {
+			t.Fatal("refusal consumed serial", err)
 		}
 	})
 }

@@ -272,6 +272,23 @@ type boundOrderStore interface {
 	CreateBoundOrder(context.Context, *acme.Order, []*acme.Authorization) error
 }
 
+func renderOrderSelectionError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case errors.Is(err, registry.ErrNoOrderBinding):
+		render.Error(w, r, acme.NewError(acme.ErrorUnauthorizedType, "issuer assignment unavailable"))
+	case errors.Is(err, registry.ErrStaleOrderRevision):
+		// Signal the smallest positive whole-second delay. Only pre-insertion
+		// revision changes are safe to retry with a fresh ACME nonce.
+		w.Header().Set("Retry-After", "1")
+		problem := acme.NewErrorISE("issuer revision changed before order creation")
+		problem.Status = http.StatusServiceUnavailable
+		render.Error(w, r, problem)
+	default:
+		return false
+	}
+	return true
+}
+
 // NewOrder ACME api for creating a new order.
 func NewOrder(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -553,8 +570,8 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		err = selector.AssignACMEOrder(ctx, o.ProvisionerID, create)
 		// Only the pre-insertion refusal is definitive. Storage failures
 		// after the callback starts retain their original semantics.
-		if o.Assignment == nil && errors.Is(err, registry.ErrConflict) {
-			err = acme.NewError(acme.ErrorUnauthorizedType, "issuer assignment unavailable")
+		if o.Assignment == nil && renderOrderSelectionError(w, r, err) {
+			return
 		}
 	} else {
 		err = create(registry.Assignment{})
