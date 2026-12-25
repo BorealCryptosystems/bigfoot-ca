@@ -84,7 +84,9 @@ type Profile struct {
 
 // Scope is an exact policy key. Names are validated, canonical identifiers
 // owned by the authenticated adapter. Generation is a nonzero UUID in bytes.
-// Subject is empty only for CRL publication.
+// Subject is empty only for CRL publication. A revocation uses the exact
+// historical issuer and subject, even when their profiles are no longer
+// supported for issuance.
 type Scope struct {
 	Protocol    Protocol
 	Provisioner string
@@ -127,7 +129,8 @@ const (
 
 // Predecessor is present exactly when a native holder or replaces link was
 // supplied. Never turn an invalid link into an absent one. Authorization by a
-// compromised key alone cannot establish NativeLink.
+// compromised key alone cannot establish NativeLink. Key describes the
+// predecessor independently from the requested target key.
 type Predecessor struct {
 	Link                Link
 	Provisioner         string
@@ -135,13 +138,17 @@ type Predecessor struct {
 	Generation          [16]byte
 	Subject             Profile
 	Relation            Relation
+	Key                 KeyState
 	NotBefore, NotAfter time.Time
 	Status              CertificateStatus
 }
 
 // Request contains the final facts. Intent must be empty for ACME finalize,
 // where the engine derives the operation. Authorized requires an authenticated
-// active principal with an object-bound mandate and verified assignment.
+// active principal, verified assignment and a mandate bound to both object
+// and operation. For ACME finalize the mandate must cover every operation
+// derivable from these verified facts. A revocation requires a resolved,
+// authenticated original issuance and its exact historical scope.
 // SigningReady includes provider, engine, path, validity and role checks.
 // LeafReady additionally requires the configured parent-status policy.
 type Request struct {
@@ -194,7 +201,8 @@ type Exception struct {
 
 // Policy is one resolved row, not a collection of independently allowed
 // parameter lists. Its builder must reject duplicate rows and apply configured
-// input limits. A restricted generation needs an explicit grant at Issuer.
+// input limits. Signing by a restricted generation needs an explicit grant
+// at Issuer. Recording a revocation uses the independent Revoke hierarchy.
 // Grace is in whole seconds and must also fit the provisioner's entitlement.
 type Policy struct {
 	Scope                                   Scope

@@ -17,6 +17,9 @@ func Evaluate(r Request, p Policy) Result {
 		r.Scope.Generation == [16]byte{} || r.Scope != p.Scope {
 		return Result{Reason: "scope_denied"}
 	}
+	if r.Intent == Revoke {
+		return recordRevocation(r, p)
+	}
 	if !r.Scope.Signer.signing() {
 		return Result{Reason: "unknown_signer"}
 	}
@@ -31,11 +34,6 @@ func Evaluate(r Request, p Policy) Result {
 	}
 	if !p.allows(op, r.State) {
 		return Result{Reason: "operation_denied"}
-	}
-	if op == Revoke {
-		// Recording the revocation is not a signature. A blocked signer
-		// must not prevent the decision from being recorded.
-		return Result{Operation: op}
 	}
 	if r.SignerKey != Clear || !r.SigningReady {
 		return Result{Reason: "signer_unavailable"}
@@ -62,6 +60,40 @@ func Evaluate(r Request, p Policy) Result {
 	default:
 		return Result{Reason: "signature_denied"}
 	}
+}
+
+// Recording a revocation neither uses nor reactivates a signer. Resolve the
+// original object and require an exact match before this check. The historical
+// algorithms can have left the current catalog, but cannot be absent.
+func recordRevocation(r Request, p Policy) Result {
+	switch r.State {
+	case Prepared, Active, Restricted, RevocationOnly, Retired:
+	default:
+		return Result{Reason: "issuer_inactive"}
+	}
+	if !identifier(r.Scope.Signer.Name) || !identifier(r.Scope.Subject.Algorithm.Name) {
+		return Result{Reason: "scope_denied"}
+	}
+	switch r.Scope.Protocol {
+	case Native:
+		if r.Account != "" {
+			return Result{Reason: "protocol_denied"}
+		}
+	case ACME:
+		// Certificate-key authorization need not use an ACME account.
+		if r.Account != "" && !identifier(r.Account) {
+			return Result{Reason: "protocol_denied"}
+		}
+	default:
+		return Result{Reason: "protocol_denied"}
+	}
+	if r.Previous != nil || r.Proof != AuthorizedRevocation {
+		return Result{Reason: "revocation_proof_required"}
+	}
+	if !p.allows(Revoke, r.State) {
+		return Result{Reason: "operation_denied"}
+	}
+	return Result{Operation: Revoke}
 }
 
 // EvaluateBoth applies the initial and current rules to the same final facts.
@@ -94,7 +126,7 @@ func validTime(t time.Time) bool {
 }
 
 func (p Policy) allows(op Operation, state IssuerState) bool {
-	if state == Restricted && p.Issuer.get(op) != Allow {
+	if state == Restricted && op != Revoke && p.Issuer.get(op) != Allow {
 		return false
 	}
 	allowed := false
@@ -140,12 +172,6 @@ func classify(r Request, p Policy) (Operation, string) {
 	}
 	if r.Scope.Protocol != ACME && r.Scope.Protocol != Native || r.Scope.Protocol == Native && r.Account != "" {
 		return "", "protocol_denied"
-	}
-	if r.Intent == Revoke {
-		if r.Previous != nil || r.Proof != AuthorizedRevocation {
-			return "", "revocation_proof_required"
-		}
-		return Revoke, ""
 	}
 	if r.Scope.Protocol == ACME {
 		if r.Intent != "" || !identifier(r.Account) {
@@ -198,6 +224,11 @@ func replacement(r Request, p Policy) (Operation, string) {
 		}
 	} else if old.Link != NativeLink {
 		return "", "invalid_predecessor"
+	}
+	// Native operations rely on the holder's credential. An ACME account
+	// can independently authorize a replacement with other, healthy material.
+	if (r.Scope.Protocol == Native || old.Relation == SameKey) && old.Key != Clear {
+		return "", "predecessor_key_denied"
 	}
 	if !old.inWindow(r.Now, p) {
 		return "", "outside_window"

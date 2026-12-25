@@ -4,7 +4,11 @@
 package decision
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"errors"
 	"testing"
@@ -95,5 +99,55 @@ func TestCompareSubjectKeys(t *testing.T) {
 				t.Fatalf("unexpected decision %+v", result)
 			}
 		})
+	}
+}
+
+func TestStandaloneKeyRelations(t *testing.T) {
+	parse := func(value any) identity.PublicKey {
+		t.Helper()
+		der, err := x509.MarshalPKIXPublicKey(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := identity.ParseSPKI(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	checkAlias := func(a, b identity.PublicKey) {
+		t.Helper()
+		for _, operands := range [][2]identity.PublicKey{{a, b}, {b, a}} {
+			if rel, err := CompareSubjectKeys(operands[0], operands[1]); err != nil || rel != SharedComponent {
+				t.Fatalf("standalone alias returned %d, %v", rel, err)
+			}
+		}
+	}
+	signer, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alternate := signer.PublicKey
+	alternate.E = 3
+	checkAlias(parse(&signer.PublicKey), parse(&alternate))
+	// The two standard public base points have the same Montgomery
+	// coordinate (RFC 7748 section 4.1). Neither is used for signing.
+	pub := ed25519.PublicKey(bytes.Repeat([]byte{0x66}, ed25519.PublicKeySize))
+	pub[0] = 0x58
+	base := [32]byte{9}
+	x, err := ecdh.X25519().NewPublicKey(base[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAlias(parse(pub), parse(x))
+}
+
+func TestRSAProfileBound(t *testing.T) {
+	const aligned = identity.MaxRSAModulusBits &^ 7
+	for _, bits := range []uint32{aligned, aligned + 8, ^uint32(7)} {
+		algorithm := Algorithm{Name: "RSA", Bits: bits}
+		if algorithm.signing() != (bits == aligned) {
+			t.Fatalf("incorrect RSA size decision for %d", bits)
+		}
 	}
 }

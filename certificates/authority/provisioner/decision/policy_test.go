@@ -287,6 +287,107 @@ func TestCompositeReplacement(t *testing.T) {
 	}
 }
 
+func TestHolderCredentialState(t *testing.T) {
+	for _, op := range []Operation{Renew, Rekey} {
+		r, p := validRequest()
+		r.Intent, r.Proof = op, Holder
+		r.Previous = previous(r, SameKey)
+		if op == Rekey {
+			r.Proof = HolderAndNewKey
+			r.Previous.Relation = NewKey
+		}
+		check(t, r, p, op)
+		for _, state := range []KeyState{0, Blocked, WrongRole, 255} {
+			r.Previous.Key = state
+			if got := Evaluate(r, p); got != (Result{Reason: "predecessor_key_denied"}) {
+				t.Fatalf("%s with credential state %d: %+v", op, state, got)
+			}
+		}
+	}
+	r, p := validRequest()
+	asOrder(&r, &p)
+	r.Previous = previous(r, SameKey)
+	r.Previous.Key = Blocked
+	check(t, r, p, "")
+	r.Previous.Relation = NewKey
+	check(t, r, p, Rekey)
+	r.Previous.Status = Revoked
+	check(t, r, p, Issue)
+	r.Key = Blocked
+	check(t, r, p, "")
+}
+
+func TestHistoricalRevocation(t *testing.T) {
+	r, p := validRequest()
+	r.Intent, r.Proof = Revoke, AuthorizedRevocation
+	r.Key, r.SignerKey = 0, Blocked
+	r.SigningReady, r.LeafReady = false, false
+	r.Scope.Signer = Algorithm{Name: "ECDSA", Curve: "P-224"}
+	r.Scope.Subject = Profile{
+		Algorithm: Algorithm{Name: "RSA", Bits: 1024},
+		Usage:     x509.KeyUsageKeyEncipherment,
+	}
+	p.Scope = r.Scope
+	p.Global = Rights{Revoke: Allow}
+	p.CertificateSigning, p.CRLSigning = Forbidden, Forbidden
+	for _, state := range []IssuerState{Prepared, Active, Restricted, RevocationOnly, Retired} {
+		r.State = state
+		check(t, r, p, Revoke)
+		p.Issuer.Revoke = Deny
+		check(t, r, p, "")
+		p.Issuer.Revoke = Inherit
+	}
+	for _, change := range []func(*Request){
+		func(r *Request) { r.State = 0 },
+		func(r *Request) { r.State = 255 },
+		func(r *Request) { r.Scope.Signer = Algorithm{} },
+		func(r *Request) { r.Scope.Subject = Profile{} },
+		func(r *Request) { r.Scope.Subject.Algorithm.Name = " " },
+		func(r *Request) { r.Scope.Provisioner = "" },
+		func(r *Request) { r.Scope.Population = "" },
+		func(r *Request) { r.Scope.Generation = [16]byte{} },
+		func(r *Request) { r.Scope.Protocol = Publisher },
+		func(r *Request) { r.Account = "foreign" },
+		func(r *Request) { r.Authorized = false },
+		func(r *Request) { r.Proof = AuthorizedPublication },
+		func(r *Request) { r.Previous = previous(*r, SameKey) },
+	} {
+		bad, policy := r, p
+		change(&bad)
+		policy.Scope = bad.Scope
+		check(t, bad, policy, "")
+	}
+	r.Scope.Subject.Algorithm.Bits = 2048
+	check(t, r, p, "")
+	p.Scope = r.Scope
+	p.Global.Revoke = Inherit
+	check(t, r, p, "")
+	r, p = publication()
+	r.State = Retired
+	check(t, r, p, "")
+}
+
+func TestHistoricalLinkLimits(t *testing.T) {
+	r, p := validRequest()
+	asOrder(&r, &p)
+	r.Previous = previous(r, NewKey)
+	r.Previous.Status = Revoked
+	p.GraceSeconds, p.MaxGraceSeconds = 3, 3
+	r.Now = r.Previous.NotAfter.Add(3 * time.Second)
+	check(t, r, p, Issue)
+	r.Now = r.Now.Add(time.Nanosecond)
+	if got := Evaluate(r, p); got != (Result{Reason: "outside_window"}) {
+		t.Fatalf("revoked beyond grace: %+v", got)
+	}
+	r.Previous = previous(r, SharedComponent)
+	for _, status := range []CertificateStatus{Current, Revoked} {
+		r.Previous.Status = status
+		if got := Evaluate(r, p); got != (Result{Reason: "invalid_key_relation"}) {
+			t.Fatalf("partial sharing between standalone keys: %+v", got)
+		}
+	}
+}
+
 func TestProfileValidation(t *testing.T) {
 	for _, bad := range []Algorithm{
 		{}, {Name: "RSA", Bits: 1024}, {Name: "RSA", Bits: 2049}, {Name: "RSA", Bits: 4096, Curve: "P-256"},

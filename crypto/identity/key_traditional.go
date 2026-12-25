@@ -41,7 +41,8 @@ func traditional(oid string, params, raw []byte) (PublicKey, error) {
 	switch oid {
 	case oidRSA, oidPSS:
 		public, err := x509.ParsePKCS1PublicKey(raw)
-		if err != nil || public.N.BitLen() < 1024 || public.N.Bit(0) == 0 ||
+		if err != nil || public.N.BitLen() < 1024 || public.N.BitLen() > MaxRSAModulusBits ||
+			public.N.Bit(0) == 0 ||
 			public.E < 3 || public.E%2 == 0 || !bytes.Equal(raw, x509.MarshalPKCS1PublicKey(public)) {
 			return PublicKey{}, ErrPublicKey
 		}

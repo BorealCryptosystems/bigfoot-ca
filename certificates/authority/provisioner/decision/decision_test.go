@@ -51,6 +51,7 @@ func previous(r Request, relation Relation) *Predecessor {
 	return &Predecessor{
 		Link:        link,
 		Status:      Current,
+		Key:         Clear,
 		Provisioner: r.Scope.Provisioner,
 		Account:     r.Account,
 		Generation:  r.Scope.Generation,

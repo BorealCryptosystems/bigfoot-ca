@@ -28,6 +28,14 @@ var ErrPublicKey = errors.New("identity: invalid or unsupported public key")
 // RSA) fits in 4 KiB. Apply this bound before decoding any ASN.1 field.
 const maxSPKIBytes = 4096
 
+// MaxRSAModulusBits is the structural ceiling of this SPKI decoder, not a
+// grant to use a key of this size. At the limit the shortest RSA envelope
+// has 4 bytes of outer framing, 13 for id-RSASSA-PSS without parameters,
+// 5 for the BIT STRING, 4 each for the RSA SEQUENCE and INTEGER headers,
+// and 3 for the exponent. A positive DER INTEGER reserves one sign bit.
+// Actual encodings, provider constraints and policies can lower this bound.
+const MaxRSAModulusBits = (maxSPKIBytes-(4+13+5+4+4+3))*8 - 1
+
 type keyInfo struct {
 	Algorithm pkix.AlgorithmIdentifier
 	Bits      asn1.BitString
@@ -79,9 +87,17 @@ func (k PublicKey) Equal(other PublicKey) bool {
 	return len(k.canonical) > 0 && bytes.Equal(k.canonical, other.canonical)
 }
 
-// SharesMaterial tests both directions of role separation. It also detects a
-// shared RSA modulus and the Ed25519/Montgomery relationship checked by the
-// composite KEM implementation. Invalid identities must block activation.
+// SharesMaterial compares every standalone key or pair component on one
+// side with every such key on the other. It reports a conflict for equal
+// canonical material, a shared RSA modulus even with different exponents,
+// or the same Montgomery u-coordinate for Ed25519 and X25519 keys. The
+// comparison is symmetric. An invalid identity returns ErrPublicKey and
+// must block activation.
+//
+// Ed448 and X448 are compared within their respective families only. No
+// cross-family alias check is available for them. A false result establishes
+// only the absence of the public matches listed above. It cannot establish
+// independent key generation, private-key provenance or possession.
 func (k PublicKey) SharesMaterial(other PublicKey) (bool, error) {
 	if len(k.canonical) == 0 || len(other.canonical) == 0 {
 		return false, ErrPublicKey

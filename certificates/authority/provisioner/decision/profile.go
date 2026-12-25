@@ -9,6 +9,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
@@ -33,7 +34,7 @@ func (a Algorithm) signing() bool {
 	switch a.Name {
 	case "RSA":
 		// Match the production RSA minimum independently of test-only overrides.
-		return a.Curve == "" && a.Bits >= 2048 && a.Bits%8 == 0
+		return a.Curve == "" && a.Bits >= 2048 && a.Bits <= identity.MaxRSAModulusBits && a.Bits%8 == 0
 	case "ECDSA":
 		return a.Bits == 0 && (a.Curve == "P-256" || a.Curve == "P-384" || a.Curve == "P-521")
 	default:

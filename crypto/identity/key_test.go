@@ -5,10 +5,12 @@ package identity
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"math/big"
 	"testing"
 
 	"filippo.io/edwards25519"
@@ -251,4 +253,21 @@ func TestPublicKeyBoundedMutations(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPublicKeyRSAStructuralBound(t *testing.T) {
+	// Synthetic public INTEGERs exercise only parsing and length accounting.
+	encode := func(bits int) []byte {
+		t.Helper()
+		n := new(big.Int).SetBit(big.NewInt(1), bits-1, 1)
+		key := x509.MarshalPKCS1PublicKey(&rsa.PublicKey{N: n, E: 3})
+		return keySPKI(t, asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}, nil, key)
+	}
+	atLimit := encode(MaxRSAModulusBits)
+	above := encode(MaxRSAModulusBits + 1)
+	if len(atLimit) != maxSPKIBytes || len(above) != maxSPKIBytes+1 {
+		t.Fatal("RSA envelope accounting diverges from DER")
+	}
+	keyParse(t, atLimit)
+	keyReject(t, above)
 }
