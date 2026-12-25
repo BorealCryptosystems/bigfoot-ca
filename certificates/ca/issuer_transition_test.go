@@ -332,7 +332,7 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	checkNoEffect(func() {
 		a.issue(t, "blocked.example", false, first.spec.Path.Generation, http.StatusForbidden)
 	})
-	checkNoEffect(func() { order.checkPendingFinalizeRefused(t) })
+	checkNoEffect(func() { order.checkFinalizeRefused(t) })
 	order.check(t, instance, original)
 	a.revoke(t, f1)
 	revoked, err := f.store.Revocation(f1.id)
@@ -391,7 +391,7 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	serveBudgetListener(t, resumed, resumed.acmeSrv, reuseListener(t, cfg.ACMEAddress))
 	serveBudgetListener(t, resumed, resumed.insecureSrv, reuseListener(t, cfg.InsecureAddress))
 	order.reopen(t, resumed, original)
-	checkNoEffect(func() { order.checkPendingFinalizeRefused(t) })
+	checkNoEffect(func() { order.checkFinalizeRefused(t) })
 	order.check(t, resumed, original)
 	checkNoEffect(func() {
 		b.issue(t, "still-blocked.example", false, first.spec.Path.Generation, http.StatusForbidden)

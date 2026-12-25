@@ -182,6 +182,13 @@ func (o *Order) ClassifyFinalization(ctx context.Context, db DB, p Provisioner, 
 		if len(raw) == 0 {
 			return empty, registry.ErrInvalid
 		}
+		recorded, err := s.ByLeaf(raw)
+		if err != nil {
+			return empty, err
+		}
+		if recorded.Request.Order != sha256.Sum256([]byte(prior.OrderID)) {
+			return empty, registry.ErrConflict
+		}
 	}
 	now, err := acmeDecisionNow(ctx, db)
 	if err != nil {

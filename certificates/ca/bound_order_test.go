@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"net"
@@ -14,9 +15,11 @@ import (
 	"path"
 	"testing"
 
+	"github.com/smallstep/nosql"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	acmedb "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -115,7 +118,7 @@ func (o *boundOrder) reopen(t *testing.T, instance *CA, want registry.Assignment
 	o.check(t, instance, want)
 }
 
-func (o boundOrder) checkPendingFinalizeRefused(t *testing.T) {
+func (o boundOrder) checkFinalizeRefused(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
 	current, err := o.client.GetOrderContext(ctx, o.location)
@@ -132,6 +135,56 @@ func (o boundOrder) checkPendingFinalizeRefused(t *testing.T) {
 	var problem *acme.Error
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "urn:ietf:params:acme:error:orderNotReady", problem.Type)
+}
+
+// Exercise the listener with an actually ready order. A pending order
+// alone would not distinguish an unavailable issuer from a missing proof.
+func TestBoundOrderReadyRefusal(t *testing.T) {
+	cfg := budgetAuthorityConfig(t)
+	cfg.InsecureAddress = budgetListener(t).Addr().String()
+	listener := budgetListener(t)
+	provisionerID := enableBoundOrders(t, cfg, listener)
+	f := activateIssuerListener(t, cfg, provisionerID)
+	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
+	require.NoError(t, err)
+	serveBudgetListener(t, instance, instance.acmeSrv, listener)
+	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
+	o := newBoundOrder(t, instance)
+	ctx := t.Context()
+	db := instance.acmeDB.(*acmedb.DB)
+	stored, err := db.GetOrder(ctx, path.Base(o.location))
+	require.NoError(t, err)
+	require.Equal(t, &f.assignment, stored.Assignment)
+	az, err := db.GetAuthorization(ctx, stored.AuthorizationIDs[0])
+	require.NoError(t, err)
+	az.Status = acme.StatusValid
+	require.NoError(t, db.UpdateValidatedAuthorization(ctx, az))
+	ready, err := o.client.GetOrderContext(ctx, o.location)
+	require.NoError(t, err)
+	require.Equal(t, acme.StatusReady, ready.Status)
+	before, err := db.GetOrder(ctx, stored.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.CheckOrderMandate(ctx, before))
+	require.EqualError(t, before.CheckSingleIssuerFinalization(nil), "issuer-bound finalization is unavailable")
+	raw := instance.auth.GetDatabase().(nosql.DB)
+	check := func() {
+		t.Helper()
+		for _, table := range []string{"acme_classic_finalization", "acme_slh_finalization", "acme_pop_trace", "acme_certs", "acme_serial_certs_index"} {
+			rows, err := raw.List([]byte(table))
+			require.NoError(t, err, table)
+			require.Empty(t, rows, table)
+		}
+		ids, _, err := f.store.Entries(registry.ByAccount(sha256.Sum256([]byte(stored.AccountID))), 0, 1)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+	}
+	check()
+	o.checkFinalizeRefused(t)
+	after, err := db.GetOrder(ctx, stored.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	require.Empty(t, after.CertificateID)
+	check()
 }
 
 func TestBoundOrderListener(t *testing.T) {
@@ -159,7 +212,7 @@ func TestBoundOrderListener(t *testing.T) {
 	require.Empty(t, orders)
 	o := newBoundOrder(t, instance)
 	o.check(t, instance, f.assignment)
-	o.checkPendingFinalizeRefused(t)
+	o.checkFinalizeRefused(t)
 	legacy := newProvisionerOrder(t, instance, "acme/legacy")
 	legacy.check(t, instance, f.assignment)
 	next := f.switchOrderIssuer(t, provisionerID)
