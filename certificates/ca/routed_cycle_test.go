@@ -61,6 +61,18 @@ func (c transitionClient) successor(t *testing.T, op string, body []byte, header
 	require.Equal(t, want, resp.StatusCode, op)
 	if want != http.StatusCreated {
 		require.NotContains(t, string(data), "BEGIN CERTIFICATE")
+		if want == http.StatusServiceUnavailable {
+			var problem struct {
+				ID      string `json:"issuanceId"`
+				Message string `json:"message"`
+				Status  int    `json:"status"`
+			}
+			require.NoError(t, json.Unmarshal(data, &problem))
+			require.Equal(t, want, problem.Status)
+			require.Contains(t, problem.Message, "Do not resubmit")
+			return observedLeaf{id: uuid.MustParse(problem.ID)}
+		}
+		require.NotContains(t, string(data), "issuanceId")
 		return observedLeaf{}
 	}
 	var out api.SignResponse
@@ -102,7 +114,7 @@ func TestRoutedCycleHTTP(t *testing.T) {
 	f.openTransition(t, cfg, nil)
 	first.register(t, f.store)
 	rights := decision.Rights{Issue: decision.Allow, Renew: decision.Allow, Rekey: decision.Allow}
-	f.transitionRights(t, []transitionIssuer{first}, first.spec.CRLScope, rights)
+	f.transitionPolicy(t, []transitionIssuer{first}, first.spec.CRLScope, rights, true, 0)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
 	roots := serveBudgetListener(t, instance, instance.srv, native)
@@ -115,10 +127,16 @@ func TestRoutedCycleHTTP(t *testing.T) {
 	key := transitionKey(t, false)
 	old := a.issueWithKey(t, "first.example", key, uuid.Nil, http.StatusCreated)
 	third.register(t, f.store)
-	f.transitionRights(t, []transitionIssuer{first, third}, third.spec.CRLScope, rights)
+	f.transitionPolicy(t, []transitionIssuer{first, third}, third.spec.CRLScope, rights, true, 0)
 	stable, err := instance.renewer.ServiceChainVersion()
 	require.NoError(t, err)
 	require.Equal(t, version, stable)
+	instance.renewer.Run()
+	instance.renewer.renewCertificate()
+	updated, err := instance.renewer.ServiceChainVersion()
+	require.NoError(t, err)
+	require.NotEqual(t, version, updated)
+	old.receipt(t, f.store, first)
 	h := a.holder(t, old, key)
 	a.successor(t, "renew", nil, nil, 403)
 	h.successor(t, "renew?issuerGeneration="+third.spec.Path.Generation.String(), nil, nil, 400)

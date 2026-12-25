@@ -6,6 +6,7 @@ package authority
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 
@@ -66,6 +67,28 @@ func (a *Authority) enrollmentRoles() ([]identity.PublicKey, error) {
 			return nil, registry.ErrInvalid
 		}
 		for _, p := range rows {
+			if device, ok := p.(*provisioner.SCEP); ok {
+				if device == nil {
+					return nil, registry.ErrInvalid
+				}
+				cert, signer := device.GetSigner()
+				decryption, decrypter := device.GetDecrypter()
+				signingKey, err := scepRole(cert, signer)
+				if err != nil {
+					return nil, err
+				}
+				decryptionKey, err := scepRole(decryption, decrypter)
+				if err != nil {
+					return nil, err
+				}
+				if signingKey != nil {
+					keys = append(keys, *signingKey)
+				}
+				if decryptionKey != nil && (signingKey == nil || !decryptionKey.Equal(*signingKey)) {
+					keys = append(keys, *decryptionKey)
+				}
+				continue
+			}
 			jwk, ok := p.(*provisioner.JWK)
 			if !ok {
 				continue
@@ -97,6 +120,26 @@ func (a *Authority) enrollmentRoles() ([]identity.PublicKey, error) {
 		}
 		cursor = next
 	}
+}
+
+// A provisioner can use the same RSA credential for both SCEP roles.
+// Compare the actual handles with the certificates before claiming them.
+func scepRole(cert *x509.Certificate, key interface{ Public() crypto.PublicKey }) (*identity.PublicKey, error) {
+	if cert == nil && key == nil {
+		return nil, nil
+	}
+	if cert == nil || key == nil {
+		return nil, registry.ErrInvalid
+	}
+	raw, err := x509.MarshalPKIXPublicKey(key.Public())
+	if err != nil || !bytes.Equal(raw, cert.RawSubjectPublicKeyInfo) {
+		return nil, registry.ErrConflict
+	}
+	public, err := identity.ParseSPKI(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &public, nil
 }
 
 // A service CAS response must carry the pinned online issuer and verify

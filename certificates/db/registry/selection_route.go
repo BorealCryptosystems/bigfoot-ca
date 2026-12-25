@@ -68,10 +68,11 @@ func (k routingKey) resolve(p Proposal) (IssuerSpec, error) {
 	}
 	target := b.Fixed
 	if validID(k.Previous) {
-		if k.Protocol != Native || !validID(k.Explicit) || (k.Operation != Renew && k.Operation != Rekey) ||
-			(validID(target) && target != k.Explicit) || (!validID(target) && !slices.Contains(b.Allowed, k.Explicit)) {
+		if k.Protocol != Native || !validID(k.Explicit) || (k.Operation != Renew && k.Operation != Rekey) {
 			return IssuerSpec{}, ErrConflict
 		}
+		// New issuance bindings never retarget or withdraw a holder's
+		// generation. The receipt, lifecycle state and live rights govern it.
 		target = k.Explicit
 	} else if validID(target) {
 		if validID(k.Explicit) {

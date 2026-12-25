@@ -96,7 +96,8 @@ func withDefaultASN1DN(def *config.ASN1DN) provisioner.CertificateModifierFunc {
 }
 
 // GetX509Signer returns a [crypto.Signer] implementation using the intermediate
-// key.
+// key. With managed issuers it returns ErrRevisionRequired because
+// direct signer access would bypass the authorization and receipt guard.
 //
 // This method can return a [NotImplementedError] if the CA is configured with a
 // Certificate Authority Service (CAS) that does not implement the
@@ -104,6 +105,9 @@ func withDefaultASN1DN(def *config.ASN1DN) provisioner.CertificateModifierFunc {
 //
 // [NotImplementedError]: https://pkg.go.dev/github.com/smallstep/certificates/cas/apiv1#NotImplementedError
 func (a *Authority) GetX509Signer() (crypto.Signer, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if s, ok := a.x509CAService.(casapi.CertificateAuthoritySigner); ok {
 		return s.GetSigner()
 	}

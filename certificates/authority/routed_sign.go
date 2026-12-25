@@ -132,6 +132,7 @@ func (a *Authority) issueRouted(ctx context.Context, route *nativeRoute, req reg
 	opts provisioner.SignOptions, options []provisioner.SignOption) ([]*x509.Certificate, uuid.UUID, error) {
 	snap := route.snap
 	var result registry.Result
+	var issuanceErr error
 	issue := func(leaf *x509.Certificate, prov provisioner.Interface, _ *casapi.ProvisionerInfo) ([]*x509.Certificate, error) {
 		if prov != p || !a.activeX509Provisioner(p) {
 			return nil, registry.ErrConflict
@@ -142,6 +143,7 @@ func (a *Authority) issueRouted(ctx context.Context, route *nativeRoute, req reg
 		}
 		x := snap.lists
 		result, err = x.signers.IssueNative(ctx, x.guard, x.store, snap.revision, auth, parsed.Raw, leaf)
+		issuanceErr = err
 		if err != nil {
 			return nil, err
 		}
@@ -150,12 +152,16 @@ func (a *Authority) issueRouted(ctx context.Context, route *nativeRoute, req reg
 	chain, prov, err := a.renderX509(ctx, parsed, opts, route, issue, options...)
 	if err != nil {
 		err = errs.Forbidden("certificate issuance refused")
-		if result.ID != uuid.Nil {
+		if result.ID != uuid.Nil || issuanceUnavailable(issuanceErr) {
 			err = errs.New(http.StatusServiceUnavailable, "issuance outcome requires reconciliation")
 		}
 	}
 	a.meter.X509Signed(chain, prov, err)
 	return chain, result.ID, err
+}
+
+func issuanceUnavailable(err error) bool {
+	return errors.Is(err, registry.ErrUncertain) || errors.Is(err, registry.ErrStore) || errors.Is(err, registry.ErrClosed)
 }
 
 func (s *issuerSnapshot) selectNative(ctx context.Context, req registry.Selection, opts provisioner.SignOptions) (*nativeRoute, error) {

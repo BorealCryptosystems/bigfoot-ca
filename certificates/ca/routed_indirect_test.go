@@ -134,6 +134,9 @@ func TestRoutedIndirect(t *testing.T) {
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
 	a := newTransitionClient(t, cfg, roots, signer)
 	auth := instance.auth
+	direct, directErr := auth.GetX509Signer()
+	require.Error(t, directErr)
+	require.Nil(t, direct)
 	csr, err := x509util.CreateCertificateRequest("user.example", []string{"user.example"}, transitionKey(t, false))
 	require.NoError(t, err)
 	t.Run("SSH", func(t *testing.T) {
@@ -194,6 +197,11 @@ func TestRoutedIndirect(t *testing.T) {
 	t.Run("service-roles", func(t *testing.T) {
 		head, err := f.store.CurrentRevision()
 		require.NoError(t, err)
+		decryption, _ := p.GetDecrypter()
+		require.NotNil(t, decryption)
+		device, err := identity.ParseSPKI(decryption.RawSubjectPublicKeyInfo)
+		require.NoError(t, err)
+		require.Error(t, guard.ReserveServiceRoles(t.Context(), f.store, head, device, nil, nil))
 		issuer, err := identity.ParseSPKI(first.cert.RawSubjectPublicKeyInfo)
 		require.NoError(t, err)
 		require.Error(t, guard.ReserveServiceRoles(t.Context(), f.store, head, issuer, nil, nil))

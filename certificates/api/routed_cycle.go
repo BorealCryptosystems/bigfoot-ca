@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
@@ -25,7 +24,7 @@ func successorRouted(w http.ResponseWriter, r *http.Request, rekey bool) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	chain, id, err := routeHolder(w, r, a, rekey)
 	if err != nil {
-		render.Error(w, r, err)
+		writeRoutedError(w, r, id, err)
 		return true
 	}
 	writeRoutedResponse(w, r, a, chain, id.String())

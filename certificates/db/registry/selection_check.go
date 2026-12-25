@@ -51,11 +51,14 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 	if err != nil {
 		return err
 	}
-	if !validID(row.Fixed) && !slices.Contains(row.Allowed, r.Path.Generation) {
-		return ErrConflict
-	}
-	if validID(row.Fixed) && row.Fixed != r.Path.Generation && r.Protocol != ACME {
-		return ErrConflict
+	successor := r.Protocol == Native && validID(r.Previous) && (r.Operation == Renew || r.Operation == Rekey)
+	if !successor {
+		if !validID(row.Fixed) && !slices.Contains(row.Allowed, r.Path.Generation) {
+			return ErrConflict
+		}
+		if validID(row.Fixed) && row.Fixed != r.Path.Generation && r.Protocol != ACME {
+			return ErrConflict
+		}
 	}
 	initial := current
 	if a.Revision != head {

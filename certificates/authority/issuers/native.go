@@ -9,7 +9,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"math/big"
+	"reflect"
 	"slices"
 	"time"
 
@@ -117,6 +119,14 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 	}
 	id, err := s.Reserve(r)
 	if err != nil {
+		// A write error can hide a successful reservation. Re-read the
+		// exact request for diagnosis only, never resume a signing right.
+		if errors.Is(err, registry.ErrUncertain) {
+			prior, lookup := s.ByIntent(r.Protocol, r.Intent, r.Principal)
+			if lookup == nil && reflect.DeepEqual(prior.Request, r) {
+				return registry.Result{ID: prior.ID}, err
+			}
+		}
 		return empty, err
 	}
 	pending := registry.Result{ID: id}

@@ -10,6 +10,8 @@ import (
 	"encoding/pem"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -66,11 +68,29 @@ func signRouted(w http.ResponseWriter, r *http.Request) bool {
 	}
 	chain, id, err := a.SignRouted(r.Context(), csr, opts, body.OTT, selector)
 	if err != nil {
-		render.Error(w, r, err)
+		writeRoutedError(w, r, id, err)
 		return true
 	}
 	writeRoutedResponse(w, r, a, chain, id.String())
 	return true
+}
+
+// Only an authenticated request that reached reservation can have an ID
+// here. This opaque reference is not a read credential or a retry token.
+func writeRoutedError(w http.ResponseWriter, r *http.Request, id uuid.UUID, err error) {
+	if id == uuid.Nil {
+		render.Error(w, r, err)
+		return
+	}
+	render.JSONStatus(w, r, struct {
+		Status     int    `json:"status"`
+		Message    string `json:"message"`
+		IssuanceID string `json:"issuanceId"`
+	}{
+		Status:     http.StatusServiceUnavailable,
+		Message:    "Issuance outcome requires reconciliation. Do not resubmit.",
+		IssuanceID: id.String(),
+	}, http.StatusServiceUnavailable)
 }
 
 func writeRoutedResponse(w http.ResponseWriter, r *http.Request, a *authority.Authority, chain []*x509.Certificate, id string) {

@@ -106,7 +106,7 @@ func (a *Authority) renewRouted(ctx context.Context, old *x509.Certificate, csr 
 		chain, err = route.chain(result)
 	}
 	if err != nil {
-		if result.ID != uuid.Nil {
+		if result.ID != uuid.Nil || issuanceUnavailable(err) {
 			return nil, result.ID, errs.New(http.StatusServiceUnavailable, "issuance outcome requires reconciliation")
 		}
 		return nil, uuid.Nil, denied

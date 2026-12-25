@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,11 +143,12 @@ func (f *issuerListenerFixture) openTransition(t *testing.T, cfg *config.Config,
 	t.Helper()
 	s, err := registry.Open(f.home, f.config)
 	require.NoError(t, err)
-	t.Cleanup(func() {
+	f.closeTransition = sync.OnceFunc(func() {
 		if err := s.Close(); err != nil && !errors.Is(err, registry.ErrClosed) {
 			t.Error(err)
 		}
 	})
+	t.Cleanup(f.closeTransition)
 	guard, err := registry.NewGuard([]*registry.Store{s}, 300*time.Second, 32)
 	require.NoError(t, err)
 	service, err := NewIssuerService(cfg, s, guard, time.Hour)
@@ -182,6 +184,13 @@ func (f issuerListenerFixture) transition(t *testing.T, active []transitionIssue
 
 func (f issuerListenerFixture) transitionRights(t *testing.T, active []transitionIssuer, publish registry.Digest, rights decision.Rights, subjects ...decision.Algorithm) (authority.IssuerCandidate, authority.RevisionPermit) {
 	t.Helper()
+	return f.transitionPolicy(t, active, publish, rights, false, 0, subjects...)
+}
+
+func (f issuerListenerFixture) transitionPolicy(t *testing.T, active []transitionIssuer, publish registry.Digest,
+	rights decision.Rights, fixed bool, grace int64, subjects ...decision.Algorithm,
+) (authority.IssuerCandidate, authority.RevisionPermit) {
+	t.Helper()
 	var spec registry.RevisionSpec
 	var sources []issuers.Source
 	var allowed []uuid.UUID
@@ -196,6 +205,11 @@ func (f issuerListenerFixture) transitionRights(t *testing.T, active []transitio
 		{Protocol: registry.Native, Provisioner: transitionID, Allowed: allowed, Default: allowed[len(allowed)-1]},
 		{Protocol: registry.ACME, Provisioner: boundProvisioner, Fixed: allowed[0]},
 	}
+	if fixed {
+		spec.Bindings[0] = registry.IssuerBinding{
+			Protocol: registry.Native, Provisioner: transitionID, Fixed: allowed[len(allowed)-1],
+		}
+	}
 	rules := listenerRules(spec.Issuers)
 	mask, ok := decision.ExtendedUsages([]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	require.True(t, ok)
@@ -204,7 +218,10 @@ func (f issuerListenerFixture) transitionRights(t *testing.T, active []transitio
 			Generation: e.spec.Path.Generation, Signer: e.spec.Profile, Protocol: decision.Native, Provisioner: transitionID, Population: "all",
 			Subject: decision.Profile{Algorithm: e.spec.Profile, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
 		}
-		grant := decision.Policy{Scope: scope, Global: rights, CertificateSigning: decision.Permitted}
+		grant := decision.Policy{
+			Scope: scope, Global: rights, CertificateSigning: decision.Permitted,
+			GraceSeconds: grace, MaxGraceSeconds: grace,
+		}
 		if e.spec.State == decision.Active {
 			rules.Certificates = append(rules.Certificates, grant)
 			for _, subject := range subjects {

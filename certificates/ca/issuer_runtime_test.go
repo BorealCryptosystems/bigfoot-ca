@@ -32,15 +32,16 @@ import (
 )
 
 type issuerListenerFixture struct {
-	service    *IssuerService
-	store      *registry.Store
-	ref        registry.Digest
-	issuer     []byte
-	url        string
-	assignment registry.Assignment
-	source     issuers.Source
-	config     registry.Config
-	home       string
+	closeTransition func()
+	service         *IssuerService
+	store           *registry.Store
+	ref             registry.Digest
+	issuer          []byte
+	url             string
+	assignment      registry.Assignment
+	source          issuers.Source
+	config          registry.Config
+	home            string
 }
 
 func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner string) issuerListenerFixture {
