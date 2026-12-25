@@ -148,6 +148,10 @@ func fetchDER(tx transaction, key []byte, want Digest) ([]byte, error) {
 // The first generation must match enrollment. A new generation cannot
 // take a reserved DN merely by choosing another ID or key reference.
 func (s *Store) RegisterPath(id uuid.UUID, keyRef, anchor Digest, intermediates [][]byte, at time.Time) (Path, error) {
+	return s.registerPath(id, keyRef, anchor, intermediates, at, nil)
+}
+
+func (s *Store) registerPath(id uuid.UUID, keyRef, anchor Digest, intermediates [][]byte, at time.Time, continuity *continuityPlan) (Path, error) {
 	var zero Path
 	if !validID(id) || !present(keyRef) || !present(anchor) || at.IsZero() ||
 		len(intermediates) > composite.MaxTransportCertificates-2 {
@@ -202,7 +206,11 @@ func (s *Store) RegisterPath(id uuid.UUID, keyRef, anchor Digest, intermediates 
 				return err
 			}
 		}
-		if err := s.claimGeneration(tx, id, keyRef, issuer.RawSubjectPublicKeyInfo, key, dn); err != nil {
+		if continuity != nil {
+			if err := s.claimContinuity(tx, *continuity, path, keyRef, key, dn); err != nil {
+				return err
+			}
+		} else if err := s.claimGeneration(tx, id, keyRef, issuer.RawSubjectPublicKeyInfo, key, dn); err != nil {
 			return err
 		}
 		if err := s.bindResponse(tx, path); err != nil {
@@ -308,6 +316,9 @@ func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spk
 				return err
 			}
 		} else if err != nil {
+			return err
+		}
+		if err := s.initObligations(tx, id); err != nil {
 			return err
 		}
 		if err := insert(tx, entry, g); err != nil {

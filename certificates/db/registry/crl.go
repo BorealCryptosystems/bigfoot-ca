@@ -167,6 +167,9 @@ func (s *Store) RegisterCRLScope(p CRLScope) (Digest, error) {
 		if err := insert(tx, idx("crl-owner", p.Owner.Generation[:]), ref); err != nil {
 			return err
 		}
+		if err := s.bindObligationScope(tx, p.Owner.Generation, ref); err != nil {
+			return err
+		}
 		for _, raw := range p.urls() {
 			d := sha256.Sum256([]byte(raw))
 			if err := insert(tx, idx("crl-url", d[:]), ref); err != nil {
@@ -195,6 +198,12 @@ func (s *Store) RegisterCRLScope(p CRLScope) (Digest, error) {
 }
 
 func (s *Store) crlKey(tx transaction, owner Path) error {
+	if err := s.notRetired(tx, owner.Generation); err != nil {
+		return err
+	}
+	if err := s.checkDNAuthority(tx, owner.Generation); err != nil {
+		return err
+	}
 	chain, err := s.chain(tx, owner)
 	if err != nil {
 		return err

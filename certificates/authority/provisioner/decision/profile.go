@@ -30,6 +30,12 @@ func ExtendedUsages(usages []x509.ExtKeyUsage) (uint32, bool) {
 	return mask, true
 }
 
+// ValidSigner reports whether a CA signing profile is fully parameterized.
+// Capability and possession are checked separately by the selected provider.
+func (a Algorithm) ValidSigner() bool {
+	return a.signing()
+}
+
 func (a Algorithm) signing() bool {
 	switch a.Name {
 	case "RSA":

@@ -40,6 +40,11 @@ func checkProfileJSON(input io.Reader) error {
 		if err := decoder.Decode(&value); err != nil {
 			return err
 		}
+		// Offline issuer plans must never be silently accepted as a legacy
+		// service configuration, including when SkipValidation is requested.
+		if strings.EqualFold(field, "issuers") || strings.EqualFold(field, "issuerBindings") {
+			return fmt.Errorf("issuer revisions require offline preparation")
+		}
 		if strings.EqualFold(field, "restoration") {
 			var state string
 			if restorationSeen || field != "restoration" || json.Unmarshal(value, &state) != nil || !validRestorationState(state) {

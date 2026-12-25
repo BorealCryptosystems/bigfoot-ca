@@ -133,6 +133,24 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 	if err != nil {
 		return err
 	}
+	if !v.Historical {
+		head, current, err := s.active(tx)
+		if err != nil {
+			return err
+		}
+		if head.Number != r.Revision {
+			return ErrConflict
+		}
+		if present(head.Candidate) {
+			issuer := current.issuer(r.Path.Generation)
+			if issuer.Path != r.Path || !usableForBinding(issuer.State) {
+				return ErrConflict
+			}
+		}
+	}
+	if err := s.checkDNAuthority(tx, r.Path.Generation); err != nil {
+		return err
+	}
 	if err := s.checkPublication(tx, r, v.Historical); err != nil {
 		return err
 	}
@@ -229,6 +247,9 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 	if err := insert(tx, idx("reservation", v.ID[:]), v); err != nil {
 		return err
 	}
+	if err := s.trackObligation(tx, v); err != nil {
+		return err
+	}
 	return s.indexRequest(tx, v, subject)
 }
 
@@ -238,7 +259,7 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 // yields ErrMissing. Remote callers must mask all storage failures and must
 // authorize access before passing a request into this local interface.
 func (s *Store) Reserve(r Request) (uuid.UUID, error) {
-	if !r.valid() || r.Revision != s.config.Revision || s.importing {
+	if !r.valid() || s.importing {
 		return uuid.Nil, ErrInvalid
 	}
 	key, err := identity.ParseSPKI(r.SPKI)
@@ -389,7 +410,10 @@ func (s *Store) saveReceipt(tx transaction, id uuid.UUID, der []byte) error {
 	if err := insert(tx, s.config.index("issued-der", fingerprint[:]), id); err != nil {
 		return err
 	}
-	return insert(tx, s.config.index("receipt", id[:]), Result{ID: id, Leaf: der, Fingerprint: fingerprint})
+	if err := insert(tx, s.config.index("receipt", id[:]), Result{ID: id, Leaf: der, Fingerprint: fingerprint}); err != nil {
+		return err
+	}
+	return s.fulfillObligation(tx, id, der)
 }
 
 // Complete persists the result exactly once. No signing occurs inside a

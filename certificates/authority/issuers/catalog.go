@@ -96,6 +96,9 @@ func Open(store *registry.Store, path registry.Path, source Source, at time.Time
 }
 
 func (b *bound) ready(at time.Time) (bool, error) {
+	if err := b.store.CheckSignerAccess(b.path); err != nil {
+		return false, ErrPath
+	}
 	leaf, err := b.store.CheckParent(b.path, at)
 	if err != nil {
 		return false, ErrPath
