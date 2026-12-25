@@ -50,6 +50,9 @@ type preauthorizedCompositeSign struct {
 func (a *Authority) PreparePreauthorizedSign() (
 	*PreparedPreauthorizedSign, error,
 ) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if a == nil || a.mtcRole || a.retiredIssuer != nil || a.x509CAService == nil ||
 		casapi.TypeOf(a.x509CAService) != casapi.SoftCAS {
 		return nil, errors.New("preauthorized signing is unavailable")

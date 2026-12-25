@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 	"io"
 	"net/http"
 	"net/url"
@@ -345,6 +346,7 @@ func SSHSign(w http.ResponseWriter, r *http.Request) {
 			NotAfter:  time.Unix(cast.Int64(cert.ValidBefore), 0),
 		})
 
+		identityContext = mandate.Bind(identityContext, mandate.SSHIdentity, cr.Raw, body.OTT, identitySignOpts)
 		certChain, err := a.SignWithContext(identityContext, cr,
 			provisioner.SignOptions{}, identitySignOpts...)
 		if err != nil {

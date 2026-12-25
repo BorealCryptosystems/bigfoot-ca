@@ -91,6 +91,9 @@ func (a *Authority) signSLH(ctx context.Context, request casapi.X509Request,
 	stage func(context.Context, []casapi.X509Certificate) error,
 	extraOpts ...provisioner.SignOption,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, nil, ErrRevisionRequired
+	}
 	name, slhIssuer := a.SLHX509Profile()
 	_, slhSubjectErr := request.SLH()
 	if !slhIssuer && (slhSubjectErr != nil ||

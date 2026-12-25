@@ -32,6 +32,9 @@ func (a *Authority) RenewSLHOffline(ctx context.Context, oldChain [][]byte,
 	oldSigner crypto.Signer, replacementDER []byte,
 	limits composite.DERLimits,
 ) ([]casapi.X509Certificate, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if a != nil && a.mtcRole {
 		return nil, errs.Forbidden("classical renewal is unavailable in an MTC authority")
 	}

@@ -49,6 +49,9 @@ func (a *Authority) signKEM(ctx context.Context,
 	beforeStore func(context.Context, []*x509.Certificate) error,
 	extraOpts ...provisioner.SignOption,
 ) ([]*x509.Certificate, provisioner.Interface, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, nil, ErrRevisionRequired
+	}
 	if a == nil || a.config == nil || a.config.AuthorityConfig == nil ||
 		ctx == nil || ctx.Err() != nil || subject == nil || template == nil ||
 		reserve == nil || beforeStore == nil ||

@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"crypto/x509"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 	"net/http"
 	"time"
 
@@ -94,7 +95,9 @@ func sshSignSLHProofV1IfSelected(w http.ResponseWriter, r *http.Request) bool {
 		})
 		identityContext := provisioner.NewContextWithMethod(r.Context(), provisioner.SignIdentityMethod)
 		var chain []*x509.Certificate
-		if capability.IsSLH(signer.GetConfig().AuthorityConfig.X509Profile) {
+		identityContext = mandate.Bind(identityContext, mandate.SSHIdentity, decision.IdentityCSR.Raw, envelope.proof, options)
+		managed, ok := authority.FromContext(identityContext)
+		if capability.IsSLH(signer.GetConfig().AuthorityConfig.X509Profile) && !(ok && managed.UsesIssuerRuntime()) {
 			request, parseErr := casapi.ParseClassicRequest(decision.IdentityCSR.Raw)
 			if parseErr != nil {
 				render.Error(w, r, errs.BadRequest("invalid identity CSR"))

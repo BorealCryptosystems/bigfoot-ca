@@ -11,10 +11,12 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"slices"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
-// RoutedLeaf is an immutable, unsigned certificate plan for a native
-// ECDSA, RSA, Ed25519 or ML-DSA issuer. No private key is retained.
+// RoutedLeaf is an immutable, unsigned certificate plan for a supported
+// single or composite signing key. No private key is retained.
 // The plan does not authorize signing or establish trust in the issuer.
 type RoutedLeaf struct {
 	tbs, issuer, issuerSPKI, algorithm []byte
@@ -40,11 +42,8 @@ func PrepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 	if err != nil {
 		return nil, ErrChain
 	}
-	subject, err := x509.ParsePKIXPublicKey(spki)
-	if err != nil {
-		return nil, ErrKey
-	}
-	rendered, err := x509.MarshalPKIXPublicKey(template.PublicKey)
+	subject := template.PublicKey
+	rendered, err := mixedSigningSPKI(subject, limits)
 	if err != nil || !bytes.Equal(rendered, spki) ||
 		len(template.RawSubjectPublicKeyInfo) > 0 && !bytes.Equal(template.RawSubjectPublicKeyInfo, spki) {
 		return nil, ErrKey
@@ -60,13 +59,29 @@ func PrepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 			requested = issuer.SignatureAlgorithm
 		}
 	}
-	id, opts, err := slhSubjectIssuerAlgorithm(issuer.PublicKey, requested)
-	if err != nil {
-		return nil, ErrProfile
+	var algorithm []byte
+	var opts crypto.SignerOpts
+	switch key := issuer.PublicKey.(type) {
+	case *PublicKey:
+		if requested != x509.UnknownSignatureAlgorithm {
+			return nil, ErrProfile
+		}
+		algorithm, err = algorithmDER(key.Profile())
+	case *slhdsa.PublicKey:
+		if requested != x509.UnknownSignatureAlgorithm {
+			return nil, ErrProfile
+		}
+		algorithm, err = slhAlgorithmDER(key.Profile())
+	default:
+		id, options, e := slhSubjectIssuerAlgorithm(key, requested)
+		if e != nil {
+			return nil, ErrProfile
+		}
+		opts = options
+		algorithm, err = asn1.Marshal(id)
 	}
-	algorithm, err := asn1.Marshal(id)
 	if err != nil {
-		return nil, ErrDER
+		return nil, err
 	}
 	tbs, err := mixedCertificateTBS(template, issuer.Raw, issuer.PublicKey, subject, algorithm, limits)
 	if err != nil {
@@ -148,14 +163,14 @@ func (p *RoutedLeaf) MaxDERSize() int { return p.upper }
 // The caller owns exclusive authorization for the attempt and handles any
 // unknown outcome. This primitive never retries the provider.
 func (p *RoutedLeaf) Sign(signer crypto.Signer) ([]byte, error) {
-	if p == nil || p.opts == nil || p.upper <= 0 || signerIsNil(signer) {
+	if p == nil || p.upper <= 0 || signerIsNil(signer) {
 		return nil, ErrKey
 	}
 	key := signer.Public()
 	if key == nil || interfaceIsNil(key) {
 		return nil, ErrKey
 	}
-	public, err := x509.MarshalPKIXPublicKey(key)
+	public, err := mixedSigningSPKI(key, p.limits)
 	if err != nil || !bytes.Equal(public, p.issuerSPKI) {
 		return nil, ErrKey
 	}
@@ -165,7 +180,37 @@ func (p *RoutedLeaf) Sign(signer crypto.Signer) ([]byte, error) {
 		opts = &options
 	}
 	tbs := bytes.Clone(p.tbs)
-	der, err := signSingleTBS(tbs, p.algorithm, signer, opts, p.upper, p.limits)
+	var der []byte
+	if slh, ok := key.(*slhdsa.PublicKey); ok {
+		der, err = signSLHTBS(tbs, p.algorithm, slh, signer, p.limits)
+	} else if opts != nil {
+		der, err = signSingleTBS(tbs, p.algorithm, signer, opts, p.upper, p.limits)
+	} else {
+		return nil, ErrKey
+	}
+	return p.checked(tbs, der, err)
+}
+
+// SignComposite commits both components of the exact issuer in one
+// signing operation. It never attempts an individual component on error.
+func (p *RoutedLeaf) SignComposite(signer CompositeCertificateSigner) ([]byte, error) {
+	if p == nil || p.upper <= 0 || signer == nil || interfaceIsNil(signer) {
+		return nil, ErrKey
+	}
+	key, err := signer.IssuerPublicKey()
+	if err != nil || key == nil || key.Profile() != signer.Profile() {
+		return nil, ErrKey
+	}
+	public, err := MarshalSubjectPublicKeyInfo(key, p.limits)
+	if err != nil || !bytes.Equal(public, p.issuerSPKI) {
+		return nil, ErrKey
+	}
+	tbs := bytes.Clone(p.tbs)
+	der, err := signTBS(tbs, certSigner{signer}, p.limits)
+	return p.checked(tbs, der, err)
+}
+
+func (p *RoutedLeaf) checked(tbs, der []byte, err error) ([]byte, error) {
 	if err != nil || !bytes.Equal(tbs, p.tbs) || len(der) > p.upper || CheckMixedIssuer(der, p.issuer, p.limits) != nil {
 		return nil, ErrSignature
 	}

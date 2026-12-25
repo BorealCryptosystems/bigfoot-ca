@@ -11,6 +11,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 )
 
@@ -134,6 +135,10 @@ func hasSubjectPolicy(prov provisioner.Interface) bool {
 func matchesSignedSubjectKey(public crypto.PublicKey, spki []byte) bool {
 	if _, err := provisioner.SignatureSubjectName(public); err != nil {
 		return false
+	}
+	if key, ok := public.(*composite.PublicKey); ok {
+		encoded, err := composite.MarshalSubjectPublicKeyInfo(key, issuerDERLimits)
+		return err == nil && bytes.Equal(encoded, spki)
 	}
 	if key, ok := public.(*slhdsa.PublicKey); ok {
 		encoded, err := slhdsa.MarshalSPKI(key)

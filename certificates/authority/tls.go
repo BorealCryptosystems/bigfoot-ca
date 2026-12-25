@@ -122,7 +122,7 @@ func (a *Authority) Sign(csr *x509.CertificateRequest, signOpts provisioner.Sign
 // request, taking the provided context.Context.
 func (a *Authority) SignWithContext(ctx context.Context, csr *x509.CertificateRequest, signOpts provisioner.SignOptions, extraOpts ...provisioner.SignOption) ([]*x509.Certificate, error) {
 	if a.UsesIssuerRuntime() {
-		return nil, ErrRevisionRequired
+		return a.signIndirect(ctx, csr, signOpts, extraOpts)
 	}
 	if a.mtcRole {
 		return nil, errs.Forbidden("classical signing is unavailable in an MTC authority")
@@ -163,7 +163,18 @@ func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest
 	if csr == nil {
 		return nil, nil, errs.BadRequestErr(errors.New("certificate request is absent"), "invalid certificate request")
 	}
-	if err := csr.CheckSignature(); err != nil {
+	if a.UsesIssuerRuntime() && (route == nil || issuer == nil) {
+		return nil, nil, ErrRevisionRequired
+	}
+	if route != nil {
+		// The typed request owns the verified bytes, including signatures
+		// that the standard library cannot represent.
+		verified, err := route.request.SignatureProjection()
+		if err != nil || !bytes.Equal(verified.Raw, csr.Raw) {
+			return nil, nil, errs.BadRequest("invalid routed request")
+		}
+		csr = verified
+	} else if err := csr.CheckSignature(); err != nil {
 		return nil, nil, errs.ApplyOptions(
 			errs.BadRequestErr(err, "invalid certificate request"),
 			opts...,
@@ -176,11 +187,13 @@ func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest
 	if route != nil {
 		profile = route.profile
 	}
-	if err := a.validateNativeCSR(profile, csr, extraOpts...); err != nil {
-		return nil, nil, errs.ApplyOptions(
-			errs.BadRequestErr(err, "invalid certificate request"),
-			opts...,
-		)
+	if route == nil {
+		if err := a.validateNativeCSR(profile, csr, extraOpts...); err != nil {
+			return nil, nil, errs.ApplyOptions(
+				errs.BadRequestErr(err, "invalid certificate request"),
+				opts...,
+			)
+		}
 	}
 
 	// Set backdate with the configured value
@@ -246,6 +259,11 @@ func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest
 		return nil, prov, errs.ForbiddenErr(err, "X.509 profile is not available for this provisioner")
 	}
 
+	if route != nil {
+		if err := a.authorizeSignatureSubject(profile, csr.PublicKey, prov); err != nil {
+			return nil, prov, errs.Forbidden("signature subject profile is not authorized")
+		}
+	}
 	if err := a.callEnrichingWebhooksX509(ctx, prov, webhookCtl, attData, csr); err != nil {
 		return nil, prov, errs.ApplyOptions(
 			errs.ForbiddenErr(err, "%s", err.Error()),
@@ -254,7 +272,13 @@ func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest
 		)
 	}
 
-	crt, err := x509util.NewCertificate(csr, certOptions...)
+	var crt *x509util.Certificate
+	var err error
+	if route != nil {
+		crt, err = signatureModel(route.request, certOptions...)
+	} else {
+		crt, err = x509util.NewCertificate(csr, certOptions...)
+	}
 	if err != nil {
 		var te *x509util.TemplateError
 		switch {
@@ -354,7 +378,7 @@ func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest
 			opts...,
 		)
 	}
-	if hasSubjectPolicy(prov) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(profile, leaf.PublicKey, prov) != nil) {
+	if (route != nil || hasSubjectPolicy(prov)) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(profile, leaf.PublicKey, prov) != nil) {
 		return nil, prov, errs.Forbidden("certificate template changed the authorized subject key")
 	}
 	if err := a.checkRenderedProfile(profile, prov, provisioner.IssueX509, leaf, issuer != nil); err != nil {
@@ -467,6 +491,9 @@ func (a *Authority) Rekey(oldCert *x509.Certificate, pk crypto.PublicKey) ([]*x5
 // of rekey), and 'NotBefore/NotAfter' (the validity duration of the new
 // certificate should be equal to the old one, but starting 'now').
 func (a *Authority) RenewContext(ctx context.Context, oldCert *x509.Certificate, pk crypto.PublicKey) ([]*x509.Certificate, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if a.mtcRole {
 		return nil, errs.Forbidden("classical renewal is unavailable in an MTC authority")
 	}
@@ -1187,6 +1214,9 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 		profile = a.config.AuthorityConfig.X509Profile
 	}
 	if capability.IsComposite(profile) || capability.IsSLH(profile) || a.RequiresSeparateServiceTLS() {
+		if a.config.ServiceTLS == nil {
+			return fatal(errors.New("missing service TLS identity"))
+		}
 		identity, err := loadServiceTLSCertificate(a.config.ServiceTLS, a.password)
 		if err != nil {
 			return fatal(err)
@@ -1196,6 +1226,9 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 			return fatal(err)
 		}
 		if err := VerifyServiceTLSIdentity(identity, root, a.config.DNSNames); err != nil {
+			return fatal(err)
+		}
+		if err := a.protectService(identity.Leaf.RawSubjectPublicKeyInfo, false); err != nil {
 			return fatal(err)
 		}
 		return identity, nil
@@ -1276,6 +1309,9 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 		lifetime = certTpl.NotAfter.Sub(now)
 	}
 
+	if err := a.protectService(cr.RawSubjectPublicKeyInfo, true); err != nil {
+		return fatal(err)
+	}
 	resp, err := a.x509CAService.CreateCertificate(&casapi.CreateCertificateRequest{
 		Template:       certTpl,
 		CSR:            cr,
@@ -1316,6 +1352,9 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 	}
 	// Set leaf certificate
 	tlsCrt.Leaf = resp.Certificate
+	if err := a.verifyGeneratedService(&tlsCrt, sans); err != nil {
+		return fatal(err)
+	}
 	return &tlsCrt, nil
 }
 

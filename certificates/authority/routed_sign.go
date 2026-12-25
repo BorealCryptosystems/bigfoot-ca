@@ -18,10 +18,10 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
-
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
 // UsesIssuerRuntime reports whether the authority requires revision-bound routing,
@@ -49,6 +49,7 @@ func (a *Authority) AssignACMEOrder(ctx context.Context, provisioner string, cre
 }
 
 type nativeRoute struct {
+	request    casapi.X509Request
 	profile    string
 	point      string
 	assignment registry.Assignment
@@ -85,8 +86,12 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 	if err := ctx.Err(); err != nil {
 		return nil, uuid.Nil, err
 	}
-	parsed, err := x509.ParseCertificateRequest(bytes.Clone(csr.Raw))
-	if err != nil || parsed.CheckSignature() != nil {
+	request, err := casapi.ParseSignatureRequest(bytes.Clone(csr.Raw), issuerDERLimits)
+	if err != nil {
+		return nil, uuid.Nil, errs.BadRequest("invalid signed CSR")
+	}
+	parsed, err := request.SignatureProjection()
+	if err != nil {
 		return nil, uuid.Nil, errs.BadRequest("invalid CSR")
 	}
 	ctx = provisioner.NewContextWithMethod(ctx, provisioner.SignMethod)
@@ -116,9 +121,16 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 	if err != nil {
 		return nil, uuid.Nil, errs.Forbidden("issuer assignment refused")
 	}
+	route.request = request
 	if err := a.useVerifiedTokenID("consumed", jti); err != nil {
 		return nil, uuid.Nil, errs.Unauthorized("one-time authorization unavailable")
 	}
+	return a.issueRouted(ctx, route, req, parsed, p, opts, options)
+}
+
+func (a *Authority) issueRouted(ctx context.Context, route *nativeRoute, req registry.Selection, parsed *x509.CertificateRequest, p provisioner.Interface,
+	opts provisioner.SignOptions, options []provisioner.SignOption) ([]*x509.Certificate, uuid.UUID, error) {
+	snap := route.snap
 	var result registry.Result
 	issue := func(leaf *x509.Certificate, prov provisioner.Interface, _ *casapi.ProvisionerInfo) ([]*x509.Certificate, error) {
 		if prov != p || !a.activeX509Provisioner(p) {
@@ -169,6 +181,11 @@ func (s *issuerSnapshot) selectNative(ctx context.Context, req registry.Selectio
 	if as.Revision != s.revision {
 		return nil, registry.ErrConflict
 	}
+	return s.nativeRoute(q, as)
+}
+
+func (s *issuerSnapshot) nativeRoute(q registry.Proposal, as registry.Assignment) (*nativeRoute, error) {
+	x := s.lists
 	for _, v := range q.Spec.Issuers {
 		if v.Path != as.Path {
 			continue
@@ -178,7 +195,7 @@ func (s *issuerSnapshot) selectNative(ctx context.Context, req registry.Selectio
 		case "RSA", "Ed25519", "ECDSA":
 			r.profile = "classic"
 		default:
-			if !capability.IsMLDSA(r.profile) {
+			if !capability.IsMLDSA(r.profile) && !capability.IsComposite(r.profile) && !capability.IsSLH(r.profile) {
 				return nil, registry.ErrConflict
 			}
 		}
@@ -196,7 +213,7 @@ func (s *issuerSnapshot) selectNative(ctx context.Context, req registry.Selectio
 
 func (r *nativeRoute) authorize(req registry.Selection, csr *x509.CertificateRequest, leaf *x509.Certificate) (registry.Authorization, error) {
 	var empty registry.Authorization
-	_, alg, err := decision.ParseSingleSigner(csr.RawSubjectPublicKeyInfo)
+	_, alg, err := decision.ParseSigningKey(csr.RawSubjectPublicKeyInfo)
 	mask, ok := decision.ExtendedUsages(leaf.ExtKeyUsage)
 	if err != nil || !ok || len(leaf.UnknownExtKeyUsage) != 0 {
 		return empty, registry.ErrInvalid
@@ -248,14 +265,14 @@ func (r *nativeRoute) chain(result registry.Result) ([]*x509.Certificate, error)
 	if err != nil || len(path.DER) == 0 || result.ID == uuid.Nil || result.Fingerprint != sha256.Sum256(result.Leaf) {
 		return nil, registry.ErrStore
 	}
-	leaf, err := x509.ParseCertificate(result.Leaf)
+	leaf, err := composite.ParseMixedCertificate(result.Leaf, issuerDERLimits)
 	if err != nil {
 		return nil, registry.ErrStore
 	}
 	chain := []*x509.Certificate{leaf}
 	for i := len(path.DER) - 1; i >= 0; i-- {
-		parent, err := x509.ParseCertificate(path.DER[i])
-		if err != nil || !bytes.Equal(leaf.RawIssuer, parent.RawSubject) || leaf.CheckSignatureFrom(parent) != nil {
+		parent, err := composite.ParseMixedCertificate(path.DER[i], issuerDERLimits)
+		if err != nil || !bytes.Equal(leaf.RawIssuer, parent.RawSubject) || composite.CheckMixedIssuer(leaf.Raw, parent.Raw, issuerDERLimits) != nil {
 			return nil, registry.ErrStore
 		}
 		if i > 0 || len(path.DER) == 1 {

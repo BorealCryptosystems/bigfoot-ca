@@ -14,17 +14,22 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
+	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/serialpolicy"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
 )
 
-// IssueNative commits a new issuance using the authenticated adapter's
+// IssueNative commits a native issuance using the authenticated adapter's
 // assignment, proof, policies and final rendered template. The adapter must
 // validate the requested names and all template options before calling.
-// Original binds the complete request and the exact CSR DER. Leave its SPKI,
+// Supply a signed CSR for issuance and rekey. For renewal, supply no CSR:
+// the adapter authenticates the holder and the catalog recovers the exact
+// public key from the archived receipt. Original binds the request and,
+// when present, the exact CSR DER. Leave its SPKI,
 // Serial and TBSHash empty. A nil template serial requests a random serial.
 // No input is modified. The caller must not mutate inputs during this call.
 //
@@ -36,16 +41,16 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 	head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate,
 ) (registry.Result, error) {
 	var empty registry.Result
-	if ctx == nil || guard == nil || s == nil || template == nil || len(csrDER) == 0 || len(csrDER) > limits().MaxBytes {
+	if ctx == nil || guard == nil || s == nil || template == nil || len(csrDER) > limits().MaxBytes {
 		return empty, registry.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
 	r := auth.Original
-	if r.Protocol != registry.Native || r.Operation != registry.Issue || r.Revision != head.Number ||
+	if r.Protocol != registry.Native || r.Revision != head.Number ||
 		!r.Assignment.Valid() || r.Assignment.Path != r.Path || r.Assignment.Authority != s.AuthorityID() ||
-		r.Assignment.Epoch != s.Epoch() || r.CSRHash != sha256.Sum256(csrDER) ||
+		r.Assignment.Epoch != s.Epoch() ||
 		len(r.SPKI) != 0 || r.Serial != "" || r.TBSHash != (registry.Digest{}) {
 		return empty, registry.ErrConflict
 	}
@@ -60,8 +65,7 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 	if err != nil {
 		return empty, err
 	}
-	key, ok := b.key.(singleKey)
-	if !ok || b.store != s || b.path != r.Path {
+	if b.store != s || b.path != r.Path {
 		return empty, ErrSource
 	}
 	now := time.Now().UTC()
@@ -80,23 +84,23 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 	if err != nil {
 		return empty, err
 	}
-	csr, err := x509.ParseCertificateRequest(bytes.Clone(csrDER))
-	if err != nil || csr.CheckSignature() != nil {
-		return empty, ErrProof
+	spki, err := nativeSubject(s, r, csrDER)
+	if err != nil {
+		return empty, err
 	}
-	subject, err := identity.ParseSPKI(csr.RawSubjectPublicKeyInfo)
+	subject, err := identity.ParseSPKI(spki)
 	if err != nil || !separate(subject, b.keys) || !separate(subject, c.membership.roles) || s.CheckNonCAKey(subject) != nil {
 		return empty, ErrConflict
 	}
 	leaf := *template
-	if err = prepareNativeFields(s, spec, auth, csr, &leaf, now); err != nil {
+	if err = prepareNativeFields(s, spec, auth, spki, &leaf, now); err != nil {
 		return empty, err
 	}
 	chain, err := s.LoadPath(r.Path)
 	if err != nil || len(chain.DER) == 0 || chain.KeyRef != b.keyRef {
 		return empty, ErrPath
 	}
-	plan, err := composite.PrepareRoutedLeaf(&leaf, chain.DER[len(chain.DER)-1], csr.RawSubjectPublicKeyInfo, limits())
+	plan, err := composite.PrepareRoutedLeaf(&leaf, chain.DER[len(chain.DER)-1], spki, limits())
 	if err != nil {
 		return empty, err
 	}
@@ -104,7 +108,7 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 		return empty, ErrPath
 	}
 
-	r.SPKI = bytes.Clone(csr.RawSubjectPublicKeyInfo)
+	r.SPKI = bytes.Clone(spki)
 	r.Serial = leaf.SerialNumber.String()
 	r.TBSHash = plan.TBSHash()
 	auth.Original = r
@@ -127,7 +131,14 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 		if e.signer != b {
 			return nil, ErrClosed
 		}
-		return plan.Sign(key.signer)
+		switch key := b.key.(type) {
+		case singleKey:
+			return plan.Sign(key.signer)
+		case pairKey:
+			return plan.SignComposite(key.signer)
+		default:
+			return nil, ErrSource
+		}
 	})
 	if err != nil {
 		return pending, err
@@ -139,17 +150,50 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 	return delivered, nil
 }
 
+func nativeSubject(s *registry.Store, r registry.Request, der []byte) ([]byte, error) {
+	switch r.Operation {
+	case registry.Renew:
+		if len(der) != 0 || r.CSRHash != (registry.Digest{}) {
+			return nil, ErrProof
+		}
+		result, err := s.Receipt(r.Previous)
+		if err != nil {
+			return nil, err
+		}
+		leaf, err := composite.ParseMixedCertificate(result.Leaf, limits())
+		if err != nil {
+			return nil, ErrProof
+		}
+		return leaf.RawSubjectPublicKeyInfo, nil
+	case registry.Issue, registry.Rekey:
+		if len(der) == 0 || r.CSRHash != sha256.Sum256(der) {
+			return nil, ErrProof
+		}
+		request, err := casapi.ParseSignatureRequest(der, limits())
+		if err != nil {
+			return nil, ErrProof
+		}
+		csr, err := request.SignatureProjection()
+		if err != nil {
+			return nil, ErrProof
+		}
+		return csr.RawSubjectPublicKeyInfo, nil
+	default:
+		return nil, registry.ErrInvalid
+	}
+}
+
 func (b *bound) nativeSpec(p registry.Proposal, a registry.Authorization, now time.Time) (registry.IssuerSpec, error) {
 	var zero registry.IssuerSpec
 	f := a.Facts
 	f.Now = now
 	if f.Scope.Protocol != decision.Native || f.Scope.Generation != b.path.Generation ||
-		f.Scope.Signer != b.profile || f.Intent != decision.Issue || f.Proof != decision.SignedRequest ||
-		f.Previous != nil || f.Account != "" || sha256.Sum256([]byte(f.Scope.Provisioner)) != a.Original.Provisioner {
+		f.Scope.Signer != b.profile || registry.Operation(f.Intent) != a.Original.Operation ||
+		(f.Previous == nil) != (a.Original.Operation == registry.Issue) || f.Account != "" || sha256.Sum256([]byte(f.Scope.Provisioner)) != a.Original.Provisioner {
 		return zero, registry.ErrConflict
 	}
 	grant := decision.EvaluateBoth(f, a.Initial, a.Current)
-	if !grant.Allowed() || grant.Operation != decision.Issue {
+	if !grant.Allowed() || grant.Operation != f.Intent {
 		return zero, registry.ErrConflict
 	}
 	fresh, err := b.ready(now)
@@ -169,9 +213,9 @@ func (b *bound) nativeSpec(p registry.Proposal, a registry.Authorization, now ti
 }
 
 func prepareNativeFields(s *registry.Store, spec registry.IssuerSpec, a registry.Authorization,
-	csr *x509.CertificateRequest, leaf *x509.Certificate, now time.Time,
+	spki []byte, leaf *x509.Certificate, now time.Time,
 ) error {
-	_, algorithm, err := nativePublic(csr.RawSubjectPublicKeyInfo)
+	public, algorithm, err := decision.ParseSigningKey(spki)
 	mask, ok := decision.ExtendedUsages(leaf.ExtKeyUsage)
 	subject := decision.Profile{Algorithm: algorithm, Usage: leaf.KeyUsage, Extended: mask}
 	if err != nil || !ok || len(leaf.UnknownExtKeyUsage) != 0 || subject != a.Facts.Scope.Subject ||
@@ -220,9 +264,16 @@ func prepareNativeFields(s *registry.Store, spec registry.IssuerSpec, a registry
 		return registry.ErrInvalid
 	}
 	if len(leaf.SubjectKeyId) == 0 {
-		leaf.SubjectKeyId, err = x509util.GenerateSubjectKeyID(csr.PublicKey)
-		if err != nil {
-			return err
+		switch public.(type) {
+		case *composite.PublicKey, *slhdsa.PublicKey:
+			// RFC 7093 section 2, method 4, over the canonical SPKI.
+			hash := sha256.Sum256(spki)
+			leaf.SubjectKeyId = bytes.Clone(hash[:])
+		default:
+			leaf.SubjectKeyId, err = x509util.GenerateSubjectKeyID(public)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil

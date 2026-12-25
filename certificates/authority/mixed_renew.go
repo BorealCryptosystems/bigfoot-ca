@@ -55,6 +55,9 @@ func preservesRenewalIdentity(oldMetadata, newMetadata *x509.Certificate) bool {
 // Called after the old holder's one-use proof, including the replacement
 // request digest where applicable. Bind the proof to an exact local issuance.
 func (a *Authority) renewMixedSignature(ctx context.Context, oldValue casapi.X509Certificate, replacement *casapi.X509Request) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, nil, ErrRevisionRequired
+	}
 	if a == nil || a.mtcRole || a.retiredIssuer != nil || a.config == nil || a.config.RAOperations != nil || a.config.AuthorityConfig == nil || len(a.intermediateX509Certs) == 0 || a.intermediateX509Certs[0] == nil || a.constraintsEngine == nil {
 		return nil, nil, errs.Forbidden("mixed renewal is unavailable")
 	}

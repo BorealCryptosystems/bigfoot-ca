@@ -142,6 +142,9 @@ func (a *Authority) ExternalSigningConfigured() bool {
 }
 
 func (a *Authority) PrepareExternalSign() (*PreparedExternalSign, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if a == nil || a.mtcRole || a.x509CAService == nil {
 		return nil, errors.New("external signing is unavailable")
 	}

@@ -190,6 +190,9 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 			return ErrStore
 		}
 		if !v.Historical && r.Protocol == Native && (r.Operation == Renew || r.Operation == Rekey) {
+			if err := s.checkEffectRevocation(tx, v); err != nil {
+				return err
+			}
 			if err := s.checkHolder(tx, original); err != nil {
 				return err
 			}

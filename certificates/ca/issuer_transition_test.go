@@ -177,6 +177,11 @@ func (f *issuerListenerFixture) openTransition(t *testing.T, cfg *config.Config,
 
 func (f issuerListenerFixture) transition(t *testing.T, active []transitionIssuer, publish registry.Digest) (authority.IssuerCandidate, authority.RevisionPermit) {
 	t.Helper()
+	return f.transitionRights(t, active, publish, decision.Rights{Issue: decision.Allow})
+}
+
+func (f issuerListenerFixture) transitionRights(t *testing.T, active []transitionIssuer, publish registry.Digest, rights decision.Rights, subjects ...decision.Algorithm) (authority.IssuerCandidate, authority.RevisionPermit) {
+	t.Helper()
 	var spec registry.RevisionSpec
 	var sources []issuers.Source
 	var allowed []uuid.UUID
@@ -199,9 +204,14 @@ func (f issuerListenerFixture) transition(t *testing.T, active []transitionIssue
 			Generation: e.spec.Path.Generation, Signer: e.spec.Profile, Protocol: decision.Native, Provisioner: transitionID, Population: "all",
 			Subject: decision.Profile{Algorithm: e.spec.Profile, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
 		}
-		grant := decision.Policy{Scope: scope, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}
+		grant := decision.Policy{Scope: scope, Global: rights, CertificateSigning: decision.Permitted}
 		if e.spec.State == decision.Active {
 			rules.Certificates = append(rules.Certificates, grant)
+			for _, subject := range subjects {
+				additional := grant
+				additional.Scope.Subject.Algorithm = subject
+				rules.Certificates = append(rules.Certificates, additional)
+			}
 		}
 		revoke := decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny}}
 		rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Policy: revoke, Token: true})

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 	"sync"
 
 	"github.com/smallstep/pkcs7"
@@ -318,6 +319,7 @@ func (a *Authority) SignCSR(ctx context.Context, csr *x509.CertificateRequest, m
 	}
 	signOps = append(signOps, templateOptions)
 
+	ctx = mandate.BindSCEP(ctx, csr.Raw, string(msg.TransactionID), signOps)
 	certChain, err := a.signAuth.SignWithContext(ctx, csr, opts, signOps...)
 	if err != nil {
 		return nil, fmt.Errorf("error generating certificate: %w", err)

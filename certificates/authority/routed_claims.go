@@ -35,7 +35,7 @@ func signedObject(data []byte) (map[string]json.RawMessage, error) {
 		if err != nil || !ok || seen[folded] {
 			return nil, registry.ErrInvalid
 		}
-		for _, key := range []string{"issuerGeneration", "cnf", "x5rt#S256", "sub", "iss", "jti", "step"} {
+		for _, key := range []string{"issuerGeneration", "cnf", "x5rt#S256", "sub", "iss", "jti", "step", "aud", "exp", "iat", "nbf", "operation", "csr_sha256", "alg", "x5cInsecure"} {
 			if strings.EqualFold(key, name) && key != name {
 				return nil, registry.ErrInvalid
 			}

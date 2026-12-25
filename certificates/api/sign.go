@@ -55,11 +55,6 @@ func readSignRequest(r io.Reader, dst *SignRequest, csr any) error {
 }
 
 func readSignEnvelope(r io.Reader, dst *SignRequest, csr any, selector *json.RawMessage) error {
-	decoder := json.NewDecoder(r)
-	first, err := decoder.Token()
-	if err != nil || first != json.Delim('{') {
-		return errs.BadRequest("expected a sign request object")
-	}
 	fields := map[string]any{
 		"csr":          csr,
 		"ott":          &dst.OTT,
@@ -69,6 +64,15 @@ func readSignEnvelope(r io.Reader, dst *SignRequest, csr any, selector *json.Raw
 	}
 	if selector != nil {
 		fields["issuerGeneration"] = selector
+	}
+	return readExactFields(r, fields)
+}
+
+func readExactFields(r io.Reader, fields map[string]any) error {
+	decoder := json.NewDecoder(r)
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') {
+		return errs.BadRequest("expected a sign request object")
 	}
 	for decoder.More() {
 		token, err := decoder.Token()

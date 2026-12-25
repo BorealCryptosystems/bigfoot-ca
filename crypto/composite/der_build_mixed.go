@@ -271,6 +271,12 @@ func sharedSigningComponent(issuer, subject crypto.PublicKey) bool {
 func mixedEnvelopeBound(issuer crypto.PublicKey, tbs, algorithm []byte, limits DERLimits) (int, error) {
 	size := 0
 	switch key := issuer.(type) {
+	case *PublicKey:
+		spec, err := key.Profile().spec()
+		if err != nil {
+			return 0, err
+		}
+		size = spec.sigSize + spec.maxTraditionalSignature()
 	case *slhdsa.PublicKey:
 		size = key.Profile().SignatureSize()
 	case *rsa.PublicKey:

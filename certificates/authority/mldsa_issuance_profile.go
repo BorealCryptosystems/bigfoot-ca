@@ -27,8 +27,7 @@ func validateMLDSAIssuanceTemplate(profile string, csr *x509.CertificateRequest,
 			template.SignatureAlgorithm.String() != profile) {
 		return errors.New("ML-DSA certificate template does not match X.509 profile")
 	}
-	encodedKey, err := x509.MarshalPKIXPublicKey(template.PublicKey)
-	if err != nil || !bytes.Equal(encodedKey, csr.RawSubjectPublicKeyInfo) {
+	if !matchesSignedSubjectKey(template.PublicKey, csr.RawSubjectPublicKeyInfo) {
 		return errors.New("ML-DSA certificate template key does not match request")
 	}
 	return nil

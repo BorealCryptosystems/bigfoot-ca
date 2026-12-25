@@ -84,6 +84,15 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 			return err
 		}
 		key = saved.Request
+		if r.Protocol == Native {
+			if r.Operation == Issue {
+				if validID(key.Previous) || validID(r.Previous) || key.Operation != "" {
+					return ErrConflict
+				}
+			} else if key.Previous != r.Previous || key.Operation != r.Operation || key.Explicit != r.Path.Generation {
+				return ErrConflict
+			}
+		}
 		if !found || saved.Assignment != a || key.Provisioner != row.Provisioner || key.RequestHash != r.RequestHash || key.CSRHash != r.CSRHash {
 			return ErrConflict
 		}

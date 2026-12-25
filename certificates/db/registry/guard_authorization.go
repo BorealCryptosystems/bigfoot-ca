@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/compositekem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/google/uuid"
@@ -35,14 +34,7 @@ func subjectAlgorithm(spki []byte) (decision.Algorithm, error) {
 	if key, err := compositekem.ParseSPKI(spki); err == nil {
 		return decision.Algorithm{Name: string(key.Profile())}, nil
 	}
-	if key, err := composite.ParseSubjectPublicKeyInfo(spki, derLimits()); err == nil {
-		name, err := key.Profile().Name()
-		if err != nil {
-			return decision.Algorithm{}, ErrInvalid
-		}
-		return decision.Algorithm{Name: name}, nil
-	}
-	_, profile, err := decision.ParseSingleSigner(spki)
+	_, profile, err := decision.ParseSigningKey(spki)
 	return profile, err
 }
 

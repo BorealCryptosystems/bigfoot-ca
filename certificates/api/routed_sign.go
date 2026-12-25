@@ -4,7 +4,10 @@
 package api
 
 import (
+	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
@@ -22,11 +25,29 @@ func signRouted(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	policy := a.GetConfig().EffectiveSLHProofPolicy()
+	selected, mediaErr := selectSLHProofV1MediaType(r, policy.HeaderBytes)
+	if mediaErr != nil || r.URL.RawQuery != "" || len(r.Header.Values("Bigfoot-Proof")) != 0 || len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Content-Type")) > 1 {
+		render.Error(w, r, errs.BadRequest("invalid signing envelope"))
+		return true
+	}
+	if selected {
+		if !signSLHProofV1IfSelected(w, r) {
+			render.Error(w, r, errs.BadRequest("proof unavailable"))
+		}
+		return true
+	}
 	var body SignRequest
 	var raw json.RawMessage
+	var encoded string
 	r.Body = http.MaxBytesReader(w, r.Body, config.MaxConfigurationFileSize)
-	if r.URL.RawQuery != "" || readSignEnvelope(r.Body, &body, &body.CsrPEM, &raw) != nil || body.Validate() != nil {
+	if readSignEnvelope(r.Body, &body, &encoded, &raw) != nil || body.OTT == "" {
 		render.Error(w, r, errs.BadRequest("invalid signing envelope"))
+		return true
+	}
+	csr, err := routedCSR(encoded)
+	if err != nil {
+		render.Error(w, r, err)
 		return true
 	}
 	var selector []string
@@ -43,18 +64,34 @@ func signRouted(w http.ResponseWriter, r *http.Request) bool {
 		NotAfter:     body.NotAfter,
 		TemplateData: body.TemplateData,
 	}
-	chain, id, err := a.SignRouted(r.Context(), body.CsrPEM.CertificateRequest, opts, body.OTT, selector)
+	chain, id, err := a.SignRouted(r.Context(), csr, opts, body.OTT, selector)
 	if err != nil {
 		render.Error(w, r, err)
 		return true
 	}
+	writeRoutedResponse(w, r, a, chain, id.String())
+	return true
+}
+
+func writeRoutedResponse(w http.ResponseWriter, r *http.Request, a *authority.Authority, chain []*x509.Certificate, id string) {
 	pem := certChainToPEM(chain)
 	render.JSONStatus(w, r, &SignResponse{
 		ServerPEM:    pem[0],
 		CaPEM:        pem[1],
 		CertChainPEM: pem,
 		TLSOptions:   a.GetTLSOptions(),
-		IssuanceID:   id.String(),
+		IssuanceID:   id,
 	}, http.StatusCreated)
-	return true
+}
+
+// The authority verifies the exact DER with the subject-specific parser.
+// Do not let pem.Decode skip a malformed first object or ignore a second.
+func routedCSR(encoded string) (*x509.CertificateRequest, error) {
+	raw := bytes.TrimSpace([]byte(encoded))
+	block, rest := pem.Decode(raw)
+	if block == nil || block.Type != "CERTIFICATE REQUEST" || len(block.Headers) != 0 || len(rest) != 0 ||
+		len(block.Bytes) == 0 || !bytes.HasPrefix(raw, []byte("-----BEGIN CERTIFICATE REQUEST-----")) || bytes.Count(raw, []byte("-----BEGIN ")) != 1 {
+		return nil, errs.BadRequest("invalid CSR envelope")
+	}
+	return &x509.CertificateRequest{Raw: block.Bytes}, nil
 }

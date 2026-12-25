@@ -24,6 +24,9 @@ import (
 func (a *Authority) RekeySLHWithProofV1(ctx context.Context,
 	input SLHProofV1RenewRequest,
 ) ([]casapi.X509Certificate, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if a != nil && a.mtcRole {
 		return nil, errs.Forbidden("classical rekey is unavailable in an MTC authority")
 	}

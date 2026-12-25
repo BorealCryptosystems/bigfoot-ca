@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -107,7 +108,11 @@ type observedLeaf struct {
 
 func (c transitionClient) issue(t *testing.T, name string, pq bool, selected uuid.UUID, want int) observedLeaf {
 	t.Helper()
-	key := transitionKey(t, pq)
+	return c.issueWithKey(t, name, transitionKey(t, pq), selected, want)
+}
+
+func (c transitionClient) issueWithKey(t *testing.T, name string, key crypto.Signer, selected uuid.UUID, want int) observedLeaf {
+	t.Helper()
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
 	}, key)

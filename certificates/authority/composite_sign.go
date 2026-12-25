@@ -101,6 +101,9 @@ func (a *Authority) signCompositeWithPrepared(
 	prepared *preauthorizedCompositeSign,
 	extraOpts ...provisioner.SignOption,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, nil, ErrRevisionRequired
+	}
 	if a == nil || a.config == nil || a.config.AuthorityConfig == nil || a.mtcRole || a.config.RAOperations != nil {
 		return nil, nil, errs.Forbidden("composite signing is unavailable")
 	}

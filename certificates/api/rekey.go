@@ -28,6 +28,9 @@ func (s *RekeyRequest) Validate() error {
 
 // Rekey is similar to renew except that the certificate will be renewed with new key from csr.
 func Rekey(w http.ResponseWriter, r *http.Request) {
+	if successorRouted(w, r, true) {
+		return
+	}
 	if rekeySLHProofV1IfSelected(w, r) {
 		return
 	}

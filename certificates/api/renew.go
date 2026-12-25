@@ -19,6 +19,9 @@ const (
 // Renew uses the information of certificate in the TLS connection to create a
 // new one.
 func Renew(w http.ResponseWriter, r *http.Request) {
+	if successorRouted(w, r, false) {
+		return
+	}
 	if renewSLHProofV1IfSelected(w, r) {
 		return
 	}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 	"io"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -81,6 +82,15 @@ func (a *Authority) SignWithSLHProofV1(ctx context.Context,
 		NotBefore:    application.NotBefore,
 		NotAfter:     application.NotAfter,
 		TemplateData: application.TemplateData,
+	}
+	if a.UsesIssuerRuntime() {
+		ctx = provisioner.NewContextWithMethod(ctx, provisioner.SignMethod)
+		ctx = mandate.Bind(ctx, mandate.X5CProof, request.RawDER(), input.Proof, options)
+		chain, err := a.signIndirect(ctx, &x509.CertificateRequest{Raw: request.RawDER()}, signOptions, options)
+		if err != nil {
+			return nil, err
+		}
+		return projectRoutedProofChain(chain)
 	}
 	if _, err := request.SLH(); err == nil {
 		options = append(options, verifiedSLHSignProvider{provider: verified.provisioner})

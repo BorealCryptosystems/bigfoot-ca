@@ -22,6 +22,9 @@ func (a *Authority) renewSLH(ctx context.Context,
 	oldValue casapi.X509Certificate, replacement *casapi.X509Request,
 	oldIssuerDER []byte,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, nil, ErrRevisionRequired
+	}
 	old, err := oldValue.SLH()
 	if err != nil {
 		return nil, nil, errs.BadRequest("invalid old SLH certificate")

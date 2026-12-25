@@ -19,6 +19,9 @@ func (a *Authority) RenewCompositeWithToken(
 	token string,
 	replacement *casapi.X509Request,
 ) ([]casapi.X509Certificate, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if a.retiredIssuer != nil {
 		return nil, errs.Forbidden("issuer retired")
 	}
@@ -54,6 +57,9 @@ func (a *Authority) renewComposite(
 	oldValue casapi.X509Certificate,
 	replacement *casapi.X509Request,
 ) ([]casapi.X509Certificate, provisioner.Interface, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, nil, ErrRevisionRequired
+	}
 	if a.retiredIssuer != nil {
 		return nil, nil, errs.Forbidden("issuer retired")
 	}

@@ -17,6 +17,8 @@ type routingKey struct {
 	Provisioner                                            string
 	Intent, Principal, RequestHash, CSRHash, SignedCSRHash Digest
 	Explicit                                               uuid.UUID
+	Previous                                               uuid.UUID `json:",omitzero"`
+	Operation                                              Operation `json:",omitzero"`
 }
 
 func (r Selection) normalize() (routingKey, error) {
@@ -65,7 +67,13 @@ func (k routingKey) resolve(p Proposal) (IssuerSpec, error) {
 		return IssuerSpec{}, err
 	}
 	target := b.Fixed
-	if validID(target) {
+	if validID(k.Previous) {
+		if k.Protocol != Native || !validID(k.Explicit) || (k.Operation != Renew && k.Operation != Rekey) ||
+			(validID(target) && target != k.Explicit) || (!validID(target) && !slices.Contains(b.Allowed, k.Explicit)) {
+			return IssuerSpec{}, ErrConflict
+		}
+		target = k.Explicit
+	} else if validID(target) {
 		if validID(k.Explicit) {
 			return IssuerSpec{}, ErrConflict
 		}

@@ -36,7 +36,12 @@ type nativeSite struct {
 
 func openNativeSite(t *testing.T, issuer crypto.Signer, roles []identity.PublicKey, publish bool) *nativeSite {
 	t.Helper()
-	f := activationSetup(t, single(t, issuer))
+	return openNativeFixture(t, single(t, issuer), roles, publish)
+}
+
+func openNativeFixture(t *testing.T, source fixture, roles []identity.PublicKey, publish bool) *nativeSite {
+	t.Helper()
+	f := activationSetup(t, source)
 	f.register(t)
 	g := activationGuard(t, f)
 	c := f.catalog(t, roles)
@@ -75,6 +80,11 @@ func (f *nativeSite) request(t *testing.T, key crypto.Signer) (registry.Authoriz
 	must(t, err)
 	parsed, err := x509.ParseCertificateRequest(der)
 	must(t, err)
+	return f.authorized(t, der, parsed)
+}
+
+func (f *nativeSite) authorized(t *testing.T, der []byte, parsed *x509.CertificateRequest) (registry.Authorization, []byte, *x509.Certificate) {
+	t.Helper()
 	selection := registry.Selection{
 		Protocol:    registry.Native,
 		Provisioner: "test",
@@ -116,7 +126,7 @@ func (f *nativeSite) request(t *testing.T, key crypto.Signer) (registry.Authoriz
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		ExtraExtensions:       []pkix.Extension{{Id: []int{1, 2, 3, 4}, Value: []byte{5, 0}}},
 	}
-	_, alg, err := nativePublic(parsed.RawSubjectPublicKeyInfo)
+	_, alg, err := decision.ParseSigningKey(parsed.RawSubjectPublicKeyInfo)
 	must(t, err)
 	mask, ok := decision.ExtendedUsages(template.ExtKeyUsage)
 	if !ok {
