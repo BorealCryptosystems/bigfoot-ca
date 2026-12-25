@@ -244,3 +244,40 @@ func TestIssuerRuntimeRepair(t *testing.T) {
 	require.Equal(t, saved.Staged, h.Published.Fingerprint)
 	require.Equal(t, saved.Pending.Number, h.Published.Number)
 }
+
+// The storage and catalog operations are real. Stop at the boundary between
+// the durable transaction and the acknowledgement to the live coordinator.
+func TestIssuerRuntimeLostAcknowledgement(t *testing.T) {
+	f := newRuntimeFixture(t, []scopedKey{newScopedKey(t, "first")}, []string{"http://issuer.test/crl"})
+	ctx := t.Context()
+	first := f.propose(t, []decision.IssuerState{decision.Active}, nil)
+	require.NoError(t, f.r.Prepublish(ctx, permit(first, authority.PublishCandidate), first, f.refs[0]))
+	active, err := f.r.Activate(ctx, permit(first, authority.ChangeRevision), first)
+	require.NoError(t, err)
+	next := f.propose(t, []decision.IssuerState{decision.RevocationOnly}, nil)
+	require.NoError(t, f.r.Validate(ctx, permit(next, authority.InspectRevision), next))
+	transport, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Drop the result of the same guarded call made by Activate. Cancellation
+	// cannot undo the commit. No new in-memory snapshot was installed.
+	_, err = next.Keys.Activate(transport, f.g, f.s, next.Activation)
+	require.NoError(t, err)
+	cancel()
+	require.ErrorIs(t, transport.Err(), context.Canceled)
+	_, err = f.r.Current()
+	require.ErrorIs(t, err, registry.ErrConflict)
+	_, err = f.r.Activate(ctx, permit(next, authority.ChangeRevision), next)
+	require.ErrorIs(t, err, registry.ErrConflict)
+	head, err := f.s.CurrentRevision()
+	require.NoError(t, err)
+	require.Equal(t, active.Revision.Number+1, head.Number)
+	require.Equal(t, next.Activation.Candidate, head.Candidate)
+	require.NoError(t, next.Keys.Close())
+	next = f.restart(t, next)
+	status, err := f.r.Reopen(ctx, permit(next, authority.ReopenRevision), next)
+	require.NoError(t, err)
+	require.Equal(t, head, status.Revision)
+	state, err := f.s.IssuerState(f.paths[0].Generation)
+	require.NoError(t, err)
+	require.Equal(t, decision.RevocationOnly, state)
+}

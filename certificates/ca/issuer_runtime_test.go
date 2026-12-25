@@ -100,6 +100,24 @@ func TestIssuerRuntimeListener(t *testing.T) {
 	c := authority.IssuerCandidate{Keys: cat, Policies: rules, Activation: registry.Activation{Candidate: candidate,
 		Expected: head, Epoch: q.Epoch, Authority: q.Authority, Policy: policy, Approval: q.Approval, OtherRoles: roles}}
 	p := authority.RevisionPermit{Action: authority.PublishCandidate, Approval: q.Approval, Candidate: candidate, Expected: head, Epoch: q.Epoch}
+	// The exact same prepared proposal must fail before any reservation
+	// when the attached listener no longer owns its HTTP location.
+	wrong := *cfg
+	wrong.InsecureAddress = ""
+	unbound, err := NewIssuerService(&wrong, s, guard, time.Hour)
+	require.NoError(t, err)
+	require.ErrorIs(t, unbound.Runtime().Prepublish(t.Context(), p, c, ref), registry.ErrConflict)
+	p.Action = authority.ChangeRevision
+	_, err = unbound.Runtime().Activate(t.Context(), p, c)
+	require.ErrorIs(t, err, registry.ErrConflict)
+	initial, err := s.CurrentRevision()
+	require.NoError(t, err)
+	require.Equal(t, head, initial)
+	unpublished, err := s.CRLStatus(ref)
+	require.NoError(t, err)
+	require.Empty(t, unpublished.Reserved)
+	require.NoError(t, unbound.Runtime().Close())
+	p.Action = authority.PublishCandidate
 	require.NoError(t, r.Prepublish(t.Context(), p, c, ref))
 	p.Action = authority.ChangeRevision
 	_, err = r.Activate(t.Context(), p, c)
