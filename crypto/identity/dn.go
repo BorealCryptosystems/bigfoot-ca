@@ -82,11 +82,19 @@ func ParseDN(rawDER []byte) (DistinguishedName, error) {
 			return DistinguishedName{}, ErrInvalidDN
 		}
 		remaining -= len(members)
-		rdns = append(rdns, tuple("bigfoot/rdn/v1", members...))
+		rdn := tuple("bigfoot/rdn/v1", members...)
+		if len(rdn) == 0 {
+			return DistinguishedName{}, ErrInvalidDN
+		}
+		rdns = append(rdns, rdn)
+	}
+	canonical := tuple("bigfoot/dn/v1", rdns...)
+	if len(canonical) == 0 {
+		return DistinguishedName{}, ErrInvalidDN
 	}
 	return DistinguishedName{
 		raw:       bytes.Clone(rawDER),
-		canonical: tuple("bigfoot/dn/v1", rdns...),
+		canonical: canonical,
 	}, nil
 }
 
@@ -138,5 +146,6 @@ func dnMember(pair cryptobyte.String) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	return tuple("bigfoot/ava/v1", typeDER, []byte(prepared)), true
+	member := tuple("bigfoot/ava/v1", typeDER, []byte(prepared))
+	return member, len(member) != 0
 }

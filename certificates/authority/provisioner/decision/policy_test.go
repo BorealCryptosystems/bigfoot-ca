@@ -357,6 +357,16 @@ func TestHistoricalRevocation(t *testing.T) {
 		policy.Scope = bad.Scope
 		check(t, bad, policy, "")
 	}
+	order, policy := r, p
+	order.Scope.Protocol = ACME
+	policy.Scope = order.Scope
+	order.Account = "tenant"
+	check(t, order, policy, Revoke)
+	order.Account = " "
+	if got := Evaluate(order, policy); got != (Result{Reason: "protocol_denied"}) {
+		t.Fatalf("malformed account in revocation: %+v", got)
+	}
+
 	r.Scope.Subject.Algorithm.Bits = 2048
 	check(t, r, p, "")
 	p.Scope = r.Scope

@@ -54,7 +54,7 @@ func traditional(oid string, params, raw []byte) (PublicKey, error) {
 		// shared modulus is a separate conflict, not equality of keys.
 		k := single(oidRSA, nil, raw)
 		k.alias = tuple("bigfoot/rsa-modulus/v1", public.N.Bytes())
-		return k, nil
+		return withAlias(k)
 	case oidEC:
 		var curve asn1.ObjectIdentifier
 		if !keyDecode(params, &curve) {
@@ -74,7 +74,7 @@ func traditional(oid string, params, raw []byte) (PublicKey, error) {
 		}
 		k := single(oid, nil, raw)
 		k.alias = tuple("bigfoot/montgomery25519/v1", point.BytesMontgomery())
-		return k, nil
+		return withAlias(k)
 	case oidEd448:
 		if len(raw) != ed448.PublicKeySize {
 			return PublicKey{}, ErrPublicKey
@@ -95,7 +95,7 @@ func traditional(oid string, params, raw []byte) (PublicKey, error) {
 		}
 		k := single(oid, nil, raw)
 		k.alias = tuple("bigfoot/montgomery25519/v1", raw)
-		return k, nil
+		return withAlias(k)
 	case oidX448:
 		if !validX448(raw) {
 			return PublicKey{}, ErrPublicKey
@@ -104,6 +104,15 @@ func traditional(oid string, params, raw []byte) (PublicKey, error) {
 		return PublicKey{}, ErrPublicKey
 	}
 	return single(oid, nil, raw), nil
+}
+
+// A missing alias for a family requiring one must not disable the
+// cross-family or shared-modulus check.
+func withAlias(k PublicKey) (PublicKey, error) {
+	if len(k.canonical) == 0 || len(k.alias) == 0 {
+		return PublicKey{}, ErrPublicKey
+	}
+	return k, nil
 }
 
 func ellipticKey(curve string, raw []byte) (PublicKey, error) {

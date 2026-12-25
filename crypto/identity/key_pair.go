@@ -111,8 +111,15 @@ func pair(pq string, width int, trad string, raw []byte) (PublicKey, error) {
 	if err != nil {
 		return PublicKey{}, ErrPublicKey
 	}
+	if len(first.canonical) == 0 || len(second.canonical) == 0 {
+		return PublicKey{}, ErrPublicKey
+	}
+	canonical := tuple("bigfoot/pair/v1", first.canonical, second.canonical)
+	if len(canonical) == 0 {
+		return PublicKey{}, ErrPublicKey
+	}
 	return PublicKey{
-		canonical:  tuple("bigfoot/pair/v1", first.canonical, second.canonical),
+		canonical:  canonical,
 		components: []PublicKey{first, second},
 	}, nil
 }

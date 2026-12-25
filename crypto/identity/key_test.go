@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"math"
 	"math/big"
 	"testing"
 
@@ -270,4 +271,16 @@ func TestPublicKeyRSAStructuralBound(t *testing.T) {
 	}
 	keyParse(t, atLimit)
 	keyReject(t, above)
+}
+
+func TestIdentityFramingBounds(t *testing.T) {
+	if !validFieldSize(0) || !validFieldSize(math.MaxUint32) ||
+		validFieldSize(math.MaxUint32+1) || validFieldSize(math.MaxUint64) {
+		t.Fatal("field length does not fit the identity framing")
+	}
+	for _, invalid := range []PublicKey{{}, {canonical: []byte{1}}, {alias: []byte{1}}} {
+		if key, err := withAlias(invalid); err != ErrPublicKey || key.Canonical() != nil {
+			t.Fatal("incomplete aliased key accepted")
+		}
+	}
 }
