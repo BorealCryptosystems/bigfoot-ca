@@ -53,7 +53,7 @@ type planFixture struct {
 func planSetup(t *testing.T) *planFixture {
 	t.Helper()
 	f := &planFixture{
-		at:      time.Date(2026, 12, 24, 1, 2, 3, 0, time.UTC),
+		at:      time.Now().UTC().Truncate(time.Second),
 		dir:     filepath.Join(t.TempDir(), "store"),
 		sources: make(map[registry.Digest]issuers.Source),
 	}

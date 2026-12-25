@@ -114,11 +114,19 @@ func (s *Store) continuitySource(tx transaction, v continuityReceipt, at time.Ti
 // revision and pair. This read-only check never transfers a publication
 // owner or activates a key. A stale proof must be prepared again.
 func (s *Store) RecheckContinuity(target Path, from uuid.UUID, scope, candidate Digest, at time.Time) error {
+	at, err := s.referenceTime(at)
+	if err != nil {
+		return err
+	}
 	if ok, err := s.CheckParent(target, at); err != nil || !ok {
 		return ErrConflict
 	}
 	return s.run(false, func(tx transaction) error {
-		return s.recheckContinuity(tx, target, from, scope, candidate, at)
+		now, err := s.referenceTime(at)
+		if err != nil {
+			return err
+		}
+		return s.recheckContinuity(tx, target, from, scope, candidate, now)
 	})
 }
 

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
@@ -491,5 +492,5 @@ func openSite(dir string, c Config, importing bool) (*Store, error) {
 		return nil, ErrStore
 	}
 	ok = true
-	return &Store{owner: owner, db: db, config: c, importing: importing}, nil
+	return &Store{owner: owner, db: db, config: c, importing: importing, now: time.Now}, nil
 }

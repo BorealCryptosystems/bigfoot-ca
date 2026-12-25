@@ -88,6 +88,7 @@ func (f fixture) open(t *testing.T) *Store {
 	t.Helper()
 	s, err := Open(f.dir, f.c)
 	must(t, err)
+	s.now = clock
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil && err != ErrClosed {
 			t.Error(err)

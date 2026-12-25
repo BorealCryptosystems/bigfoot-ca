@@ -197,6 +197,7 @@ func checkProfile(cert *x509.Certificate, want decision.Algorithm) error {
 }
 
 type checkedPath struct {
+	expires     time.Time
 	keys        []identity.PublicKey
 	observation ParentEvidence
 }
@@ -214,6 +215,9 @@ func (s *Store) inspectIssuer(v IssuerSpec, at time.Time) (checkedPath, error) {
 		cert, err := x509.ParseCertificate(der)
 		if err != nil {
 			return checked, ErrStore
+		}
+		if checked.expires.IsZero() || cert.NotAfter.Before(checked.expires) {
+			checked.expires = cert.NotAfter
 		}
 		if i == len(chain.DER)-1 {
 			if err = checkProfile(cert, v.Profile); err != nil {
@@ -257,7 +261,7 @@ func (s *Store) inspectIssuer(v IssuerSpec, at time.Time) (checkedPath, error) {
 	return checked, nil
 }
 
-func (s *Store) recheckIssuer(tx transaction, v IssuerSpec, checked checkedPath) error {
+func (s *Store) recheckIssuer(tx transaction, v IssuerSpec, checked checkedPath, at time.Time) error {
 	chain, err := s.chain(tx, v.Path)
 	if err != nil {
 		return err
@@ -268,9 +272,15 @@ func (s *Store) recheckIssuer(tx transaction, v IssuerSpec, checked checkedPath)
 	if v.State == decision.Retired {
 		return nil
 	}
+	if at.After(checked.expires) {
+		return ErrConflict
+	}
 	if len(chain.DER) > 1 {
 		status, err := read[ParentEvidence](tx, s.config.index("parent-status", v.Path.Version[:]))
 		if err != nil || status != checked.observation || status.Revoked {
+			return ErrConflict
+		}
+		if status.MaxAgeSeconds != 0 && v.State != decision.RevocationOnly && !status.Fresh(at) {
 			return ErrConflict
 		}
 		raw, err := s.loadList(tx, status.Fingerprint)
@@ -290,10 +300,26 @@ func (s *Store) recheckIssuer(tx transaction, v IssuerSpec, checked checkedPath)
 	return nil
 }
 
+// referenceTime treats the caller timestamp as the start of preparation,
+// never as proof of the current time. A future start or a backwards clock
+// within a preparation fails closed. Freshness and expiry use registry time.
+func (s *Store) referenceTime(start time.Time) (time.Time, error) {
+	if start.IsZero() || start.Year() < 1 || start.Year() > 9999 {
+		return time.Time{}, ErrInvalid
+	}
+	now := s.now().UTC()
+	if now.Before(start) || now.Year() > 9999 {
+		return time.Time{}, ErrConflict
+	}
+	return now, nil
+}
+
 // PrepareRevision persists only a proposal. No rights, active pointer,
 // route, publication or key ownership change on this path. Independently
 // authorized proposals can compete for the same expected revision. They
 // must be compared and rechecked again when activating exactly one.
+// at is the caller's operation start. The store measures its own time
+// before inspecting credentials and again in the write transaction.
 func (s *Store) PrepareRevision(p Proposal, at time.Time) (Digest, error) {
 	if s.importing || at.IsZero() {
 		return Digest{}, ErrInvalid
@@ -310,12 +336,20 @@ func (s *Store) PrepareRevision(p Proposal, at time.Time) (Digest, error) {
 	if err = canonical(raw, &fixed); err != nil {
 		return Digest{}, err
 	}
-	checked, err := s.inspectPlan(fixed, at)
+	started, err := s.referenceTime(at)
+	if err != nil {
+		return Digest{}, err
+	}
+	checked, err := s.inspectPlan(fixed, started)
 	if err != nil {
 		return Digest{}, err
 	}
 	err = s.run(true, func(tx transaction) error {
-		if err := s.checkRevision(tx, fixed, ref, checked, at); err != nil {
+		now, err := s.referenceTime(started)
+		if err != nil {
+			return err
+		}
+		if err := s.checkRevision(tx, fixed, ref, checked, now); err != nil {
 			return err
 		}
 		return immutableBytes(tx, s.config.index("proposal", ref[:]), raw)
@@ -370,7 +404,7 @@ func (s *Store) checkRevision(tx transaction, p Proposal, ref Digest, checked ma
 	}
 	for _, v := range p.Spec.Issuers {
 		id := v.Path.Generation
-		if err = s.recheckIssuer(tx, v, checked[id]); err != nil {
+		if err = s.recheckIssuer(tx, v, checked[id], at); err != nil {
 			return err
 		}
 		if v.State == decision.Retired {

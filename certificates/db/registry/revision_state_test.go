@@ -82,20 +82,25 @@ func TestRevisionRetirement(t *testing.T) {
 		}
 		p.Spec.Issuers[0].State = decision.Retired
 		after := clock().Add(2 * time.Minute)
-		if _, err = s.PrepareRevision(p, after); err != ErrConflict {
+		if _, err = s.PrepareRevision(p, clock()); err != ErrConflict {
 			t.Fatal("no attestation", err)
 		}
 		p.Closures = []Closure{{
 			Generation: id, Certificates: digest("external certificates"),
 			Commitments: digest("all effects"), Publication: digest("publication attestation"),
 		}}
-		if _, err = s.PrepareRevision(p, after); err != ErrConflict {
+		if _, err = s.PrepareRevision(p, clock()); err != ErrConflict {
 			t.Fatal("unresolved effect", err)
 		}
 		must(t, s.Complete(effect, sign(t, root, tbs), clock()))
+		if _, err = s.PrepareRevision(p, after); err != ErrConflict {
+			t.Fatal("caller fast-forwarded retirement", err)
+		}
+		s.now = func() time.Time { return clock().Add(time.Minute) }
 		if _, err = s.PrepareRevision(p, clock().Add(time.Minute)); err != ErrConflict {
 			t.Fatal("unexpired leaf", err)
 		}
+		s.now = func() time.Time { return after }
 		ref, err := s.PrepareRevision(p, after)
 		must(t, err)
 		must(t, s.CheckSignerAccess(root.path))
@@ -118,7 +123,7 @@ func TestRevisionRetirement(t *testing.T) {
 		p.Expected = last.Number
 		p.Closures = nil
 		p.Spec.Issuers[0].State = decision.Active
-		if _, err = s.PrepareRevision(p, after); err != ErrConflict {
+		if _, err = s.PrepareRevision(p, clock()); err != ErrConflict {
 			t.Fatal("retired generation restored", err)
 		}
 		if _, err = s.Receipt(effect); err != nil {
@@ -160,8 +165,8 @@ func TestRevisionContinuity(t *testing.T) {
 			for i := range proof.Readings {
 				proof.Readings[i].Candidate = proof.Candidate
 			}
-			if _, err = s.PrepareRevision(p, clock()); err == nil {
-				t.Fatal("continuity without receipt")
+			if _, err = s.PrepareRevision(p, clock()); err != ErrMissing {
+				t.Fatal("continuity without receipt", err)
 			}
 			got, err := s.PrepareContinuity(req, proof, clock())
 			must(t, err)

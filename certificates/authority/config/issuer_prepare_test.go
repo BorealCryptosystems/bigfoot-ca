@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
@@ -42,8 +43,34 @@ func TestIssuerPlanRetiredSeparation(t *testing.T) {
 		if c, err := plan.Prepare(f.store, f.sources, []identity.PublicKey{key}, f.at); !errors.Is(err, issuers.ErrConflict) || c != nil {
 			t.Fatal("reused a retired issuer key for another role")
 		}
-		if c, err := plan.Prepare(f.store, f.sources, nil, f.at); err == nil || c != nil {
+		if c, err := plan.Prepare(f.store, f.sources, nil, f.at); !errors.Is(err, ErrIssuerPlan) || c != nil {
 			t.Fatal("missing role inventory")
+		}
+		if state != "retired" {
+			continue
+		}
+
+		// At final withdrawal the registry still protects issuer material.
+		// Two otherwise eligible service roles must remain distinct as well.
+		roles := make([]identity.PublicKey, 2)
+		for i := range roles {
+			generated, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			checkPlan(t, err)
+			spki, err := x509.MarshalPKIXPublicKey(generated.Public())
+			checkPlan(t, err)
+			roles[i], err = identity.ParseSPKI(spki)
+			checkPlan(t, err)
+			checkPlan(t, f.store.CheckNonCAKey(roles[i]))
+		}
+		closed, err := plan.Prepare(f.store, nil, roles, f.at)
+		checkPlan(t, err)
+		if _, _, err = closed.Ready(f.ca[0].Path.Generation, f.at); !errors.Is(err, issuers.ErrClosed) {
+			t.Fatal("signer available after final withdrawal")
+		}
+		checkPlan(t, closed.Close())
+		roles[1] = roles[0]
+		if c, err := plan.Prepare(f.store, nil, roles, f.at); !errors.Is(err, issuers.ErrConflict) || c != nil {
+			t.Fatal("accepted duplicate role material at final withdrawal")
 		}
 	}
 }
@@ -53,11 +80,24 @@ func TestIssuerPlanContinuityAndScope(t *testing.T) {
 	roles := []identity.PublicKey{}
 	doc := f.doc("active", "prepared")
 	v := doc["issuers"].([]planJSON)[1]
+	// A valid, registered scope cannot be borrowed from a different
+	// generation without an explicit, verified handover.
+	owner, err := f.store.CRLStatus(f.ca[0].CRLScope)
+	checkPlan(t, err)
+	if owner.Policy.Owner != f.ca[0].Path || owner.Policy.Owner.Generation == f.ca[1].Path.Generation {
+		t.Fatal("expected a distinct owner for the registered scope")
+	}
+	v["crlScope"] = hex.EncodeToString(f.ca[0].CRLScope[:])
+	foreign, err := ParseIssuerPlan(planBytes(t, doc), "ca.json", IssuerInputs{})
+	checkPlan(t, err)
+	if c, err := foreign.Prepare(f.store, f.sources, roles, f.at); !errors.Is(err, ErrIssuerPlan) || c != nil {
+		t.Fatal("borrowed a different issuer's registered CRL scope")
+	}
 	unknown := sha256.Sum256([]byte("partition"))
 	v["crlScope"] = hex.EncodeToString(unknown[:])
 	plan, err := ParseIssuerPlan(planBytes(t, doc), "ca.json", IssuerInputs{})
 	checkPlan(t, err)
-	if c, err := plan.Prepare(f.store, f.sources, roles, f.at); err == nil || c != nil {
+	if c, err := plan.Prepare(f.store, f.sources, roles, f.at); !errors.Is(err, ErrIssuerPlan) || c != nil {
 		t.Fatal("unregistered scope without continuity")
 	}
 	v["dnPolicy"] = planJSON{"mode": "continuity", "from": f.ca[0].Path.Generation}
@@ -113,7 +153,9 @@ func TestIssuerPlanRecertifiedUnderOfflineRoot(t *testing.T) {
 	f.ca[1].Path = path
 	f.files[1] = anchor
 	crl, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
-		Number: big.NewInt(1), ThisUpdate: f.at, NextUpdate: f.at.Add(30 * time.Minute),
+		Number:     big.NewInt(2),
+		ThisUpdate: f.at,
+		NextUpdate: f.at.Add(30 * time.Minute),
 	}, root, rootKey)
 	checkPlan(t, err)
 	// Only the two issuing sources are supplied to preparation.
@@ -124,6 +166,27 @@ func TestIssuerPlanRecertifiedUnderOfflineRoot(t *testing.T) {
 	checkPlan(t, err)
 	if c, err := plan.Prepare(f.store, f.sources, roles, f.at); err == nil || c != nil {
 		t.Fatal("accepted missing parent proof")
+	}
+	// The signed observation was admissible when recorded. Backdating
+	// the request must not revive it after its freshness period elapsed.
+	past := f.at.Add(-2 * time.Minute)
+	oldCRL, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: past,
+		NextUpdate: past.Add(30 * time.Minute),
+	}, root, rootKey)
+	checkPlan(t, err)
+	checkPlan(t, f.store.RecordParent(path, oldCRL, past, 60))
+	status, _, err := f.store.ParentStatus(path)
+	checkPlan(t, err)
+	if !status.Fresh(past) || status.Fresh(time.Now().UTC()) {
+		t.Fatal("invalid freshness fixture")
+	}
+	if c, ref, err := plan.PrepareRevision(f.store, f.proposal(), f.sources, roles, past); !errors.Is(err, registry.ErrConflict) || c != nil || ref != (registry.Digest{}) {
+		if c != nil {
+			checkPlan(t, c.Close())
+		}
+		t.Fatalf("backdated proposal with stale parent status: %v", err)
 	}
 	checkPlan(t, f.store.RecordParent(path, crl, f.at, 60))
 	stale, err := ParseIssuerPlan(planBytes(t, f.doc("active", "prepared")), "ca.json", IssuerInputs{})

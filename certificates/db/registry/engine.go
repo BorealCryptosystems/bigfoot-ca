@@ -47,6 +47,9 @@ type backend struct {
 // Store owns the site until Close. Only short index mutations are serialized.
 // Never hold a write transaction while waiting for a signer or provider.
 type Store struct {
+	// The registry owns the clock. Set at open and never replaced by a
+	// request, configuration field or provider.
+	now       func() time.Time
 	mu        sync.RWMutex
 	writer    sync.Mutex
 	db        backend

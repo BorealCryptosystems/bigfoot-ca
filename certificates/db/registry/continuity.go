@@ -247,12 +247,17 @@ func (p *continuityPlan) parentStatus(chain Chain, raw []byte, maxAge uint64) er
 // only the candidate identity and exact path. The source remains the sole
 // owner of its name, historical issuances, routes and publication counter.
 // Changed evidence requires another preparation before activation.
+// at is the start of the operation, never a caller-selected validation time.
 func (s *Store) PrepareContinuity(req ContinuityRequest, proof ContinuityProof, at time.Time) (Path, error) {
 	target, scope, err := s.ContinuityTarget(req)
 	if err != nil {
 		return Path{}, err
 	}
-	if at.IsZero() || at.Year() < 1 || at.Year() > 9999 || !present(proof.Candidate) || !present(proof.Operator) ||
+	at, err = s.referenceTime(at)
+	if err != nil {
+		return Path{}, err
+	}
+	if !present(proof.Candidate) || !present(proof.Operator) ||
 		!validID(proof.PreviousWriter) || len(proof.Writers) != 1 || !validID(proof.Writers[0]) || !present(proof.Exclusion) ||
 		len(proof.TrialLeaf) == 0 || len(proof.TrialLeaf) > maxDER ||
 		len(proof.TrialCRL) == 0 || len(proof.TrialCRL) > composite.MaxCompositeCRLDERBytes ||
@@ -316,7 +321,14 @@ func (s *Store) claimContinuity(tx transaction, p continuityPlan, target Path, k
 	if err != nil || !bytes.Equal(source.Name, dn.Canonical()) {
 		return ErrConflict
 	}
-	if err := s.continuitySource(tx, v, v.Checked); err != nil {
+	now, err := s.referenceTime(v.Checked)
+	if err != nil {
+		return err
+	}
+	if p.parent.MaxAgeSeconds != 0 && !p.parent.Fresh(now) {
+		return ErrConflict
+	}
+	if err := s.continuitySource(tx, v, now); err != nil {
 		return err
 	}
 	idx := s.config.index

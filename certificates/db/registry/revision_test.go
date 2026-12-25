@@ -257,9 +257,11 @@ func TestRevisionPaths(t *testing.T) {
 			}
 			_, err = s.PrepareRevision(p, clock())
 			must(t, err)
-			if _, err = s.PrepareRevision(p, clock().Add(time.Minute)); err != ErrConflict {
+			s.now = func() time.Time { return clock().Add(time.Minute) }
+			if _, err = s.PrepareRevision(p, clock()); err != ErrConflict {
 				t.Fatal("stale parent admitted", err)
 			}
+			s.now = clock
 		}
 		must(t, s.Close())
 		s = f.open(t)
