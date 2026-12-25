@@ -278,6 +278,17 @@ func TestScopedDistribution(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first, d.Scope)
 	require.Equal(t, 1, d.Request.Reason)
+	// A new authenticated request reaches the same decision, independently
+	// of any single-use token. It must not append or publish a second one.
+	mtls.CloseIdleConnections()
+	scopedHTTP(t, mtls, "POST", root+"/revoke", payload, "", http.StatusConflict)
+	again, err := s.Revocation(id)
+	require.NoError(t, err)
+	require.Equal(t, d, again)
+	unchanged, err := s.CRLStatus(first)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), unchanged.Sequence)
+	require.Nil(t, unchanged.Pending)
 	// Disconnect the actual readback client after signing. No observer
 	// can claim confirmation until all locations have been compared.
 	cancelled, cancel := context.WithCancel(t.Context())
@@ -455,4 +466,83 @@ func TestScopedProvisionerRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), h.Sequence)
 	require.Equal(t, uint64(0), h.Published.Covered)
+}
+
+func TestScopedHTTPDistribution(t *testing.T) {
+	keys := []scopedKey{newScopedKey(t, "first CA"), newScopedKey(t, "third CA")}
+	_, _, s := scopedStore(t, keys[0])
+	defer func() { require.NoError(t, s.Close()) }()
+	paths := []registry.Path{scopedPath(t, s, keys[0]), scopedPath(t, s, keys[1])}
+	mux := chi.NewRouter()
+	var auth *authority.Authority
+	mux.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(authority.NewContext(r.Context(), auth)))
+		})
+	})
+	Route(mux)
+	mux.Route("/1.0", func(r chi.Router) { Route(r) })
+	server := httptest.NewUnstartedServer(mux)
+	defer server.Close()
+	host := server.Listener.Addr().String()
+	root := "http://" + host
+	var rules []authority.ListPolicy
+	urls := []string{root + "/crl/first", root + "/1.0/crl/third"}
+	for i, raw := range urls {
+		ref, err := s.RegisterCRLScope(registry.CRLScope{Owner: paths[i], IDP: raw})
+		require.NoError(t, err)
+		rules = append(rules, scopedRule(paths[i], keys[i], ref))
+	}
+	g, cat := scopedCatalog(t, s, keys, paths)
+	defer func() { require.NoError(t, cat.Close()) }()
+	client := &http.Client{Timeout: 300 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	read := func(ctx context.Context, raw string) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, registry.ErrUncertain
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, composite.MaxCompositeCRLDERBytes+1))
+	}
+	x, err := authority.NewScopedLists(s, g, cat, rules, nil, time.Hour, read)
+	require.NoError(t, err)
+	cfg := &config.Config{DB: &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "ca.db")}}
+	auth, err = authority.NewEmbedded(authority.WithConfig(cfg), authority.WithX509Signer(keys[0].cert, keys[0].key),
+		authority.WithX509RootCerts(keys[0].cert), authority.WithScopedLists(x))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, auth.Shutdown()) }()
+	server.Start()
+	secure := httptest.NewTLSServer(mux)
+	defer secure.Close()
+	require.NoError(t, x.Refresh(t.Context(), false))
+	scopedHTTP(t, client, "GET", root+"/crl", "", "", 404)
+	scopedHTTP(t, client, "GET", root+"/1.0/crl", "", "", 404)
+	var tag string
+	for i, raw := range urls {
+		der, next := scopedHTTP(t, client, "GET", raw, "", tag, 200)
+		require.NotEmpty(t, next)
+		require.NotEqual(t, tag, next)
+		tag = next
+		_, err := composite.VerifyIssuerCRL(keys[i].cert.Raw, der, raw, time.Now())
+		require.NoError(t, err)
+		_, err = composite.VerifyIssuerCRL(keys[1-i].cert.Raw, der, raw, time.Now())
+		require.Error(t, err)
+		// Keep the authority and path identical, change only the scheme.
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, secure.URL+strings.TrimPrefix(raw, root), nil)
+		require.NoError(t, err)
+		req.Host = host
+		resp, err := secure.Client().Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusNotFound, resp.StatusCode)
+		require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+	}
 }
