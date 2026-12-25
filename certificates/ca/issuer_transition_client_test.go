@@ -142,7 +142,7 @@ func (c transitionClient) issue(t *testing.T, name string, pq bool, selected uui
 func (c transitionClient) revoke(t *testing.T, leaf observedLeaf) {
 	t.Helper()
 	data := c.post(t, "revoke", leaf.id.String(), map[string]any{}, map[string]any{
-		"issuanceId": leaf.id.String(), "serial": leaf.cert.SerialNumber.String(), "passive": true, "reasonCode": 1,
+		"issuanceId": leaf.id.String(), "serial": leaf.cert.SerialNumber.String(), "passive": true, "reasonCode": 5,
 	}, http.StatusOK)
 	var out struct {
 		Status    string `json:"status"`
@@ -202,7 +202,7 @@ func (l observedLeaf) check(t *testing.T, c transitionClient, e, other transitio
 	if revoked {
 		require.Len(t, list.RevokedCertificateEntries, 1)
 		require.Zero(t, l.cert.SerialNumber.Cmp(list.RevokedCertificateEntries[0].SerialNumber))
-		require.Equal(t, 1, list.RevokedCertificateEntries[0].ReasonCode)
+		require.Equal(t, 5, list.RevokedCertificateEntries[0].ReasonCode)
 	} else {
 		require.Empty(t, list.RevokedCertificateEntries)
 	}

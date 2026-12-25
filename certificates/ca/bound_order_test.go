@@ -115,7 +115,7 @@ func (o *boundOrder) reopen(t *testing.T, instance *CA, want registry.Assignment
 	o.check(t, instance, want)
 }
 
-func (o boundOrder) checkNoFallback(t *testing.T) {
+func (o boundOrder) checkPendingFinalizeRefused(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
 	current, err := o.client.GetOrderContext(ctx, o.location)
@@ -159,7 +159,7 @@ func TestBoundOrderListener(t *testing.T) {
 	require.Empty(t, orders)
 	o := newBoundOrder(t, instance)
 	o.check(t, instance, f.assignment)
-	o.checkNoFallback(t)
+	o.checkPendingFinalizeRefused(t)
 	legacy := newProvisionerOrder(t, instance, "acme/legacy")
 	legacy.check(t, instance, f.assignment)
 	next := f.switchOrderIssuer(t, provisionerID)

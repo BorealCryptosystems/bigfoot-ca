@@ -138,7 +138,7 @@ func transitionSite(t *testing.T, first transitionIssuer) issuerListenerFixture 
 
 // The cut cancels the real local reader after the signed DER was staged.
 // No alternate CRL, signing service or response is injected.
-func (f *issuerListenerFixture) openTransition(t *testing.T, cfg *config.Config, cut *atomic.Bool) {
+func (f *issuerListenerFixture) openTransition(t *testing.T, cfg *config.Config, cut *atomic.Bool) *registry.Guard {
 	t.Helper()
 	s, err := registry.Open(f.home, f.config)
 	require.NoError(t, err)
@@ -172,6 +172,7 @@ func (f *issuerListenerFixture) openTransition(t *testing.T, cfg *config.Config,
 	t.Cleanup(func() { require.NoError(t, service.Runtime().Close()) })
 	f.store = s
 	f.service = service
+	return guard
 }
 
 func (f issuerListenerFixture) transition(t *testing.T, active []transitionIssuer, publish registry.Digest) (authority.IssuerCandidate, authority.RevisionPermit) {
@@ -231,7 +232,7 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	first := makeTransitionIssuer(t, "one", cfg.InsecureAddress, false)
 	f := transitionSite(t, first)
 	var cut atomic.Bool
-	f.openTransition(t, cfg, &cut)
+	guard := f.openTransition(t, cfg, &cut)
 	id := f.store.AuthorityID()
 	require.NotEqual(t, uuid.Nil, id)
 	first.register(t, f.store)
@@ -258,7 +259,7 @@ func TestIssuerTransitionWitness(t *testing.T) {
 
 	third := makeTransitionIssuer(t, "three", cfg.InsecureAddress, true)
 	third.register(t, f.store)
-	f.transition(t, []transitionIssuer{first, third}, third.spec.CRLScope)
+	active, _ := f.transition(t, []transitionIssuer{first, third}, third.spec.CRLScope)
 	order.check(t, instance, original)
 	f3 := b.issue(t, "third.example", true, uuid.Nil, http.StatusCreated)
 	require.NotEqual(t, f1.id, f3.id)
@@ -287,13 +288,24 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	control := a.issue(t, "control.example", false, first.spec.Path.Generation, http.StatusCreated)
 	control.receipt(t, f.store, first)
 	t.Log("Both clients verified the two chains and CRLs. Explicit selection of the first issuer succeeded.")
+	f.checkRestriction(t, active, first)
 	first.spec.State = decision.RevocationOnly
 	installed, permit := f.transition(t, []transitionIssuer{first, third}, registry.Digest{})
 	state, err := f.store.IssuerState(first.spec.Path.Generation)
 	require.NoError(t, err)
 	require.Equal(t, decision.RevocationOnly, state)
-	a.issue(t, "blocked.example", false, first.spec.Path.Generation, http.StatusForbidden)
-	order.checkNoFallback(t)
+	checkNoEffect := func(attempt func()) {
+		t.Helper()
+		beforeFirst := f.inventory(t, guard, first, f1, control)
+		beforeThird := f.inventory(t, guard, third, f3)
+		attempt()
+		require.Equal(t, beforeFirst, f.inventory(t, guard, first, f1, control))
+		require.Equal(t, beforeThird, f.inventory(t, guard, third, f3))
+	}
+	checkNoEffect(func() {
+		a.issue(t, "blocked.example", false, first.spec.Path.Generation, http.StatusForbidden)
+	})
+	checkNoEffect(func() { order.checkPendingFinalizeRefused(t) })
 	order.check(t, instance, original)
 	a.revoke(t, f1)
 	revoked, err := f.store.Revocation(f1.id)
@@ -324,7 +336,7 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	require.NoError(t, f.service.Runtime().Close())
 	require.NoError(t, f.store.Close())
 
-	f.openTransition(t, cfg, nil)
+	guard = f.openTransition(t, cfg, nil)
 	require.Equal(t, id, f.store.AuthorityID())
 	current, err := f.store.CurrentRevision()
 	require.NoError(t, err)
@@ -338,6 +350,9 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	require.ErrorIs(t, err, registry.ErrConflict)
 	_, err = runtime.Current()
 	require.ErrorIs(t, err, registry.ErrMissing)
+	premature, err := New(cfg, WithQuiet(true), WithIssuerService(f.service))
+	require.ErrorIs(t, err, registry.ErrMissing)
+	require.Nil(t, premature)
 	permit.Action = authority.RepairPublication
 	require.NoError(t, runtime.Repair(t.Context(), permit, installed))
 	permit.Action = authority.ReopenRevision
@@ -349,9 +364,11 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	serveBudgetListener(t, resumed, resumed.acmeSrv, reuseListener(t, cfg.ACMEAddress))
 	serveBudgetListener(t, resumed, resumed.insecureSrv, reuseListener(t, cfg.InsecureAddress))
 	order.reopen(t, resumed, original)
-	order.checkNoFallback(t)
+	checkNoEffect(func() { order.checkPendingFinalizeRefused(t) })
 	order.check(t, resumed, original)
-	b.issue(t, "still-blocked.example", false, first.spec.Path.Generation, http.StatusForbidden)
+	checkNoEffect(func() {
+		b.issue(t, "still-blocked.example", false, first.spec.Path.Generation, http.StatusForbidden)
+	})
 	after, err := f.store.CRLStatus(first.spec.CRLScope)
 	require.NoError(t, err)
 	require.Nil(t, after.Pending)
@@ -391,4 +408,82 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	require.Equal(t, h3, unchanged)
 	t.Logf("Two clients confirmed the first CRL advanced from %s to %s with the original signed bytes. The second CRL stayed at %s.", h1.Published.Number, after.Published.Number, h3.Published.Number)
 	require.Equal(t, id, f.store.AuthorityID())
+}
+
+// Every reservation is indexed by publication in the same transaction as
+// its serial. Ask for one extra entry so that a new pending reservation is
+// detected even if it did not produce a receipt or invoke a signer.
+type transitionInventory struct {
+	list         registry.CRLStatus
+	reservations []registry.Reservation
+	effects      []registry.Observation
+}
+
+func (f issuerListenerFixture) inventory(t *testing.T, guard *registry.Guard, e transitionIssuer, expected ...observedLeaf) transitionInventory {
+	t.Helper()
+	scope := e.spec.CRLScope
+	list, err := f.store.CRLStatus(scope)
+	require.NoError(t, err)
+	ids, count, err := f.store.Entries(registry.ByPublication(scope), 0, len(expected)+1)
+	require.NoError(t, err)
+	require.Equal(t, uint64(len(expected)), count)
+	require.Len(t, ids, len(expected))
+	result := transitionInventory{list: list}
+	for i, leaf := range expected {
+		require.Equal(t, leaf.id, ids[i])
+		leaf.receipt(t, f.store, e)
+		v, err := f.store.Resolve(leaf.cert.SerialNumber.String(), e.spec.Path.Generation)
+		require.NoError(t, err)
+		require.Equal(t, ids[i], v.ID)
+		effect, err := guard.Observe(f.store, ids[i])
+		require.NoError(t, err)
+		require.Equal(t, registry.EffectIssued, effect.State)
+		require.Equal(t, registry.Digest(sha256.Sum256(leaf.cert.Raw)), effect.Fingerprint)
+		result.reservations = append(result.reservations, v)
+		result.effects = append(result.effects, effect)
+	}
+	return result
+}
+
+// An inactive generation cannot legally remain in an issuance binding.
+// Isolate the state change at both the configuration and policy boundaries
+// instead of inferring the reason from the deliberately generic HTTP 403.
+func (f issuerListenerFixture) checkRestriction(t *testing.T, active authority.IssuerCandidate, first transitionIssuer) {
+	t.Helper()
+	q, err := f.store.LoadProposal(active.Activation.Candidate)
+	require.NoError(t, err)
+	require.NoError(t, registry.ValidateRevisionSpec(q.Spec))
+	require.Equal(t, first.spec, q.Spec.Issuers[0])
+	require.Len(t, q.Spec.Bindings, 2)
+	native, acme := q.Spec.Bindings[0], &q.Spec.Bindings[1]
+	require.Equal(t, registry.Native, native.Protocol)
+	require.Contains(t, native.Allowed, first.spec.Path.Generation)
+	require.Equal(t, registry.ACME, acme.Protocol)
+	// Keep ACME on the other active issuer in both configurations.
+	// Only the native binding still refers to the first generation.
+	require.NotEqual(t, first.spec.Path.Generation, native.Default)
+	acme.Fixed = native.Default
+	require.NoError(t, registry.ValidateRevisionSpec(q.Spec))
+	q.Spec.Issuers[0].State = decision.RevocationOnly
+	require.ErrorIs(t, registry.ValidateRevisionSpec(q.Spec), registry.ErrInvalid)
+
+	// Check the same permission with a valid signed request and a ready
+	// signer. Only the issuer state changes between evaluations.
+	for _, policy := range active.Policies.Certificates {
+		if policy.Scope.Generation != first.spec.Path.Generation {
+			continue
+		}
+		req := decision.Request{
+			Scope: policy.Scope, Intent: decision.Issue, Proof: decision.SignedRequest,
+			Authorized: true, State: decision.Active, SigningReady: true, LeafReady: true,
+			SignerKey: decision.Clear, Key: decision.Clear, Now: time.Now().UTC(),
+		}
+		require.True(t, decision.Evaluate(req, policy).Allowed())
+		req.State = decision.RevocationOnly
+		result := decision.Evaluate(req, policy)
+		require.False(t, result.Allowed())
+		require.Equal(t, "issuance_suspended", result.Reason)
+		return
+	}
+	t.Fatal("original issuer has no issuance grant")
 }
