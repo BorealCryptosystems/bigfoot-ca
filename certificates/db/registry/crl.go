@@ -177,6 +177,12 @@ func (s *Store) RegisterCRLScope(p CRLScope) (Digest, error) {
 			CRLCheckpoint: CRLCheckpoint{Scope: ref},
 			Policy:        p, Phase: CRLOpen, Term: 1,
 		}
+		// A converted site has no implicit zero watermark. Explicit offline
+		// reconciliation must precede even its first local publication.
+		if s.importing {
+			h.Phase = CRLSuspended
+			h.Recovery = s.config.Site.Attempt
+		}
 		if err := requireAbsent(tx, idx("crl-head", ref[:])); err != nil {
 			return err
 		}

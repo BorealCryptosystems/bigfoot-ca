@@ -54,9 +54,29 @@ func TestCRLHistoricalSerial(t *testing.T) {
 		if _, err = s.Resolve("13", uuid.Nil); err != ErrAmbiguous {
 			t.Fatal("ambiguous serial")
 		}
+		for ref, owner := range map[Digest]issuer{first: a, second: b} {
+			h := crlRead(t, s, ref)
+			if h.Phase != CRLSuspended || h.Recovery != c.Site.Attempt {
+				t.Fatal("import opened with an unproven counter")
+			}
+			proposal, _ := crlPrepare(t, s, owner, ref)
+			if err := s.ReserveCRL(proposal); err != ErrConflict {
+				t.Fatal("allocated before proving the bound", err)
+			}
+			final := h.CRLCheckpoint
+			final.Reserved = "14"
+			must(t, s.ReconcileCRL(CRLRecovery{
+				Authority: c.Site.Authority, Epoch: c.Epoch, Revision: c.Revision,
+				Term: h.Term, Attempt: h.Recovery, Final: final, Evidence: inventory,
+				Exclusion: digest("old owner stopped"),
+			}))
+		}
 		must(t, s.RecordRevocation(rev))
 		crlPublish(t, s, a, first)
 		crlPublish(t, s, b, second)
+		if crlRead(t, s, first).Published.Number != "15" || crlRead(t, s, second).Published.Number != "15" {
+			t.Fatal("reused historical number")
+		}
 		if crlRead(t, s, first).Published.Covered != 1 || crlRead(t, s, second).Published.Covered != 0 {
 			t.Fatal("revocation crossed populations")
 		}

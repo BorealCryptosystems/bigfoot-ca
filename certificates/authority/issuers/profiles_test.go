@@ -50,6 +50,8 @@ func TestCompositeProviders(t *testing.T) {
 				continue
 			}
 			t.Run(name+"/"+mode, func(t *testing.T) {
+				// Each provider case has its own key file, password and manager.
+				t.Parallel()
 				f := pair(t, profile, mode == "software")
 				subject := nameDER(t, "Issuing CA")
 				der, err := f.source.CreateCSR(subject, f.spki)
