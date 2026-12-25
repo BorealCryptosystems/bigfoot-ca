@@ -293,6 +293,11 @@ func TestContinuityTransfer(t *testing.T) {
 				next, _ := continuityLeafPlan(t, c.target, 19, c.req.IDP)
 				next.Revision = head.Number
 				next.Publication = x.preview.Reservation.Scope
+				next.Provisioner = digest("acme")
+				must(t, g.AssignOrder(t.Context(), s, head, "acme", func(assignment Assignment) error {
+					next.Assignment = assignment
+					return nil
+				}))
 				collision := next
 				collision.Serial = "16"
 				if _, err = s.Reserve(collision); err != ErrConflict {

@@ -74,7 +74,13 @@ func (a *Authority) checkRenderedIssuance(p provisioner.Interface, op provisione
 	if a == nil || a.config == nil || a.config.AuthorityConfig == nil || leaf == nil {
 		return errs.Forbidden("missing X.509 context")
 	}
-	issuer := a.config.AuthorityConfig.X509Profile
+	return a.checkRenderedProfile(a.config.AuthorityConfig.X509Profile, p, op, leaf, preauthorized)
+}
+
+func (a *Authority) checkRenderedProfile(issuer string, p provisioner.Interface, op provisioner.X509Operation, leaf *x509.Certificate, preauthorized bool) error {
+	if a == nil || a.config == nil || a.config.AuthorityConfig == nil || leaf == nil {
+		return errs.Forbidden("missing X.509 context")
+	}
 	p = provisioner.AuthenticatedProvisioner(p)
 	_, acme := p.(*provisioner.ACME)
 	_, jwk := p.(*provisioner.JWK)

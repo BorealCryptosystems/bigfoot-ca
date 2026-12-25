@@ -134,27 +134,31 @@ func createCompositeSubjectCertificate(template *x509.Certificate, issuerDER []b
 	if usesSLH {
 		der, err = signSLHTBS(tbs, algorithm, slh, signer, limits)
 	} else {
-		message := tbs
-		if hash := opts.HashFunc(); hash != 0 {
-			if !hash.Available() {
-				return nil, ErrProfile
-			}
-			h := hash.New()
-			if _, err := h.Write(tbs); err != nil {
-				return nil, ErrSignature
-			}
-			message = h.Sum(nil)
-		}
-		signature, signErr := signer.Sign(rand.Reader, message, opts)
-		if signErr != nil || len(signature) == 0 || len(signature) > upper {
-			return nil, ErrSignature
-		}
-		der, err = boundedSequence(limits, tbs, algorithm, bitString(signature))
+		der, err = signSingleTBS(tbs, algorithm, signer, opts, upper, limits)
 	}
 	if err != nil || len(der) > upper || CheckMixedIssuer(der, issuerDER, limits) != nil {
 		return nil, ErrSignature
 	}
 	return der, nil
+}
+
+func signSingleTBS(tbs, algorithm []byte, signer crypto.Signer, opts crypto.SignerOpts, upper int, limits DERLimits) ([]byte, error) {
+	message := tbs
+	if hash := opts.HashFunc(); hash != 0 {
+		if !hash.Available() {
+			return nil, ErrProfile
+		}
+		h := hash.New()
+		if _, err := h.Write(tbs); err != nil {
+			return nil, ErrSignature
+		}
+		message = h.Sum(nil)
+	}
+	signature, signErr := signer.Sign(rand.Reader, message, opts)
+	if signErr != nil || len(signature) == 0 || len(signature) > upper {
+		return nil, ErrSignature
+	}
+	return boundedSequence(limits, tbs, algorithm, bitString(signature))
 }
 
 func mixedCertificateTBS(template *x509.Certificate, issuerDER []byte, public, subject crypto.PublicKey,

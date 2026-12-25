@@ -22,7 +22,19 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/wire"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
+
+// CheckSingleIssuerFinalization refuses issuer-bound orders,
+// even when an authority is reopened without its issuer registry.
+// Conversely, an existing unbound core is not a selection instruction.
+func (o *Order) CheckSingleIssuerFinalization(ca CertificateAuthority) error {
+	runtime, ok := ca.(interface{ UsesIssuerRuntime() bool })
+	if o != nil && o.Assignment != nil || ok && runtime.UsesIssuerRuntime() {
+		return NewError(ErrorOrderNotReadyType, "issuer-bound finalization is unavailable")
+	}
+	return nil
+}
 
 type IdentifierType string
 
@@ -66,6 +78,10 @@ type Order struct {
 	CertificateURL    string       `json:"certificate,omitempty"`
 	Replaces          string       `json:"replaces,omitempty"`
 	Profile           string       `json:"profile,omitempty"`
+	// Assignment is the immutable issuer chosen at acceptance. It is
+	// private to the authority. A missing assignment cannot be filled
+	// from the current issuer of a later revision.
+	Assignment *registry.Assignment `json:"-"`
 	// MTC binds a deferred issuance to this order. It is never sent to ACME clients.
 	MTC *MTCOrderBinding `json:"-"`
 	// MTCLifecycle binds a proved renew or rekey to the canonical prior log
@@ -391,6 +407,9 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	mtcIssuer MTCOrderIssuer, lifecycle *mtcLifecycleIntent,
 	request casapi.X509Request, p Provisioner,
 ) error {
+	if err := o.CheckSingleIssuerFinalization(auth); err != nil {
+		return err
+	}
 	if csr == nil {
 		return NewError(ErrorBadCSRType, "certificate request is absent")
 	}

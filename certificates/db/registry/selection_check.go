@@ -1,0 +1,99 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package registry
+
+import (
+	"crypto/sha256"
+	"slices"
+)
+
+// Request carries the provisioner by digest. Resolve exactly one row and
+// compare its original text with the stored routing decision. Ambiguity is
+// an integrity failure, never a reason to use the first available row.
+func (p Proposal) requestBinding(r Request) (IssuerBinding, error) {
+	var row IssuerBinding
+	for _, b := range p.Spec.Bindings {
+		if b.Protocol == r.Protocol && sha256.Sum256([]byte(b.Provisioner)) == r.Provisioner {
+			if row.Provisioner != "" {
+				return IssuerBinding{}, ErrConflict
+			}
+			row = b
+		}
+	}
+	if row.Provisioner == "" {
+		return IssuerBinding{}, ErrConflict
+	}
+	return row, nil
+}
+
+// checkAssignment validates both times: the exact initial proposal must
+// really have been active, and the current generation must still be usable.
+// The immutable ACME order is checked by its authenticated adapter. Moving
+// the fixed target affects new orders, never the recorded owner of an old
+// one. The initial AND current rights must still allow the final effect.
+func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal, r Request) error {
+	a := r.Assignment
+	if !present(head.Candidate) {
+		if a != (Assignment{}) {
+			return ErrConflict
+		}
+		return nil
+	}
+	if s.effects.Load() == nil {
+		return ErrClosed
+	}
+	if !a.Valid() || a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() || a.Revision.Number > head.Number || a.Path != r.Path {
+		return ErrConflict
+	}
+	v := current.issuer(r.Path.Generation)
+	if v.Path != r.Path || !usableForBinding(v.State) {
+		return ErrConflict
+	}
+	row, err := current.requestBinding(r)
+	if err != nil {
+		return err
+	}
+	if !validID(row.Fixed) && !slices.Contains(row.Allowed, r.Path.Generation) {
+		return ErrConflict
+	}
+	if validID(row.Fixed) && row.Fixed != r.Path.Generation && r.Protocol != ACME {
+		return ErrConflict
+	}
+	initial := current
+	if a.Revision != head {
+		if a.Revision.Number == head.Number {
+			return ErrConflict
+		}
+		ref, err := read[Digest](tx, s.config.index("activation", number(a.Revision.Number)))
+		if err != nil || ref != a.Revision.Candidate {
+			return ErrConflict
+		}
+		initial, err = s.proposal(tx, ref)
+		if err != nil {
+			return err
+		}
+	}
+	if initial.Expected+1 != a.Revision.Number || initial.Policy != a.Policy || initial.Epoch > a.Epoch {
+		return ErrConflict
+	}
+	if _, err := s.activationRecord(tx, a.Revision); err != nil {
+		return err
+	}
+	key := routingKey{Protocol: r.Protocol, Provisioner: row.Provisioner}
+	if r.Protocol != ACME {
+		saved, found, err := s.route(tx, r.Protocol, r.Intent, r.Principal)
+		if err != nil {
+			return err
+		}
+		key = saved.Request
+		if !found || saved.Assignment != a || key.Provisioner != row.Provisioner || key.RequestHash != r.RequestHash || key.CSRHash != r.CSRHash {
+			return ErrConflict
+		}
+	}
+	original, err := key.resolve(initial)
+	if err != nil || original.Path != r.Path {
+		return ErrConflict
+	}
+	return nil
+}

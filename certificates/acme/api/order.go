@@ -23,9 +23,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/popkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/wire"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/policy"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
@@ -259,6 +261,17 @@ func (f *FinalizeRequest) validateCompositePolicy(issuer composite.Profile, poli
 var defaultOrderExpiry = time.Hour * 24
 var defaultOrderBackdate = time.Minute
 
+type orderSelector interface {
+	UsesIssuerRuntime() bool
+	AssignACMEOrder(context.Context, string, func(registry.Assignment) error) error
+}
+
+var _ orderSelector = (*authority.Authority)(nil)
+
+type boundOrderStore interface {
+	CreateBoundOrder(context.Context, *acme.Order, []*acme.Authorization) error
+}
+
 // NewOrder ACME api for creating a new order.
 func NewOrder(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -437,8 +450,14 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	poPAuthorizations := make([]*acme.Authorization, 0, len(o.Identifiers))
-	replacementAuthorizations := make([]*acme.Authorization, 0, len(o.Identifiers))
+	runtime, hasRuntime := ca.(interface{ UsesIssuerRuntime() bool })
+	bound := hasRuntime && runtime.UsesIssuerRuntime()
+	selector, selectable := ca.(orderSelector)
+	if bound && !selectable {
+		render.Error(w, r, acme.NewErrorISE("ACME order selection is unavailable"))
+		return
+	}
+	authorizations := make([]*acme.Authorization, 0, len(o.Identifiers))
 	var poPVerifier [sha256.Size]byte
 	var poPCiphertext []byte
 	if nor.popPublicKey != nil {
@@ -485,40 +504,60 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			err = buildAuthorization(ctx, az,
-				nor.popPublicKey == nil && nor.Replaces == nil)
+				nor.popPublicKey == nil && nor.Replaces == nil && !bound)
 		}
 		if err != nil {
 			render.Error(w, r, err)
 			return
 		}
-		if nor.popPublicKey != nil {
-			poPAuthorizations = append(poPAuthorizations, az)
-		} else if nor.Replaces != nil {
-			replacementAuthorizations = append(replacementAuthorizations, az)
+		if nor.popPublicKey != nil || nor.Replaces != nil || bound {
+			authorizations = append(authorizations, az)
 		} else {
 			o.AuthorizationIDs[i] = az.ID
 		}
 	}
 
-	if nor.Replaces != nil {
-		store := db.(acme.ReplacementOrderStore)
+	// Build challenges without side effects before acquiring the revision
+	// lease. Retain it only through the single atomic order insertion.
+	create := func(selection registry.Assignment) error {
+		if bound {
+			if !selection.Valid() {
+				return acme.NewErrorISE("invalid ACME issuer assignment")
+			}
+			o.Assignment = &selection
+		}
+		if nor.Replaces != nil {
+			store := db.(acme.ReplacementOrderStore)
+			if nor.popPublicKey != nil {
+				return store.CreatePoPOrderReplacing(ctx, o, authorizations, poPVerifier, replacesID)
+			}
+			return store.CreateOrderReplacing(ctx, o, authorizations, replacesID)
+		}
 		if nor.popPublicKey != nil {
-			err = store.CreatePoPOrderReplacing(ctx, o, poPAuthorizations,
-				poPVerifier, replacesID)
-		} else {
-			err = store.CreateOrderReplacing(ctx, o,
-				replacementAuthorizations, replacesID)
+			store, ok := db.(acme.PoPOrderStore)
+			if !ok {
+				return acme.NewError(acme.ErrorNotImplementedType, "ACME PoP storage is unavailable")
+			}
+			return store.CreatePoPOrder(ctx, o, authorizations, poPVerifier)
 		}
-	} else if nor.popPublicKey != nil {
-		store, ok := db.(acme.PoPOrderStore)
-		if !ok {
-			render.Error(w, r, acme.NewError(acme.ErrorNotImplementedType,
-				"ACME PoP storage is unavailable"))
-			return
+		if bound {
+			store, ok := db.(boundOrderStore)
+			if !ok {
+				return acme.NewErrorISE("transactional ACME order storage is unavailable")
+			}
+			return store.CreateBoundOrder(ctx, o, authorizations)
 		}
-		err = store.CreatePoPOrder(ctx, o, poPAuthorizations, poPVerifier)
+		return db.CreateOrder(ctx, o)
+	}
+	if bound {
+		err = selector.AssignACMEOrder(ctx, o.ProvisionerID, create)
+		// Only the pre-insertion refusal is definitive. Storage failures
+		// after the callback starts retain their original semantics.
+		if o.Assignment == nil && errors.Is(err, registry.ErrConflict) {
+			err = acme.NewError(acme.ErrorUnauthorizedType, "issuer assignment unavailable")
+		}
 	} else {
-		err = db.CreateOrder(ctx, o)
+		err = create(registry.Assignment{})
 	}
 	if err != nil {
 		var retryAfter interface{ RetryAfter() time.Duration }
@@ -726,6 +765,10 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, err)
 			return
 		}
+		if err := o.CheckSingleIssuerFinalization(ca); err != nil {
+			render.Error(w, r, err)
+			return
+		}
 		if o.PoP != nil {
 			finalizePoP(w, r, db, o, prov, payload.value)
 			return
@@ -790,6 +833,10 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, err)
 			return
 		}
+	}
+	if err := o.CheckSingleIssuerFinalization(ca); err != nil {
+		render.Error(w, r, err)
+		return
 	}
 	if o.Profile != "" &&
 		(o.Profile != acme.MTCShortLivedProfile || !mtcSelected) {

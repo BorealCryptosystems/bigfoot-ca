@@ -104,7 +104,9 @@ func readOrders(ctx context.Context, db nosql.DB, rows sourceRows) (orderInvento
 			return empty, err
 		}
 		o, err := adapter.GetOrder(ctx, id)
-		if err != nil || o.ID != id || hashes[orderID(id)] {
+		// This reader is solely for the frozen pre-registry format.
+		// Never discard an existing assignment and infer another one.
+		if err != nil || o.ID != id || o.Assignment != nil || hashes[orderID(id)] {
 			return empty, ErrOrderConflict
 		}
 		hashes[orderID(id)] = true

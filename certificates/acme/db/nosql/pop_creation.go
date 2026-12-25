@@ -374,7 +374,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		AuthorizationIDs: make([]string, len(authorizations)),
 		Status:           order.Status, NotBefore: order.NotBefore,
 		NotAfter: order.NotAfter, CreatedAt: createdAt,
-		ExpiresAt: order.ExpiresAt, PoP: order.PoP,
+		ExpiresAt: order.ExpiresAt, PoP: order.PoP, Assignment: order.Assignment,
 		Replaces: replacesID,
 	}
 	for index := range projected.AuthorizationIDs {

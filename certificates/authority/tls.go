@@ -121,6 +121,9 @@ func (a *Authority) Sign(csr *x509.CertificateRequest, signOpts provisioner.Sign
 // SignWithContext creates a signed certificate from a certificate signing
 // request, taking the provided context.Context.
 func (a *Authority) SignWithContext(ctx context.Context, csr *x509.CertificateRequest, signOpts provisioner.SignOptions, extraOpts ...provisioner.SignOption) ([]*x509.Certificate, error) {
+	if a.UsesIssuerRuntime() {
+		return nil, ErrRevisionRequired
+	}
 	if a.mtcRole {
 		return nil, errs.Forbidden("classical signing is unavailable in an MTC authority")
 	}
@@ -138,6 +141,14 @@ func (a *Authority) signX509(ctx context.Context, csr *x509.CertificateRequest, 
 // A nil issuer retains the ordinary X.509 signing and storage path.
 func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.CertificateRequest,
 	signOpts provisioner.SignOptions,
+	issuer func(*x509.Certificate, provisioner.Interface, *casapi.ProvisionerInfo) ([]*x509.Certificate, error),
+	extraOpts ...provisioner.SignOption,
+) ([]*x509.Certificate, provisioner.Interface, error) {
+	return a.renderX509(ctx, csr, signOpts, nil, issuer, extraOpts...)
+}
+
+func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest,
+	signOpts provisioner.SignOptions, route *nativeRoute,
 	issuer func(*x509.Certificate, provisioner.Interface, *casapi.ProvisionerInfo) ([]*x509.Certificate, error),
 	extraOpts ...provisioner.SignOption,
 ) ([]*x509.Certificate, provisioner.Interface, error) {
@@ -161,6 +172,9 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 	profile := ""
 	if a.config.AuthorityConfig != nil {
 		profile = a.config.AuthorityConfig.X509Profile
+	}
+	if route != nil {
+		profile = route.profile
 	}
 	if err := a.validateNativeCSR(profile, csr, extraOpts...); err != nil {
 		return nil, nil, errs.ApplyOptions(
@@ -312,7 +326,11 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 		}
 	}
 
-	if err := a.applyDistributionPoint(leaf); err != nil {
+	if route != nil {
+		if err := route.distributionPoint(leaf); err != nil {
+			return nil, prov, err
+		}
+	} else if err := a.applyDistributionPoint(leaf); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "invalid CRL distribution point")
 	}
 
@@ -339,7 +357,7 @@ func (a *Authority) signX509WithIssuer(ctx context.Context, csr *x509.Certificat
 	if hasSubjectPolicy(prov) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(profile, leaf.PublicKey, prov) != nil) {
 		return nil, prov, errs.Forbidden("certificate template changed the authorized subject key")
 	}
-	if err := a.checkRenderedIssuance(prov, provisioner.IssueX509, leaf, issuer != nil); err != nil {
+	if err := a.checkRenderedProfile(profile, prov, provisioner.IssueX509, leaf, issuer != nil); err != nil {
 		return nil, prov, err
 	}
 	if err := validateMLDSAIssuanceTemplate(profile, csr, leaf); err != nil {

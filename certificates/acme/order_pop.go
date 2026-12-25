@@ -25,6 +25,9 @@ func popOrderNotReady() *Error {
 func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	auth KEMCertificateAuthority, p Provisioner,
 ) error {
+	if err := o.CheckSingleIssuerFinalization(auth); err != nil {
+		return err
+	}
 	if o == nil || o.PoP == nil || !o.PoP.Valid() ||
 		db == nil || auth == nil || p == nil ||
 		o.PoP.ProvisionerName != p.GetName() {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -75,11 +76,19 @@ func (a *Authority) getProvisionerFromToken(token string) (provisioner.Interface
 	// Get claims w/out verification. We need to look up the provisioner
 	// key in order to verify the claims and we need the issuer from the claims
 	// before we can look up the provisioner.
-	var claims Claims
-	if err := tok.UnsafeClaimsWithoutVerification(&claims); err != nil {
+	var envelope struct {
+		Claims
+		Selector json.RawMessage `json:"issuerGeneration"`
+	}
+	if err := tok.UnsafeClaimsWithoutVerification(&envelope); err != nil {
 		return nil, nil, fmt.Errorf("error unmarshaling token: %w", err)
 	}
 
+	// A signed selection must never be silently ignored by a standalone signer.
+	if envelope.Selector != nil && !a.UsesIssuerRuntime() {
+		return nil, nil, ErrRevisionRequired
+	}
+	claims := envelope.Claims
 	// This method will also validate the audiences for JWK provisioners.
 	p, ok := a.provisioners.LoadByToken(tok, &claims.Claims)
 	if !ok {

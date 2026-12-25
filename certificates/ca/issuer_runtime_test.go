@@ -31,11 +31,22 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
-func TestIssuerRuntimeListener(t *testing.T) {
-	cfg := budgetAuthorityConfig(t)
+type issuerListenerFixture struct {
+	service    *IssuerService
+	store      *registry.Store
+	ref        registry.Digest
+	issuer     []byte
+	url        string
+	assignment registry.Assignment
+	source     issuers.Source
+	config     registry.Config
+	home       string
+}
+
+func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner string) issuerListenerFixture {
+	t.Helper()
 	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}}
-	listener := budgetListener(t)
-	cfg.InsecureAddress = listener.Addr().String()
+	require.NotEmpty(t, cfg.InsecureAddress)
 	rawURL := "http://" + cfg.InsecureAddress + "/crl/first"
 	dir := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -95,6 +106,11 @@ func TestIssuerRuntimeListener(t *testing.T) {
 	v := registry.IssuerSpec{Path: path, Profile: alg, KeyRef: source.Reference(), State: decision.Active, CRLScope: ref}
 	q := registry.Proposal{Expected: head.Number, Authority: s.AuthorityID(), Epoch: s.Epoch(), Policy: policy,
 		Approval: sha256.Sum256([]byte(uuid.NewString())), Participants: []uuid.UUID{site.Domain}, Spec: registry.RevisionSpec{Issuers: []registry.IssuerSpec{v}}}
+	if acmeProvisioner != "" {
+		q.Spec.Bindings = []registry.IssuerBinding{{
+			Protocol: registry.ACME, Provisioner: acmeProvisioner, Fixed: path.Generation,
+		}}
+	}
 	candidate, err := s.PrepareRevision(q, time.Now())
 	require.NoError(t, err)
 	c := authority.IssuerCandidate{Keys: cat, Policies: rules, Activation: registry.Activation{Candidate: candidate,
@@ -120,8 +136,24 @@ func TestIssuerRuntimeListener(t *testing.T) {
 	p.Action = authority.PublishCandidate
 	require.NoError(t, r.Prepublish(t.Context(), p, c, ref))
 	p.Action = authority.ChangeRevision
-	_, err = r.Activate(t.Context(), p, c)
+	active, err := r.Activate(t.Context(), p, c)
 	require.NoError(t, err)
+	return issuerListenerFixture{
+		service: service, store: s, ref: ref, issuer: raw, url: rawURL,
+		source: source, config: storeConfig, home: home,
+		assignment: registry.Assignment{
+			Authority: q.Authority, Epoch: q.Epoch, Revision: active.Revision,
+			Path: path, Policy: policy,
+		},
+	}
+}
+
+func TestIssuerRuntimeListener(t *testing.T) {
+	cfg := budgetAuthorityConfig(t)
+	listener := budgetListener(t)
+	cfg.InsecureAddress = listener.Addr().String()
+	f := activateIssuerListener(t, cfg, "")
+	service, s, ref, raw, rawURL := f.service, f.store, f.ref, f.issuer, f.url
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(service))
 	require.NoError(t, err)
 	require.NotNil(t, instance.insecureSrv)

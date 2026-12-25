@@ -49,6 +49,7 @@ type bound struct {
 	key      signingKey
 	keyRef   registry.Digest
 	provider registry.Digest
+	class    registry.EffectClass
 	profile  decision.Algorithm
 }
 
@@ -74,12 +75,14 @@ func Open(store *registry.Store, path registry.Path, source Source, at time.Time
 		path:     path,
 		keyRef:   chain.KeyRef,
 		provider: chain.KeyRef,
+		class:    registry.SoftwareEffect,
 		profile:  source.Algorithm(),
 	}
 	// Token references can share a single non-reentrant device. Local and
 	// software handles each own their independent key material.
 	if source.mode == token {
 		b.provider = source.instance
+		b.class = registry.ProviderEffect
 	}
 	var issuer *x509.Certificate
 	for _, der := range chain.DER {

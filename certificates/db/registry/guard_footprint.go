@@ -311,11 +311,8 @@ func (f Footprint) checkPeer(peer *Store, tx transaction, want stamp) error {
 		return nil
 	}
 	r := f.reserved.Request
-	if present(head.Candidate) {
-		v := active.issuer(r.Path.Generation)
-		if v.Path != r.Path || !usableForBinding(v.State) || !assigned(active, r) {
-			return ErrConflict
-		}
+	if err := peer.checkAssignment(tx, head, active, r); err != nil {
+		return err
 	}
 	v, err := peer.reservation(tx, f.plan.ID)
 	if err != nil || !reflect.DeepEqual(v, f.reserved) {
@@ -366,15 +363,6 @@ func (s *Store) checkEffectRevocation(tx transaction, v Reservation) error {
 		}
 	}
 	return nil
-}
-
-func assigned(p Proposal, r Request) bool {
-	for _, b := range p.Spec.Bindings {
-		if b.Protocol == r.Protocol && sha256.Sum256([]byte(b.Provisioner)) == r.Provisioner {
-			return b.Fixed == r.Path.Generation || slices.Contains(b.Allowed, r.Path.Generation)
-		}
-	}
-	return false
 }
 
 // Revalidate is a read-only check. Commit repeats it under admission and

@@ -588,6 +588,9 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			return nil, fmt.Errorf("error configuring ACME DB interface: %w", err)
 		}
 		orderStore, hasOrderStore := acmeDB.(*acmeNoSQL.DB)
+		if ca.opts.issuerService != nil && (!hasOrderStore || !orderStore.SharesAuthorityStore(auth.GetDatabase())) {
+			return nil, errors.New("issuer assignments require the transactional authority order store")
+		}
 		if isSQLAuthorityStore(cfg.DB) && role.isMTC() &&
 			(!hasOrderStore || !orderStore.SharesAuthorityStore(auth.GetDatabase())) {
 			return nil, errors.New("MTC SQL ACME requires the fenced authority transaction store")

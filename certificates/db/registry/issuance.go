@@ -45,6 +45,11 @@ const (
 // account binding across account key changes.
 // Publication identifies the predetermined publication scope and endpoints.
 type Request struct {
+	// Managed operations carry their original assignment independently
+	// of the revision used for the final commitment. CSRHash is SHA-256
+	// of the exact request DER when that proof is used.
+	Assignment  Assignment `json:",omitzero"`
+	CSRHash     Digest     `json:",omitzero"`
 	Protocol    Protocol
 	Operation   Operation
 	Intent      Digest
@@ -144,11 +149,8 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 		if head.Number != r.Revision {
 			return ErrConflict
 		}
-		if present(head.Candidate) {
-			issuer := current.issuer(r.Path.Generation)
-			if issuer.Path != r.Path || !usableForBinding(issuer.State) {
-				return ErrConflict
-			}
+		if err := s.checkAssignment(tx, head, current, r); err != nil {
+			return err
 		}
 	}
 	if err := s.checkDNAuthority(tx, r.Path.Generation); err != nil {

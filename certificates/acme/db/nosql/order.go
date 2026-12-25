@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/pkg/errors"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
@@ -30,6 +31,7 @@ type dbOrder struct {
 	MTC              *acme.MTCOrderBinding     `json:"mtc,omitempty"`
 	MTCLifecycle     *acme.MTCLifecycleBinding `json:"mtcLifecycle,omitempty"`
 	PoP              *acme.PoPOrderBinding     `json:"pop,omitempty"`
+	Assignment       *registry.Assignment      `json:"assignment,omitempty"`
 	coreRaw          []byte                    `json:"-"`
 	stateRaw         []byte                    `json:"-"`
 	indexRaw         []byte                    `json:"-"`
@@ -79,6 +81,7 @@ func (db *DB) GetOrder(ctx context.Context, id string) (*acme.Order, error) {
 func dbOrderToACME(dbo *dbOrder) (*acme.Order, error) {
 	o := &acme.Order{
 		ID:               dbo.ID,
+		Assignment:       dbo.Assignment,
 		AccountID:        dbo.AccountID,
 		ProvisionerID:    dbo.ProvisionerID,
 		CertificateID:    dbo.CertificateID,
@@ -108,7 +111,7 @@ func dbOrderToACME(dbo *dbOrder) (*acme.Order, error) {
 // CreateOrder creates ACME Order resources and saves them to the DB.
 func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 	db.orderMu.Lock()
-	if o == nil || o.MTC != nil || o.MTCLifecycle != nil || o.PoP != nil ||
+	if o == nil || o.Assignment != nil || o.MTC != nil || o.MTCLifecycle != nil || o.PoP != nil ||
 		o.Replaces != "" ||
 		!acme.ValidOrderProfile(o.Profile) ||
 		len(o.Identifiers) == 0 ||
@@ -281,6 +284,10 @@ func (db *DB) updateOrder(ctx context.Context, o *acme.Order,
 	}
 	if old.PoP != nil || o.PoP != nil {
 		return acme.NewErrorISE("PoP order requires an atomic transition")
+	}
+	if (old.Assignment == nil) != (o.Assignment == nil) ||
+		old.Assignment != nil && *o.Assignment != *old.Assignment {
+		return acme.NewErrorISE("ACME order assignment changed")
 	}
 	if o.Profile != old.Profile {
 		return acme.NewErrorISE("ACME order profile changed")

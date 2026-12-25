@@ -39,6 +39,7 @@ func (s *SignRequest) Validate() error {
 
 // SignResponse is the response object of the certificate signature request.
 type SignResponse struct {
+	IssuanceID   string               `json:"issuanceId,omitempty"`
 	ServerPEM    Certificate          `json:"crt"`
 	CaPEM        Certificate          `json:"ca"`
 	CertChainPEM []Certificate        `json:"certChain"`
@@ -50,6 +51,10 @@ type SignResponse struct {
 // selector could consume an OTT and sign the supplied fallback CSR instead.
 // The SLH path needs the PEM string before choosing its CSR parser.
 func readSignRequest(r io.Reader, dst *SignRequest, csr any) error {
+	return readSignEnvelope(r, dst, csr, nil)
+}
+
+func readSignEnvelope(r io.Reader, dst *SignRequest, csr any, selector *json.RawMessage) error {
 	decoder := json.NewDecoder(r)
 	first, err := decoder.Token()
 	if err != nil || first != json.Delim('{') {
@@ -61,6 +66,9 @@ func readSignRequest(r io.Reader, dst *SignRequest, csr any) error {
 		"notBefore":    &dst.NotBefore,
 		"notAfter":     &dst.NotAfter,
 		"templateData": &dst.TemplateData,
+	}
+	if selector != nil {
+		fields["issuerGeneration"] = selector
 	}
 	for decoder.More() {
 		token, err := decoder.Token()
@@ -87,6 +95,13 @@ func readSignRequest(r io.Reader, dst *SignRequest, csr any) error {
 // one-time-token (ott) from the body and creates a new certificate with the
 // information in the certificate request.
 func Sign(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("issuerGeneration") {
+		render.Error(w, r, errs.BadRequest("issuer generation belongs in the signing envelope"))
+		return
+	}
+	if signRouted(w, r) {
+		return
+	}
 	if signSLHProofV1IfSelected(w, r) {
 		return
 	}

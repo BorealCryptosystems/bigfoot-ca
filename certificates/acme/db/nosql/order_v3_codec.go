@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
 
 const (
@@ -36,6 +37,7 @@ type orderCoreV3 struct {
 	Replaces         string                `json:"replaces,omitempty"`
 	Profile          string                `json:"profile,omitempty"`
 	PoP              *acme.PoPOrderBinding `json:"pop,omitempty"`
+	Assignment       *registry.Assignment  `json:"assignment,omitempty"`
 }
 
 // Detail hashes are optional pointers: a zero hash is never an absence
@@ -122,6 +124,7 @@ func orderV3Core(order *dbOrder) orderCoreV3 {
 		Replaces:         order.Replaces,
 		Profile:          order.Profile,
 		PoP:              order.PoP,
+		Assignment:       order.Assignment,
 	}
 }
 
@@ -133,7 +136,8 @@ func validOrderV3State(core orderCoreV3, state orderStateV3) bool {
 			!validMTCCertificateID(state.CertificateID)) {
 		return false
 	}
-	if state.MTC != nil && !state.MTC.Valid() ||
+	if core.Assignment != nil && (!core.Assignment.Valid() || core.Profile != "" || state.MTC != nil) ||
+		state.MTC != nil && !state.MTC.Valid() ||
 		core.PoP != nil && state.MTC != nil ||
 		state.LifecycleHash != nil && state.MTC == nil ||
 		state.Status == acme.StatusProcessing && state.CertificateID != "" ||

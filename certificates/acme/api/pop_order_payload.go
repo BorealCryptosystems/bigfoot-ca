@@ -31,7 +31,8 @@ func DecodeNewOrderRequest(payload []byte) (*NewOrderRequest, error) {
 }
 
 func unsupportedEnrollmentField(name string) bool {
-	return strings.EqualFold(name, "pop") || strings.EqualFold(name, "kemEnrollment") || strings.EqualFold(name, "kemMethod")
+	return strings.EqualFold(name, "issuerGeneration") || strings.EqualFold(name, "assignment") ||
+		strings.EqualFold(name, "pop") || strings.EqualFold(name, "kemEnrollment") || strings.EqualFold(name, "kemMethod")
 }
 
 // A marker alongside a valid CSR must never silently become a CSR issuance.

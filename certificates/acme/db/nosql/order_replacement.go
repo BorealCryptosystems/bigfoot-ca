@@ -26,13 +26,34 @@ const maxReplacementFieldBytes = 4096
 func (db *DB) CreateOrderReplacing(ctx context.Context, order *acme.Order,
 	authorizations []*acme.Authorization, replacesID string,
 ) error {
+	if replacesID == "" {
+		return acme.NewError(acme.ErrorMalformedType, "missing replacement identifier")
+	}
+	return db.createWithAuthorizations(ctx, order, authorizations, replacesID)
+}
+
+// CreateBoundOrder stores the initial issuer assignment, active account,
+// challenges, authorization rows, order and indexes in a single transaction.
+// Only the trusted issuer-selection callback provides the assignment.
+func (db *DB) CreateBoundOrder(ctx context.Context, order *acme.Order,
+	authorizations []*acme.Authorization,
+) error {
+	if order == nil || order.Assignment == nil || !order.Assignment.Valid() {
+		return acme.NewErrorISE("missing ACME issuer assignment")
+	}
+	return db.createWithAuthorizations(ctx, order, authorizations, "")
+}
+
+func (db *DB) createWithAuthorizations(ctx context.Context, order *acme.Order,
+	authorizations []*acme.Authorization, replacesID string,
+) error {
 	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
 		order == nil || order.ID != "" || order.AccountID == "" ||
 		order.ProvisionerID == "" || order.Replaces != replacesID ||
 		order.PoP != nil || order.MTC != nil || order.MTCLifecycle != nil ||
 		!acme.ValidOrderProfile(order.Profile) ||
 		order.Status != acme.StatusPending ||
-		len(replacesID) == 0 || len(replacesID) > 512 ||
+		len(replacesID) > 512 ||
 		len(authorizations) == 0 ||
 		len(authorizations) != len(order.Identifiers) ||
 		len(authorizations) > maxReplacementAuthorizations {
@@ -84,8 +105,10 @@ func (db *DB) CreateOrderReplacing(ctx context.Context, order *acme.Order,
 			return acme.NewError(acme.ErrorMalformedType,
 				"replacement order has expired")
 		}
-		if err := db.replacementOccupied(ctx, replacesID); err != nil {
-			return err
+		if replacesID != "" {
+			if err := db.replacementOccupied(ctx, replacesID); err != nil {
+				return err
+			}
 		}
 		tx, err := db.prepareReplacementOrderTx(order,
 			authorizations, replacesID, createdAt)
@@ -112,8 +135,10 @@ func (db *DB) CreateOrderReplacing(ctx context.Context, order *acme.Order,
 		} else if !errors.Is(err, database.ErrCompareFailed) {
 			return fmt.Errorf("replacement order outcome is uncertain: %w", err)
 		}
-		if err := db.replacementOccupied(ctx, replacesID); err != nil {
-			return err
+		if replacesID != "" {
+			if err := db.replacementOccupied(ctx, replacesID); err != nil {
+				return err
+			}
 		}
 		if _, err := db.orderV3Active(); err != nil {
 			return err
@@ -165,7 +190,7 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 		AuthorizationIDs: order.AuthorizationIDs, Status: order.Status,
 		NotBefore: order.NotBefore, NotAfter: order.NotAfter,
 		CreatedAt: createdAt, ExpiresAt: order.ExpiresAt,
-		Replaces: replacesID, Profile: order.Profile,
+		Replaces: replacesID, Profile: order.Profile, Assignment: order.Assignment,
 	}
 	records, err := encodeOrderV3(orderRow, 1, nil, nil)
 	if err != nil {
@@ -177,7 +202,9 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 	}
 	tx := new(database.Tx)
 	tx.Cmp(accountTable, accountKey, accountRaw)
-	tx.Cmp(orderReplacementTable, []byte(replacesID), nil)
+	if replacesID != "" {
+		tx.Cmp(orderReplacementTable, []byte(replacesID), nil)
+	}
 	if db.sqlShared {
 		tx.AssertBeforeServerTime(order.ExpiresAt)
 	}
@@ -217,7 +244,9 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 		tx.Cmp(authzTable, []byte(authorization.ID), nil)
 		tx.Set(authzTable, []byte(authorization.ID), wire)
 	}
-	tx.Set(orderReplacementTable, []byte(replacesID), []byte(order.ID))
+	if replacesID != "" {
+		tx.Set(orderReplacementTable, []byte(replacesID), []byte(order.ID))
+	}
 	if db.sqlShared {
 		if err := orderTimeGuardsAfterComparisons(tx); err != nil {
 			return nil, err

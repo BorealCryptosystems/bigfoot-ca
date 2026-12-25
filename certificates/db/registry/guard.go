@@ -290,8 +290,14 @@ func (g *Guard) release(t *ticket) {
 // Retain only the provider handle during the potentially slow call. The
 // durable journal, not this transient ticket, protects against a replay.
 func (g *Guard) signing(t *ticket) {
+	g.retainRank(t, 5)
+}
+
+// Retention only drops existing claims. Never acquire a new resource or
+// promote a reader after admission.
+func (g *Guard) retainRank(t *ticket, rank byte) {
 	g.mu.Lock()
-	t.claims = slices.DeleteFunc(t.claims, func(a access) bool { return a.Resource.Rank != 5 })
+	t.claims = slices.DeleteFunc(t.claims, func(a access) bool { return a.Resource.Rank != rank })
 	g.signal()
 	g.mu.Unlock()
 }
