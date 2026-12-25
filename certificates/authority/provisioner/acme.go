@@ -93,10 +93,13 @@ func (f ACMEAttestationFormat) Validate() error {
 // ACME is the acme provisioner type, an entity that can authorize the ACME
 // provisioning flow.
 type ACME struct {
-	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
-	KEMEnrollment   *KEMEnrollment   `json:"kemEnrollment,omitempty"`
-	KEMPolicy       *KEMPolicy       `json:"kemPolicy,omitempty"`
-	KEMRevision     string           `json:"kemRevision,omitempty"`
+	// ReplacementIdentifierPolicy defaults to exact. Overlap never removes
+	// the requirement to authorize all identifiers in the new order.
+	ReplacementIdentifierPolicy string           `json:"replacementIdentifierPolicy,omitempty"`
+	SignaturePolicy             *SignaturePolicy `json:"signaturePolicy,omitempty"`
+	KEMEnrollment               *KEMEnrollment   `json:"kemEnrollment,omitempty"`
+	KEMPolicy                   *KEMPolicy       `json:"kemPolicy,omitempty"`
+	KEMRevision                 string           `json:"kemRevision,omitempty"`
 	// PublicDNSOnly confines orders and challenge validation to public DNS names.
 	PublicDNSOnly bool `json:"publicDNSOnly,omitempty"`
 	*base
@@ -551,6 +554,11 @@ func (p *ACME) IsAndroidCertificateRevoked(ctx context.Context, cert *x509.Certi
 // ValidateProfileSettings checks only local policy, without activating a
 // controller or resolving external identity or attestation providers.
 func (p *ACME) ValidateProfileSettings(compositeIssuer bool) error {
+	switch p.ReplacementIdentifierPolicy {
+	case "", "exact", "overlap":
+	default:
+		return errors.New("replacementIdentifierPolicy must be exact or overlap")
+	}
 	if err := p.ValidateSignaturePolicy(); err != nil {
 		return err
 	}

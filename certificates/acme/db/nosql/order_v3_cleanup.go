@@ -149,19 +149,7 @@ func (db *DB) cleanupOneRetainedOrderV3(ctx context.Context,
 		if err := db.transitionOrderV3Tx(tx, order, next); err != nil {
 			return err
 		}
-		if order.Replaces != "" {
-			getter, ok := db.db.(boundedPointGetter)
-			if !ok {
-				return errors.New("bounded replacement reads are unavailable")
-			}
-			replaced, err := getter.GetBounded(orderReplacementTable,
-				[]byte(order.Replaces), maxAccountOrderIDBytes)
-			if err != nil || !bytes.Equal(replaced, []byte(order.ID)) {
-				return errors.New("replacement reservation differs from expired order")
-			}
-			tx.Cmp(orderReplacementTable, []byte(order.Replaces), replaced)
-			tx.Del(orderReplacementTable, []byte(order.Replaces))
-		}
+
 	}
 	if order.Status == acme.StatusValid ||
 		order.Status == acme.StatusInvalid {
@@ -339,8 +327,24 @@ func (db *DB) retainedOrderV3CanDelete(ctx context.Context,
 			return false, *order.retainUntil, err
 		}
 	}
-	if order.Replaces == "" || order.Status == acme.StatusInvalid {
+	if order.Replaces == "" {
 		return true, *order.retainUntil, nil
+	}
+	if order.Status == acme.StatusInvalid {
+		// An invalid order still owning the link may have an uncertain
+		// effect. Retain its evidence until explicit reconciliation.
+		getter, ok := db.db.(boundedPointGetter)
+		if !ok {
+			return false, time.Time{}, errors.New("bounded replacement reads are unavailable")
+		}
+		owner, err := getter.GetBounded(orderReplacementTable, []byte(order.Replaces), maxAccountOrderIDBytes)
+		if nosql.IsErrNotFound(err) {
+			return true, *order.retainUntil, nil
+		}
+		if err != nil || !validAccountOrderID(string(owner)) {
+			return false, time.Time{}, errors.New("invalid replacement owner")
+		}
+		return string(owner) != order.ID, *order.retainUntil, nil
 	}
 	aki, serial, err := acme.ParseARIIdentifier(order.Replaces)
 	if err != nil || len(aki) == 0 || serial == nil {
@@ -437,7 +441,14 @@ func (db *DB) deleteRetainedOrderV3Tx(ctx context.Context, tx *database.Tx,
 	if order.Replaces != "" {
 		replaced, err := getter.GetBounded(orderReplacementTable,
 			[]byte(order.Replaces), maxAccountOrderIDBytes)
-		if nosql.IsErrNotFound(err) && order.Status == acme.StatusInvalid {
+		if order.Status == acme.StatusInvalid {
+			if nosql.IsErrNotFound(err) {
+				replaced = nil
+			} else if err != nil || !validAccountOrderID(string(replaced)) || string(replaced) == order.ID {
+				return false, errors.New("replacement is not proven released")
+			}
+			// This order owns no reservation. Do not delete the successor's link.
+			tx.Cmp(orderReplacementTable, []byte(order.Replaces), replaced)
 			replaced = nil
 		} else if err != nil || !bytes.Equal(replaced, []byte(order.ID)) {
 			return false, errors.New("replacement deletion binding differs")

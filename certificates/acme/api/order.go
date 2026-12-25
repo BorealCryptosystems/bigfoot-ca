@@ -426,16 +426,17 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 	now := clock.Now()
 	// New order.
 	o := &acme.Order{
-		AccountID:        acc.ID,
-		ProvisionerID:    prov.GetID(),
-		Status:           acme.StatusPending,
-		Identifiers:      nor.Identifiers,
-		ExpiresAt:        now.Add(defaultOrderExpiry),
-		AuthorizationIDs: make([]string, len(nor.Identifiers)),
-		NotBefore:        nor.NotBefore,
-		NotAfter:         nor.NotAfter,
-		Replaces:         replacesID,
-		Profile:          selectedProfile,
+		AccountID:          acc.ID,
+		ProvisionerID:      prov.GetID(),
+		Status:             acme.StatusPending,
+		Identifiers:        nor.Identifiers,
+		ExpiresAt:          now.Add(defaultOrderExpiry),
+		AuthorizationIDs:   make([]string, len(nor.Identifiers)),
+		NotBefore:          nor.NotBefore,
+		NotAfter:           nor.NotAfter,
+		Replaces:           replacesID,
+		ReplacementOverlap: replacesID != "" && acme.ReplacementOverlapAllowed(prov),
+		Profile:            selectedProfile,
 	}
 
 	if o.NotBefore.IsZero() {
@@ -469,6 +470,10 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 
 	runtime, hasRuntime := ca.(interface{ UsesIssuerRuntime() bool })
 	bound := hasRuntime && runtime.UsesIssuerRuntime()
+	if bound && !acme.ValidOrderIdentifiers(o.Identifiers) {
+		render.Error(w, r, acme.NewError(acme.ErrorMalformedType, "invalid or duplicate order identifiers"))
+		return
+	}
 	selector, selectable := ca.(orderSelector)
 	if bound && !selectable {
 		render.Error(w, r, acme.NewErrorISE("ACME order selection is unavailable"))

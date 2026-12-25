@@ -17,6 +17,15 @@ func validateFinalizationPolicies(ctx context.Context, db acme.DB, prov acme.Pro
 	if order.Status == acme.StatusValid {
 		return nil
 	}
+	if order.Replaces != "" {
+		if prov == nil || order.ProvisionerID != prov.GetID() {
+			return acme.NewError(acme.ErrorUnauthorizedType, "replacement provisioner differs")
+		}
+		if _, _, err := acme.CheckReplacement(ctx, db, order.AccountID, prov, order.Identifiers,
+			order.Replaces, order.ReplacementOverlap); err != nil {
+			return err
+		}
+	}
 	ap, ok := prov.(*provisioner.ACME)
 	if !ok {
 		// Only the built-in ACME provisioner exposes scoped policies.

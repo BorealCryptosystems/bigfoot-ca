@@ -165,7 +165,8 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 		Identifiers:   core.Identifiers, AuthorizationIDs: core.AuthorizationIDs,
 		CreatedAt: core.CreatedAt, ExpiresAt: core.ExpiresAt,
 		NotBefore: core.NotBefore, NotAfter: core.NotAfter,
-		Replaces: core.Replaces, Profile: core.Profile, PoP: core.PoP,
+		ReplacementOverlap: core.ReplacementOverlap,
+		Replaces:           core.Replaces, Profile: core.Profile, PoP: core.PoP,
 		Assignment: core.Assignment,
 		Status:     state.Status, CertificateID: state.CertificateID,
 		MTC: state.MTC, coreRaw: coreRaw, stateRaw: stateRaw,
@@ -458,6 +459,20 @@ func (db *DB) transitionOrderV3TxWithRecoveryMode(tx *database.Tx,
 			old.Status != acme.StatusInvalid || next.Status != acme.StatusValid ||
 			old.CertificateID != "" || next.CertificateID == "" {
 			return errors.New("invalid ACME order status transition")
+		}
+	}
+	if next.Replaces != "" && oldState.Status != acme.StatusInvalid {
+		tx.Cmp(orderReplacementTable, []byte(next.Replaces), []byte(next.ID))
+		if next.Status == acme.StatusInvalid &&
+			(oldState.Status == acme.StatusPending || oldState.Status == acme.StatusReady) &&
+			next.MTC == nil {
+			if err := db.reserveNoClassicOrSLHIntent(tx, next.ID); err != nil {
+				return err
+			}
+			if next.PoP != nil {
+				tx.Cmp(popTraceTable, []byte(next.ID), nil)
+			}
+			tx.Del(orderReplacementTable, []byte(next.Replaces))
 		}
 	}
 	if next.terminalAt == nil &&

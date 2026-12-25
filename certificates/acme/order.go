@@ -62,22 +62,23 @@ type Identifier struct {
 
 // Order contains order metadata for the ACME protocol order type.
 type Order struct {
-	ID                string       `json:"id"`
-	AccountID         string       `json:"-"`
-	ProvisionerID     string       `json:"-"`
-	Status            Status       `json:"status"`
-	ExpiresAt         time.Time    `json:"expires"`
-	Identifiers       []Identifier `json:"identifiers"`
-	NotBefore         time.Time    `json:"notBefore"`
-	NotAfter          time.Time    `json:"notAfter"`
-	Error             *Error       `json:"error,omitempty"`
-	AuthorizationIDs  []string     `json:"-"`
-	AuthorizationURLs []string     `json:"authorizations"`
-	FinalizeURL       string       `json:"finalize"`
-	CertificateID     string       `json:"-"`
-	CertificateURL    string       `json:"certificate,omitempty"`
-	Replaces          string       `json:"replaces,omitempty"`
-	Profile           string       `json:"profile,omitempty"`
+	ID                 string       `json:"id"`
+	AccountID          string       `json:"-"`
+	ProvisionerID      string       `json:"-"`
+	Status             Status       `json:"status"`
+	ExpiresAt          time.Time    `json:"expires"`
+	Identifiers        []Identifier `json:"identifiers"`
+	NotBefore          time.Time    `json:"notBefore"`
+	NotAfter           time.Time    `json:"notAfter"`
+	Error              *Error       `json:"error,omitempty"`
+	AuthorizationIDs   []string     `json:"-"`
+	AuthorizationURLs  []string     `json:"authorizations"`
+	FinalizeURL        string       `json:"finalize"`
+	CertificateID      string       `json:"-"`
+	CertificateURL     string       `json:"certificate,omitempty"`
+	Replaces           string       `json:"replaces,omitempty"`
+	ReplacementOverlap bool         `json:"-"`
+	Profile            string       `json:"profile,omitempty"`
 	// Assignment is the immutable issuer chosen at acceptance. It is
 	// private to the authority. A missing assignment cannot be filled
 	// from the current issuer of a later revision.
@@ -504,6 +505,11 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 		}
 	}
 
+	if o.Replaces != "" {
+		if _, _, err := o.verifyFinalMandate(ctx, db, p, csr); err != nil {
+			return err
+		}
+	}
 	// canonicalize the CSR to allow for comparison
 	csr = canonicalize(csr)
 

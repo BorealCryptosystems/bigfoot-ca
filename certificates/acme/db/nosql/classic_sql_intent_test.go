@@ -119,7 +119,8 @@ func seedClassicSQLReadyOrder(t *testing.T, db *DB) string {
 		}},
 		{authzTable, authorizationID, dbAuthz{
 			ID: authorizationID, AccountID: accountID,
-			Status: acme.StatusValid, ExpiresAt: now.Add(time.Hour),
+			Identifier: acme.Identifier{Type: acme.DNS, Value: "example.com"},
+			Status:     acme.StatusValid, ExpiresAt: now.Add(time.Hour),
 		}},
 	} {
 		wire, err := json.Marshal(entry.value)
@@ -133,6 +134,7 @@ func seedClassicSQLReadyOrder(t *testing.T, db *DB) string {
 	putIndexedOrder(t, db, &dbOrder{
 		ID: id, AccountID: accountID, ProvisionerID: "provisioner",
 		Status: acme.StatusReady, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Identifiers:      []acme.Identifier{{Type: acme.DNS, Value: "example.com"}},
 		AuthorizationIDs: []string{authorizationID},
 	})
 	return id

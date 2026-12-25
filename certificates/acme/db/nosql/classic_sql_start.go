@@ -97,13 +97,17 @@ func (db *DB) BeginClassicSQLSigning(ctx context.Context,
 		order.ProvisionerID != record.ProvisionerID ||
 		order.CertificateID != "" || order.MTC != nil || order.PoP != nil ||
 		len(order.AuthorizationIDs) == 0 ||
+		len(order.AuthorizationIDs) != len(order.Identifiers) ||
 		len(order.AuthorizationIDs) > maxClassicSQLAuthorizations {
 		return errors.New("classic SQL processing order differs")
 	}
 	deadline := order.ExpiresAt
 	authzSnapshot := make(map[string][]byte, len(order.AuthorizationIDs))
 	authzBytes := 0
-	for _, id := range order.AuthorizationIDs {
+	for index, id := range order.AuthorizationIDs {
+		if _, duplicate := authzSnapshot[id]; duplicate {
+			return errors.New("duplicate authorization for ACME order")
+		}
 		if !validAccountOrderID(id) {
 			return errors.New("classic SQL authorization ID is invalid")
 		}
@@ -117,7 +121,11 @@ func (db *DB) BeginClassicSQLSigning(ctx context.Context,
 		var authorization dbAuthz
 		if json.Unmarshal(wire, &authorization) != nil ||
 			authorization.ID != id ||
-			authorization.AccountID != record.AccountID {
+			authorization.AccountID != record.AccountID ||
+			!matchesPoPOrderIdentifier(order.Identifiers[index], &acme.Authorization{
+				Identifier: authorization.Identifier,
+				Wildcard:   authorization.Wildcard,
+			}) {
 			return errors.New("classic SQL authorization identity differs")
 		}
 		if authorization.Status != acme.StatusValid ||
@@ -158,6 +166,9 @@ func (db *DB) BeginClassicSQLSigning(ctx context.Context,
 	tx.Cmp(orderStateV3Table, []byte(order.ID), order.stateRaw)
 	tx.Cmp(accountOrderPageV3Table, indexKey, order.indexRaw)
 	tx.Cmp(accountTable, []byte(record.AccountID), accountRaw)
+	if order.Replaces != "" {
+		tx.Cmp(orderReplacementTable, []byte(order.Replaces), []byte(order.ID))
+	}
 	for id, wire := range authzSnapshot {
 		tx.Cmp(authzTable, []byte(id), wire)
 	}

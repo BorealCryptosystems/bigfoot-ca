@@ -212,7 +212,7 @@ func validateProfileFields(data []byte, typ string) error {
 		if err := d.Decode(&value); err != nil {
 			return err
 		}
-		for _, key := range []string{"signaturePolicy", "kemPolicy", "kemEnrollment", "type", "challenges"} {
+		for _, key := range []string{"signaturePolicy", "kemPolicy", "kemEnrollment", "type", "challenges", "replacementIdentifierPolicy"} {
 			if !strings.EqualFold(field, key) {
 				continue
 			}
@@ -223,6 +223,12 @@ func validateProfileFields(data []byte, typ string) error {
 				return errors.New("duplicate, null or noncanonical provisioner field")
 			}
 			seen[key] = true
+			if key == "replacementIdentifierPolicy" {
+				var mode string
+				if json.Unmarshal(value, &mode) != nil || (mode != "exact" && mode != "overlap") {
+					return errors.New("replacementIdentifierPolicy must be exact or overlap")
+				}
+			}
 			if key == "signaturePolicy" && slices.Contains([]string{"jwk", "x5c", "oidc", "azure", "gcp", "aws", "k8ssa", "nebula", "scep"}, typ) {
 				continue
 			}

@@ -19,7 +19,7 @@ func TestValidateReplacement(t *testing.T) {
 	leaf := &x509.Certificate{
 		AuthorityKeyId: []byte{1, 2, 3},
 		SerialNumber:   big.NewInt(128),
-		DNSNames:      []string{"example.test"},
+		DNSNames:       []string{"example.test"},
 	}
 	identifier, err := acme.ARIIdentifier(leaf)
 	if err != nil {
@@ -31,6 +31,23 @@ func TestValidateReplacement(t *testing.T) {
 		CertificateID: certificate.ID, Status: acme.StatusValid,
 		Identifiers: []acme.Identifier{{Type: acme.DNS, Value: "Example.Test"}},
 	}
+	// This unit isolates the conjunction of the persisted mandate and the
+	// current provisioner policy. Neither can widen the other.
+	for _, initial := range []bool{false, true} {
+		for _, current := range []string{"", "exact", "overlap"} {
+			prov.ReplacementIdentifierPolicy = current
+			db := &acme.MockDB{
+				MockGetCertificateBySerial: func(context.Context, string) (*acme.Certificate, error) { return certificate, nil },
+				MockGetOrder:               func(context.Context, string) (*acme.Order, error) { return prior, nil },
+			}
+			ids := []acme.Identifier{{Type: acme.DNS, Value: "example.test"}, {Type: acme.DNS, Value: "extra.test"}}
+			_, _, err := acme.CheckReplacement(t.Context(), db, account.ID, prov, ids, identifier, initial)
+			if (err == nil) != (initial && current == "overlap") {
+				t.Fatalf("initial overlap %t, current %q: %v", initial, current, err)
+			}
+		}
+	}
+	prov.ReplacementIdentifierPolicy = ""
 	for _, tc := range []struct {
 		name        string
 		account     *acme.Account

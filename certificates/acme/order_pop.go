@@ -125,6 +125,11 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 		NotBefore: provisioner.NewTimeDuration(o.NotBefore),
 		NotAfter:  provisioner.NewTimeDuration(o.NotAfter),
 	}
+	if o.Replaces != "" {
+		if _, _, err := o.verifyFinalMandate(ctx, db, p, nil); err != nil {
+			return err
+		}
+	}
 	finalizerToken, err := store.BeginPoPFinalizer(ctx, o.ID)
 	if err != nil {
 		return err

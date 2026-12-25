@@ -53,6 +53,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		order.ExpiresAt.IsZero() ||
 		!poPAccountMaySign(account, provisionerID, order.PoP) ||
 		len(order.AuthorizationIDs) == 0 ||
+		len(order.AuthorizationIDs) != len(order.Identifiers) ||
 		len(order.AuthorizationIDs) > acme.MaxPoPIdentifiers {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is ineligible for signing")
@@ -76,7 +77,12 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 	var proofAuthorizationID string
 	deadline := order.ExpiresAt
 	seen := make(map[string]struct{}, len(order.AuthorizationIDs))
-	for _, authorizationID := range order.AuthorizationIDs {
+	if order.Replaces != "" {
+		if err := compare(orderReplacementTable, []byte(order.Replaces), []byte(order.ID)); err != nil {
+			return err
+		}
+	}
+	for index, authorizationID := range order.AuthorizationIDs {
 		if authorizationID == "" {
 			return errors.New("PoP authorization ID is invalid")
 		}
@@ -95,6 +101,10 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 			authorization.AccountID != accountID ||
 			authorization.PoPOrderID != orderID ||
 			authorization.Status != acme.StatusValid ||
+			!matchesPoPOrderIdentifier(order.Identifiers[index], &acme.Authorization{
+				Identifier: authorization.Identifier,
+				Wildcard:   authorization.Wildcard,
+			}) ||
 			!authorization.ExpiresAt.Equal(order.ExpiresAt) {
 			return acme.NewError(acme.ErrorOrderNotReadyType,
 				"PoP order authorizations are incomplete")

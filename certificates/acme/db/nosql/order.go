@@ -14,30 +14,31 @@ import (
 )
 
 type dbOrder struct {
-	ID               string                    `json:"id"`
-	AccountID        string                    `json:"accountID"`
-	ProvisionerID    string                    `json:"provisionerID"`
-	Identifiers      []acme.Identifier         `json:"identifiers"`
-	AuthorizationIDs []string                  `json:"authorizationIDs"`
-	Status           acme.Status               `json:"status"`
-	NotBefore        time.Time                 `json:"notBefore"`
-	NotAfter         time.Time                 `json:"notAfter"`
-	CreatedAt        time.Time                 `json:"createdAt"`
-	ExpiresAt        time.Time                 `json:"expiresAt"`
-	CertificateID    string                    `json:"certificate,omitempty"`
-	Replaces         string                    `json:"replaces,omitempty"`
-	Profile          string                    `json:"profile,omitempty"`
-	Error            *acme.Error               `json:"error,omitempty"`
-	MTC              *acme.MTCOrderBinding     `json:"mtc,omitempty"`
-	MTCLifecycle     *acme.MTCLifecycleBinding `json:"mtcLifecycle,omitempty"`
-	PoP              *acme.PoPOrderBinding     `json:"pop,omitempty"`
-	Assignment       *registry.Assignment      `json:"assignment,omitempty"`
-	coreRaw          []byte                    `json:"-"`
-	stateRaw         []byte                    `json:"-"`
-	indexRaw         []byte                    `json:"-"`
-	terminalAt       *time.Time                `json:"-"`
-	retainUntil      *time.Time                `json:"-"`
-	policyRaw        []byte                    `json:"-"`
+	ID                 string                    `json:"id"`
+	AccountID          string                    `json:"accountID"`
+	ProvisionerID      string                    `json:"provisionerID"`
+	Identifiers        []acme.Identifier         `json:"identifiers"`
+	AuthorizationIDs   []string                  `json:"authorizationIDs"`
+	Status             acme.Status               `json:"status"`
+	NotBefore          time.Time                 `json:"notBefore"`
+	NotAfter           time.Time                 `json:"notAfter"`
+	CreatedAt          time.Time                 `json:"createdAt"`
+	ExpiresAt          time.Time                 `json:"expiresAt"`
+	CertificateID      string                    `json:"certificate,omitempty"`
+	Replaces           string                    `json:"replaces,omitempty"`
+	ReplacementOverlap bool                      `json:"replacementOverlap,omitempty"`
+	Profile            string                    `json:"profile,omitempty"`
+	Error              *acme.Error               `json:"error,omitempty"`
+	MTC                *acme.MTCOrderBinding     `json:"mtc,omitempty"`
+	MTCLifecycle       *acme.MTCLifecycleBinding `json:"mtcLifecycle,omitempty"`
+	PoP                *acme.PoPOrderBinding     `json:"pop,omitempty"`
+	Assignment         *registry.Assignment      `json:"assignment,omitempty"`
+	coreRaw            []byte                    `json:"-"`
+	stateRaw           []byte                    `json:"-"`
+	indexRaw           []byte                    `json:"-"`
+	terminalAt         *time.Time                `json:"-"`
+	retainUntil        *time.Time                `json:"-"`
+	policyRaw          []byte                    `json:"-"`
 }
 
 func (a *dbOrder) clone() *dbOrder {
@@ -80,23 +81,24 @@ func (db *DB) GetOrder(ctx context.Context, id string) (*acme.Order, error) {
 
 func dbOrderToACME(dbo *dbOrder) (*acme.Order, error) {
 	o := &acme.Order{
-		ID:               dbo.ID,
-		Assignment:       dbo.Assignment,
-		AccountID:        dbo.AccountID,
-		ProvisionerID:    dbo.ProvisionerID,
-		CertificateID:    dbo.CertificateID,
-		Replaces:         dbo.Replaces,
-		Profile:          dbo.Profile,
-		Status:           dbo.Status,
-		ExpiresAt:        dbo.ExpiresAt,
-		Identifiers:      dbo.Identifiers,
-		NotBefore:        dbo.NotBefore,
-		NotAfter:         dbo.NotAfter,
-		AuthorizationIDs: dbo.AuthorizationIDs,
-		Error:            dbo.Error,
-		MTC:              dbo.MTC,
-		MTCLifecycle:     dbo.MTCLifecycle,
-		PoP:              dbo.PoP,
+		ID:                 dbo.ID,
+		Assignment:         dbo.Assignment,
+		AccountID:          dbo.AccountID,
+		ProvisionerID:      dbo.ProvisionerID,
+		CertificateID:      dbo.CertificateID,
+		ReplacementOverlap: dbo.ReplacementOverlap,
+		Replaces:           dbo.Replaces,
+		Profile:            dbo.Profile,
+		Status:             dbo.Status,
+		ExpiresAt:          dbo.ExpiresAt,
+		Identifiers:        dbo.Identifiers,
+		NotBefore:          dbo.NotBefore,
+		NotAfter:           dbo.NotAfter,
+		AuthorizationIDs:   dbo.AuthorizationIDs,
+		Error:              dbo.Error,
+		MTC:                dbo.MTC,
+		MTCLifecycle:       dbo.MTCLifecycle,
+		PoP:                dbo.PoP,
 	}
 	if dbo.PoP != nil {
 		if !dbo.PoP.Valid() {
@@ -237,6 +239,9 @@ func (db *DB) updateOrder(ctx context.Context, o *acme.Order,
 		if err := db.requireMTCSQLAuthorityFence(); err != nil {
 			return err
 		}
+	}
+	if o.Replaces != old.Replaces || o.ReplacementOverlap != old.ReplacementOverlap {
+		return acme.NewErrorISE("ACME replacement binding cannot change")
 	}
 	if kind == orderUpdateExpired && old.Status != acme.StatusPending &&
 		old.Status != acme.StatusReady {

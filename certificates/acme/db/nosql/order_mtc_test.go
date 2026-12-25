@@ -51,7 +51,8 @@ func prepareMTCOrder(t testing.TB, db *DB, status acme.Status) *acme.Order {
 	expires := time.Now().Add(time.Hour)
 	authorization, err := json.Marshal(dbAuthz{
 		ID: authorizationID, AccountID: "account", Status: acme.StatusValid,
-		ExpiresAt: expires,
+		Identifier: acme.Identifier{Type: acme.DNS, Value: "example.test"},
+		ExpiresAt:  expires,
 	})
 	if err != nil {
 		t.Fatal(err)

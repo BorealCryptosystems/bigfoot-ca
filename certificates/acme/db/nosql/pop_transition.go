@@ -299,6 +299,10 @@ func (db *DB) commitPoPTransitionWithGuard(slot int, challenge *dbChallenge,
 			reserved.ProvisionerID != order.ProvisionerID {
 			return errors.New("ACME PoP reservation changed before invalidation")
 		}
+		if order.Replaces != "" && order.Status == acme.StatusInvalid {
+			tx.Cmp(orderReplacementTable, []byte(order.Replaces), []byte(deleteTrace))
+			tx.Del(orderReplacementTable, []byte(order.Replaces))
+		}
 		tx.Cmp(popTraceTable, []byte(deleteTrace), raw)
 		tx.Del(popTraceTable, []byte(deleteTrace))
 		tx.Del(popTraceDERTable, []byte(deleteTrace))

@@ -190,7 +190,8 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 		AuthorizationIDs: order.AuthorizationIDs, Status: order.Status,
 		NotBefore: order.NotBefore, NotAfter: order.NotAfter,
 		CreatedAt: createdAt, ExpiresAt: order.ExpiresAt,
-		Replaces: replacesID, Profile: order.Profile, Assignment: order.Assignment,
+		ReplacementOverlap: order.ReplacementOverlap,
+		Replaces:           replacesID, Profile: order.Profile, Assignment: order.Assignment,
 	}
 	records, err := encodeOrderV3(orderRow, 1, nil, nil)
 	if err != nil {
@@ -276,8 +277,14 @@ func (db *DB) replacementOccupied(ctx context.Context,
 			order.Replaces != replacesID {
 			return errors.New("replacement index differs from order")
 		}
-		if order.Status == acme.StatusInvalid {
-			return db.ReleaseOrderReplacement(ctx, order.ID)
+		if (order.Status == acme.StatusPending || order.Status == acme.StatusReady) && order.MTC == nil {
+			now, err := db.orderNow(ctx)
+			if err != nil {
+				return err
+			}
+			if !now.Before(order.ExpiresAt) {
+				return db.expireReplacement(ctx, order)
+			}
 		}
 		return acme.NewError(acme.ErrorAlreadyReplacedType,
 			"certificate already has a replacement order")
@@ -285,8 +292,8 @@ func (db *DB) replacementOccupied(ctx context.Context,
 	return nil
 }
 
-// ReleaseOrderReplacement clears a predecessor reservation only after its
-// order has become invalid. A valid order permanently owns its predecessor.
+// ReleaseOrderReplacement confirms the release already committed with a
+// proven invalidation. A later read alone cannot prove absence of an effect.
 func (db *DB) ReleaseOrderReplacement(ctx context.Context,
 	orderID string,
 ) error {
@@ -308,19 +315,49 @@ func (db *DB) ReleaseOrderReplacement(ctx context.Context,
 	if nosql.IsErrNotFound(err) {
 		return nil
 	}
-	if err != nil || !bytes.Equal(indexRaw, []byte(orderID)) {
-		return errors.New("replacement index does not match invalid order")
+	if err != nil || !validAccountOrderID(string(indexRaw)) {
+		return errors.New("invalid replacement reservation")
+	}
+	if bytes.Equal(indexRaw, []byte(orderID)) {
+		return errors.New("replacement may have an outstanding signing effect")
+	}
+	// Another reservation already owns the predecessor.
+	return nil
+}
+
+func (db *DB) expireReplacement(ctx context.Context, order *dbOrder) error {
+	if order.PoP != nil {
+		current, err := db.RefreshPoPOrder(ctx, order.AccountID, order.ProvisionerID, order.ID)
+		if err != nil {
+			return err
+		}
+		if current != nil && current.Status == acme.StatusInvalid {
+			return db.ReleaseOrderReplacement(ctx, order.ID)
+		}
+		return acme.NewError(acme.ErrorAlreadyReplacedType, "replacement order is still active")
 	}
 	tx := new(database.Tx)
-	if len(order.stateRaw) == 0 {
-		return errors.New("replacement order lacks v3 state")
-	}
 	tx.Cmp(orderV3MetaTable, orderV3CompleteKey, orderV3CompleteValue)
-	tx.Cmp(orderStateV3Table, []byte(orderID), order.stateRaw)
-	tx.Cmp(orderReplacementTable, []byte(order.Replaces), indexRaw)
-	tx.Del(orderReplacementTable, []byte(order.Replaces))
+	next := order.clone()
+	next.Status = acme.StatusInvalid
+	next.Error = acme.NewError(acme.ErrorMalformedType, "order has expired")
+	if err := db.setOrderV3Retention(ctx, next); err != nil {
+		return err
+	}
+	if err := db.transitionOrderV3Tx(tx, order, next); err != nil {
+		return err
+	}
+	if db.sqlShared {
+		tx.AssertAtOrAfterServerTime(order.ExpiresAt)
+		if err := orderTimeGuardsAfterComparisons(tx); err != nil {
+			return err
+		}
+	}
 	if err := db.db.Update(tx); err != nil {
-		return fmt.Errorf("replacement release outcome is uncertain: %w", err)
+		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTimeConditionFailed) {
+			return acme.NewError(acme.ErrorAlreadyReplacedType, "replacement order changed")
+		}
+		return fmt.Errorf("replacement expiration outcome is uncertain: %w", err)
 	}
 	return nil
 }

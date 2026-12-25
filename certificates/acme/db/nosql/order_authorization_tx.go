@@ -32,6 +32,7 @@ func (db *DB) compareOrderAuthorizationAtTx(tx *database.Tx,
 		now.IsZero() ||
 		!validAccountOrderID(order.AccountID) ||
 		len(order.AuthorizationIDs) == 0 ||
+		len(order.AuthorizationIDs) != len(order.Identifiers) ||
 		len(order.AuthorizationIDs) > acme.MaxOrderIdentifiers {
 		return time.Time{}, errors.New("ACME order authorization is unavailable")
 	}
@@ -53,8 +54,16 @@ func (db *DB) compareOrderAuthorizationAtTx(tx *database.Tx,
 		return time.Time{}, acme.ErrAccountKeyInactive
 	}
 	tx.Cmp(accountTable, accountKey, accountRaw)
+	if order.Replaces != "" {
+		tx.Cmp(orderReplacementTable, []byte(order.Replaces), []byte(order.ID))
+	}
 	var earliest time.Time
-	for _, authzID := range order.AuthorizationIDs {
+	seen := make(map[string]bool, len(order.AuthorizationIDs))
+	for index, authzID := range order.AuthorizationIDs {
+		if seen[authzID] {
+			return time.Time{}, errors.New("duplicate order authorization")
+		}
+		seen[authzID] = true
 		if !validAccountOrderID(authzID) {
 			return time.Time{}, errors.New("invalid ACME authorization identity")
 		}
@@ -69,6 +78,10 @@ func (db *DB) compareOrderAuthorizationAtTx(tx *database.Tx,
 			authorization.ID != authzID ||
 			authorization.AccountID != order.AccountID ||
 			authorization.Status != acme.StatusValid ||
+			!matchesPoPOrderIdentifier(order.Identifiers[index], &acme.Authorization{
+				Identifier: authorization.Identifier,
+				Wildcard:   authorization.Wildcard,
+			}) ||
 			!now.Before(authorization.ExpiresAt) {
 			return time.Time{}, acme.NewError(acme.ErrorUnauthorizedType,
 				"ACME order authorization is no longer valid")

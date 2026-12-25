@@ -24,20 +24,21 @@ const (
 // The core contains only properties fixed at creation. Its digest binds the
 // mutable state to the exact bytes that were stored, not to a re-encoding.
 type orderCoreV3 struct {
-	Version          int                   `json:"version"`
-	ID               string                `json:"id"`
-	AccountID        string                `json:"accountID"`
-	ProvisionerID    string                `json:"provisionerID"`
-	Identifiers      []acme.Identifier     `json:"identifiers"`
-	AuthorizationIDs []string              `json:"authorizationIDs"`
-	CreatedAt        time.Time             `json:"createdAt"`
-	ExpiresAt        time.Time             `json:"expiresAt"`
-	NotBefore        time.Time             `json:"notBefore"`
-	NotAfter         time.Time             `json:"notAfter"`
-	Replaces         string                `json:"replaces,omitempty"`
-	Profile          string                `json:"profile,omitempty"`
-	PoP              *acme.PoPOrderBinding `json:"pop,omitempty"`
-	Assignment       *registry.Assignment  `json:"assignment,omitempty"`
+	Version            int                   `json:"version"`
+	ID                 string                `json:"id"`
+	AccountID          string                `json:"accountID"`
+	ProvisionerID      string                `json:"provisionerID"`
+	Identifiers        []acme.Identifier     `json:"identifiers"`
+	AuthorizationIDs   []string              `json:"authorizationIDs"`
+	CreatedAt          time.Time             `json:"createdAt"`
+	ExpiresAt          time.Time             `json:"expiresAt"`
+	NotBefore          time.Time             `json:"notBefore"`
+	NotAfter           time.Time             `json:"notAfter"`
+	Replaces           string                `json:"replaces,omitempty"`
+	ReplacementOverlap bool                  `json:"replacementOverlap,omitempty"`
+	Profile            string                `json:"profile,omitempty"`
+	PoP                *acme.PoPOrderBinding `json:"pop,omitempty"`
+	Assignment         *registry.Assignment  `json:"assignment,omitempty"`
 }
 
 // Detail hashes are optional pointers: a zero hash is never an absence
@@ -111,25 +112,27 @@ func validOrderV3Status(status acme.Status) bool {
 
 func orderV3Core(order *dbOrder) orderCoreV3 {
 	return orderCoreV3{
-		Version:          3,
-		ID:               order.ID,
-		AccountID:        order.AccountID,
-		ProvisionerID:    order.ProvisionerID,
-		Identifiers:      order.Identifiers,
-		AuthorizationIDs: order.AuthorizationIDs,
-		CreatedAt:        order.CreatedAt,
-		ExpiresAt:        order.ExpiresAt,
-		NotBefore:        order.NotBefore,
-		NotAfter:         order.NotAfter,
-		Replaces:         order.Replaces,
-		Profile:          order.Profile,
-		PoP:              order.PoP,
-		Assignment:       order.Assignment,
+		Version:            3,
+		ID:                 order.ID,
+		AccountID:          order.AccountID,
+		ProvisionerID:      order.ProvisionerID,
+		Identifiers:        order.Identifiers,
+		AuthorizationIDs:   order.AuthorizationIDs,
+		CreatedAt:          order.CreatedAt,
+		ExpiresAt:          order.ExpiresAt,
+		NotBefore:          order.NotBefore,
+		NotAfter:           order.NotAfter,
+		ReplacementOverlap: order.ReplacementOverlap,
+		Replaces:           order.Replaces,
+		Profile:            order.Profile,
+		PoP:                order.PoP,
+		Assignment:         order.Assignment,
 	}
 }
 
 func validOrderV3State(core orderCoreV3, state orderStateV3) bool {
-	if state.Version != 3 || state.Revision == 0 ||
+	if core.ReplacementOverlap && core.Replaces == "" ||
+		state.Version != 3 || state.Revision == 0 ||
 		!validOrderV3Status(state.Status) ||
 		len(state.CertificateID) > maxAccountOrderIDBytes+4 ||
 		(state.CertificateID != "" && !validAccountOrderID(state.CertificateID) &&
