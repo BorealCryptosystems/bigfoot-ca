@@ -129,7 +129,17 @@ type serialBinding struct {
 func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKey) error {
 	r := v.Request
 	idx := s.config.index
-	if _, err := s.chain(tx, r.Path); err != nil {
+	chain, err := s.chain(tx, r.Path)
+	if err != nil {
+		return err
+	}
+	if err := s.checkPublication(tx, r, v.Historical); err != nil {
+		return err
+	}
+	if err := s.checkRecordedRevocation(tx, r.Path); err != nil && !v.Historical {
+		return err
+	}
+	if err := s.guardReservation(tx, v, subject, chain); err != nil {
 		return err
 	}
 	gen, err := read[generation](tx, idx("generation", r.Path.Generation[:]))
@@ -155,6 +165,11 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 		original, err := identity.ParseSPKI(prev.SPKI)
 		if err != nil {
 			return ErrStore
+		}
+		if !v.Historical && r.Protocol == Native && (r.Operation == Renew || r.Operation == Rekey) {
+			if err := s.checkHolder(tx, original); err != nil {
+				return err
+			}
 		}
 		shared, err := original.SharesMaterial(subject)
 		if err != nil || r.Operation == Renew && !original.Equal(subject) || r.Operation == Rekey && shared {

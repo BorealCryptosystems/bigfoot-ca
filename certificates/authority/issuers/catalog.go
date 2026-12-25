@@ -1,0 +1,278 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package issuers
+
+import (
+	"crypto/rand"
+	"crypto/x509"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+)
+
+// PrepareCSR reserves the identity before signing. Replay returns the
+// persisted request without reopening the signer or generating a new key.
+func PrepareCSR(store *registry.Store, e registry.Enrollment, source Source) ([]byte, error) {
+	if store == nil || !source.valid() || source.Reference() != e.KeyRef {
+		return nil, ErrSource
+	}
+	return store.EnrollCSR(e, func() ([]byte, error) {
+		return source.CreateCSR(e.SubjectDER, e.SPKI)
+	})
+}
+
+// Handle owns a single signer until Close or transfer to NewCatalog. Its
+// private state is shared by copies, so closing a copy invalidates all copies.
+type Handle struct {
+	owner *pending
+}
+
+type pending struct {
+	mu     sync.Mutex
+	signer *bound
+}
+
+type bound struct {
+	store *registry.Store
+	path  registry.Path
+	keys  []identity.PublicKey
+	key   signingKey
+}
+
+// Open rechecks the archived path and the local parent observation, then
+// binds the signing key to the exact issuing certificate. A stale mandatory
+// observation prepares only a revocation-capable candidate. Opening neither
+// activates the generation nor authorizes signing.
+func Open(store *registry.Store, path registry.Path, source Source, at time.Time) (*Handle, error) {
+	if store == nil || at.IsZero() {
+		return nil, ErrPath
+	}
+	chain, err := store.LoadPath(path)
+	if err != nil || len(chain.DER) == 0 || composite.CheckTransportChain(chain.DER) != nil {
+		return nil, ErrPath
+	}
+	if chain.KeyRef != source.Reference() {
+		return nil, ErrSource
+	}
+	b := &bound{store: store, path: path}
+	var issuer *x509.Certificate
+	for _, der := range chain.DER {
+		issuer, err = x509.ParseCertificate(der)
+		if err != nil {
+			return nil, ErrPath
+		}
+		pub, err := identity.ParseSPKI(issuer.RawSubjectPublicKeyInfo)
+		if err != nil {
+			return nil, ErrPath
+		}
+		if !separate(pub, b.keys) {
+			return nil, ErrConflict
+		}
+		b.keys = append(b.keys, pub)
+	}
+	const required = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	if !issuer.IsCA || !issuer.BasicConstraintsValid || issuer.KeyUsage&required != required {
+		return nil, ErrPath
+	}
+	if _, err = b.ready(at); err != nil {
+		return nil, err
+	}
+	var challenge [32]byte
+	if _, err = rand.Read(challenge[:]); err != nil {
+		return nil, ErrProof
+	}
+	b.key, err = source.bind(issuer.RawSubjectPublicKeyInfo, challenge[:], path.Version)
+	if err != nil {
+		return nil, err
+	}
+	return &Handle{owner: &pending{signer: b}}, nil
+}
+
+func (b *bound) ready(at time.Time) (bool, error) {
+	leaf, err := b.store.CheckParent(b.path, at)
+	if err != nil {
+		return false, ErrPath
+	}
+	for _, key := range b.keys {
+		status, err := b.store.KeyStatus(key)
+		if err != nil || status.Blocked {
+			return false, ErrConflict
+		}
+	}
+	return leaf, nil
+}
+
+func (h *Handle) take() *bound {
+	if h == nil || h.owner == nil {
+		return nil
+	}
+	h.owner.mu.Lock()
+	defer h.owner.mu.Unlock()
+	b := h.owner.signer
+	h.owner.signer = nil
+	return b
+}
+
+// Close releases an unclaimed signer. It is harmless after transfer.
+func (h *Handle) Close() error {
+	if b := h.take(); b != nil {
+		return b.key.close()
+	}
+	return nil
+}
+
+func separate(a identity.PublicKey, others []identity.PublicKey) bool {
+	if a.AlgorithmOID() == "" {
+		return false
+	}
+	for _, b := range others {
+		if conflict, err := a.SharesMaterial(b); err != nil || conflict {
+			return false
+		}
+	}
+	return true
+}
+
+// Catalog is a prepared set for one registry. Each generation has an
+// independent lifecycle. Copying the catalog does not copy ownership.
+type Catalog struct {
+	entries map[uuid.UUID]*entry
+}
+
+type entry struct {
+	mu     sync.Mutex
+	signer *bound
+}
+
+// NewCatalog consumes all supplied handles, even on failure. limit is the
+// configured capacity for generations and other role keys combined.
+// otherRoles is the complete inventory of service and enrollment keys,
+// including reserved and retired roles. A nil inventory is unknown. An
+// explicitly empty inventory is permitted for a standalone offline setup.
+func NewCatalog(handles []*Handle, otherRoles []identity.PublicKey, limit int) (*Catalog, error) {
+	c := &Catalog{entries: make(map[uuid.UUID]*entry)}
+	reject := func(reason error) (*Catalog, error) {
+		for _, h := range handles {
+			if h.Close() != nil {
+				reason = errors.Join(reason, ErrClose)
+			}
+		}
+		return nil, errors.Join(reason, c.Close())
+	}
+	if len(handles) == 0 || otherRoles == nil || limit < len(handles) || len(otherRoles) > limit-len(handles) {
+		return reject(ErrConflict)
+	}
+	for i, key := range otherRoles {
+		if !separate(key, otherRoles[:i]) {
+			return reject(ErrConflict)
+		}
+	}
+	var store *registry.Store
+	for _, h := range handles {
+		b := h.take()
+		if b == nil {
+			return reject(ErrClosed)
+		}
+		id := b.path.Generation
+		if c.entries[id] != nil || store != nil && store != b.store {
+			return reject(errors.Join(ErrConflict, b.key.close()))
+		}
+		store = b.store
+		if !c.accepts(b, otherRoles) {
+			return reject(errors.Join(ErrConflict, b.key.close()))
+		}
+		c.entries[id] = &entry{signer: b}
+	}
+	for _, key := range otherRoles {
+		if store.CheckNonCAKey(key) != nil {
+			return reject(ErrConflict)
+		}
+	}
+	return c, nil
+}
+
+// Shared public ancestors are permitted. An online signer cannot be the
+// parent of another managed signer or overlap an independently managed key.
+func (c *Catalog) accepts(b *bound, others []identity.PublicKey) bool {
+	for _, key := range b.keys {
+		if !separate(key, others) {
+			return false
+		}
+	}
+	for _, e := range c.entries {
+		prior := e.signer.keys
+		if !separate(b.keys[len(b.keys)-1], prior) || !separate(prior[len(prior)-1], b.keys) {
+			return false
+		}
+	}
+	return true
+}
+
+// Ready revalidates a generation and its local parent status. A false
+// result without error suspends leaf issuance only. This observation is not
+// a lease or a grant. Recheck all affected facts at effect commitment.
+func (c *Catalog) Ready(id uuid.UUID, at time.Time) (registry.Path, bool, error) {
+	if c == nil || c.entries == nil {
+		return registry.Path{}, false, ErrClosed
+	}
+	e := c.entries[id]
+	if e == nil {
+		return registry.Path{}, false, ErrClosed
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.signer == nil {
+		return registry.Path{}, false, ErrClosed
+	}
+	leaf, err := e.signer.ready(at)
+	if err != nil {
+		return registry.Path{}, false, err
+	}
+	return e.signer.path, leaf, nil
+}
+
+func (e *entry) close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.signer == nil {
+		return nil
+	}
+	b := e.signer
+	e.signer = nil
+	return b.key.close()
+}
+
+// Retire waits for the selected handle, then closes it. This only releases
+// resources. It never changes durable lifecycle or publication obligations.
+func (c *Catalog) Retire(id uuid.UUID) error {
+	if c == nil || c.entries == nil {
+		return ErrClosed
+	}
+	e := c.entries[id]
+	if e == nil {
+		return ErrClosed
+	}
+	return e.close()
+}
+
+// Close drops all signing capabilities. It does not close the registry or
+// shared managers. Every call waits for each handle to be released.
+func (c *Catalog) Close() error {
+	if c == nil || c.entries == nil {
+		return nil
+	}
+	var result error
+	for _, e := range c.entries {
+		if e.close() != nil {
+			result = ErrClose
+		}
+	}
+	return result
+}

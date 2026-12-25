@@ -351,8 +351,8 @@ func pendingLayout(dir string) bool {
 }
 
 // Resume completes an explicit initialization using the same site, local
-// key references and exact signed CSR. Only the digests are retained. The
-// caller owns the original CSR. A completed site is only inspected. An
+// key references and exact public signed CSR. The initial request is archived
+// with the database marker. A completed site is only inspected. An
 // incomplete or uncertain engine creation needs offline reconciliation.
 func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, error) {
 	var empty Config
@@ -411,7 +411,12 @@ func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, err
 		if err != nil {
 			return empty, err
 		}
-		err = db.update(func(tx transaction) error { return insert(tx, encode([]byte("site")), c) })
+		err = db.update(func(tx transaction) error {
+			if err := immutableBytes(tx, c.index("initial-csr", s.Attempt[:]), csr); err != nil {
+				return err
+			}
+			return insert(tx, encode([]byte("site")), c)
+		})
 		if closeErr := db.close(); err != nil || closeErr != nil || syncDirectory(stage) != nil {
 			return empty, ErrUncertain
 		}

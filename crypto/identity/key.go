@@ -72,6 +72,19 @@ func (k PublicKey) Components() []PublicKey { return slices.Clone(k.components) 
 // bytes. Pairs encode both complete, ordered component identities.
 func (k PublicKey) Canonical() []byte { return bytes.Clone(k.canonical) }
 
+// GuardMaterial returns owned bytes for a role-separation or compromise
+// index. A shared RSA modulus or 25519 Montgomery coordinate has one guard
+// even when canonical keys differ. Index the pair and each component
+// separately, and compare the full guard bytes on a digest match. This is
+// not a substitute for Equal or for the original SPKI restrictions.
+// An invalid identity returns nil.
+func (k PublicKey) GuardMaterial() []byte {
+	if len(k.alias) != 0 {
+		return bytes.Clone(k.alias)
+	}
+	return k.Canonical()
+}
+
 // Digest is a lookup hint only. Always compare full identities on a hit.
 // The invalid zero value returns the zero digest.
 func (k PublicKey) Digest() [sha256.Size]byte {

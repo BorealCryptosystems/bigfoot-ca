@@ -82,6 +82,9 @@ func requireAbsent(tx transaction, index []byte) error {
 // Reserve every CA component, including the offline ancestors. Prevent both
 // promotion of a previously used subject and later reuse in a leaf.
 func (s *Store) protectCA(tx transaction, key identity.PublicKey) error {
+	if err := s.guardCA(tx, key); err != nil {
+		return err
+	}
 	for _, part := range append(key.Components(), key) {
 		hash := part.Digest()
 		if err := requireAbsent(tx, s.config.index("head", []byte("subject"), hash[:])); err != nil {
@@ -181,7 +184,7 @@ func (s *Store) RegisterPath(id uuid.UUID, keyRef, anchor Digest, intermediates 
 		return zero, ErrInvalid
 	}
 	key := keys[len(keys)-1]
-	g := generation{Key: key.Canonical(), Name: dn.Canonical(), KeyRef: keyRef}
+
 	refs := make([]Digest, len(chain))
 	for i, der := range chain {
 		refs[i] = sha256.Sum256(der)
@@ -199,41 +202,10 @@ func (s *Store) RegisterPath(id uuid.UUID, keyRef, anchor Digest, intermediates 
 				return err
 			}
 		}
-		if err := immutableBytes(tx, idx("keyref", keyRef[:]), id[:]); err != nil {
+		if err := s.claimGeneration(tx, id, keyRef, issuer.RawSubjectPublicKeyInfo, key, dn); err != nil {
 			return err
 		}
-		entry := idx("generation", id[:])
-		old, err := read[generation](tx, entry)
-		switch err {
-		case ErrMissing:
-			if _, err := read[uuid.UUID](tx, idx("primary")); err == ErrMissing {
-				if sha256.Sum256(issuer.RawSubjectPublicKeyInfo) != s.config.PublicKey || keyRef != s.config.Site.KeyPlan {
-					return ErrConflict
-				}
-				if err := insert(tx, idx("primary"), id); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
-			if err := insert(tx, entry, g); err != nil {
-				return err
-			}
-			dnID := dn.Digest()
-			if err := insert(tx, idx("name", dnID[:]), id); err != nil {
-				return err
-			}
-			for _, part := range append(key.Components(), key) {
-				hash := part.Digest()
-				if err := insert(tx, idx("issuer-key", hash[:]), id); err != nil {
-					return err
-				}
-			}
-		case nil:
-			if !bytes.Equal(old.Key, g.Key) || !bytes.Equal(old.Name, g.Name) || old.KeyRef != keyRef {
-				return ErrConflict
-			}
-		default:
+		if err := s.bindResponse(tx, path); err != nil {
 			return err
 		}
 		for i, der := range chain {
@@ -316,4 +288,48 @@ func (s *Store) LoadPath(p Path) (Chain, error) {
 		return Chain{}, err
 	}
 	return chain, nil
+}
+
+func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spki []byte, key identity.PublicKey, dn identity.DistinguishedName) error {
+	idx := s.config.index
+	g := generation{Key: key.Canonical(), Name: dn.Canonical(), KeyRef: keyRef}
+	if err := immutableBytes(tx, idx("keyref", keyRef[:]), id[:]); err != nil {
+		return err
+	}
+	entry := idx("generation", id[:])
+	old, err := read[generation](tx, entry)
+	switch err {
+	case ErrMissing:
+		if _, err := read[uuid.UUID](tx, idx("primary")); err == ErrMissing {
+			if sha256.Sum256(spki) != s.config.PublicKey || keyRef != s.config.Site.KeyPlan {
+				return ErrConflict
+			}
+			if err := insert(tx, idx("primary"), id); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if err := insert(tx, entry, g); err != nil {
+			return err
+		}
+		dnID := dn.Digest()
+		if err := insert(tx, idx("name", dnID[:]), id); err != nil {
+			return err
+		}
+		for _, part := range append(key.Components(), key) {
+			hash := part.Digest()
+			if err := insert(tx, idx("issuer-key", hash[:]), id); err != nil {
+				return err
+			}
+		}
+	case nil:
+		if !bytes.Equal(old.Key, g.Key) || !bytes.Equal(old.Name, g.Name) || old.KeyRef != keyRef {
+			return ErrConflict
+		}
+	default:
+		return err
+	}
+
+	return nil
 }
