@@ -184,7 +184,11 @@ func issuerCurrent(m *authority.IssuerAdministration, r *http.Request) (any, err
 			return nil, registry.ErrInvalid
 		}
 	}
-	return m.Current(r.Context(), generation)
+	a, ok := mustAuthority(r.Context()).(*authority.Authority)
+	if !ok {
+		return nil, authority.ErrIssuerPermission
+	}
+	return a.CurrentIssuerRevision(r.Context(), generation)
 }
 
 func issuerChange(activate bool) issuerEndpoint {
@@ -200,7 +204,11 @@ func issuerChange(activate bool) issuerEndpoint {
 			return nil, registry.ErrInvalid
 		}
 		if !activate {
-			return m.Preview(r.Context(), in)
+			a, ok := mustAuthority(r.Context()).(*authority.Authority)
+			if !ok {
+				return nil, authority.ErrIssuerPermission
+			}
+			return a.PreviewIssuerRevision(r.Context(), in)
 		}
 		status, err := m.Activate(r.Context(), in)
 		if err != nil && status.Revision.Number != 0 {

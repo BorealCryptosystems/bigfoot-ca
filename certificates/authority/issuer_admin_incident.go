@@ -67,6 +67,22 @@ func (m *IssuerAdministration) DeclareSubject(ctx context.Context, in SubjectInc
 		return registry.ErrMissing
 	}
 	s := m.runtime.owner.store
+	d := registry.CompromiseDeclaration{
+		ID: in.ID, Authority: g.Authority, Epoch: in.Epoch, Revision: in.Revision, KeyVersion: in.KeyVersion,
+		Key: in.Key, Component: in.Component, Actor: g.actor(), Proof: incidentProof(g, in.Issuance, in.Key),
+	}
+	ref := registry.CompromiseRef{ID: in.ID, Source: registry.SubjectDeclaration}
+	// Repeat only the acknowledgement of an identical authenticated decision.
+	// The original registration time is assigned by the server.
+	if saved, err := s.Compromise(ref); err == nil {
+		d.At = saved.Declaration.At
+		if d != saved.Declaration {
+			return registry.ErrConflict
+		}
+		return nil
+	} else if !errors.Is(err, registry.ErrMissing) {
+		return err
+	}
 	status, err := s.KeyStatus(key)
 	if err != nil {
 		return err
@@ -77,10 +93,8 @@ func (m *IssuerAdministration) DeclareSubject(ctx context.Context, in SubjectInc
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return s.DeclareCompromise(r.SPKI, registry.CompromiseDeclaration{
-		ID: in.ID, Authority: g.Authority, Epoch: in.Epoch, Revision: in.Revision, KeyVersion: in.KeyVersion,
-		Key: in.Key, Component: in.Component, Actor: g.actor(), Proof: incidentProof(g, in.Issuance, in.Key), At: time.Now().UTC(),
-	})
+	d.At = time.Now().UTC()
+	return s.DeclareCompromise(r.SPKI, d)
 }
 
 // ImpactItem describes a reservation. No fingerprint means there is no
@@ -123,18 +137,32 @@ func (m *IssuerAdministration) Impact(ctx context.Context, id, issuance uuid.UUI
 	if record.Declaration.Proof != incidentProof(g, issuance, key.Digest()) || record.Declaration.Key != key.Digest() {
 		return empty, registry.ErrMissing
 	}
-	var pos registry.ImpactCursor
 	now := time.Now()
+	var pos registry.ImpactCursor
+	m.pages.Lock()
+	for k, c := range m.cursors {
+		if !now.Before(c.expires) {
+			delete(m.cursors, k)
+		}
+	}
 	if token != "" {
-		m.pages.Lock()
 		previous, ok := m.cursors[token]
-		m.pages.Unlock()
-		if !ok || previous.owner != g.AdminID || previous.incident != id || previous.issuance != issuance || !now.Before(previous.expires) {
+		if !ok || previous.owner != g.AdminID || previous.incident != id || previous.issuance != issuance {
+			m.pages.Unlock()
 			return empty, registry.ErrMissing
 		}
 		pos = previous.position
 	}
+	m.pages.Unlock()
+	// The registry compares authority, epoch, revision and incident version
+	// inside the very transaction which scans the next index entries.
 	items, next, err := s.KeyImpacts(ref, pos, 32)
+	if token != "" && errors.Is(err, registry.ErrInvalid) {
+		m.pages.Lock()
+		delete(m.cursors, token)
+		m.pages.Unlock()
+		return empty, registry.ErrMissing
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -156,23 +184,27 @@ func (m *IssuerAdministration) Impact(ctx context.Context, id, issuance uuid.UUI
 		}
 		page.Items = append(page.Items, row)
 	}
+	m.pages.Lock()
+	defer m.pages.Unlock()
+	// Retire a consumed position even at end of scan. A caller that lost
+	// the response can restart the read without repeating a mutation.
+	if token != "" {
+		delete(m.cursors, token)
+	}
 	if next != (registry.ImpactCursor{}) {
-		m.pages.Lock()
-		defer m.pages.Unlock()
+		active := 0
 		for k, c := range m.cursors {
-			if !now.Before(c.expires) {
-				delete(m.cursors, k)
+			if c.owner != g.AdminID {
 				continue
 			}
-			if c.owner == g.AdminID && c.incident == id && c.issuance == issuance && c.position == next {
+			active++
+			if c.incident == id && c.issuance == issuance && c.position == next {
 				page.Cursor = k
 				return page, nil
 			}
 		}
-		// One slot per possible grant plus a bounded window for independent
-		// traversals. A full cache cannot change any incident decision.
-		if len(m.cursors) >= registry.MaxPlanBindings {
-			return empty, registry.ErrStore
+		if active >= m.pageQuota {
+			return empty, registry.ErrConflict
 		}
 		page.Cursor = rand.Text()
 		m.cursors[page.Cursor] = issuerCursor{owner: g.AdminID, incident: id, issuance: issuance, position: next, expires: now.Add(m.runtime.owner.lifetime)}

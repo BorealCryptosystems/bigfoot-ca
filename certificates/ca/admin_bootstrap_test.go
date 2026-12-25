@@ -26,7 +26,7 @@ func adminBootstrapConfig(t *testing.T, driver, store string) *config.Config {
 }
 
 func TestLocalAdminBootstrapRestart(t *testing.T) {
-	for _, driver := range []string{"badgerv2", "bbolt"} {
+	for _, driver := range []string{"badgerv1", "badgerv2", "bbolt"} {
 		t.Run(driver, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "ca.db")
 			cfg := adminBootstrapConfig(t, driver, path)

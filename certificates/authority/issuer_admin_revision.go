@@ -38,6 +38,8 @@ type PublicIssuer struct {
 // material and attribution. Paths are ordered from anchor to issuer.
 // DER is available for a single selected generation per read.
 type RevisionView struct {
+	ACME      []ACMEAdminSetting       `json:"acme"`
+	Renewal   []RenewalChange          `json:"renewal"`
 	Authority uuid.UUID                `json:"authority"`
 	Epoch     uint64                   `json:"epoch"`
 	Revision  uint64                   `json:"revision"`
@@ -122,7 +124,8 @@ func (m *IssuerAdministration) view(ctx context.Context, rev registry.Revision, 
 	return result, nil
 }
 
-func (m *IssuerAdministration) Current(ctx context.Context, generation uuid.UUID) (RevisionView, error) {
+func (a *Authority) CurrentIssuerRevision(ctx context.Context, generation uuid.UUID) (RevisionView, error) {
+	m := a.IssuerAdministration()
 	g, err := m.principal(ctx, true)
 	if err != nil || !g.Read {
 		return RevisionView{}, ErrIssuerPermission
@@ -133,6 +136,9 @@ func (m *IssuerAdministration) Current(ctx context.Context, generation uuid.UUID
 	}
 	view, err := m.view(ctx, snap.revision, snap.publicRows, generation)
 	if err != nil {
+		return RevisionView{}, err
+	}
+	if err = a.projectEnrollment(&view, snap, snap.certificates); err != nil {
 		return RevisionView{}, err
 	}
 	if err = snap.lists.checkPin(); err != nil {
@@ -177,8 +183,9 @@ func (m *IssuerAdministration) checkTransition(g IssuerAdminGrant, c *IssuerCand
 	return nil
 }
 
-// Preview validates and projects the local candidate without activating it.
-func (m *IssuerAdministration) Preview(ctx context.Context, in RevisionSelection) (RevisionView, error) {
+// PreviewIssuerRevision validates and projects the local candidate without activating it.
+func (a *Authority) PreviewIssuerRevision(ctx context.Context, in RevisionSelection) (RevisionView, error) {
+	m := a.IssuerAdministration()
 	g, err := m.principal(ctx, true)
 	if err != nil || !g.Validate {
 		return RevisionView{}, ErrIssuerPermission
@@ -194,7 +201,25 @@ func (m *IssuerAdministration) Preview(ctx context.Context, in RevisionSelection
 	if err = m.runtime.Validate(ctx, p, *c); err != nil {
 		return RevisionView{}, err
 	}
-	return m.view(ctx, registry.Revision{Number: p.Expected.Number + 1, Candidate: p.Candidate}, visiblePolicies(c.Policies), uuid.Nil)
+	snap := m.runtime.snapshot()
+	if snap == nil || snap.revision != p.Expected {
+		return RevisionView{}, registry.ErrConflict
+	}
+	view, err := m.view(ctx, registry.Revision{Number: p.Expected.Number + 1, Candidate: p.Candidate}, visiblePolicies(c.Policies), uuid.Nil)
+	if err != nil {
+		return RevisionView{}, err
+	}
+	proposed := make(map[decision.Scope]decision.Policy, len(c.Policies.Certificates))
+	for _, row := range c.Policies.Certificates {
+		proposed[row.Scope] = row
+	}
+	if err = a.projectEnrollment(&view, snap, proposed); err != nil {
+		return RevisionView{}, err
+	}
+	if err = snap.lists.checkPin(); err != nil {
+		return RevisionView{}, err
+	}
+	return view, nil
 }
 
 func (m *IssuerAdministration) selected(in RevisionSelection, action RevisionAction) (*IssuerCandidate, RevisionPermit, error) {

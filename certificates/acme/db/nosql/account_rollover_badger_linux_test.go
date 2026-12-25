@@ -2,7 +2,6 @@ package nosql
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -47,25 +46,6 @@ func TestAccountCreateAndRolloverConcurrentBadgerV2(t *testing.T) {
 
 func TestAccountUpdateAndRolloverConcurrentBadgerV2(t *testing.T) {
 	testAccountUpdateAndRolloverConcurrent(t, "badgerv2")
-}
-
-func TestAccountKeyRolloverUnsupportedBadgerV1(t *testing.T) {
-	store, err := storage.New("badgerv1", filepath.Join(t.TempDir(), "acme.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := store.Close(); err != nil {
-			t.Errorf("close Badger V1: %v", err)
-		}
-	})
-	db, err := New(store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.UpdateAccountKey(context.Background(), "account", nil, nil); !errors.Is(err, acme.ErrAccountKeyRolloverUnsupported) {
-		t.Fatalf("unqualified backend was not refused: %v", err)
-	}
 }
 
 func TestAccountKeyRolloverEmptyBadgerIndex(t *testing.T) {

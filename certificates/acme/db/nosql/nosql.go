@@ -162,7 +162,7 @@ func newWithExistingTables(db nosqlDB.DB) *DB {
 	_, isBolt := db.(*bolt.DB)
 	_, isBadgerV2 := db.(*badgerV2.DB)
 	_, isBadgerV1 := db.(*badgerV1.DB)
-	rolloverSupported := isBolt || isBadgerV2
+	rolloverSupported := isBolt || isBadgerV1 || isBadgerV2
 	sqlShared := false
 	if shared, ok := db.(interface{ ACMETransactionalSQL() bool }); ok {
 		sqlShared = shared.ACMETransactionalSQL()

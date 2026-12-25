@@ -38,12 +38,13 @@ type IssuerAdminGrant struct {
 // approved candidates. A successful Stage transfers exclusive ownership to
 // this object until activation or withdrawal. No remote request opens a key.
 type IssuerAdministration struct {
-	runtime *IssuerRuntime
-	grants  map[string]IssuerAdminGrant
-	stage   sync.Mutex
-	pending *IssuerCandidate
-	pages   sync.Mutex
-	cursors map[string]issuerCursor
+	runtime   *IssuerRuntime
+	grants    map[string]IssuerAdminGrant
+	stage     sync.Mutex
+	pending   *IssuerCandidate
+	pages     sync.Mutex
+	pageQuota int
+	cursors   map[string]issuerCursor
 }
 
 type issuerCursor struct {
@@ -82,6 +83,14 @@ func (r *IssuerRuntime) EnableAdministration(grants []IssuerAdminGrant) (*Issuer
 		}
 		m.grants[g.AdminID] = g
 	}
+	readers := 0
+	for _, grant := range m.grants {
+		if grant.ReadImpact {
+			readers++
+		}
+	}
+	// Split the existing global bound so one principal cannot starve another.
+	m.pageQuota = registry.MaxPlanBindings / max(1, readers)
 	o.administration.Store(m)
 	return m, nil
 }

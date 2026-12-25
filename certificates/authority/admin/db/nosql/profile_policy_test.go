@@ -116,7 +116,13 @@ func TestProfileRevisionReservation(t *testing.T) {
 }
 
 func TestReplacementAdministration(t *testing.T) {
-	raw, err := nosql.New("bbolt", filepath.Join(t.TempDir(), "admin.db"))
+	for _, engine := range []string{"bbolt", "badgerv1", "badgerv2"} {
+		t.Run(engine, func(t *testing.T) { testReplacementAdministration(t, engine) })
+	}
+}
+
+func testReplacementAdministration(t *testing.T, engine string) {
+	raw, err := nosql.New(engine, filepath.Join(t.TempDir(), "admin.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

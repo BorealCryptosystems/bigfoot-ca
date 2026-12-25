@@ -234,3 +234,16 @@ func testAccountUpdateAndRolloverConcurrent(t *testing.T, driver string) {
 		}
 	}
 }
+
+func TestAccountRolloverEmbedded(t *testing.T) {
+	for _, engine := range []string{"badgerv1", "badgerv2"} {
+		t.Run(engine, func(t *testing.T) {
+			testAccountKeyRollover(t, engine)
+			testAccountCreateAndRolloverConcurrent(t, engine)
+			testAccountUpdateAndRolloverConcurrent(t, engine)
+			testAccountKeyRolloverInconsistentIndexes(t, engine)
+			testAccountKeyRolloverMidwayFailure(t, engine)
+			testAccountKeyRolloverReportedAfterCommit(t, engine)
+		})
+	}
+}

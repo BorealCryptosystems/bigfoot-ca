@@ -124,6 +124,8 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	require.NoError(t, bootstrap.auth.StoreAdmin(t.Context(), second, login))
 	third := &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN, ProvisionerId: login.GetID(), Subject: "registrar"}
 	require.NoError(t, bootstrap.auth.StoreAdmin(t.Context(), third, login))
+	fourth := &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN, ProvisionerId: login.GetID(), Subject: "auditor"}
+	require.NoError(t, bootstrap.auth.StoreAdmin(t.Context(), fourth, login))
 	orders, err := bootstrap.auth.LoadProvisionerByName("orders")
 	require.NoError(t, err)
 	require.NoError(t, bootstrap.Stop())
@@ -165,8 +167,10 @@ func TestIssuerAdminHTTP(t *testing.T) {
 		Authority: s.AuthorityID(), AdminAuthority: first.AuthorityId, AdminID: third.Id,
 		LoginProvisioner: login.GetID(), TargetProvisioner: orders.GetID(), UpdateACMEReplacement: true, ReadStatus: true,
 	}
+	auditor := reader
+	auditor.AdminID = fourth.Id
 	grant.RotateJWK = true
-	management, err := r.EnableAdministration([]authority.IssuerAdminGrant{grant, reader, registrar})
+	management, err := r.EnableAdministration([]authority.IssuerAdminGrant{grant, reader, registrar, auditor})
 	require.NoError(t, err)
 	instance, err := New(cfg, WithQuiet(true), WithIssuerService(f.service))
 	require.NoError(t, err)
@@ -186,6 +190,8 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	actor.call(t, "GET", current, nil, 403)
 	var before authority.RevisionView
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", current+"?generation="+e.spec.Path.Generation.String(), nil, 200), &before))
+	require.Len(t, before.ACME, 1)
+	require.Equal(t, "exact", before.ACME[0].ReplacementIdentifierPolicy)
 	require.Len(t, before.Issuers, 1)
 	require.Equal(t, [][]byte{e.parent.Raw, e.cert.Raw}, before.Issuers[0].DER)
 	other.call(t, "GET", current+"?generation="+uuid.NewString(), nil, 404)
@@ -207,7 +213,11 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	require.Error(t, other.credentials.UpdateProvisioner("witness", next))
 	bad := proto.Clone(next).(*linkedca.Provisioner)
 	bad.Details.GetJWK().SignaturePolicy = nil
-	require.Error(t, actor.credentials.UpdateProvisioner("witness", bad))
+	var diagnostic *AdminClientError
+	require.ErrorAs(t, actor.credentials.UpdateProvisioner("witness", bad), &diagnostic)
+	require.Equal(t, "conflict", diagnostic.Type)
+	require.NotNil(t, diagnostic.Conflict)
+	require.Equal(t, "issuer_revision_required", diagnostic.Conflict.Reason)
 	require.NoError(t, actor.credentials.UpdateProvisioner("witness", next))
 	got, err := other.credentials.GetProvisioner(WithProvisionerName("witness"))
 	require.NoError(t, err)
@@ -232,12 +242,21 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	require.Error(t, acmeAdmin.UpdateProvisioner("orders", stale))
 	var unchangedView authority.RevisionView
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", current+"?generation="+e.spec.Path.Generation.String(), nil, 200), &unchangedView))
+	require.Len(t, unchangedView.ACME, 1)
+	require.Equal(t, "overlap", unchangedView.ACME[0].ReplacementIdentifierPolicy)
+	require.Equal(t, read.Details.GetACME().KemRevision, unchangedView.ACME[0].Revision)
+	before.ACME = unchangedView.ACME
 	require.Equal(t, before, unchangedView)
 	issued, err := s.Issuance(leaf.id)
 	require.NoError(t, err)
 	require.Equal(t, leaf.cert.SerialNumber.String(), issued.Request.Serial)
 	nextLeaf := native.issue(t, "new.example", false, uuid.Nil, http.StatusCreated)
 	require.Equal(t, e.cert.Raw, nextLeaf.issuer.Raw)
+	auditorClient := other
+	auditorClient.credentials = issuerClient(t, cfg, "auditor")
+	continuation := exerciseIssuerPages(t, native, actor, other, auditorClient)
+	policy.Certificates[0].GraceSeconds = 60
+	policy.Certificates[0].MaxGraceSeconds = 60
 	policy.Certificates[0].Provisioner.Issue = decision.Deny
 	head, err := s.CurrentRevision()
 	require.NoError(t, err)
@@ -260,7 +279,12 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	actor.call(t, "POST", validate, `{"epoch":1,"epoch":1}`, 400)
 	actor.call(t, "POST", validate, `{"key":"local"}`, 400)
 	actor.call(t, "POST", validate, string(bytes.Repeat([]byte("a"), 4097)), 413)
-	actor.call(t, "POST", validate, in, 200)
+	var preview authority.RevisionView
+	require.NoError(t, json.Unmarshal(actor.call(t, "POST", validate, in, 200), &preview))
+	require.Equal(t, unchangedView.ACME, preview.ACME)
+	require.Len(t, preview.Renewal, 1)
+	require.Equal(t, int64(0), *preview.Renewal[0].Previous)
+	require.Equal(t, int64(60), *preview.Renewal[0].Proposed)
 	unchanged, err := s.CurrentRevision()
 	require.NoError(t, err)
 	require.Equal(t, head, unchanged)
@@ -270,6 +294,9 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	var after authority.RevisionView
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", current, nil, 200), &after))
 	require.Equal(t, before.Revision+1, after.Revision)
+	require.Equal(t, int64(60), *after.Renewal[0].Previous)
+	require.Equal(t, int64(60), *after.Renewal[0].Proposed)
+	other.call(t, "GET", continuation, nil, 404)
 	require.Equal(t, decision.Deny, after.Policies[0].Provisioner.Issue)
 	native.issue(t, "denied.example", false, uuid.Nil, http.StatusForbidden)
 	var state authority.IssuanceView
@@ -295,6 +322,8 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	actor.call(t, "POST", declare, incident, 404)
 	incident["keySHA256"] = state.Key
 	actor.call(t, "POST", declare, incident, 200)
+	actor.call(t, "POST", declare, incident, 200)
+	incident["keyVersion"] = state.KeyVersion + 1
 	actor.call(t, "POST", declare, incident, 409)
 	impact := "/key-impacts/" + id.String() + "?issuanceId=" + leaf.id.String()
 	actor.call(t, "GET", impact, nil, 403)
@@ -306,4 +335,50 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", path, nil, 200), &state))
 	require.True(t, state.Blocked)
 	require.False(t, state.Revoked)
+}
+
+func exerciseIssuerPages(t *testing.T, native transitionClient, actor, reader, other issuerAPIClient) string {
+	t.Helper()
+	key := transitionKey(t, false)
+	var first uuid.UUID
+	want := map[uuid.UUID]bool{}
+	for i := 0; i < 33; i++ {
+		leaf := native.issueWithKey(t, "pages.example", key, uuid.Nil, http.StatusCreated)
+		if i == 0 {
+			first = leaf.id
+		}
+		want[leaf.id] = true
+	}
+	var state authority.IssuanceView
+	require.NoError(t, json.Unmarshal(reader.call(t, "GET", "/issuances/"+first.String()+"/status", nil, 200), &state))
+	id := uuid.New()
+	actor.call(t, "POST", "/key-compromises", map[string]any{
+		"authority": state.Authority, "epoch": state.Epoch, "revision": state.Revision,
+		"id": id, "keyVersion": state.KeyVersion, "issuanceId": first, "keySHA256": state.Key,
+	}, 200)
+	base := "/key-impacts/" + id.String() + "?issuanceId=" + first.String()
+	read := func(c issuerAPIClient, path string) authority.ImpactPage {
+		t.Helper()
+		var p authority.ImpactPage
+		require.NoError(t, json.Unmarshal(c.call(t, "GET", path, nil, 200), &p))
+		return p
+	}
+	one := read(reader, base)
+	require.Len(t, one.Items, 32)
+	require.NotEmpty(t, one.Cursor)
+	token := base + "&cursor=" + one.Cursor
+	other.call(t, "GET", token, nil, 404)
+	alternate := read(other, base)
+	require.NotEqual(t, one.Cursor, alternate.Cursor)
+	two := read(reader, token)
+	require.Empty(t, two.Cursor)
+	for _, item := range append(one.Items, two.Items...) {
+		require.True(t, want[item.Issuance])
+		delete(want, item.Issuance)
+	}
+	require.Empty(t, want)
+	reader.call(t, "GET", token, nil, 404)
+	pending := read(reader, base)
+	require.NotEmpty(t, pending.Cursor)
+	return base + "&cursor=" + pending.Cursor
 }

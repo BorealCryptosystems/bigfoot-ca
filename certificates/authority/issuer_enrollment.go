@@ -31,6 +31,8 @@ func (a *Authority) authorizeEnrollmentChange(ctx context.Context, next *linkedc
 	if admin.ProfileRevision(old) != admin.ProfileRevision(next) {
 		return admin.NewError(admin.ErrorConflictType, "provisioner revision changed")
 	}
+	unsupported := admin.NewError(admin.ErrorConflictType, "issuer_revision_required")
+	unsupported.Conflict = &admin.PolicyDiagnostic{Operation: "update", Field: "provisioner", Reason: "issuer_revision_required"}
 	allowed := proto.Clone(old).(*linkedca.Provisioner)
 	switch next.Type {
 	case linkedca.Provisioner_JWK:
@@ -52,15 +54,18 @@ func (a *Authority) authorizeEnrollmentChange(ctx context.Context, next *linkedc
 		before.EncryptedPrivateKey = nil
 	case linkedca.Provisioner_ACME:
 		before, after := allowed.GetDetails().GetACME(), next.GetDetails().GetACME()
-		if !g.UpdateACMEReplacement || before == nil || after == nil || before.ReplacementIdentifierPolicy == after.ReplacementIdentifierPolicy {
+		if !g.UpdateACMEReplacement || before == nil || after == nil {
 			return denied
+		}
+		if before.ReplacementIdentifierPolicy == after.ReplacementIdentifierPolicy {
+			return unsupported
 		}
 		before.ReplacementIdentifierPolicy = after.ReplacementIdentifierPolicy
 	default:
 		return denied
 	}
 	if !proto.Equal(allowed, next) {
-		return denied
+		return unsupported
 	}
 	return nil
 }
