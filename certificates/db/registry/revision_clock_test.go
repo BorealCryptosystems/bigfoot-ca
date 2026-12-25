@@ -108,3 +108,97 @@ func TestRevisionClockDuringCommit(t *testing.T) {
 		}
 	}
 }
+
+// Set the first reading inside the validity window, and change only the
+// transaction's reading. No wall-clock sleeps or external time services.
+func transactionClock(t *testing.T, s *Store, second time.Time, check func() error, want error) {
+	t.Helper()
+	reads := 0
+	s.now = func() time.Time {
+		reads++
+		if reads == 1 {
+			return clock()
+		}
+		return second
+	}
+	defer func() { s.now = clock }()
+	if err := check(); err != want || reads != 2 {
+		t.Fatalf("transaction time check: got %v after %d readings, want %v after two", err, reads, want)
+	}
+}
+
+func TestRevisionParentDeadline(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		parent := ca(t, "Offline", newKey(t), nil, 1)
+		sub := ca(t, "Sub", f.key, &parent, 2)
+		pin := sha256.Sum256(parent.cert.Raw)
+		must(t, s.PinAnchor(parent.cert.Raw, pin, clock()))
+		path, err := s.RegisterPath(uuid.New(), f.c.Site.KeyPlan, pin, [][]byte{sub.cert.Raw}, clock())
+		must(t, err)
+		must(t, s.RecordParent(path, parentCRL(t, parent, 1, clock()), clock(), 10))
+		p := revisionInput(f, path)
+		p.Spec.Issuers[0].MaxAgeSeconds = 10
+		ref, err := p.Digest()
+		must(t, err)
+		check := func() error {
+			_, err := s.PrepareRevision(p, clock())
+			return err
+		}
+		limit := clock().Add(10 * time.Second)
+		transactionClock(t, s, limit, check, ErrConflict)
+		if _, err = s.LoadProposal(ref); err != ErrMissing {
+			t.Fatal("wrote stale proposal", err)
+		}
+		transactionClock(t, s, limit.Add(-time.Nanosecond), check, nil)
+		verifyInitial(t, s)
+	})
+}
+
+func TestRevisionContinuityDeadline(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		req, proof := continuityFixture(t, s, f, false)
+		req.MaxAgeSeconds = 10
+		path, scope, err := s.ContinuityTarget(req)
+		must(t, err)
+		prepare := func() error {
+			_, err := s.PrepareContinuity(req, proof, clock())
+			return err
+		}
+		limit := clock().Add(10 * time.Second)
+		backwards := clock().Add(-time.Nanosecond)
+		for _, at := range []time.Time{limit, backwards} {
+			transactionClock(t, s, at, prepare, ErrConflict)
+			if _, err = s.LoadPath(path); err != ErrMissing {
+				t.Fatal("staged without current proof", err)
+			}
+		}
+		transactionClock(t, s, limit.Add(-time.Nanosecond), prepare, nil)
+		recheck := func() error {
+			return s.RecheckContinuity(path, req.Source.Generation, scope, proof.Candidate, clock())
+		}
+		transactionClock(t, s, backwards, recheck, ErrConflict)
+		transactionClock(t, s, limit, recheck, ErrConflict)
+		transactionClock(t, s, limit.Add(-time.Nanosecond), recheck, nil)
+		verifyInitial(t, s)
+	})
+}
+
+func TestRevisionInclusiveNotAfter(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		root := revisionRoot(t, s, f)
+		p := revisionInput(f, root.path)
+		check := func() error {
+			_, err := s.PrepareRevision(p, clock())
+			return err
+		}
+		transactionClock(t, s, root.cert.NotAfter.Add(time.Nanosecond), check, ErrConflict)
+		transactionClock(t, s, root.cert.NotAfter, check, nil)
+		verifyInitial(t, s)
+	})
+}
