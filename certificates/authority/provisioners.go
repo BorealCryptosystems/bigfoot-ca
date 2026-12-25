@@ -296,11 +296,13 @@ func (a *Authority) StoreProvisioner(ctx context.Context, prov *linkedca.Provisi
 // UpdateProvisioner validates the replacement under the writer lock and
 // publishes it to readers only after the store confirms persistence.
 func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisioner) error {
-	if a.issuerRuntime != nil {
-		return ErrRevisionRequired
-	}
 	a.adminMutex.Lock()
 	defer a.adminMutex.Unlock()
+	if a.issuerRuntime != nil {
+		if err := a.authorizeEnrollmentChange(ctx, nu); err != nil {
+			return err
+		}
+	}
 
 	if store, ok := a.adminDB.(interface {
 		ValidateScopedPolicyUpdate(context.Context, *linkedca.Provisioner) error
@@ -313,7 +315,19 @@ func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisio
 	if err := a.checkProfileStore(ctx, nu); err != nil {
 		return err
 	}
-	if store, ok := a.adminDB.(profileStore); ok {
+	if a.issuerRuntime != nil {
+		store, ok := a.adminDB.(interface {
+			PrepareEnrollmentUpdate(context.Context, *linkedca.Provisioner) (context.Context, error)
+		})
+		if !ok {
+			return ErrRevisionRequired
+		}
+		var prepareErr error
+		ctx, prepareErr = store.PrepareEnrollmentUpdate(ctx, nu)
+		if prepareErr != nil {
+			return prepareErr
+		}
+	} else if store, ok := a.adminDB.(profileStore); ok {
 		var prepareErr error
 		ctx, prepareErr = store.PrepareProfileUpdate(ctx, nu)
 		if prepareErr != nil {
@@ -350,6 +364,11 @@ func (a *Authority) UpdateProvisioner(ctx context.Context, nu *linkedca.Provisio
 	}
 	if other, ok := a.provisioners.LoadByTokenID(certProv.GetIDForToken()); ok && other.GetID() != id {
 		return admin.NewError(admin.ErrorBadRequestType, "provisioner with token ID %s already exists", certProv.GetIDForToken())
+	}
+	if a.issuerRuntime != nil && nu.Type == linkedca.Provisioner_JWK {
+		if err := a.reserveJWKChange(ctx, certProv); err != nil {
+			return err
+		}
 	}
 	if err := a.adminDB.UpdateProvisioner(ctx, nu); err != nil {
 		// A write error can also mean an uncertain commit. Keep the last
@@ -990,24 +1009,25 @@ func ProvisionerToCertificates(p *linkedca.Provisioner) (provisioner.Interface, 
 			return nil, errors.New("invalid ACME provisioner details")
 		}
 		return &provisioner.ACME{
-			KEMEnrollment:      enrollmentToCertificates(cfg.KemEnrollment),
-			KEMPolicy:          kemToCertificates(cfg.KemPolicy),
-			KEMRevision:        cfg.KemRevision,
-			SignaturePolicy:    signatureToCertificates(cfg.SignaturePolicy),
-			PublicDNSOnly:      cfg.PublicDnsOnly,
-			ID:                 p.Id,
-			Type:               p.Type.String(),
-			Name:               p.Name,
-			ForceCN:            cfg.ForceCn,
-			TermsOfService:     cfg.TermsOfService,
-			Website:            cfg.Website,
-			CaaIdentities:      cfg.CaaIdentities,
-			RequireEAB:         cfg.RequireEab,
-			Challenges:         challengesToCertificates(cfg.Challenges),
-			AttestationFormats: attestationFormatsToCertificates(cfg.AttestationFormats),
-			AttestationRoots:   provisionerPEMToCertificates(cfg.AttestationRoots),
-			Claims:             claims,
-			Options:            options,
+			KEMEnrollment:               enrollmentToCertificates(cfg.KemEnrollment),
+			KEMPolicy:                   kemToCertificates(cfg.KemPolicy),
+			KEMRevision:                 cfg.KemRevision,
+			SignaturePolicy:             signatureToCertificates(cfg.SignaturePolicy),
+			PublicDNSOnly:               cfg.PublicDnsOnly,
+			ReplacementIdentifierPolicy: cfg.ReplacementIdentifierPolicy,
+			ID:                          p.Id,
+			Type:                        p.Type.String(),
+			Name:                        p.Name,
+			ForceCN:                     cfg.ForceCn,
+			TermsOfService:              cfg.TermsOfService,
+			Website:                     cfg.Website,
+			CaaIdentities:               cfg.CaaIdentities,
+			RequireEAB:                  cfg.RequireEab,
+			Challenges:                  challengesToCertificates(cfg.Challenges),
+			AttestationFormats:          attestationFormatsToCertificates(cfg.AttestationFormats),
+			AttestationRoots:            provisionerPEMToCertificates(cfg.AttestationRoots),
+			Claims:                      claims,
+			Options:                     options,
 		}, nil
 	case *linkedca.ProvisionerDetails_OIDC:
 		if d.OIDC == nil || p.Type != linkedca.Provisioner_OIDC {
@@ -1317,19 +1337,20 @@ func ProvisionerToLinkedca(p provisioner.Interface) (*linkedca.Provisioner, erro
 			Details: &linkedca.ProvisionerDetails{
 				Data: &linkedca.ProvisionerDetails_ACME{
 					ACME: &linkedca.ACMEProvisioner{
-						KemEnrollment:      enrollmentToLinkedca(p.KEMEnrollment),
-						KemPolicy:          kemToLinkedca(p.KEMPolicy),
-						KemRevision:        p.KEMRevision,
-						SignaturePolicy:    signatureToLinkedca(p.SignaturePolicy),
-						PublicDnsOnly:      p.PublicDNSOnly,
-						ForceCn:            p.ForceCN,
-						TermsOfService:     p.TermsOfService,
-						Website:            p.Website,
-						CaaIdentities:      p.CaaIdentities,
-						RequireEab:         p.RequireEAB,
-						Challenges:         challengesToLinkedca(p.Challenges),
-						AttestationFormats: attestationFormatsToLinkedca(p.AttestationFormats),
-						AttestationRoots:   provisionerPEMToLinkedca(p.AttestationRoots),
+						KemEnrollment:               enrollmentToLinkedca(p.KEMEnrollment),
+						KemPolicy:                   kemToLinkedca(p.KEMPolicy),
+						KemRevision:                 p.KEMRevision,
+						SignaturePolicy:             signatureToLinkedca(p.SignaturePolicy),
+						PublicDnsOnly:               p.PublicDNSOnly,
+						ReplacementIdentifierPolicy: p.ReplacementIdentifierPolicy,
+						ForceCn:                     p.ForceCN,
+						TermsOfService:              p.TermsOfService,
+						Website:                     p.Website,
+						CaaIdentities:               p.CaaIdentities,
+						RequireEab:                  p.RequireEAB,
+						Challenges:                  challengesToLinkedca(p.Challenges),
+						AttestationFormats:          attestationFormatsToLinkedca(p.AttestationFormats),
+						AttestationRoots:            provisionerPEMToLinkedca(p.AttestationRoots),
 					},
 				},
 			},

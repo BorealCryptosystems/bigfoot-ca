@@ -185,6 +185,7 @@ message ACMEProvisioner {
 	bool public_dns_only = 13;
 	SignaturePolicy signature_policy = 14;
 	bool disable_signature_policy = 15;
+	string replacement_identifier_policy = 16;
 }
 
 message X5CProvisioner {

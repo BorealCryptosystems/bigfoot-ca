@@ -67,6 +67,7 @@ type RevisionStatus struct {
 type BindDistribution func(*ScopedLists, []string) (ReadList, error)
 
 type issuerSnapshot struct {
+	publicRows   []decision.Policy
 	deadline     time.Time
 	reported     atomic.Uint32
 	revision     registry.Revision
@@ -76,13 +77,14 @@ type issuerSnapshot struct {
 }
 
 type runtimeOwner struct {
-	write    sync.Mutex
-	current  atomic.Pointer[issuerSnapshot]
-	closed   bool
-	store    *registry.Store
-	guard    *registry.Guard
-	bind     BindDistribution
-	lifetime time.Duration
+	administration atomic.Pointer[IssuerAdministration]
+	write          sync.Mutex
+	current        atomic.Pointer[issuerSnapshot]
+	closed         bool
+	store          *registry.Store
+	guard          *registry.Guard
+	bind           BindDistribution
+	lifetime       time.Duration
 }
 
 // IssuerRuntime shares one owner across copies. Its writer lock serializes
@@ -193,7 +195,10 @@ func (o *runtimeOwner) prepare(ctx context.Context, permit RevisionPermit, c Iss
 	if err != nil {
 		return nil, err
 	}
-	snap := &issuerSnapshot{lists: lists, certificates: make(map[decision.Scope]decision.Policy)}
+	snap := &issuerSnapshot{
+		lists: lists, certificates: make(map[decision.Scope]decision.Policy),
+		publicRows: visiblePolicies(c.Policies),
+	}
 	addReview := func(row decision.Policy) {
 		if e := row.Exception; e != nil {
 			if !e.EndsAt.IsZero() && (snap.deadline.IsZero() || e.EndsAt.Before(snap.deadline)) {
@@ -317,15 +322,22 @@ func (r *IssuerRuntime) Close() error {
 	}
 	o := r.owner
 	o.write.Lock()
-	defer o.write.Unlock()
 	if o.closed {
+		o.write.Unlock()
 		return nil
 	}
 	o.closed = true
-	if old := o.current.Swap(nil); old != nil {
-		return old.lists.signers.Close()
+	old := o.current.Swap(nil)
+	management := o.administration.Load()
+	o.write.Unlock()
+	var err error
+	if management != nil {
+		err = management.Withdraw()
 	}
-	return nil
+	if old != nil {
+		err = errors.Join(err, old.lists.signers.Close())
+	}
+	return err
 }
 
 // Repair verifies the committed catalog at cold start and refreshes only

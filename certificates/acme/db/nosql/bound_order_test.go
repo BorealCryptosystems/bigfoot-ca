@@ -154,3 +154,40 @@ func TestBoundOrderCoreIntegrity(t *testing.T) {
 	decoded.CoreHash = sha256.Sum256(altered)
 	require.False(t, validOrderV3State(record, decoded))
 }
+
+func TestBoundOrderAccountRotation(t *testing.T) {
+	for _, replacement := range []bool{false, true} {
+		store := newEABAccountTestDB(t)
+		ctx := t.Context()
+		owner := newBoundAccountTestAccount(t, "provisioner")
+		foreign := newBoundAccountTestAccount(t, "provisioner")
+		next := newBoundAccountTestAccount(t, "provisioner")
+		require.NoError(t, store.CreateAccount(ctx, owner))
+		require.NoError(t, store.CreateAccount(ctx, foreign))
+		assignment := orderAssignment()
+		order, authzs := newReplacementTestOrder(owner)
+		order.Assignment = &assignment
+		if replacement {
+			require.NoError(t, store.CreateOrderReplacing(ctx, order, authzs, order.Replaces))
+		} else {
+			order.Replaces = ""
+			require.NoError(t, store.CreateBoundOrder(ctx, order, authzs))
+		}
+		before, err := store.GetOrder(ctx, order.ID)
+		require.NoError(t, err)
+		require.Error(t, store.UpdateAccountKey(ctx, owner.ID, foreign.Key, next.Key))
+		require.NoError(t, store.UpdateAccountKey(ctx, owner.ID, owner.Key, next.Key))
+		require.Error(t, store.UpdateAccountKey(ctx, owner.ID, owner.Key, foreign.Key))
+		keyID, err := acme.KeyToID(next.Key)
+		require.NoError(t, err)
+		account, err := store.GetAccountByKeyID(ctx, keyID)
+		require.NoError(t, err)
+		after, err := store.GetOrder(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, owner.ID, account.ID)
+		require.Equal(t, owner.ID, after.AccountID)
+		require.Equal(t, before, after)
+		require.Empty(t, after.CertificateID)
+		require.Equal(t, &assignment, after.Assignment)
+	}
+}

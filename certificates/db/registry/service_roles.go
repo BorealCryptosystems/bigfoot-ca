@@ -15,6 +15,17 @@ import (
 // Repeating an identical reservation is safe. No private material, names
 // or certificate bytes are persisted. Failure never authorizes a signature.
 func (g *Guard) ReserveServiceRoles(ctx context.Context, s *Store, expected Revision, leaf identity.PublicKey, signer *identity.PublicKey, enrollment []identity.PublicKey) error {
+	return g.reserveRoles(ctx, s, expected, &leaf, signer, enrollment)
+}
+
+// ReserveEnrollmentKey permanently separates a new enrollment credential
+// from every signing role. A failed subsequent admin write may leave a
+// conservative reservation. It does not change an active credential.
+func (g *Guard) ReserveEnrollmentKey(ctx context.Context, s *Store, expected Revision, key identity.PublicKey) error {
+	return g.reserveRoles(ctx, s, expected, nil, nil, []identity.PublicKey{key})
+}
+
+func (g *Guard) reserveRoles(ctx context.Context, s *Store, expected Revision, leaf, signer *identity.PublicKey, enrollment []identity.PublicKey) error {
 	if ctx == nil || !g.registered(s) || s.importing || s.recovering() || !present(expected.Candidate) || len(enrollment) > MaxPlanBindings {
 		return ErrInvalid
 	}
@@ -45,8 +56,10 @@ func (g *Guard) ReserveServiceRoles(ctx context.Context, s *Store, expected Revi
 		}
 		return nil
 	}
-	if err := add("listener", leaf); err != nil {
-		return err
+	if leaf != nil {
+		if err := add("listener", *leaf); err != nil {
+			return err
+		}
 	}
 	if signer != nil {
 		if err := add("listener-signer", *signer); err != nil {
@@ -68,7 +81,7 @@ func (g *Guard) ReserveServiceRoles(ctx context.Context, s *Store, expected Revi
 			continue
 		}
 		if err := peer.run(false, func(tx transaction) error {
-			return peer.checkServiceRoles(tx, parts, roles, false)
+			return peer.checkServiceRoles(tx, parts, roles, false, false)
 		}); err != nil {
 			return err
 		}
@@ -84,11 +97,11 @@ func (g *Guard) ReserveServiceRoles(ctx context.Context, s *Store, expected Revi
 		if head != expected {
 			return ErrConflict
 		}
-		return s.checkServiceRoles(tx, parts, roles, true)
+		return s.checkServiceRoles(tx, parts, roles, true, leaf == nil)
 	})
 }
 
-func (s *Store) checkServiceRoles(tx transaction, parts []identity.PublicKey, roles map[Digest]Digest, local bool) error {
+func (s *Store) checkServiceRoles(tx transaction, parts []identity.PublicKey, roles map[Digest]Digest, local, fresh bool) error {
 	for _, part := range parts {
 		v, err := s.guard(tx, part)
 		if err != nil {
@@ -113,7 +126,7 @@ func (s *Store) checkServiceRoles(tx transaction, parts []identity.PublicKey, ro
 			}
 		} else if err != nil {
 			return err
-		} else if current != roles[id] {
+		} else if fresh || current != roles[id] {
 			return ErrConflict
 		}
 		recorded, err := read[Digest](tx, entry)

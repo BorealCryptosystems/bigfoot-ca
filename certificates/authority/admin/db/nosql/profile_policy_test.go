@@ -114,3 +114,69 @@ func TestProfileRevisionReservation(t *testing.T) {
 		t.Fatal("deleted policy accepted")
 	}
 }
+
+func TestReplacementAdministration(t *testing.T) {
+	raw, err := nosql.New("bbolt", filepath.Join(t.TempDir(), "admin.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := raw.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	a, err := New(raw, "authority")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(raw, "authority")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := linkedca.NewContextWithAdmin(t.Context(), &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN})
+	p := &linkedca.Provisioner{
+		Type: linkedca.Provisioner_ACME, Name: "issuer",
+		Details: &linkedca.ProvisionerDetails{Data: &linkedca.ProvisionerDetails_ACME{ACME: &linkedca.ACMEProvisioner{ReplacementIdentifierPolicy: "overlap"}}},
+	}
+	if err = a.CreateProvisioner(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	read := func(want string) *linkedca.Provisioner {
+		t.Helper()
+		q, err := b.GetProvisioner(ctx, p.Id)
+		if err != nil || q.GetDetails().GetACME().GetReplacementIdentifierPolicy() != want || admin.ProfileRevision(q) == "" {
+			t.Fatalf("policy read: %v", err)
+		}
+		return q
+	}
+	first := read("overlap")
+	second := read("overlap")
+	for _, v := range []string{"", "Overlap", "other"} {
+		q := read("overlap")
+		q.GetDetails().GetACME().ReplacementIdentifierPolicy = v
+		if _, err = a.PrepareProfileUpdate(ctx, q); err == nil {
+			t.Fatal("ignored or invalid policy accepted")
+		}
+	}
+	first.GetDetails().GetACME().ReplacementIdentifierPolicy = "exact"
+	if _, err = a.PrepareProfileUpdate(t.Context(), first); err == nil {
+		t.Fatal("missing principal accepted")
+	}
+	x, err := a.PrepareProfileUpdate(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := b.PrepareProfileUpdate(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.UpdateProvisioner(x, first); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.UpdateProvisioner(y, second); err == nil {
+		t.Fatal("stale revision accepted")
+	}
+	if admin.ProfileRevision(read("exact")) != admin.ProfileRevision(first) {
+		t.Fatal("revision lost")
+	}
+}

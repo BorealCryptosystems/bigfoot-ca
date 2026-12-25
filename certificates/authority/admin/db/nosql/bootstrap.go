@@ -10,6 +10,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/smallstep/linkedca"
 	"github.com/smallstep/nosql/database"
+	"google.golang.org/protobuf/proto"
 )
 
 // AddInitialAdministration prepares the first standalone provisioners and
@@ -27,6 +28,13 @@ func AddInitialAdministration(tx *database.Tx, provisions []*linkedca.Provisione
 			return errors.New("invalid or duplicate initial provisioner")
 		}
 		names[prov.Name] = true
+		// The caller publishes only to an empty, exclusively owned local store.
+		// Generate the same revision receipt as an ordinary create without
+		// mutating the caller's configuration if the transaction aborts.
+		prov = proto.Clone(prov).(*linkedca.Provisioner)
+		if err := initializeProfileRevision(prov, true); err != nil {
+			return err
+		}
 		id, err := randID()
 		if err != nil {
 			return err

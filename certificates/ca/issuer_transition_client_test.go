@@ -127,7 +127,7 @@ func (c transitionClient) issueWithKey(t *testing.T, name string, key crypto.Sig
 		body["issuerGeneration"] = selected.String()
 	}
 	data := c.post(t, "sign", name, claims, body, want)
-	if want == http.StatusForbidden {
+	if want == http.StatusForbidden || want == http.StatusUnauthorized {
 		require.NotContains(t, string(data), "BEGIN CERTIFICATE")
 		return observedLeaf{}
 	}

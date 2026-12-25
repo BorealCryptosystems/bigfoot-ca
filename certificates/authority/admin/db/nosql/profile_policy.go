@@ -43,12 +43,25 @@ type profileWrite struct {
 	after  *linkedca.Provisioner
 }
 
+func validReplacementPolicy(ac *linkedca.ACMEProvisioner) bool {
+	switch ac.GetReplacementIdentifierPolicy() {
+	case "", "exact", "overlap":
+		return true
+	default:
+		return false
+	}
+}
+
 func (db *DB) createProfileRevision(p *linkedca.Provisioner) error {
+	return initializeProfileRevision(p, db.SupportsScopedPolicies())
+}
+
+func initializeProfileRevision(p *linkedca.Provisioner, supported bool) error {
 	if !admin.HasProfileControls(p) {
 		return nil
 	}
 	ac := p.GetDetails().GetACME()
-	if !db.SupportsScopedPolicies() || admin.ProfileRevision(p) != "" ||
+	if !supported || !validReplacementPolicy(ac) || admin.ProfileRevision(p) != "" ||
 		ac.GetDisableKem() || admin.DisablesSignaturePolicy(p) ||
 		!admin.SupportsSignaturePolicy(p) ||
 		(ac.GetKemPolicy() == nil) != (ac.GetKemEnrollment() == nil) {
@@ -61,11 +74,21 @@ func (db *DB) createProfileRevision(p *linkedca.Provisioner) error {
 // context binds the expected row and the exact validated revision to the later
 // compare-and-swap, including scoped name-policy and webhook writes.
 func (db *DB) PrepareProfileUpdate(ctx context.Context, next *linkedca.Provisioner) (context.Context, error) {
+	return db.prepareProfileUpdate(ctx, next, false)
+}
+
+// PrepareEnrollmentUpdate also assigns a first revision to a managed JWK
+// that originally inherited all profile controls.
+func (db *DB) PrepareEnrollmentUpdate(ctx context.Context, next *linkedca.Provisioner) (context.Context, error) {
+	return db.prepareProfileUpdate(ctx, next, true)
+}
+
+func (db *DB) prepareProfileUpdate(ctx context.Context, next *linkedca.Provisioner, managed bool) (context.Context, error) {
 	current, err := db.GetProvisioner(ctx, next.GetId())
 	if err != nil {
 		return ctx, err
 	}
-	if !admin.HasProfileControls(current) && !admin.HasProfileControls(next) {
+	if !managed && !admin.HasProfileControls(current) && !admin.HasProfileControls(next) {
 		return ctx, nil
 	}
 	if !db.SupportsScopedPolicies() {
@@ -94,6 +117,7 @@ func (db *DB) PrepareProfileUpdate(ctx context.Context, next *linkedca.Provision
 	}
 	if next.Type == linkedca.Provisioner_ACME {
 		if ac == nil || oldAC == nil || oldAC.PublicDnsOnly && !ac.PublicDnsOnly ||
+			!validReplacementPolicy(ac) || oldAC.ReplacementIdentifierPolicy != "" && ac.ReplacementIdentifierPolicy == "" ||
 			(ac.KemPolicy == nil) != (ac.KemEnrollment == nil) ||
 			ac.DisableKem != (oldAC.KemPolicy != nil && ac.KemPolicy == nil) {
 			return ctx, admin.NewError(admin.ErrorConflictType, "ACME profile controls cannot be silently removed")

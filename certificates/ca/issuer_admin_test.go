@@ -1,0 +1,309 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ca
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/google/uuid"
+	"github.com/smallstep/linkedca"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+)
+
+func issuerClient(t *testing.T, cfg *config.Config, subject string) *AdminClient {
+	t.Helper()
+	parent, err := pemutil.ReadCertificate(cfg.IntermediateCert)
+	require.NoError(t, err)
+	issuer, err := pemutil.Read(cfg.IntermediateKey, pemutil.WithPassword([]byte(cfg.Password)))
+	require.NoError(t, err)
+	extension, err := (&provisioner.Extension{Type: provisioner.TypeJWK, Name: "witness"}).ToExtension()
+	require.NoError(t, err)
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	require.NoError(t, err)
+	now := time.Now()
+	tpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: subject},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		ExtraExtensions: []pkix.Extension{extension},
+	}
+	raw, err := x509.CreateCertificate(rand.Reader, tpl, parent, k.Public(), issuer)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(raw)
+	require.NoError(t, err)
+	client, err := NewAdminClient("https://"+cfg.Address, WithRootFile(cfg.Root[0]), WithAdminX5C([]*x509.Certificate{leaf, parent}, k, ""))
+	require.NoError(t, err)
+	return client
+}
+
+type issuerAPIClient struct {
+	http        *http.Client
+	credentials *AdminClient
+	base        string
+}
+
+func (c issuerAPIClient) call(t *testing.T, method, path string, body any, want int) []byte {
+	t.Helper()
+	var buf []byte
+	var err error
+	if body != nil {
+		if value, ok := body.(string); ok {
+			buf = []byte(value)
+		} else {
+			buf, err = json.Marshal(body)
+			require.NoError(t, err)
+		}
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, c.base+"/admin"+path, bytes.NewReader(buf))
+	require.NoError(t, err)
+	if c.credentials != nil {
+		token, err := c.credentials.generateAdminToken(req.URL)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.http.Do(req)
+	require.NoError(t, err)
+	data, err := io.ReadAll(io.LimitReader(res.Body, registry.MaxRevisionBytes))
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	require.Equal(t, want, res.StatusCode, method+" "+path)
+	for _, hidden := range []string{"KeyRef", "PRIVATE KEY", "password", "Authorization", "OwnerRef", "encryptedKey"} {
+		require.NotContains(t, string(data), hidden)
+	}
+	return data
+}
+
+func TestIssuerAdminHTTP(t *testing.T) {
+	cfg := budgetAuthorityConfig(t)
+	listener, public := budgetListener(t), budgetListener(t)
+	cfg.Address = listener.Addr().String()
+	cfg.InsecureAddress = public.Addr().String()
+	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}}
+	cfg.AuthorityConfig.EnableAdmin = true
+	cfg.AuthorityConfig.Provisioners = nil
+	signer := transitionSigner(t, cfg)
+	initial := append(cfg.AuthorityConfig.Provisioners, &provisioner.ACME{Name: "orders", Type: "ACME", ReplacementIdentifierPolicy: "exact"})
+	cfg.AuthorityConfig.Provisioners = nil
+	require.NoError(t, InitializeLocalAdministration(cfg, initial, "operator"))
+	bootstrap, err := New(cfg, WithQuiet(true))
+	require.NoError(t, err)
+	login, err := bootstrap.auth.LoadProvisionerByName("witness")
+	require.NoError(t, err)
+	first, ok := bootstrap.auth.LoadAdminBySubProv("operator", login.GetName())
+	require.True(t, ok)
+	second := &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN, ProvisionerId: login.GetID(), Subject: "observer"}
+	require.NoError(t, bootstrap.auth.StoreAdmin(t.Context(), second, login))
+	third := &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN, ProvisionerId: login.GetID(), Subject: "registrar"}
+	require.NoError(t, bootstrap.auth.StoreAdmin(t.Context(), third, login))
+	orders, err := bootstrap.auth.LoadProvisionerByName("orders")
+	require.NoError(t, err)
+	require.NoError(t, bootstrap.Stop())
+	e := makeTransitionIssuer(t, "admin", cfg.InsecureAddress, false)
+	f := transitionSite(t, e)
+	f.openTransition(t, cfg, nil)
+	e.register(t, f.store)
+	spec := registry.RevisionSpec{
+		Issuers:  []registry.IssuerSpec{e.spec},
+		Bindings: []registry.IssuerBinding{{Protocol: registry.Native, Provisioner: login.GetID(), Fixed: e.spec.Path.Generation}},
+	}
+	policy := listenerRules(spec.Issuers)
+	mask, ok := decision.ExtendedUsages([]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
+	require.True(t, ok)
+	policy.Certificates = []decision.Policy{{
+		Scope: decision.Scope{
+			Generation: e.spec.Path.Generation, Signer: e.spec.Profile, Protocol: decision.Native, Provisioner: login.GetID(), Population: "all",
+			Subject: decision.Profile{Algorithm: e.spec.Profile, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
+		},
+		Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted,
+	}}
+	f.changeListener(t, spec, policy, []issuers.Source{e.source}, e.spec.CRLScope)
+	s := f.store
+	r := f.service.Runtime()
+	grant := authority.IssuerAdminGrant{
+		Authority: s.AuthorityID(), AdminAuthority: first.AuthorityId, AdminID: first.Id,
+		LoginProvisioner: login.GetID(), TargetProvisioner: login.GetID(),
+		Validate: true, Activate: true, DeclareSubject: true,
+	}
+	reader := grant
+	reader.AdminID = second.Id
+	reader.Read = true
+	reader.ReadImpact = true
+	reader.ReadStatus = true
+	reader.Activate = false
+	reader.Validate = false
+	reader.DeclareSubject = false
+	registrar := authority.IssuerAdminGrant{
+		Authority: s.AuthorityID(), AdminAuthority: first.AuthorityId, AdminID: third.Id,
+		LoginProvisioner: login.GetID(), TargetProvisioner: orders.GetID(), UpdateACMEReplacement: true, ReadStatus: true,
+	}
+	grant.RotateJWK = true
+	management, err := r.EnableAdministration([]authority.IssuerAdminGrant{grant, reader, registrar})
+	require.NoError(t, err)
+	instance, err := New(cfg, WithQuiet(true), WithIssuerService(f.service))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
+	roots := serveBudgetListener(t, instance, instance.srv, listener)
+	serveBudgetListener(t, instance, instance.insecureSrv, public)
+	native := newTransitionClient(t, cfg, roots, signer)
+	leaf := native.issue(t, "issued.example", false, uuid.Nil, http.StatusCreated)
+	actor := issuerAPIClient{http: native.http, base: "https://" + cfg.Address, credentials: issuerClient(t, cfg, "operator")}
+	other := issuerAPIClient{http: newTransitionClient(t, cfg, roots, signer).http, base: actor.base, credentials: issuerClient(t, cfg, "observer")}
+	anonymous := actor
+	anonymous.credentials = nil
+	const current = "/issuer-revisions/current"
+	const validate = "/issuer-revisions/validate"
+	const activate = "/issuer-revisions/activate"
+	anonymous.call(t, "GET", current, nil, 401)
+	actor.call(t, "GET", current, nil, 403)
+	var before authority.RevisionView
+	require.NoError(t, json.Unmarshal(other.call(t, "GET", current+"?generation="+e.spec.Path.Generation.String(), nil, 200), &before))
+	require.Len(t, before.Issuers, 1)
+	require.Equal(t, [][]byte{e.parent.Raw, e.cert.Raw}, before.Issuers[0].DER)
+	other.call(t, "GET", current+"?generation="+uuid.NewString(), nil, 404)
+	other.call(t, "GET", current+"?generation=x&generation=y", nil, 400)
+	acmeAdmin := issuerClient(t, cfg, "registrar")
+	old, err := other.credentials.GetProvisioner(WithProvisionerName("witness"))
+	require.NoError(t, err)
+	require.NotEmpty(t, old.Details.GetJWK().PolicyRevision)
+	next := proto.Clone(old).(*linkedca.Provisioner)
+	alias, err := json.Marshal(&jose.JSONWebKey{Key: e.cert.PublicKey, KeyID: "witness", Algorithm: string(jose.ES256), Use: "sig"})
+	require.NoError(t, err)
+	next.Details.GetJWK().PublicKey = alias
+	require.Error(t, actor.credentials.UpdateProvisioner("witness", next))
+	local := &config.Config{AuthorityConfig: &config.AuthConfig{}}
+	replacement := transitionSigner(t, local)
+	key, err := json.Marshal(local.AuthorityConfig.Provisioners[0].(*provisioner.JWK).Key)
+	require.NoError(t, err)
+	next.Details.GetJWK().PublicKey = key
+	require.Error(t, other.credentials.UpdateProvisioner("witness", next))
+	bad := proto.Clone(next).(*linkedca.Provisioner)
+	bad.Details.GetJWK().SignaturePolicy = nil
+	require.Error(t, actor.credentials.UpdateProvisioner("witness", bad))
+	require.NoError(t, actor.credentials.UpdateProvisioner("witness", next))
+	got, err := other.credentials.GetProvisioner(WithProvisionerName("witness"))
+	require.NoError(t, err)
+	require.Equal(t, key, got.Details.GetJWK().PublicKey)
+	require.NotEqual(t, old.Details.GetJWK().PolicyRevision, got.Details.GetJWK().PolicyRevision)
+	require.Error(t, actor.credentials.UpdateProvisioner("witness", old))
+	native.issue(t, "old.example", false, uuid.Nil, http.StatusUnauthorized)
+	native.signer = replacement
+	ac, err := other.credentials.GetProvisioner(WithProvisionerName("orders"))
+	require.NoError(t, err)
+	require.Equal(t, "exact", ac.Details.GetACME().ReplacementIdentifierPolicy)
+	ac.Details.GetACME().ReplacementIdentifierPolicy = "overlap"
+	require.Error(t, actor.credentials.UpdateProvisioner("orders", ac))
+	stale := proto.Clone(ac).(*linkedca.Provisioner)
+	require.NoError(t, acmeAdmin.UpdateProvisioner("orders", ac))
+	read, err := other.credentials.GetProvisioner(WithProvisionerName("orders"))
+	require.NoError(t, err)
+	require.Equal(t, "overlap", read.Details.GetACME().ReplacementIdentifierPolicy)
+	require.Equal(t, ac.Details.GetACME().KemRevision, read.Details.GetACME().KemRevision)
+	require.NotEqual(t, stale.Details.GetACME().KemRevision, read.Details.GetACME().KemRevision)
+	stale.Details.GetACME().ReplacementIdentifierPolicy = "exact"
+	require.Error(t, acmeAdmin.UpdateProvisioner("orders", stale))
+	var unchangedView authority.RevisionView
+	require.NoError(t, json.Unmarshal(other.call(t, "GET", current+"?generation="+e.spec.Path.Generation.String(), nil, 200), &unchangedView))
+	require.Equal(t, before, unchangedView)
+	issued, err := s.Issuance(leaf.id)
+	require.NoError(t, err)
+	require.Equal(t, leaf.cert.SerialNumber.String(), issued.Request.Serial)
+	nextLeaf := native.issue(t, "new.example", false, uuid.Nil, http.StatusCreated)
+	require.Equal(t, e.cert.Raw, nextLeaf.issuer.Raw)
+	policy.Certificates[0].Provisioner.Issue = decision.Deny
+	head, err := s.CurrentRevision()
+	require.NoError(t, err)
+	digest, err := policy.Digest(time.Now())
+	require.NoError(t, err)
+	q := registry.Proposal{
+		Expected: head.Number, Previous: head.Candidate, Authority: s.AuthorityID(), Epoch: s.Epoch(), Spec: spec,
+		Policy: digest, Approval: sha256.Sum256([]byte(uuid.NewString())), Participants: []uuid.UUID{f.config.Site.Domain},
+	}
+	ref, err := s.PrepareRevision(q, time.Now())
+	require.NoError(t, err)
+	c := authority.IssuerCandidate{
+		Keys: listenerCatalog(t, s, spec.Issuers, []issuers.Source{e.source}), Policies: policy,
+		Activation: registry.Activation{
+			Candidate: ref, Expected: head, Epoch: q.Epoch, Authority: q.Authority, Policy: digest, Approval: q.Approval, OtherRoles: []identity.PublicKey{},
+		},
+	}
+	require.NoError(t, management.Stage(c))
+	in := map[string]any{"authority": q.Authority, "epoch": q.Epoch, "expectedRevision": q.Expected, "candidate": hex.EncodeToString(ref[:])}
+	actor.call(t, "POST", validate, `{"epoch":1,"epoch":1}`, 400)
+	actor.call(t, "POST", validate, `{"key":"local"}`, 400)
+	actor.call(t, "POST", validate, string(bytes.Repeat([]byte("a"), 4097)), 413)
+	actor.call(t, "POST", validate, in, 200)
+	unchanged, err := s.CurrentRevision()
+	require.NoError(t, err)
+	require.Equal(t, head, unchanged)
+	other.call(t, "POST", activate, in, 403)
+	actor.call(t, "POST", activate, in, 200)
+	actor.call(t, "POST", activate, in, 409)
+	var after authority.RevisionView
+	require.NoError(t, json.Unmarshal(other.call(t, "GET", current, nil, 200), &after))
+	require.Equal(t, before.Revision+1, after.Revision)
+	require.Equal(t, decision.Deny, after.Policies[0].Provisioner.Issue)
+	native.issue(t, "denied.example", false, uuid.Nil, http.StatusForbidden)
+	var state authority.IssuanceView
+	path := "/issuances/" + leaf.id.String() + "/status"
+	require.NoError(t, json.Unmarshal(other.call(t, "GET", path, nil, 200), &state))
+	actor.call(t, "GET", path, nil, 403)
+	foreign := other
+	foreign.credentials = acmeAdmin
+	foreign.call(t, "GET", path, nil, 404)
+	other.call(t, "GET", "/issuances/"+uuid.NewString()+"/status", nil, 404)
+	require.False(t, state.Blocked)
+	id := uuid.New()
+	incident := map[string]any{
+		"authority": state.Authority, "epoch": state.Epoch, "revision": state.Revision,
+		"id": id, "keyVersion": state.KeyVersion, "issuanceId": leaf.id, "keySHA256": state.Key,
+	}
+	const declare = "/key-compromises"
+	other.call(t, "POST", declare, incident, 403)
+	caKey, err := identity.ParseSPKI(e.cert.RawSubjectPublicKeyInfo)
+	require.NoError(t, err)
+	digestCA := caKey.Digest()
+	incident["keySHA256"] = hex.EncodeToString(digestCA[:])
+	actor.call(t, "POST", declare, incident, 404)
+	incident["keySHA256"] = state.Key
+	actor.call(t, "POST", declare, incident, 200)
+	actor.call(t, "POST", declare, incident, 409)
+	impact := "/key-impacts/" + id.String() + "?issuanceId=" + leaf.id.String()
+	actor.call(t, "GET", impact, nil, 403)
+	var page authority.ImpactPage
+	require.NoError(t, json.Unmarshal(other.call(t, "GET", impact, nil, 200), &page))
+	require.Len(t, page.Items, 1)
+	require.Equal(t, leaf.id, page.Items[0].Issuance)
+	other.call(t, "GET", impact+"&cursor=invalid", nil, 404)
+	require.NoError(t, json.Unmarshal(other.call(t, "GET", path, nil, 200), &state))
+	require.True(t, state.Blocked)
+	require.False(t, state.Revoked)
+}

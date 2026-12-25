@@ -112,7 +112,7 @@ func ProfileRevision(p *linkedca.Provisioner) string {
 func HasProfileControls(p *linkedca.Provisioner) bool {
 	ac := p.GetDetails().GetACME()
 	return ProfileRevision(p) != "" || ac.GetKemPolicy() != nil || ac.GetKemEnrollment() != nil ||
-		ac.GetDisableKem() || ac.GetPublicDnsOnly() || SignaturePolicy(p) != nil || DisablesSignaturePolicy(p)
+		ac.GetDisableKem() || ac.GetPublicDnsOnly() || ac.GetReplacementIdentifierPolicy() != "" || SignaturePolicy(p) != nil || DisablesSignaturePolicy(p)
 }
 
 // CheckProfileAdmin protects writes to the allowed subject and proof profiles.

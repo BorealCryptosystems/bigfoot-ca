@@ -1633,15 +1633,16 @@ type ACMEProvisioner struct {
 	Website            string                                  `protobuf:"bytes,7,opt,name=website,proto3" json:"website,omitempty"`
 	CaaIdentities      []string                                `protobuf:"bytes,8,rep,name=caa_identities,json=caaIdentities,proto3" json:"caa_identities,omitempty"`
 	// Bigfoot local administration. Omission must never remove an active policy.
-	KemEnrollment          *KEMEnrollment   `protobuf:"bytes,9,opt,name=kem_enrollment,json=kemEnrollment,proto3" json:"kem_enrollment,omitempty"`
-	KemPolicy              *KEMPolicy       `protobuf:"bytes,10,opt,name=kem_policy,json=kemPolicy,proto3" json:"kem_policy,omitempty"`
-	KemRevision            string           `protobuf:"bytes,11,opt,name=kem_revision,json=kemRevision,proto3" json:"kem_revision,omitempty"`
-	DisableKem             bool             `protobuf:"varint,12,opt,name=disable_kem,json=disableKem,proto3" json:"disable_kem,omitempty"`
-	PublicDnsOnly          bool             `protobuf:"varint,13,opt,name=public_dns_only,json=publicDnsOnly,proto3" json:"public_dns_only,omitempty"`
-	SignaturePolicy        *SignaturePolicy `protobuf:"bytes,14,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
-	DisableSignaturePolicy bool             `protobuf:"varint,15,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	KemEnrollment               *KEMEnrollment   `protobuf:"bytes,9,opt,name=kem_enrollment,json=kemEnrollment,proto3" json:"kem_enrollment,omitempty"`
+	KemPolicy                   *KEMPolicy       `protobuf:"bytes,10,opt,name=kem_policy,json=kemPolicy,proto3" json:"kem_policy,omitempty"`
+	KemRevision                 string           `protobuf:"bytes,11,opt,name=kem_revision,json=kemRevision,proto3" json:"kem_revision,omitempty"`
+	DisableKem                  bool             `protobuf:"varint,12,opt,name=disable_kem,json=disableKem,proto3" json:"disable_kem,omitempty"`
+	PublicDnsOnly               bool             `protobuf:"varint,13,opt,name=public_dns_only,json=publicDnsOnly,proto3" json:"public_dns_only,omitempty"`
+	SignaturePolicy             *SignaturePolicy `protobuf:"bytes,14,opt,name=signature_policy,json=signaturePolicy,proto3" json:"signature_policy,omitempty"`
+	DisableSignaturePolicy      bool             `protobuf:"varint,15,opt,name=disable_signature_policy,json=disableSignaturePolicy,proto3" json:"disable_signature_policy,omitempty"`
+	ReplacementIdentifierPolicy string           `protobuf:"bytes,16,opt,name=replacement_identifier_policy,json=replacementIdentifierPolicy,proto3" json:"replacement_identifier_policy,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *ACMEProvisioner) Reset() {
@@ -1777,6 +1778,13 @@ func (x *ACMEProvisioner) GetDisableSignaturePolicy() bool {
 		return x.DisableSignaturePolicy
 	}
 	return false
+}
+
+func (x *ACMEProvisioner) GetReplacementIdentifierPolicy() string {
+	if x != nil {
+		return x.ReplacementIdentifierPolicy
+	}
+	return ""
 }
 
 type X5CProvisioner struct {
@@ -2882,7 +2890,7 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"object_ids\x18\a \x03(\tR\tobjectIds\x12D\n" +
 	"\x10signature_policy\x18\x14 \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x12'\n" +
 	"\x0fpolicy_revision\x18\x15 \x01(\tR\x0epolicyRevision\x128\n" +
-	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\xa0\a\n" +
+	"\x18disable_signature_policy\x18\x16 \x01(\bR\x16disableSignaturePolicy\"\xe4\a\n" +
 	"\x0fACMEProvisioner\x12\x19\n" +
 	"\bforce_cn\x18\x01 \x01(\bR\aforceCn\x12\x1f\n" +
 	"\vrequire_eab\x18\x02 \x01(\bR\n" +
@@ -2904,7 +2912,8 @@ const file_linkedca_provisioners_proto_rawDesc = "" +
 	"disableKem\x12&\n" +
 	"\x0fpublic_dns_only\x18\r \x01(\bR\rpublicDnsOnly\x12D\n" +
 	"\x10signature_policy\x18\x0e \x01(\v2\x19.linkedca.SignaturePolicyR\x0fsignaturePolicy\x128\n" +
-	"\x18disable_signature_policy\x18\x0f \x01(\bR\x16disableSignaturePolicy\"\\\n" +
+	"\x18disable_signature_policy\x18\x0f \x01(\bR\x16disableSignaturePolicy\x12B\n" +
+	"\x1dreplacement_identifier_policy\x18\x10 \x01(\tR\x1breplacementIdentifierPolicy\"\\\n" +
 	"\rChallengeType\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\v\n" +
 	"\aHTTP_01\x10\x01\x12\n" +

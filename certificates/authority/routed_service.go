@@ -96,20 +96,7 @@ func (a *Authority) enrollmentRoles() ([]identity.PublicKey, error) {
 			if jwk == nil || jwk.Key == nil || jwk.Key.Key == nil {
 				return nil, registry.ErrInvalid
 			}
-			var der []byte
-			var err error
-			switch v := jwk.Key.Key.(type) {
-			case *composite.PublicKey:
-				der, err = composite.MarshalSubjectPublicKeyInfo(v, issuerDERLimits)
-			case *slhdsa.PublicKey:
-				der, err = slhdsa.MarshalSPKI(v)
-			default:
-				der, err = x509.MarshalPKIXPublicKey(v)
-			}
-			if err != nil {
-				return nil, registry.ErrInvalid
-			}
-			key, err := identity.ParseSPKI(der)
+			key, err := enrollmentKey(jwk)
 			if err != nil {
 				return nil, err
 			}
@@ -120,6 +107,23 @@ func (a *Authority) enrollmentRoles() ([]identity.PublicKey, error) {
 		}
 		cursor = next
 	}
+}
+
+func enrollmentKey(jwk *provisioner.JWK) (identity.PublicKey, error) {
+	var der []byte
+	var err error
+	switch v := jwk.Key.Key.(type) {
+	case *composite.PublicKey:
+		der, err = composite.MarshalSubjectPublicKeyInfo(v, issuerDERLimits)
+	case *slhdsa.PublicKey:
+		der, err = slhdsa.MarshalSPKI(v)
+	default:
+		der, err = x509.MarshalPKIXPublicKey(v)
+	}
+	if err != nil {
+		return identity.PublicKey{}, registry.ErrInvalid
+	}
+	return identity.ParseSPKI(der)
 }
 
 // A provisioner can use the same RSA credential for both SCEP roles.

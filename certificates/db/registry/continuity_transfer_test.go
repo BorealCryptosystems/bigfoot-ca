@@ -261,6 +261,11 @@ func TestContinuityTransfer(t *testing.T) {
 					}
 				}
 				must(t, g.ValidateActivation(t.Context(), s, input))
+				preview, err := s.ContinuitySummary(input.Candidate, c.req.Target)
+				must(t, err)
+				if preview.From != c.req.Source.Generation || !present(preview.TrialLeaf) || !present(preview.TrialList) || !present(preview.Inventory) || !present(preview.Dossier) {
+					t.Fatal("incomplete transfer preflight")
+				}
 				head, err := g.Activate(t.Context(), s, input)
 				must(t, err)
 				must(t, s.Close())
@@ -269,6 +274,11 @@ func TestContinuityTransfer(t *testing.T) {
 				input.Expected = head
 				input.Continuity = nil
 				must(t, g.CheckCurrent(t.Context(), s, input))
+				active, err := s.ContinuitySummary(input.Candidate, c.req.Target)
+				must(t, err)
+				if active != preview {
+					t.Fatal("continuity summary changed across restart")
+				}
 				served, err := g.DistributionCRL(s, c.req.IDP)
 				must(t, err)
 				if !bytes.Equal(der, served) {
