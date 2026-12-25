@@ -13,8 +13,6 @@ import (
 	badgerV2 "github.com/smallstep/nosql/badger/v2"
 	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/mysql"
-	"github.com/smallstep/nosql/postgresql"
 )
 
 // CanCheckClientRevocation reports whether this wrapper contains a built-in
@@ -31,12 +29,8 @@ func (db *DB) CanCheckClientRevocation() bool {
 		return store != nil
 	case *badgerV2.DB:
 		return store != nil
-	case *postgresql.DB:
-		return store != nil
-	case *mysql.DB:
-		return store != nil
 	default:
-		return false
+		return sqlBackend(db.DB) != ""
 	}
 }
 

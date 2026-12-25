@@ -12,8 +12,6 @@ import (
 	"strings"
 
 	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/mysql"
-	"github.com/smallstep/nosql/postgresql"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 )
@@ -80,9 +78,7 @@ func (db *DB) readMTCSQLCRL() (*persistedCRL, []byte, error) {
 	if db == nil || db.DB == nil {
 		return nil, nil, errors.New("MTC SQL CRL store is unavailable")
 	}
-	switch db.DB.(type) {
-	case *mysql.DB, *postgresql.DB:
-	default:
+	if sqlBackend(db.DB) == "" {
 		return nil, nil, errors.New("MTC SQL CRL needs PostgreSQL or MySQL")
 	}
 	raw, err := db.GetBounded(crlTable, crlKey, maxMTCStoredCRLBytes)
