@@ -34,7 +34,7 @@ func TestSitePublicationDiagnostic(t *testing.T) {
 			t.Fatal("provider diagnostic disclosed or classification lost")
 		}
 	}
-	must(t, os.Mkdir(stage, 0700))
+	must(t, makeSite(stage))
 	must(t, installSite(stage, path))
 	info, err := os.Stat(path)
 	must(t, err)

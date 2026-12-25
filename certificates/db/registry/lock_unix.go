@@ -24,6 +24,8 @@ func syncDirectory(dir string) error {
 	defer f.Close()
 	return f.Sync()
 }
+func moveSite(stage, path string) error { return os.Rename(stage, path) }
+
 func makeSite(path string) error { return os.Mkdir(path, 0700) }
 
 func protected(_ string, info os.FileInfo) bool {

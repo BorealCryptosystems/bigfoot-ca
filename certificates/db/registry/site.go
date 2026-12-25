@@ -466,7 +466,7 @@ func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, err
 }
 
 func installSite(stage, path string) error {
-	if err := os.Rename(stage, path); err != nil {
+	if err := moveSite(stage, path); err != nil {
 		return uncertainSite("staging rename", err)
 	}
 	return nil
