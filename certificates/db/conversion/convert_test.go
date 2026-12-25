@@ -264,3 +264,72 @@ func TestInitialListAndFrozenPlan(t *testing.T) {
 		t.Fatal("initial counter lost")
 	}
 }
+
+// Stop with complete, closed stores on both sides of the irreversible
+// boundary. No driver, signing provider or filesystem operation is mocked.
+func TestConversionCutover(t *testing.T) {
+	for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
+		t.Run(string(engine), func(t *testing.T) {
+			m := migrationInput(t, engine)
+			ctx := t.Context()
+			staged := filepath.Join(m.src.WorkDir, "staged")
+			var before importJob
+			sourceMust(t, before.prepare(ctx, m.src, staged, m.plan, m.prove))
+			if before.report.ACME == (registry.Digest{}) {
+				t.Fatal("archive not staged")
+			}
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			if err := before.validate(cancelled, m.src, staged, true); !errors.Is(err, context.Canceled) {
+				t.Fatal("cancelled conversion crossed cutover", err)
+			}
+			if store, err := registry.Open(staged, before.config); err == nil {
+				sourceMust(t, store.Close())
+				t.Fatal("unsealed registry opened")
+			}
+			if !m.src.unchanged() {
+				t.Fatal("interrupted conversion touched source")
+			}
+			// A surplus record is absent from the approved plan and all
+			// planned rows still match. Independent target totals must fail.
+			importer, err := registry.OpenConversion(staged, before.config)
+			sourceMust(t, err)
+			sourceMust(t, importer.ImportEvidence(registry.OperationArchive, sha256.Sum256([]byte("extra")), []byte(`{"state":"REJECTED"}`)))
+			sourceMust(t, importer.Close())
+			if err := before.validate(ctx, m.src, staged, true); !errors.Is(err, ErrUnresolved) {
+				t.Fatal("extra evidence not rejected", err)
+			}
+			dir := filepath.Join(m.src.WorkDir, "fresh")
+			var after importJob
+			sourceMust(t, after.prepare(ctx, m.src, dir, m.plan, m.prove))
+			sourceMust(t, after.validate(ctx, m.src, dir, true))
+			if before.report.Before.Digest != after.report.After.Digest || !m.src.unchanged() {
+				t.Fatal("frozen inventory changed")
+			}
+			// A competing owner prevents the acknowledgement read. The
+			// original seal remains irreversible and no config is released.
+			owner, err := registry.Open(dir, after.config)
+			sourceMust(t, err)
+			report, err := after.confirm(ctx, m.src, dir)
+			sourceMust(t, owner.Close())
+			if !errors.Is(err, registry.ErrUncertain) || !errors.Is(err, registry.ErrBusy) || report.Config.Site.Authority != uuid.Nil || len(report.Unknown) == 0 {
+				t.Fatal("lost acknowledgement reported as success", err)
+			}
+			if old, err := registry.OpenConversion(dir, after.config); err == nil {
+				sourceMust(t, old.Close())
+				t.Fatal("sealed target allowed import")
+			}
+			if _, err := Convert(ctx, m.src, dir, m.plan, m.prove); !errors.Is(err, registry.ErrConflict) {
+				t.Fatal("sealed target overwritten", err)
+			}
+			live, err := registry.Open(dir, after.config)
+			sourceMust(t, err)
+			totals, err := live.ImportedTotals()
+			sourceMust(t, err)
+			sourceMust(t, live.Close())
+			if totals != (registry.ImportTotals{Leaves: 1, Revocations: 1, Inventories: 1}) || !m.src.unchanged() {
+				t.Fatal("wrong destination counts")
+			}
+		})
+	}
+}

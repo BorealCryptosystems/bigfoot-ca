@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"maps"
 	"slices"
 	"time"
@@ -80,9 +81,20 @@ func (j *importJob) importStatus(ctx context.Context, s *registry.Store) error {
 
 func (j *importJob) checkContents(ctx context.Context, s *registry.Store) (Inventory, error) {
 	var count Inventory
-	if err := archive(s, registry.InventoryArchive, j.config.Site.Source, j.summary(), false); err != nil {
+	raw, err := s.ImportedEvidence(registry.InventoryArchive, j.config.Site.Source)
+	if err != nil {
 		return count, err
 	}
+	var saved conversionSummary
+	want, err := json.Marshal(j.summary())
+	if err != nil || !bytes.Equal(raw, want) || json.Unmarshal(raw, &saved) != nil {
+		return count, ErrUnresolved
+	}
+	// These digests identify the approved source. They are read back
+	// from the archive, not hashes of the differently encoded target.
+	count.AdminDigest = saved.Inventory.AdminDigest
+	count.AdminApproval = saved.Inventory.AdminApproval
+	count.Digest = saved.Inventory.Digest
 	issued := make(map[uuid.UUID]uint64)
 	revoked := make(map[uuid.UUID]uint64)
 	restricted := make(map[uuid.UUID]bool)
@@ -173,9 +185,15 @@ func (j *importJob) checkContents(ctx context.Context, s *registry.Store) (Inven
 	if _, err := j.operations(s, false); err != nil {
 		return count, err
 	}
-	count.Operations = len(j.snap.RA)
-	count.AdminDigest, count.AdminApproval = j.snap.AdminDigest, j.snap.AdminApproval
-	count.Digest = j.snap.Inventory
+	totals, err := s.ImportedTotals()
+	if err != nil {
+		return count, err
+	}
+	if totals.Inventories != 1 || totals.Leaves != uint64(count.Leaves) || totals.Revocations != uint64(count.Revocations) ||
+		totals.Orders != uint64(count.Orders) || totals.Operations != uint64(len(j.snap.RA)) {
+		return count, ErrUnresolved
+	}
+	count.Operations = int(totals.Operations)
 	count.Authority = s.AuthorityID()
 	count.Issuer = j.owners[j.plan.Issuers[0].Generation].Version
 	return count, nil

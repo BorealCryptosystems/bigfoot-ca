@@ -193,7 +193,11 @@ func (g *Guard) describe(s *Store, id uuid.UUID, expected Revision, b Binding, d
 			return Footprint{}, err
 		}
 	}
-	if ok, err := s.CheckParent(r.Path, s.now()); err != nil || !ok {
+	// Expiry of the mandatory parent check prevents new signatures only.
+	// A recorded revocation or unverifiable evidence still prevents release.
+	if ok, err := s.CheckParent(r.Path, s.now()); err != nil {
+		return Footprint{}, err
+	} else if !ok && !delivery {
 		return Footprint{}, ErrConflict
 	}
 	for _, der := range f.chain.DER {
@@ -337,7 +341,10 @@ func (f Footprint) checkPeer(peer *Store, tx transaction, want stamp) error {
 	}
 	if len(f.chain.DER) > 1 {
 		p, err := read[ParentEvidence](tx, peer.config.index("parent-status", r.Path.Version[:]))
-		if err != nil || p != f.parent || p.Revoked || now.Before(p.Checked) || p.MaxAgeSeconds != 0 && !p.Fresh(now) {
+		if err != nil {
+			return ErrStore
+		}
+		if p != f.parent || p.Revoked || now.Before(p.Checked) || !f.delivery && p.MaxAgeSeconds != 0 && !p.Fresh(now) {
 			return ErrConflict
 		}
 	}
@@ -350,9 +357,16 @@ func (f Footprint) checkPeer(peer *Store, tx transaction, want stamp) error {
 	if err = peer.checkPublication(tx, r, false); err != nil {
 		return err
 	}
-	for _, id := range []uuid.UUID{f.plan.ID, r.Previous} {
-		if validID(id) && (id == f.plan.ID || r.Protocol == Native && r.Operation != Issue) {
-			if err = requireAbsent(tx, peer.config.index("crl-decision", id[:])); err != nil {
+	return peer.checkEffectRevocation(tx, f.reserved)
+}
+
+func (s *Store) checkEffectRevocation(tx transaction, v Reservation) error {
+	r := v.Request
+	for _, id := range []uuid.UUID{v.ID, r.Previous} {
+		if validID(id) && (id == v.ID || r.Protocol == Native && r.Operation != Issue) {
+			if _, err := s.crlDecision(tx, id); err == nil {
+				return ErrConflict
+			} else if err != ErrMissing {
 				return err
 			}
 		}

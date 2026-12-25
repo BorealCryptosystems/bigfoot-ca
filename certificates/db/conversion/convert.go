@@ -112,7 +112,11 @@ type Plan struct {
 }
 
 // Report contains only public references and bounded diagnostics. Config
-// is returned only for a sealed and independently reopened target. Retain
+// is returned only for a sealed and independently reopened target. After
+// verifies each planned record, every generation's obligations and scope
+// counters, plus totals updated atomically by actual destination inserts.
+// It does not count arbitrary unindexed bytes on disk. The digest fields
+// identify the frozen source as read back from the archived report. Retain
 // the original frozen inventory outside the target as rollback evidence.
 type Report struct {
 	Before  Inventory
@@ -151,35 +155,49 @@ func (j *importJob) stop(reason string, err error) (Report, error) {
 // Before sealing, an interrupted target can only be discarded. After sealing
 // never reopen the old store for writing, even on a lost acknowledgement.
 func Convert(ctx context.Context, src Source, dir string, p Plan, prove registry.PossessionCheck) (Report, error) {
-	j := importJob{
+	var j importJob
+	if err := j.prepare(ctx, src, dir, p, prove); err != nil {
+		return j.report, err
+	}
+	if err := j.validate(ctx, src, dir, true); err != nil {
+		return j.stop("cutover", err)
+	}
+	return j.confirm(ctx, src, dir)
+}
+
+func (j *importJob) prepare(ctx context.Context, src Source, dir string, p Plan, prove registry.PossessionCheck) error {
+	*j = importJob{
 		plan: p, paths: make(map[registry.Path]registry.Digest),
 		owners: make(map[uuid.UUID]registry.Path), issued: make(map[registry.Digest]registry.Path),
 		bySerial: make(map[string]LeafBinding),
 	}
+	if ctx == nil {
+		return j.fail("missing context", registry.ErrInvalid)
+	}
 	if err := ctx.Err(); err != nil {
-		return j.stop("cancelled", err)
+		return j.fail("cancelled", err)
 	}
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || !sourceOutside(src.Path, dir) ||
 		src.WitnessPath != "" && !sourceOutside(src.WitnessPath, dir) || prove == nil {
-		return j.stop("isolated target", registry.ErrInvalid)
+		return j.fail("isolated target", registry.ErrInvalid)
 	}
 	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-		return j.stop("target already exists", registry.ErrConflict)
+		return j.fail("target already exists", registry.ErrConflict)
 	}
 	snap, err := readSource(src)
 	j.report.Before = inventoryOf(snap)
 	if err != nil {
-		return j.stop("source inventory", err)
+		return j.fail("source inventory", err)
 	}
 	j.snap = snap
 	if len(snap.Unknown) != 0 || p.Inventory != snap.Inventory || p.Authority == uuid.Nil ||
 		snap.Authority != uuid.Nil && p.Authority != snap.Authority || p.Approval == (registry.Digest{}) ||
 		len(p.Issuers) == 0 || len(p.Issuers) > registry.MaxPlanIssuers ||
 		len(p.Leaves) != len(snap.Certificates) || len(p.Orders) > snap.Orders.count() {
-		return j.stop("authority or inventory", ErrUnresolved)
+		return j.fail("authority or inventory", ErrUnresolved)
 	}
 	if err := p.checkBounds(src.Limits); err != nil {
-		return j.stop("mapping bounds", err)
+		return j.fail("mapping bounds", err)
 	}
 	// Bind the intent to this exact authorized mapping and freeze. Never
 	// substitute a second mapping after creating the site.
@@ -189,31 +207,37 @@ func Convert(ctx context.Context, src Source, dir string, p Plan, prove registry
 		Plan           Plan
 	}{src.Freeze, snap.AdminApproval, p})
 	if err != nil {
-		return j.stop("mapping", registry.ErrInvalid)
+		return j.fail("mapping", registry.ErrInvalid)
 	}
 	seal := sha256.Sum256(raw)
 	// Retain only owned inputs across calls into the possession provider.
 	j.plan = p.snapshot()
 	site, err := registry.BeginConversion(dir, src.Engine, p.Issuers[0].KeyRef, p.Configuration, seal, p.Authority)
 	if err != nil {
-		return j.stop("intent", err)
+		return j.fail("intent", err)
 	}
 	j.config, err = registry.Resume(dir, site, j.plan.CSR, prove)
 	if err != nil {
-		return j.stop("issuer possession", err)
+		return j.fail("issuer possession", err)
 	}
 	if err = ctx.Err(); err != nil {
-		return j.stop("cancelled", err)
+		return j.fail("cancelled", err)
 	}
 	if err = j.stage(ctx, src, dir); err != nil {
-		return j.stop("staging or reconciliation", err)
+		return j.fail("staging or reconciliation", err)
 	}
-	if err = j.validate(ctx, src, dir, true); err != nil {
-		return j.stop("cutover", err)
-	}
+	return nil
+}
+
+func (j *importJob) fail(reason string, err error) error {
+	_, err = j.stop(reason, err)
+	return err
+}
+
+func (j *importJob) confirm(ctx context.Context, src Source, dir string) (Report, error) {
 	// Never recommend a retry if the seal may have been committed.
-	if err = j.validate(ctx, src, dir, false); err != nil {
-		return j.stop("inspect sealed target", registry.ErrUncertain)
+	if err := j.validate(ctx, src, dir, false); err != nil {
+		return j.stop("inspect sealed target", errors.Join(registry.ErrUncertain, err))
 	}
 	j.report.Config = j.config
 	return j.report, nil

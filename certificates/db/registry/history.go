@@ -72,7 +72,10 @@ func (s *Store) Import(id uuid.UUID, r Request, der []byte, at time.Time) error 
 		if err := s.reserve(tx, Reservation{ID: id, Request: r, Historical: true}, subject); err != nil {
 			return err
 		}
-		return s.saveReceipt(tx, id, der)
+		if err := s.saveReceipt(tx, id, der); err != nil {
+			return err
+		}
+		return s.recordImport(tx, importedLeaf)
 	})
 }
 

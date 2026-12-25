@@ -27,9 +27,12 @@ const (
 
 // DeliveryState is independent of the historical effect. Recorded means
 // released to the authorized adapter, not acknowledged by the remote peer.
+// An issued effect starts pending. Suspension permanently prohibits release
+// without changing the historical issuance or destroying its receipt.
 type DeliveryState string
 
 const (
+	DeliveryPending   DeliveryState = ""
 	DeliverySuspended DeliveryState = "suspended"
 	DeliveryRecorded  DeliveryState = "released"
 )
@@ -76,6 +79,9 @@ func (s *Store) effect(tx transaction, v Reservation) (effectRecord, error) {
 	}
 	switch e.State {
 	case EffectIssued:
+		if e.Delivery != DeliveryPending && e.Delivery != DeliveryRecorded && e.Delivery != DeliverySuspended {
+			return zero, ErrStore
+		}
 		r, err := s.result(tx, v.ID)
 		if err != nil || r.Fingerprint != e.Fingerprint {
 			return zero, ErrStore
@@ -120,6 +126,12 @@ func (g *Guard) Observe(s *Store, id uuid.UUID) (Observation, error) {
 }
 
 func (g *Guard) lookup(s *Store, id uuid.UUID) (effectRecord, Reservation, error) {
+	return g.lookupEffect(s, id, nil)
+}
+
+// When a principal is supplied, check ownership before reading protected
+// effect details. A foreign caller cannot observe even a damaged receipt.
+func (g *Guard) lookupEffect(s *Store, id uuid.UUID, principal *Digest) (effectRecord, Reservation, error) {
 	var e effectRecord
 	var v Reservation
 	if g == nil || s == nil || s.effects.Load() != g || !validID(id) {
@@ -127,12 +139,18 @@ func (g *Guard) lookup(s *Store, id uuid.UUID) (effectRecord, Reservation, error
 	}
 	err := s.run(false, func(tx transaction) error {
 		if err := g.checkDomains(s, tx); err != nil {
+			if err == ErrMissing {
+				return ErrStore
+			}
 			return err
 		}
 		var err error
 		v, err = s.reservation(tx, id)
 		if err != nil {
 			return err
+		}
+		if principal != nil && v.Request.Principal != *principal {
+			return ErrMissing
 		}
 		e, err = s.effect(tx, v)
 		return err

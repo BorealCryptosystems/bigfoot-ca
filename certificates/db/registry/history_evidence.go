@@ -29,7 +29,10 @@ func (s *Store) ImportRevocation(r RevocationRequest) error {
 		if !v.Historical {
 			return ErrConflict
 		}
-		return s.recordRevocation(tx, r)
+		if err := s.recordRevocation(tx, r); err != nil {
+			return err
+		}
+		return s.recordImport(tx, importedRevocation)
 	})
 }
 
@@ -155,7 +158,19 @@ func (s *Store) ImportEvidence(kind ArchiveKind, key Digest, payload []byte) err
 		Payload: bytes.Clone(payload), Fingerprint: sha256.Sum256(payload),
 	}
 	return s.run(true, func(tx transaction) error {
-		return insert(tx, s.config.index("import-evidence", []byte(kind), key[:]), entry)
+		if err := insert(tx, s.config.index("import-evidence", []byte(kind), key[:]), entry); err != nil {
+			return err
+		}
+		switch kind {
+		case OrderArchive:
+			return s.recordImport(tx, importedOrder)
+		case OperationArchive:
+			return s.recordImport(tx, importedOperation)
+		case InventoryArchive:
+			return s.recordImport(tx, importedInventory)
+		default:
+			return ErrInvalid
+		}
 	})
 }
 

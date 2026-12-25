@@ -15,11 +15,24 @@ import (
 // until the distinct release record is durable. The protocol adapter must
 // authenticate read access independently of any issuance mandate.
 func (g *Guard) Deliver(ctx context.Context, s *Store, id uuid.UUID, principal Digest) (Result, error) {
-	e, v, err := g.lookup(s, id)
-	if err != nil || !present(principal) || principal != v.Request.Principal {
+	if !present(principal) {
 		return Result{}, ErrMissing
 	}
-	if e.State != EffectIssued {
+	e, v, err := g.lookupEffect(s, id, &principal)
+	if err != nil {
+		return Result{}, err
+	}
+	result, err := g.deliverKnown(ctx, s, e, v)
+	if err == ErrMissing {
+		// The reservation exists. A missing dependency is a store failure.
+		return Result{}, ErrStore
+	}
+	return result, err
+}
+
+func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Reservation) (Result, error) {
+	id := v.ID
+	if e.State != EffectIssued || e.Delivery == DeliverySuspended {
 		return Result{}, ErrConflict
 	}
 	head, err := s.CurrentRevision()
@@ -61,7 +74,7 @@ func (g *Guard) Deliver(ctx context.Context, s *Store, id uuid.UUID, principal D
 		if err != nil {
 			return err
 		}
-		if current.Version != e.Version || current.State != EffectIssued {
+		if current.Version != e.Version || current.State != EffectIssued || current.Delivery == DeliverySuspended {
 			return ErrConflict
 		}
 		result, err = s.result(tx, id)
@@ -100,8 +113,14 @@ func (s *Store) suspend(e effectRecord, v Reservation, ref CompromiseRef, domain
 		if current.State != EffectIssued || current.Version != e.Version {
 			return ErrConflict
 		}
-		if current.Delivery == DeliverySuspended && (!ref.valid() || current.Incident == ref && current.IncidentDomain == domain) {
+		if current.Delivery == DeliverySuspended {
 			return nil
+		}
+		if !ref.valid() {
+			terminal, err := s.terminalRefusal(tx, v)
+			if err != nil || !terminal {
+				return err
+			}
 		}
 		current.Delivery = DeliverySuspended
 		if ref.valid() {
@@ -114,6 +133,33 @@ func (s *Store) suspend(e effectRecord, v Reservation, ref CompromiseRef, domain
 		return err
 	}
 	return ErrConflict
+}
+
+// A temporary conflict, including a release before NotBefore, must not
+// permanently withhold an issued credential. In the absence of an identified
+// key incident, require a durable revocation or confirmed expiry.
+func (s *Store) terminalRefusal(tx transaction, v Reservation) (bool, error) {
+	if err := s.checkRecordedRevocation(tx, v.Request.Path); err != nil {
+		if err == ErrConflict {
+			return true, nil
+		}
+		return false, err
+	}
+	if err := s.checkEffectRevocation(tx, v); err != nil {
+		if err == ErrConflict {
+			return true, nil
+		}
+		return false, err
+	}
+	r, err := s.result(tx, v.ID)
+	if err != nil {
+		return false, err
+	}
+	leaf, err := x509.ParseCertificate(r.Leaf)
+	if err != nil {
+		return false, ErrStore
+	}
+	return s.now().UTC().After(leaf.NotAfter), nil
 }
 
 func (f Footprint) incident() (CompromiseRef, uuid.UUID, error) {
