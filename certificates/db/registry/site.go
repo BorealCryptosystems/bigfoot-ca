@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
@@ -320,15 +321,25 @@ func pendingLayout(dir string) bool {
 		return false
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(5)
-	if err != nil || len(names) > 4 {
+	// Bound inspection after interrupted publications. Beyond sixteen
+	// residual files, require explicit offline cleanup by the operator.
+	const maxEntries = 4 + 16
+	names, err := f.Readdirnames(maxEntries + 1)
+	if err != nil || len(names) > maxEntries {
 		return false
 	}
 	for _, name := range names {
 		switch name {
 		case intentFile, bindingFile, sealedFile, dataDir:
 		default:
-			return false
+			digits, ok := strings.CutPrefix(name, ".registry-")
+			if !ok || len(digits) == 0 || len(digits) > 10 || strings.Trim(digits, "0123456789") != "" {
+				return false
+			}
+			info, err := os.Lstat(filepath.Join(dir, name))
+			if err != nil || !info.Mode().IsRegular() || info.Size() > maxRecord {
+				return false
+			}
 		}
 	}
 	return true
@@ -413,6 +424,21 @@ func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, err
 	}
 	if err = publish(dir, configFile, c); err != nil {
 		return empty, err
+	}
+	return c, nil
+}
+
+// Published reads the public local configuration without opening a driver.
+// Check it against the operator's authority and configuration before Open.
+// A local file does not prove freshness after restoration of a whole site.
+func Published(dir string) (Config, error) {
+	site, err := ReadIntent(dir)
+	if err != nil {
+		return Config{}, err
+	}
+	c, err := metadata[Config](dir, configFile)
+	if err != nil || !c.valid() || c.Site != site {
+		return Config{}, ErrStore
 	}
 	return c, nil
 }

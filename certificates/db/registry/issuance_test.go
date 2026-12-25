@@ -77,6 +77,11 @@ func plan(t *testing.T, e issuer, serial uint64, label string) (Request, []byte)
 	t.Helper()
 	spki, err := x509.MarshalPKIXPublicKey(&newKey(t).PublicKey)
 	must(t, err)
+	return planWithKey(t, e, serial, label, spki)
+}
+
+func planWithKey(t *testing.T, e issuer, serial uint64, label string, spki []byte) (Request, []byte) {
+	t.Helper()
 	template := &x509.Certificate{
 		Subject:        pkix.Name{CommonName: "test.example"},
 		KeyUsage:       x509.KeyUsageDigitalSignature,
@@ -229,7 +234,11 @@ func TestPathContinuity(t *testing.T) {
 		must(t, s.PinAnchor(root.cert.Raw, pin, clock()))
 		gen := uuid.New()
 		reg := func(e issuer, id uuid.UUID) (Path, error) {
-			return s.RegisterPath(id, f.c.Site.KeyPlan, pin, [][]byte{e.cert.Raw}, clock())
+			ref := f.c.Site.KeyPlan
+			if id != gen {
+				ref = digest("different key")
+			}
+			return s.RegisterPath(id, ref, pin, [][]byte{e.cert.Raw}, clock())
 		}
 		a := ca(t, "Issuing CA", f.key, &root, 2)
 		first, err := reg(a, gen)

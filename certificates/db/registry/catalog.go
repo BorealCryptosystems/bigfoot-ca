@@ -67,6 +67,33 @@ func immutableBytes(tx transaction, k, der []byte) error {
 	return nil
 }
 
+func requireAbsent(tx transaction, index []byte) error {
+	_, err := tx.get(index)
+	switch err {
+	case nil:
+		return ErrConflict
+	case ErrMissing:
+		return nil
+	default:
+		return err
+	}
+}
+
+// Reserve every CA component, including the offline ancestors. Prevent both
+// promotion of a previously used subject and later reuse in a leaf.
+func (s *Store) protectCA(tx transaction, key identity.PublicKey) error {
+	for _, part := range append(key.Components(), key) {
+		hash := part.Digest()
+		if err := requireAbsent(tx, s.config.index("head", []byte("subject"), hash[:])); err != nil {
+			return err
+		}
+		if err := immutableBytes(tx, s.config.index("ca-material", hash[:]), part.Canonical()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // PinAnchor stores a trusted public certificate only after comparison with
 // the independently authenticated fingerprint. A presented path cannot
 // implicitly add its own anchor. This archive does not select active trust.
@@ -75,7 +102,18 @@ func (s *Store) PinAnchor(der []byte, expected Digest, at time.Time) error {
 		composite.ValidateMixedTrustAnchor(der, at, derLimits()) != nil {
 		return ErrInvalid
 	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return ErrInvalid
+	}
+	key, err := identity.ParseSPKI(cert.RawSubjectPublicKeyInfo)
+	if err != nil {
+		return ErrInvalid
+	}
 	return s.run(true, func(tx transaction) error {
+		if err := s.protectCA(tx, key); err != nil {
+			return err
+		}
 		return immutableBytes(tx, s.config.index("anchor", expected[:]), der)
 	})
 }
@@ -130,15 +168,19 @@ func (s *Store) RegisterPath(id uuid.UUID, keyRef, anchor Digest, intermediates 
 	if err != nil || len(certs) != len(chain) {
 		return zero, ErrInvalid
 	}
+	keys := make([]identity.PublicKey, len(certs))
+	for i, cert := range certs {
+		keys[i], err = identity.ParseSPKI(cert.RawSubjectPublicKeyInfo)
+		if err != nil {
+			return zero, ErrInvalid
+		}
+	}
 	issuer := certs[len(certs)-1]
 	dn, err := identity.ParseDN(issuer.RawSubject)
 	if err != nil {
 		return zero, ErrInvalid
 	}
-	key, err := identity.ParseSPKI(issuer.RawSubjectPublicKeyInfo)
-	if err != nil {
-		return zero, ErrInvalid
-	}
+	key := keys[len(keys)-1]
 	g := generation{Key: key.Canonical(), Name: dn.Canonical(), KeyRef: keyRef}
 	refs := make([]Digest, len(chain))
 	for i, der := range chain {
@@ -151,6 +193,14 @@ func (s *Store) RegisterPath(id uuid.UUID, keyRef, anchor Digest, intermediates 
 	err = s.run(true, func(tx transaction) error {
 		if _, err := fetchDER(tx, idx("anchor", anchor[:]), anchor); err != nil {
 			return ErrStore
+		}
+		for _, part := range keys {
+			if err := s.protectCA(tx, part); err != nil {
+				return err
+			}
+		}
+		if err := immutableBytes(tx, idx("keyref", keyRef[:]), id[:]); err != nil {
+			return err
 		}
 		entry := idx("generation", id[:])
 		old, err := read[generation](tx, entry)

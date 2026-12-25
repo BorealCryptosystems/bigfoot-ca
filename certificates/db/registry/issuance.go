@@ -162,8 +162,26 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 		}
 	}
 	k := idx("intent", []byte(r.Protocol), r.Intent[:])
-	if err := insert(tx, k, v.ID); err != nil {
+	if id, err := read[uuid.UUID](tx, k); err == nil {
+		prior, err := s.reservation(tx, id)
+		if err != nil || prior.Request.Intent != r.Intent || prior.Request.Protocol != r.Protocol {
+			return ErrStore
+		}
+		if prior.Request.Principal != r.Principal {
+			return ErrMissing
+		}
+		return ErrConflict
+	} else if err != ErrMissing {
 		return err
+	}
+	if err := write(tx, k, v.ID); err != nil {
+		return err
+	}
+	for _, part := range append(subject.Components(), subject) {
+		hash := part.Digest()
+		if err := requireAbsent(tx, idx("ca-material", hash[:])); err != nil {
+			return err
+		}
 	}
 	if r.Protocol == ACME {
 		if err := insert(tx, idx("order", r.Account[:], r.Order[:]), v.ID); err != nil {
@@ -201,7 +219,9 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 
 // Reserve is a create-only transaction. Only a successful first reservation
 // may advance toward a signing decision. Callers reconcile errors by intent,
-// never by retrying a signing effect.
+// never by retrying a signing effect. An intent owned by another principal
+// yields ErrMissing. Remote callers must mask all storage failures and must
+// authorize access before passing a request into this local interface.
 func (s *Store) Reserve(r Request) (uuid.UUID, error) {
 	if !r.valid() || r.Revision != s.config.Revision || s.importing {
 		return uuid.Nil, ErrInvalid

@@ -27,7 +27,9 @@ func makeSite(path string) error {
 	if err != nil {
 		return ErrStore
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + user.User.Sid.String() + ")")
+	// An elevated token can otherwise assign its default group as owner.
+	sid := user.User.Sid.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + sid + ")")
 	if err != nil {
 		return ErrStore
 	}
