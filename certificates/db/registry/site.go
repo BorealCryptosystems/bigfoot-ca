@@ -324,6 +324,7 @@ func pendingLayout(dir string) bool {
 	// Bound inspection after interrupted publications. Beyond sixteen
 	// residual files, require explicit offline cleanup by the operator.
 	const maxEntries = 4 + 16
+	residual := 0
 	names, err := f.Readdirnames(maxEntries + 1)
 	if err != nil || len(names) > maxEntries {
 		return false
@@ -332,6 +333,10 @@ func pendingLayout(dir string) bool {
 		switch name {
 		case intentFile, bindingFile, sealedFile, dataDir:
 		default:
+			residual++
+			if residual > 16 {
+				return false
+			}
 			digits, ok := strings.CutPrefix(name, ".registry-")
 			if !ok || len(digits) == 0 || len(digits) > 10 || strings.Trim(digits, "0123456789") != "" {
 				return false
@@ -398,8 +403,8 @@ func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, err
 		}
 	}
 	if absent {
-		stage, err := os.MkdirTemp(dir, ".prepare-")
-		if err != nil {
+		stage := filepath.Join(dir, ".prepare-"+s.Attempt.String())
+		if err := makeSite(stage); err != nil || !privateDir(stage) {
 			return empty, ErrStore
 		}
 		db, err := openDB(stage, s.Engine, true, false)

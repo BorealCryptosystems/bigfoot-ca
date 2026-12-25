@@ -5,15 +5,18 @@ package registry
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/google/uuid"
 )
@@ -30,10 +33,10 @@ func TestStoreSubstitution(t *testing.T) {
 		if c != a.c {
 			t.Fatal("config changed")
 		}
-		if _, err := Open(a.dir, c); err == nil {
+		if _, err := Open(a.dir, c); err != ErrStore {
 			t.Fatal("foreign database")
 		}
-		if _, err := Resume(a.dir, c.Site, a.csr, a.prove); err == nil {
+		if _, err := Resume(a.dir, c.Site, a.csr, a.prove); err != ErrStore {
 			t.Fatal("foreign database on resume")
 		}
 		if before != snapshot(t, a.dir) {
@@ -182,6 +185,15 @@ func TestPredecessor(t *testing.T) {
 		renewed, err := s.Reserve(next)
 		must(t, err)
 		must(t, s.Complete(renewed, sign(t, e, ntbs), clock()))
+		fresh, changed := plan(t, e, 63, "new key")
+		fresh.Protocol = Native
+		fresh.Order = Digest{}
+		fresh.Account = Digest{}
+		fresh.Operation = Rekey
+		fresh.Previous = renewed
+		newID, err := s.Reserve(fresh)
+		must(t, err)
+		must(t, s.Complete(newID, sign(t, e, changed), clock()))
 		first, ftbs := plan(t, e, 64, "acme")
 		firstID, err := s.Reserve(first)
 		must(t, err)
@@ -191,6 +203,61 @@ func TestPredecessor(t *testing.T) {
 		replacement.Account = digest("other")
 		if _, err := s.Reserve(replacement); err != ErrConflict {
 			t.Fatal("foreign account", err)
+		}
+	})
+}
+
+func TestResidualBounds(t *testing.T) {
+	for _, name := range []string{"count", "directory", "size", "suffix"} {
+		t.Run(name, func(t *testing.T) {
+			f := begin(t, Bolt)
+			path := filepath.Join(f.dir, ".registry-1")
+			switch name {
+			case "count":
+				for i := range 17 {
+					must(t, os.WriteFile(path+strconv.Itoa(i), nil, 0600))
+				}
+			case "directory":
+				must(t, os.Mkdir(path, 0700))
+			case "size":
+				must(t, os.WriteFile(path, make([]byte, maxRecord+1), 0600))
+			case "suffix":
+				must(t, os.WriteFile(path+"x", nil, 0600))
+			}
+			before := snapshot(t, f.dir)
+			if _, err := Resume(f.dir, f.c.Site, f.csr, f.prove); err != ErrStore || snapshot(t, f.dir) != before {
+				t.Fatal("invalid residual accepted", err)
+			}
+		})
+	}
+}
+
+func TestCompositeRoleSeparation(t *testing.T) {
+	key, err := composite.Generate(composite.MLDSA44Ed25519)
+	must(t, err)
+	defer key.Destroy()
+	public, err := key.PublicKey()
+	must(t, err)
+	der, err := composite.MarshalSubjectPublicKeyInfo(public, derLimits())
+	must(t, err)
+	pair, err := identity.ParseSPKI(der)
+	must(t, err)
+	raw := public.Bytes()
+	spki, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(raw[len(raw)-ed25519.PublicKeySize:]))
+	must(t, err)
+	part, err := identity.ParseSPKI(spki)
+	must(t, err)
+	if !pair.Components()[1].Equal(part) {
+		t.Fatal("wrong component")
+	}
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		e := primary(t, s, f)
+		must(t, s.run(true, func(tx transaction) error { return s.protectCA(tx, pair) }))
+		r, _ := planWithKey(t, e, 90, "component", spki)
+		if _, err := s.Reserve(r); err != ErrConflict {
+			t.Fatal("composite component reused", err)
 		}
 	})
 }
