@@ -264,7 +264,7 @@ func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest
 	}
 
 	if route != nil {
-		if err := a.authorizeSignatureSubject(profile, csr.PublicKey, prov); err != nil {
+		if err := a.authorizeRoutedSubject(route, profile, csr.PublicKey, prov); err != nil {
 			return nil, prov, errs.Forbidden("signature subject profile is not authorized")
 		}
 	}
@@ -382,7 +382,7 @@ func (a *Authority) renderX509(ctx context.Context, csr *x509.CertificateRequest
 			opts...,
 		)
 	}
-	if (route != nil || hasSubjectPolicy(prov)) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeSignatureSubject(profile, leaf.PublicKey, prov) != nil) {
+	if (route != nil || hasSubjectPolicy(prov)) && (!matchesSignedSubjectKey(leaf.PublicKey, csr.RawSubjectPublicKeyInfo) || a.authorizeRoutedSubject(route, profile, leaf.PublicKey, prov) != nil) {
 		return nil, prov, errs.Forbidden("certificate template changed the authorized subject key")
 	}
 	if err := a.checkRenderedProfile(profile, prov, provisioner.IssueX509, leaf, issuer != nil); err != nil {

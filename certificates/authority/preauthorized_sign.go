@@ -36,6 +36,7 @@ type PreauthorizedSignCallbacks struct {
 // reserves its fingerprint and serial. Only a CAS with the optional prepared
 // issuer capability can serve this path.
 type PreparedPreauthorizedSign struct {
+	ra        *raPreparation
 	authority *Authority
 	issuer    casapi.PreparedPreauthorizedIssuer
 }
@@ -75,6 +76,9 @@ func (a *Authority) PreparePreauthorizedSign() (
 }
 
 func (p *PreparedPreauthorizedSign) IssuerFingerprint() [32]byte {
+	if p != nil && p.ra != nil {
+		return p.ra.issuer
+	}
 	if p == nil || p.issuer == nil {
 		return [32]byte{}
 	}
@@ -181,6 +185,9 @@ func (p *PreparedPreauthorizedSign) SignX509(ctx context.Context,
 ) ([]*x509.Certificate, error) {
 	if csr == nil {
 		return nil, errors.New("preauthorized CSR is absent")
+	}
+	if p != nil && p.ra != nil {
+		return p.signRA(ctx, csr, signOpts, callbacks, extraOpts)
 	}
 	claim, serial, err := p.claim(ctx, callbacks, csr.Raw)
 	if err != nil {

@@ -33,6 +33,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/ratest"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -231,8 +232,7 @@ func TestRAInterruption(t *testing.T) {
 		{"lost-REVOKED", "REVOKED", complete, 1},
 	} {
 		t.Run(tc.point, func(t *testing.T) {
-			cut := interruption{Point: tc.point, Directory: t.TempDir()}
-			require.NoError(t, os.Chmod(cut.Directory, 0700))
+			cut := interruption{Point: tc.point, Directory: ratest.Directory(t)}
 			input, err := json.Marshal(cut)
 			require.NoError(t, err)
 			bin, err := os.Executable()

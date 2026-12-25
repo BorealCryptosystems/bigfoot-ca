@@ -16,7 +16,6 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,6 +28,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/ratest"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -128,8 +128,7 @@ func prepareSerialAttempt(t *testing.T, s *Service, peer *x509.Certificate,
 }
 
 func TestRASerialCollision(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+	dir := ratest.Directory(t)
 	initial, err := config.LoadConfiguration("../ca/testdata/ca.json")
 	require.NoError(t, err)
 	issuer, err := pemutil.ReadCertificate(initial.IntermediateCert)

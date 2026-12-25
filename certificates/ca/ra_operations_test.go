@@ -33,21 +33,23 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/ratest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ra"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
 func TestRAOperations(t *testing.T) {
 	for _, backend := range []string{"bbolt", "postgresql", "mysql"} {
-		t.Run(backend, func(t *testing.T) { runRA(t, backend) })
+		t.Run(backend, func(t *testing.T) { runRA(t, backend, false) })
 	}
 }
 
-func runRA(t *testing.T, backend string) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+func runRA(t *testing.T, backend string, managed bool) {
+	dir := ratest.Directory(t)
 	cfg, e := config.LoadConfiguration("testdata/ca.json")
 	require.NoError(t, e)
 	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
@@ -57,6 +59,16 @@ func runRA(t *testing.T, backend string) {
 		prepareRAStore(t, cfg, backend)
 	}
 	cfg.CRL = &config.CRLConfig{Enabled: true, GenerateOnRevoke: true}
+	var f raSite
+	if managed {
+		cfg.Address = budgetListener(t).Addr().String()
+		cfg.InsecureAddress = budgetListener(t).Addr().String()
+		cfg.CRL.CacheDuration = &provisioner.Duration{Duration: time.Hour}
+		f.first = makeTransitionIssuer(t, "one", cfg.InsecureAddress, false)
+		f.third = makeTransitionIssuer(t, "three", cfg.InsecureAddress, false)
+		f.issuerListenerFixture = transitionSite(t, f.first)
+		cfg.AuthorityConfig.AuthorityID = f.config.Site.Authority.String()
+	}
 	require.NoError(t, cfg.Validate())
 	issuer, e := pemutil.ReadCertificate(cfg.IntermediateCert)
 	require.NoError(t, e)
@@ -120,10 +132,20 @@ func runRA(t *testing.T, backend string) {
 	legacy.RAOperations = nil
 	_, e = New(&legacy, WithQuiet(true))
 	require.Error(t, e)
+	if managed {
+		scope.Issuer = ra.Fingerprint(f.first.cert.Raw)
+		f.openTransition(t, cfg, nil)
+		f.first.register(t, f.store)
+		f.install(t, false)
+	}
 	var origin string
 	start := func() {
 		t.Helper()
-		ca, e = New(cfg, WithQuiet(true))
+		opts := []Option{WithQuiet(true)}
+		if managed {
+			opts = append(opts, WithIssuerService(f.service))
+		}
+		ca, e = New(cfg, opts...)
 		require.NoError(t, e)
 		ln, e := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, e)
@@ -262,6 +284,89 @@ func runRA(t *testing.T, backend string) {
 	}
 	r := request(moduleKey)
 	id := randomID()
+	if managed {
+		// Drop the first successful HTTP response before reading the receipt.
+		res, err := write.Do(post(id, r, nil))
+		require.NoError(t, err)
+		require.NoError(t, res.Body.Close())
+		require.Equal(t, 201, res.StatusCode)
+		f.install(t, true)
+		restart := func() {
+			t.Helper()
+			require.NoError(t, ca.Stop())
+			ca = nil
+			f.restart(t, cfg)
+			start()
+		}
+		restart()
+		issued := send(read, get(id, r), 200)
+		require.Equal(t, "ISSUED", issued.State)
+		require.Equal(t, scope.Issuer, issued.Issuer)
+		require.Len(t, issued.Chain, 2)
+		require.Equal(t, enc.EncodeToString(f.first.cert.Raw), issued.Chain[1])
+		require.Equal(t, issued, send(read, get(id, r), 200))
+		send(client(foreign), get(id, r), 404)
+		changed := request(moduleKey)
+		send(read, get(id, changed), 404)
+		verifier := ra.Observer{Origin: origin, Root: root, Credential: reader, IssuerRoot: f.first.parent, ExpectedSubjectDER: expectedDER}
+		found, err := verifier.Observe(t.Context(), scope, id, r, nil)
+		require.NoError(t, err)
+		require.Equal(t, issued, *found)
+		unexpected := verifier
+		unexpected.IssuerRoot = f.third.parent
+		require.Error(t, unexpected.VerifyReceipt(scope, id, r, found, nil))
+		old := scope
+		scope.Issuer = ra.Fingerprint(f.third.cert.Raw)
+		send(write, post(id, changed, nil), 409)
+		next := send(write, post(randomID(), changed, nil), 201)
+		require.Equal(t, scope.Issuer, next.Issuer)
+		require.NotEqual(t, issued.Serial, next.Serial)
+		replace := request(moduleKey)
+		replace.Action = "REPLACE"
+		replace.Previous = issued.Leaf
+		replace.Serial = issued.Serial
+		renewed := send(write, post(randomID(), replace, nil), 201)
+		require.Equal(t, scope.Issuer, renewed.Issuer)
+		replace.Action = "REKEY"
+		send(write, post(randomID(), replace, nil), 403)
+		newKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		replace.CSR = request(newKey).CSR
+		rid := randomID()
+		keyToken := strings.TrimPrefix(post(rid, replace, nil).Header.Get("Authorization"), "Bearer ")
+		submitter := ra.Submitter{Origin: origin, Root: root, Credential: writer, IssuerRoot: f.third.parent, ExpectedSubjectDER: expectedDER}
+		rekey, err := submitter.Submit(t.Context(), scope, rid, replace, keyToken)
+		require.NoError(t, err)
+		require.Equal(t, scope.Issuer, rekey.Issuer)
+		require.NotEqual(t, renewed.Serial, rekey.Serial)
+		scope = old
+		rev := ra.Request{Action: "REVOKE", Serial: issued.Serial, Previous: issued.Leaf, Passive: true, Reason: 1, Module: "server"}
+		vid := randomID()
+		wrong := rev
+		wrong.Serial = next.Serial
+		send(write, post(vid, wrong, nil), 403)
+		revoked := send(write, post(vid, rev, nil), 200)
+		require.Equal(t, "REVOKED", revoked.State)
+		require.NotNil(t, revoked.CRL)
+		require.Equal(t, "LISTED", revoked.CRL.State)
+		restart()
+		require.Equal(t, issued, send(read, get(id, r), 200))
+		verifier.Origin = origin
+		observed, err := verifier.Observe(t.Context(), scope, vid, rev, &revoked)
+		require.NoError(t, err)
+		require.Equal(t, "LISTED", observed.CRL.State)
+		require.Equal(t, revoked.CRL.Digest, observed.CRL.Digest)
+		require.Equal(t, revoked.CRL.Number, observed.CRL.Number)
+		spki, err := x509.MarshalPKIXPublicKey(&moduleKey.PublicKey)
+		require.NoError(t, err)
+		material, err := identity.ParseSPKI(spki)
+		require.NoError(t, err)
+		status, err := f.store.KeyStatus(material)
+		require.NoError(t, err)
+		require.True(t, status.Blocked)
+		send(read, get(vid, wrong), 404)
+		return
+	}
 	token := strings.TrimPrefix(post(id, r, nil).Header.Get("Authorization"), "Bearer ")
 	writerClient := ra.Submitter{Origin: origin, Root: root, Credential: writer, ExpectedSubjectDER: expectedDER}
 	badScope := scope

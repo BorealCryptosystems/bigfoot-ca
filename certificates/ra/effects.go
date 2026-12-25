@@ -49,6 +49,12 @@ func (j *journal) verifyEvidence(rec record) error {
 			return errUnavailable
 		}
 	case "PENDING":
+		if r.Action == "REVOKE" {
+			if rec.Routed == nil || rec.Routed.Revocation == nil || rec.Phase != engaged || !validSerial(rec.Reservation) {
+				return errUnavailable
+			}
+			return nil
+		}
 		if (rec.Phase != reserved && rec.Phase != engaged) || !validSerial(rec.Reservation) {
 			return errUnavailable
 		}
@@ -91,6 +97,7 @@ func (j *journal) issuedEvidence(rec record) ([]byte, error) {
 }
 
 type previous struct {
+	route    *routeEvidence
 	receipt  []byte
 	metadata []byte
 	id       string
@@ -112,6 +119,12 @@ func (s *Service) previous(scope Scope, req Request, csr *x509.CertificateReques
 	if e != nil {
 		return nil, errUnavailable
 	}
+	if (rec.Routed != nil) != s.auth.UsesIssuerRuntime() {
+		return nil, errUnavailable
+	}
+	if e = s.verifyEvidence(rec); e != nil {
+		return nil, e
+	}
 	metadata, e := s.issuedEvidence(rec)
 	if e != nil {
 		return nil, e
@@ -122,7 +135,7 @@ func (s *Service) previous(scope Scope, req Request, csr *x509.CertificateReques
 	}
 	r := rec.Receipt
 	if r.State != "ISSUED" || r.Owner != scope.Owner || r.Provisioner != scope.Provisioner || r.Profile != scope.Profile ||
-		r.Issuer != scope.Issuer || r.Module != req.Module || r.Leaf != req.Previous || r.Serial != req.Serial {
+		r.Issuer != scope.Issuer && (rec.Routed == nil || req.Action == "REVOKE") || r.Module != req.Module || r.Leaf != req.Previous || r.Serial != req.Serial {
 		return nil, errDenied
 	}
 	der, e := encoding.DecodeString(r.Chain[0])
@@ -148,7 +161,7 @@ func (s *Service) previous(scope Scope, req Request, csr *x509.CertificateReques
 			return nil, errDenied
 		}
 	}
-	return &previous{
+	return &previous{route: rec.Routed,
 		id:       string(id),
 		cert:     leaf,
 		receipt:  raw,
@@ -232,6 +245,9 @@ func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, 
 		return nil, 0, errUnavailable
 	}
 	if req.Action == "REVOKE" {
+		if prev.route != nil {
+			return s.revokeRouted(ctx, peer, prev, req, a, rec)
+		}
 		return s.revoke(peer, prev, req, a, rec)
 	}
 	if serial == nil || serial.Sign() <= 0 || serial.BitLen() > 159 {
@@ -239,6 +255,13 @@ func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, 
 	}
 	rec.Reservation = serial.String()
 	rec.Receipt.CSR = Fingerprint(csr.Raw)
+	if s.auth.UsesIssuerRuntime() {
+		b, err := p.BindRA(ctx, raIntent(rec.Receipt), raPrincipal(rec.Receipt), sha256.Sum256([]byte(rec.Receipt.Digest)), sha256.Sum256(csr.Raw))
+		if err != nil {
+			return nil, 0, errConflict
+		}
+		rec.Routed = &routeEvidence{Binding: *b}
+	}
 	key := []byte(rec.Reservation)
 	e = s.move(nil, rec, func(tx *database.Tx) error {
 		tx.Cmp(certificates, key, nil)
@@ -282,8 +305,13 @@ func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, 
 	callbacks := authority.PreauthorizedSignCallbacks{
 		CheckSize: func(leaf, chain int) error {
 			// The record also carries unpadded base64url, field names and bindings.
-			// 32 KiB of DER leaves over 5 KiB for the bounded non-chain fields.
-			if leaf <= 0 || chain < leaf || chain > 32<<10 {
+			// Check the encoded fixed fields and base64 expansion before
+			// dispatch, including the internal route and per-certificate padding.
+			baseline, err := encode(begun)
+			// Up to 16 quoted chain items plus fingerprint, timestamp, serial,
+			// revision and JSON punctuation fit in 512 bytes.
+			const terminalFields = 512
+			if err != nil || leaf <= 0 || chain < leaf || chain > 32<<10 || len(baseline)+encoding.EncodedLen(chain)+terminalFields > MaxReceipt {
 				return errDenied
 			}
 			return nil
@@ -315,7 +343,7 @@ func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return s.publish(begun, chain, metadata, csr)
+			return s.publish(begun, chain, metadata, csr.RawSubjectPublicKeyInfo)
 		},
 	}
 	_, e = p.SignX509(ctx, csr, signOptions, callbacks, opts...)
@@ -347,7 +375,7 @@ func (j *journal) reject(rec record) error {
 	})
 }
 
-func (s *Service) publish(begun record, chain [][]byte, metadata []byte, csr *x509.CertificateRequest) error {
+func (s *Service) publish(begun record, chain [][]byte, metadata []byte, spki []byte) error {
 	var info db.CertificateData
 	if begun.Phase != engaged || len(chain) < 2 || len(chain) > 16 || Fingerprint(chain[1]) != begun.Receipt.Issuer ||
 		json.Unmarshal(metadata, &info) != nil || info.Provisioner == nil || info.Provisioner.ID != begun.Receipt.Provisioner {
@@ -368,7 +396,7 @@ func (s *Service) publish(begun record, chain [][]byte, metadata []byte, csr *x5
 			return errUnavailable
 		}
 		if i == 0 {
-			if cert.IsCA || cert.SerialNumber.String() != r.Serial || !bytes.Equal(cert.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) {
+			if cert.IsCA || cert.SerialNumber.String() != r.Serial || !bytes.Equal(cert.RawSubjectPublicKeyInfo, spki) {
 				return errUnavailable
 			}
 		} else if prior.CheckSignatureFrom(cert) != nil {
@@ -439,17 +467,32 @@ func (s *Service) result(id, state string, status int) (*Receipt, int, error) {
 		return nil, 0, errUnavailable
 	}
 	if state == "REVOKED" {
-		rec.Receipt.CRL = s.observe(rec.Receipt)
+		rec.Receipt.CRL = s.observe(rec)
 	}
 	return &rec.Receipt, status, nil
 }
 
-func (s *Service) observe(r Receipt) *Publication {
+func (s *Service) observe(rec record) *Publication {
+	r := rec.Receipt
 	now := time.Now().UTC()
 	out := &Publication{State: "UNAVAILABLE", Observed: now.Format(time.RFC3339)}
 	if !s.crl.IsEnabled() {
 		out.State = "DISABLED"
 		return out
+	}
+	if rec.Routed != nil {
+		if rec.Routed.Revocation == nil {
+			return out
+		}
+		der, err := s.auth.CurrentRAList(rec.Routed.Revocation.input(rec), now)
+		if err != nil {
+			return out
+		}
+		list, err := x509.ParseRevocationList(der)
+		if err != nil || list.Number == nil || !list.Number.IsInt64() || list.Number.Sign() < 0 || !bytes.Equal(der, list.Raw) {
+			return out
+		}
+		return observeEntries(r, out, now, list, der)
 	}
 	issuer := s.auth.GetIntermediateCertificate()
 	if issuer == nil || Fingerprint(issuer.Raw) != r.Issuer {
@@ -465,7 +508,11 @@ func (s *Service) observe(r Receipt) *Publication {
 		list.CheckSignatureFrom(issuer) != nil || !s.auth.MatchesLocalCRLScope(list) || !list.ThisUpdate.Before(list.NextUpdate) {
 		return out
 	}
-	out.Digest = Fingerprint(info.DER)
+	return observeEntries(r, out, now, list, info.DER)
+}
+
+func observeEntries(r Receipt, out *Publication, now time.Time, list *x509.RevocationList, der []byte) *Publication {
+	out.Digest = Fingerprint(der)
 	out.Number = list.Number.String()
 	out.ThisUpdate = list.ThisUpdate.UTC().Format(time.RFC3339)
 	out.NextUpdate = list.NextUpdate.UTC().Format(time.RFC3339)

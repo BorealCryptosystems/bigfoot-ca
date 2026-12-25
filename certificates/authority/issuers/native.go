@@ -42,6 +42,23 @@ import (
 func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *registry.Store,
 	head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate,
 ) (registry.Result, error) {
+	if auth.Original.Protocol != registry.Native {
+		return registry.Result{}, registry.ErrInvalid
+	}
+	return c.issueSigned(ctx, guard, s, head, auth, csrDER, template, nil)
+}
+
+// IssueRA requires a separate, durable single-use journal dispatch before
+// a reservation can reach the signing guard. The adapter owns the prior
+// serial reservation, token consumption and authenticated peer checks.
+func (c *Catalog) IssueRA(ctx context.Context, guard *registry.Guard, s *registry.Store, head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate, dispatch func(context.Context, int, int) error) (registry.Result, error) {
+	if auth.Original.Protocol != registry.RA || auth.Original.Operation != registry.Issue || template == nil || template.SerialNumber == nil || dispatch == nil {
+		return registry.Result{}, registry.ErrInvalid
+	}
+	return c.issueSigned(ctx, guard, s, head, auth, csrDER, template, dispatch)
+}
+
+func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *registry.Store, head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate, dispatch func(context.Context, int, int) error) (registry.Result, error) {
 	var empty registry.Result
 	if ctx == nil || guard == nil || s == nil || template == nil || len(csrDER) > limits().MaxBytes {
 		return empty, registry.ErrInvalid
@@ -50,7 +67,7 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 		return empty, err
 	}
 	r := auth.Original
-	if r.Protocol != registry.Native || r.Revision != head.Number ||
+	if r.Revision != head.Number ||
 		!r.Assignment.Valid() || r.Assignment.Path != r.Path || r.Assignment.Authority != s.AuthorityID() ||
 		r.Assignment.Epoch != s.Epoch() ||
 		len(r.SPKI) != 0 || r.Serial != "" || r.TBSHash != (registry.Digest{}) {
@@ -116,6 +133,17 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 	auth.Original = r
 	if err = ctx.Err(); err != nil {
 		return empty, err
+	}
+	if dispatch != nil {
+		size := plan.MaxDERSize()
+		for i, der := range chain.DER {
+			if i != 0 || len(chain.DER) == 1 {
+				size += len(der)
+			}
+		}
+		if err := dispatch(ctx, plan.MaxDERSize(), size); err != nil {
+			return empty, err
+		}
 	}
 	id, err := s.Reserve(r)
 	if err != nil {

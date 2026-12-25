@@ -49,6 +49,7 @@ func (a *Authority) AssignACMEOrder(ctx context.Context, provisioner string, cre
 }
 
 type nativeRoute struct {
+	ra         bool
 	request    casapi.X509Request
 	profile    string
 	point      string

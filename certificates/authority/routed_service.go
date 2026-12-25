@@ -59,6 +59,17 @@ func (a *Authority) enrollmentRoles() ([]identity.PublicKey, error) {
 		return nil, ErrRevisionRequired
 	}
 	var keys []identity.PublicKey
+	if cfg := a.config.RAOperations; cfg != nil {
+		pub, err := cfg.VerificationKey()
+		if err != nil {
+			return nil, err
+		}
+		key, err := enrollmentKey(&provisioner.JWK{Key: pub})
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
 	cursor := ""
 	for total := 0; ; {
 		rows, next := a.provisioners.Find(cursor, provisioner.DefaultProvisionersMax)

@@ -64,10 +64,14 @@ func New(auth *authority.Authority, cfg *config.Config) (*Service, error) {
 	if e != nil {
 		return nil, errUnavailable
 	}
-	if _, e = auth.PreparePreauthorizedSign(); e != nil {
+	if _, e = auth.PrepareRAIssuer(nil); e != nil {
 		return nil, errUnavailable
 	}
-	return &Service{journal: j, auth: auth, verifier: p, crl: cfg.CRL, slots: make(chan struct{}, j.cfg.MaxConcurrent)}, nil
+	s := &Service{journal: j, auth: auth, verifier: p, crl: cfg.CRL, slots: make(chan struct{}, j.cfg.MaxConcurrent)}
+	if e = s.reconcileRoutes(); e != nil {
+		return nil, errUnavailable
+	}
+	return s, nil
 }
 
 // Check the complete independent index at startup, never on a GET.
@@ -92,7 +96,7 @@ func (j *journal) audit() error {
 				}
 				data, e := j.store.GetBounded(table, k, MaxReceipt)
 				var r record
-				if e != nil || Fingerprint(data) != string(v) || rajson.Decode(data, &r) != nil || !bytes.Equal(operation(r.Receipt.ID), k) || r.Receipt.Authority != j.identity {
+				if e != nil || Fingerprint(data) != string(v) || decodeRecord(data, &r) != nil || !bytes.Equal(operation(r.Receipt.ID), k) || r.Receipt.Authority != j.identity {
 					return errUnavailable
 				}
 				marker, e := j.store.GetBounded(table, used(r.TokenHash), 128)
@@ -273,7 +277,7 @@ func (s *Service) handle(r *http.Request) (*Receipt, int, error) {
 			return nil, 0, e
 		}
 		if out.State == "REVOKED" {
-			out.CRL = s.observe(out)
+			out.CRL = s.observe(rec)
 		}
 		return &out, 200, nil
 	}
@@ -292,7 +296,18 @@ func (s *Service) handle(r *http.Request) (*Receipt, int, error) {
 	if owner == "" {
 		return nil, 0, errDenied
 	}
-	prepared, e := s.auth.PreparePreauthorizedSign()
+	var history *authority.RABinding
+	if s.auth.UsesIssuerRuntime() && req.Action == "REVOKE" {
+		if !validSerial(req.Serial) {
+			return nil, 0, errRequest
+		}
+		prior, e := s.origin(req, owner)
+		if e != nil {
+			return nil, 0, e
+		}
+		history = &prior.Routed.Binding
+	}
+	prepared, e := s.auth.PrepareRAIssuer(history)
 	if e != nil {
 		return nil, 0, errUnavailable
 	}

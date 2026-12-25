@@ -26,12 +26,15 @@ import (
 
 // Observer reads operation receipts over mTLS. Origin is the HTTPS origin
 // without path or credentials. Root is the sole trust anchor for the server
-// and the issued chain. Credential is the dedicated reader's TLS identity.
+// and, unless IssuerRoot is set, for the issued chain. Credential is the dedicated TLS identity.
 // The caller owns these objects and must keep them immutable during use.
 type Observer struct {
 	Origin     string
 	Root       *x509.Certificate
 	Credential tls.Certificate
+	// IssuerRoot optionally pins a separate, locally selected issuance anchor
+	// for this intention. It never grants trust to a TLS endpoint.
+	IssuerRoot *x509.Certificate
 	// ExpectedSubjectDER is the exact post-template X.509 Name derived from
 	// local policy before submission. Never derive it from the returned leaf.
 	// Nil requires the CSR subject unchanged. The CSR common name and SAN
@@ -97,7 +100,7 @@ func (o Observer) endpoint() (*url.URL, error) {
 	u, err := url.Parse(o.Origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
 		o.Origin != "https://"+u.Host || strings.Contains(u.Host, "%") ||
-		o.Root == nil || !o.Root.IsCA || len(o.Credential.Certificate) == 0 || o.Credential.PrivateKey == nil {
+		o.Root == nil || !o.Root.IsCA || o.IssuerRoot != nil && !o.IssuerRoot.IsCA || len(o.Credential.Certificate) == 0 || o.Credential.PrivateKey == nil {
 		return nil, errObservation
 	}
 	return u, nil
@@ -194,7 +197,7 @@ func (o Observer) VerifyReceipt(scope Scope, id string, request Request, receipt
 }
 
 func (o Observer) verify(scope Scope, id string, request Request, digest string, r, prior *Receipt) error {
-	if o.Root == nil || !o.Root.IsCA || r == nil || r.Version != 1 || r.ID != id || r.Digest != digest ||
+	if o.Root == nil || !o.Root.IsCA || o.IssuerRoot != nil && !o.IssuerRoot.IsCA || r == nil || r.Version != 1 || r.ID != id || r.Digest != digest ||
 		r.Authority != scope.Authority || r.Owner != scope.Owner || r.Provisioner != scope.Provisioner ||
 		r.Profile != scope.Profile || r.Issuer != scope.Issuer || r.Module != request.Module || r.Action != request.Action {
 		return errReceipt
@@ -217,7 +220,10 @@ func (o Observer) verify(scope Scope, id string, request Request, digest string,
 		return errReceipt
 	}
 	if request.Action == "REVOKE" {
-		if r.State != "REVOKED" || r.Revision != 1 || r.Serial != request.Serial || r.Leaf != request.Previous ||
+		if r.State == "PENDING" && r.Revision == 1 && r.Serial == "" && r.Leaf == "" && r.Reason == 0 && r.CSR == "" && r.Rejection == "" && r.Chain == nil && r.CRL == nil {
+			return nil
+		}
+		if r.State != "REVOKED" || (r.Revision != 1 && r.Revision != 2) || r.Serial != request.Serial || r.Leaf != request.Previous ||
 			r.Reason != request.Reason || r.CSR != "" || r.Rejection != "" || r.Chain != nil || !validPublication(r.CRL, at) {
 			return errReceipt
 		}
@@ -294,7 +300,11 @@ func (o Observer) verifyIssued(csr *x509.CertificateRequest, r *Receipt, at time
 		return errReceipt
 	}
 	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
-	roots.AddCert(o.Root)
+	anchor := o.Root
+	if o.IssuerRoot != nil {
+		anchor = o.IssuerRoot
+	}
+	roots.AddCert(anchor)
 	var leaf *x509.Certificate
 	total := 0
 	for i, item := range r.Chain {

@@ -47,12 +47,13 @@ const (
 )
 
 type record struct {
-	Receipt      Receipt `json:"receipt"`
-	Phase        phase   `json:"phase"`
-	Reservation  string  `json:"reservation,omitempty"`
-	TokenHash    string  `json:"tokenHash"`
-	PolicyHash   string  `json:"policySHA256,omitempty"`
-	ApprovalHash string  `json:"approvalSHA256,omitempty"`
+	Routed       *routeEvidence `json:"routed,omitempty"`
+	Receipt      Receipt        `json:"receipt"`
+	Phase        phase          `json:"phase"`
+	Reservation  string         `json:"reservation,omitempty"`
+	TokenHash    string         `json:"tokenHash"`
+	PolicyHash   string         `json:"policySHA256,omitempty"`
+	ApprovalHash string         `json:"approvalSHA256,omitempty"`
 }
 
 type head struct {
@@ -245,7 +246,7 @@ func (j *journal) read(id string) (record, error) {
 			if database.IsErrNotFound(e) && fingerprint == nil {
 				return errUnknown
 			}
-			if e != nil || Fingerprint(data) != string(fingerprint) || rajson.Decode(data, &rec) != nil || rec.Receipt.ID != id || rec.Receipt.Authority != j.identity {
+			if e != nil || Fingerprint(data) != string(fingerprint) || decodeRecord(data, &rec) != nil || rec.Receipt.ID != id || rec.Receipt.Authority != j.identity {
 				return errUnavailable
 			}
 			return nil
