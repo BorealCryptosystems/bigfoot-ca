@@ -125,37 +125,58 @@ func CreateCompositeKEMCertificate(template *x509.Certificate, issuerDER []byte,
 func issueKEM(template, issuerMetadata *x509.Certificate, subject *mlkem.PublicKey,
 	algorithmDER []byte, limits DERLimits, sign func([]byte) ([]byte, error),
 ) ([]byte, error) {
-	if template.IsCA || subject == nil || template.KeyUsage != x509.KeyUsageKeyEncipherment ||
+	tbs, spki, err := kemCertificateTBS(template, issuerMetadata, subject, algorithmDER, limits)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := sign(tbs)
+	if err != nil {
+		return nil, err
+	}
+	child, _, err := ParseKEMSubjectCertificate(encoded, limits)
+	if err != nil || !bytes.Equal(child.RawSubjectPublicKeyInfo, spki) ||
+		CheckKEMIssuer(child, issuerMetadata) != nil {
+		return nil, ErrKEMIssuance
+	}
+	return encoded, nil
+}
+
+// kemCertificateTBS shares the exact validated encoding between immediate
+// issuance and an unsigned plan committed to a durable operation first.
+func kemCertificateTBS(template, issuerMetadata *x509.Certificate, subject *mlkem.PublicKey,
+	algorithmDER []byte, limits DERLimits,
+) ([]byte, []byte, error) {
+	if template == nil || issuerMetadata == nil || template.IsCA || subject == nil || template.KeyUsage != x509.KeyUsageKeyEncipherment ||
 		!issuerMetadata.IsCA || !issuerMetadata.BasicConstraintsValid ||
 		issuerMetadata.KeyUsage != 0 && issuerMetadata.KeyUsage&x509.KeyUsageCertSign == 0 ||
 		ValidateSLHCertificateNames(template, limits) != nil || limits.check(len(algorithmDER)) != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	for _, ext := range template.ExtraExtensions {
 		if ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 15}) || ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 19}) {
-			return nil, ErrKEMIssuance
+			return nil, nil, ErrKEMIssuance
 		}
 	}
 	spki, err := mlkem.MarshalSPKI(subject)
 	if err != nil || validateDER(spki, limits) != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	subjectName, err := marshalName(template.RawSubject, template.Subject, limits)
 	if err != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	issuerName, err := marshalName(issuerMetadata.RawSubject,
 		issuerMetadata.Subject, limits)
 	if err != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	serial, err := certificateSerial(template.SerialNumber, limits)
 	if err != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	validity, err := marshalValidity(template.NotBefore, template.NotAfter, limits)
 	if err != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	authorityKeyID := template.AuthorityKeyId
 	if len(issuerMetadata.SubjectKeyId) != 0 {
@@ -163,13 +184,13 @@ func issueKEM(template, issuerMetadata *x509.Certificate, subject *mlkem.PublicK
 	}
 	if limits.check(len(template.SubjectKeyId)) != nil ||
 		limits.check(len(authorityKeyID)) != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	extensions, err := buildCertificateExtensions(template,
 		bytes.Equal(subjectName, []byte{0x30, 0x00}),
 		template.SubjectKeyId, authorityKeyID, limits)
 	if err != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
 	parts := [][]byte{
 		{0xa0, 0x03, 0x02, 0x01, 0x02},
@@ -182,24 +203,15 @@ func issueKEM(template, issuerMetadata *x509.Certificate, subject *mlkem.PublicK
 	}
 	if len(extensions) != 0 {
 		if derTLVSize(len(extensions)) > limits.MaxBytes {
-			return nil, ErrKEMIssuance
+			return nil, nil, ErrKEMIssuance
 		}
 		parts = append(parts, wrapDER(0xa3, extensions))
 	}
 	tbs, err := boundedSequence(limits, parts...)
 	if err != nil {
-		return nil, ErrKEMIssuance
+		return nil, nil, ErrKEMIssuance
 	}
-	encoded, err := sign(tbs)
-	if err != nil {
-		return nil, err
-	}
-	child, _, err := ParseKEMSubjectCertificate(encoded, limits)
-	if err != nil || !bytes.Equal(child.RawSubjectPublicKeyInfo, spki) ||
-		CheckKEMIssuer(child, issuerMetadata) != nil {
-		return nil, ErrKEMIssuance
-	}
-	return encoded, nil
+	return tbs, spki, nil
 }
 
 // ParseKEMSubjectCertificate validates the DER, subject key and signature

@@ -12,7 +12,15 @@ import (
 	"encoding/asn1"
 	"slices"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
+)
+
+type routedSubjectKind uint8
+
+const (
+	routedSigningSubject routedSubjectKind = iota + 1
+	routedKEMSubject
 )
 
 // RoutedLeaf is an immutable, unsigned certificate plan for a supported
@@ -23,6 +31,7 @@ type RoutedLeaf struct {
 	opts                               crypto.SignerOpts
 	upper                              int
 	limits                             DERLimits
+	subjectKind                        routedSubjectKind
 }
 
 // PrepareRoutedLeaf freezes the rendered fields, the exact subject SPKI,
@@ -30,6 +39,28 @@ type RoutedLeaf struct {
 // The caller validates the CSR, the issuer path, the time and the mandate.
 // The returned plan holds no references to mutable caller-owned inputs.
 func PrepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limits DERLimits) (*RoutedLeaf, error) {
+	if template != nil {
+		if _, kem := template.PublicKey.(*mlkem.PublicKey); kem {
+			return nil, ErrKey
+		}
+	}
+	return prepareRoutedLeaf(template, issuerDER, spki, limits)
+}
+
+// PrepareRoutedKEMLeaf freezes a KEM leaf without invoking a private key.
+// Only the caller's authenticated, single-use possession mandate may authorize
+// signing. A KEM key is never interpreted as a signed-CSR or CA signing key.
+func PrepareRoutedKEMLeaf(template *x509.Certificate, issuerDER, spki []byte, limits DERLimits) (*RoutedLeaf, error) {
+	if template == nil {
+		return nil, ErrKey
+	}
+	if subject, ok := template.PublicKey.(*mlkem.PublicKey); !ok || subject == nil {
+		return nil, ErrKey
+	}
+	return prepareRoutedLeaf(template, issuerDER, spki, limits)
+}
+
+func prepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limits DERLimits) (*RoutedLeaf, error) {
 	if template == nil || template.PublicKey == nil || interfaceIsNil(template.PublicKey) || template.IsCA || template.SerialNumber == nil || template.SerialNumber.Sign() <= 0 ||
 		template.SerialNumber.BitLen() > 159 || limits.check(len(issuerDER)) != nil || limits.check(len(spki)) != nil ||
 		len(template.ExtraExtensions) > limits.MaxElements || !template.NotAfter.After(template.NotBefore) {
@@ -43,7 +74,14 @@ func PrepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 		return nil, ErrChain
 	}
 	subject := template.PublicKey
-	rendered, err := mixedSigningSPKI(subject, limits)
+	kind := routedSigningSubject
+	var rendered []byte
+	if kem, ok := subject.(*mlkem.PublicKey); ok {
+		kind = routedKEMSubject
+		rendered, err = mlkem.MarshalSPKI(kem)
+	} else {
+		rendered, err = mixedSigningSPKI(subject, limits)
+	}
 	if err != nil || !bytes.Equal(rendered, spki) ||
 		len(template.RawSubjectPublicKeyInfo) > 0 && !bytes.Equal(template.RawSubjectPublicKeyInfo, spki) {
 		return nil, ErrKey
@@ -83,7 +121,12 @@ func PrepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 	if err != nil {
 		return nil, err
 	}
-	tbs, err := mixedCertificateTBS(template, issuer.Raw, issuer.PublicKey, subject, algorithm, limits)
+	var tbs []byte
+	if kem, ok := subject.(*mlkem.PublicKey); ok {
+		tbs, _, err = kemCertificateTBS(template, issuer, kem, algorithm, limits)
+	} else {
+		tbs, err = mixedCertificateTBS(template, issuer.Raw, issuer.PublicKey, subject, algorithm, limits)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -95,13 +138,14 @@ func PrepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 		return nil, err
 	}
 	return &RoutedLeaf{
-		tbs:        tbs,
-		issuer:     issuer.Raw,
-		issuerSPKI: issuer.RawSubjectPublicKeyInfo,
-		algorithm:  algorithm,
-		opts:       opts,
-		upper:      upper,
-		limits:     limits,
+		tbs:         tbs,
+		issuer:      issuer.Raw,
+		issuerSPKI:  issuer.RawSubjectPublicKeyInfo,
+		algorithm:   algorithm,
+		opts:        opts,
+		upper:       upper,
+		limits:      limits,
+		subjectKind: kind,
 	}, nil
 }
 
@@ -211,8 +255,27 @@ func (p *RoutedLeaf) SignComposite(signer CompositeCertificateSigner) ([]byte, e
 }
 
 func (p *RoutedLeaf) checked(tbs, der []byte, err error) ([]byte, error) {
-	if err != nil || !bytes.Equal(tbs, p.tbs) || len(der) > p.upper || CheckMixedIssuer(der, p.issuer, p.limits) != nil {
+	if err != nil || !bytes.Equal(tbs, p.tbs) || len(der) > p.upper || p.checkIssuer(der) != nil {
 		return nil, ErrSignature
 	}
 	return der, nil
+}
+
+func (p *RoutedLeaf) checkIssuer(der []byte) error {
+	switch p.subjectKind {
+	case routedSigningSubject:
+		return CheckMixedIssuer(der, p.issuer, p.limits)
+	case routedKEMSubject:
+		leaf, _, err := ParseKEMSubjectCertificate(der, p.limits)
+		if err != nil {
+			return err
+		}
+		issuer, err := ParseMixedCertificate(p.issuer, p.limits)
+		if err != nil {
+			return err
+		}
+		return CheckKEMIssuer(leaf, issuer)
+	default:
+		return ErrKey
+	}
 }
