@@ -115,11 +115,16 @@ func configuredAuthorityRole(cfg *config.Config,
 		return authorityRoleRecord{}, errors.New("MTC role requires the configured authority profile")
 	}
 	record.CAID = append([]byte(nil), cfg.MTC.CAID...)
-	if _, err := mldsa.NewPublicKey(mldsa.MLDSA44(), cfg.MTC.CAPublic); err != nil {
+	caKey, err := mldsa.NewPublicKey(mldsa.MLDSA44(), cfg.MTC.CAPublic)
+	if err != nil {
 		return authorityRoleRecord{}, fmt.Errorf("MTC CA trust key: %w", err)
 	}
-	if _, err := mldsa.NewPublicKey(mldsa.MLDSA44(), cfg.MTC.MirrorPublic); err != nil {
+	mirrorKey, err := mldsa.NewPublicKey(mldsa.MLDSA44(), cfg.MTC.MirrorPublic)
+	if err != nil {
 		return authorityRoleRecord{}, fmt.Errorf("MTC mirror trust key: %w", err)
+	}
+	if _, _, err := certificate.CosignerIdentities(caKey, mirrorKey); err != nil {
+		return authorityRoleRecord{}, fmt.Errorf("MTC cosigner separation: %w", err)
 	}
 	record.MirrorID = append([]byte(nil), cfg.MTC.MirrorID...)
 	caHash := sha256.Sum256(cfg.MTC.CAPublic)

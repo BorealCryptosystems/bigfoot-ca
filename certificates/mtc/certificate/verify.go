@@ -76,10 +76,8 @@ func (trust Trust) validate() error {
 	if !standaloneAvailable {
 		return ErrToolchainUnavailable
 	}
-	if trust.CAPublic == nil || trust.MirrorPublic == nil ||
-		bytes.Equal(trust.CAPublic.Bytes(), trust.MirrorPublic.Bytes()) ||
-		trust.MirrorPublic.Parameters().String() != "ML-DSA-44" {
-		return ErrCertificate
+	if _, _, err := CosignerIdentities(trust.CAPublic, trust.MirrorPublic); err != nil {
+		return err
 	}
 	if _, err := Name(trust.MirrorID); err != nil ||
 		bytes.Equal(trust.CAID, trust.MirrorID) {
@@ -97,7 +95,7 @@ func (trust Trust) validateBase() error {
 	}
 	if !trust.Limits.valid() || trust.LogNumber == 0 ||
 		(trust.Mode != TrustDirectKey && trust.Mode != TrustPKIX) ||
-		trust.CAPublic == nil ||
+		trust.CAPublic == nil || *trust.CAPublic == (mldsa.PublicKey{}) ||
 		trust.CAPublic.Parameters().String() != "ML-DSA-44" ||
 		trust.Now.IsZero() || trust.Revocation == RevocationUnspecified ||
 		trust.Revocation > RevocationCRLRequired {
