@@ -128,6 +128,12 @@ retirement key, whether or not a client observation exists. Revoked certificates
 remain in that dependency list; their revocation and coverage are separate facts.
 Only actual issued leaves appear in `Unobserved`. A reserved or uncertain
 operation is shown as such in the inventory, not as an unobserved certificate.
+`PotentialDependentIssuances` separately identifies uncertain or isolated
+effects whose recorded issuer path depends on the selected keys. Their missing
+leaf is not proof that no certificate exists; reconcile these effects before
+retirement. This list covers their known issuer path, not unknown leaf material.
+With no retirement key selected, dependencies are not evaluated.
+
 Retirement selection is by canonical key material or component, not by an
 algorithm name. A certificate signature depends on its issuer's key, which
 is represented in the chain.
@@ -168,6 +174,12 @@ Document codes include `schema`, `authority-syntax`, `client-limit`,
 `observation-limit`, `retirement-key-invalid` and `retirement-key-limit`.
 Observation field codes include `time`, `use`, `digest`, `chain`,
 `issuance`, `purpose` and `tls`. Invalid report dates use `report-time`.
+Reference and decoding codes are `retirement-key-unknown`, `invalid-client`,
+`invalid-json`, `authority-mismatch`, `time-after-report`,
+`issuance-not-issued`, `path-not-recorded`, `certificate-chain-mismatch`,
+`crl-scope-unknown` and `crl-chain-mismatch`. Retirement parsing in the CLI
+uses the same `retirement-key-invalid` and `retirement-key-limit` diagnostics
+as the local SDK parser.
 SDK callers can use `errors.As` with `InventoryObservationError` or
 `InventoryLimitError`, and `errors.Is` with the original registry sentinel.
 
@@ -178,7 +190,11 @@ proofs, provider references, private keys, tokens, subject names and addresses.
 
 SDK callers use `Store.Inventory`, `Store.InventoryReport`,
 `InspectInventory`, `InspectInventoryReport`, `ReadInventoryObservations`
-and `ReadInventoryConfiguration`. These are local operations: the caller
+`ReadInventoryConfiguration` and `ParseInventoryRetirementKeys`.
+The retirement parser accepts up to 256 distinct lowercase hexadecimal digests,
+returns no partial selection on invalid input, and does not check store
+membership; report creation checks membership separately.
+These are local operations: the caller
 must authorize access to the store and observation scope. The offline forms
 enforce the existing site owner lock and independently pinned configuration.
 There is no HTTP endpoint for this local inventory operation.

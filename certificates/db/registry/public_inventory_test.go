@@ -91,13 +91,20 @@ func TestPublicInventoryReadOnly(t *testing.T) {
 
 func TestPublicInventoryEffectStates(t *testing.T) {
 	engines(t, func(t *testing.T, engine Engine) {
-		for _, state := range []EffectState{EffectReserved, EffectUncertain, EffectIssued, EffectRejected} {
+		for _, state := range []EffectState{EffectReserved, EffectUncertain, EffectIsolated, EffectIssued, EffectRejected} {
 			t.Run(string(state), func(t *testing.T) {
 				f := initFixture(t, engine)
 				s := f.open(t)
 				e := guardIssuer(t, s, f)
+				var scope Digest
+				if state == EffectIsolated {
+					scope = crlRegister(t, s, e, crlFirstURL)
+				}
 				g := guardOpen(t, s)
 				r, tbs := plan(t, e, 65, string(state))
+				if state == EffectIsolated {
+					r.Publication = scope
+				}
 				id, err := s.Reserve(r)
 				must(t, err)
 				fp := describeGuard(t, g, s, id, guardBinding(s))
@@ -106,6 +113,23 @@ func TestPublicInventoryEffectStates(t *testing.T) {
 					ticket, err := g.engage(t.Context(), fp)
 					must(t, err)
 					g.release(ticket)
+				case EffectIsolated:
+					_, err := g.Commit(t.Context(), fp, func() ([]byte, error) {
+						_ = sign(t, e, tbs)
+						return nil, context.DeadlineExceeded
+					})
+					if err != ErrUncertain {
+						t.Fatal("missing uncertain outcome", err)
+					}
+					proof := recovery(t, g, s, id)
+					proof.Isolation = &RevocationRequest{
+						Authority: proof.Authority, Epoch: proof.Epoch,
+						Revision: proof.Expected.Number, Issuance: id,
+						At: clock(), Actor: digest("revocation officer"),
+						Proof: digest("serial prohibition"), Reason: 6,
+					}
+					_, err = g.Reconcile(s, proof)
+					must(t, err)
 				case EffectIssued:
 					_, err := g.Commit(t.Context(), fp, func() ([]byte, error) {
 						return sign(t, e, tbs), nil
@@ -138,6 +162,19 @@ func TestPublicInventoryEffectStates(t *testing.T) {
 				if len(report.Unobserved) != wantUnobserved {
 					t.Fatal("non-issued operation listed as unobserved certificate")
 				}
+				key := got.Paths[0].Certificates[0].Key
+				selected, err := s.InventoryReport(t.Context(),
+					InventoryObservations{Schema: 1, Authority: f.c.Site.Authority.String()}, []Digest{key}, clock(), inventoryLimits())
+				must(t, err)
+				wantPotential := 0
+				if state == EffectUncertain || state == EffectIsolated {
+					wantPotential = 1
+				}
+				if len(selected.PotentialDependentIssuances) != wantPotential ||
+					wantPotential == 1 && selected.PotentialDependentIssuances[0] != id {
+					t.Fatal("lost uncertain or isolated retirement dependency")
+				}
+
 			})
 		}
 	})

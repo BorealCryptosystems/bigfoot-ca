@@ -5,13 +5,11 @@ package ca
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -97,16 +95,9 @@ func inventoryAction(ctx *cli.Context) error {
 			return errors.New("inventory: invalid report instant")
 		}
 	}
-	var keys []registry.Digest
-	for _, text := range ctx.StringSlice("retire-key") {
-		if len(keys) >= 256 || len(text) != 64 || strings.ToLower(text) != text {
-			return errors.New("inventory: invalid retirement key identity")
-		}
-		var key registry.Digest
-		if _, err := hex.Decode(key[:], []byte(text)); err != nil {
-			return errors.New("inventory: invalid retirement key identity")
-		}
-		keys = append(keys, key)
+	keys, err := registry.ParseInventoryRetirementKeys(ctx.StringSlice("retire-key"))
+	if err != nil {
+		return err
 	}
 	var cfg registry.Config
 	if err := inventoryInput(ctx.String("registry-config"), 2<<20, func(r io.Reader) error {
@@ -199,8 +190,12 @@ func writeInventoryText(w io.Writer, r registry.InventoryReport) error {
 		}
 		for _, a := range c.Alternatives {
 			for _, evidence := range a.Evidence {
-				if _, err := fmt.Fprintf(w, "  Observed alternatives for %s/%s: evidence %s at %s, anchor available=%t\n",
-					a.Use, a.Purpose, evidence.EvidenceSHA256, evidence.ObservedAt, evidence.AnchorAvailable); err != nil {
+				availability := "true"
+				if !evidence.AnchorAvailable {
+					availability = "false (not in approved inventory; historical observation)"
+				}
+				if _, err := fmt.Fprintf(w, "  Observed alternatives for %s/%s: evidence %s at %s, anchor available=%s\n",
+					a.Use, a.Purpose, evidence.EvidenceSHA256, evidence.ObservedAt, availability); err != nil {
 					return err
 				}
 			}

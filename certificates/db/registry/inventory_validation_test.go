@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInventoryObservationFieldDiagnostics(t *testing.T) {
@@ -64,6 +65,55 @@ func TestInventoryObservationFieldDiagnostics(t *testing.T) {
 		if !errors.As(err, &diagnostic) || diagnostic.Code != tc.code ||
 			diagnostic.Client != 0 || diagnostic.Observation != 0 || !errors.Is(err, ErrInvalid) {
 			t.Fatal("retirement validation lost its code", err)
+		}
+	}
+}
+
+func TestInventoryCRLFieldDiagnostics(t *testing.T) {
+	o := PathObservation{Use: "service", Purpose: "crl", ObservedAt: clock().Format(time.RFC3339),
+		EvidenceSHA256: inventoryHex(digest("trace")),
+		CRL: &CRLObservation{
+			ScopeSHA256: inventoryHex(digest("scope")), DERSHA256: inventoryHex(digest("list")),
+			AnchorKeySHA256: inventoryHex(digest("anchor")),
+			ChainSHA256:     []string{inventoryHex(digest("issuer"))},
+		},
+	}
+	if code := o.validationCode(); code != "" {
+		t.Fatal(code)
+	}
+	o.CRL.DERSHA256 = "private-marker"
+	if code := o.validationCode(); code != "digest" {
+		t.Fatal("wrong CRL digest diagnostic", code)
+	}
+	o.CRL.DERSHA256 = inventoryHex(digest("list"))
+	o.CRL.ChainSHA256 = nil
+	if code := o.validationCode(); code != "chain" {
+		t.Fatal("wrong CRL chain diagnostic", code)
+	}
+}
+
+func TestInventoryRetirementKeyParser(t *testing.T) {
+	key := digest("known format")
+	keys, err := ParseInventoryRetirementKeys([]string{inventoryHex(key)})
+	must(t, err)
+	if len(keys) != 1 || keys[0] != key {
+		t.Fatal("key changed")
+	}
+	for _, tc := range []struct {
+		values []string
+		code   string
+	}{
+		{[]string{"private-marker"}, "retirement-key-invalid"},
+		{[]string{strings.Repeat("0", 64)}, "retirement-key-invalid"},
+		{[]string{strings.ToUpper(inventoryHex(key))}, "retirement-key-invalid"},
+		{[]string{inventoryHex(key), inventoryHex(key)}, "retirement-key-invalid"},
+		{make([]string, 257), "retirement-key-limit"},
+	} {
+		keys, err := ParseInventoryRetirementKeys(tc.values)
+		var diagnostic *InventoryObservationError
+		if keys != nil || !errors.As(err, &diagnostic) || diagnostic.Code != tc.code ||
+			!errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "private") {
+			t.Fatal("key parser lost structured refusal", err)
 		}
 	}
 }

@@ -224,3 +224,23 @@ func inventoryObservationChain(chain []string, anchor string, minimum, maximum i
 	}
 	return ""
 }
+
+// ParseInventoryRetirementKeys parses at most 256 distinct canonical material
+// digests for a local report. It does not establish that a key is in a store;
+// InventoryReport checks that separately. Failure returns no partial selection.
+func ParseInventoryRetirementKeys(values []string) ([]Digest, error) {
+	if len(values) > 256 {
+		return nil, inventoryObservationError("retirement-key-limit", 0, 0, ErrInvalid)
+	}
+	var keys []Digest
+	seen := make(map[Digest]bool, len(values))
+	for _, raw := range values {
+		key, err := inventoryDigest(raw)
+		if err != nil || seen[key] {
+			return nil, inventoryObservationError("retirement-key-invalid", 0, 0, ErrInvalid)
+		}
+		seen[key] = true
+		keys = append(keys, key)
+	}
+	return keys, nil
+}

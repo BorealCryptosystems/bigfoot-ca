@@ -43,8 +43,22 @@ func writeInventoryRetirement(w io.Writer, report registry.InventoryReport) erro
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(w, "%d issued certificates depend on retirement keys in their recorded issuance path or leaf.\n", len(report.DependentIssuances)); err != nil {
-		return err
+	if len(report.RetirementKeys) == 0 {
+		if _, err := fmt.Fprintln(w, "No retirement key selected; dependencies not evaluated."); err != nil {
+			return err
+		}
+	} else {
+		if _, err := fmt.Fprintf(w, "%d issued certificates depend on retirement keys in their recorded issuance path or leaf.\n", len(report.DependentIssuances)); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "%d uncertain or isolated effects potentially depend on retirement keys in their recorded path.\n", len(report.PotentialDependentIssuances)); err != nil {
+			return err
+		}
+	}
+	for _, id := range report.PotentialDependentIssuances {
+		if _, err := fmt.Fprintf(w, "  Potentially dependent effect %s: outcome unresolved, reconcile before retirement\n", id); err != nil {
+			return err
+		}
 	}
 	for _, id := range report.DependentIssuances {
 		if _, err := fmt.Fprintf(w, "  Dependent issuance %s\n", id); err != nil {

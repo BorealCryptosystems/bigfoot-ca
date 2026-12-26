@@ -17,14 +17,15 @@ import (
 // the snapshot. Missing clients, directions and uses remain unknown. Neither
 // an installed anchor nor a recorded certificate proves client acceptance.
 type InventoryReport struct {
-	Schema             int
-	AsOf               time.Time
-	Inventory          PublicInventory
-	RetirementKeys     []Digest
-	Clients            []ClientDependencies
-	Unobserved         []uuid.UUID
-	CurrentCRLs        []InventoryCRLStatus
-	DependentIssuances []uuid.UUID
+	Schema                      int
+	AsOf                        time.Time
+	Inventory                   PublicInventory
+	RetirementKeys              []Digest
+	Clients                     []ClientDependencies
+	Unobserved                  []uuid.UUID
+	CurrentCRLs                 []InventoryCRLStatus
+	DependentIssuances          []uuid.UUID
+	PotentialDependentIssuances []uuid.UUID
 }
 
 type ClientDependencies struct {
@@ -226,6 +227,15 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 	}
 	for _, item := range inv.Issuances {
 		if item.Leaf == nil {
+			if item.State == EffectUncertain || item.State == EffectIsolated {
+				path, ok := pathsByHash[item.Path.Chain]
+				if !ok || path.Path != item.Path {
+					return InventoryReport{}, ErrStore
+				}
+				if len(inventoryAffectedKeys(path.Certificates, retiring)) > 0 {
+					out.PotentialDependentIssuances = append(out.PotentialDependentIssuances, item.ID)
+				}
+			}
 			continue
 		}
 		if !observed[item.ID] {

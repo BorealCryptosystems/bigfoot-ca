@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -111,6 +112,9 @@ func TestInventoryCommandReadOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, text, "client-not-observed: UNKNOWN")
 	require.Contains(t, text, "no retirement authorization")
+	require.Contains(t, text, "No retirement key selected; dependencies not evaluated.")
+	require.NotContains(t, text, "0 issued certificates depend")
+
 	raw, err := runInventoryCLI(t, append(args, "--json")...)
 	require.NoError(t, err)
 	var report inventoryReportJSON
@@ -161,4 +165,42 @@ func TestInventoryCommandMissingDirectoryDoesNotCreate(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries)
 	require.Equal(t, before, inventoryCLIHash(t, dir))
+}
+
+func TestInventoryCommandRetirementDiagnostics(t *testing.T) {
+	dir, cfgPath, _ := inventoryCLISite(t)
+	for _, tc := range []struct {
+		count     int
+		key, code string
+	}{
+		{1, "private-marker", "retirement-key-invalid"},
+		{257, strings.Repeat("a", 64), "retirement-key-limit"},
+	} {
+		args := []string{"--registry-dir", dir, "--registry-config", cfgPath}
+		for i := 0; i < tc.count; i++ {
+			args = append(args, "--retire-key", tc.key)
+		}
+		out, err := runInventoryCLI(t, args...)
+		var diagnostic *registry.InventoryObservationError
+		require.True(t, errors.As(err, &diagnostic))
+		require.Equal(t, tc.code, diagnostic.Code)
+		require.NotContains(t, out+err.Error(), "private-marker")
+	}
+}
+
+func TestInventoryTextHistoricalAlternative(t *testing.T) {
+	// Pure output-format unit: public report input, no simulated CA or store.
+	var output bytes.Buffer
+	report := registry.InventoryReport{Clients: []registry.ClientDependencies{{
+		ID: "reader",
+		Alternatives: []registry.UseAlternatives{{
+			Use: "service", Purpose: "tls-server",
+			Evidence: []registry.AlternativeEvidence{{
+				EvidenceSHA256: strings.Repeat("a", 64), ObservedAt: "2026-12-26T00:00:00Z",
+				AnchorAvailable: false,
+			}},
+		}},
+	}}}
+	require.NoError(t, writeInventoryText(&output, report))
+	require.Contains(t, output.String(), "anchor available=false (not in approved inventory; historical observation)")
 }
