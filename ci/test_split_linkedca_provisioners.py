@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import importlib.util
+import os
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -64,6 +66,43 @@ class BindingSplitTests(unittest.TestCase):
             with self.subTest(candidate=candidate[:60]):
                 with self.assertRaises(ValueError):
                     MODULE.split_source(candidate)
+
+
+    def test_rejects_other_formatter_versions(self):
+        MODULE.validate_go_version("go version go1.27.5 linux/amd64")
+        for version in ("go version go1.27.4 linux/amd64", "go version devel",
+                        "go version go1.27.5 linux/amd64 unexpected"):
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError):
+                    MODULE.validate_go_version(version)
+
+    def test_actual_gofmt_expansion_exceeding_limit_is_rejected(self):
+        formatter = MODULE.pinned_formatter(os.environ.get("BIGFOOT_TEST_GO", "go"))
+        source = fixture().replace("const _", "func expanded() { " +
+                                   "println(1); " * 1000 + "}\nconst _")
+        self.assertLess(len(source.splitlines()), 1000)
+        with self.assertRaisesRegex(ValueError, "formatted generated group"):
+            MODULE.render_outputs(source, formatter)
+
+    def test_publication_error_is_reported_and_staging_removed(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            target = Path(directory)
+            (target / "binding.go").mkdir()
+            (target / "binding.go" / "keep").write_bytes(b"retained")
+            with self.assertRaises(OSError):
+                MODULE.publish_outputs(target, {"binding.go": b"replacement"})
+            self.assertEqual((target / "binding.go" / "keep").read_bytes(), b"retained")
+            self.assertEqual(sorted(p.name for p in target.iterdir()), ["binding.go"])
+
+    def test_symbolic_link_is_refused_without_changing_target(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            target = Path(directory)
+            original = target / "original.go"
+            original.write_bytes(b"retained")
+            (target / "binding.go").symlink_to(original.resolve())
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                MODULE.publish_outputs(target, {"binding.go": b"replacement"})
+            self.assertEqual(original.read_bytes(), b"retained")
 
 
 if __name__ == "__main__":

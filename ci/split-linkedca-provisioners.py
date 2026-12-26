@@ -73,11 +73,16 @@ def split_source(source):
     return outputs
 
 
+def validate_go_version(version):
+    parts = version.split()
+    if len(parts) != 4 or parts[2] != "go1.27.5":
+        raise ValueError("Go 1.27.5 is required for this generated binding")
+
+
 def pinned_formatter(go):
     env = dict(os.environ, GOTOOLCHAIN="local", GOTELEMETRY="off", GOENV="off")
-    version = subprocess.check_output([go, "version"], env=env, text=True).split()
-    if len(version) != 4 or version[2] != "go1.27.5":
-        raise ValueError("Go 1.27.5 is required for this generated binding")
+    version = subprocess.check_output([go, "version"], env=env, text=True)
+    validate_go_version(version)
     root = subprocess.check_output([go, "env", "GOROOT"], env=env, text=True).strip()
     return Path(root) / "bin" / ("gofmt.exe" if os.name == "nt" else "gofmt")
 
