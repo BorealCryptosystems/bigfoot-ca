@@ -1,0 +1,209 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package registry
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func inventoryHex(v Digest) string { return hex.EncodeToString(v[:]) }
+
+func observedCertificate(t *testing.T, inv PublicInventory, id uuid.UUID, purpose string) PathObservation {
+	t.Helper()
+	item := inventoryItem(t, inv, id)
+	var chain []InventoryCertificate
+	for _, p := range inv.Paths {
+		if p.Path == item.Path {
+			chain = append(append([]InventoryCertificate{}, p.Certificates...), *item.Leaf)
+		}
+	}
+	if len(chain) < 2 {
+		t.Fatal("no issued chain")
+	}
+	c := &CertificateObservation{Issuance: id.String(), AnchorKeySHA256: inventoryHex(chain[0].Key)}
+	for i := len(chain) - 1; i >= 0; i-- {
+		c.ChainSHA256 = append(c.ChainSHA256, inventoryHex(chain[i].Fingerprint))
+	}
+	o := PathObservation{Use: "service-a", Purpose: purpose, ObservedAt: clock().Format(time.RFC3339),
+		EvidenceSHA256: inventoryHex(digest(purpose + id.String())), Certificate: c}
+	if purpose != "enrollment" {
+		o.TLS = &TLSObservation{Version: 0x0304, CipherSuite: 0x1302, Group: 0x0202, PeerSignature: 0x0904}
+	}
+	return o
+}
+
+func inventoryReportFixture(t *testing.T, engine Engine) (fixture, *Store, InventoryObservations, Digest, uuid.UUID) {
+	t.Helper()
+	f := initFixture(t, engine)
+	s := f.open(t)
+	old := primary(t, s, f)
+	next := crlSecond(t, s)
+	issue := func(e issuer, serial uint64, label string) uuid.UUID {
+		r, tbs := plan(t, e, serial, label)
+		id, err := s.Reserve(r)
+		must(t, err)
+		must(t, s.Complete(id, sign(t, e, tbs), clock()))
+		return id
+	}
+	first := issue(old, 90, "original")
+	second := issue(next, 91, "replacement")
+	unknown := issue(old, 92, "not observed")
+	inv, err := s.Inventory(t.Context(), inventoryLimits())
+	must(t, err)
+	var retired Digest
+	for _, path := range inv.Paths {
+		if path.Path == old.path {
+			retired = path.Certificates[0].Key
+		}
+	}
+	obs := InventoryObservations{Schema: 1, Authority: f.c.Site.Authority.String(), Clients: []ObservedClient{
+		{ID: "unknown-client"},
+		{ID: "known-client", Observations: []PathObservation{
+			observedCertificate(t, inv, first, "tls-server"),
+			observedCertificate(t, inv, second, "tls-client"),
+		}},
+	}}
+	return f, s, obs, retired, unknown
+}
+
+func TestInventoryReportDirectionsAndAlternatives(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f, s, obs, retiring, unknown := inventoryReportFixture(t, engine)
+		got, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits())
+		must(t, err)
+		if len(got.Clients) != 2 || len(got.Clients[0].Observations) != 0 || len(got.Unobserved) != 1 || got.Unobserved[0] != unknown ||
+			len(got.Clients[1].Observations[0].Affected) != 1 || len(got.Clients[1].Alternatives) != 0 {
+			t.Fatal("invented observation or crossed TLS directions")
+		}
+		alternative := clonePathObservation(obs.Clients[1].Observations[1])
+		alternative.Purpose = "tls-server"
+		alternative.EvidenceSHA256 = inventoryHex(digest("actual second server observation"))
+		obs.Clients[1].Observations = append(obs.Clients[1].Observations, alternative)
+		got, err = s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits())
+		must(t, err)
+		alts := got.Clients[1].Alternatives
+		if len(alts) != 1 || alts[0].Purpose != "tls-server" || len(alts[0].Evidence) != 1 || alts[0].Evidence[0] != alternative.EvidenceSHA256 {
+			t.Fatal("lost observed alternative", alts)
+		}
+		must(t, s.Close())
+		before := snapshot(t, f.dir)
+		offline, err := InspectInventoryReport(t.Context(), f.dir, f.c, obs, []Digest{retiring}, clock(), inventoryLimits())
+		must(t, err)
+		if !reflect.DeepEqual(got, offline) || before != snapshot(t, f.dir) {
+			t.Fatal("offline assessment changed facts or files")
+		}
+	})
+}
+
+func TestInventoryReportRefusesForeignOrUnprovenPath(t *testing.T) {
+	_, s, obs, retiring, _ := inventoryReportFixture(t, Bolt)
+	for name, change := range map[string]func(*InventoryObservations){
+		"authority": func(o *InventoryObservations) { o.Authority = uuid.NewString() },
+		"issuance":  func(o *InventoryObservations) { o.Clients[1].Observations[0].Certificate.Issuance = uuid.NewString() },
+		"available-not-selected-anchor": func(o *InventoryObservations) {
+			o.Clients[1].Observations[0].Certificate.AnchorKeySHA256 = o.Clients[1].Observations[1].Certificate.AnchorKeySHA256
+		},
+		"truncated": func(o *InventoryObservations) {
+			o.Clients[1].Observations[0].Certificate.ChainSHA256 = o.Clients[1].Observations[0].Certificate.ChainSHA256[1:]
+		},
+		"future": func(o *InventoryObservations) {
+			o.Clients[1].Observations[0].ObservedAt = clock().Add(time.Minute).Format(time.RFC3339)
+		},
+		"no-tls-evidence": func(o *InventoryObservations) { o.Clients[1].Observations[0].TLS = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := json.Marshal(obs)
+			must(t, err)
+			var changed InventoryObservations
+			must(t, json.Unmarshal(raw, &changed))
+			change(&changed)
+			got, err := s.InventoryReport(t.Context(), changed, []Digest{retiring}, clock(), inventoryLimits())
+			if err == nil || !reflect.DeepEqual(got, InventoryReport{}) {
+				t.Fatal("invalid observation produced a report")
+			}
+		})
+	}
+	if _, err := s.InventoryReport(t.Context(), obs, []Digest{digest("unknown key")}, clock(), inventoryLimits()); err != ErrMissing {
+		t.Fatal("unknown retirement key appeared harmless", err)
+	}
+}
+
+func TestInventoryObservationsStrictDecode(t *testing.T) {
+	_, _, obs, _, _ := inventoryReportFixture(t, Bolt)
+	// The wire format uses an empty array, never null, for an unknown client.
+	obs.Clients[0].Observations = []PathObservation{}
+	raw, err := json.Marshal(obs)
+	must(t, err)
+	got, err := ReadInventoryObservations(bytes.NewReader(raw), int64(len(raw)))
+	must(t, err)
+	if !reflect.DeepEqual(got, obs) {
+		t.Fatal("observation changed during decoding")
+	}
+	for name, input := range map[string][]byte{
+		"duplicate":     bytes.Replace(raw, []byte(`"schema":1`), []byte(`"schema":1,"schema":1`), 1),
+		"unknown":       bytes.Replace(raw, []byte(`"schema":1`), []byte(`"schema":1,"extra":1`), 1),
+		"case":          bytes.Replace(raw, []byte(`"schema":1`), []byte(`"Schema":1`), 1),
+		"trailing":      append(append([]byte{}, raw...), []byte(` {}`)...),
+		"null":          bytes.Replace(raw, []byte(`"observations":[]`), []byte(`"observations":null`), 1),
+		"label-control": bytes.Replace(raw, []byte(`unknown-client`), []byte(`unknown\nclient`), 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ReadInventoryObservations(bytes.NewReader(input), 1<<20); err == nil {
+				t.Fatal("accepted malformed observation file")
+			}
+		})
+	}
+	if _, err := ReadInventoryObservations(bytes.NewReader(raw), int64(len(raw)-1)); err != ErrInventoryLimit {
+		t.Fatal("missing byte limit", err)
+	}
+	if _, err := ReadInventoryObservations(strings.NewReader(`{}`), 16); err != ErrInvalid {
+		t.Fatal("accepted incomplete document", err)
+	}
+}
+
+func TestInventoryReportCRLAndEnrollment(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		e := primary(t, s, f)
+		ref := crlRegister(t, s, e, crlFirstURL)
+		r, _ := crlIssue(t, s, e, ref, 97)
+		must(t, s.RecordRevocation(r))
+		crlPublish(t, s, e, ref)
+		inv, err := s.Inventory(t.Context(), inventoryLimits())
+		must(t, err)
+		enrollment := observedCertificate(t, inv, r.Issuance, "enrollment")
+		var chain []string
+		for i := len(inv.Paths[0].Certificates) - 1; i >= 0; i-- {
+			chain = append(chain, inventoryHex(inv.Paths[0].Certificates[i].Fingerprint))
+		}
+		list := PathObservation{Use: "service-a", Purpose: "crl", ObservedAt: clock().Format(time.RFC3339),
+			EvidenceSHA256: inventoryHex(digest("published CRL trace")), CRL: &CRLObservation{
+				ScopeSHA256: inventoryHex(ref), DERSHA256: inventoryHex(inv.CRLs[0].Fingerprint),
+				ChainSHA256: chain, AnchorKeySHA256: enrollment.Certificate.AnchorKeySHA256,
+			}}
+		obs := InventoryObservations{Schema: 1, Authority: f.c.Site.Authority.String(), Clients: []ObservedClient{
+			{ID: "client", Observations: []PathObservation{enrollment, list}},
+		}}
+		retiring := inv.Paths[0].Certificates[0].Key
+		got, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits())
+		must(t, err)
+		items := got.Clients[0].Observations
+		if len(items) != 2 || items[0].CRL != nil || items[1].CRL == nil || items[1].CRL.Covered != 1 || len(items[1].Affected) != 1 {
+			t.Fatal("lost enrollment or CRL dependency")
+		}
+		obs.Clients[0].Observations[1].CRL.DERSHA256 = inventoryHex(digest("foreign list"))
+		if _, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits()); err != ErrMissing {
+			t.Fatal("foreign publication accepted", err)
+		}
+	})
+}

@@ -1,0 +1,203 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package registry
+
+import (
+	"encoding/hex"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/rajson"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/google/uuid"
+)
+
+// InventoryObservations is supplied by the local operator, not collected by
+// Bigfoot. EvidenceSHA256 identifies the operator's retained trace; decoding
+// this file does not authenticate that trace or independently repeat a TLS
+// handshake. Clients is the declared observation scope, never a fleet census.
+type InventoryObservations struct {
+	Schema    int              `json:"schema"`
+	Authority string           `json:"authority"`
+	Clients   []ObservedClient `json:"clients"`
+}
+
+type ObservedClient struct {
+	ID           string            `json:"id"`
+	Observations []PathObservation `json:"observations"`
+}
+
+// PathObservation names one use and one verification direction. TLS server
+// means the client accepted the server chain; TLS client means the server
+// accepted the client chain. Separate records are required for mutual TLS.
+// Certificate and CRL are mutually exclusive according to Purpose.
+type PathObservation struct {
+	Use            string                  `json:"use"`
+	Purpose        string                  `json:"purpose"`
+	ObservedAt     string                  `json:"observedAt"`
+	EvidenceSHA256 string                  `json:"evidenceSHA256"`
+	Certificate    *CertificateObservation `json:"certificate,omitempty"`
+	CRL            *CRLObservation         `json:"crl,omitempty"`
+	TLS            *TLSObservation         `json:"tls,omitempty"`
+}
+
+// CertificateObservation is the exact leaf-to-anchor path selected in the
+// trace. AnchorKeySHA256 uses the canonical public material identity shown
+// in the inventory, not merely the fingerprint of an available root file.
+type CertificateObservation struct {
+	Issuance        string   `json:"issuance"`
+	ChainSHA256     []string `json:"chainSHA256"`
+	AnchorKeySHA256 string   `json:"anchorKeySHA256"`
+}
+
+type CRLObservation struct {
+	ScopeSHA256     string   `json:"scopeSHA256"`
+	DERSHA256       string   `json:"derSHA256"`
+	ChainSHA256     []string `json:"chainSHA256"`
+	AnchorKeySHA256 string   `json:"anchorKeySHA256"`
+}
+
+// TLSObservation retains wire identifiers without inferring a profile from
+// a library name. Zero signature fields mean not observed, not classical or
+// post-quantum authentication. Certificate signatures remain separate.
+type TLSObservation struct {
+	Version        uint16 `json:"version"`
+	CipherSuite    uint16 `json:"cipherSuite"`
+	Group          uint16 `json:"group"`
+	PeerSignature  uint16 `json:"peerSignature"`
+	LocalSignature uint16 `json:"localSignature"`
+}
+
+// ReadInventoryObservations applies a byte bound before JSON decoding and
+// rejects unknown, duplicate, differently cased, null and trailing fields.
+// Errors never echo file contents, labels, certificates or paths.
+func ReadInventoryObservations(src io.Reader, maxBytes int64) (InventoryObservations, error) {
+	if src == nil || maxBytes < 1 || maxBytes > 64<<20 {
+		return InventoryObservations{}, ErrInvalid
+	}
+	raw, err := io.ReadAll(io.LimitReader(src, maxBytes+1))
+	if err != nil {
+		return InventoryObservations{}, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return InventoryObservations{}, ErrInventoryLimit
+	}
+	var out InventoryObservations
+	if rajson.Decode(raw, &out) != nil || out.validate() != nil {
+		return InventoryObservations{}, ErrInvalid
+	}
+	return out, nil
+}
+
+func inventoryLabel(s string) bool {
+	if len(s) < 1 || len(s) > 128 {
+		return false
+	}
+	for _, c := range s {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("._:-", c) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func inventoryDigest(raw string) (Digest, error) {
+	var out Digest
+	if len(raw) != 64 || strings.ToLower(raw) != raw {
+		return out, ErrInvalid
+	}
+	b, err := hex.DecodeString(raw)
+	if err != nil {
+		return out, ErrInvalid
+	}
+	copy(out[:], b)
+	if !present(out) {
+		return Digest{}, ErrInvalid
+	}
+	return out, nil
+}
+
+func (f InventoryObservations) validate() error {
+	id, err := uuid.Parse(f.Authority)
+	if err != nil || id == uuid.Nil || id.String() != f.Authority || f.Schema != 1 || len(f.Clients) > 4096 {
+		return ErrInvalid
+	}
+	clients := make(map[string]bool, len(f.Clients))
+	count := 0
+	for _, c := range f.Clients {
+		if !inventoryLabel(c.ID) || clients[c.ID] {
+			return ErrInvalid
+		}
+		clients[c.ID] = true
+		for _, o := range c.Observations {
+			count++
+			if count > 16384 || o.validate() != nil {
+				return ErrInvalid
+			}
+		}
+	}
+	return nil
+}
+
+func (o PathObservation) validate() error {
+	at, err := time.Parse(time.RFC3339Nano, o.ObservedAt)
+	if err != nil || at.IsZero() || !inventoryLabel(o.Use) {
+		return ErrInvalid
+	}
+	if _, err := inventoryDigest(o.EvidenceSHA256); err != nil {
+		return err
+	}
+	switch o.Purpose {
+	case "enrollment", "tls-server", "tls-client":
+		if o.Certificate == nil || o.CRL != nil || (o.TLS != nil) != (o.Purpose != "enrollment") {
+			return ErrInvalid
+		}
+		c := o.Certificate
+		id, err := uuid.Parse(c.Issuance)
+		if err != nil || id == uuid.Nil || id.String() != c.Issuance || len(c.ChainSHA256) < 2 || len(c.ChainSHA256) > composite.MaxTransportCertificates {
+			return ErrInvalid
+		}
+		if _, err := inventoryDigest(c.AnchorKeySHA256); err != nil {
+			return err
+		}
+		seen := make(map[string]bool, len(c.ChainSHA256))
+		for _, hash := range c.ChainSHA256 {
+			if _, err := inventoryDigest(hash); err != nil || seen[hash] {
+				return ErrInvalid
+			}
+			seen[hash] = true
+		}
+		if o.TLS != nil && (o.TLS.Version != 0x0303 && o.TLS.Version != 0x0304 || o.TLS.CipherSuite == 0) {
+			return ErrInvalid
+		}
+	case "crl":
+		if o.CRL == nil || o.Certificate != nil || o.TLS != nil {
+			return ErrInvalid
+		}
+		if _, err := inventoryDigest(o.CRL.ScopeSHA256); err != nil {
+			return err
+		}
+		if _, err := inventoryDigest(o.CRL.DERSHA256); err != nil {
+			return err
+		}
+		if _, err := inventoryDigest(o.CRL.AnchorKeySHA256); err != nil {
+			return err
+		}
+		if len(o.CRL.ChainSHA256) < 1 || len(o.CRL.ChainSHA256) >= composite.MaxTransportCertificates {
+			return ErrInvalid
+		}
+		seen := make(map[string]bool, len(o.CRL.ChainSHA256))
+		for _, hash := range o.CRL.ChainSHA256 {
+			if _, err := inventoryDigest(hash); err != nil || seen[hash] {
+				return ErrInvalid
+			}
+			seen[hash] = true
+		}
+	default:
+		return ErrInvalid
+	}
+	return nil
+}
