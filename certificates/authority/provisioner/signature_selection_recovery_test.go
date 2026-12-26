@@ -56,16 +56,16 @@ func TestSignatureSelectionAndIssuanceAgree(t *testing.T) {
 						if kind == "JWK" {
 							p = &JWK{SignaturePolicy: policy.value}
 						}
+						selected := AllowsSignatureSubjectSelection(p, issuer, subject)
+						issued := AllowsSignatureSubject(p, issuer, subject)
+						if selected {
+							allowed++
+						} else {
+							denied++
+						}
 						t.Run(issuer+"/"+subject+"/"+policy.name, func(t *testing.T) {
-							selected := AllowsSignatureSubjectSelection(p, issuer, subject)
-							issued := AllowsSignatureSubject(p, issuer, subject)
 							if selected != issued {
 								t.Fatal("recovery selection diverged from the shared issuance rule")
-							}
-							if selected {
-								allowed++
-							} else {
-								denied++
 							}
 							if policy.name == "empty" || policy.name == "explicit-other" && subject != "RSA" {
 								if selected {
@@ -78,6 +78,44 @@ func TestSignatureSelectionAndIssuanceAgree(t *testing.T) {
 			}
 			if allowed == 0 || denied == 0 {
 				t.Fatalf("corpus must exercise both outcomes: allowed=%d denied=%d", allowed, denied)
+			}
+		})
+	}
+}
+
+// These expected decisions come from the adapter contract, independently of
+// the fact that selection and issuance share their implementation.
+func TestSignatureSelectionExpectedPolicy(t *testing.T) {
+	cases := []struct {
+		name    string
+		issuer  string
+		subject string
+		policy  *SignaturePolicy
+		jwk     bool
+		allowed bool
+	}{
+		{"classic-default", "classic", "ECDSA", nil, false, true},
+		{"same-ml-dsa", "ML-DSA-44", "ML-DSA-44", nil, false, true},
+		{"acme-default-denies-classic", "ML-DSA-44", "ECDSA", nil, false, false},
+		{"explicit-classic", "ML-DSA-44", "ECDSA", &SignaturePolicy{AllowedProfiles: []string{"ECDSA"}}, false, true},
+		{"jwk-default-slh", "ML-DSA-44", "SLH-DSA-SHA2-128s", nil, true, true},
+		{"jwk-default-denies-classic", "ML-DSA-44", "ECDSA", nil, true, false},
+		{"empty", "classic", "ECDSA", &SignaturePolicy{}, false, false},
+		{"excluded", "classic", "ECDSA", &SignaturePolicy{AllowedProfiles: []string{"RSA"}}, true, false},
+		{"jwk-explicit-classic", "classic", "ECDSA", &SignaturePolicy{AllowedProfiles: []string{"ECDSA"}}, true, true},
+		{"unknown-subject", "classic", "unknown", nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var p Interface = &ACME{SignaturePolicy: tc.policy}
+			if tc.jwk {
+				p = &JWK{SignaturePolicy: tc.policy}
+			}
+			if got := AllowsSignatureSubjectSelection(p, tc.issuer, tc.subject); got != tc.allowed {
+				t.Fatalf("selection=%v, expected=%v", got, tc.allowed)
+			}
+			if got := AllowsSignatureSubject(p, tc.issuer, tc.subject); got != tc.allowed {
+				t.Fatalf("issuance=%v, expected=%v", got, tc.allowed)
 			}
 		})
 	}
