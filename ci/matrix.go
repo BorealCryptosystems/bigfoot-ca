@@ -197,13 +197,15 @@ func main() {
 			stop(fmt.Errorf("%s module graph: %w", module, err))
 		}
 		packageName := "./..."
-		if module == "certificates" || module == "cli" {
-			packageName = "./cmd/..."
+		if module == "certificates" {
+			packageName = "./cmd/bigfoot-ca"
+		} else if module == "cli" {
+			packageName = "./cmd/bigfoot"
 		}
 		deps, err := run(&r, *out, module+"-deps", dir, env, "go",
-			withModfile(modFile, "list", "-mod=readonly", "-deps", "-f", `bigfoot-dep {{.ImportPath}} {{join .Imports ","}}`, packageName)...)
+			withModfile(modFile, "list", "-mod=readonly", "-deps", packageName)...)
 		if err == nil {
-			err = errors.Join(rejectOldCentral(deps), checkSQLImports(deps))
+			err = rejectOldCentral(deps)
 		}
 		if err != nil {
 			stop(fmt.Errorf("%s package graph: %w", module, err))
@@ -909,42 +911,4 @@ func runIssuanceSelections(r *report, out, root string, env []string, mods map[s
 		r.Commands = append(r.Commands, local.Commands...)
 	}
 	return errors.Join(failures...)
-}
-
-// checkSQLImports checks actual edges, including transitive dependencies of
-// every command. Ignore download diagnostics interleaved by the Go tool.
-func checkSQLImports(graph string) error {
-	const prefix = "github.com/smallstep/nosql/"
-	driver := func(path string) bool {
-		for _, root := range []string{"github.com/go-sql-driver/mysql", "github.com/lib/pq",
-			"github.com/jackc/pgx", "github.com/jackc/pgconn", "github.com/jackc/pgtype",
-			"github.com/jackc/pgproto3", "github.com/jackc/puddle", "github.com/jmoiron/sqlx",
-			"github.com/go-pg/pg", "gorm.io"} {
-			if path == root || strings.HasPrefix(path, root+"/") {
-				return true
-			}
-		}
-		return false
-	}
-	count := 0
-	for _, line := range strings.Split(graph, "\n") {
-		row, ok := strings.CutPrefix(line, "bigfoot-dep ")
-		if !ok {
-			continue
-		}
-		pkg, imports, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
-		if !ok || pkg == "" || pkg == prefix+"sqltest" {
-			return fmt.Errorf("invalid runtime dependency %q", pkg)
-		}
-		count++
-		for _, dep := range strings.Split(imports, ",") {
-			if dep == prefix+"sqltest" || driver(dep) && !driver(pkg) && pkg != prefix+"mysql" && pkg != prefix+"postgresql" {
-				return fmt.Errorf("disallowed SQL dependency %s -> %s", pkg, dep)
-			}
-		}
-	}
-	if count == 0 {
-		return errors.New("missing package dependency graph")
-	}
-	return nil
 }

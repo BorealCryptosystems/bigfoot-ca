@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	storage "github.com/smallstep/nosql"
-	"github.com/smallstep/nosql/sqltest"
 )
 
 // This test uses two independent database handles on a real, isolated SQL
@@ -139,7 +139,7 @@ func configureSQLTestMySQLTLS(t *testing.T) {
 				sqlTestTLSErr = fmt.Errorf("isolated MySQL test CA contains no certificate")
 				return
 			}
-			sqlTestTLSErr = sqltest.RegisterMySQLTLS("bigfoot-v01-verified", &tls.Config{
+			sqlTestTLSErr = mysqldriver.RegisterTLSConfig("bigfoot-v01-verified", &tls.Config{
 				RootCAs:    roots,
 				ServerName: "localhost",
 				MinVersion: tls.VersionTLS12,

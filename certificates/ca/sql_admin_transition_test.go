@@ -5,6 +5,7 @@ package ca
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,11 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smallstep/nosql/database"
+	"github.com/stretchr/testify/require"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/sqltest"
-	"github.com/stretchr/testify/require"
 )
 
 func prepareMigratedAdminStore(t *testing.T, cfg *config.Config, backend string) {
@@ -28,7 +29,7 @@ func prepareMigratedAdminStore(t *testing.T, cfg *config.Config, backend string)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	var dsn, initName, serviceName string
+	var driver, dsn, initName, serviceName, lock, unlock string
 	password := func(name string) string {
 		t.Helper()
 		data, err := os.ReadFile("/run/ra/" + name + "-root-pass")
@@ -41,25 +42,32 @@ func prepareMigratedAdminStore(t *testing.T, cfg *config.Config, backend string)
 	}
 	switch backend {
 	case "mysql":
-		initName, serviceName = "root@%", "ra_service@%"
+		driver, initName, serviceName = "mysql", "root@%", "ra_service@%"
 		dsn = fmt.Sprintf("root:%s@tcp(mysql:3306)/ra_test?tls=true&parseTime=true", password("mysql"))
-
+		lock = "ALTER USER 'ra_service'@'%' ACCOUNT LOCK"
+		unlock = "ALTER USER 'ra_service'@'%' ACCOUNT UNLOCK"
 	case "postgresql":
-		initName, serviceName = "postgres", "ra_service"
+		driver, initName, serviceName = "pgx", "postgres", "ra_service"
 		dsn = fmt.Sprintf("postgres://postgres:%s@pg:5432/ra_test?sslmode=verify-full&sslrootcert=/run/ra/pg-cert.pem", password("pg"))
+		lock = "ALTER ROLE ra_service NOLOGIN"
+		unlock = "ALTER ROLE ra_service LOGIN"
 	default:
 		t.Fatal("unexpected SQL test backend")
 	}
 	initializer := *cfg.DB
 	initializer.DataSource = dsn
 	initializer.MaxOpenConns = 1
+	admin, err := sql.Open(driver, dsn)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, admin.Close()) }()
 	target, err := SQLAuthorityTargetDigest(ctx, &initializer)
 	require.NoError(t, err)
 	upgrade := func() error {
 		return EnableExclusiveSQLAdmin(ctx, cfg, &initializer, initName, serviceName, target)
 	}
 	require.Error(t, upgrade(), "service allowed to log in")
-	sqltest.SetRALogin(t, ctx, backend, dsn, false)
+	_, err = admin.ExecContext(ctx, lock)
+	require.NoError(t, err)
 	target[0] ^= 1
 	require.Error(t, upgrade(), "wrong inspected database target")
 	target[0] ^= 1
@@ -67,7 +75,8 @@ func prepareMigratedAdminStore(t *testing.T, cfg *config.Config, backend string)
 	testStaleSQLAdminMigration(t, ctx, cfg, &initializer, initName, serviceName)
 	require.NoError(t, upgrade())
 	require.Error(t, upgrade(), "second upgrade of the same role was accepted")
-	sqltest.SetRALogin(t, ctx, backend, dsn, true)
+	_, err = admin.ExecContext(ctx, unlock)
+	require.NoError(t, err)
 }
 
 func testSQLAdminBarriers(t *testing.T, ctx context.Context, initializer *db.Config, upgrade func() error) {
