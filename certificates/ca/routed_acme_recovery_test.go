@@ -25,6 +25,53 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
+// reopen closes every owned component and reopens the persisted revision,
+// using the same HTTPS origin. It neither activates a revision nor reissues.
+func (f *preparedACMEFixture) reopen(t *testing.T) {
+	t.Helper()
+	cfg := f.instance.config
+	require.NoError(t, f.instance.Stop())
+	f.public.client.client.CloseIdleConnections()
+	require.NoError(t, f.issuer.service.Runtime().Close())
+	require.NoError(t, f.issuer.store.Close())
+	f.issuer.openTransition(t, cfg, nil)
+	head, err := f.issuer.store.CurrentRevision()
+	require.NoError(t, err)
+	proposal, err := f.issuer.store.LoadProposal(head.Candidate)
+	require.NoError(t, err)
+	rawPolicy, err := f.issuer.store.LoadPolicyDocument(head.Candidate)
+	require.NoError(t, err)
+	var policies authority.IssuerPolicies
+	require.NoError(t, json.Unmarshal(rawPolicy, &policies))
+	candidate := authority.IssuerCandidate{
+		Activation: registry.Activation{
+			Candidate:  head.Candidate,
+			Expected:   head,
+			Epoch:      f.issuer.store.Epoch(),
+			Authority:  f.issuer.store.AuthorityID(),
+			Policy:     proposal.Policy,
+			Approval:   proposal.Approval,
+			OtherRoles: []identity.PublicKey{},
+		},
+		Keys:     listenerCatalog(t, f.issuer.store, proposal.Spec.Issuers, []issuers.Source{f.issuer.source}),
+		Policies: policies,
+	}
+	_, err = f.issuer.service.Runtime().Reopen(t.Context(), authority.RevisionPermit{
+		Action:    authority.ReopenRevision,
+		Approval:  proposal.Approval,
+		Candidate: head.Candidate,
+		Expected:  head,
+		Epoch:     f.issuer.store.Epoch(),
+	}, candidate)
+	require.NoError(t, err)
+	restarted, err := New(cfg, WithQuiet(true), WithIssuerService(f.issuer.service))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, restarted.Stop()) })
+	serveBudgetListener(t, restarted, restarted.acmeSrv, reuseListener(t, cfg.ACMEAddress))
+	f.instance = restarted
+	f.db = restarted.acmeDB.(*acmedb.DB)
+}
+
 func TestBoundACMERecoverPublishedResult(t *testing.T) {
 	for _, cut := range []string{"before-journal", "after-journal", "after-ca-store"} {
 		t.Run(cut, func(t *testing.T) {
@@ -63,50 +110,7 @@ func TestBoundACMERecoverPublishedResult(t *testing.T) {
 			require.Equal(t, exact.CertificateDataJSON, intent.CertificateDataJSON)
 			require.Error(t, f.db.BeginClassicLocalSigning(ctx, intent, digest))
 
-			// Close and reopen the CA/order store, runtime and registry at
-			// the same HTTPS origin. Reopen the exact persisted candidate;
-			// do not activate a new revision or rebuild the order binding.
-			cfg := f.instance.config
-			require.NoError(t, f.instance.Stop())
-			f.public.client.client.CloseIdleConnections()
-			require.NoError(t, f.issuer.service.Runtime().Close())
-			require.NoError(t, f.issuer.store.Close())
-			f.issuer.openTransition(t, cfg, nil)
-			head, err := f.issuer.store.CurrentRevision()
-			require.NoError(t, err)
-			proposal, err := f.issuer.store.LoadProposal(head.Candidate)
-			require.NoError(t, err)
-			rawPolicy, err := f.issuer.store.LoadPolicyDocument(head.Candidate)
-			require.NoError(t, err)
-			var policies authority.IssuerPolicies
-			require.NoError(t, json.Unmarshal(rawPolicy, &policies))
-			candidate := authority.IssuerCandidate{
-				Activation: registry.Activation{
-					Candidate:  head.Candidate,
-					Expected:   head,
-					Epoch:      f.issuer.store.Epoch(),
-					Authority:  f.issuer.store.AuthorityID(),
-					Policy:     proposal.Policy,
-					Approval:   proposal.Approval,
-					OtherRoles: []identity.PublicKey{},
-				},
-				Keys:     listenerCatalog(t, f.issuer.store, proposal.Spec.Issuers, []issuers.Source{f.issuer.source}),
-				Policies: policies,
-			}
-			_, err = f.issuer.service.Runtime().Reopen(ctx, authority.RevisionPermit{
-				Action:    authority.ReopenRevision,
-				Approval:  proposal.Approval,
-				Candidate: head.Candidate,
-				Expected:  head,
-				Epoch:     f.issuer.store.Epoch(),
-			}, candidate)
-			require.NoError(t, err)
-			restarted, err := New(cfg, WithQuiet(true), WithIssuerService(f.issuer.service))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, restarted.Stop()) })
-			serveBudgetListener(t, restarted, restarted.acmeSrv, reuseListener(t, cfg.ACMEAddress))
-			f.instance = restarted
-			f.db = restarted.acmeDB.(*acmedb.DB)
+			f.reopen(t)
 			retained, err := f.db.GetOrder(ctx, f.order.ID)
 			require.NoError(t, err)
 			require.Equal(t, acme.StatusProcessing, retained.Status)
@@ -171,13 +175,20 @@ func TestBoundACMEUnknownKeepsProcessing(t *testing.T) {
 		Serial:              serial,
 		CertificateDataJSON: prepared.CertificateData(),
 	}
-	_, _, err = f.db.ReserveClassicLocalFinalization(ctx, intent)
+	_, digest, err := f.db.ReserveClassicLocalFinalization(ctx, intent)
 	require.NoError(t, err)
+	require.NoError(t, f.db.BeginClassicLocalSigning(ctx, intent, digest))
+	f.reopen(t)
 	for range 2 {
 		observed, err := f.public.client.GetOrderContext(ctx, f.public.location)
 		require.NoError(t, err)
 		require.Equal(t, acme.StatusProcessing, observed.Status)
 		require.Empty(t, observed.CertificateURL)
+		stored, readErr := f.db.GetOrder(ctx, f.order.ID)
+		require.NoError(t, readErr)
+		logged, logErr := stored.ToLog()
+		require.NoError(t, logErr)
+		require.Contains(t, logged, `"issuerFinalization":"awaiting-verified-result"`)
 		err = f.public.client.FinalizeOrderContext(ctx, ready.FinalizeURL, f.csr)
 		var problem *acme.Error
 		require.ErrorAs(t, err, &problem)

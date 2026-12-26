@@ -15,6 +15,11 @@ import (
 // signing claim. Storage and uncertain COMMIT failures use other errors.
 var ErrClassicLocalSigningDenied = errors.New("local signing precondition denied")
 
+// ErrClassicLocalAbortUnproven preserves a processing order when a departure,
+// result, or concurrent state change prevents a proof of safe abandonment.
+// It never grants another signing attempt.
+var ErrClassicLocalAbortUnproven = errors.New("absence of local signing departure is not proved")
+
 // ClassicLocalFinalizationIntent binds the signed request, issuer and serial
 // before the local CA can invoke its signer. The embedded store admits one
 // writer and reserves the intent atomically with the processing order.

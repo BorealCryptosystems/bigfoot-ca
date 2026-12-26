@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/asn1"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -120,15 +119,6 @@ const MaxOrderIdentifiers = 128
 // Valid reports whether both hashes identify a concrete request and CSR.
 func (b *MTCOrderBinding) Valid() bool {
 	return b != nil && b.RequestID != [32]byte{} && b.CSRHash != [32]byte{}
-}
-
-// ToLog enables response logging.
-func (o *Order) ToLog() (any, error) {
-	b, err := json.Marshal(o)
-	if err != nil {
-		return nil, WrapErrorISE(err, "error marshaling order for logging")
-	}
-	return string(b), nil
 }
 
 // UpdateStatus updates the ACME Order Status if necessary.

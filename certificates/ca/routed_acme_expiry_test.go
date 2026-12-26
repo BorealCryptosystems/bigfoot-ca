@@ -4,9 +4,12 @@
 package ca
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"path"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,6 +59,20 @@ func waitPastACMEExpiry(t *testing.T, expiry time.Time) {
 	}
 }
 
+// expiryResponseStatus forwards every request to the real TLS server.
+type expiryResponseStatus struct {
+	http.RoundTripper
+	status atomic.Int32
+}
+
+func (r *expiryResponseStatus) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := r.RoundTripper.RoundTrip(request)
+	if response != nil {
+		r.status.Store(int32(response.StatusCode))
+	}
+	return response, err
+}
+
 func TestBoundACMERecoveryExpiry(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		name := "signed-before-expiry"
@@ -78,9 +95,19 @@ func TestBoundACMERecoveryExpiry(t *testing.T) {
 			}
 			f.sign(t, true)
 			require.False(t, time.Now().Before(f.order.ExpiresAt))
+			transport := &expiryResponseStatus{RoundTripper: f.public.client.client.Transport}
+			require.NotNil(t, transport.RoundTripper)
+			f.public.client.client.Transport = transport
 			observed, err := f.public.client.GetOrderContext(t.Context(), f.public.location)
 			if late {
-				require.Error(t, err)
+				var problem *acme.Error
+				require.ErrorAs(t, err, &problem)
+				require.Equal(t, "urn:ietf:params:acme:error:orderNotReady", problem.Type)
+				require.Equal(t, int32(http.StatusForbidden), transport.status.Load())
+				wire, marshalErr := json.Marshal(problem)
+				require.NoError(t, marshalErr)
+				require.NotContains(t, string(wire), acme.ErrClassicFinalizationUncertain.Error())
+				require.NotContains(t, string(wire), "acme_classic_finalization")
 				retained, readErr := f.db.GetOrder(t.Context(), f.order.ID)
 				require.NoError(t, readErr)
 				require.Equal(t, acme.StatusProcessing, retained.Status)

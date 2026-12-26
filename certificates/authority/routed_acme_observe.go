@@ -10,11 +10,17 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
+
+// ErrACMEIntentUnobserved identifies an absent registry entry, not proof that
+// signing did not occur. A caller may terminate a local reservation only with
+// an atomic exclusion of both the one-use departure and the signed result.
+var ErrACMEIntentUnobserved = fmt.Errorf("ACME registry intent not observed: %w", registry.ErrUncertain)
 
 // ObservedACMEResult is a verified, released registry result for one exact
 // order intent. Its private fields prevent callers from supplying a timestamp
@@ -102,7 +108,7 @@ func (a *Authority) observeACMEIssuance(ctx context.Context, binding ACMEOrderBi
 	order := sha256.Sum256([]byte(binding.OrderID))
 	reserved, err := x.store.ByIntent(registry.ACME, order, account)
 	if errors.Is(err, registry.ErrMissing) {
-		return nil, registry.ErrUncertain
+		return nil, ErrACMEIntentUnobserved
 	}
 	if err != nil {
 		return nil, err

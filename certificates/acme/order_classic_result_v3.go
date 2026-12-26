@@ -5,6 +5,7 @@ package acme
 
 import (
 	"context"
+	"errors"
 
 	certdb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 )
@@ -44,8 +45,12 @@ func persistClassicSignedResult(ctx context.Context, order *Order,
 		return err
 	}
 	completed, err := publish(ctx)
+	if errors.Is(err, ErrClassicFinalizationUncertain) {
+		return WrapError(ErrorOrderNotReadyType, err,
+			"signed result is retained but cannot be published")
+	}
 	if err != nil {
-		return err
+		return WrapErrorISE(err, "signed result publication failed")
 	}
 	*order = *completed
 	return nil

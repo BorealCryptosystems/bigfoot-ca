@@ -16,8 +16,10 @@ import (
 
 // AbortClassicLocalBeforeSigning invalidates a reserved order only when the
 // absence of both the one-use signing start and a signed result is proved by
-// the same CAS that changes the order. Callers use it after a definitive
-// claim refusal, never after storage, timeout or COMMIT uncertainty.
+// the same CAS that changes the order. A bound-order observer may also use
+// it after finding no registry intent: the mandatory local departure precedes
+// registry reservation, so this CAS excludes a late producer. A committed or
+// uncertain departure is never erased. SQL and foreign journals are refused.
 func (db *DB) AbortClassicLocalBeforeSigning(ctx context.Context,
 	orderID string,
 ) (*acme.Order, error) {
@@ -43,12 +45,12 @@ func (db *DB) AbortClassicLocalBeforeSigning(ctx context.Context,
 		return nil, errors.New("local serial reservation differs")
 	}
 	if _, err := db.readClassicLocalStart(orderID); err == nil {
-		return nil, errors.New("local signing already engaged")
+		return nil, acme.ErrClassicLocalAbortUnproven
 	} else if !database.IsErrNotFound(err) {
 		return nil, err
 	}
 	if _, _, err := db.readClassicLocalResult(orderID); err == nil {
-		return nil, errors.New("local signed result already exists")
+		return nil, acme.ErrClassicLocalAbortUnproven
 	} else if !database.IsErrNotFound(err) {
 		return nil, err
 	}
@@ -81,6 +83,9 @@ func (db *DB) AbortClassicLocalBeforeSigning(ctx context.Context,
 	tx.Del(classicFinalizationTable, []byte(orderID))
 	tx.Del(classicFinalizationSerialTable, []byte(intent.Serial))
 	if err := db.db.Update(tx); err != nil {
+		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
+			return nil, fmt.Errorf("%w: %w", acme.ErrClassicLocalAbortUnproven, err)
+		}
 		return nil, fmt.Errorf("local signing abort is uncertain: %w", err)
 	}
 	return dbOrderToACME(next)
