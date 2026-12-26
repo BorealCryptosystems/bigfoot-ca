@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -155,6 +156,14 @@ func (o *Order) ClassifyFinalization(ctx context.Context, db DB, p Provisioner, 
 	if o == nil || o.Assignment == nil || s == nil || grant.Original.Assignment != *o.Assignment ||
 		grant.Original.Order != sha256.Sum256([]byte(o.ID)) || grant.Facts.Account != o.AccountID ||
 		grant.Facts.Scope.Provisioner != o.ProvisionerID {
+		return empty, registry.ErrConflict
+	}
+	expectedBinding := authority.ACMEOrderBinding{
+		Assignment: *o.Assignment, OrderID: o.ID, AccountID: o.AccountID,
+		ProvisionerID: o.ProvisionerID, InitialPolicyDigest: sha256.Sum256(o.InitialPolicyJSON),
+	}
+	expectedHash, err := expectedBinding.RequestDigest(grant.Original.CSRHash)
+	if err != nil || expectedHash != grant.Original.RequestHash {
 		return empty, registry.ErrConflict
 	}
 	var csr *x509.CertificateRequest

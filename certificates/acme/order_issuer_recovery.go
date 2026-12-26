@@ -76,10 +76,11 @@ func (o *Order) reconcileBoundFinalization(ctx context.Context, database DB, aut
 		return NewError(ErrorBadCSRType, "order is processing a different CSR")
 	}
 	observed, err := signer.ObserveACMEResult(ctx, authority.ACMEOrderBinding{
-		Assignment:    *intent.Assignment,
-		OrderID:       intent.OrderID,
-		AccountID:     intent.AccountID,
-		ProvisionerID: intent.ProvisionerID,
+		Assignment:          *intent.Assignment,
+		OrderID:             intent.OrderID,
+		AccountID:           intent.AccountID,
+		ProvisionerID:       intent.ProvisionerID,
+		InitialPolicyDigest: sha256.Sum256(o.InitialPolicyJSON),
 	}, der, intent.Serial, intent.IssuerFingerprint)
 	if errors.Is(err, registry.ErrUncertain) {
 		// A missing result is not a definitive refusal or a signing grant.

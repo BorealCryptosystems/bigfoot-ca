@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 )
 
 // ACMEOrderBinding is the immutable core of an authenticated, stored order.
@@ -28,18 +29,20 @@ import (
 type ACMEOrderBinding struct {
 	Assignment                        registry.Assignment
 	OrderID, AccountID, ProvisionerID string
+	InitialPolicyDigest               [32]byte
 }
 
 // PreparedACMEIssuer retains the order's issuer and initial policy while
 // checking the current revision. Preparation grants no signing right.
 // Stop or reprepare when the revision changes; never change the order binding.
 type PreparedACMEIssuer struct {
-	authority *Authority
-	route     nativeRoute
-	binding   ACMEOrderBinding
-	initial   map[decision.Scope]decision.Policy
-	issuer    [32]byte
-	metadata  []byte
+	authority          *Authority
+	route              nativeRoute
+	binding            ACMEOrderBinding
+	initial            map[decision.Scope]decision.Policy
+	initialProvisioner *provisioner.ACMEOrderPolicy
+	issuer             [32]byte
+	metadata           []byte
 }
 
 // ACMEFinalizationCheck rechecks the account, order, authorizations, exact
@@ -55,13 +58,21 @@ func validACMEBindingText(v string) bool {
 // PrepareACMEIssuer resolves only the generation fixed at newOrder. Both
 // the initial and current policy documents are required. This call performs
 // no signature, reservation, policy change or provider substitution.
-func (a *Authority) PrepareACMEIssuer(ctx context.Context, binding ACMEOrderBinding) (*PreparedACMEIssuer, error) {
+func (a *Authority) PrepareACMEIssuer(ctx context.Context, binding ACMEOrderBinding, initialPolicyJSON []byte) (*PreparedACMEIssuer, error) {
 	if ctx == nil || a == nil || !a.UsesIssuerRuntime() || a.mtcRole ||
-		!binding.Assignment.Valid() || !validACMEBindingText(binding.OrderID) ||
+		!binding.Assignment.Valid() || len(initialPolicyJSON) == 0 || len(initialPolicyJSON) > provisioner.MaxACMEOrderPolicyBytes ||
+		!validACMEBindingText(binding.OrderID) ||
 		!validACMEBindingText(binding.AccountID) || !validACMEBindingText(binding.ProvisionerID) {
 		return nil, registry.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if binding.InitialPolicyDigest != sha256.Sum256(initialPolicyJSON) {
+		return nil, registry.ErrConflict
+	}
+	initialProvisioner, err := provisioner.ParseACMEOrderPolicy(initialPolicyJSON)
+	if err != nil {
 		return nil, err
 	}
 	snap := a.issuerRuntime.snapshot()
@@ -131,7 +142,8 @@ func (a *Authority) PrepareACMEIssuer(ctx context.Context, binding ACMEOrderBind
 	}
 	return &PreparedACMEIssuer{
 		authority: a, route: *route, binding: binding, initial: policies,
-		issuer: sha256.Sum256(chain.DER[len(chain.DER)-1]), metadata: metadata,
+		initialProvisioner: initialProvisioner,
+		issuer:             sha256.Sum256(chain.DER[len(chain.DER)-1]), metadata: metadata,
 	}, nil
 }
 
@@ -214,6 +226,9 @@ func (p *PreparedACMEIssuer) Sign(ctx context.Context, der []byte, opts provisio
 			leaf.SerialNumber != nil && leaf.SerialNumber.Cmp(serial) != 0 {
 			return nil, registry.ErrConflict
 		}
+		if err := p.initialProvisioner.CheckSignedCertificate(route.profile, leaf, opts); err != nil {
+			return nil, errs.ForbiddenErr(err, "initial ACME provisioner policy refused certificate")
+		}
 		leaf.SerialNumber = serial
 		metadata, err := preauthorizedCertificateData(prov)
 		if err != nil {
@@ -285,7 +300,7 @@ func (p *PreparedACMEIssuer) authorization(csr *x509.CertificateRequest, leaf *x
 		return empty, err
 	}
 	csrHash := sha256.Sum256(csr.Raw)
-	requestHash, err := nativeDigest("acme-request", b, csrHash)
+	requestHash, err := b.RequestDigest(csrHash)
 	if err != nil {
 		return empty, err
 	}
@@ -316,4 +331,10 @@ func (p *PreparedACMEIssuer) authorization(csr *x509.CertificateRequest, leaf *x
 		},
 		Initial: first, Current: current,
 	}, nil
+}
+
+// RequestDigest binds the exact CSR hash to every immutable order fact,
+// including the original public provisioner constraints.
+func (b ACMEOrderBinding) RequestDigest(csrHash [32]byte) (registry.Digest, error) {
+	return nativeDigest("acme-request", b, csrHash)
 }

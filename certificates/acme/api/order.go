@@ -556,6 +556,15 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 			if !selection.Valid() {
 				return acme.NewErrorISE("invalid ACME issuer assignment")
 			}
+			capture, ok := prov.(interface{ CaptureOrderPolicy() ([]byte, error) })
+			if !ok {
+				return acme.NewErrorISE("ACME provisioner policy snapshot is unavailable")
+			}
+			raw, err := capture.CaptureOrderPolicy()
+			if err != nil {
+				return acme.WrapErrorISE(err, "ACME provisioner policy snapshot failed")
+			}
+			o.InitialPolicyJSON = raw
 			o.Assignment = &selection
 		}
 		if nor.Replaces != nil {

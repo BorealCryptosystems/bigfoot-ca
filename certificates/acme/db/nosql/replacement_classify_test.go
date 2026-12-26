@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -107,6 +108,9 @@ func readyReplacement(t *testing.T, db *DB, account *acme.Account, a *registry.A
 	ctx := t.Context()
 	o, az := newReplacementTestOrder(account)
 	o.Assignment = a
+	if a != nil {
+		o.InitialPolicyJSON = orderPolicyFixture(t)
+	}
 	o.Replaces = ari
 	if ari != "" {
 		require.NoError(t, db.CreateOrderReplacing(ctx, o, az, ari))
@@ -197,6 +201,7 @@ func TestReplacementClassification(t *testing.T) {
 	first := readyReplacement(t, db, account, &a, "")
 	grant.Original.Order = replacementDigest(first.ID)
 	grant.Original.Intent = replacementDigest("first")
+	grant.Original.RequestHash = orderRequestFixture(t, first, grant.Original.CSRHash)
 	v, err := first.ClassifyFinalization(ctx, db, p, s, grant, der)
 	require.NoError(t, err)
 	require.Equal(t, registry.Issue, v.Original.Operation)
@@ -204,6 +209,7 @@ func TestReplacementClassification(t *testing.T) {
 	o := readyReplacement(t, db, account, &a, ari)
 	grant.Original.Order = replacementDigest(o.ID)
 	grant.Original.Intent = replacementDigest("replacement")
+	grant.Original.RequestHash = orderRequestFixture(t, o, grant.Original.CSRHash)
 	got, err := o.ClassifyFinalization(ctx, db, p, s, grant, der)
 	require.NoError(t, err)
 	require.Equal(t, registry.Renew, got.Original.Operation)
@@ -235,6 +241,10 @@ func TestReplacementClassification(t *testing.T) {
 	_, err = o.ClassifyFinalization(ctx, db, p, s, grant, der)
 	require.NoError(t, err)
 	wrong := *o
+	wrong.InitialPolicyJSON = nil
+	_, err = wrong.ClassifyFinalization(ctx, db, p, s, grant, der)
+	require.ErrorIs(t, err, registry.ErrConflict)
+	wrong = *o
 	wrong.Replaces = "AQ.AQ"
 	_, err = wrong.ClassifyFinalization(ctx, db, p, s, grant, der)
 	require.Error(t, err)
@@ -254,4 +264,15 @@ func TestReplacementClassification(t *testing.T) {
 	}))
 	_, err = o.ClassifyFinalization(ctx, db, p, s, grant, der)
 	require.Error(t, err)
+}
+
+func orderRequestFixture(t *testing.T, o *acme.Order, csrHash [32]byte) registry.Digest {
+	t.Helper()
+	binding := authority.ACMEOrderBinding{
+		Assignment: *o.Assignment, OrderID: o.ID, AccountID: o.AccountID,
+		ProvisionerID: o.ProvisionerID, InitialPolicyDigest: sha256.Sum256(o.InitialPolicyJSON),
+	}
+	digest, err := binding.RequestDigest(csrHash)
+	require.NoError(t, err)
+	return digest
 }

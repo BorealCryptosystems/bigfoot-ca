@@ -1,6 +1,7 @@
 package nosql
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -33,6 +34,7 @@ type dbOrder struct {
 	MTCLifecycle       *acme.MTCLifecycleBinding `json:"mtcLifecycle,omitempty"`
 	PoP                *acme.PoPOrderBinding     `json:"pop,omitempty"`
 	Assignment         *registry.Assignment      `json:"assignment,omitempty"`
+	InitialPolicyJSON  []byte                    `json:"initialPolicy,omitempty"`
 	coreRaw            []byte                    `json:"-"`
 	stateRaw           []byte                    `json:"-"`
 	indexRaw           []byte                    `json:"-"`
@@ -83,6 +85,7 @@ func dbOrderToACME(dbo *dbOrder) (*acme.Order, error) {
 	o := &acme.Order{
 		ID:                 dbo.ID,
 		Assignment:         dbo.Assignment,
+		InitialPolicyJSON:  append([]byte(nil), dbo.InitialPolicyJSON...),
 		AccountID:          dbo.AccountID,
 		ProvisionerID:      dbo.ProvisionerID,
 		CertificateID:      dbo.CertificateID,
@@ -291,7 +294,8 @@ func (db *DB) updateOrder(ctx context.Context, o *acme.Order,
 		return acme.NewErrorISE("PoP order requires an atomic transition")
 	}
 	if (old.Assignment == nil) != (o.Assignment == nil) ||
-		old.Assignment != nil && *o.Assignment != *old.Assignment {
+		old.Assignment != nil && *o.Assignment != *old.Assignment ||
+		!bytes.Equal(old.InitialPolicyJSON, o.InitialPolicyJSON) {
 		return acme.NewErrorISE("ACME order assignment changed")
 	}
 	if o.Profile != old.Profile {

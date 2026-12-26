@@ -217,10 +217,11 @@ func (db *DB) RecordClassicLocalSignedResult(ctx context.Context,
 	completed := clock.Now()
 	if intent.Assignment != nil {
 		completed, err = input.RegistryResult.ResultTime(authority.ACMEOrderBinding{
-			Assignment:    *intent.Assignment,
-			OrderID:       intent.OrderID,
-			AccountID:     intent.AccountID,
-			ProvisionerID: intent.ProvisionerID,
+			Assignment:          *intent.Assignment,
+			OrderID:             intent.OrderID,
+			AccountID:           intent.AccountID,
+			ProvisionerID:       intent.ProvisionerID,
+			InitialPolicyDigest: sha256.Sum256(order.InitialPolicyJSON),
 		}, intent.CSRHash, intent.IssuerFingerprint, intent.Serial, input.ChainDER)
 		if err != nil {
 			return errors.New("bound result lacks verified completion time")

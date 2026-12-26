@@ -192,6 +192,7 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 		CreatedAt: createdAt, ExpiresAt: order.ExpiresAt,
 		ReplacementOverlap: order.ReplacementOverlap,
 		Replaces:           replacesID, Profile: order.Profile, Assignment: order.Assignment,
+		InitialPolicyJSON: order.InitialPolicyJSON,
 	}
 	records, err := encodeOrderV3(orderRow, 1, nil, nil)
 	if err != nil {

@@ -4,6 +4,7 @@
 package nosql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -31,6 +32,7 @@ func (db *DB) CheckOrderMandate(ctx context.Context, o *acme.Order) error {
 		stored.ReplacementOverlap != o.ReplacementOverlap || !stored.ExpiresAt.Equal(o.ExpiresAt) ||
 		!stored.NotBefore.Equal(o.NotBefore) || !stored.NotAfter.Equal(o.NotAfter) ||
 		!slices.Equal(stored.Identifiers, o.Identifiers) || !slices.Equal(stored.AuthorizationIDs, o.AuthorizationIDs) ||
+		!bytes.Equal(stored.InitialPolicyJSON, o.InitialPolicyJSON) ||
 		!reflect.DeepEqual(stored.Assignment, o.Assignment) || !reflect.DeepEqual(stored.PoP, o.PoP) {
 		return errors.New("ACME mandate differs from order")
 	}

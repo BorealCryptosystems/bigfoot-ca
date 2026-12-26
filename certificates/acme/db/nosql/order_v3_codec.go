@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
 
@@ -39,6 +40,7 @@ type orderCoreV3 struct {
 	Profile            string                `json:"profile,omitempty"`
 	PoP                *acme.PoPOrderBinding `json:"pop,omitempty"`
 	Assignment         *registry.Assignment  `json:"assignment,omitempty"`
+	InitialPolicyJSON  []byte                `json:"initialPolicy,omitempty"`
 }
 
 // Detail hashes are optional pointers: a zero hash is never an absence
@@ -127,11 +129,19 @@ func orderV3Core(order *dbOrder) orderCoreV3 {
 		Profile:            order.Profile,
 		PoP:                order.PoP,
 		Assignment:         order.Assignment,
+		InitialPolicyJSON:  append([]byte(nil), order.InitialPolicyJSON...),
 	}
 }
 
 func validOrderV3State(core orderCoreV3, state orderStateV3) bool {
-	if core.ReplacementOverlap && core.Replaces == "" ||
+	if core.Assignment != nil {
+		if _, err := provisioner.ParseACMEOrderPolicy(core.InitialPolicyJSON); err != nil {
+			return false
+		}
+	}
+	if core.Assignment == nil && len(core.InitialPolicyJSON) != 0 ||
+		len(core.InitialPolicyJSON) > provisioner.MaxACMEOrderPolicyBytes ||
+		core.ReplacementOverlap && core.Replaces == "" ||
 		state.Version != 3 || state.Revision == 0 ||
 		!validOrderV3Status(state.Status) ||
 		len(state.CertificateID) > maxAccountOrderIDBytes+4 ||

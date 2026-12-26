@@ -375,6 +375,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		Status:           order.Status, NotBefore: order.NotBefore,
 		NotAfter: order.NotAfter, CreatedAt: createdAt,
 		ExpiresAt: order.ExpiresAt, PoP: order.PoP, Assignment: order.Assignment,
+		InitialPolicyJSON:  order.InitialPolicyJSON,
 		ReplacementOverlap: order.ReplacementOverlap,
 		Replaces:           replacesID,
 	}

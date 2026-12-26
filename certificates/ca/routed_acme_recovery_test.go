@@ -157,7 +157,7 @@ func TestBoundACMEUnknownKeepsProcessing(t *testing.T) {
 	ctx := t.Context()
 	ready, err := f.public.client.GetOrderContext(ctx, f.public.location)
 	require.NoError(t, err)
-	prepared, err := f.instance.auth.PrepareACMEIssuer(ctx, f.binding)
+	prepared, err := f.instance.auth.PrepareACMEIssuer(ctx, f.binding, f.order.InitialPolicyJSON)
 	require.NoError(t, err)
 	serial, err := acmedb.NewClassicLocalSerial()
 	require.NoError(t, err)

@@ -22,7 +22,7 @@ import (
 type issuerOrderAuthority interface {
 	UsesIssuerRuntime() bool
 	ObserveACMEResult(context.Context, authority.ACMEOrderBinding, []byte, string, [32]byte) (*authority.ObservedACMEResult, error)
-	PrepareACMEIssuer(context.Context, authority.ACMEOrderBinding) (*authority.PreparedACMEIssuer, error)
+	PrepareACMEIssuer(context.Context, authority.ACMEOrderBinding, []byte) (*authority.PreparedACMEIssuer, error)
 	StoreClassicSQLCertificate(context.Context, certdb.ClassicSQLCACertificate) error
 }
 
@@ -71,9 +71,10 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 	}
 	prepared, err := signer.PrepareACMEIssuer(ctx, authority.ACMEOrderBinding{
 		Assignment: *o.Assignment, OrderID: o.ID, AccountID: o.AccountID, ProvisionerID: o.ProvisionerID,
-	})
+		InitialPolicyDigest: sha256.Sum256(o.InitialPolicyJSON),
+	}, o.InitialPolicyJSON)
 	if err != nil {
-		return NewError(ErrorOrderNotReadyType, "bound issuer is unavailable")
+		return WrapError(ErrorOrderNotReadyType, err, "bound issuer is unavailable")
 	}
 	serial, err := newClassicSQLSerial()
 	if err != nil {
@@ -111,10 +112,11 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 		},
 		AfterSign: func(ctx context.Context, der [][]byte, metadata []byte) error {
 			observation, err := signer.ObserveACMEResult(ctx, authority.ACMEOrderBinding{
-				Assignment:    *intent.Assignment,
-				OrderID:       intent.OrderID,
-				AccountID:     intent.AccountID,
-				ProvisionerID: intent.ProvisionerID,
+				Assignment:          *intent.Assignment,
+				OrderID:             intent.OrderID,
+				AccountID:           intent.AccountID,
+				ProvisionerID:       intent.ProvisionerID,
+				InitialPolicyDigest: sha256.Sum256(o.InitialPolicyJSON),
 			}, csr.Raw, serial, intent.IssuerFingerprint)
 			if err != nil {
 				return err

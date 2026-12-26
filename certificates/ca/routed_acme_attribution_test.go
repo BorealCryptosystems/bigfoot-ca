@@ -30,7 +30,7 @@ func changedACMEAttribution(t *testing.T, original []byte) []byte {
 
 func TestACMELocalIntentAttribution(t *testing.T) {
 	f := newPreparedACMEFixture(t, decision.Allow, decision.Allow)
-	prepared, err := f.instance.auth.PrepareACMEIssuer(t.Context(), f.binding)
+	prepared, err := f.instance.auth.PrepareACMEIssuer(t.Context(), f.binding, f.order.InitialPolicyJSON)
 	require.NoError(t, err)
 	original := prepared.CertificateData()
 	copy := prepared.CertificateData()
@@ -88,7 +88,7 @@ func TestACMELocalResultRetainsIntentAttribution(t *testing.T) {
 	require.Equal(t, 1, checked)
 	result, err := f.db.GetClassicLocalSignedResult(t.Context(), f.order.ID)
 	require.NoError(t, err)
-	prepared, err := f.instance.auth.PrepareACMEIssuer(t.Context(), f.binding)
+	prepared, err := f.instance.auth.PrepareACMEIssuer(t.Context(), f.binding, f.order.InitialPolicyJSON)
 	require.NoError(t, err)
 	require.Equal(t, prepared.CertificateData(), result.CertificateDataJSON)
 }

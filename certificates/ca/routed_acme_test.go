@@ -71,6 +71,11 @@ func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permiss
 
 func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission, subjects ...decision.Algorithm) preparedACMEFixture {
 	t.Helper()
+	return newPreparedACMEPolicyFixture(t, initial, current, nil, subjects...)
+}
+
+func newPreparedACMEPolicyFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), subjects ...decision.Algorithm) preparedACMEFixture {
+	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	cfg.InsecureAddress = budgetListener(t).Addr().String()
 	listener := budgetListener(t)
@@ -85,6 +90,9 @@ func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission, 
 				seen[subject.Name] = true
 			}
 		}
+	}
+	if configure != nil {
+		configure(cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.ACME))
 	}
 	f := activateIssuerListener(t, cfg, id)
 	f.acmeRights(t, initial, subjects...)
@@ -124,6 +132,7 @@ func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission, 
 		issuer: f, instance: instance, db: db, order: o, prov: prov.(*provisioner.ACME), csr: csr,
 		binding: authority.ACMEOrderBinding{
 			Assignment: *o.Assignment, OrderID: o.ID, AccountID: o.AccountID, ProvisionerID: id,
+			InitialPolicyDigest: sha256.Sum256(o.InitialPolicyJSON),
 		},
 	}
 }
@@ -131,7 +140,7 @@ func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission, 
 func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 	t.Helper()
 	ctx := t.Context()
-	p, err := f.instance.auth.PrepareACMEIssuer(ctx, f.binding)
+	p, err := f.instance.auth.PrepareACMEIssuer(ctx, f.binding, f.order.InitialPolicyJSON)
 	require.NoError(t, err)
 	serial, err := acmedb.NewClassicLocalSerial()
 	require.NoError(t, err)
@@ -268,16 +277,23 @@ func TestPreparedACMEIssuer(t *testing.T) {
 
 func TestPreparedACMEIssuerRejectsBinding(t *testing.T) {
 	f := newPreparedACMEFixture(t, decision.Allow, decision.Allow)
+	for _, raw := range [][]byte{nil, make([]byte, provisioner.MaxACMEOrderPolicyBytes+1)} {
+		binding := f.binding
+		binding.InitialPolicyDigest = sha256.Sum256(raw)
+		_, err := f.instance.auth.PrepareACMEIssuer(t.Context(), binding, raw)
+		require.Error(t, err)
+	}
 	for _, mutate := range []func(*authority.ACMEOrderBinding){
 		func(b *authority.ACMEOrderBinding) { b.ProvisionerID = "acme/foreign" },
 		func(b *authority.ACMEOrderBinding) { b.AccountID = "" },
 		func(b *authority.ACMEOrderBinding) { b.OrderID = "bad\norder" },
 		func(b *authority.ACMEOrderBinding) { b.Assignment.Policy = sha256.Sum256([]byte("different")) },
 		func(b *authority.ACMEOrderBinding) { b.Assignment.Epoch++ },
+		func(b *authority.ACMEOrderBinding) { b.InitialPolicyDigest = [32]byte{} },
 	} {
 		bad := f.binding
 		mutate(&bad)
-		_, err := f.instance.auth.PrepareACMEIssuer(t.Context(), bad)
+		_, err := f.instance.auth.PrepareACMEIssuer(t.Context(), bad, f.order.InitialPolicyJSON)
 		require.Error(t, err)
 	}
 }
@@ -335,7 +351,7 @@ func TestPreparedACMERejectsDifferentOrderFacts(t *testing.T) {
 
 func TestACMELocalIntentRequiresAssignment(t *testing.T) {
 	f := newPreparedACMEFixture(t, decision.Allow, decision.Allow)
-	prepared, err := f.instance.auth.PrepareACMEIssuer(t.Context(), f.binding)
+	prepared, err := f.instance.auth.PrepareACMEIssuer(t.Context(), f.binding, f.order.InitialPolicyJSON)
 	require.NoError(t, err)
 	serial, err := acmedb.NewClassicLocalSerial()
 	require.NoError(t, err)

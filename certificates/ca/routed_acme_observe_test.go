@@ -48,6 +48,7 @@ func TestObserveACMEResult(t *testing.T) {
 		func(b *authority.ACMEOrderBinding) { b.ProvisionerID += "-foreign" },
 		func(b *authority.ACMEOrderBinding) { b.Assignment.Epoch++ },
 		func(b *authority.ACMEOrderBinding) { b.Assignment.Policy[0] ^= 1 },
+		func(b *authority.ACMEOrderBinding) { b.InitialPolicyDigest[0] ^= 1 },
 	} {
 		binding := f.binding
 		change(&binding)

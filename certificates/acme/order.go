@@ -83,6 +83,9 @@ type Order struct {
 	// private to the authority. A missing assignment cannot be filled
 	// from the current issuer of a later revision.
 	Assignment *registry.Assignment `json:"-"`
+	// InitialPolicyJSON is the canonical public provisioner policy captured
+	// atomically with the order. It is never accepted from a client.
+	InitialPolicyJSON []byte `json:"-"`
 	// MTC binds a deferred issuance to this order. It is never sent to ACME clients.
 	MTC *MTCOrderBinding `json:"-"`
 	// MTCLifecycle binds a proved renew or rekey to the canonical prior log

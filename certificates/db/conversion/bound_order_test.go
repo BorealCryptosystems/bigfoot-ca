@@ -4,6 +4,7 @@
 package conversion
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
 
@@ -34,6 +36,11 @@ func TestBoundOrderCannotBeReassignedByConversion(t *testing.T) {
 				Path:     f.path, Policy: orderID("initial policy"),
 			},
 		}
+		rawPolicy, err := json.Marshal(provisioner.ACMEOrderPolicy{
+			Version: 1, MinDuration: time.Minute, MaxDuration: 24 * time.Hour,
+		})
+		sourceMust(t, err)
+		o.InitialPolicyJSON = rawPolicy
 		sourceMust(t, f.db.CreateBoundOrder(t.Context(), o, []*acme.Authorization{az}))
 		src := f.freeze(t)
 		snapshot, err := readSource(src)

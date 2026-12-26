@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/smallstep/nosql"
 )
@@ -46,6 +47,7 @@ func TestBoundOrderPersistence(t *testing.T) {
 				order.PoP.AccountKeyID = poPKeyID(t, account.Key)
 			}
 			order.Assignment = &expected
+			order.InitialPolicyJSON = orderPolicyFixture(t)
 			switch kind {
 			case "plain":
 				order.Replaces = ""
@@ -61,11 +63,13 @@ func TestBoundOrderPersistence(t *testing.T) {
 			loaded, err := store.GetOrder(ctx, order.ID)
 			require.NoError(t, err)
 			require.Equal(t, &expected, loaded.Assignment)
+			require.Equal(t, order.InitialPolicyJSON, loaded.InitialPolicyJSON)
 			require.Error(t, loaded.CheckSingleIssuerFinalization(nil))
 			require.Equal(t, order.Replaces, loaded.Replaces)
 			wire, err := json.Marshal(loaded)
 			require.NoError(t, err)
 			require.NotContains(t, string(wire), expected.Path.Generation.String())
+			require.NotContains(t, string(wire), "minDurationNanos")
 			for _, az := range authorizations {
 				persisted, err := store.GetAuthorization(ctx, az.ID)
 				require.NoError(t, err)
@@ -102,6 +106,7 @@ func TestBoundOrderRollback(t *testing.T) {
 	assignment := orderAssignment()
 	assignment.Revision.Candidate = registry.Digest{}
 	order.Assignment = &assignment
+	order.InitialPolicyJSON = orderPolicyFixture(t)
 	require.Error(t, store.CreateBoundOrder(ctx, order, authorizations))
 	require.Empty(t, order.ID)
 	assignment = orderAssignment()
@@ -129,6 +134,7 @@ func TestBoundOrderCoreIntegrity(t *testing.T) {
 	assignment := orderAssignment()
 	order.Replaces = ""
 	order.Assignment = &assignment
+	order.InitialPolicyJSON = orderPolicyFixture(t)
 	require.NoError(t, store.CreateBoundOrder(ctx, order, az))
 	id := []byte(order.ID)
 	core, err := store.db.Get(orderCoreV3Table, id)
@@ -167,6 +173,7 @@ func TestBoundOrderAccountRotation(t *testing.T) {
 		assignment := orderAssignment()
 		order, authzs := newReplacementTestOrder(owner)
 		order.Assignment = &assignment
+		order.InitialPolicyJSON = orderPolicyFixture(t)
 		if replacement {
 			require.NoError(t, store.CreateOrderReplacing(ctx, order, authzs, order.Replaces))
 		} else {
@@ -190,4 +197,42 @@ func TestBoundOrderAccountRotation(t *testing.T) {
 		require.Empty(t, after.CertificateID)
 		require.Equal(t, &assignment, after.Assignment)
 	}
+}
+
+func orderPolicyFixture(t *testing.T) []byte {
+	t.Helper()
+	raw, err := json.Marshal(provisioner.ACMEOrderPolicy{
+		Version: 1, MinDuration: time.Minute, MaxDuration: 24 * time.Hour,
+	})
+	require.NoError(t, err)
+	_, err = provisioner.ParseACMEOrderPolicy(raw)
+	require.NoError(t, err)
+	return raw
+}
+
+func TestBoundOrderPolicyImmutability(t *testing.T) {
+	store := newEABAccountTestDB(t)
+	ctx := t.Context()
+	account := newBoundAccountTestAccount(t, "provisioner")
+	require.NoError(t, store.CreateAccount(ctx, account))
+	order, authzs := newReplacementTestOrder(account)
+	assignment := orderAssignment()
+	order.Assignment = &assignment
+	order.Replaces = ""
+	require.Error(t, store.CreateBoundOrder(ctx, order, authzs))
+	// Failed insertion may allocate unpublished IDs. Use a fresh request.
+	order, authzs = newReplacementTestOrder(account)
+	order.Assignment = &assignment
+	order.Replaces = ""
+	order.InitialPolicyJSON = orderPolicyFixture(t)
+	require.NoError(t, store.CreateBoundOrder(ctx, order, authzs))
+	stored, err := store.GetOrder(ctx, order.ID)
+	require.NoError(t, err)
+	stored.InitialPolicyJSON = nil
+	stored.Status = acme.StatusInvalid
+	require.Error(t, store.UpdateOrder(ctx, stored))
+	again, err := store.GetOrder(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, order.InitialPolicyJSON, again.InitialPolicyJSON)
+	require.Equal(t, acme.StatusPending, again.Status)
 }

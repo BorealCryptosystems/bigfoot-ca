@@ -94,7 +94,7 @@ func (a *Authority) ObserveACMEResult(ctx context.Context, binding ACMEOrderBind
 		return nil, err
 	}
 	csrHash := sha256.Sum256(csrDER)
-	requestHash, err := nativeDigest("acme-request", binding, csrHash)
+	requestHash, err := binding.RequestDigest(csrHash)
 	if err != nil {
 		return nil, err
 	}
