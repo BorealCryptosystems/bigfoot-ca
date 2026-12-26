@@ -50,7 +50,13 @@ func newBoundPoPFixture(t *testing.T, profile mlkem.Profile) *boundPoPFixture {
 }
 func newPoPFixture(t *testing.T, profile mlkem.Profile, bound bool) *boundPoPFixture {
 	t.Helper()
+	return newPoPBackendFixture(t, profile, bound, "bbolt")
+}
+
+func newPoPBackendFixture(t *testing.T, profile mlkem.Profile, bound bool, engine string) *boundPoPFixture {
+	t.Helper()
 	cfg := budgetAuthorityConfig(t)
+	cfg.DB.Type = engine
 	cfg.AuthorityConfig.AuthorityID = "29aaf940-93fa-4c93-a334-0ec8a24eb64f"
 	cfg.InsecureAddress = budgetListener(t).Addr().String()
 	listener := budgetListener(t)
