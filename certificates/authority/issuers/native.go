@@ -46,7 +46,7 @@ func (c *Catalog) IssueNative(ctx context.Context, guard *registry.Guard, s *reg
 	if auth.Original.Protocol != registry.Native {
 		return registry.Result{}, registry.ErrInvalid
 	}
-	return c.issueSigned(ctx, guard, s, head, auth, csrDER, template, nil)
+	return c.issueSigned(ctx, guard, s, head, auth, csrDER, template, nil, nil)
 }
 
 // IssueRA requires a separate, durable single-use journal dispatch before
@@ -56,10 +56,10 @@ func (c *Catalog) IssueRA(ctx context.Context, guard *registry.Guard, s *registr
 	if auth.Original.Protocol != registry.RA || auth.Original.Operation != registry.Issue || template == nil || template.SerialNumber == nil || dispatch == nil {
 		return registry.Result{}, registry.ErrInvalid
 	}
-	return c.issueSigned(ctx, guard, s, head, auth, csrDER, template, dispatch)
+	return c.issueSigned(ctx, guard, s, head, auth, csrDER, template, dispatch, nil)
 }
 
-func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *registry.Store, head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate, dispatch func(context.Context, int, int) error) (registry.Result, error) {
+func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *registry.Store, head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate, dispatch func(context.Context, int, int) error, classify ACMEClassification) (registry.Result, error) {
 	var empty registry.Result
 	if ctx == nil || guard == nil || s == nil || template == nil || len(csrDER) > limits().MaxBytes {
 		return empty, registry.ErrInvalid
@@ -100,7 +100,12 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 	if err != nil {
 		return empty, err
 	}
-	spec, err := b.nativeSpec(proposal, auth, now)
+	var spec registry.IssuerSpec
+	if r.Protocol == registry.ACME {
+		spec, err = b.acmeSpec(proposal, auth, now)
+	} else {
+		spec, err = b.nativeSpec(proposal, auth, now)
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -132,6 +137,13 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 	r.Serial = leaf.SerialNumber.String()
 	r.TBSHash = plan.TBSHash()
 	auth.Original = r
+	if r.Protocol == registry.ACME {
+		auth, err = classifyACME(auth, classify)
+		if err != nil {
+			return empty, err
+		}
+		r = auth.Original
+	}
 	if err = ctx.Err(); err != nil {
 		return empty, err
 	}
@@ -205,7 +217,11 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 }
 
 func nativeSubject(s *registry.Store, r registry.Request, der []byte) ([]byte, error) {
-	switch r.Operation {
+	operation := r.Operation
+	if r.Protocol == registry.ACME {
+		operation = registry.Issue
+	}
+	switch operation {
 	case registry.Renew:
 		if len(der) != 0 || r.CSRHash != (registry.Digest{}) {
 			return nil, ErrProof
@@ -314,7 +330,7 @@ func prepareNativeFields(s *registry.Store, spec registry.IssuerSpec, a registry
 		}
 		leaf.SerialNumber = n.Add(n, one)
 	}
-	if serialpolicy.ReservedClassicSQL(leaf.SerialNumber) {
+	if serialpolicy.ReservedClassicSQL(leaf.SerialNumber) && a.Original.Protocol != registry.ACME {
 		return registry.ErrInvalid
 	}
 	if len(leaf.SubjectKeyId) == 0 {
