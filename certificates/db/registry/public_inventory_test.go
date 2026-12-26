@@ -96,6 +96,7 @@ func TestPublicInventoryEffectStates(t *testing.T) {
 				f := initFixture(t, engine)
 				s := f.open(t)
 				e := guardIssuer(t, s, f)
+				foreign := crlSecond(t, s)
 				var scope Digest
 				if state == EffectIsolated {
 					scope = crlRegister(t, s, e, crlFirstURL)
@@ -162,7 +163,18 @@ func TestPublicInventoryEffectStates(t *testing.T) {
 				if len(report.Unobserved) != wantUnobserved {
 					t.Fatal("non-issued operation listed as unobserved certificate")
 				}
-				key := got.Paths[0].Certificates[0].Key
+				var key, foreignKey Digest
+				for _, path := range got.Paths {
+					if path.Path == e.path {
+						key = path.Certificates[0].Key
+					}
+					if path.Path == foreign.path {
+						foreignKey = path.Certificates[0].Key
+					}
+				}
+				if !present(key) || !present(foreignKey) || key == foreignKey {
+					t.Fatal("independent paths missing from fixture")
+				}
 				selected, err := s.InventoryReport(t.Context(),
 					InventoryObservations{Schema: 1, Authority: f.c.Site.Authority.String()}, []Digest{key}, clock(), inventoryLimits())
 				must(t, err)
@@ -173,6 +185,12 @@ func TestPublicInventoryEffectStates(t *testing.T) {
 				if len(selected.PotentialDependentIssuances) != wantPotential ||
 					wantPotential == 1 && selected.PotentialDependentIssuances[0] != id {
 					t.Fatal("lost uncertain or isolated retirement dependency")
+				}
+				unrelated, err := s.InventoryReport(t.Context(),
+					InventoryObservations{Schema: 1, Authority: f.c.Site.Authority.String()}, []Digest{foreignKey}, clock(), inventoryLimits())
+				must(t, err)
+				if len(unrelated.PotentialDependentIssuances) != 0 || len(unrelated.DependentIssuances) != 0 {
+					t.Fatal("unrelated key created a dependency")
 				}
 
 			})

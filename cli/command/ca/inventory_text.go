@@ -5,6 +5,7 @@ package ca
 
 import (
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -55,8 +56,16 @@ func writeInventoryRetirement(w io.Writer, report registry.InventoryReport) erro
 			return err
 		}
 	}
+	states := make(map[uuid.UUID]registry.EffectState, len(report.Inventory.Issuances))
+	for _, item := range report.Inventory.Issuances {
+		states[item.ID] = item.State
+	}
 	for _, id := range report.PotentialDependentIssuances {
-		if _, err := fmt.Fprintf(w, "  Potentially dependent effect %s: outcome unresolved, reconcile before retirement\n", id); err != nil {
+		state := states[id]
+		if state == "" {
+			state = "unknown"
+		}
+		if _, err := fmt.Fprintf(w, "  Potentially dependent effect %s: state=%s; recorded issuer path uses selected key; leaf not known. See issuance and revocation details.\n", id, state); err != nil {
 			return err
 		}
 	}

@@ -94,20 +94,13 @@ func inventoryReportInput(f InventoryObservations, retiring []Digest, at time.Ti
 	if at.IsZero() || at.Year() < 1 || at.Year() > 9999 {
 		return inventoryObservationError("report-time", 0, 0, ErrInvalid)
 	}
-	if len(retiring) > 256 {
-		return inventoryObservationError("retirement-key-limit", 0, 0, ErrInvalid)
+	if err := inventoryRetirementLimit(len(retiring)); err != nil {
+		return err
 	}
 	if err := f.validate(); err != nil {
 		return err
 	}
-	seen := make(map[Digest]bool, len(retiring))
-	for _, key := range retiring {
-		if !present(key) || seen[key] {
-			return inventoryObservationError("retirement-key-invalid", 0, 0, ErrInvalid)
-		}
-		seen[key] = true
-	}
-	return nil
+	return validateInventoryRetirementKeys(retiring)
 }
 
 func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObservations, retiring []Digest, at time.Time) (InventoryReport, error) {

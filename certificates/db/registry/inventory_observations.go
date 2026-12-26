@@ -225,22 +225,46 @@ func inventoryObservationChain(chain []string, anchor string, minimum, maximum i
 	return ""
 }
 
-// ParseInventoryRetirementKeys parses at most 256 distinct canonical material
-// digests for a local report. It does not establish that a key is in a store;
-// InventoryReport checks that separately. Failure returns no partial selection.
-func ParseInventoryRetirementKeys(values []string) ([]Digest, error) {
-	if len(values) > 256 {
-		return nil, inventoryObservationError("retirement-key-limit", 0, 0, ErrInvalid)
+const maxInventoryRetirementKeys = 256
+
+func inventoryRetirementLimit(count int) error {
+	if count > maxInventoryRetirementKeys {
+		return inventoryObservationError("retirement-key-limit", 0, 0, ErrInvalid)
 	}
-	var keys []Digest
-	seen := make(map[Digest]bool, len(values))
-	for _, raw := range values {
-		key, err := inventoryDigest(raw)
-		if err != nil || seen[key] {
-			return nil, inventoryObservationError("retirement-key-invalid", 0, 0, ErrInvalid)
+	return nil
+}
+
+func validateInventoryRetirementKeys(keys []Digest) error {
+	if err := inventoryRetirementLimit(len(keys)); err != nil {
+		return err
+	}
+	seen := make(map[Digest]bool, len(keys))
+	for _, key := range keys {
+		if !present(key) || seen[key] {
+			return inventoryObservationError("retirement-key-invalid", 0, 0, ErrInvalid)
 		}
 		seen[key] = true
+	}
+	return nil
+}
+
+// ParseInventoryRetirementKeys parses at most 256 distinct canonical material
+// digests. It returns no partial selection on failure; report creation
+// separately verifies store membership.
+func ParseInventoryRetirementKeys(values []string) ([]Digest, error) {
+	if err := inventoryRetirementLimit(len(values)); err != nil {
+		return nil, err
+	}
+	var keys []Digest
+	for _, raw := range values {
+		key, err := inventoryDigest(raw)
+		if err != nil {
+			return nil, inventoryObservationError("retirement-key-invalid", 0, 0, ErrInvalid)
+		}
 		keys = append(keys, key)
+	}
+	if err := validateInventoryRetirementKeys(keys); err != nil {
+		return nil, err
 	}
 	return keys, nil
 }

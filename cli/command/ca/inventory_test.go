@@ -22,6 +22,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli"
 )
@@ -203,4 +204,27 @@ func TestInventoryTextHistoricalAlternative(t *testing.T) {
 	}}}
 	require.NoError(t, writeInventoryText(&output, report))
 	require.Contains(t, output.String(), "anchor available=false (not in approved inventory; historical observation)")
+}
+
+func TestInventoryTextPotentialStates(t *testing.T) {
+	// Pure rendering test of public report values; no issuing component is faked.
+	for _, state := range []registry.EffectState{registry.EffectUncertain, registry.EffectIsolated} {
+		id := uuid.New()
+		report := registry.InventoryReport{
+			RetirementKeys:              []registry.Digest{{1}},
+			PotentialDependentIssuances: []uuid.UUID{id},
+			Inventory:                   registry.PublicInventory{Issuances: []registry.InventoryIssuance{{ID: id, State: state}}},
+		}
+		var output bytes.Buffer
+		require.NoError(t, writeInventoryText(&output, report))
+		require.Contains(t, output.String(), "1 uncertain or isolated effects potentially depend")
+		require.Contains(t, output.String(), "Potentially dependent effect "+id.String()+": state="+string(state))
+		require.Contains(t, output.String(), "leaf not known")
+		require.NotContains(t, output.String(), "reconcile before retirement")
+		raw, err := json.Marshal(inventoryJSONView(report))
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(raw, &decoded))
+		require.Equal(t, []any{id.String()}, decoded["PotentialDependentIssuances"])
+	}
 }
