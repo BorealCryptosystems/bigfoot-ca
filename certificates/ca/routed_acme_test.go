@@ -29,14 +29,15 @@ import (
 )
 
 type preparedACMEFixture struct {
-	public   boundOrder
-	issuer   issuerListenerFixture
-	instance *CA
-	db       *acmedb.DB
-	order    *acme.Order
-	prov     *provisioner.ACME
-	csr      *x509.CertificateRequest
-	binding  authority.ACMEOrderBinding
+	public      boundOrder
+	issuer      issuerListenerFixture
+	instance    *CA
+	db          *acmedb.DB
+	order       *acme.Order
+	prov        *provisioner.ACME
+	csr         *x509.CertificateRequest
+	binding     authority.ACMEOrderBinding
+	checkResult func(acme.ClassicLocalSignedResult)
 }
 
 func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permission) {
@@ -120,6 +121,7 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 		Assignment: f.order.Assignment,
 		OrderID:    f.order.ID, AccountID: f.order.AccountID, ProvisionerID: f.order.ProvisionerID,
 		CSR: acme.RoutedSignatureCSR{DER: f.csr.Raw}, Serial: serial, IssuerFingerprint: p.IssuerFingerprint(),
+		CertificateDataJSON: p.CertificateData(),
 	}
 	reserved, digest, err := f.db.ReserveClassicLocalFinalization(ctx, intent)
 	require.NoError(t, err)
@@ -156,11 +158,15 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 			if err := acme.ValidateClassicSQLIssuedOrder(f.order, result); err != nil {
 				return err
 			}
-			if err := f.db.RecordClassicLocalSignedResult(ctx, acme.ClassicLocalSignedResult{
+			input := acme.ClassicLocalSignedResult{
 				OrderID: intent.OrderID, AccountID: intent.AccountID, ProvisionerID: intent.ProvisionerID,
 				CSRHash: result.CSRHash, IssuerFingerprint: intent.IssuerFingerprint,
 				Serial: serial, IntentDigest: digest, ChainDER: der, CertificateDataJSON: metadata,
-			}); err != nil {
+			}
+			if f.checkResult != nil {
+				f.checkResult(input)
+			}
+			if err := f.db.RecordClassicLocalSignedResult(ctx, input); err != nil {
 				return err
 			}
 			if err := f.instance.auth.StoreClassicSQLCertificate(ctx, certdb.ClassicSQLCACertificate{
@@ -299,6 +305,7 @@ func TestACMELocalIntentRequiresAssignment(t *testing.T) {
 	intent := acme.ClassicLocalFinalizationIntent{
 		OrderID: f.order.ID, AccountID: f.order.AccountID, ProvisionerID: f.order.ProvisionerID,
 		CSR: acme.RoutedSignatureCSR{DER: f.csr.Raw}, Serial: serial, IssuerFingerprint: prepared.IssuerFingerprint(),
+		CertificateDataJSON: prepared.CertificateData(),
 	}
 	_, _, err = f.db.ReserveClassicLocalFinalization(t.Context(), intent)
 	require.Error(t, err)

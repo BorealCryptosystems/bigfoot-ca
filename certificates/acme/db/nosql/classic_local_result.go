@@ -98,6 +98,7 @@ func (db *DB) readClassicLocalResult(orderID string) (
 		result.CSRHash != intent.CSRHash ||
 		result.IssuerFingerprint != intent.IssuerFingerprint ||
 		result.Serial != intent.Serial ||
+		intent.Assignment != nil && !bytes.Equal(result.CertificateDataJSON, intent.CertificateDataJSON) ||
 		result.IntentDigest != sha256.Sum256(intentRaw) {
 		return classicLocalResultRecord{}, nil, errors.New("local result differs from intent")
 	}
@@ -119,6 +120,7 @@ func classicLocalResultWire(input acme.ClassicLocalSignedResult,
 		input.CSRHash != intent.CSRHash ||
 		input.IssuerFingerprint != intent.IssuerFingerprint ||
 		input.Serial != intent.Serial ||
+		intent.Assignment != nil && !bytes.Equal(input.CertificateDataJSON, intent.CertificateDataJSON) ||
 		input.IntentDigest != sha256.Sum256(intentRaw) {
 		return nil, errors.New("local signed result differs from intent")
 	}

@@ -47,6 +47,11 @@ type Observation struct {
 	Version        uint64
 	Incident       CompromiseRef
 	IncidentDomain uuid.UUID
+	// ResultObservedAt is the store clock sampled after validation of the
+	// signed result, committed atomically with its receipt. It is an upper
+	// bound on completion, not the engagement time or certificate NotBefore.
+	// Zero means no timestamp was retained; it proves no completion deadline.
+	ResultObservedAt time.Time `json:",omitzero"`
 }
 
 type effectRecord struct {
@@ -80,6 +85,9 @@ func (s *Store) effect(tx transaction, v Reservation) (effectRecord, error) {
 	}
 	switch e.State {
 	case EffectIssued:
+		if !e.ResultObservedAt.IsZero() && e.ResultObservedAt.Before(e.At) {
+			return zero, ErrStore
+		}
 		if e.Delivery != DeliveryPending && e.Delivery != DeliveryRecorded && e.Delivery != DeliverySuspended {
 			return zero, ErrStore
 		}
@@ -88,7 +96,7 @@ func (s *Store) effect(tx transaction, v Reservation) (effectRecord, error) {
 			return zero, ErrStore
 		}
 	case EffectUncertain, EffectRejected, EffectIsolated:
-		if e.Delivery != "" || present(e.Fingerprint) || requireAbsent(tx, idx("receipt", v.ID[:])) != nil {
+		if !e.ResultObservedAt.IsZero() || e.Delivery != "" || present(e.Fingerprint) || requireAbsent(tx, idx("receipt", v.ID[:])) != nil {
 			return zero, ErrStore
 		}
 	default:
@@ -317,10 +325,15 @@ func (s *Store) acceptResult(tx transaction, e effectRecord, der []byte) error {
 	if err != nil || profile != e.Plan.Subject {
 		return ErrConflict
 	}
+	observed := s.now().UTC()
+	if observed.IsZero() || observed.Before(e.At) {
+		return ErrConflict
+	}
 	if err := s.saveReceipt(tx, e.Plan.ID, der); err != nil {
 		return err
 	}
 	e.State = EffectIssued
+	e.ResultObservedAt = observed
 	e.Fingerprint = sha256.Sum256(der)
 	return s.saveEffect(tx, e)
 }

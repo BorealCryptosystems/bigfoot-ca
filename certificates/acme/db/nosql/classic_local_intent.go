@@ -23,17 +23,28 @@ import (
 // The classic tables are shared by the mutually exclusive local and SQL
 // backends. A local record has its own version and cannot be read as SQL.
 type classicLocalIntentRecord struct {
-	Assignment        *registry.Assignment `json:"assignment,omitempty"`
-	Version           int                  `json:"version"`
-	OrderID           string               `json:"orderId"`
-	AccountID         string               `json:"accountId"`
-	ProvisionerID     string               `json:"provisionerId"`
-	CSRKind           string               `json:"csrKind"`
-	CSRDER            []byte               `json:"csrDer"`
-	CSRHash           [32]byte             `json:"csrHash"`
-	Profile           string               `json:"profile,omitempty"`
-	IssuerFingerprint [32]byte             `json:"issuerFingerprint"`
-	Serial            string               `json:"serial"`
+	CertificateDataJSON []byte               `json:"certificateDataJson,omitempty"`
+	Assignment          *registry.Assignment `json:"assignment,omitempty"`
+	Version             int                  `json:"version"`
+	OrderID             string               `json:"orderId"`
+	AccountID           string               `json:"accountId"`
+	ProvisionerID       string               `json:"provisionerId"`
+	CSRKind             string               `json:"csrKind"`
+	CSRDER              []byte               `json:"csrDer"`
+	CSRHash             [32]byte             `json:"csrHash"`
+	Profile             string               `json:"profile,omitempty"`
+	IssuerFingerprint   [32]byte             `json:"issuerFingerprint"`
+	Serial              string               `json:"serial"`
+}
+
+// Unbound journal records retain their existing format. Bound records must
+// carry the public attribution before signing, so recovery cannot substitute
+// a later provisioner configuration.
+func validClassicLocalAttribution(assignment *registry.Assignment, raw []byte, provisionerID string) bool {
+	if assignment == nil {
+		return len(raw) == 0
+	}
+	return acme.ValidateClassicSQLCertificateData(raw, provisionerID) == nil
 }
 
 func validClassicLocalContext(db *DB, ctx context.Context) bool {
@@ -60,6 +71,9 @@ func classicLocalIntentWire(input acme.ClassicLocalFinalizationIntent) (
 		!acme.ValidClassicSQLSerial(input.Serial) {
 		return record, nil, errors.New("invalid local finalization intent")
 	}
+	if !validClassicLocalAttribution(input.Assignment, input.CertificateDataJSON, input.ProvisionerID) {
+		return record, nil, errors.New("invalid local intent attribution")
+	}
 	der := input.CSR.RawDER()
 	if len(der) == 0 || len(der) > maxClassicSQLCSRDERBytes {
 		return record, nil, errors.New("local finalization CSR exceeds limit")
@@ -68,7 +82,8 @@ func classicLocalIntentWire(input acme.ClassicLocalFinalizationIntent) (
 		Version: 1, OrderID: input.OrderID,
 		AccountID: input.AccountID, ProvisionerID: input.ProvisionerID,
 		CSRDER: bytes.Clone(der), CSRHash: sha256.Sum256(der),
-		IssuerFingerprint: input.IssuerFingerprint, Serial: input.Serial,
+		CertificateDataJSON: bytes.Clone(input.CertificateDataJSON),
+		IssuerFingerprint:   input.IssuerFingerprint, Serial: input.Serial,
 	}
 	if input.Assignment != nil {
 		assignment := *input.Assignment
@@ -133,6 +148,7 @@ func (db *DB) readClassicLocalIntent(orderID string) (
 	if canonicalClassicSQLRecord(raw, &record) != nil ||
 		record.Version != 1 || record.OrderID != orderID ||
 		record.Assignment != nil && !record.Assignment.Valid() ||
+		!validClassicLocalAttribution(record.Assignment, record.CertificateDataJSON, record.ProvisionerID) ||
 		!validAccountOrderID(record.AccountID) ||
 		len(record.ProvisionerID) == 0 ||
 		len(record.ProvisionerID) > 255 ||

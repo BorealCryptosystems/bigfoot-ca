@@ -79,6 +79,7 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 	intent := ClassicLocalFinalizationIntent{
 		Assignment: o.Assignment, OrderID: o.ID, AccountID: o.AccountID, ProvisionerID: o.ProvisionerID,
 		CSR: RoutedSignatureCSR{DER: csr.Raw}, Serial: serial, IssuerFingerprint: prepared.IssuerFingerprint(),
+		CertificateDataJSON: prepared.CertificateData(),
 	}
 	var digest [32]byte
 	hash := sha256.Sum256(csr.Raw)

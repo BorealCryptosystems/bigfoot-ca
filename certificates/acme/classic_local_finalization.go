@@ -17,15 +17,18 @@ var ErrClassicLocalSigningDenied = errors.New("local signing precondition denied
 // before the local CA can invoke its signer. The embedded store admits one
 // writer and reserves the intent atomically with the processing order.
 // Assignment must exactly match the stored order, including absence for an
-// authority without a registry. It cannot be changed on retry.
+// authority without a registry. It cannot be changed on retry. For bound
+// orders, CertificateDataJSON is the immutable public provisioner attribution;
+// it must be validated and persisted before dispatch, never reconstructed later.
 type ClassicLocalFinalizationIntent struct {
-	Assignment        *registry.Assignment
-	OrderID           string
-	AccountID         string
-	ProvisionerID     string
-	CSR               ClassicSQLCSR
-	IssuerFingerprint [32]byte
-	Serial            string
+	Assignment          *registry.Assignment
+	CertificateDataJSON []byte
+	OrderID             string
+	AccountID           string
+	ProvisionerID       string
+	CSR                 ClassicSQLCSR
+	IssuerFingerprint   [32]byte
+	Serial              string
 }
 
 // ClassicLocalSignedResult is the exact chain and attribution returned by

@@ -39,6 +39,7 @@ type PreparedACMEIssuer struct {
 	binding   ACMEOrderBinding
 	initial   map[decision.Scope]decision.Policy
 	issuer    [32]byte
+	metadata  []byte
 }
 
 // ACMEFinalizationCheck rechecks the account, order, authorizations, exact
@@ -113,12 +114,24 @@ func (a *Authority) PrepareACMEIssuer(ctx context.Context, binding ACMEOrderBind
 	if err != nil || len(chain.DER) == 0 {
 		return nil, registry.ErrStore
 	}
+	prov, err := a.LoadProvisionerByID(binding.ProvisionerID)
+	if err != nil {
+		return nil, err
+	}
+	active, ok := provisioner.AuthenticatedProvisioner(prov).(*provisioner.ACME)
+	if !ok || active == nil || !a.activeX509Provisioner(active) {
+		return nil, registry.ErrConflict
+	}
+	metadata, err := preauthorizedCertificateData(active)
+	if err != nil {
+		return nil, err
+	}
 	if err = snap.lists.checkPin(); err != nil {
 		return nil, err
 	}
 	return &PreparedACMEIssuer{
 		authority: a, route: *route, binding: binding, initial: policies,
-		issuer: sha256.Sum256(chain.DER[len(chain.DER)-1]),
+		issuer: sha256.Sum256(chain.DER[len(chain.DER)-1]), metadata: metadata,
 	}, nil
 }
 
@@ -152,6 +165,16 @@ func (p *PreparedACMEIssuer) IssuerFingerprint() [32]byte {
 		return [32]byte{}
 	}
 	return p.issuer
+}
+
+// CertificateData returns the public provisioner attribution to persist in
+// the order intent before dispatch. The returned copy contains no credential
+// and cannot mutate the prepared issuer.
+func (p *PreparedACMEIssuer) CertificateData() []byte {
+	if p == nil {
+		return nil
+	}
+	return bytes.Clone(p.metadata)
 }
 
 // Sign applies the regular provisioner, template and webhook controls with
@@ -195,6 +218,9 @@ func (p *PreparedACMEIssuer) Sign(ctx context.Context, der []byte, opts provisio
 		metadata, err := preauthorizedCertificateData(prov)
 		if err != nil {
 			return nil, err
+		}
+		if !bytes.Equal(metadata, p.metadata) {
+			return nil, registry.ErrConflict
 		}
 		auth, err := p.authorization(csr, leaf)
 		if err != nil {
