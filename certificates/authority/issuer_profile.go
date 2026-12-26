@@ -53,6 +53,9 @@ func (a *Authority) loadIssuerSigner(cert *x509.Certificate) (crypto.Signer, err
 // validateIssuerServiceOption prevents an injected CA service from bypassing
 // the local issuer key binding required by an explicit ML-DSA profile.
 func (a *Authority) validateIssuerServiceOption() error {
+	if err := a.validateManagedIssuerCAS(); err != nil {
+		return err
+	}
 	profile := ""
 	if a.config.AuthorityConfig != nil {
 		profile = a.config.AuthorityConfig.X509Profile
