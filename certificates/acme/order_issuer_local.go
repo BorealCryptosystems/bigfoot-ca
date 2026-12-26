@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"net/http"
 	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
@@ -15,6 +16,7 @@ import (
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	certdb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 )
 
 type issuerOrderAuthority interface {
@@ -83,10 +85,14 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 		CertificateDataJSON: prepared.CertificateData(),
 	}
 	var digest [32]byte
+	dispatchAttempted := false
 	hash := sha256.Sum256(csr.Raw)
 	cb := authority.PreauthorizedSignCallbacks{
 		Serial: serial, CSRHash: hash, IssuerFingerprint: intent.IssuerFingerprint,
 		BeforeSign: func(ctx context.Context) error {
+			// Once reservation begins, even an unchanged in-memory order
+			// cannot prove absence of a durable effect after an I/O failure.
+			dispatchAttempted = true
 			reserved, ref, err := store.ReserveClassicLocalFinalization(ctx, intent)
 			if err != nil {
 				return err
@@ -141,8 +147,11 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 	}
 	_, err = prepared.Sign(ctx, csr.Raw, options, cb, check, signOps...)
 	if err != nil {
-		if o.Status == StatusReady && errors.Is(err, registry.ErrConflict) {
-			return NewError(ErrorUnauthorizedType, "issuer policy refused finalization")
+		var refusal *errs.Error
+		denied := errors.Is(err, registry.ErrConflict) ||
+			errors.As(err, &refusal) && refusal.StatusCode() == http.StatusForbidden
+		if !dispatchAttempted && o.Status == StatusReady && denied {
+			return WrapError(ErrorUnauthorizedType, err, "issuer policy refused finalization")
 		}
 		return err
 	}

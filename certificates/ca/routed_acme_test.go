@@ -42,7 +42,7 @@ type preparedACMEFixture struct {
 	afterBegin      func()
 }
 
-func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permission) {
+func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permission, subjects ...decision.Algorithm) {
 	t.Helper()
 	head, err := f.store.CurrentRevision()
 	require.NoError(t, err)
@@ -51,27 +51,43 @@ func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permiss
 	rules := listenerRules(plan.Spec.Issuers)
 	mask, ok := decision.ExtendedUsages([]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	require.True(t, ok)
+	if len(subjects) == 0 {
+		subjects = []decision.Algorithm{{Name: "ECDSA", Curve: "P-256"}}
+	}
 	for _, v := range plan.Spec.Issuers {
-		rules.Certificates = append(rules.Certificates, decision.Policy{
-			Scope: decision.Scope{
-				Protocol: decision.ACME, Provisioner: boundProvisioner, Population: "all",
-				Generation: v.Path.Generation, Signer: v.Profile,
-				Subject: decision.Profile{Algorithm: decision.Algorithm{Name: "ECDSA", Curve: "P-256"}, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
-			},
-			Global: decision.Rights{Issue: allowed}, CertificateSigning: decision.Permitted,
-		})
+		for _, subject := range subjects {
+			rules.Certificates = append(rules.Certificates, decision.Policy{
+				Scope: decision.Scope{
+					Protocol: decision.ACME, Provisioner: boundProvisioner, Population: "all",
+					Generation: v.Path.Generation, Signer: v.Profile,
+					Subject: decision.Profile{Algorithm: subject, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
+				},
+				Global: decision.Rights{Issue: allowed}, CertificateSigning: decision.Permitted,
+			})
+		}
 	}
 	f.changeListener(t, plan.Spec, rules, []issuers.Source{f.source}, registry.Digest{})
 }
 
-func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission) preparedACMEFixture {
+func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission, subjects ...decision.Algorithm) preparedACMEFixture {
 	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	cfg.InsecureAddress = budgetListener(t).Addr().String()
 	listener := budgetListener(t)
 	id := enableBoundOrders(t, cfg, listener)
+	if len(subjects) != 0 {
+		prov := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.ACME)
+		prov.SignaturePolicy = &provisioner.SignaturePolicy{}
+		seen := make(map[string]bool)
+		for _, subject := range subjects {
+			if !seen[subject.Name] {
+				prov.SignaturePolicy.AllowedProfiles = append(prov.SignaturePolicy.AllowedProfiles, subject.Name)
+				seen[subject.Name] = true
+			}
+		}
+	}
 	f := activateIssuerListener(t, cfg, id)
-	f.acmeRights(t, initial)
+	f.acmeRights(t, initial, subjects...)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
 	serveBudgetListener(t, instance, instance.acmeSrv, listener)
@@ -91,7 +107,7 @@ func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission) 
 	require.Equal(t, acme.StatusReady, o.Status)
 	require.NotNil(t, o.Assignment)
 	if current != initial {
-		f.acmeRights(t, current)
+		f.acmeRights(t, current, subjects...)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
