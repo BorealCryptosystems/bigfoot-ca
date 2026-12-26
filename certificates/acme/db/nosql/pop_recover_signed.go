@@ -98,7 +98,7 @@ func (db *DB) recoverSignedPoPSlot(ctx context.Context, now time.Time,
 		order.Status != acme.StatusProcessing ||
 		trace.Slot != slot || trace.AccountID != order.AccountID ||
 		trace.ProvisionerID != order.ProvisionerID ||
-		!now.Before(order.ExpiresAt) {
+		order.Assignment == nil && !now.Before(order.ExpiresAt) {
 		return errors.New("ACME PoP signed order requires incident repair")
 	}
 	if order.Assignment != nil {

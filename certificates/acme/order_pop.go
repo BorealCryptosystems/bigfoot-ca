@@ -190,6 +190,9 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	chain, err := o.signPoP(ctx, db, auth, p, subject, certificate,
 		options, reserve, beforeStore, signOptions...)
 	if err != nil {
+		if errors.Is(err, ErrPoPResultLate) {
+			return WrapError(ErrorOrderNotReadyType, err, "PoP result cannot be published after its deadline")
+		}
 		var refused *errs.Error
 		denied := errors.Is(err, registry.ErrConflict) || errors.As(err, &refused) && refused.StatusCode() == http.StatusForbidden
 		if o.Assignment != nil && !reservationAttempted && denied {

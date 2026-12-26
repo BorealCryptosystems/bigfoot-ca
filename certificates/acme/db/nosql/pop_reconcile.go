@@ -232,7 +232,7 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 			trace.Phase == popTraceStored ||
 			trace.Phase == popTraceIncident {
 			if trace.Phase == popTraceIncident ||
-				!now.Before(order.ExpiresAt) ||
+				order.Assignment == nil && !now.Before(order.ExpiresAt) ||
 				account.Status != acme.StatusValid ||
 				!accountMatchesPoPProvisioner(account,
 					order.ProvisionerID, order.PoP) {

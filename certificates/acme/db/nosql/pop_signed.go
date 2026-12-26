@@ -12,6 +12,7 @@ import (
 	"errors"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/smallstep/nosql"
@@ -26,12 +27,12 @@ func (db *DB) StageSignedPoPOrder(ctx context.Context, accountID,
 ) error {
 	return retryPoPSQLConflictError(ctx, db, func() error {
 		return db.stageSignedPoPOrderOnce(ctx, accountID,
-			provisionerID, orderID, token, chain, false)
+			provisionerID, orderID, token, chain, false, authority.ACMEKEMResultFromContext(ctx))
 	})
 }
 
 func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
-	provisionerID, orderID, token string, chain []*x509.Certificate, recovery bool,
+	provisionerID, orderID, token string, chain []*x509.Certificate, recovery bool, observation *authority.ObservedACMEResult,
 ) error {
 	if db == nil || ctx == nil || ctx.Err() != nil || accountID == "" ||
 		provisionerID == "" || orderID == "" || (!recovery && token == "") ||
@@ -135,7 +136,22 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 	if err != nil {
 		return err
 	}
-	blocked = blocked || !observedAt.Before(order.ExpiresAt)
+	if order.Assignment != nil {
+		binding := authority.ACMEOrderBinding{
+			Assignment:          *order.Assignment,
+			OrderID:             order.ID,
+			AccountID:           order.AccountID,
+			ProvisionerID:       order.ProvisionerID,
+			InitialPolicyDigest: sha256.Sum256(order.InitialPolicyJSON),
+		}
+		completed, err := observation.KEMResultTime(binding, order.PoP.SubjectSPKI, trace.Decision, der)
+		if err != nil {
+			return err
+		}
+		trace.ResultObservedAt = completed.UTC()
+	} else {
+		blocked = blocked || !observedAt.Before(order.ExpiresAt)
+	}
 	trace.UpdatedAt = observedAt.UTC()
 	encodedTrace, err := json.Marshal(trace)
 	if err != nil {
@@ -158,6 +174,9 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 	}
 	if err := update(tx); err != nil {
 		return err
+	}
+	if order.Assignment != nil && !trace.ResultObservedAt.Before(order.ExpiresAt) {
+		return acme.ErrPoPResultLate
 	}
 	if blocked {
 		// The exact HSM result is durable. Do not begin authority storage

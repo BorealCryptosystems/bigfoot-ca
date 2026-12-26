@@ -66,6 +66,9 @@ func (f *boundPoPFixture) cut(t *testing.T, at string) ([][]byte, casapi.KEMIssu
 			if err := f.db.ClaimPoPSigning(ctx, f.order.AccountID, f.order.ProvisionerID, f.order.ID, token); err != nil {
 				return err
 			}
+			if f.afterClaim != nil {
+				f.afterClaim()
+			}
 			if at == "after-claim" {
 				return interruption
 			}
@@ -75,13 +78,21 @@ func (f *boundPoPFixture) cut(t *testing.T, at string) ([][]byte, casapi.KEMIssu
 			for _, cert := range chain {
 				raw = append(raw, append([]byte(nil), cert.Raw...))
 			}
+			if f.afterResult != nil {
+				f.afterResult()
+			}
 			if at == "before-journal" {
 				return interruption
+			}
+			if at == "after-journal-no-proof" {
+				require.NotNil(t, authority.ACMEKEMResultFromContext(ctx))
+				require.Nil(t, authority.ACMEKEMResultFromContext(t.Context()))
+				require.Error(t, f.db.StageSignedPoPOrder(t.Context(), f.order.AccountID, f.order.ProvisionerID, f.order.ID, token, chain))
 			}
 			if err := f.db.StageSignedPoPOrder(ctx, f.order.AccountID, f.order.ProvisionerID, f.order.ID, token, chain); err != nil {
 				return err
 			}
-			if at == "after-journal" {
+			if at == "after-journal" || at == "after-journal-no-proof" {
 				return interruption
 			}
 			return nil
@@ -130,7 +141,7 @@ func (f *boundPoPFixture) restart(t *testing.T) {
 }
 
 func TestRoutedPoPRecovery(t *testing.T) {
-	for _, cut := range []string{"after-claim", "before-journal", "after-journal", "after-ca-store"} {
+	for _, cut := range []string{"after-claim", "before-journal", "after-journal", "after-journal-no-proof", "after-ca-store"} {
 		t.Run(cut, func(t *testing.T) {
 			f := newBoundPoPFixture(t, mlkem.MLKEM768)
 			raw, pinned := f.cut(t, cut)

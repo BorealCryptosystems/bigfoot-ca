@@ -29,17 +29,20 @@ const (
 // popTrace is deliberately small. The exact signed chain has a separate,
 // immutable record so account deactivation never rewrites certificate DER.
 type popTrace struct {
-	Request       popTraceRequest            `json:"request"`
-	Decision      casapi.KEMIssuanceDecision `json:"decision"`
-	Version       int                        `json:"version"`
-	Phase         popTracePhase              `json:"phase"`
-	OrderID       string                     `json:"orderID"`
-	AccountID     string                     `json:"accountID"`
-	ProvisionerID string                     `json:"provisionerID"`
-	FinalizerID   string                     `json:"finalizerID"`
-	Slot          int                        `json:"slot"`
-	Serial        string                     `json:"serial,omitempty"`
-	DERHash       [sha256.Size]byte          `json:"derHash,omitempty"`
+	// ResultObservedAt is accepted only from the private registry proof. It is
+	// independent of certificate validity and the later authority-store write.
+	ResultObservedAt time.Time                  `json:"resultObservedAt,omitzero"`
+	Request          popTraceRequest            `json:"request"`
+	Decision         casapi.KEMIssuanceDecision `json:"decision"`
+	Version          int                        `json:"version"`
+	Phase            popTracePhase              `json:"phase"`
+	OrderID          string                     `json:"orderID"`
+	AccountID        string                     `json:"accountID"`
+	ProvisionerID    string                     `json:"provisionerID"`
+	FinalizerID      string                     `json:"finalizerID"`
+	Slot             int                        `json:"slot"`
+	Serial           string                     `json:"serial,omitempty"`
+	DERHash          [sha256.Size]byte          `json:"derHash,omitempty"`
 	// StoredAt marks a durable authority-store observation carried into an
 	// incident. Transaction order, not wall-clock comparison, is causal.
 	StoredAt  time.Time `json:"storedAt,omitempty"`
@@ -69,6 +72,11 @@ func decodePoPTrace(orderID string, data []byte) (*popTrace, error) {
 		trace.FinalizerID == "" || trace.Slot < 0 ||
 		trace.UpdatedAt.IsZero() {
 		return nil, errors.New("ACME PoP trace is corrupt")
+	}
+	if trace.Decision.OrderBinding == "" && !trace.ResultObservedAt.IsZero() ||
+		trace.Serial == "" && !trace.ResultObservedAt.IsZero() ||
+		trace.Decision.OrderBinding != "" && trace.Serial != "" && trace.ResultObservedAt.IsZero() {
+		return nil, errors.New("PoP result observation is inconsistent")
 	}
 	switch trace.Phase {
 	case popTraceReserved:

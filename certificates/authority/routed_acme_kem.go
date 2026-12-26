@@ -121,7 +121,11 @@ func (p *PreparedACMEIssuer) SignKEM(ctx context.Context, spki []byte, template 
 		}
 		durable, cancel := a.preauthorizedResultContext(ctx)
 		defer cancel()
-		if err := cb.AfterSign(durable, chain); err != nil {
+		observed, err := a.ObserveACMEKEMResult(durable, p.binding, exact, pinned)
+		if err != nil {
+			return nil, err
+		}
+		if err := cb.AfterSign(context.WithValue(durable, acmeKEMObservationKey{}, observed), chain); err != nil {
 			return nil, err
 		}
 		if err := a.storeKEMChain(active, chain); err != nil {

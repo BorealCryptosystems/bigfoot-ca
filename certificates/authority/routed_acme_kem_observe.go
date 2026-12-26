@@ -109,3 +109,16 @@ func (a *Authority) ConfirmACMEKEMStored(ctx context.Context, binding ACMEOrderB
 	}
 	return a.storeKEMChain(p, chain)
 }
+
+type acmeKEMObservationKey struct{}
+
+// ACMEKEMResultFromContext returns only the verified registry observation
+// supplied to the prepared issuer's AfterSign callback. A plain context has
+// no proof; callers cannot supply a timestamp through this API.
+func ACMEKEMResultFromContext(ctx context.Context) *ObservedACMEResult {
+	if ctx == nil {
+		return nil
+	}
+	result, _ := ctx.Value(acmeKEMObservationKey{}).(*ObservedACMEResult)
+	return result
+}

@@ -29,13 +29,17 @@ import (
 )
 
 type boundPoPFixture struct {
-	instance *CA
-	issuer   issuerListenerFixture
-	db       *acmedb.DB
-	client   *ACMEClient
-	order    *acme.Order
-	location string
-	spki     []byte
+	rawOrder    []byte
+	key         *mlkem.PrivateKey
+	afterClaim  func()
+	afterResult func()
+	instance    *CA
+	issuer      issuerListenerFixture
+	db          *acmedb.DB
+	client      *ACMEClient
+	order       *acme.Order
+	location    string
+	spki        []byte
 }
 
 // The KEM proof traverses the real HTTPS/JWS challenge endpoint. DNS ownership
@@ -120,7 +124,7 @@ func newPoPFixture(t *testing.T, profile mlkem.Profile, bound bool) *boundPoPFix
 	}
 	require.NoError(t, stored.UpdateStatus(t.Context(), db))
 	require.Equal(t, acme.StatusReady, stored.Status)
-	return &boundPoPFixture{instance: instance, issuer: f, db: db, client: client, order: stored, location: created.ID, spki: spki}
+	return &boundPoPFixture{instance: instance, issuer: f, db: db, client: client, order: stored, location: created.ID, spki: spki, rawOrder: raw, key: key}
 }
 
 func TestRoutedPoPHTTP(t *testing.T) {

@@ -6,8 +6,10 @@ package nosql
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/stretchr/testify/require"
@@ -56,4 +58,46 @@ func TestPoPDecisionOrderBinding(t *testing.T) {
 		changed.AttributionHash = bad
 		require.False(t, changed.Valid())
 	}
+}
+
+func TestPoPResultObservationEncoding(t *testing.T) {
+	now := time.Now().UTC()
+	trace := popTrace{
+		Request:       testPoPRequest(),
+		Decision:      testPoPDecision(),
+		Version:       3,
+		Phase:         popTraceSigned,
+		OrderID:       "order",
+		AccountID:     "account",
+		ProvisionerID: "provisioner",
+		FinalizerID:   "owner",
+		Serial:        "1",
+		DERHash:       sha256.Sum256([]byte("signed chain")),
+		Engaged:       true,
+		UpdatedAt:     now,
+	}
+	check := func(want bool) {
+		t.Helper()
+		raw, err := json.Marshal(trace)
+		require.NoError(t, err)
+		_, err = decodePoPTrace(trace.OrderID, raw)
+		if want {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
+	}
+	check(true)
+	trace.ResultObservedAt = now
+	check(false)
+	trace.Decision.OrderBinding = strings.Repeat("a", 64)
+	trace.Decision.AttributionHash = strings.Repeat("b", 64)
+	check(true)
+	trace.ResultObservedAt = time.Time{}
+	check(false)
+	trace.ResultObservedAt = now
+	trace.Phase = popTraceEngaged
+	trace.Serial = ""
+	trace.DERHash = [32]byte{}
+	check(false)
 }

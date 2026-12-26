@@ -139,7 +139,14 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	if err != nil {
 		return nil, err
 	}
-	if !now.Before(order.ExpiresAt) {
+	completion := now
+	if order.Assignment != nil {
+		completion = trace.ResultObservedAt
+		if completion.IsZero() {
+			return nil, acme.NewErrorISE("PoP registry result observation is unavailable")
+		}
+	}
+	if !completion.Before(order.ExpiresAt) {
 		if err := db.reconcilePoPSlot(ctx, slot, now, false); err != nil {
 			return nil, err
 		}
@@ -185,7 +192,9 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	}
 	if db.sqlShared {
 		tx.Cmp(accountTable, []byte(accountID), accountRaw)
-		tx.AssertBeforeServerTime(order.ExpiresAt)
+		if order.Assignment == nil {
+			tx.AssertBeforeServerTime(order.ExpiresAt)
+		}
 	}
 	for _, record := range []struct {
 		table []byte

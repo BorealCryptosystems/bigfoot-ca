@@ -93,9 +93,16 @@ func (o *Order) reconcileBoundPoP(ctx context.Context, db DB, auth CertificateAu
 	if errors.Is(err, registry.ErrUncertain) {
 		return nil
 	}
+	if errors.Is(err, ErrPoPResultLate) {
+		return WrapError(ErrorOrderNotReadyType, err, "PoP result cannot be published after its deadline")
+	}
 	if err != nil {
 		return WrapErrorISE(err, "bound PoP result observation failed")
 	}
 	*o = *result
 	return nil
 }
+
+// ErrPoPResultLate means the exact signed result was durably retained, but its
+// verified observation did not precede the order deadline. It grants no retry.
+var ErrPoPResultLate = errors.New("PoP result completed after order expiry")

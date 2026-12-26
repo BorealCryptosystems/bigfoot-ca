@@ -54,13 +54,6 @@ func (db *DB) RecoverBoundPoPOrder(ctx context.Context, accountID, provisionerID
 	if account.Status != acme.StatusValid || !accountMatchesPoPProvisioner(account, provisionerID, order.PoP) {
 		return nil, registry.ErrConflict
 	}
-	now, err := db.orderNow(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !now.Before(order.ExpiresAt) {
-		return nil, registry.ErrConflict
-	}
 	db.popMu.Lock()
 	available := db.popReady && !db.popPoisoned && db.popFinalizers[orderID] == ""
 	db.popMu.Unlock()
@@ -75,8 +68,8 @@ func (db *DB) RecoverBoundPoPOrder(ctx context.Context, accountID, provisionerID
 	}
 	raw := result.Chain()
 	observed, err := result.KEMResultTime(binding, order.PoP.SubjectSPKI, trace.Decision, raw)
-	if err != nil || !observed.Before(order.ExpiresAt) {
-		return nil, registry.ErrConflict
+	if err != nil {
+		return nil, err
 	}
 	if len(raw) < 2 || len(raw) > 32 || composite.CheckTransportChain(raw) != nil {
 		return nil, registry.ErrInvalid
@@ -94,12 +87,15 @@ func (db *DB) RecoverBoundPoPOrder(ctx context.Context, accountID, provisionerID
 	}
 	if trace.Phase == popTraceEngaged {
 		err = retryPoPSQLConflictError(ctx, db, func() error {
-			return db.stageSignedPoPOrderOnce(ctx, accountID, provisionerID, orderID, "", chain, true)
+			return db.stageSignedPoPOrderOnce(ctx, accountID, provisionerID, orderID, "", chain, true, result)
 		})
 		if err != nil {
 			return nil, err
 		}
 	} else {
+		if !trace.ResultObservedAt.Equal(observed) {
+			return nil, registry.ErrConflict
+		}
 		staged, err := db.readPoPSignedChain(orderID, trace, order)
 		if err != nil {
 			return nil, err
@@ -112,6 +108,9 @@ func (db *DB) RecoverBoundPoPOrder(ctx context.Context, accountID, provisionerID
 				return nil, registry.ErrConflict
 			}
 		}
+	}
+	if !observed.Before(order.ExpiresAt) {
+		return nil, acme.ErrPoPResultLate
 	}
 	if err := observer.ConfirmACMEKEMStored(ctx, binding, order.PoP.SubjectSPKI, trace.Decision, result); err != nil {
 		return nil, err
@@ -160,7 +159,7 @@ func (db *DB) RecoverBoundPoPBatch(ctx context.Context, start, count int, observ
 			continue
 		}
 		_, err = db.RecoverBoundPoPOrder(ctx, order.AccountID, order.ProvisionerID, order.ID, observer)
-		if err != nil && !errors.Is(err, registry.ErrUncertain) && first == nil {
+		if err != nil && !errors.Is(err, registry.ErrUncertain) && !errors.Is(err, acme.ErrPoPResultLate) && first == nil {
 			first = err
 		}
 	}
