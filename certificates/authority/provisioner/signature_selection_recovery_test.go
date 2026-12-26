@@ -83,8 +83,10 @@ func TestSignatureSelectionAndIssuanceAgree(t *testing.T) {
 	}
 }
 
-// These expected decisions come from the adapter contract, independently of
-// the fact that selection and issuance share their implementation.
+// These expected defaults are documented independently of the shared code:
+// docs/composite-profiles.md, "Provisioner configuration", and
+// docs/signature-subjects.md, "Inspect and restrict issuance" and
+// "Select an enrollment method for an SLH-DSA subject".
 func TestSignatureSelectionExpectedPolicy(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -104,6 +106,18 @@ func TestSignatureSelectionExpectedPolicy(t *testing.T) {
 		{"excluded", "classic", "ECDSA", &SignaturePolicy{AllowedProfiles: []string{"RSA"}}, true, false},
 		{"jwk-explicit-classic", "classic", "ECDSA", &SignaturePolicy{AllowedProfiles: []string{"ECDSA"}}, true, true},
 		{"unknown-subject", "classic", "unknown", nil, false, false},
+		{"acme-slh-subject-needs-list", "classic", "SLH-DSA-SHA2-128s", nil, false, false},
+		{"acme-slh-issuer-denies-classic", "SLH-DSA-SHA2-128s", "ECDSA", nil, false, false},
+		{"acme-same-slh", "SLH-DSA-SHA2-128s", "SLH-DSA-SHA2-128s", nil, false, true},
+		{"acme-composite-issuer-needs-list", "id-MLDSA44-Ed25519-SHA512", "ECDSA", nil, false, false},
+		{"acme-composite-subject-needs-list", "classic", "id-MLDSA44-Ed25519-SHA512", nil, false, false},
+		{"acme-same-composite", "id-MLDSA44-Ed25519-SHA512", "id-MLDSA44-Ed25519-SHA512", nil, false, true},
+		{"classic-to-ml-dsa", "classic", "ML-DSA-44", nil, false, true},
+		{"ml-dsa-parameters-differ", "ML-DSA-44", "ML-DSA-65", nil, false, false},
+		{"jwk-other-slh", "SLH-DSA-SHA2-128s", "SLH-DSA-SHA2-128f", nil, true, true},
+		{"unknown-issuer", "unknown", "ECDSA", nil, false, false},
+		{"implicit-classic-issuer", "", "ECDSA", nil, false, true},
+		{"duplicate-list", "classic", "ECDSA", &SignaturePolicy{AllowedProfiles: []string{"ECDSA", "ECDSA"}}, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
