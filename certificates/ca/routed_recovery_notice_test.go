@@ -190,3 +190,54 @@ func TestBoundStartupNoticeRejectsCorruptDeparture(t *testing.T) {
 	require.NoError(t, f.db.ReportBoundClassicRecovery(t.Context(), f.instance.auth))
 	assertRecoveryNotice(t, captured, f.order, "departure-without-registry-intent")
 }
+
+// The observer runs while the real PoP finalizer owns the order. That live
+// activity is not a lost effect and must not enter the diagnostic dedup cache.
+func TestBoundPoPActiveFinalizerNotUncertain(t *testing.T) {
+	f := newBoundPoPFixture(t, mlkem.MLKEM768)
+	captured := captureRecoveryNotices(t)
+	observed := false
+	f.afterClaim = func() {
+		observed = true
+		require.NoError(t, f.db.RecoverBoundPoPBatch(t.Context(), 0,
+			f.instance.config.ACMEPoP.MaxActiveOrders, f.instance.auth))
+		require.Empty(t, captured.lines())
+	}
+	f.cut(t, "cancel-after-claim")
+	require.True(t, observed)
+	// A subsequent real unresolved effect is still reported after release of
+	// the finalizer. A live observation must not suppress that later event.
+	f.restart(t)
+	assertRecoveryNotice(t, captured, f.order, "effect-uncertain")
+}
+
+func TestBoundClassicRecoveryInspectionDoesNotRelease(t *testing.T) {
+	for _, engine := range []string{"bbolt", "badgerv1", "badgerv2"} {
+		t.Run(engine, func(t *testing.T) {
+			f := newPreparedACMEBackendFixture(t, decision.Allow, decision.Allow, nil, engine)
+			f.interruptResult = errors.New("cut after the adapter received the original result")
+			f.sign(t, true)
+			reserved, err := f.issuer.store.ByIntent(registry.ACME,
+				sha256.Sum256([]byte(f.order.ID)), sha256.Sum256([]byte(f.order.AccountID)))
+			require.NoError(t, err)
+			before, err := f.issuer.guard.Observe(f.issuer.store, reserved.ID)
+			require.NoError(t, err)
+			require.Equal(t, registry.EffectIssued, before.State)
+			// The native adapter has already received the result. Inspection
+			// must preserve that audit fact, including after a new prohibition.
+			require.Equal(t, registry.DeliveryRecorded, before.Delivery)
+			captured := captureRecoveryNotices(t)
+			require.NoError(t, f.db.ReportBoundClassicRecovery(t.Context(), f.instance.auth))
+			assertRecoveryNotice(t, captured, f.order, "result-awaiting-publication")
+			after, err := f.issuer.guard.Observe(f.issuer.store, reserved.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			forbidTestSubject(t, f.issuer.store, f.csr.RawSubjectPublicKeyInfo)
+			require.NoError(t, f.db.ReportBoundClassicRecovery(t.Context(), f.instance.auth))
+			assertRecoveryNotice(t, captured, f.order, "delivery-withheld")
+			after, err = f.issuer.guard.Observe(f.issuer.store, reserved.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}

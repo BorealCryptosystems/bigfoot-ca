@@ -34,7 +34,7 @@ func (a *Authority) ObserveACMEKEMResult(ctx context.Context, binding ACMEOrderB
 	if _, err := boundKEMAttribution(binding, pinned); err != nil {
 		return nil, err
 	}
-	return a.observeACMEIssuance(ctx, binding, nil, spki, pinned)
+	return a.observeACMEIssuance(ctx, binding, nil, spki, pinned, true)
 }
 
 // KEMResultTime verifies the private observation against the complete PoP

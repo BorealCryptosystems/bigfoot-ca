@@ -25,6 +25,7 @@ func TestBoundRecoveryNoticeClassification(t *testing.T) {
 		cause boundRecoveryCause
 	}{
 		{nil, 0},
+		{acme.ErrPoPFinalizerActive, 0},
 		{registry.ErrStore, 0},
 		{errors.New("private diagnostic must not become an observation"), 0},
 		{authority.ErrACMEIntentUnobserved, boundNoRegistryIntent},

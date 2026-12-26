@@ -33,6 +33,7 @@ import (
 )
 
 type issuerListenerFixture struct {
+	guard           *registry.Guard
 	closeTransition func()
 	service         *IssuerService
 	store           *registry.Store
@@ -151,6 +152,7 @@ func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner st
 	active, err := r.Activate(t.Context(), p, c)
 	require.NoError(t, err)
 	return issuerListenerFixture{
+		guard:   guard,
 		service: service, store: s, ref: ref, issuer: raw, url: rawURL,
 		source: source, config: storeConfig, home: home,
 		assignment: registry.Assignment{

@@ -18,14 +18,22 @@ import (
 
 // ReportBoundClassicRecovery reports pending local effects before listeners
 // start, once per order in this scan. It never signs, abandons or publishes an
-// order. The existing registry observer enforces current release prohibitions.
+// order or record delivery. The registry check enforces current prohibitions.
 // The scan has bounded pages, cancellable iteration and no whole-store list.
 // Its caller must own the store and run before concurrent ACME writers.
 func (db *DB) ReportBoundClassicRecovery(ctx context.Context, observer *authority.Authority) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if !validClassicLocalContext(db, ctx) || observer == nil || !observer.UsesIssuerRuntime() {
+	if db == nil || ctx == nil || observer == nil || !observer.UsesIssuerRuntime() {
+		return errors.New("bound local recovery reporting unavailable")
+	}
+	// SQL has its own finalizer and recovery protocol. This local reporter
+	// must neither register that owner nor inspect local-only intent tables.
+	if db.sqlShared {
+		return nil
+	}
+	if !validClassicLocalContext(db, ctx) {
 		return errors.New("bound local recovery reporting unavailable")
 	}
 	if active, err := db.orderV3Active(); err != nil {
@@ -100,16 +108,11 @@ func (db *DB) boundClassicRecoveryCause(ctx context.Context, order *dbOrder, obs
 		OrderID:    order.ID, AccountID: order.AccountID, ProvisionerID: order.ProvisionerID,
 		InitialPolicyDigest: sha256.Sum256(order.InitialPolicyJSON),
 	}
-	result, err := observer.ObserveACMEResult(ctx, binding, intent.CSR.RawDER(), intent.Serial, intent.IssuerFingerprint)
+	observed, err := observer.InspectACMEResult(ctx, binding, intent.CSR.RawDER(), intent.Serial, intent.IssuerFingerprint)
 	if err != nil {
 		if cause := boundObservationCause(err); cause != 0 {
 			return cause, nil
 		}
-		return 0, err
-	}
-	observed, err := result.ResultTime(binding, sha256.Sum256(intent.CSR.RawDER()),
-		intent.IssuerFingerprint, intent.Serial, result.Chain())
-	if err != nil {
 		return 0, err
 	}
 	if !observed.Before(order.ExpiresAt) {

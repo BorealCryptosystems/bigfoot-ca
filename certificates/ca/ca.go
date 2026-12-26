@@ -815,14 +815,14 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 		}
 	}
 	if orderStore, ok := acmeDB.(*acmeNoSQL.DB); ok && !role.isMTC() {
-		if err := orderStore.StartClassicSQLFinalizer(
-			context.Background(), "bigfoot-ca"); err != nil {
-			return nil, err
-		}
 		if auth.UsesIssuerRuntime() {
 			if err := orderStore.ReportBoundClassicRecovery(context.Background(), auth); err != nil {
 				return nil, err
 			}
+		}
+		if err := orderStore.StartClassicSQLFinalizer(
+			context.Background(), "bigfoot-ca"); err != nil {
+			return nil, err
 		}
 	}
 

@@ -90,7 +90,7 @@ func (o *Order) reconcileBoundPoP(ctx context.Context, db DB, auth CertificateAu
 		return NewErrorISE("bound PoP recovery is unavailable")
 	}
 	result, err := store.RecoverBoundPoPOrder(ctx, o.AccountID, o.ProvisionerID, o.ID, observer)
-	if errors.Is(err, registry.ErrUncertain) {
+	if errors.Is(err, registry.ErrUncertain) || errors.Is(err, ErrPoPFinalizerActive) {
 		return nil
 	}
 	if errors.Is(err, authority.ErrACMEResultWithheld) {
@@ -109,3 +109,7 @@ func (o *Order) reconcileBoundPoP(ctx context.Context, db DB, auth CertificateAu
 // ErrPoPResultLate means the exact signed result was durably retained, but its
 // verified observation did not precede the order deadline. It grants no retry.
 var ErrPoPResultLate = errors.New("PoP result completed after order expiry")
+
+// ErrPoPFinalizerActive means this process still owns a live finalization.
+// A concurrent observer waits without diagnosing a lost or uncertain effect.
+var ErrPoPFinalizerActive = errors.New("PoP finalizer is active")

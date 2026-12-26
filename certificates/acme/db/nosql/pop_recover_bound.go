@@ -55,10 +55,14 @@ func (db *DB) RecoverBoundPoPOrder(ctx context.Context, accountID, provisionerID
 		return nil, registry.ErrConflict
 	}
 	db.popMu.Lock()
-	available := db.popReady && !db.popPoisoned && db.popFinalizers[orderID] == ""
+	ready := db.popReady && !db.popPoisoned
+	active := db.popFinalizers[orderID] != ""
 	db.popMu.Unlock()
-	if !available {
+	if !ready {
 		return nil, registry.ErrUncertain
+	}
+	if active {
+		return nil, acme.ErrPoPFinalizerActive
 	}
 	binding := authority.ACMEOrderBinding{Assignment: *order.Assignment, OrderID: orderID,
 		AccountID: accountID, ProvisionerID: provisionerID, InitialPolicyDigest: sha256.Sum256(order.InitialPolicyJSON)}
@@ -161,6 +165,10 @@ func (db *DB) RecoverBoundPoPBatch(ctx context.Context, start, count int, observ
 			continue
 		}
 		_, err = db.RecoverBoundPoPOrder(ctx, order.AccountID, order.ProvisionerID, order.ID, observer)
+		if errors.Is(err, acme.ErrPoPFinalizerActive) {
+			// Live work is neither uncertainty nor a durable recovery event.
+			continue
+		}
 		// An authenticated current prohibition withholds only this result.
 		// Corrupt bindings and storage failures still prevent unsafe startup.
 		cause := boundObservationCause(err)

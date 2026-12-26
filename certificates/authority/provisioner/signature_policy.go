@@ -61,6 +61,14 @@ func AllowsSignatureSubject(prov Interface, issuer, subject string) bool {
 	return SignatureSubjectRestriction(prov, issuer, subject, IssueX509) == ""
 }
 
+// AllowsSignatureSubjectSelection checks only subject selection under the
+// current policy and issuer-derived defaults. It grants no operation or proof
+// capability. Recovery may use it for an already-issued result without
+// requiring permission to produce another certificate.
+func AllowsSignatureSubjectSelection(prov Interface, issuer, subject string) bool {
+	return signatureSelectionRestriction(AuthenticatedProvisioner(prov), issuer, subject) == ""
+}
+
 // Selection is separate from adapter proof support. Only an absent policy
 // activates issuer-derived defaults. An explicit grant never adds the issuer.
 func signatureSelectionRestriction(prov Interface, issuer, subject string) string {

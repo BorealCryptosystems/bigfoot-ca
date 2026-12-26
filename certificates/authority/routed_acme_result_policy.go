@@ -6,7 +6,6 @@ package authority
 import (
 	"crypto/x509"
 	"fmt"
-	"slices"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
@@ -15,7 +14,7 @@ import (
 // Current subject restrictions apply to both recovery paths. Permission for
 // creating a new effect is deliberately separate: reading the original chain
 // does not issue, renew or rekey. The pinned initial decision remains binding.
-func (a *Authority) checkACMEResultPolicy(binding ACMEOrderBinding, leaf *x509.Certificate, kem bool) error {
+func (a *Authority) checkACMEResultPolicy(binding ACMEOrderBinding, leaf, issuer *x509.Certificate, kem bool) error {
 	prov, err := a.LoadProvisionerByID(binding.ProvisionerID)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrACMEResultWithheld, err)
@@ -32,10 +31,20 @@ func (a *Authority) checkACMEResultPolicy(binding ACMEOrderBinding, leaf *x509.C
 		if !p.AllowsPoPProfile(string(key.Profile())) {
 			return fmt.Errorf("%w: current provisioner refuses KEM profile", ErrACMEResultWithheld)
 		}
-	} else if p.SignaturePolicy != nil {
+	} else {
 		name, err := provisioner.SignatureSubjectName(leaf.PublicKey)
-		if err != nil || p.SignaturePolicy.Validate(false) != nil ||
-			!slices.Contains(p.SignaturePolicy.AllowedProfiles, name) {
+		if err != nil || issuer == nil {
+			return fmt.Errorf("%w: signature subject or issuer unavailable", ErrACMEResultWithheld)
+		}
+		issuerName, err := provisioner.SignatureSubjectName(issuer.PublicKey)
+		if err != nil {
+			return fmt.Errorf("%w: issuer signature profile unavailable", ErrACMEResultWithheld)
+		}
+		switch issuerName {
+		case "RSA", "ECDSA", "Ed25519":
+			issuerName = "classic"
+		}
+		if !provisioner.AllowsSignatureSubjectSelection(p, issuerName, name) {
 			return fmt.Errorf("%w: current provisioner refuses signature subject profile", ErrACMEResultWithheld)
 		}
 	}
