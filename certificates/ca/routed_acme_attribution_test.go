@@ -76,6 +76,9 @@ func TestACMELocalResultRetainsIntentAttribution(t *testing.T) {
 	checked := 0
 	f.checkResult = func(input acme.ClassicLocalSignedResult) {
 		checked++
+		withoutProof := input
+		withoutProof.RegistryResult = nil
+		require.Error(t, f.db.RecordClassicLocalSignedResult(t.Context(), withoutProof))
 		input.CertificateDataJSON = changedACMEAttribution(t, input.CertificateDataJSON)
 		require.Error(t, f.db.RecordClassicLocalSignedResult(t.Context(), input))
 		_, err := f.db.GetClassicLocalSignedResult(t.Context(), f.order.ID)

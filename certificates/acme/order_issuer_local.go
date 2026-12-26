@@ -19,6 +19,7 @@ import (
 
 type issuerOrderAuthority interface {
 	UsesIssuerRuntime() bool
+	ObserveACMEResult(context.Context, authority.ACMEOrderBinding, []byte, string, [32]byte) (*authority.ObservedACMEResult, error)
 	PrepareACMEIssuer(context.Context, authority.ACMEOrderBinding) (*authority.PreparedACMEIssuer, error)
 	StoreClassicSQLCertificate(context.Context, certdb.ClassicSQLCACertificate) error
 }
@@ -103,6 +104,15 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 			return err
 		},
 		AfterSign: func(ctx context.Context, der [][]byte, metadata []byte) error {
+			observation, err := signer.ObserveACMEResult(ctx, authority.ACMEOrderBinding{
+				Assignment:    *intent.Assignment,
+				OrderID:       intent.OrderID,
+				AccountID:     intent.AccountID,
+				ProvisionerID: intent.ProvisionerID,
+			}, csr.Raw, serial, intent.IssuerFingerprint)
+			if err != nil {
+				return err
+			}
 			recovered := ClassicLocalRecoveredResult{
 				Assignment: intent.Assignment, OrderID: intent.OrderID, AccountID: intent.AccountID,
 				ProvisionerID: intent.ProvisionerID, CSR: intent.CSR, CSRHash: hash,
@@ -112,7 +122,8 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 			return persistClassicSignedResult(ctx, o, signer, ClassicLocalValidationView(recovered),
 				func(ctx context.Context) error {
 					return store.RecordClassicLocalSignedResult(ctx, ClassicLocalSignedResult{
-						OrderID: intent.OrderID, AccountID: intent.AccountID, ProvisionerID: intent.ProvisionerID,
+						RegistryResult: observation,
+						OrderID:        intent.OrderID, AccountID: intent.AccountID, ProvisionerID: intent.ProvisionerID,
 						CSRHash: hash, IssuerFingerprint: intent.IssuerFingerprint, Serial: serial,
 						IntentDigest: digest, ChainDER: der, CertificateDataJSON: metadata,
 					})

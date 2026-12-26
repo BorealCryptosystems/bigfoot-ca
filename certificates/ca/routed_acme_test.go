@@ -29,15 +29,17 @@ import (
 )
 
 type preparedACMEFixture struct {
-	public      boundOrder
-	issuer      issuerListenerFixture
-	instance    *CA
-	db          *acmedb.DB
-	order       *acme.Order
-	prov        *provisioner.ACME
-	csr         *x509.CertificateRequest
-	binding     authority.ACMEOrderBinding
-	checkResult func(acme.ClassicLocalSignedResult)
+	public          boundOrder
+	issuer          issuerListenerFixture
+	instance        *CA
+	db              *acmedb.DB
+	order           *acme.Order
+	prov            *provisioner.ACME
+	csr             *x509.CertificateRequest
+	binding         authority.ACMEOrderBinding
+	checkResult     func(acme.ClassicLocalSignedResult)
+	interruptResult error
+	afterBegin      func()
 }
 
 func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permission) {
@@ -142,7 +144,11 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 		Serial: serial, CSRHash: sha256.Sum256(f.csr.Raw), IssuerFingerprint: p.IssuerFingerprint(),
 		BeforeSign: func(ctx context.Context) error {
 			begun++
-			return f.db.BeginClassicLocalSigning(ctx, intent, digest)
+			err := f.db.BeginClassicLocalSigning(ctx, intent, digest)
+			if err == nil && f.afterBegin != nil {
+				f.afterBegin()
+			}
+			return err
 		},
 		AfterSign: func(ctx context.Context, der [][]byte, metadata []byte) error {
 			recovered := acme.ClassicLocalRecoveredResult{
@@ -158,13 +164,21 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 			if err := acme.ValidateClassicSQLIssuedOrder(f.order, result); err != nil {
 				return err
 			}
+			observation, err := f.instance.auth.ObserveACMEResult(ctx, f.binding, f.csr.Raw, serial, intent.IssuerFingerprint)
+			if err != nil {
+				return err
+			}
 			input := acme.ClassicLocalSignedResult{
-				OrderID: intent.OrderID, AccountID: intent.AccountID, ProvisionerID: intent.ProvisionerID,
+				RegistryResult: observation,
+				OrderID:        intent.OrderID, AccountID: intent.AccountID, ProvisionerID: intent.ProvisionerID,
 				CSRHash: result.CSRHash, IssuerFingerprint: intent.IssuerFingerprint,
 				Serial: serial, IntentDigest: digest, ChainDER: der, CertificateDataJSON: metadata,
 			}
 			if f.checkResult != nil {
 				f.checkResult(input)
+			}
+			if f.interruptResult != nil {
+				return f.interruptResult
 			}
 			if err := f.db.RecordClassicLocalSignedResult(ctx, input); err != nil {
 				return err
@@ -190,6 +204,13 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 		return f.order.ClassifyFinalization(ctx, f.db, f.prov, s, grant, f.csr.Raw)
 	}
 	chain, err := p.Sign(ctx, f.csr.Raw, opts, cb, check, signOps...)
+	if f.interruptResult != nil {
+		require.ErrorIs(t, err, f.interruptResult)
+		require.Empty(t, chain)
+		require.Equal(t, 1, begun)
+		require.Equal(t, acme.StatusProcessing, f.order.Status)
+		return
+	}
 	if !expectSuccess {
 		require.Error(t, err)
 		require.Empty(t, chain)

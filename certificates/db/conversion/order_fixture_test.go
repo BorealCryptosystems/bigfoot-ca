@@ -183,7 +183,17 @@ func (f *orderFixture) issue(t *testing.T, cut orderCut) (*acme.Order, *x509.Cer
 	if cut == afterOrderResult {
 		return o, leaf
 	}
-	sourceMust(t, f.store.StoreClassicSQLCertificate(authoritydb.ClassicSQLCACertificate(result)))
+	sourceMust(t, f.store.StoreClassicSQLCertificate(authoritydb.ClassicSQLCACertificate{
+		OrderID:             result.OrderID,
+		AccountID:           result.AccountID,
+		ProvisionerID:       result.ProvisionerID,
+		CSRHash:             result.CSRHash,
+		IssuerFingerprint:   result.IssuerFingerprint,
+		Serial:              result.Serial,
+		IntentDigest:        result.IntentDigest,
+		ChainDER:            result.ChainDER,
+		CertificateDataJSON: result.CertificateDataJSON,
+	}))
 	if cut == afterOrderReceipt {
 		return o, leaf
 	}

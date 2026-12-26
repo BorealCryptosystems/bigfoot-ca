@@ -438,6 +438,15 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	case StatusPending:
 		return NewError(ErrorOrderNotReadyType, "order %s is not ready", o.ID)
 	case StatusProcessing:
+		if o.Assignment != nil {
+			if err := o.reconcileBoundFinalization(ctx, db, auth, p, &csrHash); err != nil {
+				return err
+			}
+			if o.Status == StatusValid {
+				return nil
+			}
+			return NewError(ErrorOrderNotReadyType, "bound signing outcome remains uncertain")
+		}
 		if slhAuth != nil {
 			store, ok := db.(SLHFinalizationStore)
 			if !ok || store.CheckSLHFinalization(ctx, o.ID,

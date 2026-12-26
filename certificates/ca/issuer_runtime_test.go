@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -77,7 +78,12 @@ func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner st
 	require.NoError(t, err)
 	s, err := registry.Open(home, storeConfig)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	t.Cleanup(func() {
+		// Restart tests close the original store before opening a new owner.
+		if err := s.Close(); err != nil && !errors.Is(err, registry.ErrClosed) {
+			t.Error(err)
+		}
+	})
 	pin := sha256.Sum256(raw)
 	require.NoError(t, s.PinAnchor(raw, pin, time.Now()))
 	path, err := s.RegisterPath(uuid.New(), source.Reference(), pin, nil, time.Now())

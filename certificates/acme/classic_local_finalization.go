@@ -6,6 +6,8 @@ package acme
 import (
 	"errors"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
 
@@ -34,6 +36,9 @@ type ClassicLocalFinalizationIntent struct {
 // ClassicLocalSignedResult is the exact chain and attribution returned by
 // that one signing operation. ChainDER is leaf first.
 type ClassicLocalSignedResult struct {
+	// RegistryResult is mandatory for an issuer-bound order. Only a verified
+	// authority observation can establish its completion time on recovery.
+	RegistryResult      *authority.ObservedACMEResult `json:"-"`
 	OrderID             string
 	AccountID           string
 	ProvisionerID       string

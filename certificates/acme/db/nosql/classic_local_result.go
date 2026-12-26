@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/smallstep/nosql/database"
@@ -33,16 +35,14 @@ type classicLocalResultRecord struct {
 	CompletedBeforeExpiry bool     `json:"completedBeforeExpiry"`
 }
 
-func classicLocalRecoveredView(intent classicLocalIntentRecord,
-	result classicLocalResultRecord,
-) (acme.ClassicLocalRecoveredResult, error) {
+func classicLocalCSR(intent classicLocalIntentRecord) (acme.ClassicSQLCSR, error) {
 	var csr acme.ClassicSQLCSR
 	switch intent.CSRKind {
 	case "x509":
 		csr = acme.ClassicX509CSR{DER: bytes.Clone(intent.CSRDER)}
 	case "routed":
 		if intent.Assignment == nil {
-			return acme.ClassicLocalRecoveredResult{}, errors.New("routed recovery lacks issuer assignment")
+			return nil, errors.New("routed recovery lacks issuer assignment")
 		}
 		csr = acme.RoutedSignatureCSR{DER: bytes.Clone(intent.CSRDER)}
 	case "mixed":
@@ -50,13 +50,23 @@ func classicLocalRecoveredView(intent classicLocalIntentRecord,
 	case "composite":
 		profile, err := composite.ProfileFromName(intent.Profile)
 		if err != nil {
-			return acme.ClassicLocalRecoveredResult{}, err
+			return nil, err
 		}
 		csr = acme.ClassicCompositeCSR{
 			DER: bytes.Clone(intent.CSRDER), Profile: profile,
 		}
 	default:
-		return acme.ClassicLocalRecoveredResult{}, errors.New("invalid local CSR kind")
+		return nil, errors.New("invalid local CSR kind")
+	}
+	return csr, nil
+}
+
+func classicLocalRecoveredView(intent classicLocalIntentRecord,
+	result classicLocalResultRecord,
+) (acme.ClassicLocalRecoveredResult, error) {
+	csr, err := classicLocalCSR(intent)
+	if err != nil {
+		return acme.ClassicLocalRecoveredResult{}, err
 	}
 	return acme.ClassicLocalRecoveredResult{
 		Assignment: intent.Assignment,
@@ -204,8 +214,22 @@ func (db *DB) RecordClassicLocalSignedResult(ctx context.Context,
 		serial.IssuerFingerprint != intent.IssuerFingerprint {
 		return errors.New("local serial reservation differs")
 	}
+	completed := clock.Now()
+	if intent.Assignment != nil {
+		completed, err = input.RegistryResult.ResultTime(authority.ACMEOrderBinding{
+			Assignment:    *intent.Assignment,
+			OrderID:       intent.OrderID,
+			AccountID:     intent.AccountID,
+			ProvisionerID: intent.ProvisionerID,
+		}, intent.CSRHash, intent.IssuerFingerprint, intent.Serial, input.ChainDER)
+		if err != nil {
+			return errors.New("bound result lacks verified completion time")
+		}
+	} else if input.RegistryResult != nil {
+		return errors.New("unbound result cannot use a registry observation")
+	}
 	wire, err := classicLocalResultWire(input, intent, intentRaw,
-		clock.Now().Before(order.ExpiresAt))
+		completed.Before(order.ExpiresAt))
 	if err != nil {
 		return err
 	}

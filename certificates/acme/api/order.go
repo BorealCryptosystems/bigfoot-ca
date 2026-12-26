@@ -758,6 +758,13 @@ func GetOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if o.Assignment != nil && o.Status == acme.StatusProcessing {
+		if err = o.ReconcileBoundFinalization(ctx, db, mustAuthority(ctx), prov); err != nil {
+			render.Error(w, r, err)
+			return
+		}
+	}
+
 	linker.LinkOrder(ctx, o)
 
 	w.Header().Set("Location", linker.GetLink(ctx, acme.OrderLinkType, o.ID))
