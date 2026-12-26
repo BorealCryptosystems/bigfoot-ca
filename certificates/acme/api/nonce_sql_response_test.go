@@ -5,18 +5,20 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/smallstep/nosql"
-	"github.com/smallstep/nosql/sqltest"
 )
 
 // Exercise the real ACME nonce middleware and PostgreSQL SERIALIZABLE retry.
@@ -30,13 +32,34 @@ func TestBigfootACMESerializableNonceHTTP(t *testing.T) {
 	if adminDSN == "" {
 		t.Skip("test trigger requires the isolated database owner connection")
 	}
-	isolation := sqltest.Isolation(t, "postgresql", dsn)
+	appSQL, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := appSQL.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var isolation string
+	if err := appSQL.QueryRow("SHOW transaction_isolation").Scan(&isolation); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.EqualFold(isolation, "serializable") {
 		t.Skipf("PostgreSQL application isolation is %s; SERIALIZABLE is required", isolation)
 	}
 	t.Logf("PostgreSQL application isolation=%s", isolation)
 	// The application keeps its limited role. Only the test fixture DDL uses
 	// the owner connection because PostgreSQL requires table ownership here.
+	direct, err := sql.Open("pgx", adminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := direct.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	store, err := nosql.New("postgresql", dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +78,38 @@ func TestBigfootACMESerializableNonceHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	faults := sqltest.AbortNonceOnce(t, adminDSN, string(nonce))
+	suffix := time.Now().UnixNano()
+	sequence := fmt.Sprintf("bigfoot_acme_nonce_seq_%d", suffix)
+	function := fmt.Sprintf("bigfoot_acme_nonce_func_%d", suffix)
+	trigger := fmt.Sprintf("bigfoot_acme_nonce_trigger_%d", suffix)
+	for _, statement := range []string{
+		fmt.Sprintf("CREATE SEQUENCE %q START WITH 1", sequence),
+		fmt.Sprintf(`CREATE FUNCTION %q() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    IF OLD.nkey = '%s' AND nextval('%s') = 1 THEN
+        RAISE EXCEPTION 'test serialization abort' USING ERRCODE = '40001';
+    END IF;
+    RETURN OLD;
+END;
+$$`, function, strings.ReplaceAll(string(nonce), "'", "''"), sequence),
+		fmt.Sprintf("CREATE TRIGGER %q BEFORE DELETE ON nonces FOR EACH ROW EXECUTE FUNCTION %q()", trigger, function),
+	} {
+		if _, err := direct.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, statement := range []string{
+			fmt.Sprintf("DROP TRIGGER IF EXISTS %q ON nonces", trigger),
+			fmt.Sprintf("DROP FUNCTION IF EXISTS %q()", function),
+			fmt.Sprintf("DROP SEQUENCE IF EXISTS %q", sequence),
+		} {
+			if _, err := direct.Exec(statement); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+
 	requestURL := "https://ca.example.test/acme/test/new-order"
 	jws := &jose.JSONWebSignature{Signatures: []jose.Signature{{Protected: jose.Header{
 		Algorithm: jose.ES256,
@@ -78,7 +132,10 @@ func TestBigfootACMESerializableNonceHTTP(t *testing.T) {
 	if response.Code != http.StatusNoContent || !handlerCalled {
 		t.Fatalf("first request: status=%d handler=%v body=%s", response.Code, handlerCalled, response.Body.String())
 	}
-	triggerCalls := faults.Calls()
+	var triggerCalls int64
+	if err := direct.QueryRow(fmt.Sprintf("SELECT last_value FROM %q", sequence)).Scan(&triggerCalls); err != nil {
+		t.Fatal(err)
+	}
 	if triggerCalls != 2 {
 		t.Fatalf("nonce deletion trigger called %d times, want abort and retry", triggerCalls)
 	}
@@ -112,7 +169,17 @@ func TestBigfootACMESerializableNonceHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	faults.AbortAlways(string(failureNonce))
+	if _, err := direct.Exec(fmt.Sprintf(`CREATE OR REPLACE FUNCTION %q() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    IF OLD.nkey = '%s' THEN
+        PERFORM nextval('%s');
+        RAISE EXCEPTION 'test persistent serialization abort' USING ERRCODE = '40001';
+    END IF;
+    RETURN OLD;
+END;
+$$`, function, strings.ReplaceAll(string(failureNonce), "'", "''"), sequence)); err != nil {
+		t.Fatal(err)
+	}
 	jws.Signatures[0].Protected.Nonce = string(failureNonce)
 	handlerCalled = false
 	exhausted := httptest.NewRecorder()
@@ -133,7 +200,9 @@ func TestBigfootACMESerializableNonceHTTP(t *testing.T) {
 	if err := adapter.DeleteNonce(context.Background(), exhaustionNonce); err != nil {
 		t.Fatalf("fresh exhaustion nonce could not be consumed: %v", err)
 	}
-	faults.Remove()
+	if _, err := direct.Exec(fmt.Sprintf("DROP TRIGGER %q ON nonces", trigger)); err != nil {
+		t.Fatal(err)
+	}
 	if err := adapter.DeleteNonce(context.Background(), failureNonce); err != nil {
 		t.Fatalf("failed transaction consumed its nonce: %v", err)
 	}
