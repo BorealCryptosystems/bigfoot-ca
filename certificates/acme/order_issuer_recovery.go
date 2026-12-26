@@ -7,9 +7,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"reflect"
-
-	"github.com/smallstep/nosql"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -69,12 +68,20 @@ func (o *Order) reconcileBoundFinalization(ctx context.Context, database DB, aut
 	}
 	intent, digest, err := store.GetClassicLocalFinalizationIntent(ctx, o.ID)
 	if err != nil {
-		if nosql.IsErrNotFound(err) {
-			if refreshed, readErr := o.refreshBoundRefusal(ctx, database); readErr != nil {
-				return readErr
-			} else if refreshed {
-				return nil
-			}
+		// The intent and order are bounded, separate reads. A competing
+		// abandonment can commit between them, so the intent lookup may
+		// observe either absence or a changed order. Only the exact durable
+		// refusal below permits acknowledgement of that completed transition.
+		refreshed, readErr := o.refreshBoundRefusal(ctx, database)
+		if readErr != nil {
+			// WrapError preserves an existing ACME problem and would select
+			// only one member of this joined diagnostic. Keep both private
+			// causes in a fresh, generic server problem instead.
+			return newError(ErrorServerInternalType,
+				fmt.Errorf("bound intent and refusal lookup failed: %w", errors.Join(err, readErr)))
+		}
+		if refreshed {
+			return nil
 		}
 		return WrapErrorISE(err, "bound finalization intent is unavailable")
 	}

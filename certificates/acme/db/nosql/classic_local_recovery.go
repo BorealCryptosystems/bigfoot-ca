@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -29,7 +30,10 @@ func (db *DB) GetClassicLocalFinalizationIntent(ctx context.Context, orderID str
 		return empty, zero, err
 	}
 	order, err := db.loadOrderV3(ctx, orderID)
-	if err != nil || order == nil || order.AccountID != record.AccountID ||
+	if err != nil {
+		return empty, zero, fmt.Errorf("local intent order lookup failed: %w", err)
+	}
+	if order == nil || order.AccountID != record.AccountID ||
 		order.ProvisionerID != record.ProvisionerID ||
 		!reflect.DeepEqual(order.Assignment, record.Assignment) ||
 		(order.Status != acme.StatusProcessing && order.Status != acme.StatusValid) {
