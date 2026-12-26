@@ -160,17 +160,21 @@ func TestRoutedRAProcessExit(t *testing.T) {
 			require.NoError(t, err)
 			var m marker
 			require.NoError(t, json.Unmarshal(data, &m))
-			// Go or an imported platform helper can retain its original
-			// temporary root. Accept only this child test's fresh directory
-			// under the already configured project temporary root.
-			relative, err := filepath.Rel(os.TempDir(), m.Directory)
+			relative, err := filepath.Rel(dir, m.Directory)
 			require.NoError(t, err)
-			require.True(t, filepath.IsLocal(relative))
-			component, _, _ := strings.Cut(relative, string(filepath.Separator))
-			require.True(t, strings.HasPrefix(component, "TestRoutedRAProcessExit"))
-			childRoot := filepath.Join(os.TempDir(), component)
-			require.NotEqual(t, filepath.Dir(dir), childRoot)
-			t.Cleanup(func() { require.NoError(t, os.RemoveAll(childRoot)) })
+			if !filepath.IsLocal(relative) {
+				// Some Windows environments retain the original temporary
+				// root. Confine the fallback to this child's test directory.
+				relative, err = filepath.Rel(os.TempDir(), m.Directory)
+				require.NoError(t, err)
+				require.True(t, filepath.IsLocal(relative))
+				component, _, _ := strings.Cut(relative, string(filepath.Separator))
+				require.True(t, strings.HasPrefix(component, "TestRoutedRAProcessExit"))
+				childRoot := filepath.Join(os.TempDir(), component)
+				require.NotEqual(t, filepath.Dir(dir), childRoot)
+				t.Cleanup(func() { require.NoError(t, os.RemoveAll(childRoot)) })
+			}
+
 			store, err := db.OpenForRole(&db.Config{Type: "bbolt", DataSource: filepath.Join(m.Directory, "authority.db")})
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = store.Close() })
