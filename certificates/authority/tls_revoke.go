@@ -5,6 +5,12 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"net/http"
+	"time"
+
+	"github.com/pkg/errors"
+	"golang.org/x/crypto/ssh"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -12,10 +18,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/sshpop"
-	"github.com/pkg/errors"
-	"golang.org/x/crypto/ssh"
-	"net/http"
-	"time"
 )
 
 // RevokeOptions are the options for the Revoke API.

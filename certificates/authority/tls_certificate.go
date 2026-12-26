@@ -4,17 +4,19 @@ import (
 	"crypto"
 	"crypto/tls"
 	"encoding/pem"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/pkg/errors"
+
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
-	"github.com/pkg/errors"
-	"net"
-	"net/http"
-	"strings"
-	"time"
 )
 
 // GetTLSCertificate creates a new leaf certificate to be used by the CA HTTPS server.

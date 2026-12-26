@@ -38,11 +38,24 @@ class BindingSplitTests(unittest.TestCase):
             self.assertIn("// source: linkedca/provisioners.proto", source)
             self.assertLessEqual(len(source.splitlines()), 1000)
 
+    def test_comment_and_literal_do_not_add_an_import(self):
+        source = fixture().replace(' protoimpl "example/protoimpl"',
+                                   ' protoimpl "example/protoimpl"\n sync "sync"')
+        source = source.replace("const _", '// sync.Once\nvar label = "sync.Once"\nconst _')
+        result = MODULE.split_source(source)
+        self.assertNotIn(' sync "sync"', result["provisioners.pb.go"])
+        self.assertIn('// sync.Once', result["provisioners.pb.go"])
+        self.assertIn('var label = "sync.Once"', result["provisioners.pb.go"])
+
     def test_rejects_unexpected_input_before_writing(self):
         source = fixture()
         cases = [
             source.replace("Code generated", "Unknown generator"),
             source.replace("package linkedca", "package other"),
+            source.replace(' protoimpl "example/protoimpl"', ' invalid import'),
+            source.replace("type Provisioner struct", "type Swap struct").replace(
+                "type Claims struct", "type Provisioner struct").replace(
+                "type Swap struct", "type Claims struct"),
             source.replace("type Claims struct", "type Unknown struct"),
             source.replace("type Claims struct", "type ACMEProvisioner struct", 1),
             source.replace("type Provisioner struct", "// retained line\n" * 1000 + "type Provisioner struct"),

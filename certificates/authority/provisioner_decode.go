@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
+
 	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 )
 
 // ProvisionerToCertificates converts the linkedca provisioner type to the certificates provisioner

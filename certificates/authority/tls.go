@@ -6,15 +6,17 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/asn1"
+	"net/http"
+	"strings"
+
+	"github.com/pkg/errors"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
-	"github.com/pkg/errors"
-	"net/http"
-	"strings"
 )
 
 type tokenKey struct{}

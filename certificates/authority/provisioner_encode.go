@@ -3,10 +3,12 @@ package authority
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/cast"
+
 	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/cast"
 )
 
 // ProvisionerToLinkedca converts a provisioner.Interface to a

@@ -9,6 +9,15 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/pkg/errors"
+	"github.com/smallstep/linkedca"
+	"github.com/smallstep/nosql"
+	"golang.org/x/crypto/ssh"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	adminDBNosql "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -25,13 +34,6 @@ import (
 	kmsapi "github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/sshagentkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
-	"github.com/pkg/errors"
-	"github.com/smallstep/linkedca"
-	"github.com/smallstep/nosql"
-	"golang.org/x/crypto/ssh"
-	"log"
-	"strings"
-	"time"
 )
 
 // init performs validation and initializes the fields of an Authority struct.

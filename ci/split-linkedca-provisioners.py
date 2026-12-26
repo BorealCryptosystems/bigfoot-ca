@@ -9,8 +9,11 @@ an oversized part fails before any output is written.
 """
 
 from pathlib import Path
+import argparse
+import os
 import re
 import subprocess
+import tempfile
 
 
 GROUPS = (
@@ -22,6 +25,15 @@ GROUPS = (
     ("provisioners_policy.pb.go", "type SignaturePolicy struct"),
     ("provisioners_descriptor.pb.go", "var File_linkedca_provisioners_proto"),
 )
+
+
+def code_tokens(source):
+    # Go comments and literals cannot contain a package-selector expression.
+    # Keep the original fragment intact; this projection only selects imports.
+    literal = r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'
+    literal += chr(96) + "[^" + chr(96) + "]*" + chr(96)
+    literal += r"|'(?:\\.|[^'\\])*'"
+    return re.sub(literal, " ", source)
 
 
 def split_source(source):
@@ -53,7 +65,7 @@ def split_source(source):
     for name, start, end in zip(names, offsets, offsets[1:]):
         fragment = body[start:end].lstrip("\n")
         selected = [line for alias, line in entries
-                    if re.search(r"\b" + re.escape(alias) + r"\.", fragment)]
+                    if re.search(r"\b" + re.escape(alias) + r"\.", code_tokens(fragment))]
         value = prefix + "import (\n" + "\n".join(selected) + "\n)\n\n" + fragment
         if len(value.splitlines()) > 1000:
             raise ValueError("generated group exceeds 1000 lines: " + name)
@@ -61,13 +73,50 @@ def split_source(source):
     return outputs
 
 
+def pinned_formatter(go):
+    env = dict(os.environ, GOTOOLCHAIN="local", GOTELEMETRY="off", GOENV="off")
+    version = subprocess.check_output([go, "version"], env=env, text=True).split()
+    if len(version) != 4 or version[2] != "go1.27.5":
+        raise ValueError("Go 1.27.5 is required for this generated binding")
+    root = subprocess.check_output([go, "env", "GOROOT"], env=env, text=True).strip()
+    return Path(root) / "bin" / ("gofmt.exe" if os.name == "nt" else "gofmt")
+
+
+def render_outputs(source, formatter):
+    rendered = {}
+    for name, value in split_source(source).items():
+        result = subprocess.run([str(formatter)], input=value.encode("utf-8"),
+                                capture_output=True, check=True)
+        if len(result.stdout.splitlines()) > 1000:
+            raise ValueError("formatted generated group exceeds 1000 lines: " + name)
+        rendered[name] = result.stdout
+    return rendered
+
+
+def publish_outputs(target, rendered):
+    # All parsing and formatting have already succeeded. Stage on the same
+    # filesystem and replace complete files. Publication of the whole set is
+    # not atomic: an OS error must fail the generation job before commit/build.
+    for name in rendered:
+        if (target / name).is_symlink():
+            raise ValueError("generated output must not be a symbolic link")
+    with tempfile.TemporaryDirectory(prefix=".provisioner-generation-", dir=target) as staging:
+        staging = Path(staging)
+        for name, value in rendered.items():
+            (staging / name).write_bytes(value)
+        for name in rendered:
+            os.replace(staging / name, target / name)
+
+
 def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--go", default="go", help="Go 1.27.5 executable")
+    options = args.parse_args()
     root = Path(__file__).resolve().parents[1]
     target = root / "third_party" / "linkedca"
-    outputs = split_source((target / "provisioners.pb.go").read_text("utf-8"))
-    for name, value in outputs.items():
-        (target / name).write_bytes(value.encode("utf-8"))
-    subprocess.run(["gofmt", "-w", *[str(target / name) for name in outputs]], check=True)
+    formatter = pinned_formatter(options.go)
+    rendered = render_outputs((target / "provisioners.pb.go").read_text("utf-8"), formatter)
+    publish_outputs(target, rendered)
 
 
 if __name__ == "__main__":

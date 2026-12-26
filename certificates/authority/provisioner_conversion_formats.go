@@ -1,10 +1,11 @@
 package authority
 
 import (
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
 
 func parseInstanceAge(age string) (provisioner.Duration, error) {

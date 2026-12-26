@@ -4,13 +4,15 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"net/http"
+
+	"github.com/pkg/errors"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
-	"github.com/pkg/errors"
-	"net/http"
 )
 
 // Renew creates a new Certificate identical to the old certificate, except with

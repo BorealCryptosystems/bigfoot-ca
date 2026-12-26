@@ -3,6 +3,9 @@ package authority
 import (
 	"context"
 	"crypto/x509"
+
+	"github.com/smallstep/linkedca"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -11,7 +14,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
-	"github.com/smallstep/linkedca"
 )
 
 type raProvisioner interface {

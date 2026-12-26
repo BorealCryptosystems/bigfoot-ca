@@ -37,7 +37,3 @@ func marshalDistributionPoint(fullName string) ([]byte, error) {
 		},
 	})
 }
-
-// templatingError tries to extract more information about the cause of
-// an error related to (most probably) malformed template data and adds
-// this to the error message.

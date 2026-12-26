@@ -3,14 +3,16 @@ package authority
 import (
 	"bytes"
 	"encoding/pem"
+	"os"
+
+	"github.com/pkg/errors"
+	"github.com/smallstep/linkedca"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/policy"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
-	"github.com/pkg/errors"
-	"github.com/smallstep/linkedca"
-	"os"
 )
 
 func provisionerListToCertificates(l []*linkedca.Provisioner) (provisioner.List, error) {

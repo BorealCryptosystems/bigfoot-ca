@@ -5,14 +5,19 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"time"
+
+	"github.com/pkg/errors"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
-	"github.com/pkg/errors"
-	"time"
 )
 
+// templatingError tries to extract more information about the cause of
+// an error related to (most probably) malformed template data and adds
+// this to the error message.
 func templatingError(err error) error {
 	cause := errors.Cause(err)
 	var (

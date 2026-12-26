@@ -4,17 +4,19 @@ import (
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"math/big"
+	"net/http"
+	"time"
+
+	"github.com/pkg/errors"
+	"github.com/smallstep/nosql/database"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
-	"github.com/pkg/errors"
-	"github.com/smallstep/nosql/database"
-	"math/big"
-	"net/http"
-	"time"
 )
 
 // CertificateRevocationListInfo contains a CRL in DER format and associated metadata.

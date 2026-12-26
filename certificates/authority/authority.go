@@ -3,6 +3,14 @@ package authority
 import (
 	"context"
 	"crypto/x509"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/pkg/errors"
+	"github.com/smallstep/linkedca"
+	"golang.org/x/crypto/ssh"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/administrator"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -17,12 +25,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/templates"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms"
-	"github.com/pkg/errors"
-	"github.com/smallstep/linkedca"
-	"golang.org/x/crypto/ssh"
-	"log"
-	"sync"
-	"time"
 )
 
 // Authority implements the Certificate Authority internal interface.
