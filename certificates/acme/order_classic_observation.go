@@ -19,6 +19,18 @@ func (o *Order) refreshClassicProcessing(ctx context.Context, db DB) (bool, erro
 		return false, nil
 	}
 	fresh, err := observer.RefreshClassicProcessingV3(ctx, o.ID, o.AccountID, o.ProvisionerID)
+	if handled, err := o.acceptClassicProcessingObservation(fresh, err); !handled || err != nil {
+		return handled, err
+	}
+	if o.Status == StatusInvalid {
+		return true, releaseInvalidReplacement(ctx, db, o)
+	}
+	return true, nil
+}
+
+// Validate the observation before replacing the caller's snapshot. This pure
+// boundary check neither reads storage nor authorizes a state transition.
+func (o *Order) acceptClassicProcessingObservation(fresh *Order, err error) (bool, error) {
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -31,8 +43,5 @@ func (o *Order) refreshClassicProcessing(ctx context.Context, db DB) (bool, erro
 		return true, NewErrorISE("classic order observation scope differs")
 	}
 	*o = *fresh
-	if o.Status == StatusInvalid {
-		return true, releaseInvalidReplacement(ctx, db, o)
-	}
 	return true, nil
 }

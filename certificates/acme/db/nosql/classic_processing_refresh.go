@@ -66,7 +66,8 @@ func (db *DB) refreshClassicTerminal(ctx context.Context, prior *dbOrder, cause 
 	if err != nil {
 		return nil, fmt.Errorf("classic order check and terminal observation failed: %w", errors.Join(cause, err))
 	}
-	if !terminalClassicOrder(current) || !bytes.Equal(current.coreRaw, prior.coreRaw) {
+	if !terminalClassicOrder(current) || current.MTC != nil ||
+		!bytes.Equal(current.coreRaw, prior.coreRaw) {
 		return nil, cause
 	}
 	return dbOrderToACME(current)
