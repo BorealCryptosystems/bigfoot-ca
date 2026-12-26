@@ -7,8 +7,12 @@ package ca
 
 import (
 	"context"
+	"crypto/sha256"
+
 	"encoding/json"
 	"errors"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,4 +210,86 @@ func TestRoutedRAProcessExit(t *testing.T) {
 			require.NoError(t, store.Close())
 		})
 	}
+}
+
+func TestRoutedRALiveErrors(t *testing.T) {
+	for _, point := range []racut.Point{racut.Engaged, racut.Allocated, racut.Committed, racut.Revoking, racut.Revoked} {
+		t.Run(string(point), func(t *testing.T) {
+			var armed, hit atomic.Bool
+			var current *CA
+			revoke := point == racut.Revoking || point == racut.Revoked
+			status := http.StatusForbidden
+			if point == racut.Revoked {
+				status = http.StatusOK
+			}
+			probe := &raProbe{
+				revoke: revoke, liveStatus: status,
+				bind: func(c *CA) { current = c },
+				base: func(net.Listener) context.Context {
+					return racut.With(context.Background(), func(p racut.Point) error {
+						if p == point && armed.CompareAndSwap(true, false) {
+							hit.Store(true)
+							return errors.New("injected operation failure")
+						}
+						return nil
+					})
+				},
+				arm: func(string, string, string) { armed.Store(true) },
+				check: func(_, after ra.Receipt) {
+					require.True(t, hit.Load())
+					if point == racut.Revoked {
+						require.Equal(t, "REVOKED", after.State)
+						require.EqualValues(t, 2, after.Revision)
+						checkOtherRevocationProof(t, current, after)
+					} else {
+						require.Equal(t, "REJECTED", after.State)
+						expected := "NOT_SIGNED"
+						revision := 3
+						if revoke {
+							expected = "NOT_APPLIED"
+							revision = 2
+						}
+						require.Equal(t, expected, after.Rejection)
+						require.EqualValues(t, revision, after.Revision)
+					}
+				},
+			}
+			runRAWithProbe(t, "bbolt", true, probe)
+		})
+	}
+}
+
+func checkOtherRevocationProof(t *testing.T, ca *CA, receipt ra.Receipt) {
+	t.Helper()
+	raw, err := ca.auth.GetDatabase().(*db.DB).GetBounded(authorityRoleTable, []byte("ra1:o:"+receipt.ID), ra.MaxReceipt)
+	require.NoError(t, err)
+	var record struct {
+		Routed struct {
+			Binding    authority.RABinding `json:"issuance"`
+			Revocation struct {
+				Leaf, Actor registry.Digest
+				Reason      int
+				At          time.Time
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(raw, &record))
+	r := record.Routed.Revocation
+	v := authority.RARevocation{
+		Binding: record.Routed.Binding, Leaf: r.Leaf, Actor: r.Actor, Reason: r.Reason, At: r.At,
+		Proof: sha256.Sum256([]byte("ra-revocation/v1\x00" + receipt.Digest)),
+	}
+	before, err := ca.auth.ReadRARevocation(v)
+	require.NoError(t, err)
+	foreign := v
+	foreign.Proof = sha256.Sum256([]byte("another independently authorized mandate"))
+	outcome, err := ca.auth.SettleRARevocation(foreign)
+	require.NoError(t, err)
+	require.Equal(t, authority.RARevocationOther, outcome)
+	foreign.Leaf = sha256.Sum256([]byte("another leaf"))
+	_, err = ca.auth.SettleRARevocation(foreign)
+	require.Error(t, err)
+	after, err := ca.auth.ReadRARevocation(v)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }

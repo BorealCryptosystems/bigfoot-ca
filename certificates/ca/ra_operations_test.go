@@ -58,6 +58,8 @@ type raProbe struct {
 	arm                    func(dir, id, digest string)
 	check                  func(before, after ra.Receipt)
 	revoke, repair, rotate bool
+	liveStatus             int
+	bind                   func(*CA)
 }
 
 func runRAWithProbe(t *testing.T, backend string, managed bool, probe *raProbe) {
@@ -162,6 +164,9 @@ func runRAWithProbe(t *testing.T, backend string, managed bool, probe *raProbe) 
 		ln, e := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, e)
 		origin = "https://" + ln.Addr().String()
+		if probe != nil && probe.bind != nil {
+			probe.bind(ca)
+		}
 		service := ca.srv
 		if probe != nil {
 			service.BaseContext = probe.base
@@ -307,6 +312,22 @@ func runRAWithProbe(t *testing.T, backend string, managed bool, probe *raProbe) 
 				id = randomID()
 			}
 			probe.arm(dir, id, digest(id, r))
+			if probe.liveStatus != 0 {
+				receipt := send(write, post(id, r, nil), probe.liveStatus)
+				observed := send(read, get(id, r), 200)
+				if probe.liveStatus == 200 {
+					require.Equal(t, receipt.State, observed.State)
+				}
+				observer := ra.Observer{Origin: origin, Root: root, Credential: reader, IssuerRoot: f.first.parent, ExpectedSubjectDER: expectedDER}
+				require.NoError(t, observer.VerifyReceipt(scope, id, r, &observed, nil))
+				probe.check(observed, observed)
+				if observed.Rejection == "NOT_APPLIED" {
+					next := send(write, post(randomID(), r, nil), 200)
+					require.Equal(t, "REVOKED", next.State)
+				}
+				require.Equal(t, observed.State, send(read, get(id, r), 200).State)
+				return
+			}
 			res, err := write.Do(post(id, r, nil))
 			if err == nil {
 				require.NoError(t, res.Body.Close())
