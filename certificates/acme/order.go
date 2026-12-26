@@ -165,6 +165,9 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 					return err
 				}
 			}
+			if handled, err := o.refreshClassicProcessing(ctx, db); handled {
+				return err
+			}
 			if classicStore, ok := db.(interface {
 				CheckClassicProcessingV3(context.Context, string, string) error
 			}); ok {

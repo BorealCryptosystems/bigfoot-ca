@@ -72,11 +72,7 @@ func (db *DB) GetOrder(ctx context.Context, id string) (*acme.Order, error) {
 				return nil, err
 			}
 		}
-		if err := db.CheckClassicProcessingV3(ctx,
-			dbo.ID, dbo.AccountID); err != nil {
-			return nil, err
-		}
-		return dbOrderToACME(dbo)
+		return db.RefreshClassicProcessingV3(ctx, dbo.ID, dbo.AccountID, dbo.ProvisionerID)
 	}
 	return dbOrderToACME(dbo)
 }
