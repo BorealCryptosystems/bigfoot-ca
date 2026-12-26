@@ -36,23 +36,49 @@ func TestSignatureSelectionAndIssuanceAgree(t *testing.T) {
 	subjects := []string{"RSA", "ECDSA", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
 		"SLH-DSA-SHA2-128s", "id-MLDSA44-Ed25519-SHA512"}
 	issuers := append([]string{"classic"}, subjects[3:]...)
-	for _, issuer := range issuers {
-		for _, subject := range subjects {
-			policies := []struct {
-				name  string
-				value *SignaturePolicy
-			}{
-				{"default", nil},
-				{"explicit", &SignaturePolicy{AllowedProfiles: []string{subject}}},
-			}
-			for _, policy := range policies {
-				p := &ACME{SignaturePolicy: policy.value}
-				t.Run(issuer+"/"+subject+"/"+policy.name, func(t *testing.T) {
-					if AllowsSignatureSubjectSelection(p, issuer, subject) != AllowsSignatureSubject(p, issuer, subject) {
-						t.Fatal("recovery selection diverged from the shared issuance rule")
+
+	for _, kind := range []string{"ACME", "JWK"} {
+		t.Run(kind, func(t *testing.T) {
+			allowed, denied := 0, 0
+			for _, issuer := range issuers {
+				for _, subject := range subjects {
+					policies := []struct {
+						name  string
+						value *SignaturePolicy
+					}{
+						{"default", nil},
+						{"explicit", &SignaturePolicy{AllowedProfiles: []string{subject}}},
+						{"explicit-other", &SignaturePolicy{AllowedProfiles: []string{"RSA"}}},
+						{"empty", &SignaturePolicy{}},
 					}
-				})
+					for _, policy := range policies {
+						var p Interface = &ACME{SignaturePolicy: policy.value}
+						if kind == "JWK" {
+							p = &JWK{SignaturePolicy: policy.value}
+						}
+						t.Run(issuer+"/"+subject+"/"+policy.name, func(t *testing.T) {
+							selected := AllowsSignatureSubjectSelection(p, issuer, subject)
+							issued := AllowsSignatureSubject(p, issuer, subject)
+							if selected != issued {
+								t.Fatal("recovery selection diverged from the shared issuance rule")
+							}
+							if selected {
+								allowed++
+							} else {
+								denied++
+							}
+							if policy.name == "empty" || policy.name == "explicit-other" && subject != "RSA" {
+								if selected {
+									t.Fatal("excluded subject was accepted")
+								}
+							}
+						})
+					}
+				}
 			}
-		}
+			if allowed == 0 || denied == 0 {
+				t.Fatalf("corpus must exercise both outcomes: allowed=%d denied=%d", allowed, denied)
+			}
+		})
 	}
 }

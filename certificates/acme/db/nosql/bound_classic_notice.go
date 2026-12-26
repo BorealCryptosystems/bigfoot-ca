@@ -29,10 +29,10 @@ func (db *DB) ReportBoundClassicRecovery(ctx context.Context, observer *authorit
 	if db == nil || ctx == nil || observer == nil || !observer.UsesIssuerRuntime() {
 		return errors.New("bound local recovery reporting unavailable")
 	}
-	// SQL has its own finalizer and recovery protocol. This local reporter
-	// must neither register that owner nor inspect local-only intent tables.
+	// This local reporter does not qualify shared SQL recovery. It must
+	// neither register a SQL owner nor inspect local-only intent tables.
 	if db.sqlShared {
-		log.Print("ACME bound recovery diagnostic not performed: shared SQL storage requires its recovery protocol")
+		log.Print("ACME local recovery scan unavailable: shared SQL registry recovery is not qualified; pending-effect diagnostic skipped")
 		return nil
 	}
 	if !validClassicLocalContext(db, ctx) {
