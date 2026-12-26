@@ -60,7 +60,7 @@ func TestInventoryObservationDiagnostics(t *testing.T) {
 	obs.Clients[1].Observations[1].ObservedAt = clock().Format(time.RFC3339)
 	obs.Clients[1].Observations[1].Purpose = "private-marker"
 	_, err = s.InventoryReport(t.Context(), obs, []Digest{key}, clock(), inventoryLimits())
-	if !errors.As(err, &diagnostic) || diagnostic.Code != "invalid-observation" ||
+	if !errors.As(err, &diagnostic) || diagnostic.Code != "purpose" ||
 		diagnostic.Client != 2 || diagnostic.Observation != 2 {
 		t.Fatal("lost invalid-input position", err)
 	}

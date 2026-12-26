@@ -17,13 +17,14 @@ import (
 // the snapshot. Missing clients, directions and uses remain unknown. Neither
 // an installed anchor nor a recorded certificate proves client acceptance.
 type InventoryReport struct {
-	Schema         int
-	AsOf           time.Time
-	Inventory      PublicInventory
-	RetirementKeys []Digest
-	Clients        []ClientDependencies
-	Unobserved     []uuid.UUID
-	CurrentCRLs    []InventoryCRLStatus
+	Schema             int
+	AsOf               time.Time
+	Inventory          PublicInventory
+	RetirementKeys     []Digest
+	Clients            []ClientDependencies
+	Unobserved         []uuid.UUID
+	CurrentCRLs        []InventoryCRLStatus
+	DependentIssuances []uuid.UUID
 }
 
 type ClientDependencies struct {
@@ -37,7 +38,15 @@ type ClientDependencies struct {
 type UseAlternatives struct {
 	Use      string
 	Purpose  string
-	Evidence []string
+	Evidence []AlternativeEvidence
+}
+
+// AlternativeEvidence retains the date and availability of a historical
+// observation. Availability in this registry does not prove current client trust.
+type AlternativeEvidence struct {
+	EvidenceSHA256  string
+	ObservedAt      string
+	AnchorAvailable bool
 }
 
 // ObservedDependencies keeps the actual selected path separate from all
@@ -81,8 +90,11 @@ func InspectInventoryReport(ctx context.Context, dir string, config Config, obse
 }
 
 func inventoryReportInput(f InventoryObservations, retiring []Digest, at time.Time) error {
-	if at.IsZero() || at.Year() < 1 || at.Year() > 9999 || len(retiring) > 256 {
-		return ErrInvalid
+	if at.IsZero() || at.Year() < 1 || at.Year() > 9999 {
+		return inventoryObservationError("report-time", 0, 0, ErrInvalid)
+	}
+	if len(retiring) > 256 {
+		return inventoryObservationError("retirement-key-limit", 0, 0, ErrInvalid)
 	}
 	if err := f.validate(); err != nil {
 		return err
@@ -90,7 +102,7 @@ func inventoryReportInput(f InventoryObservations, retiring []Digest, at time.Ti
 	seen := make(map[Digest]bool, len(retiring))
 	for _, key := range retiring {
 		if !present(key) || seen[key] {
-			return ErrInvalid
+			return inventoryObservationError("retirement-key-invalid", 0, 0, ErrInvalid)
 		}
 		seen[key] = true
 	}
@@ -206,21 +218,26 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 			}
 			d.AnchorAvailable = anchors[d.Chain[0].Fingerprint]
 			d.ChainWithinValidityAtObservation = inventoryChainWithin(d.Chain, when)
-			for _, key := range retiring {
-				if slices.ContainsFunc(d.Chain, func(c InventoryCertificate) bool {
-					return c.Key == key || slices.Contains(c.Components, key)
-				}) {
-					d.Affected = append(d.Affected, key)
-				}
-			}
+			d.Affected = inventoryAffectedKeys(d.Chain, retiring)
 			result.Observations = append(result.Observations, d)
 		}
 		result.Alternatives = observedAlternatives(result.Observations)
 		out.Clients = append(out.Clients, result)
 	}
 	for _, item := range inv.Issuances {
-		if item.Leaf != nil && !observed[item.ID] {
+		if item.Leaf == nil {
+			continue
+		}
+		if !observed[item.ID] {
 			out.Unobserved = append(out.Unobserved, item.ID)
+		}
+		path, ok := pathsByHash[item.Path.Chain]
+		if !ok || path.Path != item.Path {
+			return InventoryReport{}, ErrStore
+		}
+		if len(inventoryAffectedKeys(path.Certificates, retiring)) > 0 ||
+			len(inventoryAffectedKeys([]InventoryCertificate{*item.Leaf}, retiring)) > 0 {
+			out.DependentIssuances = append(out.DependentIssuances, item.ID)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -273,7 +290,7 @@ func observedAlternatives(observations []ObservedDependencies) []UseAlternatives
 	var out []UseAlternatives
 	for _, d := range observations {
 		key := use{d.Observation.Use, d.Observation.Purpose}
-		if !affected[key] || len(d.Affected) != 0 {
+		if !affected[key] || len(d.Affected) != 0 || !d.ChainWithinValidityAtObservation {
 			continue
 		}
 		n, found := positions[key]
@@ -282,7 +299,11 @@ func observedAlternatives(observations []ObservedDependencies) []UseAlternatives
 			positions[key] = n
 			out = append(out, UseAlternatives{Use: key.name, Purpose: key.purpose})
 		}
-		out[n].Evidence = append(out[n].Evidence, d.Observation.EvidenceSHA256)
+		out[n].Evidence = append(out[n].Evidence, AlternativeEvidence{
+			EvidenceSHA256:  d.Observation.EvidenceSHA256,
+			ObservedAt:      d.Observation.ObservedAt,
+			AnchorAvailable: d.AnchorAvailable,
+		})
 	}
 	return out
 }
@@ -303,4 +324,18 @@ func clonePathObservation(o PathObservation) PathObservation {
 		o.TLS = &tls
 	}
 	return o
+}
+
+// inventoryAffectedKeys follows both standalone material and composite
+// components; the same key is returned once in the operator's selection order.
+func inventoryAffectedKeys(chain []InventoryCertificate, retiring []Digest) []Digest {
+	var affected []Digest
+	for _, key := range retiring {
+		if slices.ContainsFunc(chain, func(c InventoryCertificate) bool {
+			return c.Key == key || slices.Contains(c.Components, key)
+		}) {
+			affected = append(affected, key)
+		}
+	}
+	return affected
 }

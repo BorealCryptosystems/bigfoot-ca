@@ -146,3 +146,19 @@ func TestInventoryCommandRefusals(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, before, inventoryCLIHash(t, dir))
 }
+
+func TestInventoryCommandMissingDirectoryDoesNotCreate(t *testing.T) {
+	dir, cfgPath, _ := inventoryCLISite(t)
+	before := inventoryCLIHash(t, dir)
+	parent := t.TempDir()
+	missing := filepath.Join(parent, "absent")
+	out, err := runInventoryCLI(t, "--registry-dir", missing, "--registry-config", cfgPath, "--json")
+	require.Error(t, err)
+	require.Empty(t, out)
+	_, statErr := os.Lstat(missing)
+	require.True(t, os.IsNotExist(statErr))
+	entries, err := os.ReadDir(parent)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.Equal(t, before, inventoryCLIHash(t, dir))
+}

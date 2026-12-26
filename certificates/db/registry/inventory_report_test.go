@@ -94,7 +94,7 @@ func TestInventoryReportDirectionsAndAlternatives(t *testing.T) {
 		got, err = s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits())
 		must(t, err)
 		alts := got.Clients[1].Alternatives
-		if len(alts) != 1 || alts[0].Purpose != "tls-server" || len(alts[0].Evidence) != 1 || alts[0].Evidence[0] != alternative.EvidenceSHA256 {
+		if len(alts) != 1 || alts[0].Purpose != "tls-server" || len(alts[0].Evidence) != 1 || alts[0].Evidence[0].EvidenceSHA256 != alternative.EvidenceSHA256 {
 			t.Fatal("lost observed alternative", alts)
 		}
 		must(t, s.Close())
@@ -174,7 +174,7 @@ func TestInventoryObservationsStrictDecode(t *testing.T) {
 	if _, err := ReadInventoryObservations(bytes.NewReader(raw), int64(len(raw)-1)); err != ErrInventoryLimit {
 		t.Fatal("missing byte limit", err)
 	}
-	if _, err := ReadInventoryObservations(strings.NewReader(`{}`), 16); err != ErrInvalid {
+	if _, err := ReadInventoryObservations(strings.NewReader(`{}`), 16); !errors.Is(err, ErrInvalid) {
 		t.Fatal("accepted incomplete document", err)
 	}
 }

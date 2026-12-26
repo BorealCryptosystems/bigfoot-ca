@@ -118,8 +118,11 @@ func TestInventoryCommandPopulatedRecertification(t *testing.T) {
 	second.EvidenceSHA256 = inventoryHex(hash("new chain trace"))
 	second.Certificate = &registry.CertificateObservation{Issuance: id.String(), AnchorKeySHA256: inventoryHex(nextMaterial.Digest()),
 		ChainSHA256: []string{inventoryHex(sha256.Sum256(leaf)), inventoryHex(sha256.Sum256(next.Raw)), inventoryHex(nextPin)}}
+	third := second
+	third.Use = "other-service"
+	third.Purpose = "tls-client"
 	observations := registry.InventoryObservations{Schema: 1, Authority: cfg.Site.Authority.String(),
-		Clients: []registry.ObservedClient{{ID: "observed-client", Observations: []registry.PathObservation{first, second}}}}
+		Clients: []registry.ObservedClient{{ID: "observed-client", Observations: []registry.PathObservation{first, second, third}}}}
 	raw, err := json.Marshal(observations)
 	require.NoError(t, err)
 	obsFile := filepath.Join(t.TempDir(), "observations.json")
@@ -135,13 +138,27 @@ func TestInventoryCommandPopulatedRecertification(t *testing.T) {
 	require.Contains(t, text, "Selected path "+inventoryHex(alternative.Chain))
 	require.Contains(t, text, "Issuance "+id.String()+": issued")
 	require.Contains(t, text, "CRL scope "+inventoryHex(scope))
-	require.Contains(t, text, "observed-client tls-client: UNKNOWN")
+	require.Contains(t, text, "observed-client, use service, tls-client: UNKNOWN")
 	require.Contains(t, text, "Observed alternatives for service/tls-server")
+	require.Contains(t, text, "observed-client, use other-service, tls-server: UNKNOWN")
+	require.Contains(t, text, "observed-client, use other-service, tls-client: OBSERVED (historical)")
+	require.Contains(t, text, "Retirement key "+inventoryHex(material.Digest()))
+	require.Contains(t, text, "Dependent issuance "+id.String())
+	require.Contains(t, text, "adapter delivery: not recorded")
+	require.Contains(t, text, "no durable revocation in this snapshot")
+	require.Contains(t, text, "at "+second.ObservedAt+", anchor available=true")
+
 	rawText, err := runInventoryCLI(t, append(args, "--json")...)
 	require.NoError(t, err)
 	var report inventoryReportJSON
 	require.NoError(t, json.Unmarshal([]byte(rawText), &report))
 	require.Len(t, report.Inventory.Issuances, 1)
+	require.Equal(t, []uuid.UUID{id}, report.DependentIssuances)
+	require.Equal(t, second.ObservedAt, report.Clients[0].Alternatives[0].Evidence[0].ObservedAt)
+	for _, forbidden := range []string{"Principal", "Provisioner", "RequestHash", "TBSHash", "Proof", "PrivateKey", "Password", "Token"} {
+		require.NotContains(t, rawText, "\""+forbidden+"\"")
+	}
+
 	require.Equal(t, inventoryHex(alternative.Chain), report.Clients[0].Observations[1].SelectedPath.Chain)
 	require.Equal(t, []string{inventoryHex(material.Digest())}, report.Clients[0].Observations[0].Affected)
 	require.Equal(t, inventoryHex(scope), report.Inventory.CRLs[0].Scope)

@@ -162,6 +162,9 @@ func writeInventoryText(w io.Writer, r registry.InventoryReport) error {
 			return err
 		}
 	}
+	if err := writeInventoryRetirement(w, r); err != nil {
+		return err
+	}
 	for _, c := range r.CurrentCRLs {
 		if _, err := fmt.Fprintf(w, "CRL scope %x: DER %x, at report %s\n", c.Scope, c.Fingerprint, c.AtReport); err != nil {
 			return err
@@ -173,18 +176,8 @@ func writeInventoryText(w io.Writer, r registry.InventoryReport) error {
 				return err
 			}
 		}
-		directions := map[string]bool{}
-		for _, d := range c.Observations {
-			directions[d.Observation.Purpose] = true
-		}
-		for _, direction := range []string{"enrollment", "tls-server", "tls-client", "crl"} {
-			status := "UNKNOWN"
-			if directions[direction] {
-				status = "OBSERVED (historical)"
-			}
-			if _, err := fmt.Fprintf(w, "  Client %s %s: %s\n", c.ID, direction, status); err != nil {
-				return err
-			}
+		if err := writeInventoryDirections(w, c); err != nil {
+			return err
 		}
 		for _, d := range c.Observations {
 			if _, err := fmt.Fprintf(w, "Client %s, use %s, %s at %s: %d retirement-key dependencies; evidence %s\n", c.ID, d.Observation.Use, d.Observation.Purpose, d.Observation.ObservedAt, len(d.Affected), d.Observation.EvidenceSHA256); err != nil {
@@ -205,8 +198,11 @@ func writeInventoryText(w io.Writer, r registry.InventoryReport) error {
 			}
 		}
 		for _, a := range c.Alternatives {
-			if _, err := fmt.Fprintf(w, "  Observed alternatives for %s/%s: %s\n", a.Use, a.Purpose, strings.Join(a.Evidence, ", ")); err != nil {
-				return err
+			for _, evidence := range a.Evidence {
+				if _, err := fmt.Fprintf(w, "  Observed alternatives for %s/%s: evidence %s at %s, anchor available=%t\n",
+					a.Use, a.Purpose, evidence.EvidenceSHA256, evidence.ObservedAt, evidence.AnchorAvailable); err != nil {
+					return err
+				}
 			}
 		}
 	}

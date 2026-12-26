@@ -124,9 +124,15 @@ func inventoryDigest(raw string) (Digest, error) {
 }
 
 func (f InventoryObservations) validate() error {
+	if f.Schema != 1 {
+		return inventoryObservationError("schema", 0, 0, ErrInvalid)
+	}
 	id, err := uuid.Parse(f.Authority)
-	if err != nil || id == uuid.Nil || id.String() != f.Authority || f.Schema != 1 || len(f.Clients) > 4096 {
-		return ErrInvalid
+	if err != nil || id == uuid.Nil || id.String() != f.Authority {
+		return inventoryObservationError("authority-syntax", 0, 0, ErrInvalid)
+	}
+	if len(f.Clients) > 4096 {
+		return inventoryObservationError("client-limit", 0, 0, ErrInvalid)
 	}
 	clients := make(map[string]bool, len(f.Clients))
 	count := 0
@@ -137,70 +143,84 @@ func (f InventoryObservations) validate() error {
 		clients[c.ID] = true
 		for oi, o := range c.Observations {
 			count++
-			if count > 16384 || o.validate() != nil {
-				return inventoryObservationError("invalid-observation", ci+1, oi+1, ErrInvalid)
+			if count > 16384 {
+				return inventoryObservationError("observation-limit", ci+1, oi+1, ErrInvalid)
+			}
+			if code := o.validationCode(); code != "" {
+				return inventoryObservationError(code, ci+1, oi+1, ErrInvalid)
 			}
 		}
 	}
 	return nil
 }
 
-func (o PathObservation) validate() error {
+// Fixed field codes identify malformed data without disclosing its contents.
+func (o PathObservation) validationCode() string {
 	at, err := time.Parse(time.RFC3339Nano, o.ObservedAt)
-	if err != nil || at.IsZero() || !inventoryLabel(o.Use) {
-		return ErrInvalid
+	if err != nil || at.IsZero() {
+		return "time"
+	}
+	if !inventoryLabel(o.Use) {
+		return "use"
 	}
 	if _, err := inventoryDigest(o.EvidenceSHA256); err != nil {
-		return err
+		return "digest"
 	}
 	switch o.Purpose {
 	case "enrollment", "tls-server", "tls-client":
-		if o.Certificate == nil || o.CRL != nil || (o.TLS != nil) != (o.Purpose != "enrollment") {
-			return ErrInvalid
+		if o.Certificate == nil || o.CRL != nil {
+			return "chain"
+		}
+		if (o.TLS != nil) != (o.Purpose != "enrollment") {
+			return "tls"
 		}
 		c := o.Certificate
 		id, err := uuid.Parse(c.Issuance)
-		if err != nil || id == uuid.Nil || id.String() != c.Issuance || len(c.ChainSHA256) < 2 || len(c.ChainSHA256) > composite.MaxTransportCertificates {
-			return ErrInvalid
+		if err != nil || id == uuid.Nil || id.String() != c.Issuance {
+			return "issuance"
 		}
-		if _, err := inventoryDigest(c.AnchorKeySHA256); err != nil {
-			return err
-		}
-		seen := make(map[string]bool, len(c.ChainSHA256))
-		for _, hash := range c.ChainSHA256 {
-			if _, err := inventoryDigest(hash); err != nil || seen[hash] {
-				return ErrInvalid
-			}
-			seen[hash] = true
+		if code := inventoryObservationChain(c.ChainSHA256, c.AnchorKeySHA256, 2, composite.MaxTransportCertificates); code != "" {
+			return code
 		}
 		if o.TLS != nil && (o.TLS.Version != 0x0303 && o.TLS.Version != 0x0304 || o.TLS.CipherSuite == 0) {
-			return ErrInvalid
+			return "tls"
 		}
 	case "crl":
-		if o.CRL == nil || o.Certificate != nil || o.TLS != nil {
-			return ErrInvalid
+		if o.CRL == nil || o.Certificate != nil {
+			return "chain"
+		}
+		if o.TLS != nil {
+			return "tls"
 		}
 		if _, err := inventoryDigest(o.CRL.ScopeSHA256); err != nil {
-			return err
+			return "digest"
 		}
 		if _, err := inventoryDigest(o.CRL.DERSHA256); err != nil {
-			return err
+			return "digest"
 		}
-		if _, err := inventoryDigest(o.CRL.AnchorKeySHA256); err != nil {
-			return err
-		}
-		if len(o.CRL.ChainSHA256) < 1 || len(o.CRL.ChainSHA256) >= composite.MaxTransportCertificates {
-			return ErrInvalid
-		}
-		seen := make(map[string]bool, len(o.CRL.ChainSHA256))
-		for _, hash := range o.CRL.ChainSHA256 {
-			if _, err := inventoryDigest(hash); err != nil || seen[hash] {
-				return ErrInvalid
-			}
-			seen[hash] = true
-		}
+		return inventoryObservationChain(o.CRL.ChainSHA256, o.CRL.AnchorKeySHA256, 1, composite.MaxTransportCertificates-1)
 	default:
-		return ErrInvalid
+		return "purpose"
 	}
-	return nil
+	return ""
+}
+
+func inventoryObservationChain(chain []string, anchor string, minimum, maximum int) string {
+	if len(chain) < minimum || len(chain) > maximum {
+		return "chain"
+	}
+	if _, err := inventoryDigest(anchor); err != nil {
+		return "digest"
+	}
+	seen := make(map[string]bool, len(chain))
+	for _, hash := range chain {
+		if _, err := inventoryDigest(hash); err != nil {
+			return "digest"
+		}
+		if seen[hash] {
+			return "chain"
+		}
+		seen[hash] = true
+	}
+	return ""
 }

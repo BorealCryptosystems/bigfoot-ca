@@ -101,7 +101,12 @@ an ML-DSA or SLH-DSA leaf under an ECDSA issuer or anchor still depends on that
 classical key. An archived but unobserved alternative is not reported as an
 accepted alternative. Observed alternatives are grouped by the same client,
 use and verification direction, with their original evidence references and
-dates. They are historical observations, not an assurance of current
+dates. Chains outside their certificate validity period at the observation
+time are excluded from alternatives but remain visible in the observations.
+Each alternative carries `EvidenceSHA256`, `ObservedAt` and
+`AnchorAvailable`. An unavailable local anchor is explicitly marked; its
+historical observation does not imply a presently usable local path.
+They are historical observations, not an assurance of current
 interchangeability or completeness of the client population.
 
 A CRL observation with a known scope and archived issuer path remains in the
@@ -115,7 +120,12 @@ anchor certificate is present in this registry's approved anchor inventory;
 it does not assert that any client currently trusts it.
 
 The text report lists affected keys, selected paths, issuance identities and
-states, CRL scopes and each declared client's observed or unknown directions.
+states, durable revocation and historical CRL coverage, adapter delivery,
+CRL scopes and observed or unknown directions separately for each declared
+client and use. Unlisted uses remain unknown. `DependentIssuances` lists
+issued certificates whose original recorded path or leaf depends on a selected
+retirement key, whether or not a client observation exists. Revoked certificates
+remain in that dependency list; their revocation and coverage are separate facts.
 Only actual issued leaves appear in `Unobserved`. A reserved or uncertain
 operation is shown as such in the inventory, not as an unobserved certificate.
 Retirement selection is by canonical key material or component, not by an
@@ -154,6 +164,10 @@ foreign or mismatched registry, invalid file, read limit or cancelled read
 returns an error without a partial successful report or database mutation.
 Observation errors include a stable code and one-based client and observation
 positions (zero means document-level), without echoing labels or file contents.
+Document codes include `schema`, `authority-syntax`, `client-limit`,
+`observation-limit`, `retirement-key-invalid` and `retirement-key-limit`.
+Observation field codes include `time`, `use`, `digest`, `chain`,
+`issuance`, `purpose` and `tls`. Invalid report dates use `report-time`.
 SDK callers can use `errors.As` with `InventoryObservationError` or
 `InventoryLimitError`, and `errors.Is` with the original registry sentinel.
 
