@@ -86,6 +86,7 @@ type DB struct {
 	popReady                 bool
 	popStarted               bool
 	popPoisoned              bool
+	popRecoveryNotices       map[int]boundSlotNotices
 	popFinalizers            map[string]string
 }
 

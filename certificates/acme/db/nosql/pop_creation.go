@@ -246,6 +246,11 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 	} else if _, err := db.readPoPGeneration(); err != nil {
 		return errors.New("ACME PoP generation is corrupt")
 	}
+	for slot := range db.popRecoveryNotices {
+		if slot >= capacity {
+			delete(db.popRecoveryNotices, slot)
+		}
+	}
 	db.popCapacity = capacity
 	db.popAccountCapacity = perAccount
 	db.popOrderBytes = orderBytes

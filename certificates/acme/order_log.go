@@ -17,9 +17,9 @@ func (o *Order) ToLog() (any, error) {
 		case StatusProcessing:
 			state = "awaiting-verified-result"
 		case StatusInvalid:
-			// This is an ACME publication refusal, not a claim that no
-			// signing effect occurred. The issuance journal is authoritative.
-			state = "publication-refused"
+			// Invalidity alone proves neither a signed result nor a refusal
+			// to publish one. The issuance journal owns those facts.
+			state = "order-invalid"
 		}
 	}
 	view := struct {

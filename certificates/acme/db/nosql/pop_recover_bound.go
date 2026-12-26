@@ -146,6 +146,7 @@ func (db *DB) RecoverBoundPoPBatch(ctx context.Context, start, count int, observ
 		}
 		ref, err := db.readPoPSlot((start + offset) % capacity)
 		if nosql.IsErrNotFound(err) {
+			db.reportBoundPoPRecovery((start+offset)%capacity, "", 0)
 			continue
 		}
 		if err != nil {
@@ -156,15 +157,16 @@ func (db *DB) RecoverBoundPoPBatch(ctx context.Context, start, count int, observ
 			return errors.Join(first, err)
 		}
 		if order.Assignment == nil || order.Status != acme.StatusProcessing {
+			db.reportBoundPoPRecovery((start+offset)%capacity, "", 0)
 			continue
 		}
 		_, err = db.RecoverBoundPoPOrder(ctx, order.AccountID, order.ProvisionerID, order.ID, observer)
 		// An authenticated current prohibition withholds only this result.
 		// Corrupt bindings and storage failures still prevent unsafe startup.
-		// The protocol read exposes the refusal through its existing error log.
-		if err != nil && !errors.Is(err, registry.ErrUncertain) &&
-			!errors.Is(err, acme.ErrPoPResultLate) &&
-			!errors.Is(err, authority.ErrACMEResultWithheld) && first == nil {
+		cause := boundObservationCause(err)
+		if err == nil || cause != 0 {
+			db.reportBoundPoPRecovery((start+offset)%capacity, order.ID, cause)
+		} else if first == nil {
 			first = err
 		}
 	}

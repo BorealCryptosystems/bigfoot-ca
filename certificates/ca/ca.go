@@ -819,6 +819,11 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			context.Background(), "bigfoot-ca"); err != nil {
 			return nil, err
 		}
+		if auth.UsesIssuerRuntime() {
+			if err := orderStore.ReportBoundClassicRecovery(context.Background(), auth); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	return ca, nil

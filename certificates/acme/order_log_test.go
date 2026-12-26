@@ -51,7 +51,7 @@ func TestOrderPendingOperatorLog(t *testing.T) {
 				if bound && status == acme.StatusProcessing {
 					require.Equal(t, "awaiting-verified-result", view["issuerFinalization"])
 				} else if bound && status == acme.StatusInvalid {
-					require.Equal(t, "publication-refused", view["issuerFinalization"])
+					require.Equal(t, "order-invalid", view["issuerFinalization"])
 				} else {
 					require.NotContains(t, view, "issuerFinalization")
 				}

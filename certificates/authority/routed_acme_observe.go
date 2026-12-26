@@ -179,12 +179,9 @@ func (a *Authority) observeACMEIssuance(ctx context.Context, binding ACMEOrderBi
 	default:
 		return nil, registry.ErrConflict
 	}
-	// Deliver rechecks current prohibitions and records release under the
-	// conflict guard. Receipt alone would bypass those checks.
-	result, err := x.guard.Deliver(ctx, x.store, reserved.ID, account)
-	if errors.Is(err, registry.ErrConflict) {
-		return nil, fmt.Errorf("%w: %w", ErrACMEResultWithheld, err)
-	}
+	// Inspect the immutable result and current subject restrictions before
+	// recording release. A receipt alone never authorizes delivery.
+	result, err := x.store.Receipt(reserved.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +194,22 @@ func (a *Authority) observeACMEIssuance(ctx context.Context, binding ACMEOrderBi
 	}
 	if err != nil {
 		return nil, err
+	}
+	if err := a.checkACMEResultPolicy(binding, chain[0], len(kemSPKI) != 0); err != nil {
+		return nil, err
+	}
+	// The guard rechecks the current key and issuer prohibitions under its
+	// conflict exclusion. Only its exact original result can leave this call.
+	released, err := x.guard.Deliver(ctx, x.store, reserved.ID, account)
+	if errors.Is(err, registry.ErrConflict) {
+		return nil, fmt.Errorf("%w: %w", ErrACMEResultWithheld, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if released.ID != result.ID || released.Fingerprint != result.Fingerprint ||
+		!bytes.Equal(released.Leaf, result.Leaf) {
+		return nil, registry.ErrStore
 	}
 	if err := x.checkPin(); err != nil {
 		return nil, err

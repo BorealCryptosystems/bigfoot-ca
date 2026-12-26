@@ -124,3 +124,65 @@ func TestBoundACMEIssuePolicyAfterSignature(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, acme.StatusValid, order.Status)
 }
+
+// Test the current restrictions independently from permission for a new effect.
+// The result was already signed by the real issuer before each restart.
+func TestBoundACMECurrentSubjectPolicyRecovery(t *testing.T) {
+	cases := []struct {
+		name    string
+		policy  *provisioner.SignaturePolicy
+		allowed bool
+	}{
+		{"profile", &provisioner.SignaturePolicy{AllowedProfiles: []string{"Ed25519"}}, false},
+		{"curve", &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedECDSACurves: []string{"P-384"}}, false},
+		{"key-usage", &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedKeyUsages: []string{"keyEncipherment"}}, false},
+		{"extended-usage", &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedExtendedKeyUsages: []string{"serverAuth"}}, false},
+		{"no-new-issue", &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"revoke"}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreparedACMEFixture(t, decision.Allow, decision.Allow)
+			f.interruptResult = errors.New("test interruption before result persistence")
+			var exact acme.ClassicLocalSignedResult
+			f.checkResult = func(result acme.ClassicLocalSignedResult) { exact = result }
+			f.sign(t, true)
+			f.reopen(t, func() {
+				found := false
+				for _, entry := range f.instance.config.AuthorityConfig.Provisioners {
+					if p, ok := entry.(*provisioner.ACME); ok && p.GetID() == f.order.ProvisionerID {
+						p.SignaturePolicy = tc.policy
+						if tc.name == "key-usage" || tc.name == "extended-usage" {
+							p.Options = &provisioner.Options{X509: &provisioner.X509Options{
+								Template: `{"subject":{{ toJson .Subject }},"sans":{{ toJson .SANs }},"keyUsage":["keyEncipherment"],"extKeyUsage":["serverAuth"]}`,
+							}}
+						}
+						found = true
+					}
+				}
+				require.True(t, found)
+			})
+			if tc.allowed {
+				order, err := f.public.client.GetOrderContext(t.Context(), f.public.location)
+				require.NoError(t, err)
+				require.Equal(t, acme.StatusValid, order.Status)
+				stored, err := f.db.GetOrder(t.Context(), f.order.ID)
+				require.NoError(t, err)
+				cert, err := f.db.GetCertificate(t.Context(), stored.CertificateID)
+				require.NoError(t, err)
+				require.Equal(t, exact.ChainDER[0], cert.Leaf.Raw)
+			} else {
+				expectWithheldOrder(t, f.public.client, f.public.location)
+				stored, err := f.db.GetOrder(t.Context(), f.order.ID)
+				require.NoError(t, err)
+				require.Equal(t, acme.StatusProcessing, stored.Status)
+				require.Empty(t, stored.CertificateID)
+			}
+			reserved, err := f.issuer.store.ByIntent(registry.ACME,
+				sha256.Sum256([]byte(f.order.ID)), sha256.Sum256([]byte(f.order.AccountID)))
+			require.NoError(t, err)
+			result, err := f.issuer.store.Receipt(reserved.ID)
+			require.NoError(t, err)
+			require.Equal(t, exact.ChainDER[0], result.Leaf)
+		})
+	}
+}
