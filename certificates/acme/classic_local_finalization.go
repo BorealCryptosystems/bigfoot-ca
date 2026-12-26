@@ -3,7 +3,11 @@
 
 package acme
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+)
 
 // ErrClassicLocalSigningDenied marks a proven refusal before the one-use
 // signing claim. Storage and uncertain COMMIT failures use other errors.
@@ -12,7 +16,10 @@ var ErrClassicLocalSigningDenied = errors.New("local signing precondition denied
 // ClassicLocalFinalizationIntent binds the signed request, issuer and serial
 // before the local CA can invoke its signer. The embedded store admits one
 // writer and reserves the intent atomically with the processing order.
+// Assignment must exactly match the stored order, including absence for an
+// authority without a registry. It cannot be changed on retry.
 type ClassicLocalFinalizationIntent struct {
+	Assignment        *registry.Assignment
 	OrderID           string
 	AccountID         string
 	ProvisionerID     string
@@ -38,6 +45,7 @@ type ClassicLocalSignedResult struct {
 // ClassicLocalRecoveredResult carries a verified durable result for recovery
 // without another call to the signer.
 type ClassicLocalRecoveredResult struct {
+	Assignment            *registry.Assignment
 	OrderID               string
 	AccountID             string
 	ProvisionerID         string

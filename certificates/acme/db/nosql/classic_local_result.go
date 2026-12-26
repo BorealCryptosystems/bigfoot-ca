@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -53,7 +54,8 @@ func classicLocalRecoveredView(intent classicLocalIntentRecord,
 		return acme.ClassicLocalRecoveredResult{}, errors.New("invalid local CSR kind")
 	}
 	return acme.ClassicLocalRecoveredResult{
-		OrderID: result.OrderID, AccountID: result.AccountID,
+		Assignment: intent.Assignment,
+		OrderID:    result.OrderID, AccountID: result.AccountID,
 		ProvisionerID: result.ProvisionerID, CSR: csr,
 		CSRHash:           result.CSRHash,
 		IssuerFingerprint: result.IssuerFingerprint,
@@ -173,6 +175,7 @@ func (db *DB) RecordClassicLocalSignedResult(ctx context.Context,
 	if err != nil || order == nil ||
 		order.Status != acme.StatusProcessing ||
 		order.AccountID != input.AccountID ||
+		!reflect.DeepEqual(order.Assignment, intent.Assignment) ||
 		order.ProvisionerID != input.ProvisionerID ||
 		order.CertificateID != "" {
 		return errors.New("local result order differs from intent")

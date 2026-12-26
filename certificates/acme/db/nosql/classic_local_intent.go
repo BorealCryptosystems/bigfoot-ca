@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/smallstep/nosql/database"
 )
@@ -21,16 +23,17 @@ import (
 // The classic tables are shared by the mutually exclusive local and SQL
 // backends. A local record has its own version and cannot be read as SQL.
 type classicLocalIntentRecord struct {
-	Version           int      `json:"version"`
-	OrderID           string   `json:"orderId"`
-	AccountID         string   `json:"accountId"`
-	ProvisionerID     string   `json:"provisionerId"`
-	CSRKind           string   `json:"csrKind"`
-	CSRDER            []byte   `json:"csrDer"`
-	CSRHash           [32]byte `json:"csrHash"`
-	Profile           string   `json:"profile,omitempty"`
-	IssuerFingerprint [32]byte `json:"issuerFingerprint"`
-	Serial            string   `json:"serial"`
+	Assignment        *registry.Assignment `json:"assignment,omitempty"`
+	Version           int                  `json:"version"`
+	OrderID           string               `json:"orderId"`
+	AccountID         string               `json:"accountId"`
+	ProvisionerID     string               `json:"provisionerId"`
+	CSRKind           string               `json:"csrKind"`
+	CSRDER            []byte               `json:"csrDer"`
+	CSRHash           [32]byte             `json:"csrHash"`
+	Profile           string               `json:"profile,omitempty"`
+	IssuerFingerprint [32]byte             `json:"issuerFingerprint"`
+	Serial            string               `json:"serial"`
 }
 
 func validClassicLocalContext(db *DB, ctx context.Context) bool {
@@ -49,7 +52,7 @@ func classicLocalIntentWire(input acme.ClassicLocalFinalizationIntent) (
 	classicLocalIntentRecord, []byte, error,
 ) {
 	var record classicLocalIntentRecord
-	if input.CSR == nil || !validAccountOrderID(input.OrderID) ||
+	if input.Assignment != nil && !input.Assignment.Valid() || input.CSR == nil || !validAccountOrderID(input.OrderID) ||
 		!validAccountOrderID(input.AccountID) ||
 		len(input.ProvisionerID) == 0 ||
 		len(input.ProvisionerID) > 255 ||
@@ -66,6 +69,10 @@ func classicLocalIntentWire(input acme.ClassicLocalFinalizationIntent) (
 		AccountID: input.AccountID, ProvisionerID: input.ProvisionerID,
 		CSRDER: bytes.Clone(der), CSRHash: sha256.Sum256(der),
 		IssuerFingerprint: input.IssuerFingerprint, Serial: input.Serial,
+	}
+	if input.Assignment != nil {
+		assignment := *input.Assignment
+		record.Assignment = &assignment
 	}
 	switch csr := input.CSR.(type) {
 	case acme.ClassicX509CSR:
@@ -117,6 +124,7 @@ func (db *DB) readClassicLocalIntent(orderID string) (
 	}
 	if canonicalClassicSQLRecord(raw, &record) != nil ||
 		record.Version != 1 || record.OrderID != orderID ||
+		record.Assignment != nil && !record.Assignment.Valid() ||
 		!validAccountOrderID(record.AccountID) ||
 		len(record.ProvisionerID) == 0 ||
 		len(record.ProvisionerID) > 255 ||
@@ -179,6 +187,7 @@ func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
 	order, err := db.loadOrderV3(ctx, record.OrderID)
 	if err != nil || order == nil ||
 		order.AccountID != record.AccountID ||
+		!reflect.DeepEqual(order.Assignment, record.Assignment) ||
 		order.ProvisionerID != record.ProvisionerID ||
 		order.Status != acme.StatusReady || order.CertificateID != "" ||
 		order.MTC != nil || order.PoP != nil ||

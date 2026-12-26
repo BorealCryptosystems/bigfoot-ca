@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql/database"
@@ -62,6 +63,7 @@ func (db *DB) PublishClassicLocalSignedResult(ctx context.Context,
 	order, err := db.loadOrderV3(ctx, orderID)
 	if err != nil || order == nil ||
 		order.AccountID != intent.AccountID ||
+		!reflect.DeepEqual(order.Assignment, intent.Assignment) ||
 		order.ProvisionerID != intent.ProvisionerID ||
 		order.MTC != nil || order.PoP != nil {
 		return nil, errors.New("local order differs from intent")
@@ -149,6 +151,7 @@ func (db *DB) PublishClassicLocalSignedResult(ctx context.Context,
 		current, readErr := db.loadOrderV3(ctx, orderID)
 		if readErr == nil && current != nil &&
 			current.Status == acme.StatusValid &&
+			reflect.DeepEqual(current.Assignment, intent.Assignment) &&
 			db.verifyPublishedClassicSQLResult(current,
 				validated, certificate, getter) == nil {
 			return dbOrderToACME(current)

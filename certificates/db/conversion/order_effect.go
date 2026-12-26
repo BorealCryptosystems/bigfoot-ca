@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"net/netip"
+	"reflect"
 	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -188,7 +189,7 @@ func verifyClassicHistory(ctx context.Context, db *acmedb.DB, rows sourceRows, e
 	switch header.Version {
 	case 1:
 		res, err := db.GetClassicLocalSignedResult(ctx, o.ID)
-		if err != nil || res.AccountID != o.AccountID || res.ProvisionerID != o.ProvisionerID ||
+		if err != nil || !reflect.DeepEqual(res.Assignment, o.Assignment) || res.AccountID != o.AccountID || res.ProvisionerID != o.ProvisionerID ||
 			!exactOrderChain(entry.leaf, res.ChainDER) ||
 			acme.ValidateClassicSQLIssuedOrder(o, acme.ClassicLocalValidationView(res)) != nil {
 			return ErrOrderConflict

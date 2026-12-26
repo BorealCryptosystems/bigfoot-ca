@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql/database"
@@ -83,6 +84,7 @@ func (db *DB) BeginClassicLocalSigning(ctx context.Context,
 		return errors.New("local processing order unavailable")
 	}
 	if order.AccountID != record.AccountID ||
+		!reflect.DeepEqual(order.Assignment, record.Assignment) ||
 		order.ProvisionerID != record.ProvisionerID ||
 		order.Status != acme.StatusProcessing || order.CertificateID != "" ||
 		order.MTC != nil || order.PoP != nil ||

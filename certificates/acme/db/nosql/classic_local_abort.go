@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql/database"
@@ -56,6 +57,7 @@ func (db *DB) AbortClassicLocalBeforeSigning(ctx context.Context,
 		order.Status != acme.StatusProcessing ||
 		order.CertificateID != "" ||
 		order.AccountID != intent.AccountID ||
+		!reflect.DeepEqual(order.Assignment, intent.Assignment) ||
 		order.ProvisionerID != intent.ProvisionerID ||
 		order.MTC != nil || order.PoP != nil {
 		return nil, errors.New("local processing order differs from intent")
