@@ -192,6 +192,11 @@ func TestFinalizeV3IdentifierProfilesWithRealAuthorityAndStore(t *testing.T) {
 
 func newClassicOrderAuthority(t *testing.T) (*authority.Authority, *provisioner.ACME) {
 	t.Helper()
+	return newClassicOrderAuthorityForEngine(t, nosql.BBoltDriver)
+}
+
+func newClassicOrderAuthorityForEngine(t *testing.T, engine string, extra ...authority.Option) (*authority.Authority, *provisioner.ACME) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -225,9 +230,9 @@ func newClassicOrderAuthority(t *testing.T) (*authority.Authority, *provisioner.
 	}
 	issuer := writePEM("issuer.crt", "CERTIFICATE", der)
 	provider := &provisioner.ACME{Name: "test", Type: "ACME"}
-	ca, err := authority.NewEmbedded(authority.WithConfig(&config.Config{
+	options := []authority.Option{authority.WithConfig(&config.Config{
 		SkipValidation:   true,
-		DB:               &db.Config{Type: nosql.BBoltDriver, DataSource: filepath.Join(dir, "ca.db")},
+		DB:               &db.Config{Type: engine, DataSource: filepath.Join(dir, "ca.db")},
 		CommonName:       "localhost",
 		DNSNames:         []string{"localhost"},
 		Root:             []string{issuer},
@@ -237,7 +242,8 @@ func newClassicOrderAuthority(t *testing.T) (*authority.Authority, *provisioner.
 			X509Profile:  "classic",
 			Provisioners: provisioner.List{provider},
 		},
-	}))
+	})}
+	ca, err := authority.NewEmbedded(append(options, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

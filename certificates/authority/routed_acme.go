@@ -227,6 +227,14 @@ func (p *PreparedACMEIssuer) Sign(ctx context.Context, der []byte, opts provisio
 		}
 	}
 	a := p.authority
+	if a.config == nil || a.config.AuthorityConfig == nil || a.config.AuthorityConfig.Backdate == nil {
+		return nil, registry.ErrInvalid
+	}
+	// The renderer uses the authority's backdate, never the caller's value.
+	// Apply that same trusted allowance when checking the original policy
+	// against the rendered validity interval.
+	initialOptions := opts
+	initialOptions.Backdate = a.config.AuthorityConfig.Backdate.Duration
 	route := p.route
 	route.request = request
 	issue := func(leaf *x509.Certificate, prov provisioner.Interface, _ *casapi.ProvisionerInfo) ([]*x509.Certificate, error) {
@@ -235,7 +243,7 @@ func (p *PreparedACMEIssuer) Sign(ctx context.Context, der []byte, opts provisio
 			leaf.SerialNumber != nil && leaf.SerialNumber.Cmp(serial) != 0 {
 			return nil, registry.ErrConflict
 		}
-		if err := p.initialProvisioner.CheckSignedCertificate(route.profile, leaf, opts); err != nil {
+		if err := p.initialProvisioner.CheckSignedCertificate(route.profile, leaf, initialOptions); err != nil {
 			return nil, errs.ForbiddenErr(err, "initial ACME provisioner policy refused certificate")
 		}
 		leaf.SerialNumber = serial
