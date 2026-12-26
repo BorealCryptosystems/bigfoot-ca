@@ -32,6 +32,13 @@ func (c *Catalog) IssueACME(ctx context.Context, guard *registry.Guard, s *regis
 	head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate,
 	classify ACMEClassification, dispatch func(context.Context, int, int) error,
 ) (registry.Result, error) {
+	return c.issueACMESubject(ctx, guard, s, head, auth, signedLeafSubject(csrDER), template, classify, dispatch)
+}
+
+func (c *Catalog) issueACMESubject(ctx context.Context, guard *registry.Guard, s *registry.Store,
+	head registry.Revision, auth registry.Authorization, subject leafSubject, template *x509.Certificate,
+	classify ACMEClassification, dispatch func(context.Context, int, int) error,
+) (registry.Result, error) {
 	r, f := auth.Original, auth.Facts
 	if r.Protocol != registry.ACME || r.Operation != "" || r.Previous != uuid.Nil ||
 		f.Intent != "" || f.Previous != nil || f.Scope.Protocol != decision.ACME ||
@@ -40,7 +47,7 @@ func (c *Catalog) IssueACME(ctx context.Context, guard *registry.Guard, s *regis
 		classify == nil || dispatch == nil {
 		return registry.Result{}, registry.ErrInvalid
 	}
-	return c.issueSigned(ctx, guard, s, head, auth, csrDER, template, dispatch, classify)
+	return c.issueSubject(ctx, guard, s, head, auth, subject, template, dispatch, classify)
 }
 
 func classifyACME(before registry.Authorization, classify ACMEClassification) (registry.Authorization, error) {

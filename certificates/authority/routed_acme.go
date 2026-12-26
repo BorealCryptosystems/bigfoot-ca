@@ -217,6 +217,15 @@ func (p *PreparedACMEIssuer) Sign(ctx context.Context, der []byte, opts provisio
 	if err != nil {
 		return nil, err
 	}
+	permanent := ""
+	for _, option := range extra {
+		if attestation, ok := option.(provisioner.AttestationData); ok {
+			if permanent != "" || attestation.PermanentIdentifier == "" {
+				return nil, registry.ErrInvalid
+			}
+			permanent = attestation.PermanentIdentifier
+		}
+	}
 	a := p.authority
 	route := p.route
 	route.request = request
@@ -242,18 +251,23 @@ func (p *PreparedACMEIssuer) Sign(ctx context.Context, der []byte, opts provisio
 			return nil, err
 		}
 		x := route.snap.lists
-		result, err := x.signers.IssueACME(ctx, x.guard, x.store, route.snap.revision, auth, der, leaf,
-			func(grant registry.Authorization) (registry.Authorization, error) {
-				return check(x.store, leaf, grant)
-			},
-			func(ctx context.Context, maxLeaf, maxTotal int) error {
-				if cb.CheckSize != nil {
-					if err := cb.CheckSize(maxLeaf, maxTotal); err != nil {
-						return err
-					}
+		classify := func(grant registry.Authorization) (registry.Authorization, error) {
+			return check(x.store, leaf, grant)
+		}
+		dispatch := func(ctx context.Context, maxLeaf, maxTotal int) error {
+			if cb.CheckSize != nil {
+				if err := cb.CheckSize(maxLeaf, maxTotal); err != nil {
+					return err
 				}
-				return cb.BeforeSign(ctx)
-			})
+			}
+			return cb.BeforeSign(ctx)
+		}
+		var result registry.Result
+		if permanent == "" {
+			result, err = x.signers.IssueACME(ctx, x.guard, x.store, route.snap.revision, auth, der, leaf, classify, dispatch)
+		} else {
+			result, err = x.signers.IssueACMEAttested(ctx, x.guard, x.store, route.snap.revision, auth, der, leaf, permanent, classify, dispatch)
+		}
 		if err != nil {
 			return nil, err
 		}

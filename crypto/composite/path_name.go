@@ -70,11 +70,11 @@ func readPathNames(der []byte, limits DERLimits) ([]pathName, error) {
 	names := make([]pathName, 0, len(fields))
 	for _, field := range fields {
 		if field.tag == 0xa0 {
-			mailbox, err := pathReadSmtpUTF8Mailbox(field.value)
+			otherName, err := pathReadOtherName(field.value)
 			if err != nil {
 				return nil, ErrChain
 			}
-			names = append(names, mailbox)
+			names = append(names, otherName)
 			continue
 		}
 		if !validPathName(field.tag, field.value, false) {

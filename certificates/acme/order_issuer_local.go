@@ -142,7 +142,7 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 		},
 	}
 	check := func(s *registry.Store, leaf *x509.Certificate, grant registry.Authorization) (registry.Authorization, error) {
-		if err := ValidateIssuedOrderIdentifiers(o, leaf, csr); err != nil {
+		if err := validateRenderedOrderIdentifiers(o, leaf, csr); err != nil {
 			return registry.Authorization{}, err
 		}
 		return o.ClassifyFinalization(ctx, database, p, s, grant, csr.Raw)

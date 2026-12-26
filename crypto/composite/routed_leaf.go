@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
+	"fmt"
 	"slices"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
@@ -44,7 +45,7 @@ func PrepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 			return nil, ErrKey
 		}
 	}
-	return prepareRoutedLeaf(template, issuerDER, spki, limits)
+	return prepareRoutedLeaf(template, issuerDER, spki, limits, "")
 }
 
 // PrepareRoutedKEMLeaf freezes a KEM leaf without invoking a private key.
@@ -57,17 +58,17 @@ func PrepareRoutedKEMLeaf(template *x509.Certificate, issuerDER, spki []byte, li
 	if subject, ok := template.PublicKey.(*mlkem.PublicKey); !ok || subject == nil {
 		return nil, ErrKey
 	}
-	return prepareRoutedLeaf(template, issuerDER, spki, limits)
+	return prepareRoutedLeaf(template, issuerDER, spki, limits, "")
 }
 
-func prepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limits DERLimits) (*RoutedLeaf, error) {
+func prepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limits DERLimits, permanent string) (*RoutedLeaf, error) {
 	if template == nil || template.PublicKey == nil || interfaceIsNil(template.PublicKey) || template.IsCA || template.SerialNumber == nil || template.SerialNumber.Sign() <= 0 ||
 		template.SerialNumber.BitLen() > 159 || limits.check(len(issuerDER)) != nil || limits.check(len(spki)) != nil ||
 		len(template.ExtraExtensions) > limits.MaxElements || !template.NotAfter.After(template.NotBefore) {
 		return nil, ErrDER
 	}
-	if err := checkRoutedNames(template, limits); err != nil {
-		return nil, err
+	if err := checkRoutedNames(template, limits, permanent); err != nil {
+		return nil, fmt.Errorf("routed certificate identities: %w", err)
 	}
 	issuer, err := ParseMixedCertificate(issuerDER, limits)
 	if err != nil {
@@ -128,14 +129,14 @@ func prepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 		tbs, err = mixedCertificateTBS(template, issuer.Raw, issuer.PublicKey, subject, algorithm, limits)
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("routed certificate encoding: %w", err)
 	}
 	upper, err := mixedEnvelopeBound(issuer.PublicKey, tbs, algorithm, limits)
 	if err != nil {
 		return nil, err
 	}
-	if err = checkRoutedFields(template, issuer, spki, tbs, algorithm, limits); err != nil {
-		return nil, err
+	if err = checkRoutedFields(template, issuer, spki, tbs, algorithm, limits, permanent); err != nil {
+		return nil, fmt.Errorf("routed certificate fields: %w", err)
 	}
 	return &RoutedLeaf{
 		tbs:         tbs,
@@ -152,7 +153,7 @@ func prepareRoutedLeaf(template *x509.Certificate, issuerDER, spki []byte, limit
 // The authority applies its policy to the structured subject and SANs.
 // An override may preserve their encoding but cannot substitute other
 // identities or add a name absent from the authorized representation.
-func checkRoutedNames(template *x509.Certificate, limits DERLimits) error {
+func checkRoutedNames(template *x509.Certificate, limits DERLimits, permanent string) error {
 	if len(template.RawSubject) > 0 {
 		subject, err := marshalName(nil, template.Subject, limits)
 		if err != nil || !bytes.Equal(subject, template.RawSubject) {
@@ -169,9 +170,15 @@ func checkRoutedNames(template *x509.Certificate, limits DERLimits) error {
 		}
 		seenSAN = true
 		names, err := marshalGeneralNames(template.DNSNames, template.EmailAddresses, template.IPAddresses, template.URIs, limits)
+		if permanent != "" {
+			names, err = routedPermanentSAN(permanent, limits)
+		}
 		if err != nil || !bytes.Equal(names, ext.Value) {
 			return ErrDER
 		}
+	}
+	if permanent != "" && !seenSAN {
+		return ErrDER
 	}
 	return nil
 }
@@ -180,13 +187,23 @@ func checkRoutedNames(template *x509.Certificate, limits DERLimits) error {
 // effective X.509 fields. A raw extension must not overwrite the authorized
 // usages, issuer binding or distribution points. No unsigned envelope leaves
 // this function or enters a verifier or a persistent record.
-func checkRoutedFields(template, issuer *x509.Certificate, spki, tbs, algorithm []byte, limits DERLimits) error {
+func checkRoutedFields(template, issuer *x509.Certificate, spki, tbs, algorithm []byte, limits DERLimits, permanent string) error {
 	unsigned, err := boundedSequence(limits, tbs, algorithm, bitString(nil))
 	if err != nil {
 		return ErrDER
 	}
 	leaf, err := x509.ParseCertificate(unsigned)
-	if err != nil || leaf.IsCA || len(leaf.UnhandledCriticalExtensions) != 0 ||
+	if err != nil {
+		return ErrDER
+	}
+	for _, oid := range leaf.UnhandledCriticalExtensions {
+		// The exact permanentIdentifier SAN was checked above. Go does not
+		// project this otherName into its structured certificate fields.
+		if permanent == "" || !oid.Equal([]int{2, 5, 29, 17}) {
+			return ErrDER
+		}
+	}
+	if leaf.IsCA ||
 		!bytes.Equal(leaf.RawSubjectPublicKeyInfo, spki) || !bytes.Equal(leaf.RawIssuer, issuer.RawSubject) ||
 		!bytes.Equal(leaf.AuthorityKeyId, issuer.SubjectKeyId) || !bytes.Equal(leaf.SubjectKeyId, template.SubjectKeyId) ||
 		leaf.SerialNumber.Cmp(template.SerialNumber) != 0 || leaf.KeyUsage != template.KeyUsage ||
