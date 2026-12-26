@@ -5,6 +5,7 @@ package authority
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"sync"
@@ -293,6 +294,16 @@ func (r *IssuerRuntime) install(ctx context.Context, p RevisionPermit, c IssuerC
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, snap.deadline)
 		defer cancel()
+	}
+	// Persist the exact document before making its revision visible. Old
+	// orders need both this initial policy and the current one after restart.
+	// A failed activation may leave inert evidence, never an active grant.
+	raw, err := json.Marshal(c.Policies)
+	if err != nil {
+		return zero, registry.ErrInvalid
+	}
+	if err = o.store.StorePolicyDocument(c.Activation.Candidate, raw); err != nil {
+		return zero, err
 	}
 	if action == ReopenRevision {
 		err = c.Keys.CheckCurrent(ctx, o.guard, o.store, c.Activation)

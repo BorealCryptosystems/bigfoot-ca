@@ -4,7 +4,6 @@
 package authority
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"time"
 
@@ -63,7 +62,7 @@ func (p IssuerPolicies) Digest(at time.Time) (registry.Digest, error) {
 	if err != nil || len(raw) > registry.MaxRevisionBytes {
 		return zero, registry.ErrInvalid
 	}
-	return sha256.Sum256(append([]byte("issuer-policies/v1\x00"), raw...)), nil
+	return registry.PolicyDocumentDigest(raw)
 }
 
 // checkIssuerPolicies requires a separate usable publication policy for
