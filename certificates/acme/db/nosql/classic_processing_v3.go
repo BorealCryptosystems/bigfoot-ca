@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 )
@@ -57,6 +58,7 @@ func (db *DB) CheckClassicProcessingV3(ctx context.Context,
 		}
 		intent, _, err := db.readClassicLocalIntent(orderID)
 		if err != nil || intent.AccountID != accountID ||
+			!reflect.DeepEqual(intent.Assignment, order.Assignment) ||
 			intent.ProvisionerID != order.ProvisionerID {
 			return errors.New("local classic intent differs from order")
 		}

@@ -40,6 +40,11 @@ func classicLocalRecoveredView(intent classicLocalIntentRecord,
 	switch intent.CSRKind {
 	case "x509":
 		csr = acme.ClassicX509CSR{DER: bytes.Clone(intent.CSRDER)}
+	case "routed":
+		if intent.Assignment == nil {
+			return acme.ClassicLocalRecoveredResult{}, errors.New("routed recovery lacks issuer assignment")
+		}
+		csr = acme.RoutedSignatureCSR{DER: bytes.Clone(intent.CSRDER)}
 	case "mixed":
 		csr = acme.ClassicMixedCSR{DER: bytes.Clone(intent.CSRDER)}
 	case "composite":

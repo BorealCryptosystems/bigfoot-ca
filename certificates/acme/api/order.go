@@ -194,12 +194,16 @@ type FinalizeRequest struct {
 	CSR              string          `json:"csr"`
 	MTCLifecycle     json.RawMessage `json:"mtcLifecycle,omitempty"`
 	csr              *x509.CertificateRequest
-	compositeRequest casapi.X509Request
-	slhRequest       casapi.X509Request
+	signatureRequest casapi.X509Request
 }
 
 // Validate validates a finalize request body.
 func (f *FinalizeRequest) Validate() error {
+	if f == nil {
+		return acme.NewError(acme.ErrorMalformedType, "finalize request is absent")
+	}
+	f.csr = nil
+	f.signatureRequest = casapi.X509Request{}
 	var err error
 	// RFC 8555 isn't 100% conclusive about using raw base64-url encoding for the
 	// CSR specifically, instead of "normal" base64-url encoding (incl. padding).
@@ -211,13 +215,14 @@ func (f *FinalizeRequest) Validate() error {
 	if err != nil {
 		return acme.WrapError(acme.ErrorMalformedType, err, "error base64url decoding csr")
 	}
-	f.csr, err = x509.ParseCertificateRequest(csrBytes)
+	projection, err := x509.ParseCertificateRequest(csrBytes)
 	if err != nil {
 		return acme.WrapError(acme.ErrorMalformedType, err, "unable to parse csr")
 	}
-	if err = f.csr.CheckSignature(); err != nil {
+	if err = projection.CheckSignature(); err != nil {
 		return acme.WrapError(acme.ErrorMalformedType, err, "csr failed signature check")
 	}
+	f.csr = projection
 	return nil
 }
 
@@ -229,6 +234,11 @@ func (f *FinalizeRequest) ValidateComposite(profile composite.Profile) error {
 }
 
 func (f *FinalizeRequest) validateCompositePolicy(issuer composite.Profile, policy *provisioner.SignaturePolicy) error {
+	if f == nil {
+		return acme.NewError(acme.ErrorMalformedType, "finalize request is absent")
+	}
+	f.csr = nil
+	f.signatureRequest = casapi.X509Request{}
 	csrBytes, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(f.CSR, "="))
 	if err != nil {
 		return acme.WrapError(acme.ErrorMalformedType, err, "error base64url decoding csr")
@@ -254,7 +264,7 @@ func (f *FinalizeRequest) validateCompositePolicy(issuer composite.Profile, poli
 	}
 	projection.PublicKey = typedCSR.SubjectPublicKey()
 	f.csr = projection
-	f.compositeRequest = request
+	f.signatureRequest = request
 	return nil
 }
 
@@ -787,9 +797,11 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, err)
 			return
 		}
-		if err := o.CheckSingleIssuerFinalization(ca); err != nil {
-			render.Error(w, r, err)
-			return
+		if o.Assignment == nil || o.PoP != nil {
+			if err := o.CheckSingleIssuerFinalization(ca); err != nil {
+				render.Error(w, r, err)
+				return
+			}
 		}
 		if o.PoP != nil {
 			finalizePoP(w, r, db, o, prov, payload.value)
@@ -823,7 +835,9 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !mtcSelected && (compositeCapable || slhCapable) {
+	if o != nil && o.Assignment != nil && !mtcSelected {
+		err = fr.validateBoundRequest()
+	} else if !mtcSelected && (compositeCapable || slhCapable) {
 		configured, configErr := acmeProvisionerFromContext(ctx)
 		if configErr != nil {
 			render.Error(w, r, configErr)
@@ -856,9 +870,11 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := o.CheckSingleIssuerFinalization(ca); err != nil {
-		render.Error(w, r, err)
-		return
+	if o.Assignment == nil {
+		if err := o.CheckSingleIssuerFinalization(ca); err != nil {
+			render.Error(w, r, err)
+			return
+		}
 	}
 	if o.Profile != "" &&
 		(o.Profile != acme.MTCShortLivedProfile || !mtcSelected) {
@@ -898,10 +914,12 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			prov, binding, jti, expiry)
 	} else if mtcSelected {
 		err = o.FinalizeMTC(ctx, db, fr.csr, ca, mtcIssuer, prov)
+	} else if o.Assignment != nil {
+		err = o.FinalizeBound(ctx, db, fr.signatureRequest, ca, prov)
 	} else if compositeSelected {
-		err = o.FinalizeComposite(ctx, db, fr.csr, fr.compositeRequest, compositeAuthority, prov)
+		err = o.FinalizeComposite(ctx, db, fr.csr, fr.signatureRequest, compositeAuthority, prov)
 	} else if slhSelected {
-		err = o.FinalizeSLH(ctx, db, fr.csr, fr.slhRequest, slhAuthority, prov)
+		err = o.FinalizeSLH(ctx, db, fr.csr, fr.signatureRequest, slhAuthority, prov)
 	} else {
 		err = o.Finalize(ctx, db, fr.csr, ca, prov)
 	}

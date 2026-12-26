@@ -408,7 +408,7 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	mtcIssuer MTCOrderIssuer, lifecycle *mtcLifecycleIntent,
 	request casapi.X509Request, p Provisioner,
 ) error {
-	if err := o.CheckSingleIssuerFinalization(auth); err != nil {
+	if err := o.checkFinalizationAuthority(auth); err != nil {
 		return err
 	}
 	if csr == nil {
@@ -427,6 +427,9 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	case StatusInvalid:
 		return NewError(ErrorOrderNotReadyType, "order %s has been abandoned", o.ID)
 	case StatusValid:
+		if o.Assignment != nil {
+			return o.checkBoundCompletedCSR(ctx, db, csrHash)
+		}
 		if mtcIssuer != nil && !o.matchesMTCLifecycle(lifecycle) {
 			return NewError(ErrorOrderNotReadyType,
 				"MTC lifecycle order has another proof intent")
@@ -619,6 +622,9 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 		account.ProvisionerID != o.ProvisionerID {
 		return NewError(ErrorUnauthorizedType,
 			"ACME account is not active for this order")
+	}
+	if o.Assignment != nil {
+		return o.finalizeBoundLocal(ctx, db, csr, auth, p, signOptions, signOps)
 	}
 	if mtcIssuer != nil {
 		store, ok := db.(MTCOrderStore)

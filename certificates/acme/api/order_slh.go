@@ -24,12 +24,12 @@ var acmeSLHCSRLimits = composite.DERLimits{
 
 // ValidateSLH verifies the signed CSR under the ACME SLH DER bounds. The
 // projected CSR is only for ACME identifier and template checks; issuance
-// must use slhRequest, which retains the exact signed DER.
+// must use signatureRequest, which retains the exact signed DER.
 func (f *FinalizeRequest) ValidateSLH(issuerProfile string) error {
 	if !capability.IsSLH(issuerProfile) {
 		if f != nil {
 			f.csr = nil
-			f.slhRequest = casapi.X509Request{}
+			f.signatureRequest = casapi.X509Request{}
 		}
 		return acme.NewError(acme.ErrorBadCSRType, "invalid SLH issuer")
 	}
@@ -44,7 +44,7 @@ func (f *FinalizeRequest) validateNativeOrSLH(issuer string, configured *provisi
 		return false, acme.NewError(acme.ErrorMalformedType, "finalize request is absent")
 	}
 	f.csr = nil
-	f.slhRequest = casapi.X509Request{}
+	f.signatureRequest = casapi.X509Request{}
 	if configured == nil {
 		return false, acme.NewError(acme.ErrorUnauthorizedType, "missing ACME provisioner")
 	}
@@ -82,6 +82,6 @@ func (f *FinalizeRequest) validateNativeOrSLH(issuer string, configured *provisi
 		return false, acme.NewError(acme.ErrorBadCSRType, "signature subject profile is not authorized")
 	}
 	f.csr = projection
-	f.slhRequest = request
+	f.signatureRequest = request
 	return true, nil
 }

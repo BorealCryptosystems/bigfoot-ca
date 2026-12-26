@@ -13,7 +13,9 @@ import (
 // before either CA or ACME storage can expose it. The durable result is
 // recorded before the CA store; publication is a separate terminal CAS.
 func persistClassicSignedResult(ctx context.Context, order *Order,
-	auth classicSQLPreauthorizedAuthority,
+	auth interface {
+		StoreClassicSQLCertificate(context.Context, certdb.ClassicSQLCACertificate) error
+	},
 	recovered ClassicSQLRecoveredResult,
 	record func(context.Context) error,
 	publish func(context.Context) (*Order, error),

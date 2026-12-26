@@ -40,6 +40,14 @@ func (csr ClassicX509CSR) RawDER() []byte {
 	return csr.DER
 }
 
+// RoutedSignatureCSR retains a verified signed request for an issuer-bound
+// order. Its full subject key and exact issuer are checked independently.
+// Only a journal carrying the order's registry assignment may reserve it.
+type RoutedSignatureCSR struct{ DER []byte }
+
+func (RoutedSignatureCSR) classicSQLCSR()     {}
+func (csr RoutedSignatureCSR) RawDER() []byte { return bytes.Clone(csr.DER) }
+
 // ClassicMixedCSR requires exactly one composite role. The signed request
 // pins the subject and the intent separately pins the issuer DER.
 type ClassicMixedCSR struct{ DER []byte }

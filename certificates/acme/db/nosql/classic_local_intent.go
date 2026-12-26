@@ -81,6 +81,14 @@ func classicLocalIntentWire(input acme.ClassicLocalFinalizationIntent) (
 			return classicLocalIntentRecord{}, nil, errors.New("invalid signed X.509 CSR")
 		}
 		record.CSRKind = "x509"
+	case acme.RoutedSignatureCSR:
+		if record.Assignment == nil {
+			return classicLocalIntentRecord{}, nil, errors.New("routed CSR lacks issuer assignment")
+		}
+		if _, err := casapi.ParseSignatureRequest(csr.DER, composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}); err != nil {
+			return classicLocalIntentRecord{}, nil, errors.New("invalid routed signature request")
+		}
+		record.CSRKind = "routed"
 	case acme.ClassicMixedCSR:
 		if _, err := casapi.ParseSignatureRequest(csr.DER, composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}); err != nil {
 			return classicLocalIntentRecord{}, nil, errors.New("invalid mixed signature request")
@@ -139,6 +147,10 @@ func (db *DB) readClassicLocalIntent(orderID string) (
 	case "x509", "mixed":
 		if record.Profile != "" {
 			return classicLocalIntentRecord{}, nil, errors.New("invalid local CSR profile")
+		}
+	case "routed":
+		if record.Assignment == nil || record.Profile != "" {
+			return classicLocalIntentRecord{}, nil, errors.New("invalid routed CSR assignment")
 		}
 	case "composite":
 		if _, err := composite.ProfileFromName(record.Profile); err != nil {

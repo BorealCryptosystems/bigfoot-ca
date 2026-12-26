@@ -16,6 +16,11 @@ import (
 // Route by verified subject key and actual issuer. A recognized composite
 // request cannot fall through to classic finalization on a policy failure.
 func (f *FinalizeRequest) validateCompositeRoute(issuer string, active bool, p *provisioner.ACME) (bool, error) {
+	if f == nil {
+		return false, acme.NewError(acme.ErrorMalformedType, "finalize request is absent")
+	}
+	f.csr = nil
+	f.signatureRequest = casapi.X509Request{}
 	limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}
 	encoded := strings.TrimRight(f.CSR, "=")
 	if len(encoded) > base64.RawURLEncoding.EncodedLen(limits.MaxBytes) {
@@ -46,6 +51,6 @@ func (f *FinalizeRequest) validateCompositeRoute(issuer string, active bool, p *
 		return true, acme.NewError(acme.ErrorBadCSRType, "signature subject profile is not authorized")
 	}
 	f.csr = view
-	f.compositeRequest = req
+	f.signatureRequest = req
 	return true, nil
 }

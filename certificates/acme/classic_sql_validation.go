@@ -117,6 +117,22 @@ func ValidateClassicSQLRecoveredResult(result ClassicSQLRecoveredResult) error {
 				return errors.New("classic SQL recovery X.509 chain signature differs")
 			}
 		}
+	case RoutedSignatureCSR:
+		limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}
+		parsed, err := composite.ParseMixedCertificate(leaf.Raw, limits)
+		if err != nil {
+			return errors.New("routed recovery certificate is invalid")
+		}
+		request, err := classicSQLRequestedCSR(result)
+		if err != nil || len(request.RawSubjectPublicKeyInfo) == 0 ||
+			!bytes.Equal(request.RawSubjectPublicKeyInfo, parsed.RawSubjectPublicKeyInfo) {
+			return errors.New("routed recovery subject differs")
+		}
+		for i := 0; i+1 < len(result.ChainDER); i++ {
+			if err := composite.CheckMixedIssuer(result.ChainDER[i], result.ChainDER[i+1], limits); err != nil {
+				return errors.New("routed recovery issuer mismatch")
+			}
+		}
 	case ClassicMixedCSR:
 		limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}
 		if _, err := casapi.ParseMixedCertificate(leaf.Raw, limits); err != nil {

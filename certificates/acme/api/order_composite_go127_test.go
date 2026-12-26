@@ -47,7 +47,7 @@ func TestFinalizeCompositeRequest(t *testing.T) {
 				len(request.csr.DNSNames) != 1 || request.csr.DNSNames[0] != "localhost" {
 				t.Fatal("CSR metadata was not preserved")
 			}
-			if _, err := request.compositeRequest.Composite(); err != nil {
+			if _, err := request.signatureRequest.Composite(); err != nil {
 				t.Fatalf("signed DER was not retained: %v", err)
 			}
 			accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -74,7 +74,7 @@ func TestFinalizeCompositeRequest(t *testing.T) {
 			if err := mixed.validateCompositePolicy(other, allowed); err != nil {
 				t.Fatal(err)
 			}
-			if typed, err := mixed.compositeRequest.Composite(); err != nil || typed.Profile() != profile {
+			if typed, err := mixed.signatureRequest.Composite(); err != nil || typed.Profile() != profile {
 				t.Fatal("ACME issuer profile replaced the subject")
 			}
 			otherName, err := other.Name()

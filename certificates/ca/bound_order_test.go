@@ -134,7 +134,13 @@ func (o boundOrder) checkFinalizeRefused(t *testing.T) {
 	err = o.client.FinalizeOrderContext(ctx, current.FinalizeURL, csr)
 	var problem *acme.Error
 	require.ErrorAs(t, err, &problem)
-	require.Equal(t, "urn:ietf:params:acme:error:orderNotReady", problem.Type)
+	expected := "urn:ietf:params:acme:error:orderNotReady"
+	if current.Status == acme.StatusReady {
+		// The routed path is available, but this fixture grants no
+		// certificate policy. It must fail before creating an intent.
+		expected = "urn:ietf:params:acme:error:unauthorized"
+	}
+	require.Equal(t, expected, problem.Type)
 }
 
 // Exercise the listener with an actually ready order. A pending order

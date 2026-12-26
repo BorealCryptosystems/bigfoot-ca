@@ -33,12 +33,12 @@ func TestFinalizeSLHRequestProfiles(t *testing.T) {
 				len(request.csr.DNSNames) != 1 || request.csr.DNSNames[0] != "slh.example.invalid" {
 				t.Fatal("signed name was not projected for ACME authorization")
 			}
-			stored := request.slhRequest.RawDER()
+			stored := request.signatureRequest.RawDER()
 			if !bytes.Equal(stored, der) {
 				t.Fatal("signed CSR bytes were not retained")
 			}
 			stored[0] ^= 1
-			if _, err := request.slhRequest.SLH(); err != nil {
+			if _, err := request.signatureRequest.SLH(); err != nil {
 				t.Fatalf("caller mutated retained CSR: %v", err)
 			}
 		})
@@ -79,7 +79,7 @@ func TestFinalizeSLHRequestRefusals(t *testing.T) {
 	t.Run("malformed base64", func(t *testing.T) {
 		request := &FinalizeRequest{CSR: "!!!"}
 		assertSLHError(t, request.ValidateSLH(profile.String()), acme.ErrorMalformedType)
-		if request.csr != nil || len(request.slhRequest.RawDER()) != 0 {
+		if request.csr != nil || len(request.signatureRequest.RawDER()) != 0 {
 			t.Fatal("malformed CSR became usable")
 		}
 	})
@@ -90,7 +90,7 @@ func TestFinalizeSLHRequestRefusals(t *testing.T) {
 		}
 		request.CSR = "!!!"
 		assertSLHError(t, request.ValidateSLH(profile.String()), acme.ErrorMalformedType)
-		if request.csr != nil || len(request.slhRequest.RawDER()) != 0 {
+		if request.csr != nil || len(request.signatureRequest.RawDER()) != 0 {
 			t.Fatal("previous CSR remained usable after invalid retry")
 		}
 	})
@@ -116,7 +116,7 @@ func assertBadSLHCSR(t *testing.T, der []byte, profile string) {
 	t.Helper()
 	request := &FinalizeRequest{CSR: base64.RawURLEncoding.EncodeToString(der)}
 	assertSLHError(t, request.ValidateSLH(profile), acme.ErrorBadCSRType)
-	if request.csr != nil || len(request.slhRequest.RawDER()) != 0 {
+	if request.csr != nil || len(request.signatureRequest.RawDER()) != 0 {
 		t.Fatal("rejected CSR became usable")
 	}
 }

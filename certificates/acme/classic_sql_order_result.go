@@ -68,8 +68,8 @@ func classicSQLRequestedCSR(result ClassicSQLRecoveredResult) (
 	switch csr := result.CSR.(type) {
 	case ClassicX509CSR:
 		return x509.ParseCertificateRequest(csr.DER)
-	case ClassicMixedCSR:
-		request, err := casapi.ParseSignatureRequest(csr.DER, composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000})
+	case ClassicMixedCSR, RoutedSignatureCSR:
+		request, err := casapi.ParseSignatureRequest(csr.RawDER(), composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000})
 		if err != nil {
 			return nil, err
 		}

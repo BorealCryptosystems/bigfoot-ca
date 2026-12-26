@@ -29,6 +29,7 @@ import (
 )
 
 type preparedACMEFixture struct {
+	public   boundOrder
 	issuer   issuerListenerFixture
 	instance *CA
 	db       *acmedb.DB
@@ -100,6 +101,7 @@ func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission) 
 	prov, err := instance.auth.LoadProvisionerByID(id)
 	require.NoError(t, err)
 	return preparedACMEFixture{
+		public: public,
 		issuer: f, instance: instance, db: db, order: o, prov: prov.(*provisioner.ACME), csr: csr,
 		binding: authority.ACMEOrderBinding{
 			Assignment: *o.Assignment, OrderID: o.ID, AccountID: o.AccountID, ProvisionerID: id,
@@ -117,7 +119,7 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 	intent := acme.ClassicLocalFinalizationIntent{
 		Assignment: f.order.Assignment,
 		OrderID:    f.order.ID, AccountID: f.order.AccountID, ProvisionerID: f.order.ProvisionerID,
-		CSR: acme.ClassicX509CSR{DER: f.csr.Raw}, Serial: serial, IssuerFingerprint: p.IssuerFingerprint(),
+		CSR: acme.RoutedSignatureCSR{DER: f.csr.Raw}, Serial: serial, IssuerFingerprint: p.IssuerFingerprint(),
 	}
 	reserved, digest, err := f.db.ReserveClassicLocalFinalization(ctx, intent)
 	require.NoError(t, err)
@@ -296,7 +298,7 @@ func TestACMELocalIntentRequiresAssignment(t *testing.T) {
 	require.NoError(t, err)
 	intent := acme.ClassicLocalFinalizationIntent{
 		OrderID: f.order.ID, AccountID: f.order.AccountID, ProvisionerID: f.order.ProvisionerID,
-		CSR: acme.ClassicX509CSR{DER: f.csr.Raw}, Serial: serial, IssuerFingerprint: prepared.IssuerFingerprint(),
+		CSR: acme.RoutedSignatureCSR{DER: f.csr.Raw}, Serial: serial, IssuerFingerprint: prepared.IssuerFingerprint(),
 	}
 	_, _, err = f.db.ReserveClassicLocalFinalization(t.Context(), intent)
 	require.Error(t, err)
@@ -313,4 +315,43 @@ func TestACMELocalIntentRequiresAssignment(t *testing.T) {
 	require.NoError(t, err)
 	intent.Assignment = &assignment
 	require.Error(t, f.db.BeginClassicLocalSigning(t.Context(), intent, digest))
+}
+
+func TestBoundACMEHTTPFinalize(t *testing.T) {
+	f := newPreparedACMEFixture(t, decision.Allow, decision.Allow)
+	ctx := t.Context()
+	ready, err := f.public.client.GetOrderContext(ctx, f.public.location)
+	require.NoError(t, err)
+	require.Equal(t, acme.StatusReady, ready.Status)
+	require.NoError(t, f.public.client.FinalizeOrderContext(ctx, ready.FinalizeURL, f.csr))
+	completed, err := f.public.client.GetOrderContext(ctx, f.public.location)
+	require.NoError(t, err)
+	require.Equal(t, acme.StatusValid, completed.Status)
+	leaf, chain, err := f.public.client.GetCertificateContext(ctx, completed.CertificateURL)
+	require.NoError(t, err)
+	require.NotEmpty(t, chain)
+	require.NoError(t, leaf.CheckSignatureFrom(chain[0]))
+	require.NoError(t, leaf.VerifyHostname("order.example.test"))
+	require.Equal(t, f.csr.RawSubjectPublicKeyInfo, leaf.RawSubjectPublicKeyInfo)
+	stored, err := f.db.GetClassicLocalSignedResult(ctx, f.order.ID)
+	require.NoError(t, err)
+	require.Equal(t, f.order.Assignment, stored.Assignment)
+	require.Equal(t, leaf.Raw, stored.ChainDER[0])
+	require.NoError(t, f.public.client.FinalizeOrderContext(ctx, completed.FinalizeURL, f.csr))
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		DNSNames: f.csr.DNSNames,
+	}, key)
+	require.NoError(t, err)
+	other, err := x509.ParseCertificateRequest(der)
+	require.NoError(t, err)
+	err = f.public.client.FinalizeOrderContext(ctx, completed.FinalizeURL, other)
+	var problem *acme.Error
+	require.ErrorAs(t, err, &problem)
+	require.Equal(t, "urn:ietf:params:acme:error:badCSR", problem.Type)
+	ids, _, err := f.issuer.store.Entries(registry.ByAccount(sha256.Sum256([]byte(f.order.AccountID))), 0, 10)
+	require.NoError(t, err)
+	require.Len(t, ids, 1)
 }
