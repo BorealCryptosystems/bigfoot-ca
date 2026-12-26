@@ -101,6 +101,9 @@ func (db *DB) recoverSignedPoPSlot(ctx context.Context, now time.Time,
 		!now.Before(order.ExpiresAt) {
 		return errors.New("ACME PoP signed order requires incident repair")
 	}
+	if order.Assignment != nil {
+		return nil
+	}
 	account, err := db.getPoPDBAccount(ctx, order.AccountID)
 	if err != nil || account.Status != acme.StatusValid ||
 		!accountMatchesPoPProvisioner(account, order.ProvisionerID,
@@ -175,7 +178,7 @@ func (db *DB) readPoPSignedChain(orderID string, trace *popTrace,
 	}
 	leaf := chain[0]
 	key, err := mlkem.ParseSPKI(leaf.RawSubjectPublicKeyInfo)
-	if err != nil || !trace.Request.matches(order) || key.Profile() != order.PoP.Profile ||
+	if err != nil || !trace.matchesOrder(order) || key.Profile() != order.PoP.Profile ||
 		!bytes.Equal(leaf.RawSubjectPublicKeyInfo, order.PoP.SubjectSPKI) ||
 		leaf.SerialNumber == nil || leaf.SerialNumber.String() != trace.Serial ||
 		trace.Decision.IssuerFingerprint != sha256.Sum256(chain[1].Raw) ||

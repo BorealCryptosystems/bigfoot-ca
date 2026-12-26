@@ -1,0 +1,59 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package nosql
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"testing"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPoPDecisionOrderBinding(t *testing.T) {
+	assignment := orderAssignment()
+	order := &dbOrder{ID: "order", AccountID: "account", ProvisionerID: "provisioner", Assignment: &assignment, InitialPolicyJSON: orderPolicyFixture(t)}
+	binding := authority.ACMEOrderBinding{Assignment: assignment, OrderID: order.ID, AccountID: order.AccountID,
+		ProvisionerID: order.ProvisionerID, InitialPolicyDigest: sha256.Sum256(order.InitialPolicyJSON)}
+	digest, err := binding.RequestDigest([32]byte{})
+	require.NoError(t, err)
+	d := testPoPDecision()
+	require.False(t, poPDecisionMatchesOrder(d, order))
+	d.OrderBinding = hex.EncodeToString(digest[:])
+	d.AttributionHash = strings.Repeat("a", 64)
+	require.True(t, d.Valid())
+	require.True(t, poPDecisionMatchesOrder(d, order))
+	for _, what := range []string{"account", "provisioner", "order", "policy", "path", "unbound"} {
+		t.Run(what, func(t *testing.T) {
+			other := *order
+			switch what {
+			case "account":
+				other.AccountID += "x"
+			case "provisioner":
+				other.ProvisionerID += "x"
+			case "order":
+				other.ID += "x"
+			case "policy":
+				other.InitialPolicyJSON = append([]byte(" "), other.InitialPolicyJSON...)
+			case "path":
+				a := assignment
+				a.Path.Chain[0] ^= 1
+				other.Assignment = &a
+			case "unbound":
+				other.Assignment = nil
+			}
+			require.False(t, poPDecisionMatchesOrder(d, &other))
+		})
+	}
+	for _, bad := range []string{"", strings.Repeat("A", 64), strings.Repeat("a", 65), strings.Repeat("a", 1<<20)} {
+		changed := d
+		changed.OrderBinding = bad
+		require.False(t, changed.Valid())
+		changed = d
+		changed.AttributionHash = bad
+		require.False(t, changed.Valid())
+	}
+}

@@ -5,12 +5,16 @@ package apiv1
 
 import (
 	"context"
+	"encoding/hex"
 	"math/big"
+	"strings"
 )
 
 // KEMIssuanceDecision identifies the immutable authorized effect before the
 // durable ACME reservation. It contains only public values and hashes.
 type KEMIssuanceDecision struct {
+	AttributionHash   string   `json:"attributionHash,omitempty"`
+	OrderBinding      string   `json:"orderBinding,omitempty"`
 	AdminAuthorityID  string   `json:"adminAuthorityID,omitempty"`
 	AdminRevision     string   `json:"adminRevision,omitempty"`
 	Serial            string   `json:"serial"`
@@ -22,6 +26,21 @@ type kemDecisionKey struct{}
 
 // Valid checks for a positive canonical RFC 5280 serial and complete binding.
 func (d KEMIssuanceDecision) Valid() bool {
+	if (d.OrderBinding == "") != (d.AttributionHash == "") {
+		return false
+	}
+	for _, field := range []string{d.OrderBinding, d.AttributionHash} {
+		if field == "" {
+			continue
+		}
+		if len(field) != 64 {
+			return false
+		}
+		raw, err := hex.DecodeString(field)
+		if err != nil || len(raw) != 32 || strings.ToLower(field) != field {
+			return false
+		}
+	}
 	if (d.AdminAuthorityID == "") != (d.AdminRevision == "") || len(d.AdminAuthorityID) > 128 || len(d.AdminRevision) > 128 {
 		return false
 	}

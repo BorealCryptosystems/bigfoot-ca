@@ -35,6 +35,9 @@ func startPoPServices(ctx context.Context, database *acmeNoSQL.DB,
 		recoverSigned = func(ctx context.Context, now time.Time,
 			start, count int,
 		) error {
+			if err := database.RecoverBoundPoPBatch(ctx, start, count, recoveryAuthority); err != nil {
+				return err
+			}
 			return database.RecoverSignedPoPBatch(ctx, now, start, count,
 				recoveryAuthority.ConfirmKEMPoPStored)
 		}

@@ -57,7 +57,7 @@ func (db *DB) abortPoPOrderOnce(ctx context.Context, accountID,
 			"PoP order is not processing issuance")
 	}
 	trace, err := db.readPoPTrace(orderID)
-	if err != nil || trace.Phase != popTraceReserved ||
+	if err != nil || !trace.matchesOrder(order) || trace.Phase != popTraceReserved ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token {

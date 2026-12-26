@@ -94,7 +94,7 @@ func (db *DB) invalidateOfflineReserved(ctx context.Context,
 		return errors.New("offline reserved order changed")
 	}
 	trace, err := db.readPoPTrace(order.ID)
-	if err != nil || trace.Phase != popTraceReserved ||
+	if err != nil || !trace.matchesOrder(order) || trace.Phase != popTraceReserved ||
 		trace.Serial != "" || trace.DERHash != [sha256.Size]byte{} {
 		return errors.New("offline reserved trace changed")
 	}

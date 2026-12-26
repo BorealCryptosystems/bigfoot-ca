@@ -6,8 +6,10 @@ package nosql
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 
 	adminstore "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
@@ -95,4 +97,24 @@ func (db *DB) fencePoPRevision(tx *database.Tx, trace *popTrace) error {
 	}
 	tx.Cmp(table, key, raw)
 	return nil
+}
+
+func poPDecisionMatchesOrder(d casapi.KEMIssuanceDecision, order *dbOrder) bool {
+	if order == nil || !d.Valid() {
+		return false
+	}
+	if order.Assignment == nil {
+		return d.OrderBinding == ""
+	}
+	if !order.Assignment.Valid() || len(order.InitialPolicyJSON) == 0 {
+		return false
+	}
+	binding := authority.ACMEOrderBinding{Assignment: *order.Assignment, OrderID: order.ID,
+		AccountID: order.AccountID, ProvisionerID: order.ProvisionerID, InitialPolicyDigest: sha256.Sum256(order.InitialPolicyJSON)}
+	digest, err := binding.RequestDigest([32]byte{})
+	return err == nil && d.OrderBinding == hex.EncodeToString(digest[:])
+}
+
+func (trace *popTrace) matchesOrder(order *dbOrder) bool {
+	return trace != nil && trace.Request.matches(order) && poPDecisionMatchesOrder(trace.Decision, order)
 }

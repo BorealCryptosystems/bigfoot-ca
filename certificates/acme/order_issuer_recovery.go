@@ -22,6 +22,9 @@ type boundLocalRecoveryStore interface {
 // account/provisioner routing. It can publish the original result but never
 // sign or reserve a new operation. Unknown effects retain processing status.
 func (o *Order) ReconcileBoundFinalization(ctx context.Context, database DB, auth CertificateAuthority, p Provisioner) error {
+	if o != nil && o.PoP != nil && o.Assignment != nil {
+		return o.reconcileBoundPoP(ctx, database, auth, p)
+	}
 	return o.reconcileBoundFinalization(ctx, database, auth, p, nil)
 }
 

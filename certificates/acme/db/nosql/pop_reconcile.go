@@ -223,7 +223,7 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 		if nosql.IsErrNotFound(traceErr) {
 			return acme.NewErrorISE("ACME PoP processing order has no issuance trace")
 		}
-		if traceErr != nil || !trace.Request.matches(order) || trace.AccountID != order.AccountID ||
+		if traceErr != nil || !trace.matchesOrder(order) || trace.AccountID != order.AccountID ||
 			trace.ProvisionerID != order.ProvisionerID || trace.Slot != slot {
 			return acme.NewErrorISE("ACME PoP processing trace is corrupt")
 		}

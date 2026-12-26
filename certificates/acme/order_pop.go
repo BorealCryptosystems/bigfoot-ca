@@ -8,7 +8,11 @@ import (
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"net"
+	"net/http"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/webhook"
@@ -25,7 +29,7 @@ func popOrderNotReady() *Error {
 func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	auth KEMCertificateAuthority, p Provisioner,
 ) error {
-	if err := o.CheckSingleIssuerFinalization(auth); err != nil {
+	if err := o.checkPoPIssuer(auth); err != nil {
 		return err
 	}
 	if o == nil || o.PoP == nil || !o.PoP.Valid() ||
@@ -39,6 +43,11 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	}
 	if err := o.UpdateStatus(ctx, db); err != nil {
 		return err
+	}
+	if o.Assignment != nil && o.Status == StatusProcessing {
+		if err := o.reconcileBoundPoP(ctx, db, auth, p); err != nil {
+			return err
+		}
 	}
 	if o.Status == StatusValid {
 		return nil
@@ -136,6 +145,7 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 	}
 	defer store.EndPoPFinalizer(o.ID, finalizerToken)
 	reservedOrder := false
+	reservationAttempted := false
 	claimConfirmed := false
 	stageAttempted := false
 	abortReserved := func(original error) error {
@@ -150,6 +160,7 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 		return original
 	}
 	reserve := func(ctx context.Context) error {
+		reservationAttempted = true
 		reserved, err := store.ReservePoPOrder(ctx, o.AccountID,
 			o.ProvisionerID, o.ID, finalizerToken)
 		if err != nil {
@@ -176,9 +187,14 @@ func (o *Order) FinalizePoP(ctx context.Context, db DB,
 		return store.StageSignedPoPOrder(ctx, o.AccountID,
 			o.ProvisionerID, o.ID, finalizerToken, chain)
 	}
-	chain, err := auth.SignKEMWithContext(ctx, subject, certificate,
+	chain, err := o.signPoP(ctx, db, auth, p, subject, certificate,
 		options, reserve, beforeStore, signOptions...)
 	if err != nil {
+		var refused *errs.Error
+		denied := errors.Is(err, registry.ErrConflict) || errors.As(err, &refused) && refused.StatusCode() == http.StatusForbidden
+		if o.Assignment != nil && !reservationAttempted && denied {
+			return WrapError(ErrorUnauthorizedType, err, "issuer policy refused PoP finalization")
+		}
 		if webhookErr, ok := err.(*webhook.Error); ok {
 			return NewDetailedError(ErrorUnauthorizedType,
 				"%s", webhookErr.Error())

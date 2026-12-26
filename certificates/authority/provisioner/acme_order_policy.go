@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/policy"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
 // MaxACMEOrderPolicyBytes confines public constraints within the bounded
@@ -91,9 +93,8 @@ func ParseACMEOrderPolicy(raw []byte) (*ACMEOrderPolicy, error) {
 // CheckSignedCertificate applies initial rules to the actual rendered leaf.
 // It neither renders an old template nor invokes a remote service.
 func (p *ACMEOrderPolicy) CheckSignedCertificate(issuer string, cert *x509.Certificate, opts SignOptions) error {
-	if p == nil || p.Version != 1 || cert == nil || cert.IsCA ||
-		p.MinDuration <= 0 || p.MaxDuration < p.MinDuration || opts.Backdate < 0 || p.MaxDuration > math.MaxInt64-opts.Backdate {
-		return errors.New("initial ACME certificate policy is unavailable")
+	if err := p.checkCertificateConstraints(cert, opts); err != nil {
+		return err
 	}
 	prov := &ACME{SignaturePolicy: p.Signature}
 	subject, err := SignatureSubjectName(cert.PublicKey)
@@ -101,10 +102,33 @@ func (p *ACMEOrderPolicy) CheckSignedCertificate(issuer string, cert *x509.Certi
 		!AllowsSignatureSubject(prov, issuer, subject) {
 		return errors.New("initial ACME subject policy refused certificate")
 	}
-	if err = p.Signature.CheckTemplate(cert); err != nil {
+	return nil
+}
+
+// CheckKEMCertificate applies the original PoP method, subject and issuer
+// constraints, together with the same names, duration and usage ceilings.
+func (p *ACMEOrderPolicy) CheckKEMCertificate(issuer string, cert *x509.Certificate, opts SignOptions) error {
+	if err := p.checkCertificateConstraints(cert, opts); err != nil {
 		return err
 	}
-	if err = newValidityValidator(p.MinDuration, p.MaxDuration).Valid(cert, opts); err != nil {
+	key, ok := cert.PublicKey.(*mlkem.PublicKey)
+	prov := &ACME{SignaturePolicy: p.Signature, KEMEnrollment: p.Enrollment, KEMPolicy: p.KEM}
+	if !ok || key == nil || cert.KeyUsage != x509.KeyUsageKeyEncipherment ||
+		!p.Signature.AllowsOperation(IssueX509) || !prov.AllowsPoPProfile(string(key.Profile())) ||
+		prov.ValidateKEMPolicy(capability.IsComposite(issuer)) != nil {
+		return errors.New("initial ACME KEM policy refused certificate")
+	}
+	return nil
+}
+func (p *ACMEOrderPolicy) checkCertificateConstraints(cert *x509.Certificate, opts SignOptions) error {
+	if p == nil || p.Version != 1 || cert == nil || cert.IsCA ||
+		p.MinDuration <= 0 || p.MaxDuration < p.MinDuration || opts.Backdate < 0 || p.MaxDuration > math.MaxInt64-opts.Backdate {
+		return errors.New("initial ACME certificate policy is unavailable")
+	}
+	if err := p.Signature.CheckTemplate(cert); err != nil {
+		return err
+	}
+	if err := newValidityValidator(p.MinDuration, p.MaxDuration).Valid(cert, opts); err != nil {
 		return err
 	}
 	engine, err := policy.NewX509PolicyEngine(p.Names)

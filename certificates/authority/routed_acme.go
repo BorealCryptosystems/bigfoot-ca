@@ -280,8 +280,16 @@ func (p *PreparedACMEIssuer) Sign(ctx context.Context, der []byte, opts provisio
 func (p *PreparedACMEIssuer) authorization(csr *x509.CertificateRequest, leaf *x509.Certificate) (registry.Authorization, error) {
 	var empty registry.Authorization
 	_, alg, err := decision.ParseSigningKey(csr.RawSubjectPublicKeyInfo)
+	if err != nil {
+		return empty, err
+	}
+	return p.subjectAuthorization(sha256.Sum256(csr.Raw), decision.OrderAndCSR, alg, leaf)
+}
+
+func (p *PreparedACMEIssuer) subjectAuthorization(csrHash [32]byte, possession decision.Proof, alg decision.Algorithm, leaf *x509.Certificate) (registry.Authorization, error) {
+	var empty registry.Authorization
 	mask, ok := decision.ExtendedUsages(leaf.ExtKeyUsage)
-	if err != nil || !ok || len(leaf.UnknownExtKeyUsage) != 0 {
+	if !ok || len(leaf.UnknownExtKeyUsage) != 0 {
 		return empty, registry.ErrInvalid
 	}
 	r := &p.route
@@ -299,12 +307,14 @@ func (p *PreparedACMEIssuer) authorization(csr *x509.CertificateRequest, leaf *x
 	if err != nil {
 		return empty, err
 	}
-	csrHash := sha256.Sum256(csr.Raw)
 	requestHash, err := b.RequestDigest(csrHash)
 	if err != nil {
 		return empty, err
 	}
 	proof, err := nativeDigest("acme-proof", b.OrderID, b.AccountID, csrHash)
+	if possession == decision.OrderAndKEM {
+		proof, err = nativeDigest("acme-kem-proof", b.OrderID, b.AccountID, sha256.Sum256(leaf.RawSubjectPublicKeyInfo))
+	}
 	if err != nil {
 		return empty, err
 	}
@@ -325,7 +335,7 @@ func (p *PreparedACMEIssuer) authorization(csr *x509.CertificateRequest, leaf *x
 			Profile: profile, Proof: proof, Publication: publication, Revision: r.snap.revision.Number, Path: r.spec.Path,
 		},
 		Facts: decision.Request{
-			Scope: scope, Proof: decision.OrderAndCSR, Account: b.AccountID, Authorized: true,
+			Scope: scope, Proof: possession, Account: b.AccountID, Authorized: true,
 			State: r.spec.State, SigningReady: true, LeafReady: true,
 			SignerKey: decision.Clear, Key: decision.Clear, Now: time.Now().UTC(),
 		},

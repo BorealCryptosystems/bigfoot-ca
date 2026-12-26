@@ -63,7 +63,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return fmt.Errorf("read PoP signing trace: %w", err)
 	}
 	trace, err := decodePoPTrace(orderID, traceRaw)
-	if err != nil || !trace.checkDecision(ctx) || !trace.Request.matches(order) || trace.AccountID != accountID ||
+	if err != nil || !trace.checkDecision(ctx) || !trace.matchesOrder(order) || trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token || trace.Phase != popTraceReserved {
 		return acme.NewError(acme.ErrorOrderNotReadyType,

@@ -72,7 +72,7 @@ func (db *DB) terminatePoPAuthorization(ctx context.Context, az *acme.Authorizat
 	switch order.Status {
 	case acme.StatusProcessing:
 		trace, err := db.readPoPTrace(order.ID)
-		if err != nil {
+		if err != nil || !trace.matchesOrder(order) {
 			return acme.NewErrorISE("PoP authorization lacks an issuance trace")
 		}
 		if trace.Engaged {

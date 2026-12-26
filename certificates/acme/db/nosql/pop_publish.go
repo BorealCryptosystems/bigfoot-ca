@@ -107,7 +107,7 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		return nil, acme.NewErrorISE("PoP certificate subject key changed")
 	}
 	trace, err := db.readPoPTrace(orderID)
-	if err != nil || !trace.Request.matches(order) || trace.Phase != popTraceStored ||
+	if err != nil || !trace.matchesOrder(order) || trace.Phase != popTraceStored ||
 		!trace.Engaged || trace.StoredAt.IsZero() ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||

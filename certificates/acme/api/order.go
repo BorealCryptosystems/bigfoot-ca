@@ -813,7 +813,7 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			render.Error(w, r, err)
 			return
 		}
-		if o.Assignment == nil || o.PoP != nil {
+		if o.Assignment == nil {
 			if err := o.CheckSingleIssuerFinalization(ca); err != nil {
 				render.Error(w, r, err)
 				return

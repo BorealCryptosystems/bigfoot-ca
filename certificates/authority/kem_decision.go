@@ -47,13 +47,8 @@ func (a *Authority) bindKEMDecision(p *provisioner.ACME, leaf *x509.Certificate,
 	if leaf.SerialNumber.Sign() <= 0 || leaf.SerialNumber.BitLen() > 159 || serialpolicy.ReservedClassicSQL(leaf.SerialNumber) {
 		return d, errors.New("invalid KEM issuance serial")
 	}
-	if p.KEMRevision != "" {
-		store, ok := a.adminDB.(interface{ AuthorityID() string })
-		if !ok || store.AuthorityID() == "" {
-			return d, errors.New("missing KEM administrative scope")
-		}
-		d.AdminAuthorityID = store.AuthorityID()
-		d.AdminRevision = p.KEMRevision
+	if err := a.pinKEMAdministration(p, &d); err != nil {
+		return d, err
 	}
 	d.Serial = leaf.SerialNumber.String()
 	d.IssuerFingerprint = sha256.Sum256(chain[0])
@@ -90,4 +85,18 @@ func (a *Authority) bindKEMDecision(p *provisioner.ACME, leaf *x509.Certificate,
 	}
 	d.DecisionHash = sha256.Sum256(raw)
 	return d, nil
+}
+
+// pinKEMAdministration retains the exact administrative revision without
+// copying a provisioner record, which may contain credentials.
+func (a *Authority) pinKEMAdministration(p *provisioner.ACME, d *apiv1.KEMIssuanceDecision) error {
+	if p.KEMRevision != "" {
+		store, ok := a.adminDB.(interface{ AuthorityID() string })
+		if !ok || store.AuthorityID() == "" {
+			return errors.New("missing KEM administrative scope")
+		}
+		d.AdminAuthorityID = store.AuthorityID()
+		d.AdminRevision = p.KEMRevision
+	}
+	return nil
 }

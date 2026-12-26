@@ -26,15 +26,15 @@ func (db *DB) StageSignedPoPOrder(ctx context.Context, accountID,
 ) error {
 	return retryPoPSQLConflictError(ctx, db, func() error {
 		return db.stageSignedPoPOrderOnce(ctx, accountID,
-			provisionerID, orderID, token, chain)
+			provisionerID, orderID, token, chain, false)
 	})
 }
 
 func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
-	provisionerID, orderID, token string, chain []*x509.Certificate,
+	provisionerID, orderID, token string, chain []*x509.Certificate, recovery bool,
 ) error {
 	if db == nil || ctx == nil || ctx.Err() != nil || accountID == "" ||
-		provisionerID == "" || orderID == "" || token == "" ||
+		provisionerID == "" || orderID == "" || (!recovery && token == "") ||
 		len(chain) < 2 || len(chain) > 32 {
 		return acme.NewError(acme.ErrorMalformedType,
 			"invalid signed PoP chain")
@@ -76,7 +76,7 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 		}
 		defer db.clearPoPSQLGeneration()
 	}
-	if !db.poPFinalizerOwns(orderID, token) {
+	if recovery && db.popFinalizers[orderID] != "" || !recovery && !db.poPFinalizerOwns(orderID, token) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP finalizer is no longer authorized")
 	}
@@ -104,12 +104,12 @@ func (db *DB) stageSignedPoPOrderOnce(ctx context.Context, accountID,
 			!(trace.Phase == popTraceIncident && trace.Serial == "" &&
 				trace.Engaged)) ||
 		(order.Status == acme.StatusInvalid && trace.Phase != popTraceIncident) ||
-		!trace.Request.matches(order) ||
+		!trace.matchesOrder(order) ||
 		trace.Decision.Serial != chain[0].SerialNumber.String() ||
 		trace.Decision.IssuerFingerprint != sha256.Sum256(chain[1].Raw) ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
-		trace.FinalizerID != token {
+		!recovery && trace.FinalizerID != token {
 		return acme.NewErrorISE("PoP reservation trace is inconsistent")
 	}
 	if trace.Phase == popTraceEngaged && !quarantined {

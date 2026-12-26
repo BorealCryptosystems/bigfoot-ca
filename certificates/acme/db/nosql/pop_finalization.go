@@ -157,7 +157,7 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 		return nil, err
 	}
 	decision, ok := casapi.KEMIssuanceDecisionFromContext(ctx)
-	if !ok {
+	if !ok || !poPDecisionMatchesOrder(decision, order) {
 		return nil, acme.NewErrorISE("PoP issuance decision is unavailable")
 	}
 	trace := popTrace{

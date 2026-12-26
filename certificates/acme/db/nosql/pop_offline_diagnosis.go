@@ -167,7 +167,7 @@ func (db *DB) diagnoseOfflinePoPLocked(ctx context.Context,
 		}
 	}
 	if traceErr == nil {
-		if !trace.Request.matches(order) || trace.AccountID != order.AccountID ||
+		if !trace.matchesOrder(order) || trace.AccountID != order.AccountID ||
 			trace.ProvisionerID != order.ProvisionerID ||
 			!archived && trace.Slot >= db.popCapacity {
 			return nil, errors.New("offline PoP trace ownership is inconsistent")
