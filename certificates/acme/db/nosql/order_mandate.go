@@ -26,8 +26,7 @@ func (db *DB) CheckOrderMandate(ctx context.Context, o *acme.Order) error {
 	if err != nil {
 		return err
 	}
-	if stored.Status != acme.StatusReady && stored.Status != acme.StatusProcessing ||
-		stored.Status != o.Status || stored.AccountID != o.AccountID || stored.ProvisionerID != o.ProvisionerID ||
+	if stored.AccountID != o.AccountID || stored.ProvisionerID != o.ProvisionerID ||
 		stored.Profile != o.Profile || stored.Replaces != o.Replaces ||
 		stored.ReplacementOverlap != o.ReplacementOverlap || !stored.ExpiresAt.Equal(o.ExpiresAt) ||
 		!stored.NotBefore.Equal(o.NotBefore) || !stored.NotAfter.Equal(o.NotAfter) ||
@@ -36,12 +35,15 @@ func (db *DB) CheckOrderMandate(ctx context.Context, o *acme.Order) error {
 		!reflect.DeepEqual(stored.Assignment, o.Assignment) || !reflect.DeepEqual(stored.PoP, o.PoP) {
 		return errors.New("ACME mandate differs from order")
 	}
+	if (stored.Status != acme.StatusReady && stored.Status != acme.StatusProcessing) || stored.Status != o.Status {
+		return acme.NewError(acme.ErrorOrderNotReadyType, "ACME order changed before mandate verification")
+	}
 	now, err := db.orderNow(ctx)
 	if err != nil {
 		return err
 	}
 	if !now.Before(stored.ExpiresAt) {
-		return errors.New("ACME order expired")
+		return acme.NewError(acme.ErrorOrderNotReadyType, "ACME order expired")
 	}
 	tx := new(database.Tx)
 	tx.Cmp(orderV3MetaTable, orderV3CompleteKey, orderV3CompleteValue)
@@ -60,5 +62,11 @@ func (db *DB) CheckOrderMandate(ctx context.Context, o *acme.Order) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return db.db.Update(tx)
+	err = db.db.Update(tx)
+	// This transaction is read-only and the comparison failure commits no
+	// effect. Keep storage failures distinct from an outdated authorization.
+	if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) || errors.Is(err, database.ErrTimeConditionFailed) {
+		return acme.WrapError(acme.ErrorOrderNotReadyType, err, "ACME mandate changed before engagement")
+	}
+	return err
 }

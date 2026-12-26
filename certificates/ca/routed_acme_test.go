@@ -11,6 +11,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	apilog "github.com/BorealCryptosystems/bigfoot-ca/certificates/api/log"
+	"net/http"
 	"path"
 	"testing"
 	"time"
@@ -76,7 +78,13 @@ func newPreparedACMEFixture(t *testing.T, initial, current decision.Permission, 
 
 func newPreparedACMEPolicyFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), subjects ...decision.Algorithm) preparedACMEFixture {
 	t.Helper()
+	return newPreparedACMEBackendFixture(t, initial, current, configure, "bbolt", subjects...)
+}
+
+func newPreparedACMEBackendFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), engine string, subjects ...decision.Algorithm) preparedACMEFixture {
+	t.Helper()
 	cfg := budgetAuthorityConfig(t)
+	cfg.DB.Type = engine
 	cfg.InsecureAddress = budgetListener(t).Addr().String()
 	listener := budgetListener(t)
 	id := enableBoundOrders(t, cfg, listener)
@@ -98,6 +106,15 @@ func newPreparedACMEPolicyFixture(t *testing.T, initial, current decision.Permis
 	f.acmeRights(t, initial, subjects...)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
+	handler := instance.acmeSrv.Handler
+	instance.acmeSrv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := apilog.WithErrorLogger(r.Context(), func(_ http.ResponseWriter, _ *http.Request, err error) {
+			if coded, ok := err.(interface{ StatusCode() int }); ok && coded.StatusCode() >= 500 {
+				t.Logf("ACME fixture internal error: %v", err)
+			}
+		})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
 	serveBudgetListener(t, instance, instance.acmeSrv, listener)
 	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
 	public := newBoundOrder(t, instance)

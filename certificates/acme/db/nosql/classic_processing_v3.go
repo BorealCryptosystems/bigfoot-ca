@@ -7,13 +7,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 )
 
 // CheckClassicProcessingV3 is a read-only proof that a processing classic
-// order has a matching durable intent. It never grants signing permission.
+// order has a matching durable intent. The writer may already have published
+// it since the caller read processing. Accept that terminal state only with
+// the same intent; this check never grants signing permission or publishes it.
 func (db *DB) CheckClassicProcessingV3(ctx context.Context,
 	orderID, accountID string,
 ) error {
@@ -30,10 +33,13 @@ func (db *DB) CheckClassicProcessingV3(ctx context.Context,
 		return acme.ErrNotFound
 	}
 	order, err := db.loadOrderV3(ctx, orderID)
-	if err != nil || order == nil ||
+	if err != nil {
+		return fmt.Errorf("classic processing order lookup failed: %w", err)
+	}
+	if order == nil ||
 		order.AccountID != accountID ||
-		order.Status != acme.StatusProcessing ||
-		order.CertificateID != "" || order.MTC != nil || order.PoP != nil {
+		(order.Status != acme.StatusProcessing && order.Status != acme.StatusValid) ||
+		order.MTC != nil || order.PoP != nil {
 		return errors.New("classic processing order differs")
 	}
 	getter, ok := db.db.(boundedPointGetter)

@@ -17,6 +17,10 @@ var (
 	// ErrCompareFailed means a transaction precondition was not satisfied and
 	// none of its writes were committed.
 	ErrCompareFailed = errors.New("transaction comparison failed")
+	// ErrTransactionConflict means a concurrent update invalidated the read
+	// snapshot before commit. No writes from this transaction were committed.
+	// It is not a retry grant for an effectful operation outside the store.
+	ErrTransactionConflict = errors.New("transaction snapshot conflicted")
 	// ErrTimeConditionFailed means the SQL server clock did not satisfy a
 	// transaction's strict time precondition. No writes were committed.
 	ErrTimeConditionFailed = errors.New("transaction time condition failed")

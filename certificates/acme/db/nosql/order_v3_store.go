@@ -177,7 +177,7 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 	proofRaw, err := getter.GetBounded(orderV3ProofReservationTable,
 		[]byte(id), maxOrderV3QuotaRecordBytes)
 	if err != nil {
-		return nil, errors.New("ACME order proof reservation is unavailable")
+		return nil, fmt.Errorf("read ACME order proof reservation: %w", err)
 	}
 	if _, err := readOrderV3ProofReservation(proofRaw, order); err != nil {
 		return nil, err

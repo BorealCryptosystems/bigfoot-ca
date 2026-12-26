@@ -213,16 +213,20 @@ func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
 		return nil, empty, acme.ErrAccountKeyInactive
 	}
 	order, err := db.loadOrderV3(ctx, record.OrderID)
-	if err != nil || order == nil ||
+	if err != nil {
+		return nil, empty, fmt.Errorf("local order lookup failed: %w", err)
+	}
+	if order == nil ||
 		order.AccountID != record.AccountID ||
 		!reflect.DeepEqual(order.Assignment, record.Assignment) ||
 		order.ProvisionerID != record.ProvisionerID ||
-		order.Status != acme.StatusReady || order.CertificateID != "" ||
 		order.MTC != nil || order.PoP != nil ||
-		!clock.Now().Before(order.ExpiresAt) ||
 		len(order.AuthorizationIDs) == 0 ||
 		len(order.AuthorizationIDs) > maxClassicSQLAuthorizations {
-		return nil, empty, errors.New("local order is not ready")
+		return nil, empty, errors.New("local order identity is invalid")
+	}
+	if order.Status != acme.StatusReady || order.CertificateID != "" || !clock.Now().Before(order.ExpiresAt) {
+		return nil, empty, acme.NewError(acme.ErrorOrderNotReadyType, "local order is not ready")
 	}
 	tx := new(database.Tx)
 	tx.Cmp(orderV3MetaTable, orderV3CompleteKey, orderV3CompleteValue)
@@ -266,6 +270,12 @@ func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
 	tx.Set(classicFinalizationTable, []byte(record.OrderID), intentRaw)
 	tx.Set(classicFinalizationSerialTable, []byte(record.Serial), serialRaw)
 	if err := db.db.Update(tx); err != nil {
+		// nosql guarantees that a failed comparison commits no writes. A
+		// competing finalizer can therefore be reported as not ready, without
+		// treating an I/O failure or lost commit acknowledgment as a refusal.
+		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
+			return nil, empty, acme.WrapError(acme.ErrorOrderNotReadyType, err, "local order reservation was refused")
+		}
 		return nil, empty, fmt.Errorf("local reservation is uncertain: %w", err)
 	}
 	public, err := dbOrderToACME(order)

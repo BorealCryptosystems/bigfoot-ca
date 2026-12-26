@@ -4,8 +4,8 @@
 
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 [`PROVENANCE.tsv`](PROVENANCE.tsv) records upstream revision
-`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 57 Go files.
-Eight files match the published module, eight are adapted and 41 are local additions.
+`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 61 Go files.
+Eight files match the published module, eight are adapted and 45 are local additions.
 Added files have no upstream hash. The global Apache-2.0 licence matches the
 published module; local files retain their own notices where present.
 The automated manifest check verifies local integrity, not SQL semantics.
@@ -64,3 +64,10 @@ The public `nosql.DB` interface is unchanged. Bigfoot adds `CmpOrRollback` to th
 A failed or uncertain SQL commit remains an error. This patch does not make a sequence of separate ACME operations atomic across CA instances; callers must enforce their own transaction invariants.
 
 The upstream `v0.8.0` release and checksum identify the imported baseline. Keep the upstream copyright and license notices in their original files when updating the copy. Report vulnerabilities affecting this included code through the [Bigfoot CA security policy](../../SECURITY.md).
+
+
+Badger v1 and v2 Update distinguish an optimistic snapshot conflict from an
+uncertain storage failure. ErrTransactionConflict is returned only when the
+native provider rejected the transaction before dispatching writes; the native
+error remains in the error chain. This is not an automatic retry policy or
+permission to repeat a signing operation. Other storage failures remain unchanged.

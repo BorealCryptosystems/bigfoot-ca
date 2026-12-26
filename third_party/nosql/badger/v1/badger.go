@@ -389,7 +389,7 @@ func cmpAndSwap(badgerTxn *badger.Txn, bk, oldValue, newValue []byte) ([]byte, b
 
 // Update performs multiple commands on one read-write transaction.
 func (db *DB) Update(txn *database.Tx) error {
-	return db.db.Update(func(badgerTxn *badger.Txn) (err error) {
+	err := db.db.Update(func(badgerTxn *badger.Txn) (err error) {
 		for _, q := range txn.Operations {
 			switch q.Cmd {
 			case database.CreateTable:
@@ -442,6 +442,7 @@ func (db *DB) Update(txn *database.Tx) error {
 		}
 		return nil
 	})
+	return classifyTransactionConflict(err)
 }
 
 // toBadgerKey returns the Badger database key using the following algorithm:
