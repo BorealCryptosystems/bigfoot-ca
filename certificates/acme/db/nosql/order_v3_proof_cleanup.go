@@ -153,7 +153,7 @@ func (db *DB) deleteRetainedOrderV3ProofTx(ctx context.Context,
 		table []byte
 		bound int
 	}{
-		{popTraceTable, 2048},
+		{popTraceTable, maxPoPTraceBytes},
 		{popTraceDERTable, 2 * composite.MaxTransportChainDERBytes},
 	} {
 		_, present, err := db.optionalOrderV3ProofRow(getter,

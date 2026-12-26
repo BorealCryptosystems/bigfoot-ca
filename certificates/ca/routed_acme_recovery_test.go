@@ -27,10 +27,13 @@ import (
 
 // reopen closes every owned component and reopens the persisted revision,
 // using the same HTTPS origin. It neither activates a revision nor reissues.
-func (f *preparedACMEFixture) reopen(t *testing.T) {
+func (f *preparedACMEFixture) reopen(t *testing.T, configure ...func()) {
 	t.Helper()
 	cfg := f.instance.config
 	require.NoError(t, f.instance.Stop())
+	for _, change := range configure {
+		change()
+	}
 	f.public.client.client.CloseIdleConnections()
 	require.NoError(t, f.issuer.service.Runtime().Close())
 	require.NoError(t, f.issuer.store.Close())

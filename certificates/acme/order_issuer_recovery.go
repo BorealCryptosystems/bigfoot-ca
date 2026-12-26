@@ -120,6 +120,9 @@ func (o *Order) reconcileBoundFinalization(ctx context.Context, database DB, aut
 		// A missing result is not a definitive refusal or a signing grant.
 		return nil
 	}
+	if errors.Is(err, authority.ErrACMEResultWithheld) {
+		return WrapError(ErrorOrderNotReadyType, err, "bound result delivery is withheld")
+	}
 	if err != nil {
 		return WrapErrorISE(err, "bound signed result is unavailable")
 	}

@@ -90,8 +90,13 @@ func (p *PreparedACMEIssuer) SignKEM(ctx context.Context, spki []byte, template 
 					return registry.Authorization{}, err
 				}
 				attribution := sha256.Sum256(p.metadata)
-				pinned = casapi.KEMIssuanceDecision{Serial: cb.Serial, IssuerFingerprint: p.issuer,
-					AttributionHash: hex.EncodeToString(attribution[:]), OrderBinding: hex.EncodeToString(classified.Original.RequestHash[:])}
+				pinned = casapi.KEMIssuanceDecision{
+					Serial:            cb.Serial,
+					IssuerFingerprint: p.issuer,
+					AttributionName:   active.GetName(),
+					AttributionHash:   hex.EncodeToString(attribution[:]),
+					OrderBinding:      hex.EncodeToString(classified.Original.RequestHash[:]),
+				}
 				if err := a.pinKEMAdministration(active, &pinned); err != nil {
 					return registry.Authorization{}, err
 				}

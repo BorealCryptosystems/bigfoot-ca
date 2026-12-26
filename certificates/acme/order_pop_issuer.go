@@ -93,6 +93,9 @@ func (o *Order) reconcileBoundPoP(ctx context.Context, db DB, auth CertificateAu
 	if errors.Is(err, registry.ErrUncertain) {
 		return nil
 	}
+	if errors.Is(err, authority.ErrACMEResultWithheld) {
+		return WrapError(ErrorOrderNotReadyType, err, "bound PoP result delivery is withheld")
+	}
 	if errors.Is(err, ErrPoPResultLate) {
 		return WrapError(ErrorOrderNotReadyType, err, "PoP result cannot be published after its deadline")
 	}

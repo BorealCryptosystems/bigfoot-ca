@@ -15,7 +15,7 @@ import (
 // operation reservations. Promotion replaces the raw response in that slot.
 // The other paths are
 // bounded by the same amount: SLH uses the same intent/result bounds, while
-// PoP retains at most two encoded DER-chain bounds and a 2 KiB trace. The
+// PoP retains at most two encoded DER-chain bounds and the bounded attribution trace. The
 // account counter charges the reservation before any signing effect, so it
 // is a conservative capacity counter rather than physical SQL/page usage.
 const maxOrderV3ProofReservationBytes = maxClassicSQLIntentRecordBytes + maxClassicSQLResultRecordBytes +
@@ -23,7 +23,7 @@ const maxOrderV3ProofReservationBytes = maxClassicSQLIntentRecordBytes + maxClas
 	6*maxAccountOrderIDBytes
 
 var _ [maxOrderV3ProofReservationBytes -
-	(2*composite.MaxTransportChainDERBytes + 2048 +
+	(2*composite.MaxTransportChainDERBytes + maxPoPTraceBytes +
 		2*maxAccountOrderIDBytes)]byte
 var _ [maxOrderV3ProofReservationBytes -
 	(maxSLHIntentRecordBytes + maxSLHResultRecordBytes +

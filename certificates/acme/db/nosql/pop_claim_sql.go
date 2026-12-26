@@ -58,7 +58,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is ineligible for signing")
 	}
-	traceRaw, err := db.getPoPBounded(popTraceTable, []byte(orderID), 2048)
+	traceRaw, err := db.getPoPBounded(popTraceTable, []byte(orderID), maxPoPTraceBytes)
 	if err != nil {
 		return fmt.Errorf("read PoP signing trace: %w", err)
 	}
@@ -198,7 +198,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 	trace.Engaged = true
 	trace.UpdatedAt = claimTime.UTC()
 	encoded, err := json.Marshal(trace)
-	if err != nil || len(encoded) > 2048 {
+	if err != nil || len(encoded) > maxPoPTraceBytes {
 		return errors.New("PoP signing trace exceeds its bound")
 	}
 	if err := db.fencePoPRevision(tx, trace); err != nil {

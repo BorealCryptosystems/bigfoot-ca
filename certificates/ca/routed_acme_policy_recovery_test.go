@@ -1,0 +1,126 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ca
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
+)
+
+func forbidTestSubject(t *testing.T, store *registry.Store, spki []byte) {
+	t.Helper()
+	key, err := identity.ParseSPKI(spki)
+	require.NoError(t, err)
+	status, err := store.KeyStatus(key)
+	require.NoError(t, err)
+	head, err := store.CurrentRevision()
+	require.NoError(t, err)
+	require.NoError(t, store.DeclareCompromise(spki, registry.CompromiseDeclaration{
+		ID:         uuid.New(),
+		Authority:  store.AuthorityID(),
+		Epoch:      store.Epoch(),
+		Revision:   head.Number,
+		KeyVersion: status.Version,
+		Key:        key.Digest(),
+		Actor:      sha256.Sum256([]byte("test-authorized-operator")),
+		Proof:      sha256.Sum256([]byte("synthetic-subject-incident")),
+		At:         time.Now().UTC(),
+	}))
+}
+
+func expectWithheldOrder(t *testing.T, client *ACMEClient, location string) {
+	t.Helper()
+	transport := &expiryResponseStatus{RoundTripper: client.client.Transport}
+	require.NotNil(t, transport.RoundTripper)
+	client.client.Transport = transport
+	result, err := client.GetOrderContext(t.Context(), location)
+	require.Nil(t, result)
+	var problem *acme.Error
+	require.ErrorAs(t, err, &problem)
+	require.Equal(t, "urn:ietf:params:acme:error:orderNotReady", problem.Type)
+	require.Equal(t, int32(http.StatusForbidden), transport.status.Load())
+	wire, err := json.Marshal(problem)
+	require.NoError(t, err)
+	require.NotContains(t, string(wire), "ACME result delivery is withheld")
+	require.NotContains(t, string(wire), "registry:")
+	require.NotContains(t, string(wire), "current provisioner")
+}
+
+func TestBoundPoPPolicyChangedRecovery(t *testing.T) {
+	f := newBoundPoPFixture(t, mlkem.MLKEM768)
+	raw, _ := f.cut(t, "before-journal")
+	f.restart(t, func() {
+		for _, entry := range f.instance.config.AuthorityConfig.Provisioners {
+			if p, ok := entry.(*provisioner.ACME); ok && p.GetID() == f.order.ProvisionerID {
+				p.KEMPolicy = &provisioner.KEMPolicy{AllowedProfiles: []string{string(mlkem.MLKEM512)}}
+			}
+		}
+	})
+	expectWithheldOrder(t, f.client, f.location)
+	stored, err := f.db.GetOrder(t.Context(), f.order.ID)
+	require.NoError(t, err)
+	require.Equal(t, acme.StatusProcessing, stored.Status)
+	require.Empty(t, stored.CertificateID)
+	reserved, err := f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(f.order.ID)), sha256.Sum256([]byte(f.order.AccountID)))
+	require.NoError(t, err)
+	result, err := f.issuer.store.Receipt(reserved.ID)
+	require.NoError(t, err)
+	require.Equal(t, raw[0], result.Leaf)
+}
+
+func TestBoundACMECompromiseBeforeRecovery(t *testing.T) {
+	f := newPreparedACMEFixture(t, decision.Allow, decision.Allow)
+	f.interruptResult = errors.New("test interruption before result persistence")
+	var exact acme.ClassicLocalSignedResult
+	f.checkResult = func(result acme.ClassicLocalSignedResult) { exact = result }
+	f.sign(t, true)
+	forbidTestSubject(t, f.issuer.store, f.csr.RawSubjectPublicKeyInfo)
+	f.reopen(t)
+	expectWithheldOrder(t, f.public.client, f.public.location)
+	reserved, err := f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(f.order.ID)), sha256.Sum256([]byte(f.order.AccountID)))
+	require.NoError(t, err)
+	result, err := f.issuer.store.Receipt(reserved.ID)
+	require.NoError(t, err)
+	require.Equal(t, exact.ChainDER[0], result.Leaf)
+}
+
+func TestBoundPoPCompromiseBeforeRecovery(t *testing.T) {
+	f := newBoundPoPFixture(t, mlkem.MLKEM768)
+	raw, _ := f.cut(t, "before-journal")
+	forbidTestSubject(t, f.issuer.store, f.spki)
+	f.restart(t)
+	expectWithheldOrder(t, f.client, f.location)
+	reserved, err := f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(f.order.ID)), sha256.Sum256([]byte(f.order.AccountID)))
+	require.NoError(t, err)
+	result, err := f.issuer.store.Receipt(reserved.ID)
+	require.NoError(t, err)
+	require.Equal(t, raw[0], result.Leaf)
+}
+
+// Removing permission for new effects must not be confused with a prohibition
+// on reading an already issued original result.
+func TestBoundACMEIssuePolicyAfterSignature(t *testing.T) {
+	f := newPreparedACMEFixture(t, decision.Allow, decision.Allow)
+	f.interruptResult = errors.New("test interruption before result persistence")
+	f.sign(t, true)
+	f.issuer.acmeRights(t, decision.Deny)
+	f.reopen(t)
+	order, err := f.public.client.GetOrderContext(t.Context(), f.public.location)
+	require.NoError(t, err)
+	require.Equal(t, acme.StatusValid, order.Status)
+}

@@ -33,7 +33,7 @@ func TestPoPRuntimeReadsRejectOversizedRecords(t *testing.T) {
 	}
 	db.popAccountCapacity = 1
 	if err := db.db.Set(popTraceTable, []byte("order"),
-		bytes.Repeat([]byte("x"), 2049)); err != nil {
+		bytes.Repeat([]byte("x"), maxPoPTraceBytes+1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.readPoPTrace("order"); err == nil {
@@ -178,7 +178,7 @@ func TestSQLProcessingPoPOrderSkipsClassicIntent(t *testing.T) {
 func TestPoPOfflineHashRejectsOversizedOrUnknownRecord(t *testing.T) {
 	db := newEABAccountTestDB(t)
 	if err := db.db.Set(popTraceTable, []byte("order"),
-		bytes.Repeat([]byte("x"), 2049)); err != nil {
+		bytes.Repeat([]byte("x"), maxPoPTraceBytes+1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := db.hashOfflineRecord(sha256.New(), popTraceTable,

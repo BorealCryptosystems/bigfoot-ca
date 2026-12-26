@@ -159,7 +159,12 @@ func (db *DB) RecoverBoundPoPBatch(ctx context.Context, start, count int, observ
 			continue
 		}
 		_, err = db.RecoverBoundPoPOrder(ctx, order.AccountID, order.ProvisionerID, order.ID, observer)
-		if err != nil && !errors.Is(err, registry.ErrUncertain) && !errors.Is(err, acme.ErrPoPResultLate) && first == nil {
+		// An authenticated current prohibition withholds only this result.
+		// Corrupt bindings and storage failures still prevent unsafe startup.
+		// The protocol read exposes the refusal through its existing error log.
+		if err != nil && !errors.Is(err, registry.ErrUncertain) &&
+			!errors.Is(err, acme.ErrPoPResultLate) &&
+			!errors.Is(err, authority.ErrACMEResultWithheld) && first == nil {
 			first = err
 		}
 	}

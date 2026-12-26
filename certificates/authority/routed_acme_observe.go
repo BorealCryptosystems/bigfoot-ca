@@ -11,9 +11,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"time"
 
+	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
 
@@ -21,6 +21,11 @@ import (
 // signing did not occur. A caller may terminate a local reservation only with
 // an atomic exclusion of both the one-use departure and the signed result.
 var ErrACMEIntentUnobserved = fmt.Errorf("ACME registry intent not observed: %w", registry.ErrUncertain)
+
+// ErrACMEResultWithheld distinguishes a current delivery prohibition from a
+// malformed binding or failed store. The original effect remains recorded;
+// this refusal grants neither a replacement signature nor a public result.
+var ErrACMEResultWithheld = fmt.Errorf("ACME result delivery is withheld: %w", registry.ErrConflict)
 
 // ObservedACMEResult is a verified, released registry result for one exact
 // order intent. Its private fields prevent callers from supplying a timestamp
@@ -177,6 +182,9 @@ func (a *Authority) observeACMEIssuance(ctx context.Context, binding ACMEOrderBi
 	// Deliver rechecks current prohibitions and records release under the
 	// conflict guard. Receipt alone would bypass those checks.
 	result, err := x.guard.Deliver(ctx, x.store, reserved.ID, account)
+	if errors.Is(err, registry.ErrConflict) {
+		return nil, fmt.Errorf("%w: %w", ErrACMEResultWithheld, err)
+	}
 	if err != nil {
 		return nil, err
 	}

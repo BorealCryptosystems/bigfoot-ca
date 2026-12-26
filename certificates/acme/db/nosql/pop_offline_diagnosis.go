@@ -345,7 +345,7 @@ func (db *DB) poPRecordValueLimit(table []byte) (int, error) {
 	case bytes.Equal(table, popMetadataTable):
 		return popCapacityIndexByteLimit(config.MaxPoPActiveOrders), nil
 	case bytes.Equal(table, popTraceTable):
-		return 2048, nil
+		return maxPoPTraceBytes, nil
 	case bytes.Equal(table, popTraceDERTable):
 		return 2 * composite.MaxTransportChainDERBytes, nil
 	case bytes.Equal(table, popActiveTable):

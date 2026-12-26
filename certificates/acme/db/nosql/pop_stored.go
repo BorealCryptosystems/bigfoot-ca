@@ -80,7 +80,7 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is no longer eligible for publication")
 	}
-	traceRaw, err := db.getPoPBounded(popTraceTable, []byte(orderID), 2048)
+	traceRaw, err := db.getPoPBounded(popTraceTable, []byte(orderID), maxPoPTraceBytes)
 	if err != nil {
 		return acme.NewErrorISE("PoP signed trace is unavailable")
 	}

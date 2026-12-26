@@ -154,7 +154,7 @@ func TestPoPIncidentCountUsesBoundedPageValue(t *testing.T) {
 func TestPoPIncidentCountRejectsOversizedPageValue(t *testing.T) {
 	db := newEABAccountTestDB(t)
 	if err := db.db.Set(popTraceTable, []byte("oversized"),
-		bytes.Repeat([]byte("x"), 2049)); err != nil {
+		bytes.Repeat([]byte("x"), maxPoPTraceBytes+1)); err != nil {
 		t.Fatal(err)
 	}
 	store := &popPageOnlyStore{DB: db.db, forbidTraceGet: true}

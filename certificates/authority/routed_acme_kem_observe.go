@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"fmt"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -28,6 +29,9 @@ func (a *Authority) ObserveACMEKEMResult(ctx context.Context, binding ACMEOrderB
 		return nil, registry.ErrInvalid
 	}
 	if _, err := mlkem.ParseSPKI(spki); err != nil {
+		return nil, err
+	}
+	if _, err := boundKEMAttribution(binding, pinned); err != nil {
 		return nil, err
 	}
 	return a.observeACMEIssuance(ctx, binding, nil, spki, pinned)
@@ -78,27 +82,26 @@ func (a *Authority) ConfirmACMEKEMStored(ctx context.Context, binding ACMEOrderB
 	}
 	prov, err := a.LoadProvisionerByID(binding.ProvisionerID)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrACMEResultWithheld, err)
 	}
 	p, ok := provisioner.AuthenticatedProvisioner(prov).(*provisioner.ACME)
 	if !ok || !a.activeX509Provisioner(p) {
-		return registry.ErrConflict
+		return fmt.Errorf("%w: active ACME provisioner unavailable", ErrACMEResultWithheld)
 	}
-	metadata, err := preauthorizedCertificateData(p)
+	historical, err := boundKEMAttribution(binding, pinned)
 	if err != nil {
 		return err
-	}
-	attribution := sha256.Sum256(metadata)
-	if pinned.AttributionHash != hex.EncodeToString(attribution[:]) {
-		return registry.ErrConflict
 	}
 	chain := make([]*x509.Certificate, len(raw))
 	leaf, key, err := composite.ParseKEMSubjectCertificate(raw[0], issuerDERLimits)
 	if err != nil {
 		return err
 	}
-	if !p.AllowsPoPProfile(string(key.Profile())) || p.SignaturePolicy.CheckTemplate(leaf) != nil {
-		return registry.ErrConflict
+	if !p.AllowsPoPProfile(string(key.Profile())) {
+		return fmt.Errorf("%w: current provisioner refuses KEM profile", ErrACMEResultWithheld)
+	}
+	if err := p.SignaturePolicy.CheckTemplate(leaf); err != nil {
+		return fmt.Errorf("%w: %w", ErrACMEResultWithheld, err)
 	}
 	chain[0] = leaf
 	for i := 1; i < len(raw); i++ {
@@ -107,7 +110,30 @@ func (a *Authority) ConfirmACMEKEMStored(ctx context.Context, binding ACMEOrderB
 			return err
 		}
 	}
-	return a.storeKEMChain(p, chain)
+	return a.storeKEMChain(historical, chain)
+}
+
+// boundKEMAttribution reconstructs only public storage attribution. This
+// uninitialized value never supplies an authorization decision. The bound
+// provisioner ID and constant ACME type cannot be selected by its name.
+func boundKEMAttribution(binding ACMEOrderBinding, pinned casapi.KEMIssuanceDecision) (*provisioner.ACME, error) {
+	if !validACMEBindingText(binding.ProvisionerID) || !pinned.Valid() || pinned.OrderBinding == "" {
+		return nil, registry.ErrInvalid
+	}
+	historical := &provisioner.ACME{
+		ID:   binding.ProvisionerID,
+		Type: "ACME",
+		Name: pinned.AttributionName,
+	}
+	metadata, err := preauthorizedCertificateData(historical)
+	if err != nil {
+		return nil, err
+	}
+	attribution := sha256.Sum256(metadata)
+	if pinned.AttributionHash != hex.EncodeToString(attribution[:]) {
+		return nil, registry.ErrConflict
+	}
+	return historical, nil
 }
 
 type acmeKEMObservationKey struct{}

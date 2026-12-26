@@ -168,7 +168,7 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 		FinalizerID: token, Slot: slot, UpdatedAt: now.UTC(),
 	}
 	encodedTrace, err := json.Marshal(trace)
-	if len(encodedTrace) > 2048 {
+	if len(encodedTrace) > maxPoPTraceBytes {
 		return nil, acme.NewErrorISE("PoP issuance trace exceeds its bound")
 	}
 	if err != nil {

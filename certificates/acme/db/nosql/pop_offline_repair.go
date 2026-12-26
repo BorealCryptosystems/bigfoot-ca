@@ -179,7 +179,7 @@ func (db *DB) resolveOfflineIncident(ctx context.Context,
 	if err := db.updatePoPAtomic(tx); err != nil {
 		return err
 	}
-	record, err := db.getPoPBounded(popTraceDERTable, key, 2048)
+	record, err := db.getPoPBounded(popTraceDERTable, key, maxPoPTraceBytes)
 	if err != nil || !bytes.Equal(record, archived) {
 		return errors.New("offline PoP incident archive read-back failed")
 	}

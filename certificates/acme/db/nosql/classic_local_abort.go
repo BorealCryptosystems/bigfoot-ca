@@ -80,6 +80,12 @@ func (db *DB) AbortClassicLocalBeforeSigning(ctx context.Context,
 	tx.Cmp(classicFinalizationSerialTable, []byte(intent.Serial), serialRaw)
 	tx.Cmp(classicFinalizationStartedTable, []byte(orderID), nil)
 	tx.Cmp(classicFinalizationResultTable, []byte(orderID), nil)
+	if order.Replaces != "" {
+		// transitionOrderV3Tx already compares the exact predecessor owner.
+		// The departure/result comparisons above prove that releasing this
+		// claim cannot permit a replacement alongside an unknown signature.
+		tx.Del(orderReplacementTable, []byte(order.Replaces))
+	}
 	tx.Del(classicFinalizationTable, []byte(orderID))
 	tx.Del(classicFinalizationSerialTable, []byte(intent.Serial))
 	if err := db.db.Update(tx); err != nil {

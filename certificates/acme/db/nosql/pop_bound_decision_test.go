@@ -26,6 +26,7 @@ func TestPoPDecisionOrderBinding(t *testing.T) {
 	require.False(t, poPDecisionMatchesOrder(d, order))
 	d.OrderBinding = hex.EncodeToString(digest[:])
 	d.AttributionHash = strings.Repeat("a", 64)
+	d.AttributionName = "original-provisioner"
 	require.True(t, d.Valid())
 	require.True(t, poPDecisionMatchesOrder(d, order))
 	for _, what := range []string{"account", "provisioner", "order", "policy", "path", "unbound"} {
@@ -92,6 +93,7 @@ func TestPoPResultObservationEncoding(t *testing.T) {
 	check(false)
 	trace.Decision.OrderBinding = strings.Repeat("a", 64)
 	trace.Decision.AttributionHash = strings.Repeat("b", 64)
+	trace.Decision.AttributionName = "original-provisioner"
 	check(true)
 	trace.ResultObservedAt = time.Time{}
 	check(false)

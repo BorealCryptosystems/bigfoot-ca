@@ -109,10 +109,13 @@ func (f *boundPoPFixture) cut(t *testing.T, at string) ([][]byte, casapi.KEMIssu
 	return raw, pinned
 }
 
-func (f *boundPoPFixture) restart(t *testing.T) {
+func (f *boundPoPFixture) restart(t *testing.T, configure ...func()) {
 	t.Helper()
 	cfg := f.instance.config
 	require.NoError(t, f.instance.Stop())
+	for _, change := range configure {
+		change()
+	}
 	f.client.client.CloseIdleConnections()
 	require.NoError(t, f.issuer.service.Runtime().Close())
 	require.NoError(t, f.issuer.store.Close())

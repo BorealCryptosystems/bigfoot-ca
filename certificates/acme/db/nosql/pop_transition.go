@@ -289,7 +289,7 @@ func (db *DB) commitPoPTransitionWithGuard(slot int, challenge *dbChallenge,
 		tx.Del(popActiveTable, popSlotKey(slot))
 	}
 	if deleteTrace != "" {
-		raw, err := db.getPoPBounded(popTraceTable, []byte(deleteTrace), 2048)
+		raw, err := db.getPoPBounded(popTraceTable, []byte(deleteTrace), maxPoPTraceBytes)
 		if err != nil {
 			return err
 		}

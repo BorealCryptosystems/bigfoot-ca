@@ -16,6 +16,11 @@ import (
 	"github.com/smallstep/nosql"
 )
 
+// maxPoPTraceBytes bounds the original trace plus the public attribution name.
+// Its encoded name is bounded to 4 KiB; 8 KiB includes the remaining intent,
+// account, profile and proof fields. Exact certificate DER is stored separately.
+const maxPoPTraceBytes = 8 << 10
+
 type popTracePhase string
 
 const (
@@ -51,7 +56,7 @@ type popTrace struct {
 }
 
 func (db *DB) readPoPTrace(orderID string) (*popTrace, error) {
-	data, err := db.getPoPBounded(popTraceTable, []byte(orderID), 2048)
+	data, err := db.getPoPBounded(popTraceTable, []byte(orderID), maxPoPTraceBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -59,11 +64,11 @@ func (db *DB) readPoPTrace(orderID string) (*popTrace, error) {
 }
 
 func decodePoPTrace(orderID string, data []byte) (*popTrace, error) {
-	if len(data) > 2048 {
+	if len(data) > maxPoPTraceBytes {
 		return nil, errors.New("ACME PoP trace exceeds metadata bound")
 	}
 	var trace popTrace
-	if err := canonicalOrderJSON(data, &trace, 2048); err != nil {
+	if err := canonicalOrderJSON(data, &trace, maxPoPTraceBytes); err != nil {
 		return nil, err
 	}
 	if !trace.Request.valid() || !trace.Decision.Valid() || trace.Serial != "" && trace.Serial != trace.Decision.Serial ||
@@ -193,7 +198,7 @@ func (db *DB) scanPoPTraces(capacity int, visit func(*popTrace) error) error {
 	var after []byte
 	seen := 0
 	for {
-		entries, err := pager.ListPage(popTraceTable, after, 32, 2048)
+		entries, err := pager.ListPage(popTraceTable, after, 32, maxPoPTraceBytes)
 		if err != nil {
 			return err
 		}
@@ -206,7 +211,7 @@ func (db *DB) scanPoPTraces(capacity int, visit func(*popTrace) error) error {
 		for _, entry := range entries {
 			if entry == nil || len(entry.Key) == 0 || len(entry.Key) > 255 ||
 				bytes.Compare(entry.Key, after) <= 0 ||
-				len(entry.Value) > 2048 {
+				len(entry.Value) > maxPoPTraceBytes {
 				return errors.New("ACME PoP trace index is corrupt")
 			}
 			seen++

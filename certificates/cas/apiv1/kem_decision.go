@@ -6,13 +6,19 @@ package apiv1
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
 	"strings"
+	"unicode/utf8"
 )
 
 // KEMIssuanceDecision identifies the immutable authorized effect before the
 // durable ACME reservation. It contains only public values and hashes.
 type KEMIssuanceDecision struct {
+	// AttributionName preserves the public ACME provisioner name at dispatch.
+	// ID comes from the immutable order binding and type is always ACME.
+	// Together they must reproduce AttributionHash before result storage.
+	AttributionName   string   `json:"attributionName,omitempty"`
 	AttributionHash   string   `json:"attributionHash,omitempty"`
 	OrderBinding      string   `json:"orderBinding,omitempty"`
 	AdminAuthorityID  string   `json:"adminAuthorityID,omitempty"`
@@ -26,7 +32,15 @@ type kemDecisionKey struct{}
 
 // Valid checks for a positive canonical RFC 5280 serial and complete binding.
 func (d KEMIssuanceDecision) Valid() bool {
-	if (d.OrderBinding == "") != (d.AttributionHash == "") {
+	if (d.OrderBinding == "") != (d.AttributionHash == "") ||
+		(d.OrderBinding == "") != (d.AttributionName == "") {
+		return false
+	}
+	if !utf8.ValidString(d.AttributionName) || len(d.AttributionName) > 4<<10 {
+		return false
+	}
+	name, err := json.Marshal(d.AttributionName)
+	if err != nil || len(name) > 4<<10 {
 		return false
 	}
 	for _, field := range []string{d.OrderBinding, d.AttributionHash} {
