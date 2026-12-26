@@ -17,8 +17,8 @@ import (
 // inventory must never be used as evidence that a dependency is absent.
 var ErrInventoryLimit = errors.New("registry: inventory read limit exceeded")
 
-// InventoryLimits bounds all visited rows and bytes, including point reads
-// needed to validate each reference. Both values must be positive. Limits
+// InventoryLimits bounds visited rows and selected decoding bytes, including
+// point reads needed to validate references. Both values must be positive. Limits
 // apply before decoding; reaching one returns no partial inventory.
 type InventoryLimits struct {
 	MaxRows  int
@@ -30,6 +30,7 @@ type InventoryLimits struct {
 // Its paths describe recorded issuance dependencies, not client acceptance.
 // Callers must authorize local inventory access before invoking this API.
 type PublicInventory struct {
+	ReadCost  InventoryReadCost
 	Authority uuid.UUID
 	Epoch     uint64
 	Revision  Revision
@@ -106,23 +107,31 @@ func (s *Store) Inventory(ctx context.Context, limits InventoryLimits) (PublicIn
 	return out, nil
 }
 
-func inventoryReader(ctx context.Context, tx transaction, limits InventoryLimits) (transaction, func() error) {
+func inventoryReader(ctx context.Context, tx transaction, limits InventoryLimits, inline func([]byte) bool) (transaction, *InventoryReadCost, func() error) {
 	var failure error
-	charge := func(k, v []byte) error {
+	cost := new(InventoryReadCost)
+	charge := func(k, v []byte, decode bool) error {
 		if err := ctx.Err(); err != nil {
 			failure = err
 			return err
 		}
-		cost := int64(len(k)) + int64(len(v))
-		if limits.MaxRows < 1 || limits.MaxBytes < cost {
-			failure = ErrInventoryLimit
-			return ErrInventoryLimit
+		next := int64(len(k))
+		if decode {
+			next += int64(len(v))
+		}
+		if cost.Rows >= int64(limits.MaxRows) {
+			failure = &InventoryLimitError{Dimension: "rows", Limit: int64(limits.MaxRows), Consumed: cost.Rows, Next: 1}
+			return failure
+		}
+		if next > limits.MaxBytes-cost.Bytes {
+			failure = &InventoryLimitError{Dimension: "bytes", Limit: limits.MaxBytes, Consumed: cost.Bytes, Next: next}
+			return failure
 		}
 		if len(k) == 0 || len(k) > maxIndexKey || len(v) > maxRecord {
 			return ErrStore
 		}
-		limits.MaxRows--
-		limits.MaxBytes -= cost
+		cost.Rows++
+		cost.Bytes += next
 		return nil
 	}
 	reader := transaction{
@@ -132,26 +141,30 @@ func inventoryReader(ctx context.Context, tx transaction, limits InventoryLimits
 				return nil, err
 			}
 			v, err := tx.get(k)
-			if budgetErr := charge(k, v); budgetErr != nil {
+			if budgetErr := charge(k, v, true); budgetErr != nil {
 				return nil, budgetErr
 			}
 			return v, err
 		},
 		walk: func(visit func([]byte, []byte) error) error {
 			return tx.walk(func(k, v []byte) error {
-				if err := charge(k, v); err != nil {
+				if err := charge(k, v, inline(k)); err != nil {
 					return err
 				}
 				return visit(k, v)
 			})
 		},
 	}
-	return reader, func() error { return failure }
+	return reader, cost, func() error { return failure }
 }
 
 func (s *Store) publicInventory(ctx context.Context, tx transaction, limits InventoryLimits) (out PublicInventory, err error) {
 	var readFailure func() error
-	tx, readFailure = inventoryReader(ctx, tx, limits)
+	idx := s.config.index
+	var cost *InventoryReadCost
+	tx, cost, readFailure = inventoryReader(ctx, tx, limits, func(k []byte) bool {
+		return bytes.HasPrefix(k, idx("anchor")) || bytes.HasPrefix(k, idx("chain"))
+	})
 	defer func() {
 		if failure := readFailure(); failure != nil {
 			out, err = PublicInventory{}, failure
@@ -162,7 +175,6 @@ func (s *Store) publicInventory(ctx context.Context, tx transaction, limits Inve
 	if err != nil {
 		return PublicInventory{}, err
 	}
-	idx := s.config.index
 	err = tx.walk(func(k, raw []byte) error {
 		switch {
 		case bytes.HasPrefix(k, idx("anchor")):
@@ -236,6 +248,7 @@ func (s *Store) publicInventory(ctx context.Context, tx transaction, limits Inve
 			return PublicInventory{}, ErrStore
 		}
 	}
+	out.ReadCost = *cost
 	return out, nil
 }
 
@@ -259,6 +272,8 @@ func (s *Store) inventoryIssuance(tx transaction, id uuid.UUID) (InventoryIssuan
 		if guarded != nil {
 			return InventoryIssuance{}, ErrStore
 		}
+		// effect validates receipt presence/absence, fingerprint and audit step
+		// for every state before the public projection below can classify it.
 		e, err := s.effect(tx, v)
 		if err != nil {
 			return InventoryIssuance{}, err

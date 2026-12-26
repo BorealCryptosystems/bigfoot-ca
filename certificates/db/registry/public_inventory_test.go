@@ -128,6 +128,16 @@ func TestPublicInventoryEffectStates(t *testing.T) {
 				if before != after {
 					t.Fatal("inventory changed durable observation")
 				}
+				report, err := s.InventoryReport(t.Context(),
+					InventoryObservations{Schema: 1, Authority: f.c.Site.Authority.String()}, nil, clock(), inventoryLimits())
+				must(t, err)
+				wantUnobserved := 0
+				if state == EffectIssued {
+					wantUnobserved = 1
+				}
+				if len(report.Unobserved) != wantUnobserved {
+					t.Fatal("non-issued operation listed as unobserved certificate")
+				}
 			})
 		}
 	})

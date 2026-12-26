@@ -26,6 +26,11 @@ import (
 )
 
 func inventoryCLISite(t *testing.T) (string, string, registry.Config) {
+	dir, path, cfg, _ := inventoryCLIKeySite(t)
+	return dir, path, cfg
+}
+
+func inventoryCLIKeySite(t *testing.T) (string, string, registry.Config, *ecdsa.PrivateKey) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "registry")
 	site, err := registry.Begin(dir, registry.Bolt, sha256.Sum256([]byte("operator key plan")), sha256.Sum256([]byte("operator configuration")))
@@ -54,7 +59,7 @@ func inventoryCLISite(t *testing.T) (string, string, registry.Config) {
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, raw, 0600))
-	return dir, path, cfg
+	return dir, path, cfg, key
 }
 
 func inventoryCLIHash(t *testing.T, dir string) [32]byte {
@@ -108,7 +113,7 @@ func TestInventoryCommandReadOnly(t *testing.T) {
 	require.Contains(t, text, "no retirement authorization")
 	raw, err := runInventoryCLI(t, append(args, "--json")...)
 	require.NoError(t, err)
-	var report registry.InventoryReport
+	var report inventoryReportJSON
 	require.NoError(t, json.Unmarshal([]byte(raw), &report))
 	require.Equal(t, cfg.Site.Authority, report.Inventory.Authority)
 	require.Len(t, report.Clients, 1)

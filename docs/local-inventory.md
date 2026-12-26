@@ -20,9 +20,9 @@ bigfoot ca inventory \
 ```
 
 Add `--json` for all public certificate, effect, TLS and CRL fields. Public
-digests in JSON follow the registry SDK's 32-byte array representation. The
-text output prints canonical key identities as lowercase hexadecimal strings
-for use with `--retire-key`. Certificate DER fingerprints and canonical key
+digests in JSON and text are lowercase hexadecimal strings, directly usable
+in the observation file and with `--retire-key`. The SDK retains its binary
+digest types; the command's output view does not change stored encodings. Certificate DER fingerprints and canonical key
 identities are different values. Composite component identities are also
 reported; a path depends on a selected component as well as on the full key.
 
@@ -31,7 +31,10 @@ Only a verified original receipt supplies a leaf. A recorded adapter release
 does not prove reception by a client; an absent delivery value means there
 is no such observation. A durable revocation and its confirmed CRL coverage
 are separate fields. The CRL update times remain visible even if the retained
-publication is expired. They do not prove the state of every downstream cache.
+publication is expired. `CurrentCRLs[].AtReport` distinguishes `unknown`,
+`not-yet-valid`, `within-validity` and `expired` at the report instant; an
+expired list is never labeled current. Historical revocation coverage remains
+a separate fact. These fields do not prove downstream cache state.
 
 ## Supply observations
 
@@ -101,14 +104,47 @@ use and verification direction, with their original evidence references and
 dates. They are historical observations, not an assurance of current
 interchangeability or completeness of the client population.
 
+A CRL observation with a known scope and archived issuer path remains in the
+report after another publication. `CRLStatus.DERCurrent=false` means the
+snapshot cannot confirm its DER; its list validity is `unknown`. This is
+still an operator-supplied claim, not a verified historical publication.
+For matching current DER, validity is reported both at `observedAt` and
+`AsOf`. `ChainWithinValidityAtObservation` checks the recorded certificate
+dates without authenticating the trace. `AnchorAvailable` means the exact
+anchor certificate is present in this registry's approved anchor inventory;
+it does not assert that any client currently trusts it.
+
+The text report lists affected keys, selected paths, issuance identities and
+states, CRL scopes and each declared client's observed or unknown directions.
+Only actual issued leaves appear in `Unobserved`. A reserved or uncertain
+operation is shown as such in the inventory, not as an unobserved certificate.
+Retirement selection is by canonical key material or component, not by an
+algorithm name. A certificate signature depends on its issuer's key, which
+is represented in the chain.
+
 ## Bounds and errors
 
 Defaults are 100,000 visited registry rows including reference lookups,
-64 MiB of inventory record reads, a 4 MiB observation file and a 300-second
+64 MiB of selected decoding work, a 4 MiB observation file and a 300-second
 supervision deadline. Change these with `--max-read-rows`, `--max-read-bytes`,
 `--max-observation-bytes` and `--timeout`. The observation format has ceilings
 of 64 MiB, 4,096 declared clients and 16,384 observations. These are input
-bounds, not a production performance guarantee. The report time defaults to
+bounds, not a production performance guarantee.
+
+The read budget is deterministic for a fixed snapshot. Row cost is the number
+of walked keys plus validating point lookups. Byte cost is all key bytes,
+plus values decoded directly during the walk (anchors and archived paths),
+plus values from validating point reads. Unrelated walked values are not
+charged a second time; each record still has the registry's own size bound.
+Shared dependencies read again are charged again. Size a run with
+`max-read-rows >= walked keys + point lookups` and
+`max-read-bytes >= sum(charged key bytes + selected value bytes)`.
+There is no fixed certificate-count capacity: chain length, algorithm and
+retained audit history change these costs. A successful report exposes
+`Inventory.ReadCost`. A failure reports the dimension, configured limit,
+consumed budget and next required cost, without record contents. Raising a
+limit is an explicit operator choice; the tool never silently truncates.
+The report time defaults to
 the current time; `--as-of` pins it for a repeatable comparison and rejects
 observations in its future. It does not impose an implicit freshness policy.
 
@@ -116,6 +152,11 @@ All command inputs are explicit flags, without environment or saved-default
 fallbacks. Local input files must be regular files. A busy, missing, corrupt,
 foreign or mismatched registry, invalid file, read limit or cancelled read
 returns an error without a partial successful report or database mutation.
+Observation errors include a stable code and one-based client and observation
+positions (zero means document-level), without echoing labels or file contents.
+SDK callers can use `errors.As` with `InventoryObservationError` or
+`InventoryLimitError`, and `errors.Is` with the original registry sentinel.
+
 Check the exit status before using redirected output; a failed output write
 can leave a partial file. Protect reports under the local inventory access
 and retention policy. The report omits principal/account bindings, request

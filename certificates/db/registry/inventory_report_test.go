@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -140,7 +141,7 @@ func TestInventoryReportRefusesForeignOrUnprovenPath(t *testing.T) {
 			}
 		})
 	}
-	if _, err := s.InventoryReport(t.Context(), obs, []Digest{digest("unknown key")}, clock(), inventoryLimits()); err != ErrMissing {
+	if _, err := s.InventoryReport(t.Context(), obs, []Digest{digest("unknown key")}, clock(), inventoryLimits()); !errors.Is(err, ErrMissing) {
 		t.Fatal("unknown retirement key appeared harmless", err)
 	}
 }
@@ -209,9 +210,32 @@ func TestInventoryReportCRLAndEnrollment(t *testing.T) {
 		if len(items) != 2 || items[0].CRL != nil || items[1].CRL == nil || items[1].CRL.Covered != 1 || len(items[1].Affected) != 1 {
 			t.Fatal("lost enrollment or CRL dependency")
 		}
-		obs.Clients[0].Observations[1].CRL.DERSHA256 = inventoryHex(digest("foreign list"))
-		if _, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits()); err != ErrMissing {
-			t.Fatal("foreign publication accepted", err)
+		requireStatus := func(at time.Time, observed, current InventoryTimeStatus) {
+			t.Helper()
+			report, err := s.InventoryReport(t.Context(), obs, nil, at, inventoryLimits())
+			must(t, err)
+			state := report.Clients[0].Observations[1].CRLStatus
+			if state == nil || !state.DERCurrent || state.AtObservation != observed || state.AtReport != current {
+				t.Fatal("incorrect observed/current CRL validity", state)
+			}
+		}
+		requireStatus(clock(), InventoryTimeWithin, InventoryTimeWithin)
+		requireStatus(inv.CRLs[0].NextUpdate, InventoryTimeWithin, InventoryTimeAfter)
+		obs.Clients[0].Observations[1].ObservedAt = inv.CRLs[0].ThisUpdate.Add(-time.Second).Format(time.RFC3339)
+		requireStatus(clock(), InventoryTimeBefore, InventoryTimeWithin)
+		obs.Clients[0].Observations[1].ObservedAt = clock().Format(time.RFC3339)
+		// A later real publication does not invalidate an older declared
+		// observation. Its DER is now unconfirmed by the current snapshot.
+		crlPublish(t, s, e, ref)
+		historical, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits())
+		must(t, err)
+		old := historical.Clients[0].Observations[1]
+		if old.CRLStatus == nil || old.CRLStatus.DERCurrent || old.CRLStatus.AtReport != InventoryTimeUnknown || len(old.Affected) != 1 {
+			t.Fatal("historical CRL discarded or promoted to current proof")
+		}
+		obs.Clients[0].Observations[1].CRL.ScopeSHA256 = inventoryHex(digest("foreign scope"))
+		if _, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits()); !errors.Is(err, ErrMissing) {
+			t.Fatal("foreign scope accepted", err)
 		}
 	})
 }

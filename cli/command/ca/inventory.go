@@ -41,7 +41,7 @@ Protect reports according to local inventory retention policy.`,
 			cli.BoolFlag{Name: "json", EnvVar: step.IgnoreEnvVar, Usage: "Write the full structured report"},
 			cli.StringFlag{Name: "as-of", EnvVar: step.IgnoreEnvVar, Usage: "RFC3339 report instant; defaults to the current time, not a freshness guarantee"},
 			cli.IntFlag{Name: "max-read-rows", EnvVar: step.IgnoreEnvVar, Value: 100000, Usage: "Maximum visited rows including reference lookups"},
-			cli.Int64Flag{Name: "max-read-bytes", EnvVar: step.IgnoreEnvVar, Value: 64 << 20, Usage: "Maximum bytes read from registry records including reference lookups"},
+			cli.Int64Flag{Name: "max-read-bytes", EnvVar: step.IgnoreEnvVar, Value: 64 << 20, Usage: "Maximum selected decoding bytes including reference lookups"},
 			cli.Int64Flag{Name: "max-observation-bytes", EnvVar: step.IgnoreEnvVar, Value: 4 << 20, Usage: "Observation file byte bound, at most 67108864"},
 			cli.DurationFlag{Name: "timeout", EnvVar: step.IgnoreEnvVar, Value: 300 * time.Second, Usage: "Supervision deadline, not an expected execution duration"},
 		},
@@ -133,7 +133,7 @@ func inventoryAction(ctx *cli.Context) error {
 		return err
 	}
 	if ctx.Bool("json") {
-		return json.NewEncoder(ctx.App.Writer).Encode(report)
+		return json.NewEncoder(ctx.App.Writer).Encode(inventoryJSONView(report))
 	}
 	return writeInventoryText(ctx.App.Writer, report)
 }
@@ -157,15 +157,51 @@ func writeInventoryText(w io.Writer, r registry.InventoryReport) error {
 			}
 		}
 	}
+	for _, item := range r.Inventory.Issuances {
+		if _, err := fmt.Fprintf(w, "Issuance %s: %s, serial %s, path %x\n", item.ID, item.State, item.Serial, item.Path.Chain); err != nil {
+			return err
+		}
+	}
+	for _, c := range r.CurrentCRLs {
+		if _, err := fmt.Fprintf(w, "CRL scope %x: DER %x, at report %s\n", c.Scope, c.Fingerprint, c.AtReport); err != nil {
+			return err
+		}
+	}
 	for _, c := range r.Clients {
 		if len(c.Observations) == 0 {
 			if _, err := fmt.Fprintf(w, "Client %s: UNKNOWN\n", c.ID); err != nil {
 				return err
 			}
 		}
+		directions := map[string]bool{}
+		for _, d := range c.Observations {
+			directions[d.Observation.Purpose] = true
+		}
+		for _, direction := range []string{"enrollment", "tls-server", "tls-client", "crl"} {
+			status := "UNKNOWN"
+			if directions[direction] {
+				status = "OBSERVED (historical)"
+			}
+			if _, err := fmt.Fprintf(w, "  Client %s %s: %s\n", c.ID, direction, status); err != nil {
+				return err
+			}
+		}
 		for _, d := range c.Observations {
 			if _, err := fmt.Fprintf(w, "Client %s, use %s, %s at %s: %d retirement-key dependencies; evidence %s\n", c.ID, d.Observation.Use, d.Observation.Purpose, d.Observation.ObservedAt, len(d.Affected), d.Observation.EvidenceSHA256); err != nil {
 				return err
+			}
+			if _, err := fmt.Fprintf(w, "  Selected path %x; anchor available=%t; chain within validity at observation=%t\n", d.SelectedPath.Chain, d.AnchorAvailable, d.ChainWithinValidityAtObservation); err != nil {
+				return err
+			}
+			for _, key := range d.Affected {
+				if _, err := fmt.Fprintf(w, "  Affected key %x\n", key); err != nil {
+					return err
+				}
+			}
+			if d.CRLStatus != nil {
+				if _, err := fmt.Fprintf(w, "  Observed CRL current DER=%t; at observation=%s; at report=%s\n", d.CRLStatus.DERCurrent, d.CRLStatus.AtObservation, d.CRLStatus.AtReport); err != nil {
+					return err
+				}
 			}
 		}
 		for _, a := range c.Alternatives {
@@ -174,6 +210,14 @@ func writeInventoryText(w io.Writer, r registry.InventoryReport) error {
 			}
 		}
 	}
-	_, err := fmt.Fprintf(w, "%d issuances without client observation. Unlisted clients and directions: UNKNOWN.\nOperator-supplied historical observations; no retirement authorization. Use --json for all certificate, TLS and CRL details.\n", len(r.Unobserved))
+	for _, id := range r.Unobserved {
+		if _, err := fmt.Fprintf(w, "Issued certificate without observation: %s\n", id); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(w, "Read cost: %d rows, %d selected bytes\n", r.Inventory.ReadCost.Rows, r.Inventory.ReadCost.Bytes); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(w, "%d issued certificates without client observation. Unlisted clients and directions: UNKNOWN.\nOperator-supplied historical observations; no retirement authorization. Use --json for all certificate, TLS and CRL details.\n", len(r.Unobserved))
 	return err
 }

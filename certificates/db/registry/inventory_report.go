@@ -23,6 +23,7 @@ type InventoryReport struct {
 	RetirementKeys []Digest
 	Clients        []ClientDependencies
 	Unobserved     []uuid.UUID
+	CurrentCRLs    []InventoryCRLStatus
 }
 
 type ClientDependencies struct {
@@ -43,11 +44,14 @@ type UseAlternatives struct {
 // other archived paths. Alternatives are evidence references for the same
 // declared client, use and purpose, not a claim of current interchangeability.
 type ObservedDependencies struct {
-	Observation  PathObservation
-	SelectedPath Path
-	Chain        []InventoryCertificate
-	CRL          *InventoryCRL
-	Affected     []Digest
+	Observation                      PathObservation
+	SelectedPath                     Path
+	Chain                            []InventoryCertificate
+	CRL                              *InventoryCRL
+	Affected                         []Digest
+	AnchorAvailable                  bool
+	ChainWithinValidityAtObservation bool
+	CRLStatus                        *ObservedCRLStatus
 }
 
 // InventoryReport joins an authorized live snapshot and bounded observations.
@@ -77,8 +81,11 @@ func InspectInventoryReport(ctx context.Context, dir string, config Config, obse
 }
 
 func inventoryReportInput(f InventoryObservations, retiring []Digest, at time.Time) error {
-	if at.IsZero() || at.Year() < 1 || at.Year() > 9999 || f.validate() != nil || len(retiring) > 256 {
+	if at.IsZero() || at.Year() < 1 || at.Year() > 9999 || len(retiring) > 256 {
 		return ErrInvalid
+	}
+	if err := f.validate(); err != nil {
+		return err
 	}
 	seen := make(map[Digest]bool, len(retiring))
 	for _, key := range retiring {
@@ -95,7 +102,7 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 		return InventoryReport{}, err
 	}
 	if f.Authority != inv.Authority.String() {
-		return InventoryReport{}, ErrMissing
+		return InventoryReport{}, inventoryObservationError("authority-mismatch", 0, 0, ErrMissing)
 	}
 	out := InventoryReport{Schema: 1, AsOf: at.UTC(), Inventory: inv, RetirementKeys: slices.Clone(retiring)}
 	pathsByHash := make(map[Digest]InventoryPath, len(inv.Paths))
@@ -109,7 +116,12 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 	lists := make(map[Digest]InventoryCRL, len(inv.CRLs))
 	for _, list := range inv.CRLs {
 		lists[list.Scope] = list
+		out.CurrentCRLs = append(out.CurrentCRLs, InventoryCRLStatus{
+			Scope: list.Scope, Fingerprint: list.Fingerprint,
+			AtReport: inventoryTime(at, list.ThisUpdate, list.NextUpdate),
+		})
 	}
+	anchors := make(map[Digest]bool, len(inv.Anchors))
 	knownKeys := make(map[Digest]bool)
 	remember := func(c InventoryCertificate) {
 		knownKeys[c.Key] = true
@@ -118,6 +130,7 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 		}
 	}
 	for _, anchor := range inv.Anchors {
+		anchors[anchor.Fingerprint] = true
 		remember(anchor)
 	}
 	for _, path := range inv.Paths {
@@ -132,35 +145,35 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 	}
 	for _, key := range retiring {
 		if !knownKeys[key] {
-			return InventoryReport{}, ErrMissing
+			return InventoryReport{}, inventoryObservationError("retirement-key-unknown", 0, 0, ErrMissing)
 		}
 	}
 	observed := make(map[uuid.UUID]bool)
-	for _, client := range f.Clients {
+	for ci, client := range f.Clients {
 		result := ClientDependencies{ID: client.ID}
-		for _, o := range client.Observations {
+		for oi, o := range client.Observations {
 			if err := ctx.Err(); err != nil {
 				return InventoryReport{}, err
 			}
 			when, err := time.Parse(time.RFC3339Nano, o.ObservedAt)
 			if err != nil || when.After(at) {
-				return InventoryReport{}, ErrInvalid
+				return InventoryReport{}, inventoryObservationError("time-after-report", ci+1, oi+1, ErrInvalid)
 			}
 			d := ObservedDependencies{Observation: clonePathObservation(o)}
 			if o.Certificate != nil {
 				id, err := uuid.Parse(o.Certificate.Issuance)
 				item, ok := items[id]
 				if err != nil || !ok || item.Leaf == nil {
-					return InventoryReport{}, ErrMissing
+					return InventoryReport{}, inventoryObservationError("issuance-not-issued", ci+1, oi+1, ErrMissing)
 				}
 				chosen, err := observedInventoryPath(pathsByHash, item.Path.Generation, o.Certificate.ChainSHA256[1:])
 				if err != nil {
-					return InventoryReport{}, err
+					return InventoryReport{}, inventoryObservationError("path-not-recorded", ci+1, oi+1, err)
 				}
 				d.SelectedPath = chosen.Path
 				d.Chain = append(slices.Clone(chosen.Certificates), *item.Leaf)
 				if !observedChainMatches(d.Chain, o.Certificate.ChainSHA256, o.Certificate.AnchorKeySHA256) {
-					return InventoryReport{}, ErrInvalid
+					return InventoryReport{}, inventoryObservationError("certificate-chain-mismatch", ci+1, oi+1, ErrInvalid)
 				}
 				observed[id] = true
 			} else {
@@ -169,20 +182,30 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 					return InventoryReport{}, err
 				}
 				list, ok := lists[scope]
-				if !ok || !present(list.Fingerprint) || hex.EncodeToString(list.Fingerprint[:]) != o.CRL.DERSHA256 {
-					return InventoryReport{}, ErrMissing
+				if !ok {
+					return InventoryReport{}, inventoryObservationError("crl-scope-unknown", ci+1, oi+1, ErrMissing)
 				}
 				d.CRL = &list
+				d.CRLStatus = &ObservedCRLStatus{
+					DERCurrent:    present(list.Fingerprint) && hex.EncodeToString(list.Fingerprint[:]) == o.CRL.DERSHA256,
+					AtObservation: InventoryTimeUnknown, AtReport: InventoryTimeUnknown,
+				}
+				if d.CRLStatus.DERCurrent {
+					d.CRLStatus.AtObservation = inventoryTime(when, list.ThisUpdate, list.NextUpdate)
+					d.CRLStatus.AtReport = inventoryTime(at, list.ThisUpdate, list.NextUpdate)
+				}
 				chosen, err := observedInventoryPath(pathsByHash, list.Owner.Generation, o.CRL.ChainSHA256)
 				if err != nil {
-					return InventoryReport{}, err
+					return InventoryReport{}, inventoryObservationError("path-not-recorded", ci+1, oi+1, err)
 				}
 				d.SelectedPath = chosen.Path
 				d.Chain = slices.Clone(chosen.Certificates)
 				if !observedChainMatches(d.Chain, o.CRL.ChainSHA256, o.CRL.AnchorKeySHA256) {
-					return InventoryReport{}, ErrInvalid
+					return InventoryReport{}, inventoryObservationError("crl-chain-mismatch", ci+1, oi+1, ErrInvalid)
 				}
 			}
+			d.AnchorAvailable = anchors[d.Chain[0].Fingerprint]
+			d.ChainWithinValidityAtObservation = inventoryChainWithin(d.Chain, when)
 			for _, key := range retiring {
 				if slices.ContainsFunc(d.Chain, func(c InventoryCertificate) bool {
 					return c.Key == key || slices.Contains(c.Components, key)
@@ -196,7 +219,7 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 		out.Clients = append(out.Clients, result)
 	}
 	for _, item := range inv.Issuances {
-		if !observed[item.ID] {
+		if item.Leaf != nil && !observed[item.ID] {
 			out.Unobserved = append(out.Unobserved, item.ID)
 		}
 	}

@@ -85,8 +85,11 @@ func ReadInventoryObservations(src io.Reader, maxBytes int64) (InventoryObservat
 		return InventoryObservations{}, ErrInventoryLimit
 	}
 	var out InventoryObservations
-	if rajson.Decode(raw, &out) != nil || out.validate() != nil {
-		return InventoryObservations{}, ErrInvalid
+	if rajson.Decode(raw, &out) != nil {
+		return InventoryObservations{}, inventoryObservationError("invalid-json", 0, 0, ErrInvalid)
+	}
+	if err := out.validate(); err != nil {
+		return InventoryObservations{}, err
 	}
 	return out, nil
 }
@@ -127,15 +130,15 @@ func (f InventoryObservations) validate() error {
 	}
 	clients := make(map[string]bool, len(f.Clients))
 	count := 0
-	for _, c := range f.Clients {
+	for ci, c := range f.Clients {
 		if !inventoryLabel(c.ID) || clients[c.ID] {
-			return ErrInvalid
+			return inventoryObservationError("invalid-client", ci+1, 0, ErrInvalid)
 		}
 		clients[c.ID] = true
-		for _, o := range c.Observations {
+		for oi, o := range c.Observations {
 			count++
 			if count > 16384 || o.validate() != nil {
-				return ErrInvalid
+				return inventoryObservationError("invalid-observation", ci+1, oi+1, ErrInvalid)
 			}
 		}
 	}
