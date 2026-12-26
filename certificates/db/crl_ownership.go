@@ -18,6 +18,8 @@ import (
 	badgerV2 "github.com/smallstep/nosql/badger/v2"
 	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/mysql"
+	"github.com/smallstep/nosql/postgresql"
 )
 
 const classicCRLWriter = "classic"
@@ -213,8 +215,10 @@ func (db *DB) qualifiedCRLOwnership() bool {
 	switch db.DB.(type) {
 	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
 		return true
+	case *postgresql.DB, *mysql.DB:
+		return db.SQLSchemaValidationOnly() && db.authorityFence.Load() != nil
 	default:
-		return sqlBackend(db.DB) != "" && db.SQLSchemaValidationOnly() && db.authorityFence.Load() != nil
+		return false
 	}
 }
 

@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smallstep/nosql/sqltest"
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 )
 
 // TestBigfootSQLCACertificateRestore runs in two phases around a real SQL
@@ -69,7 +70,20 @@ func TestBigfootSQLCACertificateRestore(t *testing.T) {
 	for _, backend := range sqlCASBackends(t) {
 		t.Run(backend.name, func(t *testing.T) {
 			if phase == "verify" {
-				actualDatabase := sqltest.DatabaseName(t, backend.name, backend.dsn)
+				var actualDatabase string
+				if backend.name == "mysql" {
+					parsed, err := mysqldriver.ParseDSN(backend.dsn)
+					if err != nil {
+						t.Fatal("invalid isolated MySQL DSN")
+					}
+					actualDatabase = parsed.DBName
+				} else {
+					parsed, err := pgx.ParseConfig(backend.dsn)
+					if err != nil {
+						t.Fatal("invalid isolated PostgreSQL DSN")
+					}
+					actualDatabase = parsed.Database
+				}
 				if actualDatabase != expectedDatabase {
 					t.Fatal("verification DSN does not select the restored database")
 				}
