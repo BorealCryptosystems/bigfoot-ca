@@ -22,7 +22,8 @@ bigfoot ca inventory \
 Add `--json` for all public certificate, effect, TLS and CRL fields. Public
 digests in JSON and text are lowercase hexadecimal strings, directly usable
 in the observation file and with `--retire-key`. The SDK retains its binary
-digest types; the command's output view does not change stored encodings. Certificate DER fingerprints and canonical key
+digest types; the command's output view does not change stored encodings.
+Certificate DER fingerprints and canonical key
 identities are different values. Composite component identities are also
 reported; a path depends on a selected component as well as on the full key.
 
@@ -133,7 +134,8 @@ effects whose recorded issuer path depends on the selected keys. Their missing
 leaf is not proof that no certificate exists. An uncertain effect still needs
 reconciliation; an isolated effect already records a conservatory revocation
 and serial prohibition. Review the recorded state and revocation before
-retirement; isolation does not mean that the missing leaf has been recovered. This list covers their known issuer path, not unknown leaf material.
+retirement; isolation does not mean that the missing leaf has been recovered.
+This list covers their known issuer path, not unknown leaf material.
 In JSON, an empty `RetirementKeys` array means dependencies were not
 evaluated; the two null dependency lists then convey no dependency result.
 With a nonempty `RetirementKeys` array, a null dependency list means no

@@ -150,6 +150,18 @@ func TestInventoryCommandPopulatedRecertification(t *testing.T) {
 
 	rawText, err := runInventoryCLI(t, append(args, "--json")...)
 	require.NoError(t, err)
+	var shape map[string]any
+	require.NoError(t, json.Unmarshal([]byte(rawText), &shape))
+	selection, ok := shape["RetirementKeys"].([]any)
+	require.True(t, ok)
+	require.Equal(t, []any{inventoryHex(material.Digest())}, selection)
+	dependencies, present := shape["DependentIssuances"]
+	require.True(t, present)
+	require.Equal(t, []any{id.String()}, dependencies)
+	potential, present := shape["PotentialDependentIssuances"]
+	require.True(t, present)
+	require.Nil(t, potential, "selected key has no potential dependencies in this fixture")
+
 	var report inventoryReportJSON
 	require.NoError(t, json.Unmarshal([]byte(rawText), &report))
 	require.Len(t, report.Inventory.Issuances, 1)

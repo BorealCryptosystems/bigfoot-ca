@@ -123,8 +123,11 @@ func TestInventoryCommandReadOnly(t *testing.T) {
 	selection, ok := shape["RetirementKeys"].([]any)
 	require.True(t, ok, "unevaluated selection must be [] rather than null")
 	require.Empty(t, selection)
-	require.Nil(t, shape["DependentIssuances"])
-	require.Nil(t, shape["PotentialDependentIssuances"])
+	for _, field := range []string{"DependentIssuances", "PotentialDependentIssuances"} {
+		value, present := shape[field]
+		require.True(t, present, "required JSON field %s", field)
+		require.Nil(t, value, "unevaluated JSON field %s", field)
+	}
 	var report inventoryReportJSON
 	require.NoError(t, json.Unmarshal([]byte(raw), &report))
 	require.Equal(t, cfg.Site.Authority, report.Inventory.Authority)
