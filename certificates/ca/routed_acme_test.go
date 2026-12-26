@@ -88,6 +88,11 @@ func newPreparedACMEBackendFixture(t *testing.T, initial, current decision.Permi
 
 func newPreparedACMEOwnerFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), engine string, instrument func(*certdb.DB), subjects ...decision.Algorithm) preparedACMEFixture {
 	t.Helper()
+	return newPreparedACMEIssuerFixture(t, initial, current, configure, engine, instrument, "ECDSA", subjects...)
+}
+
+func newPreparedACMEIssuerFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), engine string, instrument func(*certdb.DB), issuerProfile string, subjects ...decision.Algorithm) preparedACMEFixture {
+	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	cfg.DB.Type = engine
 	cfg.InsecureAddress = budgetListener(t).Addr().String()
@@ -107,7 +112,7 @@ func newPreparedACMEOwnerFixture(t *testing.T, initial, current decision.Permiss
 	if configure != nil {
 		configure(cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.ACME))
 	}
-	f := activateIssuerListener(t, cfg, id)
+	f := activateIssuerListenerProfile(t, cfg, id, issuerProfile)
 	f.acmeRights(t, initial, subjects...)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)

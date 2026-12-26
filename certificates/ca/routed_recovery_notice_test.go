@@ -44,6 +44,12 @@ func captureRecoveryNotices(t *testing.T) *recoveryNoticeLog {
 	return target
 }
 
+func (l *recoveryNoticeLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buffer.Reset()
+}
+
 func (l *recoveryNoticeLog) lines() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -205,8 +211,12 @@ func TestBoundPoPActiveFinalizerNotUncertain(t *testing.T) {
 	}
 	f.cut(t, "cancel-after-claim")
 	require.True(t, observed)
-	// A subsequent real unresolved effect is still reported after release of
-	// the finalizer. A live observation must not suppress that later event.
+	// Reuse the same database and its diagnostic deduplication cache first.
+	// Restart alone would erase that cache and could hide incorrect suppression.
+	require.NoError(t, f.db.RecoverBoundPoPBatch(t.Context(), 0,
+		f.instance.config.ACMEPoP.MaxActiveOrders, f.instance.auth))
+	assertRecoveryNotice(t, captured, f.order, "effect-uncertain")
+	captured.reset()
 	f.restart(t)
 	assertRecoveryNotice(t, captured, f.order, "effect-uncertain")
 }

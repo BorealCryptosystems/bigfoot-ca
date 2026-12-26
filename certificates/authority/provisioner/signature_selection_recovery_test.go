@@ -29,3 +29,30 @@ func TestSignatureSelectionForRecovery(t *testing.T) {
 		})
 	}
 }
+
+// Classical issuer profiles are canonicalized to "classic" by the authority;
+// RSA/ECDSA/Ed25519 here name subject keys, not issuer configuration profiles.
+func TestSignatureSelectionAndIssuanceAgree(t *testing.T) {
+	subjects := []string{"RSA", "ECDSA", "Ed25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+		"SLH-DSA-SHA2-128s", "id-MLDSA44-Ed25519-SHA512"}
+	issuers := append([]string{"classic"}, subjects[3:]...)
+	for _, issuer := range issuers {
+		for _, subject := range subjects {
+			policies := []struct {
+				name  string
+				value *SignaturePolicy
+			}{
+				{"default", nil},
+				{"explicit", &SignaturePolicy{AllowedProfiles: []string{subject}}},
+			}
+			for _, policy := range policies {
+				p := &ACME{SignaturePolicy: policy.value}
+				t.Run(issuer+"/"+subject+"/"+policy.name, func(t *testing.T) {
+					if AllowsSignatureSubjectSelection(p, issuer, subject) != AllowsSignatureSubject(p, issuer, subject) {
+						t.Fatal("recovery selection diverged from the shared issuance rule")
+					}
+				})
+			}
+		}
+	}
+}

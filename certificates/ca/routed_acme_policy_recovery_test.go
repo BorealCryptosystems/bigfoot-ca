@@ -4,7 +4,9 @@
 package ca
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,6 +21,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
@@ -185,4 +188,38 @@ func TestBoundACMECurrentSubjectPolicyRecovery(t *testing.T) {
 			require.Equal(t, exact.ChainDER[0], result.Leaf)
 		})
 	}
+}
+
+func TestBoundACMECurrentSubjectPolicyRecoveryMLDSAIssuer(t *testing.T) {
+	f := newPreparedACMEIssuerFixture(t, decision.Allow, decision.Allow,
+		func(p *provisioner.ACME) { p.SignaturePolicy = nil }, "bbolt", nil, "ML-DSA-65",
+		decision.Algorithm{Name: "ML-DSA-65"})
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		DNSNames: []string{"order.example.test"},
+	}, key)
+	require.NoError(t, err)
+	f.csr, err = x509.ParseCertificateRequest(der)
+	require.NoError(t, err)
+	f.interruptResult = errors.New("cut before adapter result persistence")
+	var exact acme.ClassicLocalSignedResult
+	f.checkResult = func(result acme.ClassicLocalSignedResult) { exact = result }
+	f.sign(t, true)
+	require.NotNil(t, f.order.Assignment)
+	f.reopen(t)
+	require.Nil(t, f.prov.SignaturePolicy)
+	order, err := f.public.client.GetOrderContext(t.Context(), f.public.location)
+	require.NoError(t, err)
+	require.Equal(t, acme.StatusValid, order.Status)
+	stored, err := f.db.GetOrder(t.Context(), f.order.ID)
+	require.NoError(t, err)
+	cert, err := f.db.GetCertificate(t.Context(), stored.CertificateID)
+	require.NoError(t, err)
+	require.Equal(t, exact.ChainDER[0], cert.Leaf.Raw)
+	issuer, err := x509.ParseCertificate(exact.ChainDER[1])
+	require.NoError(t, err)
+	name, err := provisioner.SignatureSubjectName(issuer.PublicKey)
+	require.NoError(t, err)
+	require.Equal(t, "ML-DSA-65", name)
 }

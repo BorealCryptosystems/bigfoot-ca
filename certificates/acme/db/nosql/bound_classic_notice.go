@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
@@ -31,6 +32,7 @@ func (db *DB) ReportBoundClassicRecovery(ctx context.Context, observer *authorit
 	// SQL has its own finalizer and recovery protocol. This local reporter
 	// must neither register that owner nor inspect local-only intent tables.
 	if db.sqlShared {
+		log.Print("ACME bound recovery diagnostic not performed: shared SQL storage requires its recovery protocol")
 		return nil
 	}
 	if !validClassicLocalContext(db, ctx) {

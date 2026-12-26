@@ -71,6 +71,9 @@ func TestGuardDeliveryCheckDoesNotMutate(t *testing.T) {
 		g := guardOpen(t, s)
 		request, original := deliveryFixture(t, g, s, issuer)
 		before := observeState(t, g, s, original.ID, EffectIssued)
+		if before.Delivery != DeliveryPending {
+			t.Fatal("fixture must start before adapter delivery")
+		}
 		must(t, g.CheckDelivery(t.Context(), s, original.ID, request.Principal))
 		if got := observeState(t, g, s, original.ID, EffectIssued); got != before {
 			t.Fatal("diagnostic recorded release")
