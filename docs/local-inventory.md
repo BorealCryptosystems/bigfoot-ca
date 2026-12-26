@@ -69,7 +69,12 @@ selected in the trace. CRL chains run from the CRL issuer to the selected
 anchor. `anchorKeySHA256` is the canonical material identity of that anchor,
 not a list of available roots. The certificate issuance and complete path must
 match the authorized inventory; a CRL must match the retained confirmed
-publication. Unknown, foreign, truncated and mismatched references fail the
+publication. A different archived path of the same issuer generation can
+be selected after recertification without a new leaf or CRL signature.
+`SelectedPath` identifies that observed path independently of the issuance
+or publication path. This is a metadata correlation, not independent
+cryptographic validation of the supplied client trace. Unknown, foreign,
+truncated and mismatched references fail the
 whole report. Importing an observation does not add a path or grant trust.
 
 `tls` records numeric wire identifiers: `version` (`771` for TLS 1.2 or `772`

@@ -5,6 +5,8 @@ package registry
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"reflect"
@@ -112,6 +114,12 @@ func TestInventoryReportRefusesForeignOrUnprovenPath(t *testing.T) {
 		"available-not-selected-anchor": func(o *InventoryObservations) {
 			o.Clients[1].Observations[0].Certificate.AnchorKeySHA256 = o.Clients[1].Observations[1].Certificate.AnchorKeySHA256
 		},
+		"foreign-generation-path": func(o *InventoryObservations) {
+			original := o.Clients[1].Observations[0].Certificate
+			other := o.Clients[1].Observations[1].Certificate
+			original.AnchorKeySHA256 = other.AnchorKeySHA256
+			original.ChainSHA256 = append(original.ChainSHA256[:1:1], other.ChainSHA256[1:]...)
+		},
 		"truncated": func(o *InventoryObservations) {
 			o.Clients[1].Observations[0].Certificate.ChainSHA256 = o.Clients[1].Observations[0].Certificate.ChainSHA256[1:]
 		},
@@ -204,6 +212,79 @@ func TestInventoryReportCRLAndEnrollment(t *testing.T) {
 		obs.Clients[0].Observations[1].CRL.DERSHA256 = inventoryHex(digest("foreign list"))
 		if _, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits()); err != ErrMissing {
 			t.Fatal("foreign publication accepted", err)
+		}
+	})
+}
+
+func TestInventoryReportAlternativePathForOriginalLeaf(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		e := primary(t, s, f)
+		ref := crlRegister(t, s, e, crlFirstURL)
+		r, tbs := plan(t, e, 101, "original leaf")
+		r.Publication = ref
+		id, err := s.Reserve(r)
+		must(t, err)
+		leaf := sign(t, e, tbs)
+		must(t, s.Complete(id, leaf, clock()))
+		root := ca(t, "New offline root", newKey(t), nil, 201)
+		recertified := ca(t, e.cert.Subject.CommonName, e.key, &root, 202)
+		pin := sha256.Sum256(root.cert.Raw)
+		must(t, s.PinAnchor(root.cert.Raw, pin, clock()))
+		alternative, err := s.RegisterPath(e.path.Generation, f.c.Site.KeyPlan, pin, [][]byte{recertified.cert.Raw}, clock())
+		must(t, err)
+		chain, err := s.LoadPath(alternative)
+		must(t, err)
+		// The real verifier accepts the exact original leaf under the new
+		// issuer certificate and anchor; no second leaf is signed.
+		must(t, verifyResult(r, chain, leaf, clock()))
+		inv, err := s.Inventory(t.Context(), inventoryLimits())
+		must(t, err)
+		original := observedCertificate(t, inv, id, "tls-server")
+		other := clonePathObservation(original)
+		other.EvidenceSHA256 = inventoryHex(digest("new path trace for original leaf"))
+		other.Certificate.ChainSHA256 = []string{inventoryHex(sha256.Sum256(leaf))}
+		for i := len(chain.DER) - 1; i >= 0; i-- {
+			other.Certificate.ChainSHA256 = append(other.Certificate.ChainSHA256, inventoryHex(sha256.Sum256(chain.DER[i])))
+		}
+		rootFact, err := inventoryCertificate(root.cert.Raw)
+		must(t, err)
+		other.Certificate.AnchorKeySHA256 = inventoryHex(rootFact.Key)
+		retiring, err := inventoryDigest(original.Certificate.AnchorKeySHA256)
+		must(t, err)
+		obs := InventoryObservations{Schema: 1, Authority: f.c.Site.Authority.String(), Clients: []ObservedClient{
+			{ID: "client", Observations: []PathObservation{original, other}},
+		}}
+		report, err := s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits())
+		must(t, err)
+		got := report.Clients[0]
+		if len(got.Observations[0].Affected) != 1 || len(got.Observations[1].Affected) != 0 ||
+			len(got.Alternatives) != 1 || len(got.Alternatives[0].Evidence) != 1 || len(report.Inventory.Issuances) != 1 ||
+			got.Observations[1].SelectedPath != alternative {
+			t.Fatal("lost alternate trust path or invented a second issuance")
+		}
+		must(t, s.RecordRevocation(RevocationRequest{Authority: f.c.Site.Authority, Epoch: f.c.Epoch,
+			Revision: f.c.Revision, Issuance: id, Reason: 3, At: clock(), Actor: digest("operator"), Proof: digest("decision")}))
+		listDER := crlPublish(t, s, e, ref)
+		list, err := x509.ParseRevocationList(listDER)
+		must(t, err)
+		must(t, list.CheckSignatureFrom(recertified.cert))
+		var readings []PathObservation
+		for _, source := range []PathObservation{original, other} {
+			readings = append(readings, PathObservation{Use: source.Use, Purpose: "crl", ObservedAt: source.ObservedAt,
+				EvidenceSHA256: inventoryHex(digest("crl-" + source.EvidenceSHA256)), CRL: &CRLObservation{
+					ScopeSHA256: inventoryHex(ref), DERSHA256: inventoryHex(sha256.Sum256(listDER)),
+					ChainSHA256: source.Certificate.ChainSHA256[1:], AnchorKeySHA256: source.Certificate.AnchorKeySHA256,
+				}})
+		}
+		obs.Clients[0].Observations = readings
+		report, err = s.InventoryReport(t.Context(), obs, []Digest{retiring}, clock(), inventoryLimits())
+		must(t, err)
+		got = report.Clients[0]
+		if len(got.Observations[0].Affected) != 1 || len(got.Observations[1].Affected) != 0 ||
+			got.Observations[1].SelectedPath != alternative || len(got.Alternatives) != 1 {
+			t.Fatal("lost CRL alternative path after recertification")
 		}
 	})
 }

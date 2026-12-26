@@ -43,10 +43,11 @@ type UseAlternatives struct {
 // other archived paths. Alternatives are evidence references for the same
 // declared client, use and purpose, not a claim of current interchangeability.
 type ObservedDependencies struct {
-	Observation PathObservation
-	Chain       []InventoryCertificate
-	CRL         *InventoryCRL
-	Affected    []Digest
+	Observation  PathObservation
+	SelectedPath Path
+	Chain        []InventoryCertificate
+	CRL          *InventoryCRL
+	Affected     []Digest
 }
 
 // InventoryReport joins an authorized live snapshot and bounded observations.
@@ -90,13 +91,16 @@ func inventoryReportInput(f InventoryObservations, retiring []Digest, at time.Ti
 }
 
 func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObservations, retiring []Digest, at time.Time) (InventoryReport, error) {
+	if err := ctx.Err(); err != nil {
+		return InventoryReport{}, err
+	}
 	if f.Authority != inv.Authority.String() {
 		return InventoryReport{}, ErrMissing
 	}
 	out := InventoryReport{Schema: 1, AsOf: at.UTC(), Inventory: inv, RetirementKeys: slices.Clone(retiring)}
-	paths := make(map[Path][]InventoryCertificate, len(inv.Paths))
+	pathsByHash := make(map[Digest]InventoryPath, len(inv.Paths))
 	for _, p := range inv.Paths {
-		paths[p.Path] = p.Certificates
+		pathsByHash[p.Path.Chain] = p
 	}
 	items := make(map[uuid.UUID]InventoryIssuance, len(inv.Issuances))
 	for _, item := range inv.Issuances {
@@ -149,11 +153,12 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 				if err != nil || !ok || item.Leaf == nil {
 					return InventoryReport{}, ErrMissing
 				}
-				chain := paths[item.Path]
-				if len(chain) == 0 {
-					return InventoryReport{}, ErrInvalid
+				chosen, err := observedInventoryPath(pathsByHash, item.Path.Generation, o.Certificate.ChainSHA256[1:])
+				if err != nil {
+					return InventoryReport{}, err
 				}
-				d.Chain = append(slices.Clone(chain), *item.Leaf)
+				d.SelectedPath = chosen.Path
+				d.Chain = append(slices.Clone(chosen.Certificates), *item.Leaf)
 				if !observedChainMatches(d.Chain, o.Certificate.ChainSHA256, o.Certificate.AnchorKeySHA256) {
 					return InventoryReport{}, ErrInvalid
 				}
@@ -168,10 +173,12 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 					return InventoryReport{}, ErrMissing
 				}
 				d.CRL = &list
-				d.Chain = slices.Clone(paths[list.Owner])
-				if len(d.Chain) == 0 {
-					return InventoryReport{}, ErrStore
+				chosen, err := observedInventoryPath(pathsByHash, list.Owner.Generation, o.CRL.ChainSHA256)
+				if err != nil {
+					return InventoryReport{}, err
 				}
+				d.SelectedPath = chosen.Path
+				d.Chain = slices.Clone(chosen.Certificates)
 				if !observedChainMatches(d.Chain, o.CRL.ChainSHA256, o.CRL.AnchorKeySHA256) {
 					return InventoryReport{}, ErrInvalid
 				}
@@ -193,7 +200,30 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 			out.Unobserved = append(out.Unobserved, item.ID)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return InventoryReport{}, err
+	}
 	return out, nil
+}
+
+// A recertified issuer keeps its generation, material and name. Select the
+// observed archived path by every DER reference, rather than assuming that
+// the issuance-time path was the one the client selected. This is a metadata
+// correlation, not independent authentication of the supplied client trace.
+func observedInventoryPath(paths map[Digest]InventoryPath, generation uuid.UUID, hashes []string) (InventoryPath, error) {
+	refs := make([]Digest, 0, len(hashes))
+	for i := len(hashes) - 1; i >= 0; i-- {
+		ref, err := inventoryDigest(hashes[i])
+		if err != nil {
+			return InventoryPath{}, err
+		}
+		refs = append(refs, ref)
+	}
+	path, ok := paths[chainDigest(refs)]
+	if !ok || path.Path.Generation != generation || len(path.Certificates) == 0 {
+		return InventoryPath{}, ErrMissing
+	}
+	return path, nil
 }
 
 func observedChainMatches(chain []InventoryCertificate, hashes []string, anchor string) bool {
