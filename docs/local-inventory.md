@@ -134,9 +134,11 @@ leaf is not proof that no certificate exists. An uncertain effect still needs
 reconciliation; an isolated effect already records a conservatory revocation
 and serial prohibition. Review the recorded state and revocation before
 retirement; isolation does not mean that the missing leaf has been recovered. This list covers their known issuer path, not unknown leaf material.
-With no retirement key selected, dependencies are not evaluated. In JSON,
-an empty `RetirementKeys` array is the explicit indicator of this condition;
-a null dependency list alone must not be read as absence of dependencies.
+In JSON, an empty `RetirementKeys` array means dependencies were not
+evaluated; the two null dependency lists then convey no dependency result.
+With a nonempty `RetirementKeys` array, a null dependency list means no
+dependency of that list's kind was found for the selected keys. This remains
+a bounded inventory result, not an authorization to retire a key.
 
 Retirement selection is by canonical key material or component, not by an
 algorithm name. A certificate signature depends on its issuer's key, which

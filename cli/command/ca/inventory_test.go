@@ -118,6 +118,13 @@ func TestInventoryCommandReadOnly(t *testing.T) {
 
 	raw, err := runInventoryCLI(t, append(args, "--json")...)
 	require.NoError(t, err)
+	var shape map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &shape))
+	selection, ok := shape["RetirementKeys"].([]any)
+	require.True(t, ok, "unevaluated selection must be [] rather than null")
+	require.Empty(t, selection)
+	require.Nil(t, shape["DependentIssuances"])
+	require.Nil(t, shape["PotentialDependentIssuances"])
 	var report inventoryReportJSON
 	require.NoError(t, json.Unmarshal([]byte(raw), &report))
 	require.Equal(t, cfg.Site.Authority, report.Inventory.Authority)

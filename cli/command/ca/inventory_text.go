@@ -5,10 +5,10 @@ package ca
 
 import (
 	"fmt"
-	"github.com/google/uuid"
 	"io"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/google/uuid"
 )
 
 // Only declared uses are enumerated; no absent use is inferred from another
