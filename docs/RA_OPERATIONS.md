@@ -130,6 +130,10 @@ All receipts include the version, revision, operation ID, request digest, author
 
 PENDING is unresolved. An interruption after signature engagement can leave it unresolved indefinitely. UNKNOWN, transport failure, HTTP 400, 403, 404, 405, 409 or 503 never authorize resubmission. A 409 indicates a conflict. A 503 may follow a committed effect. Preserve the original intent and investigate. Only REJECTED proves that this operation can no longer produce a PKI effect. A subsequent decision must be independently authorized.
 
+On a managed issuer, startup reconciles the journal against the original issuer registry. A reservation with no possible signing departure becomes REJECTED with NOT_SIGNED. This requires an atomic registry closure that also prevents a late departure. Once dispatch may have occurred, an operation without a verified result stays PENDING. A persisted result is recovered from its original issuer even after changing the default issuer.
+
+A rejected revocation carries the requested serial, leaf hash and reason. NOT_APPLIED means this exact mandate has been durably closed before registration. DECISION_CONFLICT means an immutable other decision already exists. Neither proves that the certificate is currently unrevoked. Both allow an independently authorized new decision while preserving the original receipt. CRL publication and repair remain separate operator actions.
+
 With writers stopped, the authorized operator can permanently close an unengaged first-revision reservation using the exact original owner and request digest.
 
 ```sh

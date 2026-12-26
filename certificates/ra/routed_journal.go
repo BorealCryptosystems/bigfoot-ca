@@ -94,6 +94,14 @@ func (s *Service) verifyEvidence(rec record) error {
 		if v == nil || v.Leaf == (registry.Digest{}) || v.Actor == (registry.Digest{}) {
 			return errUnavailable
 		}
+		if r.State == "REJECTED" {
+			// The claim may already belong to a later, distinct operation.
+			if r.Revision != 2 || r.Serial != rec.Reservation || r.Leaf != encoding.EncodeToString(v.Leaf[:]) || r.Reason != v.Reason ||
+				(r.Rejection != string(authority.RARevocationClosed) && r.Rejection != string(authority.RARevocationOther)) {
+				return errUnavailable
+			}
+			return nil
+		}
 		claim, err := s.store.GetBounded(table, revocationClaim(rec.Reservation), 128)
 		if err != nil || string(claim) != r.ID {
 			return errUnavailable
@@ -136,19 +144,28 @@ func (s *Service) revokeRouted(ctx context.Context, peer *x509.Certificate, prev
 	rec.Routed = &routeEvidence{Binding: prev.route.Binding, Revocation: v}
 	input := v.input(rec)
 	rec.ApprovalHash = encoding.EncodeToString(input.Proof[:])
+	committed := false
 	err := s.auth.RevokeRA(ctx, input, func() error {
 		if s.grant(Fingerprint(peer.Raw), req.Module, "REVOKE") != a.Owner {
 			return errDenied
 		}
-		return s.move(nil, rec, func(tx *database.Tx) error {
+		moveErr := s.move(nil, rec, func(tx *database.Tx) error {
 			s.take(tx, peer, prev, a, rec)
 			key := revocationClaim(req.Serial)
 			tx.Cmp(table, key, nil)
 			tx.Set(table, key, []byte(a.ID))
 			return nil
 		})
+		committed = moveErr == nil
+		return moveErr
 	})
 	if err != nil {
+		if committed {
+			if settleErr := s.settleAfterError(a.ID); settleErr != nil {
+				return nil, 0, settleErr
+			}
+			return s.result(a.ID, "REVOKED", 200)
+		}
 		if errors.Is(err, authority.ErrRevocationDenied) || errors.Is(err, errDenied) {
 			return nil, 0, errDenied
 		}
@@ -249,19 +266,10 @@ func (s *Service) reconcileRoutes() error {
 			if err = s.verifyEvidence(rec); err != nil {
 				return err
 			}
-			if rec.Routed == nil || rec.Phase != engaged {
+			if rec.Routed == nil || rec.Phase == complete {
 				continue
 			}
-			if rec.Routed.Revocation != nil {
-				err = s.finishRevocation(rec)
-			} else {
-				var result authority.RAResult
-				result, err = s.auth.ReadRAResult(context.Background(), rec.Routed.Binding, true)
-				if err == nil {
-					err = s.publish(rec, result.Chain, result.Metadata, result.SPKI)
-				}
-			}
-			if err != nil && !errors.Is(err, registry.ErrMissing) && !errors.Is(err, registry.ErrUncertain) {
+			if err = s.settleRoute(rec); err != nil {
 				return err
 			}
 		}

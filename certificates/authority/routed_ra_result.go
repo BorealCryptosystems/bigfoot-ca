@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -163,8 +164,16 @@ func (a *Authority) RevokeRA(ctx context.Context, v RARevocation, engage func() 
 	if err = engage(); err != nil {
 		return err
 	}
-	_, err = x.guard.Revoke(ctx, x.store, auth)
-	return err
+	durable, cancel := a.preauthorizedResultContext(ctx)
+	defer cancel()
+	if err := racut.Check(durable, racut.Revoking); err != nil {
+		return err
+	}
+	_, err = x.guard.Revoke(durable, x.store, auth)
+	if err != nil {
+		return err
+	}
+	return racut.Check(durable, racut.Revoked)
 }
 
 // ReadRARevocation requires the original operation proof, independent
@@ -208,4 +217,66 @@ func (a *Authority) CurrentRAList(v RARevocation, at time.Time) ([]byte, error) 
 		return nil, ErrRevisionRequired
 	}
 	return x.store.PublishedCRL(d.Scope, at)
+}
+
+// SettleRAIssue requires the exact record verified by the independent RA
+// journal. It never signs and cannot turn a dispatched request into a refusal.
+func (a *Authority) SettleRAIssue(b RABinding, serial string) (registry.EffectState, error) {
+	if a == nil || a.config == nil || a.config.RAOperations == nil || !b.Assignment.Valid() {
+		return "", registry.ErrInvalid
+	}
+	snap := a.issuerRuntime.snapshot()
+	if snap == nil {
+		return "", ErrRevisionRequired
+	}
+	x := snap.lists
+	return x.guard.SettleRAIssue(x.store, b.selection(a.config.RAOperations.Provisioner), b.Assignment, serial)
+}
+
+// RARevocationOutcome describes the journaled mandate, not the current
+// revocation status of another mandate for the same certificate.
+type RARevocationOutcome string
+
+const (
+	RARevocationApplied RARevocationOutcome = "APPLIED"
+	RARevocationClosed  RARevocationOutcome = "NOT_APPLIED"
+	RARevocationOther   RARevocationOutcome = "DECISION_CONFLICT"
+)
+
+// SettleRARevocation returns a terminal refusal only if an immutable other
+// decision won or a transaction sealed this exact mandate against late writes.
+func (a *Authority) SettleRARevocation(v RARevocation) (RARevocationOutcome, error) {
+	x, res, err := a.raObject(v.Binding)
+	if err != nil {
+		return "", err
+	}
+	result, err := x.store.Receipt(res.ID)
+	if err != nil || result.Fingerprint != v.Leaf {
+		return "", registry.ErrStore
+	}
+	d, err := x.store.Revocation(res.ID)
+	if errors.Is(err, registry.ErrMissing) {
+		err = x.guard.SealRARevocation(x.store, res, v.Leaf, v.Proof)
+		if err == nil {
+			return RARevocationClosed, nil
+		}
+		if !errors.Is(err, registry.ErrConflict) {
+			return "", err
+		}
+		d, err = x.store.Revocation(res.ID)
+	}
+	if err != nil {
+		return "", err
+	}
+	if d.Serial != res.Request.Serial || d.Scope != res.Request.Publication || d.Generation != res.Request.Path.Generation ||
+		!d.Conservatory && d.Fingerprint != v.Leaf {
+		return "", registry.ErrStore
+	}
+	if d.Conservatory || d.Request.Proof != v.Proof {
+		return RARevocationOther, nil
+	}
+	if _, err = a.ReadRARevocation(v); err != nil {
+		return "", err
+	}
+	return RARevocationApplied, nil
 }

@@ -54,7 +54,7 @@ func (f *raSite) install(t *testing.T, rotate bool) {
 	f.installed, f.permit = f.changeListener(t, spec, rules, sources, last.spec.CRLScope)
 }
 
-func (f *raSite) restart(t *testing.T, cfg *config.Config) {
+func (f *raSite) restart(t *testing.T, cfg *config.Config, repair bool) {
 	t.Helper()
 	require.NoError(t, f.service.Runtime().Close())
 	f.closeTransition()
@@ -63,9 +63,22 @@ func (f *raSite) restart(t *testing.T, cfg *config.Config) {
 	require.NoError(t, err)
 	require.Equal(t, f.installed.Activation.Candidate, current.Candidate)
 	f.installed.Activation.Expected = current
-	f.installed.Keys = listenerCatalog(t, f.store, []registry.IssuerSpec{f.first.spec, f.third.spec}, []issuers.Source{f.first.source, f.third.source})
+	specs := []registry.IssuerSpec{f.first.spec}
+	sources := []issuers.Source{f.first.source}
+	if f.first.spec.State == decision.RevocationOnly {
+		specs = append(specs, f.third.spec)
+		sources = append(sources, f.third.source)
+	}
+	f.installed.Keys = listenerCatalog(t, f.store, specs, sources)
 	f.permit.Expected = current
 	f.permit.Action = authority.ReopenRevision
 	_, err = f.service.Runtime().Reopen(t.Context(), f.permit, f.installed)
+	if repair {
+		require.ErrorIs(t, err, registry.ErrConflict)
+		f.permit.Action = authority.RepairPublication
+		require.NoError(t, f.service.Runtime().Repair(t.Context(), f.permit, f.installed))
+		f.permit.Action = authority.ReopenRevision
+		_, err = f.service.Runtime().Reopen(t.Context(), f.permit, f.installed)
+	}
 	require.NoError(t, err)
 }

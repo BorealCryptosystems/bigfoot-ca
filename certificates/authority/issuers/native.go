@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"math/big"
 	"reflect"
 	"slices"
@@ -145,6 +146,11 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 			return empty, err
 		}
 	}
+	if r.Protocol == registry.RA {
+		if err := racut.Check(ctx, racut.Engaged); err != nil {
+			return empty, err
+		}
+	}
 	id, err := s.Reserve(r)
 	if err != nil {
 		// A write error can hide a successful reservation. Re-read the
@@ -158,6 +164,11 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 		return empty, err
 	}
 	pending := registry.Result{ID: id}
+	if r.Protocol == registry.RA {
+		if err := racut.Check(ctx, racut.Allocated); err != nil {
+			return pending, err
+		}
+	}
 	binding := registry.Binding{Provider: b.provider, Class: b.class, Participants: proposal.Participants}
 	footprint, err := guard.Describe(s, id, head, binding, auth)
 	if err != nil {
@@ -168,6 +179,11 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 		defer e.mu.Unlock()
 		if e.signer != b {
 			return nil, ErrClosed
+		}
+		if r.Protocol == registry.RA {
+			if err := racut.Check(ctx, racut.Signing); err != nil {
+				return nil, err
+			}
 		}
 		switch key := b.key.(type) {
 		case singleKey:

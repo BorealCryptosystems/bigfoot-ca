@@ -223,6 +223,10 @@ func (o Observer) verify(scope Scope, id string, request Request, digest string,
 		if r.State == "PENDING" && r.Revision == 1 && r.Serial == "" && r.Leaf == "" && r.Reason == 0 && r.CSR == "" && r.Rejection == "" && r.Chain == nil && r.CRL == nil {
 			return nil
 		}
+		if r.State == "REJECTED" && r.Revision == 2 && r.Serial == request.Serial && r.Leaf == request.Previous && r.Reason == request.Reason &&
+			r.CSR == "" && r.Chain == nil && r.CRL == nil && (r.Rejection == "NOT_APPLIED" || r.Rejection == "DECISION_CONFLICT") {
+			return nil
+		}
 		if r.State != "REVOKED" || (r.Revision != 1 && r.Revision != 2) || r.Serial != request.Serial || r.Leaf != request.Previous ||
 			r.Reason != request.Reason || r.CSR != "" || r.Rejection != "" || r.Chain != nil || !validPublication(r.CRL, at) {
 			return errReceipt
@@ -239,7 +243,7 @@ func (o Observer) verify(scope Scope, id string, request Request, digest string,
 			return errReceipt
 		}
 	case "REJECTED":
-		if r.Revision != 2 || r.Rejection != "NOT_SIGNED" {
+		if (r.Revision != 2 && r.Revision != 3) || r.Rejection != "NOT_SIGNED" {
 			return errReceipt
 		}
 	case "ISSUED":

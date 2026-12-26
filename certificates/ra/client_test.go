@@ -189,6 +189,11 @@ func TestObserverReceiptBinding(t *testing.T) {
 	if verify(&rejected, &engaged) == nil || verify(&pending, &issued) == nil || verify(&issued, &rejected) == nil {
 		t.Fatal("regression or terminal change accepted")
 	}
+	closed := rejected
+	closed.Revision = 3
+	if verify(&closed, &engaged) != nil || verify(&engaged, &closed) == nil {
+		t.Fatal("invalid handling of sealed engagement")
+	}
 	request = Request{Action: "REVOKE", Module: issued.Module, Serial: issued.Serial, Previous: issued.Leaf, Reason: 1, Passive: true}
 	id = Fingerprint([]byte(rand.Text()))
 	digest, err = scope.Digest(id, request)
@@ -202,6 +207,27 @@ func TestObserverReceiptBinding(t *testing.T) {
 	revoked.CRL = &Publication{State: "DISABLED", Observed: issued.At}
 	if verify(&revoked, nil) != nil {
 		t.Fatal("disabled publication rejected")
+	}
+	for _, reason := range []string{"NOT_APPLIED", "DECISION_CONFLICT"} {
+		refused := revoked
+		refused.State, refused.Revision, refused.Rejection, refused.CRL = "REJECTED", 2, reason, nil
+		if verify(&refused, nil) != nil || verify(&revoked, &refused) == nil {
+			t.Fatal("invalid rejection transition")
+		}
+		for _, change := range []func(*Receipt){
+			func(r *Receipt) { r.CRL = revoked.CRL },
+			func(r *Receipt) { r.Reason++ },
+			func(r *Receipt) { r.Serial = "7" },
+			func(r *Receipt) { r.Leaf = issued.Issuer },
+			func(r *Receipt) { r.Rejection = "NOT_SIGNED" },
+			func(r *Receipt) { r.Revision++ },
+		} {
+			bad := refused
+			change(&bad)
+			if verify(&bad, nil) == nil {
+				t.Fatal("unbound revocation rejection")
+			}
+		}
 	}
 	listed := revoked
 	listed.CRL = &Publication{

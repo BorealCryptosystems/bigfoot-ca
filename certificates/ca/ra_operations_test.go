@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -49,6 +50,17 @@ func TestRAOperations(t *testing.T) {
 }
 
 func runRA(t *testing.T, backend string, managed bool) {
+	runRAWithProbe(t, backend, managed, nil)
+}
+
+type raProbe struct {
+	base                   func(net.Listener) context.Context
+	arm                    func(dir, id, digest string)
+	check                  func(before, after ra.Receipt)
+	revoke, repair, rotate bool
+}
+
+func runRAWithProbe(t *testing.T, backend string, managed bool, probe *raProbe) {
 	dir := ratest.Directory(t)
 	cfg, e := config.LoadConfiguration("testdata/ca.json")
 	require.NoError(t, e)
@@ -151,6 +163,9 @@ func runRA(t *testing.T, backend string, managed bool) {
 		require.NoError(t, e)
 		origin = "https://" + ln.Addr().String()
 		service := ca.srv
+		if probe != nil {
+			service.BaseContext = probe.base
+		}
 		go func() {
 			if err := service.Serve(ln); err != nil && err != http.ErrServerClosed {
 				t.Errorf("RA listener: %v", err)
@@ -285,6 +300,47 @@ func runRA(t *testing.T, backend string, managed bool) {
 	r := request(moduleKey)
 	id := randomID()
 	if managed {
+		if probe != nil {
+			if probe.revoke {
+				issued := send(write, post(id, r, nil), 201)
+				r = ra.Request{Action: "REVOKE", Module: "server", Serial: issued.Serial, Previous: issued.Leaf, Passive: true, Reason: 5}
+				id = randomID()
+			}
+			probe.arm(dir, id, digest(id, r))
+			res, err := write.Do(post(id, r, nil))
+			if err == nil {
+				require.NoError(t, res.Body.Close())
+				require.GreaterOrEqual(t, res.StatusCode, 400)
+			}
+			before := send(read, get(id, r), 200)
+			require.Equal(t, "PENDING", before.State)
+			require.Equal(t, before, send(read, get(id, r), 200))
+			if probe.rotate {
+				f.install(t, true)
+			}
+			require.NoError(t, ca.Stop())
+			ca = nil
+			f.restart(t, cfg, probe.repair)
+			start()
+			observer := ra.Observer{Origin: origin, Root: root, Credential: reader, IssuerRoot: f.first.parent, ExpectedSubjectDER: expectedDER}
+			after, err := observer.Observe(t.Context(), scope, id, r, &before)
+			require.NoError(t, err)
+			probe.check(before, *after)
+			if after.State == "ISSUED" {
+				require.Equal(t, scope.Issuer, after.Issuer)
+				require.Equal(t, enc.EncodeToString(f.first.cert.Raw), after.Chain[1])
+			}
+			if after.Rejection == "NOT_APPLIED" {
+				newDecision := send(write, post(randomID(), r, nil), 200)
+				require.Equal(t, "REVOKED", newDecision.State)
+				require.Equal(t, r.Serial, newDecision.Serial)
+			}
+			again, err := observer.Observe(t.Context(), scope, id, r, after)
+			require.NoError(t, err)
+			require.Equal(t, after.State, again.State)
+			send(client(foreign), get(id, r), 404)
+			return
+		}
 		// Drop the first successful HTTP response before reading the receipt.
 		res, err := write.Do(post(id, r, nil))
 		require.NoError(t, err)
@@ -295,7 +351,7 @@ func runRA(t *testing.T, backend string, managed bool) {
 			t.Helper()
 			require.NoError(t, ca.Stop())
 			ca = nil
-			f.restart(t, cfg)
+			f.restart(t, cfg, false)
 			start()
 		}
 		restart()

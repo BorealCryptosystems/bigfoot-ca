@@ -105,6 +105,11 @@ func (s *Store) recordRevocation(tx transaction, r RevocationRequest) error {
 }
 
 func (s *Store) recordDecision(tx transaction, r RevocationRequest, v Reservation, fingerprint Digest, conservatory bool) error {
+	if v.Request.Protocol == RA && !conservatory {
+		if err := requireAbsent(tx, s.config.index("ra-revoke-closed", r.Issuance[:], r.Proof[:])); err != nil {
+			return err
+		}
+	}
 	h, err := s.crlHead(tx, v.Request.Publication)
 	if err != nil {
 		return err

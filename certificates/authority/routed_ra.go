@@ -9,6 +9,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"math/big"
 	"sync/atomic"
 
@@ -184,6 +185,9 @@ func (p *PreparedPreauthorizedSign) signRA(ctx context.Context, csr *x509.Certif
 			return cb.BeforeSign(ctx)
 		})
 		if err != nil {
+			return nil, err
+		}
+		if err := racut.Check(ctx, racut.Issued); err != nil {
 			return nil, err
 		}
 		chain, err := route.chain(result)

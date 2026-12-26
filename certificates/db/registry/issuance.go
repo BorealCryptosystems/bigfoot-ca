@@ -203,6 +203,11 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 		}
 	}
 	k := idx("intent", []byte(r.Protocol), r.Intent[:])
+	if r.Protocol == RA {
+		if err := requireAbsent(tx, idx("ra-closed", r.Intent[:])); err != nil {
+			return err
+		}
+	}
 	if id, err := read[uuid.UUID](tx, k); err == nil {
 		prior, err := s.reservation(tx, id)
 		if err != nil || prior.Request.Intent != r.Intent || prior.Request.Protocol != r.Protocol {

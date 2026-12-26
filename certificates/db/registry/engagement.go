@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"slices"
 	"time"
 
@@ -255,6 +256,11 @@ func (g *Guard) Commit(ctx context.Context, f Footprint, sign func() ([]byte, er
 		return Result{}, err
 	}
 	defer g.release(t)
+	if f.reserved.Request.Protocol == RA {
+		if err = racut.Check(ctx, racut.Committed); err != nil {
+			return Result{}, err
+		}
+	}
 	if err = f.dispatch(ctx); err != nil {
 		return Result{}, err
 	}
@@ -264,6 +270,11 @@ func (g *Guard) Commit(ctx context.Context, f Footprint, sign func() ([]byte, er
 	der, err := sign()
 	if err != nil {
 		return Result{}, ErrUncertain
+	}
+	if f.reserved.Request.Protocol == RA {
+		if err = racut.Check(ctx, racut.Signed); err != nil {
+			return Result{}, ErrUncertain
+		}
 	}
 	result, err := f.finish(der)
 	if err != nil {

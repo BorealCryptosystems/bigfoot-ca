@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"math/big"
 	"reflect"
 	"time"
@@ -275,6 +276,11 @@ func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, 
 	if e != nil {
 		return nil, 0, e
 	}
+	if rec.Routed != nil {
+		if e = racut.Check(ctx, racut.Reserved); e != nil {
+			return nil, 0, e
+		}
+	}
 	start, e := timestamp(req.NotBefore)
 	if e != nil {
 		return nil, 0, e
@@ -352,6 +358,11 @@ func (s *Service) submitWithSerial(ctx context.Context, peer *x509.Certificate, 
 		if rejectErr := s.reject(rec); rejectErr == nil {
 			return nil, 0, errDenied
 		}
+		if rec.Routed != nil {
+			if err := s.settleAfterError(a.ID); err != nil {
+				return nil, 0, err
+			}
+		}
 	}
 	return s.result(a.ID, "ISSUED", 201)
 }
@@ -360,6 +371,12 @@ func (j *journal) reject(rec record) error {
 	if rec.Phase != reserved {
 		return errConflict
 	}
+	return j.rejectUnsigned(rec)
+}
+
+// The caller must prove that no signer can complete. Ordinary rejection
+// uses the reserved CAS. A routed engagement requires a registry refusal.
+func (j *journal) rejectUnsigned(rec record) error {
 	out := rec
 	out.Phase = complete
 	out.Receipt.State = "REJECTED"

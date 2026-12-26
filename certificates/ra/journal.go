@@ -158,10 +158,24 @@ func openWitness(path string, write, creating bool) (*bolt.DB, error) {
 	if err != nil {
 		return nil, errUnavailable
 	}
-	stat, err := os.Lstat(path)
-	if err != nil || !stat.Mode().IsRegular() || (!creating && stat.Size() == 0) {
+	stat, err := witnessIdentity(path, creating)
+	if err != nil {
 		return nil, errUnavailable
 	}
+	return openCheckedWitness(path, write, stat, parent)
+}
+
+func witnessIdentity(path string, creating bool) (os.FileInfo, error) {
+	stat, err := os.Lstat(path)
+	// On Windows Lstat may defer looking up the file ID until SameFile.
+	// Resolve it before opening the database, including for a new witness.
+	if err != nil || !stat.Mode().IsRegular() || (!creating && stat.Size() == 0) || !os.SameFile(stat, stat) {
+		return nil, errUnavailable
+	}
+	return stat, nil
+}
+
+func openCheckedWitness(path string, write bool, stat, parent os.FileInfo) (*bolt.DB, error) {
 	w, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: !write, Timeout: time.Second, OpenFile: func(name string, flags int, mode os.FileMode) (*os.File, error) {
 		f, e := os.OpenFile(name, flags&^os.O_CREATE, mode)
 		if e != nil {
