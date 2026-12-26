@@ -21,6 +21,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/serialpolicy"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
@@ -60,8 +61,12 @@ func (c *Catalog) IssueRA(ctx context.Context, guard *registry.Guard, s *registr
 }
 
 func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *registry.Store, head registry.Revision, auth registry.Authorization, csrDER []byte, template *x509.Certificate, dispatch func(context.Context, int, int) error, classify ACMEClassification) (registry.Result, error) {
+	return c.issueSubject(ctx, guard, s, head, auth, signedLeafSubject(csrDER), template, dispatch, classify)
+}
+
+func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *registry.Store, head registry.Revision, auth registry.Authorization, source leafSubject, template *x509.Certificate, dispatch func(context.Context, int, int) error, classify ACMEClassification) (registry.Result, error) {
 	var empty registry.Result
-	if ctx == nil || guard == nil || s == nil || template == nil || len(csrDER) > limits().MaxBytes {
+	if ctx == nil || guard == nil || s == nil || template == nil || source == nil {
 		return empty, registry.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
@@ -109,7 +114,7 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 	if err != nil {
 		return empty, err
 	}
-	spki, err := nativeSubject(s, r, csrDER)
+	spki, err := source.key(s, r)
 	if err != nil {
 		return empty, err
 	}
@@ -125,7 +130,7 @@ func (c *Catalog) issueSigned(ctx context.Context, guard *registry.Guard, s *reg
 	if err != nil || len(chain.DER) == 0 || chain.KeyRef != b.keyRef {
 		return empty, ErrPath
 	}
-	plan, err := composite.PrepareRoutedLeaf(&leaf, chain.DER[len(chain.DER)-1], spki, limits())
+	plan, err := source.prepare(&leaf, chain.DER[len(chain.DER)-1], spki)
 	if err != nil {
 		return empty, err
 	}
@@ -285,7 +290,7 @@ func (b *bound) nativeSpec(p registry.Proposal, a registry.Authorization, now ti
 func prepareNativeFields(s *registry.Store, spec registry.IssuerSpec, a registry.Authorization,
 	spki []byte, leaf *x509.Certificate, now time.Time,
 ) error {
-	public, algorithm, err := decision.ParseSigningKey(spki)
+	public, algorithm, err := issuanceSubjectKey(a, spki)
 	mask, ok := decision.ExtendedUsages(leaf.ExtKeyUsage)
 	subject := decision.Profile{Algorithm: algorithm, Usage: leaf.KeyUsage, Extended: mask}
 	if err != nil || !ok || len(leaf.UnknownExtKeyUsage) != 0 || subject != a.Facts.Scope.Subject ||
@@ -335,7 +340,7 @@ func prepareNativeFields(s *registry.Store, spec registry.IssuerSpec, a registry
 	}
 	if len(leaf.SubjectKeyId) == 0 {
 		switch public.(type) {
-		case *composite.PublicKey, *slhdsa.PublicKey:
+		case *composite.PublicKey, *slhdsa.PublicKey, *mlkem.PublicKey:
 			// RFC 7093 section 2, method 4, over the canonical SPKI.
 			hash := sha256.Sum256(spki)
 			leaf.SubjectKeyId = bytes.Clone(hash[:])
