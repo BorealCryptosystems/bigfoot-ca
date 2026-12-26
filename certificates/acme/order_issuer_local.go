@@ -62,7 +62,10 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 		return NewErrorISE("bound finalization journal is unavailable")
 	}
 	active, err := store.ClassicLocalV3Active()
-	if err != nil || !active {
+	if err != nil {
+		return WrapErrorISE(err, "bound local finalization lookup failed")
+	}
+	if !active {
 		return NewErrorISE("bound local finalization is unavailable")
 	}
 	signer, ok := auth.(issuerOrderAuthority)
@@ -173,7 +176,10 @@ func (o *Order) checkBoundCompletedCSR(ctx context.Context, database DB, hash [3
 		return NewErrorISE("bound order result is unavailable")
 	}
 	result, err := store.GetClassicLocalSignedResult(ctx, o.ID)
-	if err != nil || result.AccountID != o.AccountID || result.ProvisionerID != o.ProvisionerID ||
+	if err != nil {
+		return WrapErrorISE(err, "bound order result lookup failed")
+	}
+	if result.AccountID != o.AccountID || result.ProvisionerID != o.ProvisionerID ||
 		!reflect.DeepEqual(result.Assignment, o.Assignment) {
 		return NewErrorISE("bound order result differs")
 	}
