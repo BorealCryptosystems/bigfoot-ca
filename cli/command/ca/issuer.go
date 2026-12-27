@@ -26,6 +26,8 @@ func issuerCommand() cli.Command {
 		Usage: "manage public issuer material in a stopped local registry",
 		Subcommands: cli.Commands{
 			issuerInitCommand(),
+			issuerEnrollCommand(),
+			issuerLocalCommand("csr", "read an existing issuer CSR by enrollment ID without invoking a signer", "<enrollment-id>", issuerCSRAction),
 			issuerBootstrapCommand("prepare-first"),
 			issuerBootstrapCommand("publish-first-crl"),
 			issuerBootstrapCommand("activate-first"),

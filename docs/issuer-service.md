@@ -238,6 +238,84 @@ private key and never generates a replacement CSR. SDK users call the existing
 `registry.Store.PinAnchor`, `RegisterPath` and `InitialCSR` services and close
 their store after use. These commands do not create the registry or an enrollment.
 
+## Enrolling another issuer or requesting recertification
+
+`bigfoot ca issuer enroll` signs a new CSR with an existing key in an already
+initialized registry. Choose and retain a request UUID and generation UUID before
+calling it. A new generation uses a new key and DN; reuse is governed by the
+separate continuity controls, which this command cannot bypass. To request
+recertification of the same generation and key, use a new request ID only after
+the preceding request's certificate response has been imported successfully.
+
+The local enrollment manifest contains:
+
+```json
+{
+  "id": "<canonical-request-UUID>",
+  "generation": "<canonical-generation-UUID>",
+  "subject": {"CommonName": "New issuing CA"},
+  "publicKeyFile": "/etc/bigfoot-ca/next-issuer-public.pem",
+  "source": {
+    "local": {
+      "reference": "/etc/bigfoot-ca/next-issuer-key.pem",
+      "passwordFile": "/etc/bigfoot-ca/next-issuer-password"
+    }
+  },
+  "otherRoles": []
+}
+```
+
+Replace the UUID placeholders with canonical nonzero values. The public key,
+subject fields, optional source `keyRef`, explicit SoftKMS or PKCS#11 selection,
+`tokenManagers` and complete `otherRoles` inventory have the same contracts as
+initialization. There is no `engine` field: the store is already selected by its
+independently retained configuration. The command does not generate any key.
+
+```sh
+bigfoot ca issuer enroll /etc/bigfoot-ca/enrollment.json \
+  --offline --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/pinned-registry.json --json
+bigfoot ca issuer csr "$REQUEST_ID" \
+  --offline --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/pinned-registry.json
+```
+
+Both commands emit CSR PEM by default. Their JSON output contains `authority`,
+`id`, `generation`, `keyRef`, `sha256` and `csr` (PEM text). `keyRef` and `sha256`
+are lowercase hexadecimal digests; retain these public references with the
+request. Use the returned generation and signer reference when importing the
+parent's response. Neither enrollment nor reading activates the issuer.
+
+The registry binds the exact subject, SPKI, generation and signer reference
+before invoking the signer. An ID already completed when inspected is refused
+by `enroll`; a concurrent exact call may return the same durable result, never
+a second signature. An uncertain attempt remains refused even after its
+credentials are repaired. Choosing another request ID cannot bypass an
+unresolved request for the same generation. Inspect and retain the evidence;
+do not delete the registry or make a replacement attempt to evade uncertainty.
+
+`csr` is a read-only lookup, with no key, password, PIN or provider access. It
+returns the original verified bytes after restart or loss of command output.
+Missing, uncertain and malformed records are distinct errors; a missing record
+is not proof that an external effect could not have occurred. The observation
+does not reserve a generation, mark a request complete or repair anything.
+Registry ownership and filesystem permissions protect this local lookup; it is
+not a remote route accepting arbitrary enrollment IDs or file paths.
+
+`enroll --timeout` defaults to 300 s and checks cancellation between stages.
+A synchronous provider call must return before cleanup; timeout or output
+failure does not prove that no CSR was stored. No automatic signing retry occurs.
+Signer errors preserve both the safe provider classification and any durable
+uncertainty. An uncertain signer close retains its provider resources.
+
+SDK callers use `ca.CreateIssuerCSR(ctx, store, manifestPath)` and
+`registry.Store.EnrollmentCSR(requestID)`. The caller owns and closes `store`.
+The creation result contains only public references and DER CSR bytes. A cleanup
+error can accompany a completed result. Observation returns the public
+`registry.Enrollment` and exact CSR; `ErrUncertain` returns the public request
+with no CSR, while `ErrMissing` returns no request. Returned buffers belong to
+the caller and cannot mutate durable evidence. No schema migration is needed.
+
 ## Preparing and activating the first revision
 
 After importing a subordinate CA, record its parent's signed CRL. Only the

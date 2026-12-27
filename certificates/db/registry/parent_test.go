@@ -136,6 +136,25 @@ func TestEnrollOnce(t *testing.T) {
 		}
 		first, err := s.EnrollCSR(e, create)
 		must(t, err)
+		observed, exact, err := s.EnrollmentCSR(e.ID)
+		must(t, err)
+		if !observed.matches(e) || !bytes.Equal(first, exact) || calls != 1 {
+			t.Fatal("incorrect enrollment observation")
+		}
+		observed.SubjectDER[0] ^= 1
+		observed.SPKI[0] ^= 1
+		exact[0] ^= 1
+		observed, exact, err = s.EnrollmentCSR(e.ID)
+		must(t, err)
+		if !observed.matches(e) || !bytes.Equal(first, exact) {
+			t.Fatal("returned buffers changed durable evidence")
+		}
+		if _, _, err := s.EnrollmentCSR(uuid.New()); err != ErrMissing {
+			t.Fatal("absent enrollment is not missing", err)
+		}
+		if _, _, err := s.EnrollmentCSR(uuid.Nil); err != ErrInvalid {
+			t.Fatal("accepted zero enrollment ID", err)
+		}
 		must(t, s.Close())
 		s = f.open(t)
 		restored, err := s.EnrollCSR(e, create)
@@ -169,6 +188,10 @@ func TestEnrollOnce(t *testing.T) {
 		}
 		if _, err := s.EnrollCSR(e, create); err != ErrUncertain || calls != 1 {
 			t.Fatal("repeated uncertain signature")
+		}
+		observed, exact, err = s.EnrollmentCSR(e.ID)
+		if err != ErrUncertain || !observed.matches(e) || exact != nil || calls != 1 {
+			t.Fatal("uncertain enrollment incorrectly observed", err)
 		}
 	})
 }
