@@ -30,11 +30,31 @@ func (l TransactionLimits) Validate() error {
 	return nil
 }
 
-// ScanOptions selects at most Limit rows, starting at the first key >= Start.
-// Empty Start selects the first row. Keys are ordered by their logical bytes.
+// ScanOrder specifies bytewise key order within a transaction snapshot.
+type ScanOrder uint8
+
+const (
+	ScanAscending ScanOrder = iota
+	ScanDescending
+)
+
+// ScanOptions selects at most Limit rows. Start is inclusive: the first key
+// >= Start in ascending order, or <= Start in descending order. Empty Start
+// selects the first or last key respectively. Zero Order preserves ascending
+// behavior. No driver may silently substitute another order.
 type ScanOptions struct {
 	Start []byte
 	Limit int
+	Order ScanOrder
+}
+
+// Validate checks the direction and bounds before opening a native iterator.
+func (options ScanOptions) Validate(maxKeyBytes int) error {
+	if maxKeyBytes <= 0 || options.Limit <= 0 || len(options.Start) > maxKeyBytes ||
+		options.Order != ScanAscending && options.Order != ScanDescending {
+		return ErrInvalidTransaction
+	}
+	return nil
 }
 
 // ReadTransaction is valid only within its View or Modify callback. Calls must

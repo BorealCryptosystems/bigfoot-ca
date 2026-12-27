@@ -209,7 +209,7 @@ func (tx *transaction) Scan(table []byte, options database.ScanOptions, visit fu
 	if err := tx.check(); err != nil {
 		return err
 	}
-	if visit == nil || options.Limit <= 0 || len(options.Start) > tx.limits.MaxKeyBytes {
+	if visit == nil || options.Validate(tx.limits.MaxKeyBytes) != nil {
 		return tx.failed(database.ErrInvalidTransaction)
 	}
 	bucket, err := tx.table(table)
@@ -217,9 +217,21 @@ func (tx *transaction) Scan(table []byte, options database.ScanOptions, visit fu
 		return err
 	}
 	cursor := bucket.Cursor()
+	next := cursor.Next
 	key, value := cursor.First()
+	if options.Order == database.ScanDescending {
+		next = cursor.Prev
+		key, value = cursor.Last()
+	}
 	if len(options.Start) != 0 {
 		key, value = cursor.Seek(options.Start)
+		if options.Order == database.ScanDescending {
+			if key == nil {
+				key, value = cursor.Last()
+			} else if bytes.Compare(key, options.Start) > 0 {
+				key, value = cursor.Prev()
+			}
+		}
 	}
 	for count := 0; key != nil && count < options.Limit; count++ {
 		if err := tx.check(); err != nil {
@@ -240,7 +252,7 @@ func (tx *transaction) Scan(table []byte, options database.ScanOptions, visit fu
 		if !more {
 			return tx.check()
 		}
-		key, value = cursor.Next()
+		key, value = next()
 	}
 	return tx.check()
 }

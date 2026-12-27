@@ -211,11 +211,12 @@ func (tx *flatTransaction) Scan(table []byte, options database.ScanOptions, visi
 	if err := tx.requireTable(table); err != nil {
 		return err
 	}
-	if visit == nil || options.Limit <= 0 || len(options.Start) > tx.limits.MaxKeyBytes {
+	if visit == nil || options.Validate(tx.limits.MaxKeyBytes) != nil {
 		return tx.failed(database.ErrInvalidTransaction)
 	}
 	iteratorOptions := native.DefaultIteratorOptions
 	iteratorOptions.PrefetchValues = false
+	iteratorOptions.Reverse = options.Order == database.ScanDescending
 	iterator := tx.native.NewIterator(iteratorOptions)
 	defer iterator.Close()
 	iterator.Rewind()
