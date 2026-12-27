@@ -53,7 +53,7 @@ func sdkSelectionToken(t *testing.T, signer gojose.Signer, subject string, der [
 }
 
 func TestRoutedSDKSelection(t *testing.T) {
-	exerciseRoutedSelection(t, "")
+	exerciseRoutedSelection(t, "", false)
 }
 
 func TestRoutedCLISelection(t *testing.T) {
@@ -61,10 +61,18 @@ func TestRoutedCLISelection(t *testing.T) {
 	if binary == "" {
 		t.Skip("requires the real CLI binary")
 	}
-	exerciseRoutedSelection(t, binary)
+	exerciseRoutedSelection(t, binary, false)
 }
 
-func exerciseRoutedSelection(t *testing.T, binary string) {
+func TestRoutedCLITokenSelection(t *testing.T) {
+	binary := os.Getenv("BIGFOOT_CLI_BIN")
+	if binary == "" {
+		t.Skip("requires the real CLI binary")
+	}
+	exerciseRoutedSelection(t, binary, true)
+}
+
+func exerciseRoutedSelection(t *testing.T, binary string, separateToken bool) {
 	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
@@ -144,7 +152,7 @@ func exerciseRoutedSelection(t *testing.T, binary string) {
 			selected := first.spec.Path.Generation.String()
 			if binary != "" {
 				t.Run("CLI", func(t *testing.T) {
-					exerciseSelectedCLI(t, binary, cfg, instance, f, first, second, passwordPath, der, limits)
+					exerciseSelectedCLI(t, binary, cfg, instance, f, first, second, passwordPath, der, limits, separateToken)
 				})
 			}
 			other := second.spec.Path.Generation.String()

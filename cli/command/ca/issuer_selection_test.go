@@ -29,3 +29,25 @@ func TestIssuerSelectionSignRefusals(t *testing.T) {
 		require.ErrorContains(t, err, "--issuer-generation")
 	}
 }
+
+func TestIssuerSelectionTokenRefusals(t *testing.T) {
+	const choice = "--issuer-generation=d7a6fa32-b2f4-4408-923c-e901d8123a94"
+	for _, args := range [][]string{
+		{"--issuer-generation="},
+		{choice},
+		{choice, "--offline"},
+		{choice, "--ssh"},
+		{choice, "--revoke"},
+		{choice, "--renew"},
+		{choice, "--rekey"},
+		{choice, "--x5c-cert=unused.pem"},
+	} {
+		set := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
+		for _, option := range tokenCommand().Flags {
+			option.Apply(set)
+		}
+		require.NoError(t, set.Parse(append(args, "bound.example")))
+		err := tokenAction(cli.NewContext(cli.NewApp(), set, nil))
+		require.ErrorContains(t, err, "--issuer-generation")
+	}
+}
