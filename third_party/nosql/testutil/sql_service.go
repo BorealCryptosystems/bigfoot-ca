@@ -96,6 +96,19 @@ func withFixtureServiceSQL(ctx context.Context, driver, dsn string, operation fu
 		return err
 	}
 	defer cancel()
+	engine, err := fixtureSQLEngine(driver, dsn)
+	if err != nil {
+		return err
+	}
+	connection, err := sql.Open(engine, dsn)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, connection.Close()) }()
+	return operation(bounded, connection)
+}
+
+func fixtureSQLEngine(driver, dsn string) (string, error) {
 	var engine string
 	switch driver {
 	case "postgresql":
@@ -103,10 +116,10 @@ func withFixtureServiceSQL(ctx context.Context, driver, dsn string, operation fu
 	case "mysql":
 		engine = "mysql"
 	default:
-		return database.ErrOpNotSupported
+		return "", database.ErrOpNotSupported
 	}
 	if strings.TrimSpace(dsn) == "" {
-		return ErrInvalidFixture
+		return "", ErrInvalidFixture
 	}
 	available := false
 	for _, registered := range sql.Drivers() {
@@ -115,14 +128,9 @@ func withFixtureServiceSQL(ctx context.Context, driver, dsn string, operation fu
 		}
 	}
 	if !available {
-		return database.ErrOpNotSupported
+		return "", database.ErrOpNotSupported
 	}
-	connection, err := sql.Open(engine, dsn)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, connection.Close()) }()
-	return operation(bounded, connection)
+	return engine, nil
 }
 
 func fixtureServiceName(driver, principal string) (string, error) {

@@ -5,7 +5,6 @@ package ra
 
 import (
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/testutil"
 )
 
 // Each interruption uses a distinct empty database on the disposable,
@@ -97,25 +97,22 @@ func blockUntilRelease(t *testing.T, cfg *db.Config, release time.Time) {
 		time.Sleep(time.Until(release))
 		return
 	}
-	driver, query := "pgx", "SELECT nvalue FROM bigfoot_authority_role_v1 WHERE nkey = $1 FOR UPDATE"
-	if cfg.Type == "mysql" {
-		driver, query = "mysql", "SELECT nvalue FROM bigfoot_authority_role_v1 WHERE nkey = ? FOR UPDATE"
+	lock, err := testutil.HoldFixtureRecord(t.Context(), cfg.Type, cfg.DataSource,
+		"bigfoot_authority_role_v1", roleKey, []byte("active"))
+	if err != nil {
+		t.Fatalf("cannot hold real storage contention fixture (%T)", err)
 	}
-	conn, e := sql.Open(driver, cfg.DataSource)
-	if e != nil {
-		t.Fatal("cannot open SQL lock fixture")
-	}
-	tx, e := conn.BeginTx(t.Context(), nil)
-	if e != nil {
-		t.Fatal("cannot begin SQL lock fixture")
-	}
-	var role []byte
-	if e = tx.QueryRowContext(t.Context(), query, roleKey).Scan(&role); e != nil || string(role) != "active" || !time.Now().Before(release) {
-		t.Fatal("cannot prove live SQL contention before lock release")
+	t.Cleanup(func() {
+		if err := lock.Close(); err != nil {
+			t.Errorf("close storage contention fixture (%T)", err)
+		}
+	})
+	if !time.Now().Before(release) {
+		t.Fatal("cannot prove live contention before lock release")
 	}
 	go func() {
 		time.Sleep(time.Until(release))
-		if tx.Rollback() != nil || conn.Close() != nil {
+		if err := lock.Close(); err != nil {
 			os.Exit(92)
 		}
 	}()
