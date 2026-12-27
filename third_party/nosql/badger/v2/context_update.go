@@ -1,0 +1,26 @@
+//go:build !nobadger && !nobadgerv2
+
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package badger
+
+import (
+	"context"
+
+	"github.com/smallstep/nosql/database"
+)
+
+var _ database.ContextUpdater = (*DB)(nil)
+
+// UpdateContext executes one data transaction without replaying a failed batch.
+func (db *DB) UpdateContext(ctx context.Context, tx *database.Tx) (err error) {
+	if err = database.PrepareContextUpdate(ctx, tx); err != nil {
+		return err
+	}
+	if db == nil || db.db == nil {
+		return database.ErrTransactionClosed
+	}
+	defer func() { err = database.FinishContextUpdate(ctx, tx, err) }()
+	return db.updateContext(ctx, tx)
+}

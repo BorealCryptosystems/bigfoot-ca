@@ -4,6 +4,7 @@ package badger
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"strings"
 
@@ -401,8 +402,15 @@ func cmpAndSwap(badgerTxn *badger.Txn, bk, oldValue, newValue []byte) ([]byte, b
 
 // Update performs multiple commands on one read-write transaction.
 func (db *DB) Update(txn *database.Tx) error {
+	return db.updateContext(context.Background(), txn)
+}
+
+func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
 	err := db.db.Update(func(badgerTxn *badger.Txn) (err error) {
 		for _, q := range txn.Operations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			switch q.Cmd {
 			case database.CreateTable:
 				if err := db.CreateTable(q.Bucket); err != nil {
@@ -452,7 +460,7 @@ func (db *DB) Update(txn *database.Tx) error {
 				return database.ErrOpNotSupported
 			}
 		}
-		return nil
+		return ctx.Err()
 	})
 	return classifyTransactionConflict(err)
 }

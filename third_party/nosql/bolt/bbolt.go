@@ -4,6 +4,7 @@ package bolt
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"time"
 
@@ -278,19 +279,22 @@ func cmpAndSwap(boltBucket *bolt.Bucket, key, oldValue, newValue []byte) ([]byte
 
 // Update performs multiple commands on one read-write transaction.
 func (db *DB) Update(tx *database.Tx) error {
-	return db.update(tx, false)
+	return db.update(context.Background(), tx, false)
 }
 
 // UpdateWithClock enables time predicates only for callers that explicitly
 // accept the local writer clock. Update retains its SQL-only predicate refusal.
 func (db *DB) UpdateWithClock(tx *database.Tx) error {
-	return db.update(tx, true)
+	return db.update(context.Background(), tx, true)
 }
 
-func (db *DB) update(tx *database.Tx, localClock bool) error {
+func (db *DB) update(ctx context.Context, tx *database.Tx, localClock bool) error {
 	return db.db.Update(func(boltTx *bolt.Tx) (err error) {
 		var b *bolt.Bucket
 		for _, q := range tx.Operations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime || q.Cmd == database.ServerTimeWindow) {
 				now := time.Now()
 				if !q.TimeCondition(now, now, now) {
@@ -353,7 +357,7 @@ func (db *DB) update(tx *database.Tx, localClock bool) error {
 				return errors.Errorf("operation '%s' is not supported", q.Cmd)
 			}
 		}
-		return nil
+		return ctx.Err()
 	})
 }
 
