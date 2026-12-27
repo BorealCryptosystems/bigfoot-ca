@@ -90,6 +90,63 @@ reference and requires an approved change, not an automatic remapping.
 Software availability of an algorithm does not imply that a PKCS#11 provider
 supports it.
 
+## Local anchor approval and chain import
+
+Stop every writer before using `bigfoot ca issuer`. These commands use an
+existing registry and the canonical public configuration independently retained
+by its operator. Keep the directory and its ancestors under operator control.
+The `--offline` flag confirms these conditions; it does not stop running services.
+Filesystem permissions and the registry owner lock govern local access. There is
+no remote route that can approve an anchor or supply arbitrary filesystem paths.
+
+Authenticate the SHA-256 fingerprint of the root certificate DER independently
+before approving it. Supply a single PEM certificate:
+
+```sh
+bigfoot ca issuer trust root.pem --fingerprint "$ROOT_SHA256" \
+  --offline --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/pinned-registry.json --json
+```
+
+Archive a chain using the generation UUID and signer reference from its local
+enrollment. The PEM file is ordered **root first, issuing CA last**, including
+the already approved root. A root that is itself the issuer uses a single
+certificate. A supplied chain cannot approve its own root:
+
+```sh
+bigfoot ca issuer import issuer-chain.pem --generation "$GENERATION" \
+  --key-ref "$SIGNER_REFERENCE" --anchor "$ROOT_SHA256" \
+  --offline --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/pinned-registry.json --json
+```
+
+References are nonzero lowercase 64-character SHA-256 values; generation UUIDs
+must use their canonical form. The registry verifies the chain, validity at the
+current time, key binding, enrollment and role separation. The command accepts
+at most 32 CA certificates, bounded by `composite.MaxTransportPEMBundleBytes`
+and the transport DER limit. Certificate PEM blocks with headers, unrelated
+text, private-key blocks, malformed inputs and special files are refused.
+The pinned configuration input is bounded to 2 MiB, then validated against the
+registry's stricter canonical record limit. Final symbolic links are refused.
+
+Both commands return the authority and anchor references. Import additionally
+returns the generation, exact certificate version and chain reference. Their
+JSON keys are `authority`, `anchor`, `generation`, `version` and `chain`, with
+the last three present only for import. Archiving does not activate an issuer
+or select active trust. Activation remains a separately authorized operation.
+Missing anchors, foreign configurations, invalid chains and conflicting
+generation/key bindings fail. An output error after a committed archive does
+not roll back the archive; retaining or reading the same public result does not
+invoke a signer.
+
+To recover the exact initial CSR for delivery to an offline parent, use
+`bigfoot ca issuer initial-csr` with the same `--offline`, `--registry-dir` and
+`--registry-config` flags. Standard output contains PEM; `--json` returns
+`authority`, `attempt`, `sha256` and `csr` (PEM text). The command requires no
+private key and never generates a replacement CSR. SDK users call the existing
+`registry.Store.PinAnchor`, `RegisterPath` and `InitialCSR` services and close
+their store after use. These commands do not create the registry or an enrollment.
+
 ## Files, errors and shutdown
 
 Keep the runtime file, secret files and their parent directories under the
