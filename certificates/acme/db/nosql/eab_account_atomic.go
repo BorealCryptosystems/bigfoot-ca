@@ -21,7 +21,7 @@ import (
 func (db *DB) CreateAccountWithEAB(ctx context.Context,
 	account *acme.Account, validated *acme.ExternalAccountKey,
 ) error {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+	if db == nil || db.db == nil || ctx == nil ||
 		account == nil || account.Key == nil || !account.Key.Valid() ||
 		!account.Key.IsPublic() ||
 		account.Status != acme.StatusValid || account.ProvisionerID == "" ||
@@ -35,7 +35,7 @@ func (db *DB) CreateAccountWithEAB(ctx context.Context,
 	externalAccountKeyMutex.Lock()
 	defer externalAccountKeyMutex.Unlock()
 
-	previous, err := db.getEABBounded(externalAccountKeyTable,
+	previous, err := db.getBoundedContext(ctx, externalAccountKeyTable,
 		[]byte(validated.ID), maxEABRecordBytes)
 	if err != nil {
 		return fmt.Errorf("read external account key: %w", err)
@@ -69,7 +69,7 @@ func (db *DB) CreateAccountWithEAB(ctx context.Context,
 		{accountByKeyIDTable, []byte(keyID)},
 		{externalAccountKeyByAccountIDTable, []byte(accountID)},
 	} {
-		if _, err := db.getEABBounded(slot.table, slot.key, 1); err == nil {
+		if _, err := db.getBoundedContext(ctx, slot.table, slot.key, 1); err == nil {
 			return errors.New("account or EAB index is occupied")
 		} else if !nosql.IsErrNotFound(err) {
 			return fmt.Errorf("check account or EAB index: %w", err)
@@ -111,7 +111,7 @@ func (db *DB) CreateAccountWithEAB(ctx context.Context,
 	transaction.Set(externalAccountKeyTable, []byte(validated.ID), boundWire)
 	transaction.Set(externalAccountKeyByAccountIDTable,
 		[]byte(accountID), []byte(validated.ID))
-	if err := db.db.Update(transaction); err != nil {
+	if err := db.updateContext(ctx, transaction); err != nil {
 		return fmt.Errorf("atomic account and EAB creation outcome is uncertain: %w", err)
 	}
 	account.ID = accountID
