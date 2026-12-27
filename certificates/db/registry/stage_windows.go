@@ -12,8 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Windows can deny a directory rename while a scanner or a closing
-// database still has a child open. The site owner lock spans initialization.
+// Windows can deny a staged file or directory rename while a scanner or a
+// closing database has it open. The site owner lock spans installation.
 // Only an explicitly refused move may be retried, never database creation,
 // a transaction, a signature or a move whose outcome cannot be established.
 type stageMove struct {
@@ -28,7 +28,7 @@ func stageIdentity(path string) (os.FileInfo, error) {
 		return nil, err
 	}
 	attrs, ok := info.Sys().(*syscall.Win32FileAttributeData)
-	if !ok || !info.IsDir() || attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !protected(path, info) {
+	if !ok || (!info.IsDir() && !info.Mode().IsRegular()) || attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !protected(path, info) {
 		return nil, ErrStore
 	}
 	// Stat on the open handle captures the file ID now. A name-only FileInfo
@@ -45,7 +45,7 @@ func stageIdentity(path string) (os.FileInfo, error) {
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	if !pinned.IsDir() || !os.SameFile(info, pinned) {
+	if pinned.Mode().Type() != info.Mode().Type() || !os.SameFile(info, pinned) {
 		return nil, ErrStore
 	}
 	return pinned, nil

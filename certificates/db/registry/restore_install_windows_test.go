@@ -76,3 +76,50 @@ func TestWindowsRestoreInstallationContention(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsRestoreSingleFileContention(t *testing.T) {
+	root := t.TempDir()
+	staging, target := filepath.Join(root, "staging"), filepath.Join(root, "target")
+	must(t, makeSite(staging))
+	must(t, makeSite(target))
+	ancillaryFixture(t, staging, Bolt)
+	source := filepath.Join(staging, backupAux)
+	before, err := os.ReadFile(source)
+	must(t, err)
+	move, err := planStageMove(source, filepath.Join(target, backupAux))
+	must(t, err)
+	handle := holdStagingPath(t, source, false)
+	// Verify the real Windows refusal before testing its bounded retry.
+	first := windows.MoveFileEx(move.from, move.to, 0)
+	if !errors.Is(first, windows.ERROR_SHARING_VIOLATION) {
+		must(t, windows.CloseHandle(handle))
+		t.Fatalf("fixture did not prevent the file move: %v", first)
+	}
+	released := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() { released <- windows.CloseHandle(handle) })
+	err = installPart(staging, target, backupAux)
+	must(t, <-released)
+	must(t, err)
+	after, err := os.ReadFile(filepath.Join(target, backupAux))
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("installation changed the auxiliary store")
+	}
+	verifyAncillaryValue(t, target, Bolt)
+	if _, err := os.Lstat(source); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("installed source still present")
+	}
+	// A replacement at the same pathname is not the staged file whose
+	// identity was pinned, even when its bytes happen to be identical.
+	must(t, os.WriteFile(source, before, 0600))
+	next, err := planStageMove(source, filepath.Join(target, "other"))
+	must(t, err)
+	must(t, os.Rename(source, source+".preserved"))
+	must(t, os.WriteFile(source, before, 0600))
+	if err := next.run(); !errors.Is(err, ErrConflict) {
+		t.Fatal("substituted file accepted")
+	}
+	if _, err := os.Lstat(next.target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("refused replacement exposed a destination")
+	}
+}

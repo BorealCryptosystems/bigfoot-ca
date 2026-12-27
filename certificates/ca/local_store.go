@@ -114,7 +114,7 @@ func openRoleStore(c *db.Config, initialize bool) (*db.DB, error) {
 	}
 	after, err := existingLocalStore(c)
 	if err != nil || !os.SameFile(before, after) {
-		return nil, errors.Join(errors.New("local authority store changed during open"), store.Shutdown())
+		return nil, errors.Join(errors.New("local authority store changed during open"), err, store.Shutdown())
 	}
 	return store, nil
 }

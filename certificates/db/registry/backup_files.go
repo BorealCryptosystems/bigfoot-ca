@@ -100,7 +100,7 @@ func BeginRestore(ctx context.Context, archiveDir, targetDir string, frozen Froz
 	}
 	defer func() {
 		if owner.Close() != nil {
-			out = ErrStore
+			out = errors.Join(out, fmt.Errorf("%w: restore owner close", ErrStore))
 		}
 	}()
 	if err = matches(targetDir, restoreInstalledFile, i.Config); err == nil {
@@ -125,7 +125,7 @@ func BeginRestore(ctx context.Context, archiveDir, targetDir string, frozen Froz
 	}
 	defer func() {
 		if os.RemoveAll(staging) != nil {
-			out = ErrStore
+			out = errors.Join(out, fmt.Errorf("%w: restore staging cleanup", ErrStore))
 		}
 	}()
 	dbPath := filepath.Join(staging, dataDir)
@@ -170,15 +170,14 @@ func installPart(staging, target, name string) error {
 	if err != nil {
 		return uncertainSite("restore source inspection", err)
 	}
-	if info.IsDir() {
-		// Use the same protected directory move as initial installation. Only
-		// an explicitly refused Windows rename may be retried; no database
-		// transaction, archive reconstruction or PKI operation is repeated.
-		if err := installSite(source, dst); err != nil {
-			return err
-		}
-	} else if err := os.Rename(source, dst); err != nil {
-		return uncertainSite("restore file rename", err)
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return uncertainSite("restore source type", ErrStore)
+	}
+	// Protect both directory and single-file stores with the same bounded
+	// Windows move. Only an explicitly refused rename may be retried; no
+	// transaction, archive reconstruction or PKI operation is repeated.
+	if err := installSite(source, dst); err != nil {
+		return err
 	}
 	if err := syncDirectory(target); err != nil {
 		return uncertainSite("restore installation directory sync", err)
@@ -198,7 +197,7 @@ func loadBackup(ctx context.Context, dir, path string, f FrozenInventory, l Reco
 	}
 	defer func() {
 		if file.Close() != nil {
-			out = ErrStore
+			out = errors.Join(out, fmt.Errorf("%w: restore archive close", ErrStore))
 		}
 	}()
 	opened, err := file.Stat()
@@ -210,8 +209,11 @@ func loadBackup(ctx context.Context, dir, path string, f FrozenInventory, l Reco
 		return err
 	}
 	defer func() {
-		if db.close() != nil || syncDirectory(path) != nil {
-			out = ErrStore
+		if db.close() != nil {
+			out = errors.Join(out, fmt.Errorf("%w: restore database close", ErrStore))
+		}
+		if syncDirectory(path) != nil {
+			out = errors.Join(out, fmt.Errorf("%w: restore staging sync", ErrStore))
 		}
 	}()
 	h := sha256.New()
