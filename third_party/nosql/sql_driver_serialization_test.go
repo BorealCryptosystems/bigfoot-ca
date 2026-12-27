@@ -1,7 +1,9 @@
+//go:build !nopgx
+
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-package db
+package nosql_test
 
 import (
 	"bytes"

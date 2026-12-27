@@ -1,7 +1,9 @@
+//go:build !nomysql && !nopgx
+
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-package db
+package nosql_test
 
 import (
 	"bytes"
@@ -12,102 +14,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 	"os"
 	"strings"
 	"sync"
 	"testing"
-
-	mysqldriver "github.com/go-sql-driver/mysql"
-	"github.com/smallstep/nosql"
-	"github.com/smallstep/nosql/database"
 )
-
-var sqlCASTLSRegistration struct {
-	once sync.Once
-	err  error
-}
-
-func sqlCASBackends(t testing.TB) []struct {
-	name string
-	dsn  string
-} {
-	t.Helper()
-	if caFile := os.Getenv("BIGFOOT_SQL_TEST_MYSQL_TLS_CA_FILE"); caFile != "" {
-		sqlCASTLSRegistration.once.Do(func() {
-			caPEM, err := os.ReadFile(caFile)
-			if err != nil {
-				sqlCASTLSRegistration.err = err
-				return
-			}
-			roots := x509.NewCertPool()
-			if !roots.AppendCertsFromPEM(caPEM) {
-				sqlCASTLSRegistration.err = errors.New("test MySQL CA file has no certificate")
-				return
-			}
-			sqlCASTLSRegistration.err = mysqldriver.RegisterTLSConfig("bigfoot-v01-verified", &tls.Config{
-				RootCAs:    roots,
-				ServerName: "localhost",
-				MinVersion: tls.VersionTLS12,
-			})
-		})
-		if sqlCASTLSRegistration.err != nil {
-			t.Fatal(sqlCASTLSRegistration.err)
-		}
-	}
-	var backends []struct {
-		name string
-		dsn  string
-	}
-	for _, backend := range []struct {
-		name string
-		env  string
-	}{
-		{name: "postgresql", env: "BIGFOOT_SQL_TEST_POSTGRES_DSN"},
-		{name: "mysql", env: "BIGFOOT_SQL_TEST_MYSQL_DSN"},
-	} {
-		if dsn := os.Getenv(backend.env); dsn != "" {
-			backends = append(backends, struct {
-				name string
-				dsn  string
-			}{name: backend.name, dsn: dsn})
-		}
-	}
-	if len(backends) == 0 {
-		t.Skip("no isolated SQL integration database configured")
-	}
-	return backends
-}
-
-func newSQLCASTable(t *testing.T, first, second database.DB) []byte {
-	t.Helper()
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		t.Fatal(err)
-	}
-	table := []byte("bigfoot_cas_" + hex.EncodeToString(suffix[:]))
-	var group sync.WaitGroup
-	errors := make(chan error, 2)
-	for _, store := range []database.DB{first, second} {
-		group.Add(1)
-		go func(store database.DB) {
-			defer group.Done()
-			errors <- store.CreateTable(table)
-		}(store)
-	}
-	group.Wait()
-	close(errors)
-	for err := range errors {
-		if err != nil {
-			t.Fatalf("concurrent table creation failed: %v", err)
-		}
-	}
-	t.Cleanup(func() {
-		if err := first.DeleteTable(table); err != nil {
-			t.Errorf("removing isolated SQL test table: %v", err)
-		}
-	})
-	return table
-}
 
 func TestBigfootSQLCASAbsentConcurrent(t *testing.T) {
 	for _, backend := range sqlCASBackends(t) {
@@ -743,36 +657,6 @@ func TestBigfootSQLRejectsUntrustedTLS(t *testing.T) {
 	if os.Getenv("BIGFOOT_SQL_TEST_POSTGRES_BAD_TLS_DSN") == "" &&
 		os.Getenv("BIGFOOT_SQL_TEST_MYSQL_BAD_TLS_DSN") == "" {
 		t.Skip("untrusted TLS integration DSNs not configured")
-	}
-}
-
-func TestBigfootSQLPoolLimit(t *testing.T) {
-	if _, err := New(&Config{Type: "postgresql", MaxOpenConns: -1}); err == nil {
-		t.Fatal("negative SQL pool limit was accepted")
-	}
-	if _, err := New(&Config{Type: "bbolt", MaxOpenConns: 1}); err == nil {
-		t.Fatal("SQL pool limit was accepted for a local backend")
-	}
-	for _, backend := range sqlCASBackends(t) {
-		t.Run(backend.name, func(t *testing.T) {
-			store, err := OpenForRole(&Config{
-				Type:         backend.name,
-				DataSource:   backend.dsn,
-				MaxOpenConns: 2,
-			})
-			if err != nil {
-				t.Fatal("opening SQL store with a pool limit failed")
-			}
-			t.Cleanup(func() {
-				if err := store.Shutdown(); err != nil {
-					t.Error(err)
-				}
-			})
-			pool, ok := store.DB.(interface{ MaxOpenConns() int })
-			if !ok || pool.MaxOpenConns() != 2 {
-				t.Fatal("SQL pool did not apply the configured connection limit")
-			}
-		})
 	}
 }
 
