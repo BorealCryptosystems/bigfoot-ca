@@ -70,6 +70,7 @@ $ bigfoot ca renew internal.crt internal.key \
 			healthCommand(),
 			inventoryCommand(),
 			issuerCommand(),
+			keysCommand(),
 			initCommand(),
 			bootstrapCommand(),
 			tokenCommand(),

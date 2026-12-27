@@ -38,6 +38,15 @@ func TestIssuerLocalProfilesBinary(t *testing.T) {
 	}
 }
 
+func TestCAKeyInspectionProfilesBinary(t *testing.T) {
+	run := keysBinaryRunner(t)
+	for _, name := range []string{"ML-DSA-65", "SLH-DSA-SHA2-128f", "HashSLH-DSA-SHA2-128f", "ML-DSA-44-Ed25519"} {
+		t.Run(name, func(t *testing.T) {
+			exerciseCAKeyInspection(t, issuerLocalProfileFixture(t, name), run)
+		})
+	}
+}
+
 func issuerLocalProfileFixture(t *testing.T, name string) issuerLocalFixture {
 	t.Helper()
 	limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}

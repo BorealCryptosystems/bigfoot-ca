@@ -438,3 +438,46 @@ than closing them beneath an active operation. Embedded callers use
 call `owned.Close()` only after the attached CA has stopped. Failed loads close
 resources they can safely retire; an uncertain signer retirement is reported
 explicitly.
+
+## Inspecting a CA-key incident locally
+
+Stop every registry writer and use an operator-controlled directory. Local
+filesystem permissions authorize these reads; a remote administrator's
+subject-key permission does not grant access to this local interface.
+
+```sh
+bigfoot ca keys inspect-ca issuer.pem --offline \
+  --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/registry.json --json
+bigfoot ca keys ca-incident DECLARATION_UUID --offline \
+  --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/registry.json --json
+```
+
+`inspect-ca` accepts exactly one PEM CA certificate. Its canonical public key
+must be the complete CA identity registered in this store; a composite
+component, an unregistered recombination, a subject key or an unknown key is
+refused. The certificate supplies the public key, not a new trust assertion:
+this command does not validate its chain, approve an anchor or prove current
+certificate validity. The output identifies the authority, epoch, revision,
+canonical key fingerprint, component fingerprints, key status version and
+whether the key is already blocked. These fingerprints identify canonical
+keys, not certificate DER or raw SPKI hashes. A blocked CA remains readable.
+The snapshot grants neither permission nor a reservation for a later mutation.
+
+`ca-incident` accepts a canonical, nonzero UUID for an existing **local CA**
+declaration. It cannot select a subject-key or certificate-revocation record.
+Its result contains the declaration ID, authority, source, epoch, revision,
+key and optional component, prior key version, incident version and UTC time.
+It excludes protected actor and evidence attribution. A missing record is an
+unknown observation, not proof that an earlier mutation did not happen.
+Neither command signs, contacts a provider or changes incident state, trust,
+CRL publication or certificate revocation. Plain text is the default; `--json`
+returns one JSON object. File, reference, store and output failures return an
+error. Protect saved reports according to the operator's retention policy.
+
+The local Go SDK provides `Store.CAKeyStatus` for the same exact-role preflight
+and `Store.Compromise` with `LocalCACompromise` for the durable record. The
+caller owns and closes the store. The latter returns protected attribution;
+authorize and filter it before any external disclosure. Neither SDK read
+authorizes a compromise declaration.
