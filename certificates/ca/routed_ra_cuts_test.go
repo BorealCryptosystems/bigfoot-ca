@@ -19,7 +19,8 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	bolt "go.etcd.io/bbolt"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 	"net"
 	"net/http"
 	"strings"
@@ -198,15 +199,38 @@ func TestRoutedRAProcessExit(t *testing.T) {
 				expected = "reserved"
 			}
 			require.Equal(t, expected, state.Phase)
-			witness, err := bolt.Open(filepath.Join(m.Directory, "witness.db"), 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+			witness, err := nosql.New(nosql.BBoltDriver, filepath.Join(m.Directory, "witness.db"),
+				nosql.WithFileOptions(database.FileOptions{
+					ReadOnly:     true,
+					ExistingOnly: true,
+					LockTimeout:  time.Second,
+				}))
 			require.NoError(t, err)
-			require.NoError(t, witness.View(func(tx *bolt.Tx) error {
-				bucket := tx.Bucket(authorityRoleTable)
-				require.NotNil(t, bucket)
-				require.Equal(t, ra.Fingerprint(record), string(bucket.Get(key)))
-				return nil
-			}))
-			require.NoError(t, witness.Close())
+			t.Cleanup(func() { require.NoError(t, witness.Close()) })
+			snapshot, ok := witness.(database.AtomicStore)
+			require.True(t, ok, "witness driver must support atomic reads")
+			expectedFingerprint := ra.Fingerprint(record)
+			limits := database.TransactionLimits{
+				MaxKeyBytes:   len(key),
+				MaxValueBytes: len(expectedFingerprint),
+			}
+			verifyWitness := func() {
+				t.Helper()
+				require.NoError(t, snapshot.View(t.Context(), limits, func(tx database.ReadTransaction) error {
+					fingerprint, err := tx.Get(authorityRoleTable, key)
+					if err != nil {
+						return err
+					}
+					require.Equal(t, expectedFingerprint, string(fingerprint))
+					return nil
+				}))
+			}
+			verifyWitness()
+			// Inspection after the stopped process cannot mutate its evidence.
+			require.ErrorIs(t, snapshot.Modify(t.Context(), limits, func(tx database.WriteTransaction) error {
+				return tx.Set(authorityRoleTable, key, []byte("changed"))
+			}), database.ErrTransactionReadOnly)
+			verifyWitness()
 			require.NoError(t, store.Close())
 		})
 	}

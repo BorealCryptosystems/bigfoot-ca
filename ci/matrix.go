@@ -363,6 +363,21 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 	}
 	if full {
 		env = setEnv(env, "BIGFOOT_FULL_ISSUANCE", "1")
+		// Driver-limit tests live with nosql and are not included by ./... in
+		// the certificates module. Preserve their full-selection coverage.
+		output, err := run(r, out, "nosql-transaction-limits", filepath.Join(root, "certificates"), env, "go",
+			withModfile(mods["certificates"], "test", "-mod=readonly", "-count=1",
+				"-timeout=300s", "-json", "-run", "^TestBadgerRealTransactionLimitIsAtomic$",
+				"github.com/smallstep/nosql")...)
+		if err != nil {
+			return err
+		}
+		if err := checkSelection(output, []string{
+			"TestBadgerRealTransactionLimitIsAtomic/badgerv1",
+			"TestBadgerRealTransactionLimitIsAtomic/badgerv2",
+		}, nil); err != nil {
+			return fmt.Errorf("nosql transaction limit coverage: %w", err)
+		}
 	}
 	suites := []struct {
 		module   string

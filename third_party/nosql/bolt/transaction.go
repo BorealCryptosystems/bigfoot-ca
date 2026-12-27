@@ -55,7 +55,7 @@ func (db *DB) transact(ctx context.Context, limits database.TransactionLimits, w
 	if writable {
 		run = db.db.Update
 	}
-	return run(func(native *bolt.Tx) error {
+	err := run(func(native *bolt.Tx) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -76,6 +76,10 @@ func (db *DB) transact(ctx context.Context, limits database.TransactionLimits, w
 		}
 		return err
 	})
+	if errors.Is(err, bolt.ErrDatabaseReadOnly) {
+		return errors.Join(database.ErrTransactionReadOnly, err)
+	}
+	return err
 }
 
 func (tx *transaction) check() error {

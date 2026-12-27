@@ -1,7 +1,9 @@
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-package nosql
+//go:build !nobadger && !nobadgerv1 && !nobadgerv2
+
+package nosql_test
 
 import (
 	"bytes"
@@ -16,10 +18,9 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-// The application deactivation test covers a batch twice the admitted
-// per-account limit. This test reaches each actual Badger driver's transaction
-// limit and verifies that its Update does not publish a partial batch.
-func TestPoPBadgerRealTransactionLimitIsAtomic(t *testing.T) {
+// This test reaches each actual Badger driver's transaction limit and verifies
+// that nosql Update preserves the native diagnostic without a partial batch.
+func TestBadgerRealTransactionLimitIsAtomic(t *testing.T) {
 	for _, driver := range []string{"badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			records := 50000
@@ -33,8 +34,12 @@ func TestPoPBadgerRealTransactionLimitIsAtomic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = store.Close() })
-			table := []byte("pop_transaction_limit_probe")
+			t.Cleanup(func() {
+				if err := store.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			table := []byte("transaction_limit_probe")
 			value := bytes.Repeat([]byte{'v'}, 512)
 			tx := new(database.Tx)
 			for index := 0; index < records; index++ {

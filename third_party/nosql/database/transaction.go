@@ -89,6 +89,8 @@ type WriteTransaction interface {
 // calls. Context cancellation is checked before the callback, during operations,
 // and before commit. Native lock waits and a commit already in progress may not
 // be interruptible. A commit error never authorizes repeating an external effect.
+// Modify on a read-only store returns ErrTransactionReadOnly. A driver that
+// reports a native cause preserves it in the error chain.
 // Closing the store remains the responsibility of the caller that opened it.
 type AtomicStore interface {
 	Close() error
