@@ -6,7 +6,7 @@ package guard
 import (
 	"encoding/json"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
@@ -48,23 +48,23 @@ func ConfirmDigest(id [32]byte) ([32]byte, error) {
 func (s *Store) beginFenced(claim effect.Claim) (effect.Result, bool, error) {
 	var result effect.Result
 	var first bool
-	err := s.db.Update(func(tx *bbolt.Tx) error {
-		if !guardModeAllows(tx.Bucket(metaBucket), true) {
-			return ErrConflict
+	err := s.write(func(tx database.WriteTransaction) error {
+		if err := checkGuardMode(tx, true); err != nil {
+			return err
 		}
 		var err error
-		result, first, err = effect.Begin(tx, claim)
+		result, first, err = effect.BeginTransaction(tx, claim)
 		return err
 	})
 	return result, first, err
 }
 
 func (s *Store) completeFenced(claim effect.Claim, result []byte) error {
-	return s.db.Update(func(tx *bbolt.Tx) error {
-		if !guardModeAllows(tx.Bucket(metaBucket), true) {
-			return ErrConflict
+	return s.write(func(tx database.WriteTransaction) error {
+		if err := checkGuardMode(tx, true); err != nil {
+			return err
 		}
-		return effect.Complete(tx, claim, result)
+		return effect.CompleteTransaction(tx, claim, result)
 	})
 }
 
@@ -76,9 +76,9 @@ func (s *Store) LookupEffect(id [32]byte) (effect.Result, bool, error) {
 	}
 	var result effect.Result
 	var found bool
-	err := s.db.View(func(tx *bbolt.Tx) error {
+	err := s.read(func(tx database.ReadTransaction) error {
 		var err error
-		result, found, err = effect.Lookup(tx, id)
+		result, found, err = effect.LookupTransaction(tx, id)
 		return err
 	})
 	return result, found, err
