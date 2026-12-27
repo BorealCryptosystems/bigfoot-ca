@@ -16,9 +16,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/smallstep/nosql"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -168,12 +165,7 @@ func (db *DB) ACMEAccountKeyRolloverSupported() bool {
 	if db == nil {
 		return false
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
-		return true
-	default:
-		return false
-	}
+	return database.ScopeOf(db.DB) == database.ExclusiveFileTransactions
 }
 
 // ACMEMTCLifecycleSupported reports stores that bind lifecycle proofs and
@@ -183,12 +175,14 @@ func (db *DB) ACMEMTCLifecycleSupported() bool {
 	if db == nil {
 		return false
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
+	switch database.ScopeOf(db.DB) {
+	case database.ExclusiveFileTransactions:
 		return true
-	default:
+	case database.SharedTransactions:
 		return db.SQLSchemaValidationOnly() &&
 			db.authorityFence.Load() != nil
+	default:
+		return false
 	}
 }
 
@@ -199,11 +193,13 @@ func (db *DB) ACMEPoPSupported() bool {
 	if db == nil {
 		return false
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
+	switch database.ScopeOf(db.DB) {
+	case database.ExclusiveFileTransactions:
 		return true
-	default:
+	case database.SharedTransactions:
 		return db.SQLSchemaValidationOnly()
+	default:
+		return false
 	}
 }
 

@@ -352,13 +352,19 @@ func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, 
 	badgerTxn := db.db.NewTransaction(true)
 	defer badgerTxn.Discard()
 
+	return cmpAndSwapTransaction(badgerTxn, bk, oldValue, newValue)
+}
+
+// cmpAndSwapTransaction keeps the comparison and commit in one native snapshot.
+// A conflict is a definite refusal; other commit errors remain unclassified.
+func cmpAndSwapTransaction(badgerTxn *badger.Txn, bk, oldValue, newValue []byte) ([]byte, bool, error) {
 	val, swapped, err := cmpAndSwapV2(badgerTxn, bk, oldValue, newValue)
 	switch {
 	case err != nil:
 		return nil, false, err
 	case swapped:
 		if err := badgerTxn.Commit(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to commit badger transaction")
+			return nil, false, errors.Wrapf(classifyTransactionConflict(err), "failed to commit badger transaction")
 		}
 		return val, swapped, nil
 	default:

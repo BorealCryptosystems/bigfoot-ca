@@ -54,6 +54,13 @@ func TestBigfootSQLACMELifecycleAcrossConnections(t *testing.T) {
 					t.Fatalf("open ACME adapter %d: %v", i, err)
 				}
 			}
+			for i, client := range clients {
+				if !client.accountKeyRollover || !client.popSupported ||
+					!client.slhFinalizationSupported || !client.sqlShared ||
+					client.mtcLifecycleSupported || client.db != stores[i] {
+					t.Fatal("shared adapter changed its capabilities or owner handle")
+				}
+			}
 			runSQLACMELifecycle(t, clients[0], clients[1])
 		})
 	}

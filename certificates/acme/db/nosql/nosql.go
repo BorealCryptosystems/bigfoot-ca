@@ -11,9 +11,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 	"github.com/pkg/errors"
 	nosqlDB "github.com/smallstep/nosql"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
+	"github.com/smallstep/nosql/database"
 )
 
 var (
@@ -160,10 +158,8 @@ func New(db nosqlDB.DB) (*DB, error) {
 // diagnostics use it after checking the durable role and schema marker, so a
 // read-only audit cannot create a missing table as a side effect.
 func newWithExistingTables(db nosqlDB.DB) *DB {
-	_, isBolt := db.(*bolt.DB)
-	_, isBadgerV2 := db.(*badgerV2.DB)
-	_, isBadgerV1 := db.(*badgerV1.DB)
-	rolloverSupported := isBolt || isBadgerV1 || isBadgerV2
+	local := database.ScopeOf(db) == database.ExclusiveFileTransactions
+	rolloverSupported := local
 	sqlShared := false
 	if shared, ok := db.(interface{ ACMETransactionalSQL() bool }); ok {
 		sqlShared = shared.ACMETransactionalSQL()
@@ -175,20 +171,18 @@ func newWithExistingTables(db nosqlDB.DB) *DB {
 	if wrapped, ok := db.(interface{ ACMEAccountKeyRolloverSupported() bool }); ok {
 		rolloverSupported = wrapped.ACMEAccountKeyRolloverSupported() || sqlShared
 	}
-	lifecycleSupported := isBolt || isBadgerV1 || isBadgerV2
+	lifecycleSupported := local
 	if wrapped, ok := db.(interface{ ACMEMTCLifecycleSupported() bool }); ok {
 		lifecycleSupported = wrapped.ACMEMTCLifecycleSupported()
 	}
-	// SLH finalization requires the authority wrapper for identity checks.
-	// Recognize its embedded driver without replacing the transaction handle.
-	slhSupported := isBolt || isBadgerV1 || isBadgerV2 || sqlShared
+	// Preserve the authority wrapper and its identity checks when selecting
+	// the wrapped store's transaction capability.
+	slhSupported := local || sqlShared
 	if shared, ok := db.(*authoritydb.DB); ok && shared != nil {
-		switch shared.DB.(type) {
-		case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
-			slhSupported = true
-		}
+		slhSupported = slhSupported ||
+			database.ScopeOf(shared.DB) == database.ExclusiveFileTransactions
 	}
-	popSupported := isBolt || isBadgerV1 || isBadgerV2 || sqlShared
+	popSupported := local || sqlShared
 	if wrapped, ok := db.(interface{ ACMEPoPSupported() bool }); ok {
 		popSupported = wrapped.ACMEPoPSupported()
 	}

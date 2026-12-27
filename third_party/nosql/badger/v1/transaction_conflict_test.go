@@ -66,3 +66,57 @@ func TestTransactionConflictClassification(t *testing.T) {
 		t.Fatal("storage uncertainty was turned into a definite refusal")
 	}
 }
+
+// The same compare-and-commit path as CmpAndSwap is exercised with a real
+// snapshot overtaken by another commit. No timing or replacement store is used.
+func TestCmpAndSwapConflictClassification(t *testing.T) {
+	store := &DB{}
+	if err := store.Open(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	bucket, key := []byte("cas_conflict"), []byte("key")
+	if err := store.CreateTable(bucket); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(bucket, key, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	nativeKey, err := toBadgerKey(bucket, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := store.db.NewTransaction(true)
+	defer pending.Discard()
+	if _, err := pending.Get(nativeKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(bucket, key, []byte("winner")); err != nil {
+		t.Fatal(err)
+	}
+	value, swapped, err := cmpAndSwapTransaction(pending, nativeKey, []byte("original"), []byte("loser"))
+	if value != nil || swapped || !errors.Is(err, database.ErrTransactionConflict) ||
+		!errors.Is(err, badger.ErrConflict) {
+		t.Fatalf("snapshot conflict lost its certainty or cause: swapped=%v err=%v", swapped, err)
+	}
+	current, err := store.Get(bucket, key)
+	if err != nil || string(current) != "winner" {
+		t.Fatal("failed CAS changed the winner")
+	}
+	value, swapped, err = store.CmpAndSwap(bucket, key, []byte("original"), []byte("loser"))
+	if err != nil || swapped || string(value) != "winner" {
+		t.Fatal("CAS mismatch changed the record")
+	}
+	value, swapped, err = store.CmpAndSwap(bucket, key, []byte("winner"), []byte("next"))
+	if err != nil || !swapped || string(value) != "next" {
+		t.Fatal("independent CAS could not commit")
+	}
+	current, err = store.Get(bucket, key)
+	if err != nil || string(current) != "next" {
+		t.Fatal("successful CAS was not persisted")
+	}
+}

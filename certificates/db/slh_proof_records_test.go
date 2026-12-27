@@ -47,6 +47,10 @@ func TestSLHProofConfiguredRecords(t *testing.T) {
 					t.Fatal("cannot open authority store")
 				}
 				owner := value.(*DB)
+				if owner.ACMEAccountKeyRolloverSupported() || owner.ACMEMTCLifecycleSupported() ||
+					!owner.ACMEPoPSupported() {
+					t.Fatal("shared ACME store bypassed its activation guards")
+				}
 				t.Cleanup(func() {
 					if err := owner.Shutdown(); err != nil {
 						t.Error(err)

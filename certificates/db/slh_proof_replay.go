@@ -9,7 +9,6 @@ import (
 	"errors"
 	"time"
 
-	badger "github.com/dgraph-io/badger/v2"
 	badgerV2 "github.com/smallstep/nosql/badger/v2"
 	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
@@ -78,9 +77,9 @@ func (store *localSLHProofReplayStore) ReserveSLHProof(authorityID, subject, jti
 	binary.BigEndian.PutUint64(value[:8], uint64(expires.Unix()))
 	copy(value[8:], tokenDigest[:])
 	_, reserved, err := store.database.CmpAndSwap(slhProofReplayTable, keyDigest[:], nil, value)
-	if errors.Is(err, badger.ErrConflict) {
-		// Badger reports a concurrent commit as a conflict. It is a normal
-		// replay refusal only when the competing reservation is now durable.
+	if errors.Is(err, database.ErrTransactionConflict) {
+		// A rejected snapshot is a normal replay refusal only when the
+		// competing reservation is now durable.
 		_, lookupErr := store.database.Get(slhProofReplayTable, keyDigest[:])
 		if lookupErr == nil {
 			return false, nil
