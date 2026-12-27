@@ -15,7 +15,7 @@ import (
 // UpdateContext uses the existing pinned session and its ownership check.
 // It does not acquire another lease, reconnect, or retry the transaction.
 func (lease *authorityLease) UpdateContext(ctx context.Context, tx *database.Tx) (err error) {
-	if err = database.PrepareContextUpdate(ctx, tx); err != nil {
+	if err = database.PrepareContextUpdateWithTime(ctx, tx); err != nil {
 		return err
 	}
 	if lease == nil || lease.db == nil || lease.conn == nil {

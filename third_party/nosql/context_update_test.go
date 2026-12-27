@@ -213,7 +213,7 @@ func exerciseContextUpdate(t *testing.T, store nosql.DB) {
 				t.Fatalf("invalid batch: %v", err)
 			}
 		}
-		for _, command := range []database.TxCmd{database.CreateTable, database.DeleteTable, database.BeforeServerTime, database.AtOrAfterServerTime, database.ServerTimeWindow, 999} {
+		for _, command := range []database.TxCmd{database.CreateTable, database.DeleteTable, 999} {
 			tx := new(database.Tx)
 			tx.Set(table, []byte("before_invalid"), []byte("value"))
 			tx.Operations = append(tx.Operations, &database.TxEntry{Cmd: command, Bucket: table})

@@ -11,10 +11,11 @@ import (
 )
 
 // UpdateContext preserves the authority's existing mutation checks while
-// forwarding a data transaction to the owning store or pinned session.
+// forwarding a data transaction, including supported time predicates, to the
+// owning store or pinned session.
 // Missing context support is refused; no unfenced or contextless fallback.
 func (db *DB) UpdateContext(ctx context.Context, tx *database.Tx) (err error) {
-	if err = database.PrepareContextUpdate(ctx, tx); err != nil {
+	if err = database.PrepareContextUpdateWithTime(ctx, tx); err != nil {
 		return err
 	}
 	defer func() { err = database.FinishContextUpdate(ctx, tx, err) }()

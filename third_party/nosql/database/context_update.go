@@ -9,8 +9,11 @@ import (
 )
 
 // ContextUpdater executes one atomic data transaction with the caller's context.
-// It supports Get, Set, Delete, CmpAndSwap and CmpOrRollback; schema and clock
-// commands are refused before execution. The caller exclusively owns tx and its
+// It supports Get, Set, Delete, CmpAndSwap and CmpOrRollback. Stores with a
+// transaction server clock also support BeforeServerTime, AtOrAfterServerTime
+// and ServerTimeWindow using that clock. Other stores refuse these commands;
+// no local-clock substitution is permitted. Schema commands are always refused
+// before execution. The caller exclusively owns tx and its
 // byte slices until return. Failed transactions expose no provisional results.
 // There is no automatic retry. A commit error can leave the durable outcome
 // uncertain and is not permission to replay an external effect.
@@ -30,6 +33,19 @@ type ContextUpdater interface {
 // PrepareContextUpdate clears stale outputs and validates a data-only batch.
 // It performs no storage operation and does not take ownership of the batch.
 func PrepareContextUpdate(ctx context.Context, tx *Tx) error {
+	return prepareContextUpdate(ctx, tx, false)
+}
+
+// PrepareContextUpdateWithTime validates data and existing server-clock commands.
+// It does not supply a clock or execute a predicate. A driver must evaluate every
+// accepted predicate atomically in order, using its transaction's server clock.
+// Forwarding adapters may use it before delegating; the owning driver remains
+// responsible for refusing unsupported clock commands. Schema is never allowed.
+func PrepareContextUpdateWithTime(ctx context.Context, tx *Tx) error {
+	return prepareContextUpdate(ctx, tx, true)
+}
+
+func prepareContextUpdate(ctx context.Context, tx *Tx, allowTime bool) error {
 	clearUpdateResults(tx)
 	if ctx == nil || tx == nil || len(tx.Operations) == 0 {
 		return ErrInvalidTransaction
@@ -43,6 +59,10 @@ func PrepareContextUpdate(ctx context.Context, tx *Tx) error {
 		}
 		switch operation.Cmd {
 		case Get, Set, Delete, CmpAndSwap, CmpOrRollback:
+		case BeforeServerTime, AtOrAfterServerTime, ServerTimeWindow:
+			if !allowTime {
+				return ErrOpNotSupported
+			}
 		default:
 			return ErrOpNotSupported
 		}

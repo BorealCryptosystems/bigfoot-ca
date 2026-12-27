@@ -109,13 +109,27 @@ func TestAuthorityContextShared(t *testing.T) {
 						}
 					}
 					tx := new(database.Tx)
+					now := time.Now()
+					tx.AssertBeforeServerTime(now.Add(time.Hour))
+					tx.AssertAtOrAfterServerTime(now.Add(-time.Hour))
+					tx.AssertServerTimeWindow(now.Add(-time.Hour), now.Add(time.Hour), time.Minute)
 					tx.Set(table, []byte("result"), []byte("one"))
 					if err := owner.UpdateContext(t.Context(), tx); err != nil {
 						t.Fatal(err)
 					}
+					rejected := new(database.Tx)
+					rejected.Set(table, []byte("result"), []byte("invalid"))
+					rejected.AssertBeforeServerTime(now.Add(-time.Hour))
+					if err := owner.UpdateContext(t.Context(), rejected); !errors.Is(err, database.ErrTimeConditionFailed) {
+						t.Fatalf("owning session lost time predicate: %v", err)
+					}
+					value, err := raw.Get(table, []byte("result"))
+					if err != nil || !bytes.Equal(value, []byte("one")) {
+						t.Fatalf("rejected predicate committed: %v", err)
+					}
 					cancelled, cancel := context.WithCancel(t.Context())
 					cancel()
-					tx.Operations[0].Value = []byte("two")
+					tx.Operations[len(tx.Operations)-1].Value = []byte("two")
 					if err := owner.UpdateContext(cancelled, tx); !errors.Is(err, context.Canceled) {
 						t.Fatalf("lost cancellation: %v", err)
 					}
@@ -166,7 +180,7 @@ func TestAuthorityContextShared(t *testing.T) {
 					if err := owner.ReleaseSQLAuthorityFence(); err != nil {
 						t.Fatal(err)
 					}
-					tx.Operations[0].Value = []byte("must_not_fallback")
+					tx.Operations[len(tx.Operations)-1].Value = []byte("must_not_fallback")
 					if err := owner.UpdateContext(t.Context(), tx); err == nil {
 						t.Fatal("closed session fell back to pool")
 					}

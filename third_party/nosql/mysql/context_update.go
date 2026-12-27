@@ -15,7 +15,7 @@ var _ database.ContextUpdater = (*DB)(nil)
 
 // UpdateContext executes one data transaction without replaying a failed batch.
 func (db *DB) UpdateContext(ctx context.Context, tx *database.Tx) (err error) {
-	if err = database.PrepareContextUpdate(ctx, tx); err != nil {
+	if err = database.PrepareContextUpdateWithTime(ctx, tx); err != nil {
 		return err
 	}
 	if db == nil || db.db == nil {
