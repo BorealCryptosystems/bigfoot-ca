@@ -26,6 +26,9 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 			return err
 		}
 	}
+	if opts.MaxOpenConns != 0 {
+		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
+	}
 	if opts.File != nil {
 		return database.ErrOpNotSupported
 	}

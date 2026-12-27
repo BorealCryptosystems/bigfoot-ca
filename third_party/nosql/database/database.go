@@ -45,6 +45,7 @@ type Options struct {
 	Database                string
 	ValueDir                string
 	BadgerFileLoadingMode   string
+	MaxOpenConns            int
 	SQLOperationTimeout     time.Duration
 	SQLSchemaValidationOnly bool
 }
@@ -64,6 +65,19 @@ func WithValueDir(path string) Option {
 func WithDatabase(db string) Option {
 	return func(o *Options) error {
 		o.Database = db
+		return nil
+	}
+}
+
+// WithMaxOpenConns bounds the connections owned by a shared-store driver.
+// Zero keeps its default unlimited pool. Negative values are invalid, and
+// local drivers reject a nonzero limit before opening a file or directory.
+func WithMaxOpenConns(limit int) Option {
+	return func(o *Options) error {
+		if limit < 0 {
+			return fmt.Errorf("maxOpenConns cannot be negative")
+		}
+		o.MaxOpenConns = limit
 		return nil
 	}
 }

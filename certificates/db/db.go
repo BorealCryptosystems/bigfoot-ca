@@ -224,18 +224,23 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	if c.MaxOpenConns < 0 {
 		return nil, errors.New("maxOpenConns cannot be negative")
 	}
-	if c.MaxOpenConns > 0 && !strings.EqualFold(c.Type, nosql.MySQLDriver) && !strings.EqualFold(c.Type, nosql.PostgreSQLDriver) {
-		return nil, errors.New("maxOpenConns is supported only for SQL databases")
+	scope, err := nosql.DriverScope(c.Type)
+	if err != nil {
+		return nil, errors.Wrap(err, "unsupported authority store capabilities")
 	}
-	if c.SQLOperationTimeout != "" && !strings.EqualFold(c.Type, nosql.MySQLDriver) && !strings.EqualFold(c.Type, nosql.PostgreSQLDriver) {
-		return nil, errors.New("sqlOperationTimeout is supported only for SQL databases")
+	sharedStore := scope == database.SharedTransactions
+	if c.MaxOpenConns > 0 && !sharedStore {
+		return nil, errors.New("maxOpenConns requires a shared database")
 	}
-
-	sqlStore := strings.EqualFold(c.Type, nosql.MySQLDriver) ||
-		strings.EqualFold(c.Type, nosql.PostgreSQLDriver)
-	opts := []nosql.Option{nosql.WithDatabase(c.Database),
-		nosql.WithValueDir(c.ValueDir)}
-	if sqlStore {
+	if c.SQLOperationTimeout != "" && !sharedStore {
+		return nil, errors.New("sqlOperationTimeout requires a shared database")
+	}
+	opts := []nosql.Option{
+		nosql.WithDatabase(c.Database),
+		nosql.WithValueDir(c.ValueDir),
+		nosql.WithMaxOpenConns(c.MaxOpenConns),
+	}
+	if sharedStore {
 		opts = append(opts, nosql.WithSQLSchemaValidationOnly())
 	}
 	if c.SQLOperationTimeout != "" {
@@ -253,23 +258,13 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	if err != nil {
 		return nil, errors.Wrapf(err, "Error opening database of Type %s", c.Type)
 	}
-	if c.MaxOpenConns > 0 {
-		pool, ok := db.(interface{ SetMaxOpenConns(int) })
-		if !ok {
-			if closeErr := db.Close(); closeErr != nil {
-				return nil, errors.Wrap(closeErr, "SQL database does not expose a connection pool limit and could not close")
-			}
-			return nil, errors.New("SQL database does not expose a connection pool limit")
-		}
-		pool.SetMaxOpenConns(c.MaxOpenConns)
-	}
 
 	opened := &DB{
 		DB:                      db,
 		isUp:                    true,
 		proofSource:             sha256.Sum256([]byte(c.DataSource)),
 		proofDatabase:           c.Database,
-		sqlSchemaValidationOnly: sqlStore,
+		sqlSchemaValidationOnly: sharedStore,
 	}
 	if prepareTables {
 		if err := opened.PrepareAuthorityTables(); err != nil {

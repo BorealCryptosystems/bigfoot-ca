@@ -123,6 +123,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 
 	// Attempt to open the database.
 	opened := pgxstdlib.OpenDB(*config)
+	opened.SetMaxOpenConns(opts.MaxOpenConns)
 	err = opened.PingContext(ctx)
 	if err != nil && strings.Contains(err.Error(), "(SQLSTATE 3D000)") {
 		if db.schemaValidationOnly {
@@ -140,6 +141,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 
 		// Attempt to open the database again.
 		opened = pgxstdlib.OpenDB(*config)
+		opened.SetMaxOpenConns(opts.MaxOpenConns)
 		err = opened.PingContext(ctx)
 	}
 	if err != nil {

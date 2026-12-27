@@ -96,6 +96,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 	if err != nil {
 		return errors.Wrap(err, "error opening MySQL database")
 	}
+	opened.SetMaxOpenConns(opts.MaxOpenConns)
 	connectErr := opened.PingContext(ctx)
 	if connectErr == nil {
 		db.db = opened
@@ -118,6 +119,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 	if err != nil {
 		return errors.Wrap(err, "error connecting to mysql")
 	}
+	bootstrapDB.SetMaxOpenConns(opts.MaxOpenConns)
 	_, createErr := bootstrapDB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS "+quoteIdentifier(opts.Database))
 	closeErr := bootstrapDB.Close()
 	if createErr != nil {
@@ -134,6 +136,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 	if err != nil {
 		return errors.Wrapf(err, "error connecting to mysql database")
 	}
+	opened.SetMaxOpenConns(opts.MaxOpenConns)
 	if err := opened.PingContext(ctx); err != nil {
 		if closeErr := opened.Close(); closeErr != nil {
 			return errors.Wrapf(err, "error connecting to MySQL database; connection close also failed: %v", closeErr)

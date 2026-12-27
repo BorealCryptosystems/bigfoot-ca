@@ -35,6 +35,9 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) (err error) {
 			return err
 		}
 	}
+	if opts.MaxOpenConns != 0 {
+		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
+	}
 	openOptions := &bolt.Options{Timeout: 5 * time.Second}
 	if file := opts.File; file != nil {
 		if file.LockTimeout <= 0 {

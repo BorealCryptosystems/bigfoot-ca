@@ -6,6 +6,7 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"net/url"
@@ -94,14 +95,11 @@ func (m *MTCConfig) LDPBaseURI() string {
 // ValidateMTCDatabaseType accepts the nosql drivers whose conditional
 // transactions are used by the MTC journal and signing view.
 func ValidateMTCDatabaseType(databaseType string) error {
-	switch strings.ToLower(databaseType) {
-	case nosql.BBoltDriver, nosql.BadgerDriver,
-		nosql.BadgerV1Driver, nosql.BadgerV2Driver,
-		nosql.MySQLDriver, nosql.PostgreSQLDriver:
-		return nil
-	default:
-		return errors.New("mtc: unsupported authority database driver")
+	_, err := nosql.DriverScope(databaseType)
+	if err != nil {
+		return fmt.Errorf("mtc: unsupported authority database driver: %w", err)
 	}
+	return nil
 }
 
 // MTCPublicDistributionConfig enables a separate HTTPS listener for anonymous
@@ -355,10 +353,11 @@ func (m *MTCConfig) validateStoreTopology(authorityDB *db.Config) error {
 	if authorityDB == nil || ValidateMTCDatabaseType(authorityDB.Type) != nil {
 		return errors.New("mtc: a supported persistent authority database is required")
 	}
-	sql := authorityDB != nil &&
-		(strings.EqualFold(authorityDB.Type, nosql.MySQLDriver) ||
-			strings.EqualFold(authorityDB.Type, nosql.PostgreSQLDriver))
-	if !sql {
+	scope, err := nosql.DriverScope(authorityDB.Type)
+	if err != nil {
+		return err
+	}
+	if scope != database.SharedTransactions {
 		return m.validateLocalStoreTopology(authorityDB)
 	}
 	if authorityDB.DataSource == "" {
