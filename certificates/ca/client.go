@@ -1589,16 +1589,11 @@ func readProtoJSON(r io.ReadCloser, m proto.Message) error {
 
 func readError(r *http.Response) error {
 	defer r.Body.Close()
-	apiErr := new(errs.Error)
 	data, err := readLimitedClientBody(r.Body, maxClientResponseBytes)
 	if err != nil {
 		return fmt.Errorf("failed reading CA error response: %w", err)
 	}
-	if err := json.Unmarshal(data, apiErr); err != nil {
-		return fmt.Errorf("failed decoding CA error response: %w", err)
-	}
-	apiErr.RequestID = r.Header.Get("X-Request-Id")
-	return apiErr
+	return decodeCAError(r, data)
 }
 
 func clientError(err error) error {

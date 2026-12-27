@@ -134,6 +134,9 @@ func (c *Client) sendSLHProofV1(ctx context.Context, path string, body []byte,
 	if err != nil || int64(len(encoded)) > maxResponseBytes {
 		return nil, errors.New("SLH proof response exceeds its limit or cannot be read")
 	}
+	if response.StatusCode >= http.StatusBadRequest {
+		return nil, decodeCAError(response, encoded)
+	}
 	if response.StatusCode != expectedStatus {
 		return nil, errors.New("SLH proof CA returned an unsuccessful status")
 	}
