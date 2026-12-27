@@ -16,6 +16,9 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,10 +69,25 @@ type issuerAPIClient struct {
 	http        *http.Client
 	credentials *AdminClient
 	base        string
+	sdk         bool
+	binary      string
+	root        string
+	requests    *atomic.Int64
+	loss        *issuerResponseLoss
 }
 
 func (c issuerAPIClient) call(t *testing.T, method, path string, body any, want int) []byte {
 	t.Helper()
+	if c.requests != nil {
+		before := c.requests.Load()
+		defer func() { require.Equal(t, before+1, c.requests.Load(), "expected one target request") }()
+	}
+	// Malformed wire inputs and absent credentials remain direct HTTP tests;
+	// all well-formed, authenticated calls use the selected public interface.
+	_, rawBody := body.(string)
+	if c.credentials != nil && !rawBody && !strings.Contains(path, "generation=x&generation=y") && (c.sdk || c.binary != "") {
+		return c.callInterface(t, method, path, body, want)
+	}
 	var buf []byte
 	var err error
 	if body != nil {
@@ -103,6 +121,35 @@ func (c issuerAPIClient) call(t *testing.T, method, path string, body any, want 
 }
 
 func TestIssuerAdminHTTP(t *testing.T) {
+	exerciseIssuerAdministration(t, false, "")
+}
+
+func TestIssuerAdminSDK(t *testing.T) {
+	exerciseIssuerAdministration(t, true, "")
+}
+
+func TestIssuerAdminCLI(t *testing.T) {
+	binary := os.Getenv("BIGFOOT_CLI_BIN")
+	if binary == "" {
+		t.Skip("requires the real CLI binary")
+	}
+	exerciseIssuerAdministration(t, false, binary)
+}
+
+func TestIssuerAdminSDKResponseLoss(t *testing.T) {
+	exerciseIssuerAdministration(t, true, "", true)
+}
+
+func TestIssuerAdminCLIResponseLoss(t *testing.T) {
+	binary := os.Getenv("BIGFOOT_CLI_BIN")
+	if binary == "" {
+		t.Skip("requires the real CLI binary")
+	}
+	exerciseIssuerAdministration(t, false, binary, true)
+}
+
+func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, loseResponses ...bool) {
+	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	listener, public := budgetListener(t), budgetListener(t)
 	cfg.Address = listener.Addr().String()
@@ -175,12 +222,35 @@ func TestIssuerAdminHTTP(t *testing.T) {
 	instance, err := New(cfg, WithQuiet(true), WithIssuerService(f.service))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
+	var requests atomic.Int64
+	var loss *issuerResponseLoss
+	if len(loseResponses) != 0 && loseResponses[0] {
+		loss = &issuerResponseLoss{}
+	}
+	handler := instance.srv.Handler
+	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/admin/issuer-revisions/") || strings.HasPrefix(req.URL.Path, "/admin/key-") || strings.HasPrefix(req.URL.Path, "/admin/issuances/") {
+			requests.Add(1)
+		}
+		if loss != nil && req.Method == http.MethodPost && (req.URL.Path == "/admin/issuer-revisions/activate" || req.URL.Path == "/admin/key-compromises") && loss.armed.CompareAndSwap(true, false) {
+			capture := &issuerDiscardResponse{ResponseWriter: w}
+			handler.ServeHTTP(capture, req)
+			loss.status.Store(int64(capture.status))
+			panic(http.ErrAbortHandler)
+		}
+		handler.ServeHTTP(w, req)
+	})
 	roots := serveBudgetListener(t, instance, instance.srv, listener)
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
 	native := newTransitionClient(t, cfg, roots, signer)
 	leaf := native.issue(t, "issued.example", false, uuid.Nil, http.StatusCreated)
 	actor := issuerAPIClient{http: native.http, base: "https://" + cfg.Address, credentials: issuerClient(t, cfg, "operator")}
 	other := issuerAPIClient{http: newTransitionClient(t, cfg, roots, signer).http, base: actor.base, credentials: issuerClient(t, cfg, "observer")}
+	actor.sdk, other.sdk = sdk, sdk
+	actor.binary, other.binary = binary, binary
+	actor.root, other.root = cfg.Root[0], cfg.Root[0]
+	actor.requests, other.requests = &requests, &requests
+	actor.loss, other.loss = loss, loss
 	anonymous := actor
 	anonymous.credentials = nil
 	const current = "/issuer-revisions/current"
