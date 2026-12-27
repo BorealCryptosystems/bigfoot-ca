@@ -19,12 +19,15 @@ func (db *DB) terminatePoPAuthorization(ctx context.Context, az *acme.Authorizat
 	}
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return err
 	}
 	defer db.clearPoPSQLGeneration()
 	current, err := db.getPoPDBAuthz(ctx, az.ID)
-	if err != nil || current.PoPOrderID == "" || current.AccountID != az.AccountID ||
+	if err != nil {
+		return err
+	}
+	if current.PoPOrderID == "" || current.AccountID != az.AccountID ||
 		current.Identifier != az.Identifier || current.Wildcard != az.Wildcard {
 		return acme.NewError(acme.ErrorUnauthorizedType, "PoP authorization binding changed")
 	}
@@ -35,7 +38,10 @@ func (db *DB) terminatePoPAuthorization(ctx context.Context, az *acme.Authorizat
 		return acme.NewError(acme.ErrorMalformedType, "PoP authorization is already terminal")
 	}
 	order, err := db.getPoPDBOrder(ctx, current.PoPOrderID)
-	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+	if err != nil {
+		return err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
 		!containsPoPID(order.AuthorizationIDs, current.ID) || order.AccountID != current.AccountID {
 		return acme.NewErrorISE("PoP authorization order is inconsistent")
 	}
@@ -56,13 +62,13 @@ func (db *DB) terminatePoPAuthorization(ctx context.Context, az *acme.Authorizat
 		db.authzIndexMu.Lock()
 		defer db.authzIndexMu.Unlock()
 		tx := new(database.Tx)
-		if err := db.stagePoPAuthorization(tx, next); err != nil {
+		if err := db.stagePoPAuthorizationContext(ctx, tx, next); err != nil {
 			return err
 		}
 		if db.sqlShared && guard != nil {
 			tx.AssertAtOrAfterServerTime(guard.deadline)
 		}
-		return db.updatePoPAtomic(tx)
+		return db.updatePoPAtomicContext(ctx, tx)
 	}
 	proof, slot, err := db.activePoPChallenge(ctx, order)
 	if err != nil {
@@ -71,16 +77,19 @@ func (db *DB) terminatePoPAuthorization(ctx context.Context, az *acme.Authorizat
 	var removeReservation string
 	switch order.Status {
 	case acme.StatusProcessing:
-		trace, err := db.readPoPTrace(order.ID)
-		if err != nil || !trace.matchesOrder(order) {
+		trace, err := db.readPoPTraceContext(ctx, order.ID)
+		if err != nil {
+			return err
+		}
+		if !trace.matchesOrder(order) {
 			return acme.NewErrorISE("PoP authorization lacks an issuance trace")
 		}
 		if trace.Engaged {
-			return db.finishPoPIncident(order, proof, slot, trace, next, guard)
+			return db.finishPoPIncidentContext(ctx, order, proof, slot, trace, next, guard)
 		}
 		removeReservation = order.ID
 	case acme.StatusReady, acme.StatusPending:
-		if err := db.ensurePoPTraceAbsent(order.ID); err != nil {
+		if err := db.ensurePoPTraceAbsentContext(ctx, order.ID); err != nil {
 			return err
 		}
 	default:
@@ -95,5 +104,5 @@ func (db *DB) terminatePoPAuthorization(ctx context.Context, az *acme.Authorizat
 	} else {
 		proof = nil
 	}
-	return db.commitPoPTransitionWithGuard(slot, nil, next, invalid, proof, true, removeReservation, guard)
+	return db.commitPoPTransitionWithGuardContext(ctx, slot, nil, next, invalid, proof, true, removeReservation, guard)
 }

@@ -23,14 +23,19 @@ func (db *DB) updatePoPIdentifierChallenge(ctx context.Context,
 func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 	result *acme.Challenge,
 ) error {
-	if ctx == nil || ctx.Err() != nil || result == nil ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if ctx == nil || result == nil ||
 		result.ID == "" || result.AuthorizationID == "" {
 		return acme.NewError(acme.ErrorMalformedType,
 			"invalid PoP identifier challenge result")
 	}
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return err
 	}
 	defer db.clearPoPSQLGeneration()
@@ -87,7 +92,7 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 	nextChallenge.Error = result.Error
 	nextChallenge.ValidatedAt = result.ValidatedAt
 	if result.Status != acme.StatusValid && result.Status != acme.StatusInvalid {
-		return db.commitPoPTransitionWithGuard(0, nextChallenge,
+		return db.commitPoPTransitionWithGuardContext(ctx, 0, nextChallenge,
 			nil, nil, nil, false, "", guard)
 	}
 	nextAuthorization := authorization.clone()
@@ -138,10 +143,10 @@ func (db *DB) updatePoPIdentifierChallengeOnce(ctx context.Context,
 		if popChallenge.Status == acme.StatusPending {
 			popChallenge.Status = acme.StatusInvalid
 		}
-		return db.commitPoPTransitionWithGuard(slot, nextChallenge,
+		return db.commitPoPTransitionWithGuardContext(ctx, slot, nextChallenge,
 			nextAuthorization, nextOrder, popChallenge, true, "", guard)
 	}
-	return db.commitPoPTransitionWithGuard(0, nextChallenge,
+	return db.commitPoPTransitionWithGuardContext(ctx, 0, nextChallenge,
 		nextAuthorization, nextOrder, nil, false, "", guard)
 }
 
@@ -181,8 +186,11 @@ func (db *DB) activePoPChallengeAtCapacity(ctx context.Context,
 			challenge.PoPSlot < 0 || challenge.PoPSlot >= capacity {
 			return nil, 0, acme.NewErrorISE("PoP verifier state is corrupt")
 		}
-		ref, err := db.readPoPSlot(challenge.PoPSlot)
-		if err != nil || ref.Version != 1 ||
+		ref, err := db.readPoPSlotContext(ctx, challenge.PoPSlot)
+		if err != nil {
+			return nil, 0, err
+		}
+		if ref.Version != 1 ||
 			ref.OrderID != order.ID || ref.ChallengeID != challenge.ID {
 			return nil, 0, acme.NewErrorISE("PoP active index is corrupt")
 		}

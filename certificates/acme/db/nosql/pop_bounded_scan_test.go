@@ -5,6 +5,7 @@ package nosql
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -38,6 +39,10 @@ func (store *popPageOnlyStore) GetBounded(bucket, key []byte,
 ) ([]byte, error) {
 	return store.DB.(boundedPointGetter).GetBounded(bucket, key,
 		maxValueBytes)
+}
+
+func (store *popPageOnlyStore) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
 }
 
 func (store *popPageOnlyStore) List([]byte) ([]*database.Entry, error) {

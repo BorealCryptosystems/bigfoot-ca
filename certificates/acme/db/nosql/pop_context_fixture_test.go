@@ -114,6 +114,11 @@ type popContextFixture struct {
 
 func newPoPContextFixture(t *testing.T, adapter *DB, owner storage.DB) *popContextFixture {
 	t.Helper()
+	return newPoPContextFixtureWithExpiry(t, adapter, owner, time.Now().UTC().Add(time.Hour))
+}
+
+func newPoPContextFixtureWithExpiry(t *testing.T, adapter *DB, owner storage.DB, expires time.Time) *popContextFixture {
+	t.Helper()
 	original := snapshotPoPContext(t, owner)
 	t.Cleanup(func() {
 		adapter.db = owner
@@ -159,7 +164,6 @@ func newPoPContextFixture(t *testing.T, adapter *DB, owner storage.DB) *popConte
 	if err != nil {
 		t.Fatal(err)
 	}
-	expires := time.Now().UTC().Add(time.Hour)
 	order := &acme.Order{
 		AccountID:     account.ID,
 		ProvisionerID: account.ProvisionerID,
