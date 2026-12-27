@@ -29,10 +29,12 @@ func CopyOpenedPair(acmeStore, authorityStore nosql.DB,
 	driver, acmeSource, authoritySource, destination string,
 ) (*Pair, error) {
 	if acmeStore == nil || authorityStore == nil ||
-		(driver != "bbolt" && driver != "badgerv1" &&
-			driver != "badgerv2") ||
 		acmeSource == "" || authoritySource == "" || destination == "" {
 		return nil, errors.New("invalid offline database backup request")
+	}
+	canonical, err := nosql.CanonicalLocalDriver(driver)
+	if err != nil || canonical != driver {
+		return nil, errors.New("invalid offline database backup driver")
 	}
 	acmePath, err := filepath.Abs(acmeSource)
 	if err != nil {
@@ -89,17 +91,12 @@ func CopyOpenedPair(acmeStore, authorityStore nosql.DB,
 			return nil, err
 		}
 	}
-	var options []nosql.Option
-	if driver != "bbolt" {
-		options = append(options,
-			nosql.WithBadgerFileLoadingMode(nosql.BadgerFileIO))
-	}
 	backups := []*Backup{acmeBackup}
 	if !shared {
 		backups = append(backups, authorityBackup)
 	}
 	for _, backup := range backups {
-		copy, err := nosql.New(driver, backup.Destination, options...)
+		copy, err := nosql.OpenLocalCopy(driver, backup.Destination)
 		if err != nil {
 			return nil, err
 		}
