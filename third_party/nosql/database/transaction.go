@@ -66,6 +66,11 @@ func (options ScanOptions) Validate(maxKeyBytes int) error {
 type ReadTransaction interface {
 	TableExists(table []byte) (bool, error)
 	Get(table, key []byte) ([]byte, error)
+	// GetPrefix returns an owned prefix and the total value length in bytes.
+	// maxPrefixBytes is in [0, MaxValueBytes]; zero reads the length only.
+	// The whole value may exceed MaxValueBytes without being copied to the
+	// caller. This does not guarantee partial I/O inside the storage engine.
+	GetPrefix(table, key []byte, maxPrefixBytes int) ([]byte, int64, error)
 	Scan(table []byte, options ScanOptions, visit func(key, value []byte) (bool, error)) error
 }
 

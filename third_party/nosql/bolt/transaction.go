@@ -164,6 +164,32 @@ func (tx *transaction) Get(table, key []byte) ([]byte, error) {
 	return bytes.Clone(value), nil
 }
 
+func (tx *transaction) GetPrefix(table, key []byte, maxPrefixBytes int) ([]byte, int64, error) {
+	if err := tx.key(key); err != nil {
+		return nil, 0, err
+	}
+	if maxPrefixBytes < 0 || maxPrefixBytes > tx.limits.MaxValueBytes {
+		return nil, 0, tx.failed(database.ErrInvalidTransaction)
+	}
+	bucket, err := tx.table(table)
+	if err != nil {
+		return nil, 0, err
+	}
+	value := bucket.Get(key)
+	if value == nil {
+		if bucket.Bucket(key) != nil {
+			return nil, 0, tx.failed(database.ErrInvalidTransaction)
+		}
+		return nil, 0, database.ErrNotFound
+	}
+	length := len(value)
+	prefix := bytes.Clone(value[:min(length, maxPrefixBytes)])
+	if prefix == nil {
+		prefix = []byte{}
+	}
+	return prefix, int64(length), nil
+}
+
 func (tx *transaction) CreateTable(table []byte) error {
 	if err := tx.tableName(table); err != nil {
 		return err

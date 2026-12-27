@@ -178,6 +178,50 @@ func (tx *flatTransaction) Get(table, key []byte) ([]byte, error) {
 	return value, nil
 }
 
+func (tx *flatTransaction) GetPrefix(table, key []byte, maxPrefixBytes int) ([]byte, int64, error) {
+	if err := tx.requireTable(table); err != nil {
+		return nil, 0, err
+	}
+	if err := tx.key(key); err != nil {
+		return nil, 0, err
+	}
+	if maxPrefixBytes < 0 || maxPrefixBytes > tx.limits.MaxValueBytes {
+		return nil, 0, tx.failed(database.ErrInvalidTransaction)
+	}
+	item, err := tx.native.Get(key)
+	if errors.Is(err, native.ErrKeyNotFound) {
+		return nil, 0, errors.Join(database.ErrNotFound, err)
+	}
+	if err != nil {
+		return nil, 0, tx.failed(err)
+	}
+	if item.ExpiresAt() != 0 {
+		return nil, 0, tx.failed(database.ErrInvalidStoreLayout)
+	}
+	length := item.ValueSize()
+	if length < 0 {
+		return nil, 0, tx.failed(database.ErrInvalidStoreLayout)
+	}
+	if maxPrefixBytes == 0 {
+		return []byte{}, length, nil
+	}
+	var prefix []byte
+	err = item.Value(func(value []byte) error {
+		if int64(len(value)) != length {
+			return database.ErrInvalidStoreLayout
+		}
+		prefix = bytes.Clone(value[:min(len(value), maxPrefixBytes)])
+		return nil
+	})
+	if err != nil {
+		return nil, 0, tx.failed(err)
+	}
+	if prefix == nil {
+		prefix = []byte{}
+	}
+	return prefix, length, nil
+}
+
 func (tx *flatTransaction) Set(table, key, value []byte) error {
 	if err := tx.requireTable(table); err != nil {
 		return err

@@ -33,6 +33,25 @@ func (adapter nativeTransaction) Get(table, key []byte) ([]byte, error) {
 	}
 	return bytes.Clone(data), nil
 }
+func (adapter nativeTransaction) GetPrefix(table, key []byte, maxPrefixBytes int) ([]byte, int64, error) {
+	if maxPrefixBytes < 0 || maxPrefixBytes > MaxPublicSnapshotBytes {
+		return nil, 0, database.ErrInvalidTransaction
+	}
+	bucket := adapter.tx.Bucket(table)
+	if bucket == nil {
+		return nil, 0, database.ErrTableNotFound
+	}
+	value := bucket.Get(key)
+	if value == nil {
+		return nil, 0, database.ErrNotFound
+	}
+	prefix := bytes.Clone(value[:min(len(value), maxPrefixBytes)])
+	if prefix == nil {
+		prefix = []byte{}
+	}
+	return prefix, int64(len(value)), nil
+}
+
 func (adapter nativeTransaction) CreateTable(table []byte) error {
 	_, err := adapter.tx.CreateBucketIfNotExists(table)
 	return err
