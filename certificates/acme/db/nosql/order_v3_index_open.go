@@ -6,11 +6,10 @@ package nosql
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
+	"github.com/smallstep/nosql/database"
 )
 
 // NewForOfflineV3IndexAudit constructs an offline adapter without creating
@@ -21,8 +20,11 @@ func NewForOfflineV3IndexAudit(ctx context.Context,
 	store *authoritydb.DB, maintenancePrincipal string,
 	writerPrincipals []string,
 ) (*DB, error) {
-	if ctx == nil || ctx.Err() != nil || store == nil || store.DB == nil {
+	if ctx == nil || store == nil || store.DB == nil {
 		return nil, errors.New("offline v3 index store is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("offline v3 index audit canceled: %w", err)
 	}
 	if store.ACMETransactionalSQL() {
 		if maintenancePrincipal == "" || len(writerPrincipals) == 0 {
@@ -36,9 +38,7 @@ func NewForOfflineV3IndexAudit(ctx context.Context,
 		if maintenancePrincipal != "" || len(writerPrincipals) != 0 {
 			return nil, errors.New("local v3 index audit cannot use SQL identities")
 		}
-		switch store.DB.(type) {
-		case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
-		default:
+		if database.ScopeOf(store.DB) != database.ExclusiveFileTransactions {
 			return nil, errors.New("offline v3 index audit needs a persistent store")
 		}
 	}
