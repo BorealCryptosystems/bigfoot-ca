@@ -131,6 +131,12 @@ func (db *DB) GetAuthorization(ctx context.Context, id string) (*acme.Authorizat
 // CreateAuthorization creates an entry in the database for the Authorization.
 // Implements the acme.DB.CreateAuthorization interface.
 func (db *DB) CreateAuthorization(ctx context.Context, az *acme.Authorization) error {
+	if ctx == nil {
+		return acme.NewErrorISE("authorization context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if az == nil || len(az.Challenges) > acme.MaxPoPIdentifiers {
 		return acme.NewErrorISE("authorization challenge capacity is invalid")
 	}
@@ -181,7 +187,7 @@ func (db *DB) CreateAuthorization(ctx context.Context, az *acme.Authorization) e
 		}
 		tx.Cmp(authzTable, []byte(az.ID), nil)
 		tx.Set(authzTable, []byte(az.ID), encoded)
-		return db.db.Update(tx)
+		return db.updateContext(ctx, tx)
 	})
 }
 
@@ -327,7 +333,7 @@ func (db *DB) updateAuthorizationOnce(ctx context.Context,
 				return err
 			}
 		}
-		if err := db.db.Update(tx); err != nil {
+		if err := db.updateContext(ctx, tx); err != nil {
 			return err
 		}
 		return nil

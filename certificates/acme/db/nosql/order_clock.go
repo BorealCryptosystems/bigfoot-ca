@@ -14,7 +14,13 @@ import (
 // orderNow uses the server clock for a read-only SQL decision. Time-gated
 // mutations must repeat their check inside the transaction after row locks.
 func (db *DB) orderNow(ctx context.Context) (time.Time, error) {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil {
+	if ctx == nil {
+		return time.Time{}, errors.New("ACME order clock context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+	if db == nil || db.db == nil {
 		return time.Time{}, errors.New("ACME order clock is unavailable")
 	}
 	if !db.sqlShared {
@@ -24,7 +30,11 @@ func (db *DB) orderNow(ctx context.Context) (time.Time, error) {
 	if !ok {
 		return time.Time{}, errors.New("ACME SQL server clock is unavailable")
 	}
-	return server.ServerNow(ctx)
+	now, err := server.ServerNow(ctx)
+	if canceled := ctx.Err(); canceled != nil {
+		return time.Time{}, errors.Join(err, canceled)
+	}
+	return now, err
 }
 
 // ACMEDecisionNow supplies the shared SQL clock to direct ACME order and

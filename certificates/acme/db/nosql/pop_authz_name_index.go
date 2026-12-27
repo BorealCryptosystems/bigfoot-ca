@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 
@@ -143,22 +144,28 @@ func (db *DB) removePoPNameIndexWrite(tx *database.Tx,
 func (db *DB) HasValidPoPNameAuthorization(ctx context.Context,
 	accountID string, identifier acme.Identifier, wildcard bool,
 ) (bool, error) {
-	if ctx == nil || ctx.Err() != nil {
-		return false, errors.New("authorization context is unavailable")
+	if ctx == nil {
+		return false, errors.New("authorization context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if db == nil || db.db == nil {
+		return false, errors.New("authorization store is unavailable")
 	}
 	prefix, err := popNamePrefix(accountID, identifier, wildcard)
 	if err != nil {
 		return false, err
 	}
-	pager, ok := db.db.(boundedStorePager)
+	pager, ok := db.db.(database.ContextPager)
 	if !ok {
-		return false, errors.New("bounded name authorization paging is unavailable")
+		return false, fmt.Errorf("bounded name authorization paging is unavailable: %w", database.ErrOpNotSupported)
 	}
 	// Badger orders its encoded keys by key length before their contents.
 	// The exclusive lower bound must have the same length as every index key.
 	lowerBound := make([]byte, len(prefix)+12+1+popNameIndexIDBytes)
 	copy(lowerBound, prefix)
-	page, err := pager.ListPage(popAuthzNameIndexTable, lowerBound, 1, 128)
+	page, err := pager.ListPageContext(ctx, popAuthzNameIndexTable, lowerBound, 1, 128)
 	if err != nil {
 		return false, err
 	}
