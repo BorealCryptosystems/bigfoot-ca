@@ -2,9 +2,9 @@ package nssdb
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 
+	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,7 +26,7 @@ func TestGetMetadata(t *testing.T) {
 
 		t.Run(v.name("not found"), func(t *testing.T) {
 			_, err := db.GetMetadata(ctx, "notfound")
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 	}
 }

@@ -46,3 +46,20 @@ To update the column map, clone the nss repo into the generate directory and the
 ## Status
 
 This package only supports importing certificates with an EC P-256 keypair.
+
+## Storage access
+
+The package uses typed operations in nosql/nssstore for the existing NSS SQLite
+files. It does not create a replacement key-value database or migrate the NSS
+schema. Unrecognized attribute columns are ignored. Object bytes and metadata
+retain their NSS representation.
+
+Use the package's object, certificate, key and metadata methods. Native Key and
+Cert SQL handles are no longer exposed. Missing objects or metadata match
+nosql/database.ErrNotFound; native causes remain available in the error chain.
+Close releases both files, including after a partially failed open. Reset
+returns initialization, cancellation and commit errors rather than success.
+
+The two NSS files do not form a single atomic transaction. An error can leave
+a completed change in one file; operations are not automatically retried.
+These are local operator-controlled files, not a shared CA database backend.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"database/sql"
 	"encoding/hex"
 	"path"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"golang.org/x/crypto/cryptobyte"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+	"github.com/smallstep/nosql/database"
 )
 
 func TestEcParams(t *testing.T) {
@@ -123,7 +123,7 @@ func TestNSSDB_AddPrivateKey(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotEqual(t, v.privateKeyID, privKeyID)
 			_, err = db.GetObjectPrivate(ctx, v.privateKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 	}
 }
@@ -159,7 +159,7 @@ func TestNSSDB_AddPublicKey(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotEqual(t, v.pubKeyID, pubKeyID)
 			_, err = db.GetObjectPublic(ctx, v.pubKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 	}
 }
