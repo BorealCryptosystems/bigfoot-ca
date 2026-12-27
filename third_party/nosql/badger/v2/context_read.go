@@ -31,3 +31,13 @@ func (db *DB) ListPageContext(ctx context.Context, bucket, after []byte,
 	entries, err := db.ListPage(bucket, after, limit, maxValueBytes)
 	return database.FinishContextPage(ctx, entries, err)
 }
+
+// GetContext checks cancellation around a native complete-value read.
+// Native lock acquisition and value copying are not interruptible.
+func (db *DB) GetContext(ctx context.Context, bucket, key []byte) ([]byte, error) {
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return nil, err
+	}
+	value, err := db.Get(bucket, key)
+	return database.FinishContextRead(ctx, value, err)
+}

@@ -44,3 +44,13 @@ func (m *MockNoSQLDB) ListContext(ctx context.Context, bucket []byte) ([]*databa
 	entries, err := m.List(bucket)
 	return database.FinishContextList(ctx, entries, err)
 }
+
+// GetContext adapts legacy hooks for isolated unit tests only. Real stores
+// establish the cancellation, ownership and absence contracts.
+func (m *MockNoSQLDB) GetContext(ctx context.Context, bucket, key []byte) ([]byte, error) {
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return nil, err
+	}
+	value, err := m.Get(bucket, key)
+	return database.FinishContextRead(ctx, value, err)
+}

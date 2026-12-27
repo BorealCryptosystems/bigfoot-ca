@@ -41,8 +41,8 @@ func (dba *dbAdmin) clone() *dbAdmin {
 	return &u
 }
 
-func (db *DB) getDBAdminBytes(_ context.Context, id string) ([]byte, error) {
-	data, err := db.db.Get(adminsTable, []byte(id))
+func (db *DB) getDBAdminBytes(ctx context.Context, id string) ([]byte, error) {
+	data, err := database.ReadContext(ctx, db.db, adminsTable, []byte(id))
 	if nosql.IsErrNotFound(err) {
 		return nil, admin.NewError(admin.ErrorNotFoundType, "admin %s not found", id)
 	} else if err != nil {

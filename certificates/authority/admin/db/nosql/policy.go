@@ -72,8 +72,8 @@ func (dbap *dbAuthorityPolicy) convert() *linkedca.Policy {
 	return dbToLinked(dbap.Policy)
 }
 
-func (db *DB) getDBAuthorityPolicyBytes(_ context.Context, authorityID string) ([]byte, error) {
-	data, err := db.db.Get(authorityPoliciesTable, []byte(authorityID))
+func (db *DB) getDBAuthorityPolicyBytes(ctx context.Context, authorityID string) ([]byte, error) {
+	data, err := database.ReadContext(ctx, db.db, authorityPoliciesTable, []byte(authorityID))
 	if nosql.IsErrNotFound(err) {
 		return nil, admin.NewError(admin.ErrorNotFoundType, "authority policy not found")
 	} else if err != nil {
@@ -177,7 +177,7 @@ func (db *DB) DeleteAuthorityPolicy(ctx context.Context) error {
 	tx := new(database.Tx)
 	tx.Cmp(authorityPoliciesTable, []byte(db.authorityID), wire)
 	tx.Del(authorityPoliciesTable, []byte(db.authorityID))
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateContext(ctx, tx); err != nil {
 		return admin.WrapErrorISE(err, "error deleting authority policy")
 	}
 

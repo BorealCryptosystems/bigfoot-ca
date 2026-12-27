@@ -262,10 +262,23 @@ func deleteTableQry(bucket []byte) string {
 
 // Get retrieves the column/row with given key.
 func (db *DB) Get(bucket, key []byte) ([]byte, error) {
-	ctx, cancel := db.operationContext()
+	return db.GetContext(context.Background(), bucket, key)
+}
+
+// GetContext preserves Get semantics with caller cancellation and the existing
+// operation timeout, without opening a write transaction or new pool.
+func (db *DB) GetContext(ctx context.Context, bucket, key []byte) (value []byte, err error) {
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return nil, err
+	}
+	ctx, cancel, err := db.recordContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer cancel()
+	defer func() { value, err = database.FinishContextRead(ctx, value, err) }()
 	var val string
-	err := db.db.QueryRowContext(ctx, getQry(bucket), key).Scan(&val)
+	err = db.db.QueryRowContext(ctx, getQry(bucket), key).Scan(&val)
 	switch {
 	case err == sql.ErrNoRows:
 		return nil, errors.Wrapf(database.ErrNotFound, "%s/%s not found", bucket, key)

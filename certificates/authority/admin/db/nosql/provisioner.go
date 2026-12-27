@@ -73,8 +73,8 @@ func (dbp *dbProvisioner) convert2linkedca() (*linkedca.Provisioner, error) {
 	}, nil
 }
 
-func (db *DB) getDBProvisionerBytes(_ context.Context, id string) ([]byte, error) {
-	data, err := db.db.Get(provisionersTable, []byte(id))
+func (db *DB) getDBProvisionerBytes(ctx context.Context, id string) ([]byte, error) {
+	data, err := database.ReadContext(ctx, db.db, provisionersTable, []byte(id))
 	if nosql.IsErrNotFound(err) {
 		return nil, admin.NewError(admin.ErrorNotFoundType, "provisioner %s not found", id)
 	} else if err != nil {
