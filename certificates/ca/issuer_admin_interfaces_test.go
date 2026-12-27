@@ -107,7 +107,7 @@ func (c issuerAPIClient) callInterface(t *testing.T, method, target string, body
 	if want != 200 {
 		var refused *IssuerAdminError
 		require.ErrorAs(t, err, &refused, operation)
-		require.Equal(t, want, refused.StatusCode(), operation)
+		require.Equal(t, want, refused.StatusCode(), "%s: %v", operation, err)
 		return nil
 	}
 	require.NoError(t, err, operation)
@@ -123,19 +123,39 @@ func (c issuerAPIClient) callCLI(t *testing.T, operation, id string, query url.V
 	require.NoError(t, err)
 	certPath, keyPath, passwordPath := filepath.Join(dir, "admin.pem"), filepath.Join(dir, "admin.key"), filepath.Join(dir, "password")
 	var chain []byte
-	for _, encoded := range c.credentials.x5cCertStrs {
-		der, err := base64.StdEncoding.DecodeString(encoded)
-		require.NoError(t, err)
-		chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	var key any
+	var globalFlags []string
+	if c.credentials.slhAdminProof {
+		transport, ok := c.credentials.client.Client.Transport.(*slhAdminProofTransport)
+		require.True(t, ok)
+		proof := transport.input
+		presented := proof.PresentedDER
+		if len(presented) == 0 {
+			presented = [][]byte{proof.AuthenticationLeafDER}
+			globalFlags = append(globalFlags, "--slh-proof-reference-only")
+		}
+		for _, der := range presented {
+			chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+		}
+		key = proof.Signer
+		globalFlags = append(globalFlags, "--authority-id="+proof.AuthorityID, "--provisioner-id="+proof.Issuer)
+	} else {
+		for _, encoded := range c.credentials.x5cCertStrs {
+			der, err := base64.StdEncoding.DecodeString(encoded)
+			require.NoError(t, err)
+			chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+		}
+		key = c.credentials.x5cJWK.Key
 	}
 	require.NoError(t, os.WriteFile(certPath, chain, 0600))
 	secret := []byte(rand.Text())
 	defer clear(secret)
 	require.NoError(t, os.WriteFile(passwordPath, secret, 0600))
-	_, err = pemutil.Serialize(c.credentials.x5cJWK.Key, pemutil.WithPKCS8(true), pemutil.WithPassword(secret), pemutil.ToFile(keyPath, 0600))
+	_, err = pemutil.Serialize(key, pemutil.WithPKCS8(true), pemutil.WithPassword(secret), pemutil.ToFile(keyPath, 0600))
 	require.NoError(t, err)
 	args := []string{"ca", "admin", "issuer", operation, "--ca-url=" + c.base, "--root=" + root,
 		"--admin-cert=" + certPath, "--admin-key=" + keyPath, "--admin-password-file=" + passwordPath}
+	args = append(globalFlags, args...)
 	var fields map[string]json.RawMessage
 	if len(input) != 0 {
 		require.NoError(t, json.Unmarshal(input, &fields))

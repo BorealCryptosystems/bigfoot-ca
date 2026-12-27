@@ -5,16 +5,11 @@ package ca
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"math/big"
 	"net/http"
 	"os"
 	"strings"
@@ -30,40 +25,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/google/uuid"
 	"github.com/smallstep/linkedca"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 )
-
-func issuerClient(t *testing.T, cfg *config.Config, subject string) *AdminClient {
-	t.Helper()
-	parent, err := pemutil.ReadCertificate(cfg.IntermediateCert)
-	require.NoError(t, err)
-	issuer, err := pemutil.Read(cfg.IntermediateKey, pemutil.WithPassword([]byte(cfg.Password)))
-	require.NoError(t, err)
-	extension, err := (&provisioner.Extension{Type: provisioner.TypeJWK, Name: "witness"}).ToExtension()
-	require.NoError(t, err)
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	require.NoError(t, err)
-	now := time.Now()
-	tpl := &x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{CommonName: subject},
-		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		ExtraExtensions: []pkix.Extension{extension},
-	}
-	raw, err := x509.CreateCertificate(rand.Reader, tpl, parent, k.Public(), issuer)
-	require.NoError(t, err)
-	leaf, err := x509.ParseCertificate(raw)
-	require.NoError(t, err)
-	client, err := NewAdminClient("https://"+cfg.Address, WithRootFile(cfg.Root[0]), WithAdminX5C([]*x509.Certificate{leaf, parent}, k, ""))
-	require.NoError(t, err)
-	return client
-}
 
 type issuerAPIClient struct {
 	http        *http.Client
@@ -137,7 +103,7 @@ func TestIssuerAdminCLI(t *testing.T) {
 }
 
 func TestIssuerAdminSDKResponseLoss(t *testing.T) {
-	exerciseIssuerAdministration(t, true, "", true)
+	exerciseIssuerAdministration(t, true, "", issuerAdminTestOptions{loseResponse: true})
 }
 
 func TestIssuerAdminCLIResponseLoss(t *testing.T) {
@@ -145,12 +111,20 @@ func TestIssuerAdminCLIResponseLoss(t *testing.T) {
 	if binary == "" {
 		t.Skip("requires the real CLI binary")
 	}
-	exerciseIssuerAdministration(t, false, binary, true)
+	exerciseIssuerAdministration(t, false, binary, issuerAdminTestOptions{loseResponse: true})
 }
 
-func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, loseResponses ...bool) {
+func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options ...issuerAdminTestOptions) {
 	t.Helper()
+	var option issuerAdminTestOptions
+	if len(options) != 0 {
+		option = options[0]
+	}
 	cfg := budgetAuthorityConfig(t)
+	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
+	if strings.Contains(option.profile, "SLH") {
+		cfg.AuthorityConfig.SLHProof = &config.SLHProofOptions{Enabled: true}
+	}
 	listener, public := budgetListener(t), budgetListener(t)
 	cfg.Address = listener.Addr().String()
 	cfg.InsecureAddress = public.Addr().String()
@@ -224,7 +198,7 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, loseRes
 	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
 	var requests atomic.Int64
 	var loss *issuerResponseLoss
-	if len(loseResponses) != 0 && loseResponses[0] {
+	if option.loseResponse {
 		loss = &issuerResponseLoss{}
 	}
 	handler := instance.srv.Handler
@@ -244,8 +218,11 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, loseRes
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
 	native := newTransitionClient(t, cfg, roots, signer)
 	leaf := native.issue(t, "issued.example", false, uuid.Nil, http.StatusCreated)
-	actor := issuerAPIClient{http: native.http, base: "https://" + cfg.Address, credentials: issuerClient(t, cfg, "operator")}
-	other := issuerAPIClient{http: newTransitionClient(t, cfg, roots, signer).http, base: actor.base, credentials: issuerClient(t, cfg, "observer")}
+	newIssuerClient := func(subject string) *AdminClient {
+		return issuerProfileClient(t, cfg, subject, login.GetID(), option.profile)
+	}
+	actor := issuerAPIClient{http: native.http, base: "https://" + cfg.Address, credentials: newIssuerClient("operator")}
+	other := issuerAPIClient{http: newTransitionClient(t, cfg, roots, signer).http, base: actor.base, credentials: newIssuerClient("observer")}
 	actor.sdk, other.sdk = sdk, sdk
 	actor.binary, other.binary = binary, binary
 	actor.root, other.root = cfg.Root[0], cfg.Root[0]
@@ -260,13 +237,18 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, loseRes
 	actor.call(t, "GET", current, nil, 403)
 	var before authority.RevisionView
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", current+"?generation="+e.spec.Path.Generation.String(), nil, 200), &before))
+	checkIssuerAdminSLHScopes(t, other)
 	require.Len(t, before.ACME, 1)
 	require.Equal(t, "exact", before.ACME[0].ReplacementIdentifierPolicy)
 	require.Len(t, before.Issuers, 1)
 	require.Equal(t, [][]byte{e.parent.Raw, e.cert.Raw}, before.Issuers[0].DER)
 	other.call(t, "GET", current+"?generation="+uuid.NewString(), nil, 404)
-	other.call(t, "GET", current+"?generation=x&generation=y", nil, 400)
-	acmeAdmin := issuerClient(t, cfg, "registrar")
+	if option.profile == "" {
+		// Malformed wire requests are exercised by the classical HTTP recipe.
+		// Proof transports reject malformed targets before the business route.
+		other.call(t, "GET", current+"?generation=x&generation=y", nil, 400)
+	}
+	acmeAdmin := newIssuerClient("registrar")
 	old, err := other.credentials.GetProvisioner(WithProvisionerName("witness"))
 	require.NoError(t, err)
 	require.NotEmpty(t, old.Details.GetJWK().PolicyRevision)
@@ -323,7 +305,7 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, loseRes
 	nextLeaf := native.issue(t, "new.example", false, uuid.Nil, http.StatusCreated)
 	require.Equal(t, e.cert.Raw, nextLeaf.issuer.Raw)
 	auditorClient := other
-	auditorClient.credentials = issuerClient(t, cfg, "auditor")
+	auditorClient.credentials = newIssuerClient("auditor")
 	continuation := exerciseIssuerPages(t, native, actor, other, auditorClient)
 	policy.Certificates[0].GraceSeconds = 60
 	policy.Certificates[0].MaxGraceSeconds = 60
@@ -346,9 +328,11 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, loseRes
 	}
 	require.NoError(t, management.Stage(c))
 	in := map[string]any{"authority": q.Authority, "epoch": q.Epoch, "expectedRevision": q.Expected, "candidate": hex.EncodeToString(ref[:])}
-	actor.call(t, "POST", validate, `{"epoch":1,"epoch":1}`, 400)
-	actor.call(t, "POST", validate, `{"key":"local"}`, 400)
-	actor.call(t, "POST", validate, string(bytes.Repeat([]byte("a"), 4097)), 413)
+	if option.profile == "" {
+		actor.call(t, "POST", validate, `{"epoch":1,"epoch":1}`, 400)
+		actor.call(t, "POST", validate, `{"key":"local"}`, 400)
+		actor.call(t, "POST", validate, string(bytes.Repeat([]byte("a"), 4097)), 413)
+	}
 	var preview authority.RevisionView
 	require.NoError(t, json.Unmarshal(actor.call(t, "POST", validate, in, 200), &preview))
 	require.Equal(t, unchangedView.ACME, preview.ACME)
