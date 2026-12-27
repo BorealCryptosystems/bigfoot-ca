@@ -53,7 +53,7 @@ func sdkSelectionToken(t *testing.T, signer gojose.Signer, subject string, der [
 }
 
 func TestRoutedSDKSelection(t *testing.T) {
-	exerciseRoutedSelection(t, "", false)
+	exerciseRoutedSelection(t, "", selectionSign)
 }
 
 func TestRoutedCLISelection(t *testing.T) {
@@ -61,7 +61,7 @@ func TestRoutedCLISelection(t *testing.T) {
 	if binary == "" {
 		t.Skip("requires the real CLI binary")
 	}
-	exerciseRoutedSelection(t, binary, false)
+	exerciseRoutedSelection(t, binary, selectionSign)
 }
 
 func TestRoutedCLITokenSelection(t *testing.T) {
@@ -69,12 +69,31 @@ func TestRoutedCLITokenSelection(t *testing.T) {
 	if binary == "" {
 		t.Skip("requires the real CLI binary")
 	}
-	exerciseRoutedSelection(t, binary, true)
+	exerciseRoutedSelection(t, binary, selectionToken)
 }
 
-func exerciseRoutedSelection(t *testing.T, binary string, separateToken bool) {
+func TestRoutedCLICertificateSelection(t *testing.T) {
+	binary := os.Getenv("BIGFOOT_CLI_BIN")
+	if binary == "" {
+		t.Skip("requires the real CLI binary")
+	}
+	exerciseRoutedSelection(t, binary, selectionCertificate)
+}
+
+type selectionCLIFlow uint8
+
+const (
+	selectionSign selectionCLIFlow = iota
+	selectionToken
+	selectionCertificate
+)
+
+func exerciseRoutedSelection(t *testing.T, binary string, mode selectionCLIFlow) {
 	t.Helper()
 	cfg := budgetAuthorityConfig(t)
+	if mode == selectionCertificate {
+		cfg.AuthorityConfig.Template = &config.ASN1DN{}
+	}
 	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
 	cfg.Address = native.Addr().String()
 	cfg.InsecureAddress = public.Addr().String()
@@ -113,12 +132,13 @@ func exerciseRoutedSelection(t *testing.T, binary string, separateToken bool) {
 	// Include this fixture's configured defaults in the signed subject. The
 	// CLI correctly refuses a CA-added subject attribute not present in a CSR.
 	template := &x509.CertificateRequest{
-		Subject: pkix.Name{
-			CommonName: subject, Country: []string{cfg.AuthorityConfig.Template.Country},
-			Organization: []string{cfg.AuthorityConfig.Template.Organization},
-			Locality:     []string{cfg.AuthorityConfig.Template.Locality},
-		},
+		Subject:  pkix.Name{CommonName: subject},
 		DNSNames: []string{subject},
+	}
+	if dn := cfg.AuthorityConfig.Template; dn.Country != "" {
+		template.Subject.Country = []string{dn.Country}
+		template.Subject.Organization = []string{dn.Organization}
+		template.Subject.Locality = []string{dn.Locality}
 	}
 	for _, profile := range []string{"ECDSA", "ML-DSA-65", pairName, slhName} {
 		t.Run(profile, func(t *testing.T) {
@@ -152,7 +172,11 @@ func exerciseRoutedSelection(t *testing.T, binary string, separateToken bool) {
 			selected := first.spec.Path.Generation.String()
 			if binary != "" {
 				t.Run("CLI", func(t *testing.T) {
-					exerciseSelectedCLI(t, binary, cfg, instance, f, first, second, passwordPath, der, limits, separateToken)
+					if mode == selectionCertificate {
+						exerciseSelectedCertificateCLI(t, binary, cfg, instance, f, first, second, passwordPath, profile, limits)
+					} else {
+						exerciseSelectedCLI(t, binary, cfg, instance, f, first, second, passwordPath, der, limits, mode == selectionToken)
+					}
 				})
 			}
 			other := second.spec.Path.Generation.String()

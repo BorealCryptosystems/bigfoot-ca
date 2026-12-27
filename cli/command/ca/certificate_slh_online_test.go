@@ -305,8 +305,11 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	}
 	certPath := filepath.Join(folder, "issued.crt")
 	keyPath := filepath.Join(folder, "issued.key")
-	if err := issueSLHCertificate(ctx, flow, ott, "test.smallstep.com",
-		[]string{"test.smallstep.com"}, certPath, keyPath); err != nil {
+	authorization, err := flow.PrepareCertificateAuthorization(ctx, ott, "test.smallstep.com", []string{"test.smallstep.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := issueSLHCertificate(ctx, authorization, certPath, keyPath); err != nil {
 		t.Fatalf("SLH initial issuance failed (%T): %v", err, err)
 	}
 	encoded, err := os.ReadFile(certPath)

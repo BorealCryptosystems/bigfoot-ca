@@ -24,6 +24,8 @@ func TestParseIssuerGeneration(t *testing.T) {
 		{"zero", []string{"--issuer-generation=00000000-0000-0000-0000-000000000000"}, true},
 		{"uppercase", []string{"--issuer-generation=D7A6FA32-B2F4-4408-923C-E901D8123A94"}, true},
 		{"whitespace", []string{"--issuer-generation= " + valid}, true},
+		{"duplicate", []string{"--issuer-generation=" + valid, "--issuer-generation=" + valid}, true},
+		{"replaced empty", []string{"--issuer-generation=", "--issuer-generation=" + valid}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set := flag.NewFlagSet(t.Name(), flag.ContinueOnError)

@@ -404,7 +404,10 @@ func (f *CertificateFlow) CreateSignRequest(ctx *cli.Context, tok, subject strin
 	if err != nil {
 		return nil, nil, err
 	}
+	return createSignRequest(ctx, template, tok)
+}
 
+func createSignRequest(ctx *cli.Context, template *x509.CertificateRequest, tok string) (*api.SignRequest, crypto.PrivateKey, error) {
 	kty, crv, size, err := utils.GetKeyDetailsFromCLI(ctx, false, "kty", "curve", "size")
 	if err != nil {
 		return nil, nil, err

@@ -151,7 +151,7 @@ func TestIssueSLHCertificateRejectsOversizedInputsBeforeFlow(t *testing.T) {
 	if err := os.WriteFile(passwordPath, oversized, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := issueSLHCertificate(ctx, nil, "", "", nil, certPath, keyPath); err == nil ||
+	if err := issueSLHCertificate(ctx, nil, certPath, keyPath); err == nil ||
 		!strings.Contains(err.Error(), "exceeds") {
 		t.Fatal("oversized password was not refused before certificate flow")
 	}
@@ -163,7 +163,7 @@ func TestIssueSLHCertificateRejectsOversizedInputsBeforeFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx = guardedSLHRequest(t, profile, passwordPath, setFile)
-	if err := issueSLHCertificate(ctx, nil, "", "", nil, certPath, keyPath); err == nil ||
+	if err := issueSLHCertificate(ctx, nil, certPath, keyPath); err == nil ||
 		!strings.Contains(err.Error(), "exceeds") {
 		t.Fatal("oversized template data was not refused before certificate flow")
 	}
@@ -197,7 +197,7 @@ func TestIssueSLHCertificateRejectsAliasedOutputs(t *testing.T) {
 	ctx := guardedSLHRequest(t, profile, passwordPath, "")
 	certPath := filepath.Join(real, "output")
 	keyPath := filepath.Join(alias, "output")
-	if err := issueSLHCertificate(ctx, nil, "", "", nil, certPath, keyPath); err == nil ||
+	if err := issueSLHCertificate(ctx, nil, certPath, keyPath); err == nil ||
 		!strings.Contains(err.Error(), "paths must differ") {
 		t.Fatal("aliased certificate and key outputs were not refused")
 	}
@@ -208,7 +208,7 @@ func TestIssueSLHCertificateRejectsAliasedOutputs(t *testing.T) {
 	certPath = filepath.Join(real, "new-password")
 	keyPath = filepath.Join(real, "new-key")
 	ctx = guardedSLHRequest(t, profile, missingPassword, "")
-	if err := issueSLHCertificate(ctx, nil, "", "", nil, certPath, keyPath); err == nil ||
+	if err := issueSLHCertificate(ctx, nil, certPath, keyPath); err == nil ||
 		!strings.Contains(err.Error(), "separate --password-file") {
 		t.Fatal("aliased password and certificate paths were not refused")
 	}

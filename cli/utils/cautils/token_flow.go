@@ -160,7 +160,10 @@ func NewTokenFlow(ctx *cli.Context, tokType int, subject string, sans []string, 
 		certNotBefore:  certNotBefore,
 		certNotAfter:   certNotAfter,
 	}
+	return tokenForProvisioner(ctx, p, tokType, tokAttrs)
+}
 
+func tokenForProvisioner(ctx *cli.Context, p provisioner.Interface, tokType int, tokAttrs tokenAttrs) (string, error) {
 	switch p := p.(type) {
 	case *provisioner.JWK: // Get the step standard JWT.
 		return generateJWKToken(ctx, p, tokType, tokAttrs)
@@ -176,13 +179,13 @@ func NewTokenFlow(ctx *cli.Context, tokType int, subject string, sans []string, 
 		return generateK8sSAToken(ctx)
 	case *provisioner.GCP: // Do the identity request to get the token.
 		sharedContext.DisableCustomSANs = p.DisableCustomSANs
-		return p.GetIdentityToken(subject, caURL)
+		return p.GetIdentityToken(tokAttrs.subject, tokAttrs.caURL)
 	case *provisioner.AWS: // Do the identity request to get the token.
 		sharedContext.DisableCustomSANs = p.DisableCustomSANs
-		return p.GetIdentityToken(subject, caURL)
+		return p.GetIdentityToken(tokAttrs.subject, tokAttrs.caURL)
 	case *provisioner.Azure: // Do the identity request to get the token.
 		sharedContext.DisableCustomSANs = p.DisableCustomSANs
-		return p.GetIdentityToken(subject, caURL)
+		return p.GetIdentityToken(tokAttrs.subject, tokAttrs.caURL)
 	case *provisioner.ACME: // Return an error with the provisioner ID.
 		return "", &ACMETokenError{p.GetName()}
 	case *provisioner.SCEP:

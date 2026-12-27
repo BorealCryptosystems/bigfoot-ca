@@ -16,7 +16,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/urfave/cli"
@@ -57,8 +56,8 @@ func slhSubjectProfile(name string) (slhdsa.Profile, error) {
 	return slhdsa.Profile{}, slhdsa.ErrProfile
 }
 
-func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
-	ott, subject string, sans []string, certPath, keyPath string,
+func issueSLHCertificate(ctx *cli.Context, authorization cautils.CertificateAuthorization,
+	certPath, keyPath string,
 ) (retErr error) {
 	maxBytes, err := utils.SLHMaxBytes(ctx)
 	if err != nil {
@@ -121,21 +120,9 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if err != nil {
 		return err
 	}
-	template, err := flow.CreateSignTemplate(ott, subject, sans)
+	template, err := authorization.Template()
 	if err != nil {
 		return err
-	}
-	jwt, err := token.ParseInsecure(ott)
-	if err != nil {
-		return err
-	}
-	if jwt.Payload.Type() == token.JWK {
-		if ctx.String("token") != "" && len(sans) != 0 {
-			return errors.New("--token and --san are mutually exclusive")
-		}
-		if !strings.EqualFold(subject, template.Subject.CommonName) {
-			return errors.New("token subject and certificate subject do not match")
-		}
 	}
 	var key crypto.Signer
 	var public *slhdsa.PublicKey
@@ -183,9 +170,22 @@ func issueSLHCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 		request.PublicKey().Profile() != profile {
 		return errors.New("generated SLH CSR is invalid")
 	}
+	ott, err := authorization.Token(ctx, &x509.CertificateRequest{Raw: csrDER})
+	if err != nil {
+		return err
+	}
+	jwt, err := token.ParseInsecure(ott)
+	if err != nil {
+		return err
+	}
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
 	signRequest := &api.SignRequest{
-		CsrPEM: api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csrDER}},
-		OTT:    ott, NotBefore: notBefore, NotAfter: notAfter,
+		IssuerGeneration: selected,
+		CsrPEM:           api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csrDER}},
+		OTT:              ott, NotBefore: notBefore, NotAfter: notAfter,
 		TemplateData: templateData,
 	}
 	caURL, err := flags.ParseCaURLIfExists(ctx)
