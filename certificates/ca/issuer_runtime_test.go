@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -30,22 +31,28 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
 type issuerListenerFixture struct {
-	guard           *registry.Guard
-	closeTransition func()
-	service         *IssuerService
-	store           *registry.Store
-	ref             registry.Digest
-	issuer          []byte
-	url             string
-	assignment      registry.Assignment
-	source          issuers.Source
-	config          registry.Config
-	home            string
+	guard                 *registry.Guard
+	closeTransition       func()
+	service               *IssuerService
+	store                 *registry.Store
+	ref                   registry.Digest
+	issuer                []byte
+	url                   string
+	assignment            registry.Assignment
+	source                issuers.Source
+	config                registry.Config
+	home                  string
+	keyFile, passwordFile string
+	tokenKey              *IssuerTokenKey
+	tokenManager          *IssuerTokenManager
+	closeProvider         func()
 }
 
 func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner string) issuerListenerFixture {
@@ -54,6 +61,18 @@ func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner st
 }
 
 func activateIssuerListenerProfile(t *testing.T, cfg *config.Config, acmeProvisioner, profile string) issuerListenerFixture {
+	return activateIssuerListenerSource(t, cfg, acmeProvisioner, profile, false)
+}
+
+func activateIssuerListenerSource(t *testing.T, cfg *config.Config, acmeProvisioner, profile string, software bool) issuerListenerFixture {
+	mode := "local"
+	if software {
+		mode = "softkms"
+	}
+	return activateIssuerListenerProvider(t, cfg, acmeProvisioner, profile, mode)
+}
+
+func activateIssuerListenerProvider(t *testing.T, cfg *config.Config, acmeProvisioner, profile, mode string) issuerListenerFixture {
 	t.Helper()
 	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}}
 	require.NotEmpty(t, cfg.InsecureAddress)
@@ -61,13 +80,22 @@ func activateIssuerListenerProfile(t *testing.T, cfg *config.Config, acmeProvisi
 	dir := t.TempDir()
 	var key crypto.Signer
 	var err error
-	switch profile {
-	case "ECDSA":
-		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	case "ML-DSA-65":
-		key, err = mldsa.GenerateKey(mldsa.MLDSA65())
-	default:
-		t.Fatal("unsupported issuer fixture profile")
+	var tokenSource issuers.Source
+	var tokenKey *IssuerTokenKey
+	var tokenManager *IssuerTokenManager
+	var closeProvider func()
+	if mode == "pkcs11" {
+		require.Equal(t, "ECDSA", profile)
+		key, tokenSource, tokenKey, tokenManager, closeProvider = issuerTokenTestKey(t)
+	} else {
+		switch profile {
+		case "ECDSA":
+			key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		case "ML-DSA-65":
+			key, err = mldsa.GenerateKey(mldsa.MLDSA65())
+		default:
+			t.Fatal("unsupported issuer fixture profile")
+		}
 	}
 	require.NoError(t, err)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -83,9 +111,22 @@ func activateIssuerListenerProfile(t *testing.T, cfg *config.Config, acmeProvisi
 	local := filepath.Join(dir, "signer.pem")
 	pass := []byte(rand.Text())
 	t.Cleanup(func() { clear(pass) })
-	_, err = pemutil.Serialize(key, pemutil.WithPKCS8(true), pemutil.WithPassword(pass), pemutil.ToFile(local, 0600))
-	require.NoError(t, err)
+	if mode != "pkcs11" {
+		_, err = pemutil.Serialize(key, pemutil.WithPKCS8(true), pemutil.WithPassword(pass), pemutil.ToFile(local, 0600))
+		require.NoError(t, err)
+	}
 	source := issuers.Local(alg, local, pass)
+	passwordFile := filepath.Join(dir, "password")
+	require.NoError(t, os.WriteFile(passwordFile, pass, 0600))
+	if mode == "softkms" {
+		manager, err := softkms.New(t.Context(), apiv1.Options{Type: apiv1.SoftKMS})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, manager.Close()) })
+		source = issuers.Software(alg, manager, local, pass)
+	}
+	if mode == "pkcs11" {
+		source = tokenSource
+	}
 	home := filepath.Join(dir, "registry")
 	site, err := registry.Begin(home, registry.Bolt, source.Reference(), sha256.Sum256(raw))
 	require.NoError(t, err)
@@ -170,7 +211,7 @@ func activateIssuerListenerProfile(t *testing.T, cfg *config.Config, acmeProvisi
 	return issuerListenerFixture{
 		guard:   guard,
 		service: service, store: s, ref: ref, issuer: raw, url: rawURL,
-		source: source, config: storeConfig, home: home,
+		source: source, config: storeConfig, home: home, keyFile: local, passwordFile: passwordFile, tokenKey: tokenKey, tokenManager: tokenManager, closeProvider: closeProvider,
 		assignment: registry.Assignment{
 			Authority: q.Authority, Epoch: q.Epoch, Revision: active.Revision,
 			Path: path, Policy: policy,

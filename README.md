@@ -122,7 +122,7 @@ for the relevant authority and issuer.
 
 `bigfoot ca init --x509-profile=<profile>` initializes a local hierarchy with the requested issuer profile. The CLI supports key and CSR creation, certificate issuance, signing, inspection, chain and revocation verification, renewal, rekeying and revocation according to the selected profile and protocol.
 
-The issuer profile is stored in `authority.x509Profile` in `ca.json`. The CLI's `--profile` option selects a CLI context, not an X.509 algorithm.
+The issuer profile is stored in `authority.x509Profile` in `ca.json`. The CLI's `--profile` option selects a CLI context, not an X.509 algorithm. For an already prepared issuer registry, use the explicit `issuers` / `issuerBindings` selection and the [issuer service startup procedure](docs/issuer-service.md).
 
 See the [ML-DSA documentation](CAPABILITIES.md#ml-dsa-command-line-workflows), [composite X.509 commands](cli/docs/composite.md), [SLH-DSA commands](cli/docs/slh-dsa.md) and [ML-KEM ACME workflow](cli/docs/ml-kem.md) for exact profile names, options and operation-specific restrictions.
 

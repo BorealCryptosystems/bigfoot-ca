@@ -33,8 +33,10 @@ var AppCommand = cli.Command{
 	UsageText: `**bigfoot-ca** <config> [**--password-file**=<file>]
 [**--ssh-host-password-file**=<file>] [**--ssh-user-password-file**=<file>]
 [**--issuer-password-file**=<file>] [**--pidfile**=<file>] [**--resolver**=<addr>]
+[**--issuer-runtime**=<file>]
 [**--initialize-local-store** | **--initialize-kem-store**]`,
 	Flags: []cli.Flag{
+		cli.StringFlag{Name: "issuer-runtime", Usage: "Local file selecting an existing approved issuer registry, exact revision and signer sources. Required with issuers/issuerBindings; never initializes or repairs the registry."},
 		cli.BoolFlag{Name: "initialize-local-store", Usage: "Initialize a reserved empty local authority store once before serving. Omit on every restart and recovery."},
 		cli.BoolFlag{Name: "initialize-kem-store", Usage: "Initialize a new empty local PoP store once before serving. Refuse an existing store."},
 		cli.StringFlag{
@@ -271,7 +273,7 @@ then start 'bigfoot-ca' using the '--token' flag.
 		}
 	}
 
-	srv, err := ca.New(cfg,
+	options := []ca.Option{
 		ca.WithLocalStoreInitialization(ctx.Bool("initialize-local-store")),
 		ca.WithKEMStoreInitialization(ctx.Bool("initialize-kem-store")),
 		ca.WithConfigFile(configFile),
@@ -281,7 +283,20 @@ then start 'bigfoot-ca' using the '--token' flag.
 		ca.WithIssuerPassword(issuerPassword),
 		ca.WithLinkedCAToken(token),
 		ca.WithQuiet(quiet),
-	)
+	}
+	if file := ctx.String("issuer-runtime"); file != "" {
+		if token != "" || ctx.Bool("initialize-kem-store") {
+			return errors.New("issuer runtime cannot be combined with linked CA or KEM initialization")
+		}
+		err := runIssuerServer(cfg, file, options)
+		if pidfile != "" {
+			if removeErr := os.Remove(pidfile); removeErr != nil {
+				return fmt.Errorf("issuer server: %v; pidfile cleanup: %w", err, removeErr)
+			}
+		}
+		return err
+	}
+	srv, err := ca.New(cfg, options...)
 	if err != nil {
 		fatal(err)
 	}

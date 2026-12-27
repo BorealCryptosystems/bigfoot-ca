@@ -1,0 +1,245 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ca
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
+)
+
+// IssuerServiceFile is local operator configuration, not a remote API input.
+// RegistryConfiguration and Revision are independently retained approved
+// values. Never derive them by adopting the current contents of the store.
+// Paths must be absolute. Secrets are read from files, never embedded here.
+// OtherRoles contains the complete DER SPKI inventory for other service roles;
+// an explicitly empty list is different from an omitted inventory.
+type IssuerServiceFile struct {
+	RegistryDirectory     string               `json:"registryDirectory"`
+	RegistryConfiguration registry.Config      `json:"registryConfiguration"`
+	Revision              registry.Revision    `json:"revision"`
+	AdmissionWaitSeconds  uint32               `json:"admissionWaitSeconds"`
+	AdmissionCapacity     uint32               `json:"admissionCapacity"`
+	Sources               []IssuerSourceFile   `json:"sources"`
+	TokenManagers         []IssuerTokenManager `json:"tokenManagers,omitempty"`
+	OtherRoles            [][]byte             `json:"otherRoles"`
+}
+
+// LocalIssuerService owns the catalog, registry and provider managers opened
+// by LoadIssuerService. Stop the attached CA before Close. Close is idempotent;
+// an incomplete catalog close retains providers and the registry rather than
+// invalidating resources that may still be used by an operation.
+type LocalIssuerService struct {
+	service  *IssuerService
+	store    *registry.Store
+	managers []apiv1.KeyManager
+	once     sync.Once
+	closeErr error
+}
+
+var ErrIssuerServiceFile = errors.New("invalid or unavailable local issuer service configuration")
+
+func (s *LocalIssuerService) Service() *IssuerService {
+	if s == nil {
+		return nil
+	}
+	return s.service
+}
+
+func (s *LocalIssuerService) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.once.Do(func() {
+		if s.service != nil {
+			if s.closeErr = s.service.Runtime().Close(); s.closeErr != nil {
+				return
+			}
+		}
+		for i := len(s.managers) - 1; i >= 0; i-- {
+			if s.managers[i].Close() != nil {
+				s.closeErr = errors.Join(s.closeErr, issuers.ErrClose)
+			}
+		}
+		if s.store != nil {
+			s.closeErr = errors.Join(s.closeErr, s.store.Close())
+		}
+	})
+	return s.closeErr
+}
+
+// LoadIssuerService opens an existing, pinned local registry through nosql.
+// It neither creates a registry nor changes the active revision or repairs a
+// publication. AdmissionWaitSeconds limits resource acquisition, not signing
+// time; AdmissionCapacity bounds admitted and queued work. Both are explicit.
+// The caller must protect the configuration and secret files and their parent
+// directories against untrusted replacement while loading.
+func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string) (*LocalIssuerService, error) {
+	if ctx == nil || ctx.Err() != nil {
+		if ctx != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ErrIssuerServiceFile
+	}
+	plan, err := cfg.ConfiguredIssuerPlan()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := readIssuerFile(filename, config.MaxConfigurationFileSize)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(raw)
+	var doc IssuerServiceFile
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if checkIssuerJSON(raw) != nil || decoder.Decode(&doc) != nil ||
+		!issuerFilePath(doc.RegistryDirectory) || doc.Revision.Number == 0 ||
+		doc.Revision.Candidate == (registry.Digest{}) || doc.AdmissionWaitSeconds == 0 ||
+		doc.AdmissionCapacity == 0 || doc.AdmissionCapacity > registry.MaxPlanBindings ||
+		len(doc.Sources) > registry.MaxPlanIssuers || len(doc.TokenManagers) > registry.MaxPlanIssuers ||
+		doc.OtherRoles == nil || len(doc.OtherRoles) > registry.MaxPlanBindings {
+		return nil, ErrIssuerServiceFile
+	}
+	roles := make([]identity.PublicKey, 0, len(doc.OtherRoles))
+	for _, raw := range doc.OtherRoles {
+		key, err := identity.ParseSPKI(raw)
+		if err != nil {
+			return nil, ErrIssuerServiceFile
+		}
+		roles = append(roles, key)
+	}
+	owned := &LocalIssuerService{}
+	fail := func(err error) (*LocalIssuerService, error) {
+		return nil, errors.Join(err, owned.Close())
+	}
+	owned.store, err = registry.Open(doc.RegistryDirectory, doc.RegistryConfiguration)
+	if err != nil {
+		return nil, err
+	}
+	head, err := owned.store.CurrentRevision()
+	if err != nil || head != doc.Revision || owned.store.AuthorityID().String() != cfg.AuthorityConfig.AuthorityID {
+		return fail(errors.Join(ErrIssuerServiceFile, err))
+	}
+	guard, err := registry.NewGuard([]*registry.Store{owned.store}, time.Duration(doc.AdmissionWaitSeconds)*time.Second, int(doc.AdmissionCapacity))
+	if err != nil {
+		return fail(err)
+	}
+	sources, clearSecrets, err := owned.openSources(ctx, doc, plan.Spec())
+	defer clearSecrets()
+	if err != nil {
+		return fail(err)
+	}
+	owned.service, err = ReopenIssuerService(ctx, cfg, owned.store, guard, IssuerStartup{
+		Revision: doc.Revision, Plan: plan, Sources: sources, OtherRoles: roles,
+	})
+	if err != nil {
+		if errors.Is(err, issuers.ErrClose) {
+			// The catalog could not prove retirement of every signer. Do not
+			// close a provider beneath an uncertain handle.
+			return nil, err
+		}
+		return fail(err)
+	}
+	return owned, nil
+}
+
+func issuerFilePath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path &&
+		!strings.HasPrefix(path, `\`) && !strings.ContainsAny(path, "\r\n\x00")
+}
+
+func readIssuerFile(path string, limit int) ([]byte, error) {
+	if !issuerFilePath(path) {
+		return nil, ErrIssuerServiceFile
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > int64(limit) {
+		return nil, ErrIssuerServiceFile
+	}
+	f, err := fileutil.OpenRegularReadOnly(path)
+	if err != nil {
+		return nil, ErrIssuerServiceFile
+	}
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.Join(ErrIssuerServiceFile, issuerFileClose(f))
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	closeErr := issuerFileClose(f)
+	if readErr != nil || closeErr != nil || len(raw) > limit {
+		clear(raw)
+		return nil, errors.Join(ErrIssuerServiceFile, closeErr)
+	}
+	return raw, nil
+}
+
+func issuerFileClose(f *os.File) error {
+	if f.Close() != nil {
+		return issuers.ErrClose
+	}
+	return nil
+}
+
+// Reject duplicate keys, including case aliases recognized by encoding/json,
+// and bound nesting before decoding the typed local configuration.
+func checkIssuerJSON(raw []byte) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var value func(int) error
+	value = func(depth int) error {
+		if depth > 16 {
+			return ErrIssuerServiceFile
+		}
+		token, err := d.Token()
+		if err != nil {
+			return ErrIssuerServiceFile
+		}
+		delim, compound := token.(json.Delim)
+		if !compound {
+			return nil
+		}
+		if delim != '{' && delim != '[' {
+			return ErrIssuerServiceFile
+		}
+		seen := map[string]bool{}
+		for d.More() {
+			if delim == '{' {
+				name, err := d.Token()
+				key, ok := name.(string)
+				key = strings.ToLower(key)
+				if err != nil || !ok || seen[key] {
+					return ErrIssuerServiceFile
+				}
+				seen[key] = true
+			}
+			if err := value(depth + 1); err != nil {
+				return err
+			}
+		}
+		_, err = d.Token()
+		return err
+	}
+	if value(0) != nil {
+		return ErrIssuerServiceFile
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return ErrIssuerServiceFile
+	}
+	return nil
+}
