@@ -19,8 +19,11 @@ import (
 func (db *DB) createSQLAccount(ctx context.Context, account *acme.Account,
 	record *dbAccount, keyID []byte,
 ) error {
-	if ctx == nil || ctx.Err() != nil {
-		return errors.New("ACME account creation was cancelled")
+	if ctx == nil {
+		return errors.New("ACME account creation context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	encoded, err := json.Marshal(record)
 	if err != nil {
@@ -31,9 +34,9 @@ func (db *DB) createSQLAccount(ctx context.Context, account *acme.Account,
 	tx.Cmp(accountByKeyIDTable, keyID, nil)
 	tx.Set(accountTable, []byte(account.ID), encoded)
 	tx.Set(accountByKeyIDTable, keyID, []byte(account.ID))
-	if err := db.db.Update(tx); err != nil {
-		if errors.Is(err, database.ErrCompareFailed) {
-			return errors.New("ACME account or key index already exists")
+	if err := db.updateContext(ctx, tx); err != nil {
+		if errors.Is(err, database.ErrCompareFailed) && ctx.Err() == nil {
+			return fmt.Errorf("ACME account or key index already exists: %w", err)
 		}
 		return fmt.Errorf("ACME account creation outcome is uncertain: %w", err)
 	}
@@ -45,10 +48,13 @@ func (db *DB) createSQLAccount(ctx context.Context, account *acme.Account,
 func (db *DB) rotateSQLAccount(ctx context.Context, accountID string,
 	newKey *jose.JSONWebKey, oldID, newID string,
 ) error {
-	if ctx == nil || ctx.Err() != nil {
-		return errors.New("ACME account rollover was cancelled")
+	if ctx == nil {
+		return errors.New("ACME account rollover context is required")
 	}
-	previous, err := db.getPoPBounded(accountTable, []byte(accountID),
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	previous, err := db.getBoundedContext(ctx, accountTable, []byte(accountID),
 		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		return err
@@ -80,22 +86,29 @@ func (db *DB) rotateSQLAccount(ctx context.Context, accountID string,
 	tx.Set(accountTable, []byte(accountID), encoded)
 	tx.Set(accountByKeyIDTable, []byte(newID), []byte(accountID))
 	tx.Del(accountByKeyIDTable, []byte(oldID))
-	if err := db.db.Update(tx); err != nil {
-		if !errors.Is(err, database.ErrCompareFailed) {
+	if err := db.updateContext(ctx, tx); err != nil {
+		if !errors.Is(err, database.ErrCompareFailed) || ctx.Err() != nil {
 			return fmt.Errorf("ACME account rollover outcome is uncertain: %w", err)
 		}
-		if value, lookupErr := db.db.Get(accountByKeyIDTable,
-			[]byte(newID)); lookupErr == nil {
+		value, lookupErr := db.getBoundedContext(ctx, accountByKeyIDTable, []byte(newID), 255)
+		if lookupErr != nil {
+			if !database.IsErrNotFound(lookupErr) {
+				return errors.Join(err, fmt.Errorf("account rollover conflict cannot be observed: %w", lookupErr))
+			}
+		} else {
 			if len(value) != 0 {
-				if existing, accountErr := db.GetAccountByKeyID(ctx,
-					newID); accountErr == nil {
+				existing, accountErr := db.GetAccountByKeyID(ctx, newID)
+				if accountErr == nil {
 					return &acme.AccountKeyConflictError{
 						AccountID: existing.ID,
 						Location:  existing.GetLocation(),
 					}
 				}
+				if !acme.IsErrNotFound(accountErr) {
+					return errors.Join(err, fmt.Errorf("account rollover conflict cannot be resolved: %w", accountErr))
+				}
 			}
-			return errors.New("new account key index is occupied")
+			return errors.Join(err, errors.New("new account key index is occupied"))
 		}
 		return acme.ErrAccountKeyChanged
 	}
