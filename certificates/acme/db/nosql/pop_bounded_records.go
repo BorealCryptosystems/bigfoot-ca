@@ -41,8 +41,8 @@ func (db *DB) getPoPOrder(ctx context.Context, id string) (*acme.Order, error) {
 	return dbOrderToACME(order)
 }
 
-func (db *DB) getPoPDBAccount(_ context.Context, id string) (*dbAccount, error) {
-	data, err := db.getPoPBounded(accountTable, []byte(id),
+func (db *DB) getPoPDBAccount(ctx context.Context, id string) (*dbAccount, error) {
+	data, err := db.getBoundedContext(ctx, accountTable, []byte(id),
 		maxClassicSQLAccountRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.ErrNotFound
@@ -60,8 +60,8 @@ func (db *DB) getPoPDBAccount(_ context.Context, id string) (*dbAccount, error) 
 	return &account, nil
 }
 
-func (db *DB) getPoPDBAuthz(_ context.Context, id string) (*dbAuthz, error) {
-	data, err := db.getPoPBounded(authzTable, []byte(id),
+func (db *DB) getPoPDBAuthz(ctx context.Context, id string) (*dbAuthz, error) {
+	data, err := db.getBoundedContext(ctx, authzTable, []byte(id),
 		maxClassicSQLAuthorizationRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType, "authz %s not found", id)
@@ -79,8 +79,8 @@ func (db *DB) getPoPDBAuthz(_ context.Context, id string) (*dbAuthz, error) {
 	return &authz, nil
 }
 
-func (db *DB) getPoPDBChallenge(_ context.Context, id string) (*dbChallenge, error) {
-	data, err := db.getPoPBounded(challengeTable, []byte(id),
+func (db *DB) getPoPDBChallenge(ctx context.Context, id string) (*dbChallenge, error) {
+	data, err := db.getBoundedContext(ctx, challengeTable, []byte(id),
 		database.MaxBoundedGetValueBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType, "challenge %s not found", id)
@@ -98,8 +98,8 @@ func (db *DB) getPoPDBChallenge(_ context.Context, id string) (*dbChallenge, err
 	return &challenge, nil
 }
 
-func (db *DB) getPoPCertificate(_ context.Context, id string) (*acme.Certificate, error) {
-	data, err := db.getPoPBounded(certTable, []byte(id),
+func (db *DB) getPoPCertificate(ctx context.Context, id string) (*acme.Certificate, error) {
+	data, err := db.getBoundedContext(ctx, certTable, []byte(id),
 		maxClassicSQLCertificateRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType,

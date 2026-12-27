@@ -36,8 +36,8 @@ func (ba *dbAuthz) clone() *dbAuthz {
 
 // getDBAuthz retrieves and unmarshals a database representation of the
 // ACME Authorization type.
-func (db *DB) getDBAuthz(_ context.Context, id string) (*dbAuthz, error) {
-	data, err := db.getPoPBounded(authzTable, []byte(id),
+func (db *DB) getDBAuthz(ctx context.Context, id string) (*dbAuthz, error) {
+	data, err := db.getBoundedContext(ctx, authzTable, []byte(id),
 		maxClassicSQLAuthorizationRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType, "authz %s not found", id)

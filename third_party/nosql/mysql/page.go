@@ -21,8 +21,8 @@ func (db *DB) GetBounded(bucket, key []byte, maxValueBytes int) ([]byte, error) 
 
 // GetBoundedContext reads a value with caller cancellation and the configured
 // operation deadline, without opening a new connection pool.
-func (db *DB) GetBoundedContext(ctx context.Context, bucket, key []byte, maxValueBytes int) ([]byte, error) {
-	if err := database.ValidateBoundedGet(key, maxValueBytes); err != nil {
+func (db *DB) GetBoundedContext(ctx context.Context, bucket, key []byte, maxValueBytes int) (value []byte, err error) {
+	if err := database.ValidateContextBoundedGet(ctx, key, maxValueBytes); err != nil {
 		return nil, err
 	}
 	ctx, cancel, err := db.recordContext(ctx)
@@ -30,9 +30,9 @@ func (db *DB) GetBoundedContext(ctx context.Context, bucket, key []byte, maxValu
 		return nil, err
 	}
 	defer cancel()
+	defer func() { value, err = database.FinishContextRead(ctx, value, err) }()
 	query := fmt.Sprintf("SELECT SUBSTRING(nvalue, 1, ?) FROM %s WHERE nkey = ?",
 		quoteIdentifier(string(bucket)))
-	var value []byte
 	err = db.db.QueryRowContext(ctx, query, maxValueBytes+1, key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("%w: bounded key is absent", database.ErrNotFound)

@@ -40,8 +40,8 @@ func (dba *dbAccount) clone() *dbAccount {
 	return &nu
 }
 
-func (db *DB) getAccountIDByKeyID(_ context.Context, kid string) (string, error) {
-	id, err := db.getPoPBounded(accountByKeyIDTable, []byte(kid), 255)
+func (db *DB) getAccountIDByKeyID(ctx context.Context, kid string) (string, error) {
+	id, err := db.getBoundedContext(ctx, accountByKeyIDTable, []byte(kid), 255)
 	if err != nil {
 		if nosqlDB.IsErrNotFound(err) {
 			return "", acme.ErrNotFound
@@ -55,8 +55,8 @@ func (db *DB) getAccountIDByKeyID(_ context.Context, kid string) (string, error)
 }
 
 // getDBAccount retrieves and unmarshals dbAccount.
-func (db *DB) getDBAccount(_ context.Context, id string) (*dbAccount, error) {
-	data, err := db.getPoPBounded(accountTable, []byte(id),
+func (db *DB) getDBAccount(ctx context.Context, id string) (*dbAccount, error) {
+	data, err := db.getBoundedContext(ctx, accountTable, []byte(id),
 		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		if nosqlDB.IsErrNotFound(err) {

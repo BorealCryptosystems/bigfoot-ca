@@ -40,8 +40,8 @@ func (dbc *dbChallenge) clone() *dbChallenge {
 	return &u
 }
 
-func (db *DB) getDBChallenge(_ context.Context, id string) (*dbChallenge, error) {
-	data, err := db.getPoPBounded(challengeTable, []byte(id),
+func (db *DB) getDBChallenge(ctx context.Context, id string) (*dbChallenge, error) {
+	data, err := db.getBoundedContext(ctx, challengeTable, []byte(id),
 		maxACMEChallengeRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType, "challenge %s not found", id)

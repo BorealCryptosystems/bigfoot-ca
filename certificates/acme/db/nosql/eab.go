@@ -35,8 +35,8 @@ type dbExternalAccountKeyReference struct {
 }
 
 // getDBExternalAccountKey retrieves and unmarshals dbExternalAccountKey.
-func (db *DB) getDBExternalAccountKey(_ context.Context, id string) (*dbExternalAccountKey, error) {
-	data, err := db.getEABBounded(externalAccountKeyTable, []byte(id),
+func (db *DB) getDBExternalAccountKey(ctx context.Context, id string) (*dbExternalAccountKey, error) {
+	data, err := db.getBoundedContext(ctx, externalAccountKeyTable, []byte(id),
 		maxEABRecordBytes)
 	if err != nil {
 		if nosqlDB.IsErrNotFound(err) {
@@ -170,19 +170,28 @@ func (db *DB) GetExternalAccountKeyByReference(ctx context.Context, provisionerI
 }
 
 func (db *DB) GetExternalAccountKeyByAccountID(ctx context.Context, provisionerID, accountID string) (*acme.ExternalAccountKey, error) {
-	if ctx == nil || ctx.Err() != nil || provisionerID == "" || accountID == "" {
+	if ctx == nil || provisionerID == "" || accountID == "" {
 		return nil, errors.New("invalid external account key lookup")
 	}
-	keyID, err := db.getEABBounded(externalAccountKeyByAccountIDTable,
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	keyID, err := db.getBoundedContext(ctx, externalAccountKeyByAccountIDTable,
 		[]byte(accountID), maxEABIndexIDBytes)
 	if nosqlDB.IsErrNotFound(err) {
 		return nil, acme.ErrNotFound
 	}
-	if err != nil || len(keyID) == 0 {
+	if err != nil {
+		return nil, errors.Wrap(err, "external account key index is unavailable")
+	}
+	if len(keyID) == 0 {
 		return nil, errors.New("external account key index is unavailable")
 	}
 	key, err := db.GetExternalAccountKey(ctx, provisionerID, string(keyID))
-	if err != nil || key == nil || key.AccountID != accountID ||
+	if err != nil {
+		return nil, errors.Wrap(err, "external account key binding is unavailable")
+	}
+	if key == nil || key.AccountID != accountID ||
 		key.BoundAt.IsZero() || len(key.HmacKey) != 0 {
 		return nil, errors.New("external account key binding is invalid")
 	}

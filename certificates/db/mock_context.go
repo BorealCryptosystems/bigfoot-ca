@@ -24,3 +24,13 @@ func (m *MockNoSQLDB) UpdateContext(ctx context.Context, tx *database.Tx) (err e
 	}
 	return m.Update(tx)
 }
+
+// GetBoundedContext adapts the legacy hooks for isolated unit tests only.
+// Real driver tests establish cancellation and pre-copy bounds.
+func (m *MockNoSQLDB) GetBoundedContext(ctx context.Context, bucket, key []byte, maxValueBytes int) ([]byte, error) {
+	if err := database.ValidateContextBoundedGet(ctx, key, maxValueBytes); err != nil {
+		return nil, err
+	}
+	value, err := m.GetBounded(bucket, key, maxValueBytes)
+	return database.FinishContextRead(ctx, value, err)
+}
