@@ -19,6 +19,15 @@ type SQLBackend struct {
 	DSN string
 }
 
+// ConfigureSQLTLS configures the optional MySQL fixture trust profile from
+// BIGFOOT_SQL_TEST_MYSQL_TLS_CA_FILE. The first configured profile is retained
+// for the test process. Missing or malformed trust roots fail the test; no
+// unverified connection is allowed. This helper opens no database connection.
+func ConfigureSQLTLS(t testing.TB) {
+	t.Helper()
+	configureMySQLTLS(t)
+}
+
 // SQLBackends reads BIGFOOT_SQL_TEST_POSTGRES_DSN and BIGFOOT_SQL_TEST_MYSQL_DSN.
 // An optional BIGFOOT_SQL_TEST_MYSQL_TLS_CA_FILE configures the existing named
 // TLS profile for MySQL with certificate and hostname verification. A malformed
@@ -27,7 +36,7 @@ type SQLBackend struct {
 // The caller owns and closes any nosql handles it subsequently opens.
 func SQLBackends(t testing.TB) []SQLBackend {
 	t.Helper()
-	configureMySQLTLS(t)
+	ConfigureSQLTLS(t)
 	var backends []SQLBackend
 	for _, configuration := range []struct {
 		name        string
