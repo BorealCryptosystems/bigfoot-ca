@@ -28,31 +28,34 @@ func TestLegacyDenySet(t *testing.T) {
 			authority := uuid.NewString()
 			id, jti := uuid.NewString(), uuid.NewString()
 			secret := make([]byte, 48)
-			rand.Read(secret)
-			src = changeLegacySource(t, src, func(driver nosql.DB) {
-				store := &db.DB{DB: driver}
+			_, err := rand.Read(secret)
+			sourceMust(t, err)
+			src = changeLegacyOwner(t, src, func(store *db.DB) {
 				ok, err := store.UseToken(id, string(secret))
 				sourceMust(t, err)
 				if !ok {
 					t.Fatal("OTT fixture not reserved")
 				}
-				if engine != registry.BadgerV1 {
-					replay, err := db.NewLocalSLHProofReplayStore(store, string(engine))
-					sourceMust(t, err)
-					ok, err = replay.ReserveSLHProof(authority, "admin", jti, string(secret), time.Now().Add(time.Hour))
-					sourceMust(t, err)
-					if !ok {
-						t.Fatal("proof fixture not reserved")
-					}
-					sourceMust(t, store.EnableSLHProofCertificateIndex())
-					sourceMust(t, store.StorePresentedLocalSLHProofCertificate("p1", der, nil, 1<<20, 1<<20, 2))
-					sourceMust(t, store.EnableSLHProofHandles())
-					_, err = store.CreateSLHProofHandle(context.Background(), db.SLHProofHandleRecord{
-						AuthorityID: authority, LeafThumb: sha256.Sum256(der), AdminID: uuid.NewString(), Method: "GET",
-						Route: "/admin", Parameters: map[string]string{}, Expires: time.Now().Add(time.Hour).Unix(),
-					})
-					sourceMust(t, err)
+				replay, err := db.NewLocalSLHProofReplayStore(store, string(engine))
+				sourceMust(t, err)
+				ok, err = replay.ReserveSLHProof(authority, "admin", jti, string(secret), time.Now().Add(time.Hour))
+				sourceMust(t, err)
+				if !ok {
+					t.Fatal("proof fixture not reserved")
 				}
+				sourceMust(t, store.EnableSLHProofCertificateIndex())
+				sourceMust(t, store.StorePresentedLocalSLHProofCertificate("p1", der, nil, 1<<20, 1<<20, 2))
+				sourceMust(t, store.EnableSLHProofHandles())
+				_, err = store.CreateSLHProofHandle(context.Background(), db.SLHProofHandleRecord{
+					AuthorityID: authority,
+					LeafThumb:   sha256.Sum256(der),
+					AdminID:     uuid.NewString(),
+					Method:      "GET",
+					Route:       "/admin",
+					Parameters:  map[string]string{},
+					Expires:     time.Now().Add(time.Hour).Unix(),
+				})
+				sourceMust(t, err)
 			})
 			snap, err := readSource(src)
 			sourceMust(t, err)
@@ -70,7 +73,7 @@ func TestLegacyDenySet(t *testing.T) {
 			if hit, err := data.UsedToken(uuid.NewString()); err != nil || hit {
 				t.Fatal("unrelated identifier reserved", err)
 			}
-			if hit, err := data.ReservedProof(authority, jti); err != nil || hit != (engine != registry.BadgerV1) {
+			if hit, err := data.ReservedProof(authority, jti); err != nil || !hit {
 				t.Fatal("proof denial lookup", err)
 			}
 			if hit, err := data.ReservedProof(uuid.NewString(), jti); err != nil || hit {
