@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 
-	"github.com/smallstep/nosql/mysql"
+	"github.com/smallstep/nosql/database"
 )
 
 const slhProofMySQLClaimBytes = 16
@@ -31,8 +31,8 @@ func (db *DB) EnsureMySQLSLHProofCapacity(migrate bool) error {
 		migrate && db.SQLSchemaValidationOnly() {
 		return errors.New("SLH proof MySQL capacity preflight is unavailable")
 	}
-	if _, ok := db.DB.(*mysql.DB); !ok {
-		return errors.New("SLH proof MySQL driver does not match")
+	if database.ScopeOf(db.DB) != database.SharedTransactions {
+		return errors.New("SLH proof requires shared nosql transactions")
 	}
 	for _, table := range MySQLSLHProofValueRequirements() {
 		if err := db.EnsureClassicSQLValueCapacity(table.Table,

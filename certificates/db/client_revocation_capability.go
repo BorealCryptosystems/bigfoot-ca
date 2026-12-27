@@ -9,35 +9,16 @@ import (
 	"errors"
 
 	"github.com/smallstep/nosql"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/mysql"
-	"github.com/smallstep/nosql/postgresql"
 )
 
-// CanCheckClientRevocation reports whether this wrapper contains a built-in
-// durable store that implements the revocation lookup required by strict
-// client authentication. Unknown injected drivers fail closed.
+// CanCheckClientRevocation requires a nosql durable store with bounded reads.
+// Drivers without the declared transaction capability fail closed.
 func (db *DB) CanCheckClientRevocation() bool {
 	if db == nil {
 		return false
 	}
-	switch store := db.DB.(type) {
-	case *bolt.DB:
-		return store != nil
-	case *badgerV1.DB:
-		return store != nil
-	case *badgerV2.DB:
-		return store != nil
-	case *postgresql.DB:
-		return store != nil
-	case *mysql.DB:
-		return store != nil
-	default:
-		return false
-	}
+	return database.ScopeOf(db.DB) != database.UnavailableTransactions
 }
 
 // HasExactIssuedClientCertificate binds a TLS leaf to the DER bytes already

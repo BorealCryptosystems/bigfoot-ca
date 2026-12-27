@@ -76,6 +76,25 @@ func TestConditionalRecordsSQL(t *testing.T) {
 					t.Error(err)
 				}
 			})
+			capacity, ok := owner.(database.ValueCapacity)
+			if !ok {
+				t.Fatal("value capacity missing")
+			}
+			if err := capacity.EnsureValueCapacity(table, 1<<20, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := capacity.EnsureValueCapacity(table, 1<<20, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := capacity.VerifyValueTransportCapacity(1 << 20); err != nil {
+				t.Fatal(err)
+			}
+			if err := capacity.EnsureValueCapacity(table, 0, false); err == nil {
+				t.Fatal("invalid capacity accepted")
+			}
+			if err := capacity.VerifyValueTransportCapacity(0); err == nil {
+				t.Fatal("invalid transport bound accepted")
+			}
 			ctx := t.Context()
 			var accepted atomic.Int32
 			var wg sync.WaitGroup
