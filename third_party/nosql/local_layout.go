@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/smallstep/nosql/database"
 )
@@ -25,23 +24,18 @@ type LocalStoreTarget struct {
 // names describes the configured format, not store identity or compatibility
 // of arbitrary on-disk bytes.
 func CanonicalLocalDriver(driver string) (string, error) {
-	scope, err := DriverScope(driver)
+	name, err := CanonicalDriver(driver)
+	if err != nil {
+		return "", err
+	}
+	scope, err := DriverScope(name)
 	if err != nil {
 		return "", err
 	}
 	if scope != database.ExclusiveFileTransactions {
 		return "", database.ErrOpNotSupported
 	}
-	switch strings.ToLower(driver) {
-	case BBoltDriver:
-		return BBoltDriver, nil
-	case BadgerDriver, BadgerV1Driver:
-		return BadgerV1Driver, nil
-	case BadgerV2Driver:
-		return BadgerV2Driver, nil
-	default:
-		return "", database.ErrOpNotSupported
-	}
+	return name, nil
 }
 
 // LocalStorePaths describes the ordered primary and value locations without

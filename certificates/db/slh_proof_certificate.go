@@ -13,8 +13,6 @@ import (
 	"errors"
 	"io"
 
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -88,10 +86,8 @@ func (db *DB) EnableSLHProofCertificateIndex() error {
 		db.activeSLHProofSQLIndex() != nil {
 		return errors.New("SLH proof certificate index is already enabled")
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV2.DB:
-	default:
-		return errors.New("SLH proof certificate backend is not qualified")
+	if database.ScopeOf(db.DB) != database.ExclusiveFileTransactions {
+		return errors.New("SLH proof certificate backend requires exclusive nosql transactions")
 	}
 	if err := db.CreateTable(slhProofCertificateTable); err != nil {
 		return errors.New("SLH proof certificate table is unavailable")

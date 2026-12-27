@@ -76,7 +76,7 @@ func TestSLHProofIndexRequiresActivation(t *testing.T) {
 }
 
 func TestSLHProofFingerprintIsolatesIssuedAndPresentedPaths(t *testing.T) {
-	for _, driver := range []string{"bbolt", "badgerv2"} {
+	for _, driver := range []string{"bbolt", "badger", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			store := openCertificateContractDB(t, driver)
 			issued, external := sameSerialTestCertificates(t)
@@ -171,7 +171,7 @@ func TestSLHProofFingerprintIsolatesIssuedAndPresentedPaths(t *testing.T) {
 }
 
 func TestSLHProofPresentedPathsRemainCompleteUnderConcurrency(t *testing.T) {
-	for _, driver := range []string{"bbolt", "badgerv2"} {
+	for _, driver := range []string{"bbolt", "badger", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			store := openCertificateContractDB(t, driver)
 			leaf := &x509.Certificate{
@@ -236,7 +236,7 @@ func TestSLHProofPresentedPathsRemainCompleteUnderConcurrency(t *testing.T) {
 }
 
 func TestSLHProofIndexRetainsLargeIssuedLeaf(t *testing.T) {
-	for _, driver := range []string{"bbolt", "badgerv2"} {
+	for _, driver := range []string{"bbolt", "badger", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			store := openCertificateContractDB(t, driver)
 			leaf := &x509.Certificate{

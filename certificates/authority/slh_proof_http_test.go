@@ -40,6 +40,8 @@ func TestConfigureSLHProofHTTP(t *testing.T) {
 		{name: "SLH without db", profile: profile, id: true},
 		{name: "SLH bbolt", profile: profile, id: true, db: true, driver: "bbolt", accept: true},
 		{name: "SLH Badger", profile: profile, id: true, db: true, driver: "badgerv2", accept: true},
+		{name: "SLH Badger v1", profile: profile, id: true, db: true, driver: "badgerv1", accept: true},
+		{name: "SLH Badger alias", profile: profile, id: true, db: true, driver: "badger", accept: true},
 		{name: "SLH SQL without opened database", profile: profile, id: true, db: true, driver: "postgresql"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

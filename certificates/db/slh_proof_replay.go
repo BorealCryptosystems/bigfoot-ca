@@ -7,10 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"time"
 
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
+	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -27,29 +27,22 @@ type localSLHProofReplayStore struct {
 	database *DB
 }
 
-// NewLocalSLHProofReplayStore selects the qualified single-active-writer
-// drivers. It never treats an SQL driver's inherited CAS as an atomic
-// multi-instance replay reservation.
-func NewLocalSLHProofReplayStore(database *DB, driver string) (SLHProofReplayStore, error) {
-	if database == nil || database.DB == nil {
-		return nil, errors.New("SLH proof replay backend is not qualified")
+// NewLocalSLHProofReplayStore uses the exclusive transaction capability of
+// the already-open owner. The requested driver must match that owner's
+// canonical configuration. No shared-store CAS is substituted for this path.
+func NewLocalSLHProofReplayStore(owner *DB, driver string) (SLHProofReplayStore, error) {
+	if owner == nil || owner.DB == nil ||
+		database.ScopeOf(owner.DB) != database.ExclusiveFileTransactions {
+		return nil, errors.New("SLH proof replay requires exclusive nosql transactions")
 	}
-	switch database.DB.(type) {
-	case *bolt.DB:
-		if driver != "bbolt" {
-			return nil, errors.New("SLH proof replay backend is not qualified")
-		}
-	case *badgerV2.DB:
-		if driver != "badgerv2" {
-			return nil, errors.New("SLH proof replay backend is not qualified")
-		}
-	default:
-		return nil, errors.New("SLH proof replay backend is not qualified")
+	configured, err := nosql.CanonicalLocalDriver(driver)
+	if err != nil || configured != owner.proofDriver {
+		return nil, errors.New("SLH proof replay configuration differs from the owner")
 	}
-	if err := database.CreateTable(slhProofReplayTable); err != nil {
-		return nil, errors.New("SLH proof replay table is unavailable")
+	if err := owner.CreateTable(slhProofReplayTable); err != nil {
+		return nil, fmt.Errorf("SLH proof replay table is unavailable: %w", err)
 	}
-	return &localSLHProofReplayStore{database: database}, nil
+	return &localSLHProofReplayStore{database: owner}, nil
 }
 
 // ReserveSLHProof consumes a verified and authorized proof identifier once.

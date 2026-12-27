@@ -12,8 +12,7 @@ import (
 	"errors"
 	"time"
 
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
+	"github.com/smallstep/nosql/database"
 )
 
 var slhProofHandleTable = []byte("slh_proof_handle_v1")
@@ -52,10 +51,8 @@ func (db *DB) EnableSLHProofHandles() error {
 	}
 	sqlIndex := db.activeSLHProofSQLIndex()
 	if sqlIndex == nil {
-		switch db.DB.(type) {
-		case *bolt.DB, *badgerV2.DB:
-		default:
-			return errors.New("SLH proof handle backend is not qualified")
+		if database.ScopeOf(db.DB) != database.ExclusiveFileTransactions {
+			return errors.New("SLH proof handle backend requires exclusive nosql transactions")
 		}
 	} else if _, ok := sqlIndex.(slhProofSQLHandleStore); !ok {
 		return errors.New("SLH proof SQL handle backend is not qualified")

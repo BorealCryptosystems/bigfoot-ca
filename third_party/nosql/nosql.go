@@ -67,6 +67,20 @@ var (
 	BadgerFileIO = database.BadgerFileIO
 )
 
+// CanonicalDriver resolves a configured driver name and its aliases without
+// opening a store. Unknown or omitted drivers fail. The name may bind a stored
+// configuration to its owner; it does not establish identity of on-disk data.
+func CanonicalDriver(driver string) (string, error) {
+	if _, err := DriverScope(driver); err != nil {
+		return "", err
+	}
+	name := strings.ToLower(driver)
+	if name == BadgerDriver {
+		return BadgerV1Driver, nil
+	}
+	return name, nil
+}
+
 // DriverScope reports the transaction ownership boundary declared by a compiled
 // driver without opening a store or contacting a service. It is not a health
 // check, authorization, or acquired lock. Unknown and omitted drivers fail.

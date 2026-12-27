@@ -121,6 +121,7 @@ type DB struct {
 	isUp                     bool
 	sqlSchemaValidationOnly  bool
 	proofSource              [sha256.Size]byte
+	proofDriver              string
 	proofDatabase            string
 	authorityFence           atomic.Pointer[authorityFence]
 	adminFence               atomic.Pointer[authorityFence]
@@ -224,7 +225,11 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	if c.MaxOpenConns < 0 {
 		return nil, errors.New("maxOpenConns cannot be negative")
 	}
-	scope, err := nosql.DriverScope(c.Type)
+	driver, err := nosql.CanonicalDriver(c.Type)
+	if err != nil {
+		return nil, errors.Wrap(err, "unsupported authority store configuration")
+	}
+	scope, err := nosql.DriverScope(driver)
 	if err != nil {
 		return nil, errors.Wrap(err, "unsupported authority store capabilities")
 	}
@@ -264,6 +269,7 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 		isUp:                    true,
 		proofSource:             sha256.Sum256([]byte(c.DataSource)),
 		proofDatabase:           c.Database,
+		proofDriver:             driver,
 		sqlSchemaValidationOnly: sharedStore,
 	}
 	if prepareTables {
