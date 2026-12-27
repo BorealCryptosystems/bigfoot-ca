@@ -332,8 +332,16 @@ func testSLHHTTPSignWithSubject(t *testing.T, profile slhdsa.Profile,
 	assertSLHLegacyCycleRefused(t, profile, issuerDER,
 		issued.RawDER(), subjectKey, client, server.URL,
 		loaded, http.StatusBadRequest)
-	proofEnvelope := testSLHProofV1HTTPRenewPresented(t, client, server.URL,
-		loaded, a, issued.RawDER(), subjectKey, false)
+	var proofEnvelope []byte
+	if comprehensiveV1 {
+		t.Run("presented", func(t *testing.T) {
+			proofEnvelope = testSLHProofV1HTTPRenewPresented(t, client, server.URL,
+				loaded, a, issued.RawDER(), subjectKey, false)
+		})
+	} else {
+		proofEnvelope = testSLHProofV1HTTPRenewPresented(t, client, server.URL,
+			loaded, a, issued.RawDER(), subjectKey, false)
+	}
 	if len(auditFormat) != 0 {
 		var envelope struct {
 			Proof string `json:"proof"`
@@ -368,88 +376,100 @@ func testSLHHTTPSignWithSubject(t *testing.T, profile slhdsa.Profile,
 	if len(provenance) != 1 {
 		t.Fatal("issued fixture has no unique provisioner extension")
 	}
-	// This case varies proof expiry, not certificate expiry. Use the same
-	// validity window as the client-auth and unknown-EKU controls below.
-	serverAuthDER, err := composite.CreateSLHCertificateFromIssuer(
-		&x509.Certificate{
-			SerialNumber: big.NewInt(20), Subject: issuedMetadata.Subject,
-			DNSNames:  issuedMetadata.DNSNames,
-			NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
-			KeyUsage:        x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			ExtraExtensions: provenance,
-		}, issuerDER, subjectKey.PublicKey(), issuerKey, limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testSLHProofV1HTTPRenewPresented(t, client, server.URL,
-		loaded, a, serverAuthDER, subjectKey, false)
-	classicPublic, classicKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	classicDER, err := composite.CreateSLHCertificateFromIssuer(
-		&x509.Certificate{
-			SerialNumber: big.NewInt(21), Subject: issuedMetadata.Subject,
-			DNSNames:  issuedMetadata.DNSNames,
-			NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
-			KeyUsage:        x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-			ExtraExtensions: provenance,
-		}, issuerDER, classicPublic, issuerKey, limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testSLHProofV1HTTPRenewPresented(t, client, server.URL,
-		loaded, a, classicDER, classicKey, false)
-	unknownEKUDER, err := composite.CreateSLHCertificateFromIssuer(
-		&x509.Certificate{
-			SerialNumber: big.NewInt(24), Subject: issuedMetadata.Subject,
-			DNSNames:  issuedMetadata.DNSNames,
-			NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
-			KeyUsage:           x509.KeyUsageDigitalSignature,
-			UnknownExtKeyUsage: []asn1.ObjectIdentifier{{1, 2, 3, 4}},
-			ExtraExtensions:    provenance,
-		}, issuerDER, subjectKey.PublicKey(), issuerKey, limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testSLHProofV1HTTPRenewPresented(t, client, server.URL,
-		loaded, a, unknownEKUDER, subjectKey, false)
-	formerKey, err := slhdsa.GenerateKey(rand.Reader, profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	formerIssuerDER, err := composite.CreateSLHCertificateFromIssuer(
-		&x509.Certificate{
-			SerialNumber: big.NewInt(22),
-			Subject:      pkix.Name{CommonName: "former SLH issuer"},
-			NotBefore:    now.Add(-time.Minute),
-			NotAfter:     now.Add(2 * time.Hour),
-			IsCA:         true, BasicConstraintsValid: true,
-			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		}, issuerDER, formerKey.PublicKey(), issuerKey, limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	formerLeafDER, err := composite.CreateSLHCertificateFromIssuer(
-		&x509.Certificate{
-			SerialNumber: big.NewInt(23), Subject: issuedMetadata.Subject,
-			DNSNames:  issuedMetadata.DNSNames,
-			NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
-			KeyUsage:        x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-			ExtraExtensions: provenance,
-		}, formerIssuerDER, subjectKey.PublicKey(), formerKey, limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testSLHProofV1HTTPRenewPresented(t, client, server.URL,
-		loaded, a, formerLeafDER, subjectKey, false, formerIssuerDER)
-	testSLHProofV1HTTPRevokeAndCRL(t, client, server.URL,
-		loaded, a, issuerDER, issuerKey, issued.RawDER(), profile)
-	testSLHProofV1HTTPSSHSign(t, client, server.URL,
-		loaded, a, issuerDER, issuerKey, profile)
+	t.Run("server-auth", func(t *testing.T) {
+		// This case varies proof expiry, not certificate expiry. Use the same
+		// validity window as the client-auth and unknown-EKU controls below.
+		serverAuthDER, err := composite.CreateSLHCertificateFromIssuer(
+			&x509.Certificate{
+				SerialNumber: big.NewInt(20), Subject: issuedMetadata.Subject,
+				DNSNames:  issuedMetadata.DNSNames,
+				NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
+				KeyUsage:        x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+				ExtraExtensions: provenance,
+			}, issuerDER, subjectKey.PublicKey(), issuerKey, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testSLHProofV1HTTPRenewPresented(t, client, server.URL,
+			loaded, a, serverAuthDER, subjectKey, false)
+	})
+	t.Run("classic-holder", func(t *testing.T) {
+		classicPublic, classicKey, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		classicDER, err := composite.CreateSLHCertificateFromIssuer(
+			&x509.Certificate{
+				SerialNumber: big.NewInt(21), Subject: issuedMetadata.Subject,
+				DNSNames:  issuedMetadata.DNSNames,
+				NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
+				KeyUsage:        x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+				ExtraExtensions: provenance,
+			}, issuerDER, classicPublic, issuerKey, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testSLHProofV1HTTPRenewPresented(t, client, server.URL,
+			loaded, a, classicDER, classicKey, false)
+	})
+	t.Run("unknown-eku", func(t *testing.T) {
+		unknownEKUDER, err := composite.CreateSLHCertificateFromIssuer(
+			&x509.Certificate{
+				SerialNumber: big.NewInt(24), Subject: issuedMetadata.Subject,
+				DNSNames:  issuedMetadata.DNSNames,
+				NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
+				KeyUsage:           x509.KeyUsageDigitalSignature,
+				UnknownExtKeyUsage: []asn1.ObjectIdentifier{{1, 2, 3, 4}},
+				ExtraExtensions:    provenance,
+			}, issuerDER, subjectKey.PublicKey(), issuerKey, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testSLHProofV1HTTPRenewPresented(t, client, server.URL,
+			loaded, a, unknownEKUDER, subjectKey, false)
+	})
+	t.Run("former-issuer", func(t *testing.T) {
+		formerKey, err := slhdsa.GenerateKey(rand.Reader, profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		formerIssuerDER, err := composite.CreateSLHCertificateFromIssuer(
+			&x509.Certificate{
+				SerialNumber: big.NewInt(22),
+				Subject:      pkix.Name{CommonName: "former SLH issuer"},
+				NotBefore:    now.Add(-time.Minute),
+				NotAfter:     now.Add(2 * time.Hour),
+				IsCA:         true, BasicConstraintsValid: true,
+				KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			}, issuerDER, formerKey.PublicKey(), issuerKey, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		formerLeafDER, err := composite.CreateSLHCertificateFromIssuer(
+			&x509.Certificate{
+				SerialNumber: big.NewInt(23), Subject: issuedMetadata.Subject,
+				DNSNames:  issuedMetadata.DNSNames,
+				NotBefore: now.Add(-time.Second), NotAfter: now.Add(time.Hour),
+				KeyUsage:        x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+				ExtraExtensions: provenance,
+			}, formerIssuerDER, subjectKey.PublicKey(), formerKey, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testSLHProofV1HTTPRenewPresented(t, client, server.URL,
+			loaded, a, formerLeafDER, subjectKey, false, formerIssuerDER)
+	})
+	t.Run("revoke", func(t *testing.T) {
+		testSLHProofV1HTTPRevokeAndCRL(t, client, server.URL,
+			loaded, a, issuerDER, issuerKey, issued.RawDER(), profile)
+	})
+	t.Run("ssh", func(t *testing.T) {
+		testSLHProofV1HTTPSSHSign(t, client, server.URL,
+			loaded, a, issuerDER, issuerKey, profile)
+	})
 	return
 }
 

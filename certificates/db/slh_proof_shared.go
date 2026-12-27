@@ -1,5 +1,3 @@
-//go:build !nopgx
-
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
@@ -13,56 +11,62 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/postgresql"
 )
 
-// postgreSQLSLHProofReplayStore borrows the configured nosql handle.
+// sharedSLHProofStore borrows the configured nosql handle.
 // Closing this view never closes the authority's store.
-type postgreSQLSLHProofReplayStore struct {
+type sharedSLHProofStore struct {
 	database *DB
-	records  database.ConditionalRecords
+	records  database.ClaimedRecords
 	closed   atomic.Bool
 }
 
-// NewPostgreSQLSLHProofReplayStore qualifies a real PostgreSQL driver and
-// creates the proof replay table before serving proofs. The DSN and database
-// override must be the same values passed to db.New. This function never logs them.
-func NewPostgreSQLSLHProofReplayStore(owner *DB, driver, dataSource,
+// newSharedSLHProofReplayStore borrows the configured owner's qualified
+// nosql record capability. It preserves source binding and closure ownership.
+func newSharedSLHProofReplayStore(owner *DB, driver, dataSource,
 	databaseName string,
-) (*postgreSQLSLHProofReplayStore, error) {
-	if owner == nil || owner.DB == nil || driver != "postgresql" ||
+) (*sharedSLHProofStore, error) {
+	if owner == nil || owner.DB == nil ||
 		dataSource == "" {
-		return nil, errors.New("SLH proof PostgreSQL backend is not qualified")
+		return nil, errors.New("SLH proof shared nosql backend is not qualified")
 	}
-	if _, ok := owner.DB.(*postgresql.DB); !ok {
-		return nil, errors.New("SLH proof PostgreSQL driver does not match")
+	configured, err := nosql.CanonicalDriver(driver)
+	if err != nil || configured != owner.proofDriver ||
+		database.ScopeOf(owner.DB) != database.SharedTransactions {
+		return nil, errors.New("SLH proof store configuration differs from the owner")
+	}
+	if err := nosql.ValidateDriverHandle(configured, owner.DB); err != nil {
+		return nil, err
 	}
 	if owner.proofSource != sha256.Sum256([]byte(dataSource)) ||
 		owner.proofDatabase != databaseName {
 		return nil, errors.New("SLH proof configuration differs from the authority")
 	}
-	records, ok := owner.DB.(database.ConditionalRecords)
+	records, ok := owner.DB.(database.ClaimedRecords)
 	if !ok {
 		return nil, errors.New("SLH proof record operations are unavailable")
 	}
 	if err := owner.CreateTable(slhProofReplayTable); err != nil {
-		return nil, errors.New("SLH proof PostgreSQL replay table is unavailable")
+		return nil, errors.New("SLH proof shared nosql replay table is unavailable")
 	}
-	return &postgreSQLSLHProofReplayStore{
+	return &sharedSLHProofStore{
 		database: owner,
 		records:  records,
 	}, nil
 }
 
 // ReserveSLHProof inserts a jti once across all CA instances sharing the
-// logical authority and PostgreSQL database. An ambiguous database failure
+// logical authority and shared nosql database. An ambiguous database failure
 // refuses the operation; retrying the same jti cannot create a second row.
-func (store *postgreSQLSLHProofReplayStore) ReserveSLHProof(
+func (store *sharedSLHProofStore) ReserveSLHProof(
 	authorityID, subject, jti, compact string, expires time.Time,
 ) (bool, error) {
 	if store == nil || store.records == nil || store.closed.Load() || authorityID == "" ||
 		subject == "" || jti == "" || compact == "" ||
+		len(authorityID) > maxSLHProofStoredValueBytes || len(subject) > maxSLHProofStoredValueBytes ||
+		len(jti) > maxSLHProofStoredValueBytes || len(compact) > maxSLHProofStoredValueBytes ||
 		!expires.After(time.Now()) {
 		return false, errors.New("SLH proof replay reservation is invalid")
 	}
@@ -81,9 +85,9 @@ func (store *postgreSQLSLHProofReplayStore) ReserveSLHProof(
 	// application never reports a timeout as a successful reservation.
 	ctx, cancel := context.WithDeadline(context.Background(), expires)
 	defer cancel()
-	inserted, err := store.records.InsertIfAbsentContext(ctx, slhProofReplayTable, keyDigest[:], value)
+	inserted, err := store.records.InsertClaimedContext(ctx, slhProofReplayTable, keyDigest[:], value)
 	if err != nil {
-		return false, err
+		return inserted, err
 	}
 	if inserted && !time.Now().Before(expires) {
 		return false, errors.New("SLH proof expired before replay reservation completed")
@@ -92,7 +96,7 @@ func (store *postgreSQLSLHProofReplayStore) ReserveSLHProof(
 }
 
 // Close disables this borrowed view without closing the authority store.
-func (store *postgreSQLSLHProofReplayStore) Close() error {
+func (store *sharedSLHProofStore) Close() error {
 	if store != nil {
 		store.closed.Store(true)
 	}

@@ -68,10 +68,7 @@ func (db *DB) activeSLHProofSQLIndex() slhProofSQLIndex {
 	if db == nil {
 		return nil
 	}
-	if db.slhProofPostgreSQL != nil {
-		return db.slhProofPostgreSQL
-	}
-	return db.slhProofMySQL
+	return db.slhProofShared
 }
 
 // EnableSLHProofCertificateIndex enables indexing for subsequent writes on a

@@ -70,17 +70,9 @@ func TestSLHProofConfiguredRecords(t *testing.T) {
 				if err := owner.EnableSLHProofHandles(); err != nil {
 					t.Fatal(err)
 				}
-				switch view := replay.(type) {
-				case *postgreSQLSLHProofReplayStore:
-					if view.records != owner.DB.(database.ConditionalRecords) {
-						t.Fatal("foreign proof store")
-					}
-				case *mySQLSLHProofStore:
-					if view.records != owner.DB.(database.ConditionalRecords) {
-						t.Fatal("foreign proof store")
-					}
-				default:
-					t.Fatal("missing proof store")
+				view, ok := replay.(*sharedSLHProofStore)
+				if !ok || view.records != owner.DB.(database.ClaimedRecords) {
+					t.Fatal("foreign proof store")
 				}
 				return owner, replay
 			}

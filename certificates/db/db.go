@@ -131,8 +131,7 @@ type DB struct {
 	slhProofHandlesEnabled   atomic.Bool
 	slhProofHandleMu         sync.Mutex
 	slhProofCertificateMu    sync.Mutex
-	slhProofPostgreSQL       slhProofSQLIndex
-	slhProofMySQL            slhProofSQLIndex
+	slhProofShared           slhProofSQLIndex
 }
 
 // SQLSchemaValidationOnly reports whether SQL schema mutations are disabled
@@ -700,12 +699,8 @@ func (db *DB) GetSSHHostPrincipals() ([]string, error) {
 // Shutdown sends a shutdown message to the database.
 func (db *DB) Shutdown() error {
 	var proofSQLError error
-	if db.slhProofPostgreSQL != nil {
-		proofSQLError = db.slhProofPostgreSQL.Close()
-	}
-	if db.slhProofMySQL != nil {
-		proofSQLError = stderrors.Join(proofSQLError,
-			db.slhProofMySQL.Close())
+	if db.slhProofShared != nil {
+		proofSQLError = db.slhProofShared.Close()
 	}
 	if db.isUp {
 		if err := db.Close(); err != nil {

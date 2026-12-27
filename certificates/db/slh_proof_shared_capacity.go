@@ -10,39 +10,37 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-const slhProofMySQLClaimBytes = 16
-
-// MySQLSLHProofValueRequirements shares proof storage bounds with offline
+// SharedSLHProofValueRequirements shares proof storage bounds with offline
 // initialization. The returned table names are owned by the caller.
-func MySQLSLHProofValueRequirements() []SQLValueRequirement {
+func SharedSLHProofValueRequirements() []SQLValueRequirement {
 	return []SQLValueRequirement{
-		{Table: append([]byte(nil), slhProofReplayTable...), RequiredBytes: 8 + sha256.Size + slhProofMySQLClaimBytes},
+		{Table: append([]byte(nil), slhProofReplayTable...), RequiredBytes: 8 + sha256.Size + database.MaxConditionalClaimSuffixBytes},
 		{Table: append([]byte(nil), slhProofCertificateTable...), RequiredBytes: maxSLHProofStoredValueBytes},
 		{Table: append([]byte(nil), slhProofCertificatePathTable...), RequiredBytes: maxSLHProofStoredValueBytes},
 		{Table: append([]byte(nil), slhProofHandleTable...), RequiredBytes: maxSLHProofStoredValueBytes},
 	}
 }
 
-// EnsureMySQLSLHProofCapacity checks every proof-v1 value column and the SQL
+// EnsureSharedSLHProofCapacity checks every proof-v1 value column and the SQL
 // packet/strict-mode policy. migrate may be true only on an offline DDL handle;
 // runtime callers must pass false and never change the schema.
-func (db *DB) EnsureMySQLSLHProofCapacity(migrate bool) error {
+func (db *DB) EnsureSharedSLHProofCapacity(migrate bool) error {
 	if db == nil || db.DB == nil ||
 		migrate && db.SQLSchemaValidationOnly() {
-		return errors.New("SLH proof MySQL capacity preflight is unavailable")
+		return errors.New("SLH proof shared nosql capacity preflight is unavailable")
 	}
 	if database.ScopeOf(db.DB) != database.SharedTransactions {
 		return errors.New("SLH proof requires shared nosql transactions")
 	}
-	for _, table := range MySQLSLHProofValueRequirements() {
+	for _, table := range SharedSLHProofValueRequirements() {
 		if err := db.EnsureClassicSQLValueCapacity(table.Table,
 			table.RequiredBytes, migrate); err != nil {
-			return errors.New("SLH proof MySQL value capacity is insufficient")
+			return errors.New("SLH proof shared nosql value capacity is insufficient")
 		}
 	}
 	if err := db.VerifyACMESQLTransportCapacity(
 		maxSLHProofStoredValueBytes); err != nil {
-		return errors.New("SLH proof MySQL transport capacity is insufficient")
+		return errors.New("SLH proof shared nosql transport capacity is insufficient")
 	}
 	return nil
 }

@@ -1,4 +1,4 @@
-//go:build !nopgx
+//go:build !nopgx || !nomysql
 
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
@@ -42,15 +42,16 @@ import (
 	"github.com/go-chi/chi/v5"
 	gojose "github.com/go-jose/go-jose/v4"
 	"github.com/smallstep/linkedca"
+	"github.com/smallstep/nosql/testutil"
 )
 
-type slhPostgreSQLHTTPAuthority struct {
+type slhSharedHTTPAuthority struct {
 	a              *authority.Authority
 	server         *httptest.Server
 	failureClasses chan string
 }
 
-func slhPostgreSQLRenewFailureClass(err error) string {
+func slhSharedRenewFailureClass(err error) string {
 	if err == nil {
 		return "none"
 	}
@@ -78,7 +79,7 @@ func slhPostgreSQLRenewFailureClass(err error) string {
 	return "other"
 }
 
-func (instance *slhPostgreSQLHTTPAuthority) close() error {
+func (instance *slhSharedHTTPAuthority) close() error {
 	instance.server.Close()
 	return instance.a.Shutdown()
 }
@@ -88,6 +89,21 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 	if dataSource == "" {
 		t.Skip("real PostgreSQL DSN is not configured")
 	}
+	testSLHProofTwoHTTPAuthorities(t, "postgresql", dataSource)
+}
+
+func TestSLHProofV1MySQLTwoHTTPAuthorities(t *testing.T) {
+	dataSource := os.Getenv("BIGFOOT_SQL_TEST_MYSQL_DSN")
+	if dataSource == "" {
+		t.Skip("real MySQL DSN is not configured")
+	}
+	testutil.ConfigureSQLTLS(t)
+	testSLHProofTwoHTTPAuthorities(t, "mysql", dataSource)
+}
+
+func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
+	t.Helper()
+	prepareSLHProofSQLHTTP(t, driver, dataSource)
 	profile := slhdsa.Profiles()[0]
 	limits := composite.DERLimits{
 		MaxBytes:    config.MaxConfigurationFileSize,
@@ -198,23 +214,23 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 				Key:  serviceKeyPath,
 				Root: servicePath,
 			},
-			DB: &db.Config{Type: "postgresql", DataSource: dataSource},
+			DB: &db.Config{Type: driver, DataSource: dataSource},
 		}
 	}
 	cfg := newConfiguration()
 	cfg.Init()
-	start := func() slhPostgreSQLHTTPAuthority {
+	start := func() slhSharedHTTPAuthority {
 		t.Helper()
 		failureClasses := make(chan string, 4)
 		loaded := newConfiguration()
 		loaded.Init()
 		a, err := authority.New(loaded, authority.WithPassword(password))
 		if err != nil {
-			t.Fatal("cannot start PostgreSQL test authority")
+			failSLHSharedFixture(t, "cannot start shared test authority", dataSource, err)
 		}
 		if err := a.ConfigureSLHProofHTTP(); err != nil {
 			_ = a.Shutdown()
-			t.Fatal("cannot activate SLH proof on PostgreSQL test authority")
+			t.Fatal("cannot activate SLH proof on shared test authority")
 		}
 		identity, err := a.GetTLSCertificate()
 		if err != nil {
@@ -230,7 +246,7 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 				) {
 					if request.URL.Path == "/renew" {
 						select {
-						case failureClasses <- slhPostgreSQLRenewFailureClass(failure):
+						case failureClasses <- slhSharedRenewFailureClass(failure):
 						default:
 						}
 					}
@@ -242,21 +258,21 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 		server := httptest.NewUnstartedServer(router)
 		server.TLS = &tls.Config{Certificates: []tls.Certificate{*identity}}
 		server.StartTLS()
-		return slhPostgreSQLHTTPAuthority{
+		return slhSharedHTTPAuthority{
 			a: a, server: server, failureClasses: failureClasses,
 		}
 	}
 	first := start()
 	defer func() {
 		if err := first.close(); err != nil {
-			t.Error("cannot close first PostgreSQL test authority")
+			t.Error("cannot close first shared test authority")
 		}
 	}()
 	second := start()
 	defer func() {
 		if second.a != nil {
 			if err := second.close(); err != nil {
-				t.Error("cannot close second PostgreSQL test authority")
+				t.Error("cannot close second shared test authority")
 			}
 		}
 	}()
@@ -375,10 +391,10 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 		t.Fatal(err)
 	}
 	thumbprint := sha256.Sum256(block.Bytes)
-	for _, instance := range []slhPostgreSQLHTTPAuthority{first, second} {
+	for _, instance := range []slhSharedHTTPAuthority{first, second} {
 		store, ok := instance.a.GetDatabase().(*db.DB)
 		if !ok {
-			t.Fatal("PostgreSQL authority has no certificate index")
+			t.Fatal("shared authority has no certificate index")
 		}
 		record, err := store.GetSLHProofCertificateContext(context.Background(),
 			thumbprint, cfg.EffectiveSLHProofPolicy().BodyBytes)
@@ -409,7 +425,7 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 	var statuses [2]int
 	var failures [2]error
 	var wait sync.WaitGroup
-	for index, instance := range []slhPostgreSQLHTTPAuthority{first, second} {
+	for index, instance := range []slhSharedHTTPAuthority{first, second} {
 		wait.Add(1)
 		go func(index int, endpoint string) {
 			defer wait.Done()
@@ -419,7 +435,7 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 	}
 	wait.Wait()
 	var failureClasses [2]string
-	for index, instance := range []slhPostgreSQLHTTPAuthority{first, second} {
+	for index, instance := range []slhSharedHTTPAuthority{first, second} {
 		select {
 		case failureClasses[index] = <-instance.failureClasses:
 		default:
@@ -436,7 +452,7 @@ func TestSLHProofV1PostgreSQLTwoHTTPAuthorities(t *testing.T) {
 			failureClasses[0], failureClasses[1])
 	}
 	if err := second.close(); err != nil {
-		t.Fatal("cannot close PostgreSQL test authority before restart")
+		t.Fatal("cannot close shared test authority before restart")
 	}
 	second.a = nil
 	second = start()
