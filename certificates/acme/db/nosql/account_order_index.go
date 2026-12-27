@@ -115,18 +115,22 @@ func (db *DB) projectAccountOrders(ctx context.Context, accountID string,
 func (db *DB) ResolveOrderByAuthorization(ctx context.Context,
 	authorizationID, challengeID, accountID, provisionerID string,
 ) (string, error) {
-	if ctx == nil || ctx.Err() != nil ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+	}
+	if ctx == nil ||
 		!validAccountOrderID(authorizationID) ||
 		!validAccountOrderID(challengeID) ||
 		!validAccountOrderID(accountID) ||
 		!validAccountOrderProvisionerID(provisionerID) {
 		return "", errors.New("invalid ACME authorization order request")
 	}
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return "", err
 	}
-	getter := db.db.(boundedPointGetter)
-	wire, err := getter.GetBounded(authorizationOrderV3Table,
+	wire, err := db.getBoundedContext(ctx, authorizationOrderV3Table,
 		[]byte(authorizationID), maxAuthorizationOrderValueBytes)
 	if err != nil {
 		return "", fmt.Errorf("read ACME authorization order reference: %w", err)
@@ -137,7 +141,7 @@ func (db *DB) ResolveOrderByAuthorization(ctx context.Context,
 		!validAccountOrderID(ref.OrderID) {
 		return "", errors.New("ACME authorization order reference is invalid")
 	}
-	wire, err = getter.GetBounded(authzTable, []byte(authorizationID),
+	wire, err = db.getBoundedContext(ctx, authzTable, []byte(authorizationID),
 		maxAccountOrderRecordBytes)
 	if err != nil {
 		return "", fmt.Errorf("read indexed ACME authorization: %w", err)
@@ -149,7 +153,7 @@ func (db *DB) ResolveOrderByAuthorization(ctx context.Context,
 		!slices.Contains(authorization.ChallengeIDs, challengeID) {
 		return "", errors.New("ACME authorization order binding is invalid")
 	}
-	wire, err = getter.GetBounded(challengeTable, []byte(challengeID),
+	wire, err = db.getBoundedContext(ctx, challengeTable, []byte(challengeID),
 		maxAccountOrderRecordBytes)
 	if err != nil {
 		return "", fmt.Errorf("read indexed ACME challenge: %w", err)
@@ -161,10 +165,16 @@ func (db *DB) ResolveOrderByAuthorization(ctx context.Context,
 		return "", errors.New("ACME challenge order binding is invalid")
 	}
 	order, err := db.loadOrderV3(ctx, ref.OrderID)
-	if err != nil || order == nil || order.ID != ref.OrderID ||
+	if err != nil {
+		return "", fmt.Errorf("read ACME authorization order: %w", err)
+	}
+	if order == nil || order.ID != ref.OrderID ||
 		order.AccountID != accountID || order.ProvisionerID != provisionerID ||
 		!slices.Contains(order.AuthorizationIDs, authorizationID) {
 		return "", errors.New("ACME authorization index points to an invalid order")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	return order.ID, nil
 }

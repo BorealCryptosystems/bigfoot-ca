@@ -21,12 +21,19 @@ import (
 // CompleteWireChallenge persists the verified claims and the valid challenge
 // together. The order, authorization, account and index are compared in the
 // same transaction, so a binding change cannot detach the token from its
-// challenge between validation and storage.
+// challenge between validation and storage. Cancellation is propagated to storage.
+// After an update error, only an exact, successful read of both durable records
+// confirms completion; failed observations preserve their causes without replay.
 func (db *DB) CompleteWireChallenge(ctx context.Context,
 	challenge *acme.Challenge, provisionerID, orderID string,
 	claims map[string]any,
 ) error {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if db == nil || db.db == nil || ctx == nil ||
 		challenge == nil || challenge.Status != acme.StatusValid ||
 		challenge.ValidatedAt == "" || challenge.Error != nil ||
 		!validAccountOrderID(challenge.ID) ||
@@ -44,15 +51,14 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 	boundOrder, err := db.ResolveOrderByAuthorization(ctx,
 		challenge.AuthorizationID, challenge.ID, challenge.AccountID,
 		provisionerID)
-	if err != nil || boundOrder != orderID {
+	if err != nil {
+		return fmt.Errorf("resolve Wire challenge order: %w", err)
+	}
+	if boundOrder != orderID {
 		return errors.New("Wire challenge order binding changed")
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return errors.New("Wire challenge store requires bounded reads")
-	}
 	challengeKey := []byte(challenge.ID)
-	oldChallenge, err := getter.GetBounded(challengeTable, challengeKey,
+	oldChallenge, err := db.getBoundedContext(ctx, challengeTable, challengeKey,
 		maxACMEChallengeRecordBytes)
 	if err != nil {
 		return fmt.Errorf("read Wire challenge: %w", err)
@@ -66,7 +72,7 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 		return errors.New("Wire challenge changed before completion")
 	}
 	authzKey := []byte(challenge.AuthorizationID)
-	authzWire, err := getter.GetBounded(authzTable, authzKey,
+	authzWire, err := db.getBoundedContext(ctx, authzTable, authzKey,
 		maxClassicSQLAuthorizationRecordBytes)
 	if err != nil {
 		return fmt.Errorf("read Wire authorization: %w", err)
@@ -80,7 +86,7 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 		return errors.New("Wire authorization binding changed")
 	}
 	accountKey := []byte(challenge.AccountID)
-	accountWire, err := getter.GetBounded(accountTable, accountKey,
+	accountWire, err := db.getBoundedContext(ctx, accountTable, accountKey,
 		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		return fmt.Errorf("read Wire account: %w", err)
@@ -92,10 +98,10 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 		account.Status != acme.StatusValid {
 		return errors.New("Wire account is unavailable")
 	}
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return err
 	}
-	refWire, err := getter.GetBounded(authorizationOrderV3Table, authzKey,
+	refWire, err := db.getBoundedContext(ctx, authorizationOrderV3Table, authzKey,
 		maxAuthorizationOrderValueBytes)
 	if err != nil {
 		return fmt.Errorf("read Wire order reference: %w", err)
@@ -106,7 +112,7 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 		ref.ProvisionerID != provisionerID || ref.OrderID != orderID {
 		return errors.New("Wire order reference changed")
 	}
-	orderWire, err := getter.GetBounded(orderCoreV3Table, []byte(orderID),
+	orderWire, err := db.getBoundedContext(ctx, orderCoreV3Table, []byte(orderID),
 		maxOrderV3CoreBytes)
 	if err != nil {
 		return fmt.Errorf("read Wire order: %w", err)
@@ -119,7 +125,7 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 		!slices.Contains(core.AuthorizationIDs, challenge.AuthorizationID) {
 		return errors.New("Wire order core binding is invalid")
 	}
-	stateWire, err := getter.GetBounded(orderStateV3Table,
+	stateWire, err := db.getBoundedContext(ctx, orderStateV3Table,
 		[]byte(orderID), maxOrderV3StateBytes)
 	if err != nil {
 		return fmt.Errorf("read Wire order state: %w", err)
@@ -146,18 +152,22 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 	var tokenWire []byte
 	if challenge.Type == acme.WIREOIDC01 {
 		tokenWire, err = json.Marshal(&dbOidcToken{
-			ID: orderID, Content: content, CreatedAt: clock.Now(),
+			ID:        orderID,
+			Content:   content,
+			CreatedAt: clock.Now(),
 		})
 	} else {
 		tokenTable = wireDpopTokenTable
 		tokenWire, err = json.Marshal(&dbDpopToken{
-			ID: orderID, Content: content, CreatedAt: clock.Now(),
+			ID:        orderID,
+			Content:   content,
+			CreatedAt: clock.Now(),
 		})
 	}
 	if err != nil || len(tokenWire) > maxWireTokenRecordBytes {
 		return errors.New("Wire token capacity exceeded")
 	}
-	if _, err := getter.GetBounded(tokenTable, []byte(orderID),
+	if _, err := db.getBoundedContext(ctx, tokenTable, []byte(orderID),
 		maxWireTokenRecordBytes); err == nil {
 		return errors.New("Wire token already exists")
 	} else if !nosql.IsErrNotFound(err) {
@@ -175,15 +185,22 @@ func (db *DB) CompleteWireChallenge(ctx context.Context,
 	tx.Cmp(tokenTable, []byte(orderID), nil)
 	tx.Set(tokenTable, []byte(orderID), tokenWire)
 	tx.Set(challengeTable, challengeKey, newChallengeWire)
-	if err := db.db.Update(tx); err != nil {
-		storedChallenge, challengeErr := getter.GetBounded(challengeTable,
+	if err := db.updateContext(ctx, tx); err != nil {
+		storedChallenge, challengeErr := db.getBoundedContext(ctx, challengeTable,
 			challengeKey, maxACMEChallengeRecordBytes)
-		storedToken, tokenErr := getter.GetBounded(tokenTable,
+		storedToken, tokenErr := db.getBoundedContext(ctx, tokenTable,
 			[]byte(orderID), maxWireTokenRecordBytes)
 		if challengeErr == nil && tokenErr == nil &&
 			bytes.Equal(storedChallenge, newChallengeWire) &&
 			bytes.Equal(storedToken, tokenWire) {
 			return nil
+		}
+		// Missing records are an unconfirmed outcome, not a replacement for the
+		// write error. Native read failures and cancellation remain diagnostic causes.
+		for _, observationErr := range []error{challengeErr, tokenErr} {
+			if observationErr != nil && !nosql.IsErrNotFound(observationErr) {
+				err = errors.Join(err, observationErr)
+			}
 		}
 		return fmt.Errorf("Wire challenge completion outcome is uncertain: %w", err)
 	}
