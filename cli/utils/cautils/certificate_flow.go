@@ -41,6 +41,7 @@ import (
 type CertificateFlow struct {
 	offlineCA *OfflineCA
 	offline   bool
+	csr       *x509.CertificateRequest
 }
 
 type flowContext struct {
@@ -108,10 +109,12 @@ func WithCustomAttributes(v map[string]any) Option {
 func NewCertificateFlow(ctx *cli.Context, opts ...Option) (*CertificateFlow, error) {
 	var err error
 	var offlineClient *OfflineCA
+	var current flowContext
 
 	// Add options to the shared context
 	for _, opt := range opts {
 		opt.apply(&sharedContext)
+		opt.apply(&current)
 	}
 
 	offline := ctx.Bool("offline")
@@ -129,6 +132,7 @@ func NewCertificateFlow(ctx *cli.Context, opts ...Option) (*CertificateFlow, err
 	return &CertificateFlow{
 		offlineCA: offlineClient,
 		offline:   offline,
+		csr:       current.CertificateRequest,
 	}, nil
 }
 
@@ -248,7 +252,11 @@ func (f *CertificateFlow) GenerateToken(ctx *cli.Context, subject string, sans [
 		}
 	}
 
-	return NewTokenFlow(ctx, SignType, subject, sans, caURL, root, time.Time{}, time.Time{}, provisioner.TimeDuration{}, provisioner.TimeDuration{})
+	var options []Option
+	if f.csr != nil {
+		options = append(options, WithCertificateRequest(f.csr))
+	}
+	return NewTokenFlow(ctx, SignType, subject, sans, caURL, root, time.Time{}, time.Time{}, provisioner.TimeDuration{}, provisioner.TimeDuration{}, options...)
 }
 
 // GenerateSSHToken generates a token used to authorize the sign of an SSH
@@ -295,6 +303,10 @@ func (f *CertificateFlow) GenerateIdentityToken(ctx *cli.Context) (string, error
 
 // Sign signs the CSR using the online or the offline certificate authority.
 func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.CertificateRequest, crtFile string) error {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
 	client, err := f.GetClient(ctx, tok)
 	if err != nil {
 		return err
@@ -313,11 +325,12 @@ func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.Certificate
 	}
 
 	req := &api.SignRequest{
-		CsrPEM:       csr,
-		OTT:          tok,
-		NotBefore:    notBefore,
-		NotAfter:     notAfter,
-		TemplateData: templateData,
+		IssuerGeneration: selected,
+		CsrPEM:           csr,
+		OTT:              tok,
+		NotBefore:        notBefore,
+		NotAfter:         notAfter,
+		TemplateData:     templateData,
 	}
 
 	roots := client.GetRootCAs()

@@ -14,11 +14,17 @@ import (
 
 // SignRequest is the request body for a certificate signature request.
 type SignRequest struct {
-	CsrPEM       CertificateRequest `json:"csr"`
-	OTT          string             `json:"ott"`
-	NotAfter     TimeDuration       `json:"notAfter"`
-	NotBefore    TimeDuration       `json:"notBefore"`
-	TemplateData json.RawMessage    `json:"templateData,omitempty"`
+	// IssuerGeneration selects an online managed issuer. Omit it to use the
+	// server's assignment; a present value must match the JWK token's signed
+	// issuerGeneration claim and its confirmation of the exact CSR DER.
+	// The server enforces selection rights. Fixed and local authorities refuse
+	// this field, including an explicitly empty value.
+	IssuerGeneration *string            `json:"issuerGeneration,omitempty"`
+	CsrPEM           CertificateRequest `json:"csr"`
+	OTT              string             `json:"ott"`
+	NotAfter         TimeDuration       `json:"notAfter"`
+	NotBefore        TimeDuration       `json:"notBefore"`
+	TemplateData     json.RawMessage    `json:"templateData,omitempty"`
 }
 
 // Validate checks the fields of the SignRequest and returns nil if they are ok

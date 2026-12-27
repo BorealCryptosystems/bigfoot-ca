@@ -36,6 +36,12 @@ const transitionID = "transition-jwk"
 
 func transitionSigner(t *testing.T, cfg *config.Config) gojose.Signer {
 	t.Helper()
+	signer, _ := transitionSignerWithKey(t, cfg)
+	return signer
+}
+
+func transitionSignerWithKey(t *testing.T, cfg *config.Config) (gojose.Signer, *jose.JSONWebKey) {
+	t.Helper()
 	public, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	p := &provisioner.JWK{
@@ -46,7 +52,7 @@ func transitionSigner(t *testing.T, cfg *config.Config) gojose.Signer {
 	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, p)
 	signer, err := gojose.NewSigner(gojose.SigningKey{Algorithm: gojose.EdDSA, Key: key}, new(gojose.SignerOptions).WithType("JWT").WithHeader("kid", "witness"))
 	require.NoError(t, err)
-	return signer
+	return signer, &jose.JSONWebKey{Key: key, KeyID: "witness", Algorithm: string(jose.EdDSA), Use: "sig"}
 }
 
 type transitionClient struct {

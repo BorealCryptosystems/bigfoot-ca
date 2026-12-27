@@ -90,6 +90,10 @@ func (r *renewer) verifyIssuedSignature(resp *api.SignResponse, spki []byte) err
 // A CA signing anchor is distinct from the HTTPS trust bundle. Keep the
 // inherited non-mixed path for operators who did not request an anchor.
 func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr api.CertificateRequest, out string) error {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
 	if ctx.String("ca-root") == "" {
 		return flow.Sign(ctx, ott, csr, out)
 	}
@@ -138,7 +142,8 @@ func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott s
 		return err
 	}
 	resp, err := client.SignSLHWithLimit(context.Background(), &api.SignRequest{
-		CsrPEM: csr, OTT: ott, NotBefore: before, NotAfter: after, TemplateData: data,
+		IssuerGeneration: selected,
+		CsrPEM:           csr, OTT: ott, NotBefore: before, NotAfter: after, TemplateData: data,
 	}, maxBytes)
 	if err != nil {
 		return err
@@ -196,6 +201,16 @@ func signSLHSubject(ctx *cli.Context, data []byte, maxBytes int64) (bool, error)
 		return true, issueProtectedNativeACME(ctx, csr)
 	}
 	ott := ctx.String("token")
+	if ott == "" {
+		flow, err := cautils.NewCertificateFlow(ctx, cautils.WithCertificateRequest(csr))
+		if err != nil {
+			return true, err
+		}
+		ott, err = flow.GenerateToken(ctx, csr.Subject.CommonName, mergeSans(nil, csr))
+		if err != nil {
+			return true, err
+		}
+	}
 	jwt, err := token.ParseInsecure(ott)
 	if err != nil || jwt.Payload.Type() != token.JWK || !strings.EqualFold(jwt.Payload.Subject, csr.Subject.CommonName) {
 		return true, errors.New("a signed SLH CSR requires a matching JWK token or ACME")

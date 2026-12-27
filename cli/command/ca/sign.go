@@ -26,6 +26,7 @@ func signCertificateCommand() cli.Command {
 		Usage:  "generate a new certificate from signing a certificate request",
 		UsageText: `**bigfoot ca sign** <csr-file> <crt-file>
 [**--token**=<token>] [**--issuer**=<name>] [**--provisioner-password-file=<file>]
+[**--issuer-generation**=<uuid>]
 [**--not-before**=<time|duration>] [**--not-after**=<time|duration>]
 [**--set**=<key=value>] [**--set-file**=<file>]
 [**--acme**=<uri>] [**--standalone**] [**--webroot**=<file>]
@@ -168,6 +169,7 @@ $ bigfoot ca sign foo.csr foo.crt \
 			flags.K8sSATokenPathFlag,
 			flags.CaConfig,
 			flags.CaURL,
+			flags.IssuerGeneration,
 			flags.Root,
 			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for validating the issued certificate chain."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
@@ -190,6 +192,13 @@ $ bigfoot ca sign foo.csr foo.crt \
 }
 
 func signCertificateAction(ctx *cli.Context) error {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
+	if selected != nil && (ctx.Bool("offline") || ctx.IsSet("acme") || hasSignedACMEFiles(ctx) || ctx.String("x5c-cert") != "") {
+		return errors.New("--issuer-generation requires online native signing with a JWK token")
+	}
 	if _, err := utils.ExpectedEKUs(ctx); err != nil {
 		return err
 	}

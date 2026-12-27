@@ -172,6 +172,7 @@ func generateOIDCToken(ctx *cli.Context, p *provisioner.OIDC) (string, error) {
 }
 
 type tokenAttrs struct {
+	signingOptions              []token.Options
 	subject                     string
 	root                        string
 	caURL                       string
@@ -553,6 +554,14 @@ func generateJWKToken(ctx *cli.Context, p *provisioner.JWK, tokType int, tokAttr
 		tokAttrs.notBefore, tokAttrs.notAfter, jwk)
 	switch tokType {
 	case SignType:
+		if tokAttrs.signingOptions != nil {
+			sans := tokAttrs.sans
+			if len(sans) == 0 {
+				sans = []string{tokAttrs.subject}
+			}
+			options := append([]token.Options{token.WithSANS(sans)}, tokAttrs.signingOptions...)
+			return tokenGen.Token(tokAttrs.subject, options...)
+		}
 		return tokenGen.SignToken(tokAttrs.subject, tokAttrs.sans)
 	case RevokeType:
 		return tokenGen.RevokeToken(tokAttrs.subject)

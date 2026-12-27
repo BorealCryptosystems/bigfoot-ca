@@ -26,6 +26,9 @@ func (c *OfflineCA) CompositeAudience(path string) (string, error) {
 // SignComposite applies the real local authority's provisioner and signing
 // rules to one complete RFC 10073 request, without an HTTP server.
 func (c *OfflineCA) SignComposite(req *api.SignRequest) (*api.SignResponse, error) {
+	if req != nil && req.IssuerGeneration != nil {
+		return nil, errors.New("issuer generation selection requires an online managed authority")
+	}
 	if c == nil || c.authority == nil || req == nil ||
 		req.CsrPEM.CertificateRequest == nil || req.OTT == "" {
 		return nil, errors.New("offline composite CA is unavailable")

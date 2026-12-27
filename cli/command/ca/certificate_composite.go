@@ -128,6 +128,10 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 }
 
 func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr *composite.CertificateRequest, certPath string) error {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
 	maxBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
 		return err
@@ -151,8 +155,9 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 		return err
 	}
 	signRequest := &api.SignRequest{
-		CsrPEM: api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csr.RawDER()}},
-		OTT:    ott, NotBefore: notBefore, NotAfter: notAfter,
+		IssuerGeneration: selected,
+		CsrPEM:           api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csr.RawDER()}},
+		OTT:              ott, NotBefore: notBefore, NotAfter: notAfter,
 		TemplateData: templateData,
 	}
 	var response *api.SignResponse
