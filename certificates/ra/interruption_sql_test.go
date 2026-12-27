@@ -77,6 +77,15 @@ func (s *interruptionStore) GetBounded(bucket, key []byte, limit int) ([]byte, e
 	}).GetBounded(bucket, key, limit)
 }
 
+// Keep the real store's ownership capability visible through the interruption
+// observer. This wrapper observes native commits; it does not own another store.
+func (s *interruptionStore) TransactionScope() database.TransactionScope {
+	if s == nil {
+		return database.UnavailableTransactions
+	}
+	return database.ScopeOf(s.DB)
+}
+
 func (s *interruptionStore) commit(tx *database.Tx) error {
 	if timed, ok := s.DB.(interface{ UpdateWithClock(*database.Tx) error }); ok {
 		return timed.UpdateWithClock(tx)

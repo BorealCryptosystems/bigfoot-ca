@@ -22,6 +22,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/rajson"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/google/uuid"
+	"github.com/smallstep/nosql"
 )
 
 // RAOperationsConfig is opt-in and applies only to the dedicated API routes.
@@ -154,10 +155,16 @@ func (c *Config) ValidateRAOperations() error {
 	}
 	a := c.AuthorityConfig
 	if a == nil || c.MTC != nil || c.KMS != nil || c.ServiceTLS != nil || c.DB == nil ||
-		!slices.Contains([]string{"bbolt", "mysql", "postgresql"}, c.DB.Type) ||
 		!a.Options.Is(cas.SoftCAS) || a.EnableAdmin || a.SLHProof != nil ||
 		(a.DeploymentType != "" && a.DeploymentType != "standalone") ||
 		(a.X509Profile != "" && a.X509Profile != "classic") {
+		return errRAConfig
+	}
+	driver, driverErr := nosql.CanonicalDriver(c.DB.Type)
+	if driverErr != nil || driver != c.DB.Type {
+		return errRAConfig
+	}
+	if _, err := nosql.ClockedDriverScope(driver); err != nil {
 		return errRAConfig
 	}
 	id, e := uuid.Parse(a.AuthorityID)

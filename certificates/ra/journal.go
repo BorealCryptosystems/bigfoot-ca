@@ -75,7 +75,20 @@ type journal struct {
 	cfg      *config.RAOperationsConfig
 	identity string
 	role     []byte
-	local    bool
+}
+
+func checkJournalStore(store *db.DB, cfg *config.Config) error {
+	if store == nil || cfg == nil || cfg.DB == nil {
+		return errUnavailable
+	}
+	expected, err := nosql.ClockedDriverScope(cfg.DB.Type)
+	if err != nil || database.ScopeOf(store.DB) != expected {
+		return errUnavailable
+	}
+	if _, ok := store.DB.(database.ClockedUpdater); !ok {
+		return errUnavailable
+	}
+	return nil
 }
 
 func randomID() string {
@@ -97,6 +110,9 @@ func encode(value any) ([]byte, error) {
 func Initialize(store *db.DB, cfg *config.Config, previous, next []byte) error {
 	if store == nil || cfg == nil || cfg.RAOperations == nil || cfg.ValidateRAOperations() != nil || len(previous) == 0 || len(next) == 0 || bytes.Equal(previous, next) {
 		return errUnavailable
+	}
+	if err := checkJournalStore(store, cfg); err != nil {
+		return err
 	}
 	path := cfg.RAOperations.Witness
 	parent, err := maintenancecli.PrivateOutputParent(path)
@@ -378,15 +394,11 @@ func (j *journal) move(old *record, next record, apply transaction) error {
 		}
 		tx.Set(table, key, data)
 		tx.Set(table, headKey, updated)
-		if j.local {
-			timed, ok := j.store.DB.(interface{ UpdateWithClock(*database.Tx) error })
-			if !ok {
-				return errUnavailable
-			}
-			err = timed.UpdateWithClock(tx)
-		} else {
-			err = j.store.Update(tx)
+		timed, ok := j.store.DB.(database.ClockedUpdater)
+		if !ok {
+			return errUnavailable
 		}
+		err = timed.UpdateWithClock(tx)
 		if errors.Is(err, database.ErrCompareFailed) {
 			return errConflict
 		}
@@ -411,6 +423,9 @@ func CloseReservation(store *db.DB, cfg *config.Config, id, owner, digest string
 	if cfg == nil || cfg.RAOperations == nil || cfg.ValidateRAOperations() != nil || store == nil {
 		return errDenied
 	}
+	if err := checkJournalStore(store, cfg); err != nil {
+		return err
+	}
 	if _, e := octets(id); e != nil {
 		return errRequest
 	}
@@ -421,7 +436,12 @@ func CloseReservation(store *db.DB, cfg *config.Config, id, owner, digest string
 	if e != nil {
 		return errUnavailable
 	}
-	j := journal{store: store, cfg: cfg.RAOperations, identity: cfg.AuthorityConfig.AuthorityID, role: role, local: cfg.DB.Type == "bbolt"}
+	j := journal{
+		store:    store,
+		cfg:      cfg.RAOperations,
+		identity: cfg.AuthorityConfig.AuthorityID,
+		role:     role,
+	}
 	if e = j.audit(); e != nil {
 		return errUnavailable
 	}

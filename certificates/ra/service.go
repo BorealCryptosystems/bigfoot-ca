@@ -41,12 +41,20 @@ func New(auth *authority.Authority, cfg *config.Config) (*Service, error) {
 	if !ok || store == nil {
 		return nil, errUnavailable
 	}
+	if err := checkJournalStore(store, cfg); err != nil {
+		return nil, err
+	}
 	role, e := store.GetBounded(table, roleKey, 4096)
 	if e != nil {
 		return nil, errUnavailable
 	}
-	j := journal{store: store, cfg: cfg.RAOperations, identity: cfg.AuthorityConfig.AuthorityID, role: role, local: cfg.DB.Type == "bbolt"}
-	if !j.local {
+	j := journal{
+		store:    store,
+		cfg:      cfg.RAOperations,
+		identity: cfg.AuthorityConfig.AuthorityID,
+		role:     role,
+	}
+	if database.ScopeOf(store.DB) == database.SharedTransactions {
 		for _, bucket := range [][]byte{table, certificates, attribution, revoked} {
 			if store.EnsureClassicSQLValueCapacity(bucket, MaxReceipt, false) != nil {
 				return nil, errUnavailable
