@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -29,12 +30,18 @@ var orderV3CleanupCursorKey = []byte("order-cleanup-cursor")
 func (db *DB) CleanupRetainedOrdersV3(ctx context.Context,
 	limit int,
 ) (int, error) {
-	if db == nil || ctx == nil || ctx.Err() != nil ||
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if db == nil || ctx == nil ||
 		limit < 1 || limit > 64 {
 		return 0, errors.New("invalid ACME order cleanup request")
 	}
-	active, err := db.orderV3Active()
-	if err != nil || !active {
+	active, err := db.orderV3ActiveContext(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("ACME maintenance schema is unavailable: %w", err)
+	}
+	if !active {
 		return 0, errors.New("ACME order cleanup requires active v3 schema")
 	}
 	cursor, err := db.boundedValue(orderV3MetaTable,
@@ -44,7 +51,7 @@ func (db *DB) CleanupRetainedOrdersV3(ctx context.Context,
 	} else if err != nil || len(cursor) == 0 || len(cursor) > 255 {
 		return 0, errors.New("invalid ACME order cleanup cursor")
 	}
-	page, err := db.boundedPage(accountOrderPageV3Table,
+	page, err := db.boundedPage(ctx, accountOrderPageV3Table,
 		cursor, maxOrderV3IndexBytes)
 	if err != nil {
 		return 0, err

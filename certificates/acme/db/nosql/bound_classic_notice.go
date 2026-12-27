@@ -38,7 +38,7 @@ func (db *DB) ReportBoundClassicRecovery(ctx context.Context, observer *authorit
 	if !validClassicLocalContext(db, ctx) {
 		return errors.New("bound local recovery reporting unavailable")
 	}
-	if active, err := db.orderV3Active(); err != nil {
+	if active, err := db.orderV3ActiveContext(ctx); err != nil {
 		return fmt.Errorf("bound recovery schema unavailable: %w", err)
 	} else if !active {
 		return errors.New("bound recovery schema inactive")
@@ -48,7 +48,7 @@ func (db *DB) ReportBoundClassicRecovery(ctx context.Context, observer *authorit
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		page, err := db.boundedPage(classicFinalizationTable, after, maxClassicSQLIntentRecordBytes)
+		page, err := db.boundedPage(ctx, classicFinalizationTable, after, maxClassicSQLIntentRecordBytes)
 		if err != nil {
 			return err
 		}

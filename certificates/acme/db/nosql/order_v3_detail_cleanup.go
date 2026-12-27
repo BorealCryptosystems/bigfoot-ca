@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
@@ -27,12 +28,18 @@ var orderV3ProblemCleanupCursorKey = []byte("problem-cleanup-cursor")
 func (db *DB) CleanupOrderV3OrphanDetails(ctx context.Context,
 	limit int,
 ) (int, error) {
-	if db == nil || ctx == nil || ctx.Err() != nil ||
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if db == nil || ctx == nil ||
 		limit < 2 || limit > 64 {
 		return 0, errors.New("invalid ACME order detail cleanup request")
 	}
-	active, err := db.orderV3Active()
-	if err != nil || !active {
+	active, err := db.orderV3ActiveContext(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("ACME maintenance schema is unavailable: %w", err)
+	}
+	if !active {
 		return 0, errors.New("ACME order v3 cleanup requires active schema")
 	}
 	first, err := db.cleanupOrderV3DetailTable(ctx,
@@ -56,7 +63,7 @@ func (db *DB) cleanupOrderV3DetailTable(ctx context.Context,
 	} else if err != nil || len(cursor) == 0 || len(cursor) > 255 {
 		return 0, errors.New("invalid ACME detail cleanup cursor")
 	}
-	page, err := db.boundedPage(table, cursor, maxOrderV3DetailBytes)
+	page, err := db.boundedPage(ctx, table, cursor, maxOrderV3DetailBytes)
 	if err != nil {
 		return 0, err
 	}

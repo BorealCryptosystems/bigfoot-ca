@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
@@ -21,19 +22,25 @@ import (
 func (db *DB) CheckSLHProcessingIndexPage(ctx context.Context,
 	after []byte, limit int,
 ) ([]byte, error) {
-	if db == nil || ctx == nil || ctx.Err() != nil ||
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if db == nil || ctx == nil ||
 		limit < 1 || limit > 32 || len(after) > maxAccountOrderIDBytes {
 		return nil, errors.New("invalid SLH recovery index diagnostic")
 	}
-	active, err := db.orderV3Active()
-	if err != nil || !active {
+	active, err := db.orderV3ActiveContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("ACME maintenance schema is unavailable: %w", err)
+	}
+	if !active {
 		return nil, errors.New("SLH recovery index diagnostic requires v3")
 	}
 	getter, ok := db.db.(boundedPointGetter)
 	if !ok {
 		return nil, errors.New("bounded SLH diagnostic reads are unavailable")
 	}
-	page, err := db.boundedPage(slhFinalizationResultTable,
+	page, err := db.boundedPage(ctx, slhFinalizationResultTable,
 		after, maxSLHResultRecordBytes)
 	if err != nil {
 		return nil, err

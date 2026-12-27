@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
@@ -20,12 +21,18 @@ import (
 func (db *DB) AuditSLHProcessingIndex(ctx context.Context,
 	repair bool,
 ) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if db == nil || !db.offlineOrderMaintenance || ctx == nil ||
-		ctx.Err() != nil || !orderV3WritersIntegrated {
+		!orderV3WritersIntegrated {
 		return errors.New("offline SLH recovery index audit is unavailable")
 	}
-	active, err := db.orderV3Active()
-	if err != nil || !active {
+	active, err := db.orderV3ActiveContext(ctx)
+	if err != nil {
+		return fmt.Errorf("ACME maintenance schema is unavailable: %w", err)
+	}
+	if !active {
 		return errors.New("SLH recovery index audit requires active v3")
 	}
 	getter, ok := db.db.(boundedPointGetter)
@@ -34,7 +41,7 @@ func (db *DB) AuditSLHProcessingIndex(ctx context.Context,
 	}
 	var after []byte
 	for {
-		page, err := db.boundedPage(slhFinalizationResultTable,
+		page, err := db.boundedPage(ctx, slhFinalizationResultTable,
 			after, maxSLHResultRecordBytes)
 		if err != nil {
 			return err
@@ -55,7 +62,7 @@ func (db *DB) AuditSLHProcessingIndex(ctx context.Context,
 	}
 	after = nil
 	for {
-		page, err := db.boundedPage(slhProcessingResultIndexTable,
+		page, err := db.boundedPage(ctx, slhProcessingResultIndexTable,
 			after, maxSLHProcessingIndexBytes)
 		if err != nil {
 			return err
