@@ -11,7 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
@@ -119,27 +119,40 @@ func OpenFencedView(path, origin string, signer *Signer,
 	if err != nil {
 		return nil, err
 	}
-	if err := view.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
-		if meta == nil {
-			return ErrView
+	if err := view.write(func(tx database.WriteTransaction) error {
+		meta := viewMeta
+		storedMarker, storedMarkerErr := viewRecord(tx, meta, viewFencedMarker)
+		if storedMarkerErr != nil {
+			return storedMarkerErr
 		}
-		if marker := meta.Get(viewFencedMarker); marker == nil {
-			state, err := readViewState(meta)
+		if marker := storedMarker; marker == nil {
+			state, err := readViewState(tx)
+			storedPending, storedPendingErr := viewRecord(tx, meta, viewPending)
+			if storedPendingErr != nil {
+				return storedPendingErr
+			}
+			storedID, storedIDErr := viewRecord(tx, meta, viewLatestID)
+			if storedIDErr != nil {
+				return storedIDErr
+			}
+			storedSignature, storedSignatureErr := viewRecord(tx, meta, viewSignature)
+			if storedSignatureErr != nil {
+				return storedSignatureErr
+			}
 			if err != nil || state.Size != 0 ||
 				state.Root != merkle.EmptyHash() ||
-				meta.Get(viewPending) != nil ||
-				meta.Get(viewLatestID) != nil ||
-				meta.Get(viewSignature) != nil {
+				storedPending != nil ||
+				storedID != nil ||
+				storedSignature != nil {
 				return ErrView
 			}
 		} else if !bytes.Equal(marker, []byte("v2")) {
 			return ErrView
 		}
-		if err := effect.Init(tx); err != nil {
+		if err := effect.InitTransaction(tx); err != nil {
 			return err
 		}
-		return meta.Put(viewFencedMarker, []byte("v2"))
+		return tx.Set(meta, viewFencedMarker, []byte("v2"))
 	}); err != nil {
 		return nil, errors.Join(err, view.Close())
 	}
@@ -152,21 +165,30 @@ func (v *View) fencedLocalSignature(id [32]byte,
 ) (Signature, bool, bool, error) {
 	var signature Signature
 	var signed, pending bool
-	err := v.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
-		if meta == nil {
-			return ErrView
-		}
-		state, err := readViewState(meta)
+	err := v.read(func(tx database.ReadTransaction) error {
+		meta := viewMeta
+		state, err := readViewState(tx)
 		if err != nil {
 			return err
 		}
 		if state == candidate.State {
-			if !bytes.Equal(meta.Get(viewLatestID), id[:]) ||
-				meta.Get(viewPending) != nil {
+			storedID, storedIDErr := viewRecord(tx, meta, viewLatestID)
+			if storedIDErr != nil {
+				return storedIDErr
+			}
+			storedPending, storedPendingErr := viewRecord(tx, meta, viewPending)
+			if storedPendingErr != nil {
+				return storedPendingErr
+			}
+			if !bytes.Equal(storedID, id[:]) ||
+				storedPending != nil {
 				return ErrView
 			}
-			data := meta.Get(viewSignature)
+			storedSignature, storedSignatureErr := viewRecord(tx, meta, viewSignature)
+			if storedSignatureErr != nil {
+				return storedSignatureErr
+			}
+			data := storedSignature
 			if len(data) != 8+2420 {
 				return ErrView
 			}
@@ -182,7 +204,11 @@ func (v *View) fencedLocalSignature(id [32]byte,
 			state.Root != candidate.PreviousRoot {
 			return ErrView
 		}
-		if data := meta.Get(viewPending); data != nil {
+		storedPending, storedPendingErr := viewRecord(tx, meta, viewPending)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		if data := storedPending; data != nil {
 			if !matchesPending(data, id, candidate) {
 				return ErrView
 			}

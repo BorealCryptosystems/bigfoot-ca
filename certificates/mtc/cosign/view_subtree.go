@@ -6,7 +6,7 @@ package cosign
 import (
 	"context"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -29,13 +29,17 @@ func (v *View) SignSubtree(ctx context.Context, start, end uint64,
 	var currentSize uint64
 	var currentRoot merkle.Hash
 	var checkpointID [32]byte
-	err := v.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
-		state, err := readViewState(meta)
+	err := v.read(func(tx database.ReadTransaction) error {
+		meta := viewMeta
+		state, err := readViewState(tx)
 		if err != nil || end > state.Size || state.Size == 0 {
 			return ErrView
 		}
-		latestID := meta.Get(viewLatestID)
+		storedID, storedIDErr := viewRecord(tx, meta, viewLatestID)
+		if storedIDErr != nil {
+			return storedIDErr
+		}
+		latestID := storedID
 		if len(latestID) != 32 {
 			return ErrView
 		}

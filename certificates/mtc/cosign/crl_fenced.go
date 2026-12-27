@@ -11,7 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -187,20 +187,21 @@ func (v *View) readDirectCRL(claim effect.Claim,
 	var der []byte
 	var local effect.Result
 	var found bool
-	err := v.db.View(func(tx *bbolt.Tx) error {
+	err := v.readLimit(maxBytes, func(tx database.ReadTransaction) error {
 		var err error
-		local, found, err = effect.Lookup(tx, claim.ID)
+		local, found, err = effect.LookupTransaction(tx, claim.ID)
 		if err != nil || !found {
 			return err
 		}
 		if local.Claim != claim {
 			return effect.ErrConflict
 		}
-		bucket := tx.Bucket(directCRLBucket)
-		if bucket == nil {
-			return ErrView
+		bucket := directCRLBucket
+		storedCRL, storedCRLErr := viewRecord(tx, bucket, claim.ID[:])
+		if storedCRLErr != nil {
+			return storedCRLErr
 		}
-		if raw := bucket.Get(claim.ID[:]); raw != nil {
+		if raw := storedCRL; raw != nil {
 			if len(raw) == 0 || len(raw) > maxBytes {
 				return ErrView
 			}
@@ -299,11 +300,11 @@ func (v *View) SignDirectCRLFenced(effects effect.Claimer,
 		return nil, errors.Join(resultErr, err)
 	}
 	var first bool
-	err = v.db.Update(func(tx *bbolt.Tx) error {
-		if _, err := tx.CreateBucketIfNotExists(directCRLBucket); err != nil {
+	err = v.writeLimit(maxBytes, func(tx database.WriteTransaction) error {
+		if _, err := createViewTable(tx, directCRLBucket); err != nil {
 			return err
 		}
-		_, first, err = effect.Begin(tx, claim)
+		_, first, err = effect.BeginTransaction(tx, claim)
 		return err
 	})
 	if err != nil || !first {
@@ -321,15 +322,19 @@ func (v *View) SignDirectCRLFenced(effects effect.Claimer,
 	if err != nil {
 		return nil, err
 	}
-	if err := v.db.Update(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(directCRLBucket)
-		if bucket == nil || bucket.Get(claim.ID[:]) != nil {
+	if err := v.writeLimit(maxBytes, func(tx database.WriteTransaction) error {
+		bucket := directCRLBucket
+		storedCRL, storedCRLErr := viewRecord(tx, bucket, claim.ID[:])
+		if storedCRLErr != nil {
+			return storedCRLErr
+		}
+		if storedCRL != nil {
 			return ErrView
 		}
-		if err := bucket.Put(claim.ID[:], der); err != nil {
+		if err := tx.Set(bucket, claim.ID[:], der); err != nil {
 			return err
 		}
-		return effect.Complete(tx, claim, result)
+		return effect.CompleteTransaction(tx, claim, result)
 	}); err != nil {
 		return nil, err
 	}

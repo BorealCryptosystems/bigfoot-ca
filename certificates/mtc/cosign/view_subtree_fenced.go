@@ -11,7 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
@@ -79,17 +79,25 @@ func (v *View) fencedSubtreeReference() (
 ) {
 	var state checkpoint.State
 	var id [32]byte
-	err := v.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
-		if meta == nil || meta.Get(viewPending) != nil {
+	err := v.read(func(tx database.ReadTransaction) error {
+		meta := viewMeta
+		storedPending, storedPendingErr := viewRecord(tx, meta, viewPending)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		if storedPending != nil {
 			return ErrView
 		}
 		var err error
-		state, err = readViewState(meta)
+		state, err = readViewState(tx)
 		if err != nil || state.Size == 0 {
 			return ErrView
 		}
-		latestID := meta.Get(viewLatestID)
+		storedID, storedIDErr := viewRecord(tx, meta, viewLatestID)
+		if storedIDErr != nil {
+			return storedIDErr
+		}
+		latestID := storedID
 		if len(latestID) != len(id) {
 			return ErrView
 		}
@@ -104,9 +112,9 @@ func (v *View) fencedSubtreeLocal(claim effect.Claim) (
 ) {
 	var result effect.Result
 	var found bool
-	err := v.db.View(func(tx *bbolt.Tx) error {
+	err := v.read(func(tx database.ReadTransaction) error {
 		var err error
-		result, found, err = effect.Lookup(tx, claim.ID)
+		result, found, err = effect.LookupTransaction(tx, claim.ID)
 		return err
 	})
 	return result, found, err
@@ -216,8 +224,8 @@ func (v *View) SignSubtreeFenced(ctx context.Context,
 		return Signature{}, claim, errors.Join(resultErr, err)
 	}
 	var first bool
-	err = v.db.Update(func(tx *bbolt.Tx) error {
-		_, first, err = effect.Begin(tx, claim)
+	err = v.write(func(tx database.WriteTransaction) error {
+		_, first, err = effect.BeginTransaction(tx, claim)
 		return err
 	})
 	if err != nil || !first {
@@ -235,8 +243,8 @@ func (v *View) SignSubtreeFenced(ctx context.Context,
 		v.origin, start, end, hash); err != nil {
 		return Signature{}, claim, err
 	}
-	if err := v.db.Update(func(tx *bbolt.Tx) error {
-		return effect.Complete(tx, claim, wire)
+	if err := v.write(func(tx database.WriteTransaction) error {
+		return effect.CompleteTransaction(tx, claim, wire)
 	}); err != nil {
 		return Signature{}, claim, err
 	}
