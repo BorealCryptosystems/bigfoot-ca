@@ -8,9 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/smallstep/nosql"
@@ -82,33 +82,12 @@ func bindLocalAuthority(cfg *config.Config, record *authorityRoleRecord) error {
 }
 
 func existingLocalStore(c *db.Config) (os.FileInfo, error) {
-	missing := errors.New("local authority store absent or inaccessible; restore the initialized store")
-	// The packaged service uses a controlled link from /etc to its state volume.
-	info, err := os.Stat(c.DataSource)
-	if err != nil {
-		return nil, missing
+	if c == nil {
+		return nil, errors.New("local authority store configuration required")
 	}
-	switch strings.ToLower(c.Type) {
-	case nosql.BBoltDriver:
-		if !info.Mode().IsRegular() || info.Size() == 0 {
-			return nil, missing
-		}
-	case nosql.BadgerDriver, nosql.BadgerV1Driver, nosql.BadgerV2Driver:
-		if !info.IsDir() {
-			return nil, missing
-		}
-		manifest, err := os.Lstat(filepath.Join(c.DataSource, "MANIFEST"))
-		if err != nil || !manifest.Mode().IsRegular() || manifest.Size() == 0 {
-			return nil, missing
-		}
-		if c.ValueDir != "" {
-			values, err := os.Lstat(c.ValueDir)
-			if err != nil || !values.IsDir() {
-				return nil, missing
-			}
-		}
-	default:
-		return nil, errors.New("unsupported local authority database")
+	info, err := nosql.InspectLocalStore(c.Type, c.DataSource, c.ValueDir)
+	if err != nil {
+		return nil, fmt.Errorf("local authority store absent or inaccessible; restore the initialized store: %w", err)
 	}
 	return info, nil
 }
