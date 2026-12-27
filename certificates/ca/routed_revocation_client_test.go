@@ -32,14 +32,16 @@ import (
 )
 
 type revocationClientFixture struct {
-	client   transitionClient
-	store    *registry.Store
-	posts    *atomic.Int64
-	root     string
-	password string
+	client     transitionClient
+	store      *registry.Store
+	posts      *atomic.Int64
+	renewPosts *atomic.Int64
+	root       string
+	holderRoot string
+	password   string
 }
 
-func newRevocationClientFixture(t *testing.T) revocationClientFixture {
+func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationClientFixture {
 	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
@@ -73,6 +75,9 @@ func newRevocationClientFixture(t *testing.T) revocationClientFixture {
 		Subject: decision.Profile{Algorithm: e.spec.Profile, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
 	}
 	rules.Certificates = []decision.Policy{{Scope: scope, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}}
+	if len(allowRenewal) == 1 && allowRenewal[0] {
+		rules.Certificates[0].Global.Renew = decision.Allow
+	}
 	rules.Revocation = []authority.RevocationGrant{{Self: true, Token: true,
 		Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny}},
 	}}
@@ -80,10 +85,14 @@ func newRevocationClientFixture(t *testing.T) revocationClientFixture {
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
 	posts := new(atomic.Int64)
+	renewPosts := new(atomic.Int64)
 	handler := instance.srv.Handler
 	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && (r.URL.Path == "/revoke" || r.URL.Path == "/1.0/revoke") {
 			posts.Add(1)
+		}
+		if r.Method == http.MethodPost && (r.URL.Path == "/renew" || r.URL.Path == "/1.0/renew") {
+			renewPosts.Add(1)
 		}
 		handler.ServeHTTP(w, r)
 	})
@@ -97,7 +106,10 @@ func newRevocationClientFixture(t *testing.T) revocationClientFixture {
 	trust := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serviceAnchor.Raw})
 	serviceRoot := filepath.Join(t.TempDir(), "service-root.pem")
 	require.NoError(t, os.WriteFile(serviceRoot, trust, 0600))
-	return revocationClientFixture{client: newTransitionClient(t, cfg, roots, signer), store: f.store, posts: posts, root: serviceRoot, password: password}
+	return revocationClientFixture{
+		client: newTransitionClient(t, cfg, roots, signer), store: f.store,
+		posts: posts, renewPosts: renewPosts, root: serviceRoot, holderRoot: root, password: password,
+	}
 }
 
 func (f revocationClientFixture) token(t *testing.T, subject string) string {

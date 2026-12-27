@@ -2,6 +2,7 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	cryptoRand "crypto/rand"
 	"crypto/tls"
@@ -14,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -715,17 +715,16 @@ func (r *renewer) Rekey(priv any, outCert, outKey string, writePrivateKey bool) 
 // RenewAndPrepareNext renews the cert and prepares the cert for it's next renewal.
 // NOTE: this function logs each time the certificate is successfully renewed.
 func (r *renewer) RenewAndPrepareNext(outFile string, expiresIn, renewPeriod time.Duration) (time.Duration, error) {
-	const durationOnErrors = 1 * time.Minute
 	infoLog := log.New(os.Stdout, "INFO: ", log.LstdFlags)
 
 	resp, err := r.Renew(outFile)
 	if err != nil {
-		return durationOnErrors, err
+		return 0, err
 	}
 
 	x509Chain, err := pemutil.ReadCertificateBundle(outFile)
 	if err != nil {
-		return durationOnErrors, errs.Wrap(err, "error reading certificate chain")
+		return 0, errs.Wrap(err, "error reading certificate chain")
 	}
 	x509ChainBytes := make([][]byte, len(x509Chain))
 	for i, c := range x509Chain {
@@ -738,7 +737,7 @@ func (r *renewer) RenewAndPrepareNext(outFile string, expiresIn, renewPeriod tim
 		Leaf:        x509Chain[0],
 	}
 	if len(cert.Certificate) == 0 {
-		return durationOnErrors, errors.New("error loading certificate: certificate chain is empty")
+		return 0, errors.New("error loading certificate: certificate chain is empty")
 	}
 
 	// Prepare next transport
@@ -752,38 +751,13 @@ func (r *renewer) RenewAndPrepareNext(outFile string, expiresIn, renewPeriod tim
 }
 
 func (r *renewer) Daemon(outFile string, next, expiresIn, renewPeriod time.Duration, afterRenew func() error) error {
-	// Loggers
-	infoLog := log.New(os.Stdout, "INFO: ", log.LstdFlags)
-	errLog := log.New(os.Stderr, "ERROR: ", log.LstdFlags)
-
-	// Daemon loop
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(signals)
-
-	infoLog.Printf("first renewal in %s", next.Round(time.Second))
-	var err error
-	for {
-		select {
-		case sig := <-signals:
-			switch sig {
-			case syscall.SIGHUP:
-				if next, err = r.RenewAndPrepareNext(outFile, expiresIn, renewPeriod); err != nil {
-					errLog.Println(err)
-				} else if err := afterRenew(); err != nil {
-					errLog.Println(err)
-				}
-			case syscall.SIGINT, syscall.SIGTERM:
-				return nil
-			}
-		case <-time.After(next):
-			if next, err = r.RenewAndPrepareNext(outFile, expiresIn, renewPeriod); err != nil {
-				errLog.Println(err)
-			} else if err := afterRenew(); err != nil {
-				errLog.Println(err)
-			}
+	return runSLHDaemon(context.Background(), next, func() (time.Duration, error) {
+		following, err := r.RenewAndPrepareNext(outFile, expiresIn, renewPeriod)
+		if err != nil {
+			return 0, err
 		}
-	}
+		return following, afterRenew()
+	})
 }
 
 // RenewWithToken creates an authorization token with the given certificate and

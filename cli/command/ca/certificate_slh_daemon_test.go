@@ -6,6 +6,7 @@ package ca
 import (
 	"context"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -15,6 +16,27 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
 	"github.com/urfave/cli"
 )
+
+// The callback invokes the actual CLI operation against a real CA. It does
+// not substitute a response or simulate certificate issuance.
+func testSLHDaemonStopsAfterRealFailure(t *testing.T, operation func() error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Second)
+	defer cancel()
+	calls := 0
+	var cause error
+	err := runSLHDaemon(ctx, 0, func() (time.Duration, error) {
+		calls++
+		cause = operation()
+		if cause == nil {
+			cancel()
+		}
+		return time.Hour, cause
+	})
+	if ctx.Err() != nil || cause == nil || !errors.Is(err, cause) || calls != 1 {
+		t.Fatalf("real SLH operation error lost or repeated: context=%v error=%v calls=%d", ctx.Err(), err, calls)
+	}
+}
 
 func testSLHDaemonRealIterations(t *testing.T, caURL, serviceRoot,
 	issuerRoot, passwordPath, certPath, keyPath, authorityID,

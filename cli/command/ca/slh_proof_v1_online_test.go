@@ -206,6 +206,9 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(identity.Certificate) == 0 || !bytes.Equal(identity.Certificate[0], serviceDER) {
+		t.Fatal("CA did not use the explicitly configured HTTPS identity")
+	}
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -220,12 +223,8 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 
 	tlsRoots := x509.NewCertPool()
 	clientTLSRootPath := servicePath
-	tlsRootDER := serviceDER
-	if classicalIssuer {
-		clientTLSRootPath = issuerPath
-		tlsRootDER = issuerDER
-	}
-	serviceCertificate, err := x509.ParseCertificate(tlsRootDER)
+	// HTTPS uses ServiceTLS independently of the certificate issuer profile.
+	serviceCertificate, err := x509.ParseCertificate(serviceDER)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,10 +471,9 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	if err := ctx.Set("out", wrongAuthorityOutput); err != nil {
 		t.Fatal(err)
 	}
-	if err := slhRenewOnce(ctx, certPath, keyPath, 1<<20,
-		func() error { return nil }); err == nil {
-		t.Fatal("CLI SLH-DSA renewal accepted a foreign logical authority")
-	}
+	testSLHDaemonStopsAfterRealFailure(t, func() error {
+		return slhRenewOnce(ctx, certPath, keyPath, 1<<20, func() error { return nil })
+	})
 	if _, err := os.Stat(wrongAuthorityOutput); !os.IsNotExist(err) {
 		t.Fatalf("foreign-authority refusal wrote an output: %v", err)
 	}
@@ -489,10 +487,9 @@ func testSLHProofV1CLILifecycleRealCA(t *testing.T, classicalIssuer bool) {
 	if err := ctx.Set("out", shortResponseOutput); err != nil {
 		t.Fatal(err)
 	}
-	if err := slhRenewOnce(ctx, certPath, keyPath, 1<<20,
-		func() error { return nil }); err == nil {
-		t.Fatal("CLI SLH-DSA renewal accepted an oversized response")
-	}
+	testSLHDaemonStopsAfterRealFailure(t, func() error {
+		return slhRenewOnce(ctx, certPath, keyPath, 1<<20, func() error { return nil })
+	})
 	if _, err := os.Stat(shortResponseOutput); !os.IsNotExist(err) {
 		t.Fatalf("oversized-response refusal wrote an output: %v", err)
 	}

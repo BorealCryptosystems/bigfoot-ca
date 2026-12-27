@@ -60,6 +60,17 @@ revocation POST. Offline, ACME and SLH proof-envelope revocation do not carry
 this selector and explicitly refuse it. An SLH subject can instead be targeted
 by a provisioner-authorized native request using its issuance ID and serial.
 
+## Certificate daemon failures
+
+The CLI renewal daemons and the supported SLH rekey daemon stop with an error
+after a failed request, response verification, file installation or service
+reload. They retain the error cause and do not schedule another PKI operation.
+Successful cycles continue on the configured schedule. A failed reload does
+not undo a certificate already issued or installed. Check the durable result
+and the local certificate/key files before restarting the command; configure
+any external supervisor accordingly. A lost response is not proof that no
+certificate was issued.
+
 ## SSH configuration
 
 Send a single JSON object to `POST /ssh/config`, `POST /ssh/config/user` or
