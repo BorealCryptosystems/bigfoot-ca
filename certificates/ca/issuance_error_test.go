@@ -37,6 +37,14 @@ func TestReadIssuanceErrorReference(t *testing.T) {
 	require.ErrorAs(t, err, &outcome)
 	require.Equal(t, id, outcome.IssuanceID)
 	require.Equal(t, http.StatusServiceUnavailable, outcome.StatusCode())
+	var friendly interface {
+		error
+		Message() string
+	}
+	require.ErrorAs(t, err, &friendly)
+	require.Same(t, outcome, friendly)
+	require.Contains(t, friendly.Message(), id)
+	require.Contains(t, friendly.Message(), "Do not resubmit")
 }
 
 func TestReadOrdinaryCAError(t *testing.T) {
@@ -49,6 +57,7 @@ func TestReadOrdinaryCAError(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, http.StatusForbidden, apiErr.StatusCode())
 	require.Equal(t, "issuer assignment refused", apiErr.Error())
+	require.Equal(t, "issuer assignment refused", apiErr.Message())
 }
 
 func TestReadIssuanceErrorRejectsAmbiguity(t *testing.T) {

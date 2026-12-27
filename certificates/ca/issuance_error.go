@@ -30,6 +30,13 @@ func (e *IssuanceError) Error() string {
 	return fmt.Sprintf("%s [issuanceId=%s; Do not resubmit]", e.cause.Error(), e.IssuanceID)
 }
 
+// Message preserves the reference for clients that display a friendly error.
+// Otherwise errors.As can select the underlying API message and discard the
+// only reference available to reconcile the interrupted operation.
+func (e *IssuanceError) Message() string {
+	return fmt.Sprintf("%s [issuanceId=%s; Do not resubmit]", e.cause.Message(), e.IssuanceID)
+}
+
 func (e *IssuanceError) Unwrap() error {
 	return e.cause
 }

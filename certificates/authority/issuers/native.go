@@ -181,6 +181,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 		return empty, err
 	}
 	pending := registry.Result{ID: id}
+	if r.Protocol == registry.Native {
+		if err := racut.Check(ctx, racut.NativeAllocated); err != nil {
+			return pending, err
+		}
+	}
 	if r.Protocol == registry.RA {
 		if err := racut.Check(ctx, racut.Allocated); err != nil {
 			return pending, err
@@ -213,6 +218,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 	})
 	if err != nil {
 		return pending, err
+	}
+	if r.Protocol == registry.Native {
+		if err := racut.Check(ctx, racut.NativeIssued); err != nil {
+			return pending, err
+		}
 	}
 	delivered, err := guard.Deliver(ctx, s, id, r.Principal)
 	if err != nil {
