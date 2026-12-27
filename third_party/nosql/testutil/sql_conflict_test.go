@@ -91,6 +91,14 @@ func TestDeleteConflictInputValidation(t *testing.T) {
 }
 
 func TestSQLIsolationRefusals(t *testing.T) {
+	for _, driver := range []string{"postgresql", "mysql"} {
+		for _, dsn := range []string{"", " \t\n"} {
+			if _, err := SQLIsolation(t.Context(), driver, dsn); !errors.Is(err, ErrInvalidFixture) {
+				t.Fatal("implicit fixture connection accepted")
+			}
+		}
+	}
+
 	if _, err := SQLIsolation(nil, "postgresql", ""); !errors.Is(err, ErrInvalidFixture) {
 		t.Fatal("nil context accepted")
 	}

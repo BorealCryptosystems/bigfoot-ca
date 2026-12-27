@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/smallstep/nosql/database"
@@ -43,7 +44,8 @@ type DeleteConflict interface {
 
 // SQLIsolation reads the actual session isolation of a configured nosql fixture.
 // Only PostgreSQL and MySQL are supported. The connection is always closed.
-// DSNs may contain credentials; callers must not log them.
+// Empty connection strings are refused. DSNs may contain credentials;
+// callers must not log them.
 func SQLIsolation(ctx context.Context, driver, dsn string) (level string, err error) {
 	bounded, cancel, err := fixtureContext(ctx)
 	if err != nil {
@@ -58,6 +60,9 @@ func SQLIsolation(ctx context.Context, driver, dsn string) (level string, err er
 		engine, query = "mysql", "SELECT @@transaction_isolation"
 	default:
 		return "", database.ErrOpNotSupported
+	}
+	if strings.TrimSpace(dsn) == "" {
+		return "", ErrInvalidFixture
 	}
 	available := false
 	for _, registered := range sql.Drivers() {
