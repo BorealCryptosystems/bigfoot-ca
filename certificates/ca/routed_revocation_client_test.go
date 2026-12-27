@@ -48,9 +48,10 @@ func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationCl
 }
 
 type revocationFixtureOptions struct {
-	DenySelf     bool
-	Publish      bool
-	LoseResponse bool
+	DenySelf         bool
+	Publish          bool
+	LoseResponse     bool
+	TruncateResponse bool
 }
 
 func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenewal bool, options ...revocationFixtureOptions) revocationClientFixture {
@@ -128,6 +129,24 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 				}
 				if err := connection.Close(); err != nil {
 					t.Error("failed to close response-loss connection")
+				}
+				return
+			}
+			if option.TruncateResponse {
+				capture := &truncatedRevocationResponse{ResponseWriter: w}
+				handler.ServeHTTP(capture, r)
+				replyStatus.Store(int64(capture.status))
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Error("failed to flush partial response")
+					return
+				}
+				connection, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error("failed to inject partial response loss")
+					return
+				}
+				if err := connection.Close(); err != nil {
+					t.Error("failed to close partial response connection")
 				}
 				return
 			}

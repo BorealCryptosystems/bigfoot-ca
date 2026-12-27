@@ -70,6 +70,11 @@ values. The CLI reports the same fields for holder proofs as for mTLS. A
 provisioner-authorized native request can still target an SLH subject by ID
 and serial without presenting a holder proof.
 
+The SLH proof SDK preserves response-read and close error causes. A truncated,
+oversized or incompletely closed response is not confirmation of failure on
+the server: the effect may already be durable. No automatic POST retry occurs;
+callers must not resubmit the operation after such an error.
+
 ## Certificate daemon failures
 
 The CLI renewal daemons and the supported SLH rekey daemon stop with an error

@@ -129,17 +129,34 @@ func (c *Client) sendSLHProofV1(ctx context.Context, path string, body []byte,
 	if err != nil {
 		return nil, clientError(err)
 	}
-	defer response.Body.Close()
-	encoded, err := io.ReadAll(io.LimitReader(response.Body,
-		maxResponseBytes+1))
-	if err != nil || int64(len(encoded)) > maxResponseBytes {
-		return nil, errors.New("SLH proof response exceeds its limit or cannot be read")
+	encoded, err := readSLHProofResponse(response.Body, maxResponseBytes)
+	if err != nil {
+		return nil, err
 	}
 	if response.StatusCode >= http.StatusBadRequest {
+		defer clear(encoded)
 		return nil, decodeCAError(response, encoded)
 	}
 	if response.StatusCode != expectedStatus {
+		clear(encoded)
 		return nil, errors.New("SLH proof CA returned an unsuccessful status")
+	}
+	return encoded, nil
+}
+
+// The caller validates the positive limit, including room for a sentinel byte.
+// This function owns closing the body. A partial response never becomes success;
+// preserve read and close causes without including the response in diagnostics.
+func readSLHProofResponse(body io.ReadCloser, limit int64) ([]byte, error) {
+	encoded, readErr := io.ReadAll(io.LimitReader(body, limit+1))
+	closeErr := body.Close()
+	var limitErr error
+	if int64(len(encoded)) > limit {
+		limitErr = errors.New("SLH proof response exceeds its limit")
+	}
+	if err := errors.Join(readErr, closeErr, limitErr); err != nil {
+		clear(encoded)
+		return nil, errors.Join(errors.New("SLH proof response could not be completed; do not resubmit"), err)
 	}
 	return encoded, nil
 }
