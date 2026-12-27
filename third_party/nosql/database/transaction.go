@@ -59,14 +59,20 @@ type WriteTransaction interface {
 	Del(table, key []byte) error
 }
 
-// TransactionalDB is an optional capability of an already-open nosql driver.
-// Callbacks are never retried and must not perform signing or provider calls.
-// Context cancellation is checked before the callback, during operations, and
-// before commit. Native lock waits and a commit already in progress may not be
-// interruptible. A commit error does not authorize repeating an external effect.
-// Closing the DB remains the responsibility of the caller that opened it.
-type TransactionalDB interface {
-	DB
+// AtomicStore provides callbacks over an owned store without exposing a native
+// handle. Callbacks are never retried and must not perform signing or provider
+// calls. Context cancellation is checked before the callback, during operations,
+// and before commit. Native lock waits and a commit already in progress may not
+// be interruptible. A commit error never authorizes repeating an external effect.
+// Closing the store remains the responsibility of the caller that opened it.
+type AtomicStore interface {
+	Close() error
 	View(context.Context, TransactionLimits, func(ReadTransaction) error) error
 	Modify(context.Context, TransactionLimits, func(WriteTransaction) error) error
+}
+
+// TransactionalDB is the atomic callback capability of a general nosql DB.
+type TransactionalDB interface {
+	DB
+	AtomicStore
 }

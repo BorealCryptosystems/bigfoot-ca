@@ -6,14 +6,15 @@ package registry
 import (
 	"bytes"
 	"context"
+	"io"
 
 	"github.com/smallstep/nosql/database"
 )
 
 // transactionalBackend borrows no native handles. The existing registry owner
 // retains the nosql store and closes it through the returned backend.
-func transactionalBackend(store database.DB, table []byte, create bool) (backend, error) {
-	capable, ok := store.(database.TransactionalDB)
+func transactionalBackend(store io.Closer, table []byte, create bool) (backend, error) {
+	capable, ok := store.(database.AtomicStore)
 	if !ok {
 		if err := store.Close(); err != nil {
 			return backend{}, uncertainSite("transaction backend close", err)
