@@ -90,7 +90,7 @@ func (db *DB) GetAccountOrderPage(ctx context.Context, accountID string,
 		return nil, nil, err
 	}
 	defer release()
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return nil, nil, err
 	}
 	return db.getAccountOrderPageV3(ctx, accountID, after, limit)
@@ -104,7 +104,7 @@ func (db *DB) projectAccountOrders(ctx context.Context, accountID string,
 		return nil, err
 	}
 	defer release()
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return nil, err
 	}
 	return db.projectAccountOrdersV3(ctx, accountID, includeAll)

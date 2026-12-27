@@ -55,11 +55,23 @@ func (*DB) ACMETransactionalSQL() bool { return true }
 func (db *DB) ListPage(bucket, after []byte,
 	limit, maxValueBytes int,
 ) ([]*database.Entry, error) {
-	if err := database.ValidateListPage(after, limit, maxValueBytes); err != nil {
+	return db.ListPageContext(context.Background(), bucket, after, limit, maxValueBytes)
+}
+
+// ListPageContext preserves bounded query semantics and uses the caller's
+// context on the existing pool. It does not use an owner's reserved session.
+func (db *DB) ListPageContext(ctx context.Context, bucket, after []byte,
+	limit, maxValueBytes int,
+) (entries []*database.Entry, err error) {
+	if err := database.ValidateContextListPage(ctx, after, limit, maxValueBytes); err != nil {
 		return nil, err
 	}
-	ctx, cancel := db.operationContext()
+	ctx, cancel, err := db.recordContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer cancel()
+	defer func() { entries, err = database.FinishContextPage(ctx, entries, err) }()
 	query := fmt.Sprintf("SELECT nkey, SUBSTRING(nvalue, 1, ?) FROM %s",
 		quoteIdentifier(string(bucket)))
 	args := []any{maxValueBytes + 1}
@@ -75,7 +87,7 @@ func (db *DB) ListPage(bucket, after []byte,
 		return nil, fmt.Errorf("query bounded page: %w", err)
 	}
 	defer rows.Close()
-	entries := make([]*database.Entry, 0, limit)
+	entries = make([]*database.Entry, 0, limit)
 	for rows.Next() {
 		var key, value []byte
 		if err := rows.Scan(&key, &value); err != nil {

@@ -59,7 +59,13 @@ func (db *DB) GetBounded(bucket, key []byte, maxValueBytes int) ([]byte, error) 
 	return value, err
 }
 
-// ListPage reads at most limit records after the exclusive key cursor.
+// ListPage merges the first eligible key from each supported key length.
+// Badger's persisted key prefix encodes length before bytes, so its native
+// order is not the binary order required by the exclusive page cursor.
+// The existing format is unchanged. One iterator performs 256 size checks,
+// at most 255 initial candidate seeks, then at most limit-1 candidate advances.
+// Only returned values are materialized. Candidate keys occupy at most
+// 255*255 bytes. Each candidate lookup uses one Seek and at most one Next.
 func (db *DB) ListPage(bucket, after []byte,
 	limit, maxValueBytes int,
 ) ([]*database.Entry, error) {
@@ -70,13 +76,6 @@ func (db *DB) ListPage(bucket, after []byte,
 	if err != nil {
 		return nil, err
 	}
-	seek := prefix
-	if len(after) != 0 {
-		seek, err = toBadgerKey(bucket, after)
-		if err != nil {
-			return nil, err
-		}
-	}
 	entries := make([]*database.Entry, 0, limit)
 	err = db.db.View(func(txn *badger.Txn) error {
 		if _, err := txn.Get(prefix); err != nil {
@@ -86,27 +85,78 @@ func (db *DB) ListPage(bucket, after []byte,
 		options.PrefetchValues = false
 		iterator := txn.NewIterator(options)
 		defer iterator.Close()
-		for iterator.Seek(seek); iterator.ValidForPrefix(prefix) &&
-			len(entries) < limit; iterator.Next() {
-			item := iterator.Item()
-			encoded := item.KeyCopy(nil)
-			if isBadgerTable(encoded) || len(after) != 0 && bytes.Equal(encoded, seek) {
-				continue
+
+		// The length is little endian. A nonzero high byte identifies a key
+		// outside the 255-byte paging contract, whatever its low byte.
+		for low := 0; low < 256; low++ {
+			oversized := append(bytes.Clone(prefix), byte(low), 1)
+			iterator.Seek(oversized)
+			if iterator.Valid() && bytes.HasPrefix(iterator.Item().Key(), oversized[:len(prefix)+1]) {
+				return errors.New("bounded page contains oversized key")
 			}
-			actualBucket, key, err := fromBadgerKey(encoded)
-			if err != nil || !bytes.Equal(actualBucket, bucket) ||
-				len(key) == 0 || len(key) > 255 {
-				return errors.New("bounded page contains invalid row")
+		}
+		candidate := func(length int, cursor []byte) ([]byte, error) {
+			group := append(bytes.Clone(prefix), byte(length), 0)
+			seek := append(bytes.Clone(group), cursor...)
+			iterator.Seek(seek)
+			if iterator.ValidForPrefix(group) && bytes.Equal(iterator.Item().Key(), seek) {
+				iterator.Next()
+			}
+			if !iterator.ValidForPrefix(group) {
+				return nil, nil
+			}
+			actualBucket, key, err := fromBadgerKey(iterator.Item().Key())
+			if err != nil || !bytes.Equal(actualBucket, bucket) || len(key) != length || bytes.Compare(key, cursor) <= 0 {
+				return nil, errors.New("bounded page contains invalid key")
+			}
+			return bytes.Clone(key), nil
+		}
+		var candidates [256][]byte
+		for length := 1; length < len(candidates); length++ {
+			candidates[length], err = candidate(length, after)
+			if err != nil {
+				return err
+			}
+		}
+		for len(entries) < limit {
+			selected := 0
+			for length := 1; length < len(candidates); length++ {
+				if candidates[length] != nil && (selected == 0 || bytes.Compare(candidates[length], candidates[selected]) < 0) {
+					selected = length
+				}
+			}
+			if selected == 0 {
+				break
+			}
+			key := candidates[selected]
+			encoded, err := toBadgerKey(bucket, key)
+			if err != nil {
+				return err
+			}
+			item, err := txn.Get(encoded)
+			if err != nil {
+				return err
 			}
 			value, err := copyBoundedValue(item, maxValueBytes)
 			if err != nil {
 				return err
 			}
 			entries = append(entries, &database.Entry{
-				Bucket: bucket, Key: key, Value: value,
+				Bucket: bucket,
+				Key:    key,
+				Value:  value,
 			})
+			if len(entries) < limit {
+				candidates[selected], err = candidate(selected, key)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
-	return entries, err
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
 }

@@ -27,8 +27,11 @@ func (db *DB) SetOrderListConcurrencyLimit(limit int) error {
 }
 
 func (db *DB) acquireOrderList(ctx context.Context) (func(), error) {
-	if db == nil || ctx == nil || ctx.Err() != nil {
+	if db == nil || ctx == nil {
 		return nil, errors.New("invalid ACME order list request")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	db.orderListMu.Lock()
 	slots := db.orderListSlots
