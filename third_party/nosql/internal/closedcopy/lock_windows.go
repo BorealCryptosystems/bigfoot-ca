@@ -1,7 +1,7 @@
 // Copyright 2026 Boreal Cryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
-package conversion
+package closedcopy
 
 import (
 	"golang.org/x/sys/windows"
@@ -9,10 +9,10 @@ import (
 	"os"
 )
 
-func sourceSharedLock(f *os.File, dir bool) error {
+func sharedLock(f *os.File, dir bool) error {
 	if dir {
 		// Badger on Windows uses an exclusive delete-on-close LOCK file.
-		// sourceNames refuses it and the directory timestamp is rechecked.
+		// fileNames refuses it and the directory timestamp is rechecked.
 		return nil
 	}
 	// bbolt locks the 64-bit offset immediately preceding zero on Windows.

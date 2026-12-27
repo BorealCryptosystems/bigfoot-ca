@@ -8,6 +8,7 @@ package badger
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"runtime"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/dgraph-io/badger/options"
 	"github.com/smallstep/nosql/database"
 	"github.com/smallstep/nosql/internal/badgerlayout"
+	"github.com/smallstep/nosql/internal/closedcopy"
 	"github.com/smallstep/nosql/internal/snapshot"
 )
 
@@ -74,4 +76,9 @@ func ReadPrivateSnapshot(ctx context.Context, path string, limits database.Snaps
 		return nil, err
 	}
 	return collector.Finish()
+}
+
+// CopyClosedFiles implements the closed physical inventory for this driver.
+func CopyClosedFiles(ctx context.Context, path, target string, limits database.ClosedFileLimits, stream io.Writer) error {
+	return closedcopy.Run(ctx, path, target, limits, stream, closedcopy.Layout{Directory: true})
 }

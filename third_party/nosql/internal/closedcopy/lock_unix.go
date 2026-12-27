@@ -3,7 +3,7 @@
 
 //go:build !windows
 
-package conversion
+package closedcopy
 
 import (
 	"golang.org/x/sys/unix"
@@ -11,6 +11,6 @@ import (
 )
 
 // bbolt locks the database file, Badger locks its containing directory.
-func sourceSharedLock(f *os.File, _ bool) error {
+func sharedLock(f *os.File, _ bool) error {
 	return unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB)
 }
