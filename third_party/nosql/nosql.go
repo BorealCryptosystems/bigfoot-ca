@@ -25,6 +25,8 @@ type Compactor interface {
 }
 
 var (
+	// WithFileOptions configures supported file-backed drivers.
+	WithFileOptions = database.WithFileOptions
 	// WithValueDir is a wrapper over database.WithValueDir.
 	WithValueDir = database.WithValueDir
 	// WithDatabase is a wrapper over database.WithDatabase.

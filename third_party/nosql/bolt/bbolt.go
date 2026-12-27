@@ -4,6 +4,7 @@ package bolt
 
 import (
 	"bytes"
+	"os"
 	"time"
 
 	"github.com/pkg/errors"
@@ -34,7 +35,24 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) (err error) {
 			return err
 		}
 	}
-	db.db, err = bolt.Open(dataSourceName, 0600, &bolt.Options{Timeout: 5 * time.Second})
+	openOptions := &bolt.Options{Timeout: 5 * time.Second}
+	if file := opts.File; file != nil {
+		if file.LockTimeout <= 0 {
+			return database.ErrInvalidTransaction
+		}
+		openOptions.ReadOnly = file.ReadOnly
+		openOptions.Timeout = file.LockTimeout
+		openOptions.OpenFile = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			if file.ExistingOnly {
+				flags &^= os.O_CREATE
+			}
+			if file.OpenFile != nil {
+				return file.OpenFile(name, flags, mode)
+			}
+			return os.OpenFile(name, flags, mode)
+		}
+	}
+	db.db, err = bolt.Open(dataSourceName, 0600, openOptions)
 	return errors.WithStack(err)
 }
 

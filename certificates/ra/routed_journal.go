@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/smallstep/nosql/database"
-	bolt "go.etcd.io/bbolt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -232,31 +231,34 @@ func (s *Service) reconcileRoutes() error {
 	var after []byte
 	for {
 		var batch []record
-		err := s.withWitness(false, func(w *bolt.DB) error {
-			return w.View(func(tx *bolt.Tx) error {
-				b := tx.Bucket(table)
-				if b == nil {
-					return errUnavailable
-				}
-				c := b.Cursor()
-				k, v := c.Seek([]byte("ra1:o:"))
+		err := s.withWitness(false, func(w database.TransactionalDB) error {
+			return w.View(context.Background(), witnessLimits(), func(tx database.ReadTransaction) error {
+				start := []byte("ra1:o:")
+				limit := 32
 				if after != nil {
-					k, v = c.Seek(after)
-					if !bytes.Equal(k, after) {
+					if _, err := tx.Get(table, after); err != nil {
 						return errUnavailable
 					}
-					k, v = c.Next()
+					start = after
+					limit++
 				}
-				for ; bytes.HasPrefix(k, []byte("ra1:o:")) && len(batch) < 32; k, v = c.Next() {
+				previous := bytes.Clone(after)
+				return tx.Scan(table, database.ScanOptions{Start: start, Limit: limit}, func(k, v []byte) (bool, error) {
+					if bytes.Equal(k, previous) {
+						return true, nil
+					}
+					if !bytes.HasPrefix(k, []byte("ra1:o:")) {
+						return false, nil
+					}
 					raw, e := s.store.GetBounded(table, k, MaxReceipt)
 					var rec record
 					if e != nil || Fingerprint(raw) != string(v) || decodeRecord(raw, &rec) != nil || !bytes.Equal(k, operation(rec.Receipt.ID)) {
-						return errUnavailable
+						return false, errUnavailable
 					}
 					batch = append(batch, rec)
 					after = bytes.Clone(k)
-				}
-				return nil
+					return true, nil
+				})
 			})
 		})
 		if err != nil {

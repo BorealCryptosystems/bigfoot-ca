@@ -41,6 +41,7 @@ const DefaultSQLOperationTimeout = 15 * time.Second
 
 // Options are configuration options for the database.
 type Options struct {
+	File                    *FileOptions
 	Database                string
 	ValueDir                string
 	BadgerFileLoadingMode   string

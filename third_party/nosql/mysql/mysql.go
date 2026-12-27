@@ -65,6 +65,9 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 			return err
 		}
 	}
+	if opts.File != nil {
+		return database.ErrOpNotSupported
+	}
 	db.operationTimeout = opts.SQLOperationTimeout
 	db.schemaValidationOnly = opts.SQLSchemaValidationOnly
 	if db.operationTimeout <= 0 {

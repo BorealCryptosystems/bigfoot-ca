@@ -5,14 +5,15 @@ package ra
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
 	"time"
 
+	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
-	bolt "go.etcd.io/bbolt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -116,12 +117,18 @@ func Initialize(store *db.DB, cfg *config.Config, previous, next []byte) error {
 	}
 	h, err := encode(head{Authority: cfg.AuthorityConfig.AuthorityID, Generation: randomID(), Provisioner: cfg.RAOperations.Provisioner})
 	if err == nil {
-		err = w.Update(func(tx *bolt.Tx) error {
-			b, e := tx.CreateBucket(table)
+		err = w.Modify(context.Background(), witnessLimits(), func(tx database.WriteTransaction) error {
+			exists, e := tx.TableExists(table)
 			if e != nil {
 				return e
 			}
-			return b.Put(headKey, h)
+			if exists {
+				return errUnavailable
+			}
+			if e := tx.CreateTable(table); e != nil {
+				return e
+			}
+			return tx.Set(table, headKey, h)
 		})
 	}
 	if closeErr := w.Close(); err != nil || closeErr != nil {
@@ -140,7 +147,7 @@ func Initialize(store *db.DB, cfg *config.Config, previous, next []byte) error {
 
 // Open only the existing, owner-private file. A read-only observer never
 // initializes a witness, repairs a pending transition or extends a reservation.
-func (j *journal) withWitness(write bool, fn func(*bolt.DB) error) (out error) {
+func (j *journal) withWitness(write bool, fn func(database.TransactionalDB) error) (out error) {
 	w, err := openWitness(j.cfg.Witness, write, false)
 	if err != nil {
 		return errUnavailable
@@ -153,7 +160,7 @@ func (j *journal) withWitness(write bool, fn func(*bolt.DB) error) (out error) {
 	return fn(w)
 }
 
-func openWitness(path string, write, creating bool) (*bolt.DB, error) {
+func openWitness(path string, write, creating bool) (database.TransactionalDB, error) {
 	parent, err := maintenancecli.PrivateOutputParent(path)
 	if err != nil {
 		return nil, errUnavailable
@@ -175,27 +182,53 @@ func witnessIdentity(path string, creating bool) (os.FileInfo, error) {
 	return stat, nil
 }
 
-func openCheckedWitness(path string, write bool, stat, parent os.FileInfo) (*bolt.DB, error) {
-	w, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: !write, Timeout: time.Second, OpenFile: func(name string, flags int, mode os.FileMode) (*os.File, error) {
-		f, e := os.OpenFile(name, flags&^os.O_CREATE, mode)
-		if e != nil {
-			return nil, errUnavailable
-		}
-		opened, e := f.Stat()
-		if e != nil || !os.SameFile(stat, opened) || !maintenancecli.PrivateOpenFile(f) || !maintenancecli.SamePrivateOutputParent(path, parent) {
-			return nil, errors.Join(errUnavailable, f.Close())
-		}
-		return f, nil
-	}})
+func openCheckedWitness(path string, write bool, stat, parent os.FileInfo) (database.TransactionalDB, error) {
+	w, err := nosql.New(nosql.BBoltDriver, path, nosql.WithFileOptions(database.FileOptions{
+		ReadOnly:     !write,
+		ExistingOnly: true,
+		LockTimeout:  time.Second,
+		OpenFile: func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			f, e := os.OpenFile(name, flags&^os.O_CREATE, mode)
+			if e != nil {
+				return nil, errUnavailable
+			}
+			opened, e := f.Stat()
+			if e != nil || !os.SameFile(stat, opened) || !maintenancecli.PrivateOpenFile(f) || !maintenancecli.SamePrivateOutputParent(path, parent) {
+				return nil, errors.Join(errUnavailable, f.Close())
+			}
+			return f, nil
+		},
+	}))
 	if err != nil {
 		return nil, errUnavailable
 	}
-	return w, nil
+	transactional, ok := w.(database.TransactionalDB)
+	if !ok {
+		return nil, errors.Join(errUnavailable, w.Close())
+	}
+	return transactional, nil
 }
 
-func (j *journal) check(b *bolt.Bucket) (head, *intent, error) {
+// Witness records contain only bounded metadata and public fingerprints.
+func witnessLimits() database.TransactionLimits {
+	return database.TransactionLimits{
+		MaxKeyBytes:   128,
+		MaxValueBytes: MaxReceipt,
+	}
+}
+
+func witnessValue(tx database.ReadTransaction, key []byte) ([]byte, error) {
+	value, err := tx.Get(table, key)
+	if errors.Is(err, database.ErrNotFound) && !errors.Is(err, database.ErrTableNotFound) {
+		return nil, nil
+	}
+	return value, err
+}
+
+func (j *journal) check(tx database.ReadTransaction) (head, *intent, error) {
 	var h head
-	if b == nil || rajson.Decode(b.Get(headKey), &h) != nil || h.Authority != j.identity || h.Provisioner != j.cfg.Provisioner || h.Count < 0 || h.Count > j.cfg.MaxOperations {
+	storedHead, e := tx.Get(table, headKey)
+	if e != nil || rajson.Decode(storedHead, &h) != nil || h.Authority != j.identity || h.Provisioner != j.cfg.Provisioner || h.Count < 0 || h.Count > j.cfg.MaxOperations {
 		return h, nil, errUnavailable
 	}
 	if _, e := octets(h.Generation); e != nil {
@@ -209,11 +242,12 @@ func (j *journal) check(b *bolt.Bucket) (head, *intent, error) {
 	if e != nil {
 		return h, nil, errUnavailable
 	}
-	if bytes.Equal(main, b.Get(headKey)) {
+	if bytes.Equal(main, storedHead) {
 		return h, nil, nil
 	}
 	var p intent
-	if rajson.Decode(b.Get(pendingKey), &p) != nil || p.Next.Authority != h.Authority || p.Next.Provisioner != h.Provisioner || p.Next.Count < h.Count || p.Next.Count > h.Count+1 {
+	pending, e := tx.Get(table, pendingKey)
+	if e != nil || rajson.Decode(pending, &p) != nil || p.Next.Authority != h.Authority || p.Next.Provisioner != h.Provisioner || p.Next.Count < h.Count || p.Next.Count > h.Count+1 {
 		return h, nil, errUnavailable
 	}
 	expected, e := encode(p.Next)
@@ -227,32 +261,34 @@ func (j *journal) check(b *bolt.Bucket) (head, *intent, error) {
 	return p.Next, &p, nil
 }
 
-func finish(b *bolt.Bucket, p *intent) error {
+func finish(tx database.WriteTransaction, p *intent) error {
 	if p != nil {
 		raw, e := encode(p.Next)
 		if e != nil {
 			return e
 		}
-		if e = b.Put(headKey, raw); e != nil {
+		if e = tx.Set(table, headKey, raw); e != nil {
 			return e
 		}
-		if e = b.Put(operation(p.ID), []byte(p.Digest)); e != nil {
+		if e = tx.Set(table, operation(p.ID), []byte(p.Digest)); e != nil {
 			return e
 		}
 	}
-	return b.Delete(pendingKey)
+	return tx.Del(table, pendingKey)
 }
 
 func (j *journal) read(id string) (record, error) {
 	var rec record
-	e := j.withWitness(false, func(w *bolt.DB) error {
-		return w.View(func(tx *bolt.Tx) error {
-			b := tx.Bucket(table)
-			_, p, e := j.check(b)
+	e := j.withWitness(false, func(w database.TransactionalDB) error {
+		return w.View(context.Background(), witnessLimits(), func(tx database.ReadTransaction) error {
+			_, p, e := j.check(tx)
 			if e != nil {
 				return e
 			}
-			fingerprint := b.Get(operation(id))
+			fingerprint, e := witnessValue(tx, operation(id))
+			if e != nil {
+				return e
+			}
 			if p != nil && p.ID == id {
 				fingerprint = []byte(p.Digest)
 			}
@@ -287,26 +323,31 @@ func (j *journal) move(old *record, next record, apply transaction) error {
 		}
 	}
 	key := operation(next.Receipt.ID)
-	return j.withWitness(true, func(w *bolt.DB) error {
+	return j.withWitness(true, func(w database.TransactionalDB) error {
 		var expected, updated []byte
 		var p intent
-		err := w.Update(func(tx *bolt.Tx) error {
-			b := tx.Bucket(table)
-			h, prior, e := j.check(b)
+		err := w.Modify(context.Background(), witnessLimits(), func(tx database.WriteTransaction) error {
+			h, prior, e := j.check(tx)
 			if e != nil {
 				return e
 			}
-			if e = finish(b, prior); e != nil {
+			if e = finish(tx, prior); e != nil {
 				return errUnavailable
 			}
-			stored := b.Get(key)
+			stored, e := witnessValue(tx, key)
+			if e != nil {
+				return e
+			}
 			if old == nil && stored != nil {
 				return errConflict
 			}
 			if old != nil && string(stored) != Fingerprint(before) {
 				return errConflict
 			}
-			expected = bytes.Clone(b.Get(headKey))
+			expected, e = tx.Get(table, headKey)
+			if e != nil {
+				return e
+			}
 			if old == nil {
 				if h.Count >= j.cfg.MaxOperations {
 					return errUnavailable
@@ -323,7 +364,7 @@ func (j *journal) move(old *record, next record, apply transaction) error {
 			if e != nil {
 				return e
 			}
-			return b.Put(pendingKey, raw)
+			return tx.Set(table, pendingKey, raw)
 		})
 		if err != nil {
 			return err
@@ -354,13 +395,12 @@ func (j *journal) move(old *record, next record, apply transaction) error {
 		}
 		// Even if the acknowledgement was lost, require the exact new generation
 		// and receipt before confirming a transition.
-		return w.Update(func(tx *bolt.Tx) error {
-			b := tx.Bucket(table)
-			_, committed, checkErr := j.check(b)
+		return w.Modify(context.Background(), witnessLimits(), func(tx database.WriteTransaction) error {
+			_, committed, checkErr := j.check(tx)
 			if checkErr != nil || committed == nil || *committed != p {
 				return errUnavailable
 			}
-			return finish(b, committed)
+			return finish(tx, committed)
 		})
 	})
 }

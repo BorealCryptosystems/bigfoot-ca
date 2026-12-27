@@ -26,6 +26,9 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 			return err
 		}
 	}
+	if opts.File != nil {
+		return database.ErrOpNotSupported
+	}
 
 	bo := badger.DefaultOptions(dir)
 
