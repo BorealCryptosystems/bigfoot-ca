@@ -12,6 +12,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 type classicOnlyPoPBackend struct{ nosql.DB }
@@ -142,4 +143,16 @@ func TestPoPGlobalCorruptionPreservesClassicDeactivation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GetBoundedContext exposes the real store's read capability without changing
+// this fixture's injected mutation behavior.
+func (store *classicOnlyPoPBackend) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
+}
+
+// UpdateContext keeps the real context-aware transaction available while only
+// the independent PoP capability is hidden by this fixture.
+func (store *classicOnlyPoPBackend) UpdateContext(ctx context.Context, tx *database.Tx) error {
+	return store.DB.(database.ContextUpdater).UpdateContext(ctx, tx)
 }
