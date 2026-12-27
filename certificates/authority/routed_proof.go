@@ -26,23 +26,36 @@ import (
 // same generation changed. Never build this path from service TLS roots.
 // The live guard separately enforces status, grace and current authority.
 func (a *Authority) holderPath(fingerprint registry.Digest, presented []byte, parents [][]byte, now time.Time, maxBytes int64) (*x509.Certificate, provisioner.Interface, error) {
-	invalid := registry.ErrInvalid
 	snap := a.issuerRuntime.snapshot()
+	old, prior, err := a.registeredHolderPath(snap, fingerprint, presented, parents, now, maxBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, prov, err := a.successorRoute(snap, prior)
+	if err != nil {
+		return nil, nil, registry.ErrInvalid
+	}
+	return old, prov, nil
+}
+
+// Resolve the exact historical chain without granting current issuance rights.
+func (a *Authority) registeredHolderPath(snap *issuerSnapshot, fingerprint registry.Digest, presented []byte, parents [][]byte, now time.Time, maxBytes int64) (*x509.Certificate, registry.Reservation, error) {
+	invalid := registry.ErrInvalid
 	if snap == nil {
-		return nil, nil, invalid
+		return nil, registry.Reservation{}, invalid
 	}
 	store := snap.lists.store
 	prior, raw, err := store.ByFingerprint(fingerprint)
 	if err != nil || prior.Request.Protocol != registry.Native || len(presented) > 0 && !bytes.Equal(raw, presented) {
-		return nil, nil, invalid
+		return nil, registry.Reservation{}, invalid
 	}
 	ref, err := store.LoadPath(prior.Request.Path)
 	if err != nil || len(ref.DER) == 0 || len(parents) > len(ref.DER) {
-		return nil, nil, invalid
+		return nil, registry.Reservation{}, invalid
 	}
 	for i, der := range parents {
 		if !bytes.Equal(der, ref.DER[len(ref.DER)-1-i]) {
-			return nil, nil, invalid
+			return nil, registry.Reservation{}, invalid
 		}
 	}
 	size := int64(len(raw))
@@ -50,11 +63,11 @@ func (a *Authority) holderPath(fingerprint registry.Digest, presented []byte, pa
 		size += int64(len(der))
 	}
 	if size > maxBytes {
-		return nil, nil, invalid
+		return nil, registry.Reservation{}, invalid
 	}
 	old, err := composite.ParseMixedCertificate(raw, issuerDERLimits)
 	if err != nil || old.IsCA || old.KeyUsage&x509.KeyUsageDigitalSignature == 0 || now.Before(old.NotBefore) {
-		return nil, nil, invalid
+		return nil, registry.Reservation{}, invalid
 	}
 	if now.After(old.NotAfter) {
 		now = old.NotAfter
@@ -65,13 +78,9 @@ func (a *Authority) holderPath(fingerprint registry.Digest, presented []byte, pa
 	}
 	path := append(ref.DER[1:len(ref.DER):len(ref.DER)], raw)
 	if _, err = composite.VerifyMixedChainWithoutRevocation(ref.DER[0], path, options); err != nil {
-		return nil, nil, invalid
+		return nil, registry.Reservation{}, invalid
 	}
-	_, prov, err := a.successorRoute(snap, prior)
-	if err != nil {
-		return nil, nil, invalid
-	}
-	return old, prov, nil
+	return old, prior, nil
 }
 
 // RenewRoutedToken requires a signed holder proof. Pair selects the
@@ -134,46 +143,14 @@ func (a *Authority) validHolderClaims(c compositeRenewClaims, old *x509.Certific
 // The request is borrowed for this call. Reconcile nonzero IDs on error.
 func (a *Authority) RenewRoutedSLH(ctx context.Context, in SLHProofV1RenewRequest, rekey bool) ([]*x509.Certificate, uuid.UUID, error) {
 	denied := errs.Unauthorized("invalid holder proof")
-	if !a.UsesIssuerRuntime() || !a.config.SLHProofActive() || a.slhProofReplay == nil {
-		return nil, uuid.Nil, denied
-	}
-	policy := a.config.EffectiveSLHProofPolicy()
-	if int64(len(in.Proof)) > policy.JWSBytes || int64(len(in.Request)) > policy.ApplicationBytes ||
-		int64(len(in.PresentedLeafDER)) > policy.CertificateDERBytes || len(in.IntermediatesDER)+1 > policy.MaxCertificates ||
-		len(in.PresentedLeafDER) == 0 && len(in.IntermediatesDER) != 0 {
-		return nil, uuid.Nil, denied
-	}
-	release, err := a.acquireSLHProofValidation(ctx)
-	if err != nil {
-		return nil, uuid.Nil, err
-	}
-	defer release()
-	header, err := jose.ParseSLHProofV1Header(in.Proof, policy.JWSBytes, policy.HeaderBytes)
-	if err != nil {
-		return nil, uuid.Nil, denied
-	}
-	now := time.Now().UTC()
-	old, prov, err := a.holderPath(header.Thumbprint, in.PresentedLeafDER, in.IntermediatesDER, now, policy.ResolutionBytes)
-	if err != nil {
-		return nil, uuid.Nil, denied
-	}
-	key, err := slhProofV1LeafPublicKey(old.Raw, policy)
-	if err != nil {
-		return nil, uuid.Nil, denied
-	}
-	payload, err := jose.VerifySLHProofV1(in.Proof, old.Raw, key, policy.JWSBytes, policy.HeaderBytes)
-	if err != nil {
-		return nil, uuid.Nil, denied
-	}
-	claims, err := jose.ParseSLHProofV1Claims(payload)
-	if err != nil {
+	if a == nil || a.config == nil || int64(len(in.Request)) > a.config.EffectiveSLHProofPolicy().ApplicationBytes {
 		return nil, uuid.Nil, denied
 	}
 	op := "renew"
 	var csr []byte
 	if rekey {
 		op = "rekey"
-		request, err := parseSLHProofV1RekeyRequest(in.Request, policy)
+		request, err := parseSLHProofV1RekeyRequest(in.Request, a.config.EffectiveSLHProofPolicy())
 		if err != nil {
 			return nil, uuid.Nil, denied
 		}
@@ -184,11 +161,57 @@ func (a *Authority) RenewRoutedSLH(ctx context.Context, in SLHProofV1RenewReques
 			return nil, uuid.Nil, denied
 		}
 	}
+	old, consume, err := a.verifyRoutedSLHHolder(ctx, in, op)
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	return a.renewRouted(ctx, old, csr, "slh-v1", consume)
+}
+
+// Authenticate a registered holder independently of issuance eligibility.
+// The caller must authorize its operation before consuming this proof.
+func (a *Authority) verifyRoutedSLHHolder(ctx context.Context, in SLHProofV1RenewRequest, op string) (*x509.Certificate, func() error, error) {
+	denied := errs.Unauthorized("invalid holder proof")
+	if a == nil || ctx == nil || a.config == nil || !a.UsesIssuerRuntime() || !a.config.SLHProofActive() || a.slhProofReplay == nil {
+		return nil, nil, denied
+	}
+	policy := a.config.EffectiveSLHProofPolicy()
+	if int64(len(in.Proof)) > policy.JWSBytes || int64(len(in.Request)) > policy.ApplicationBytes ||
+		int64(len(in.PresentedLeafDER)) > policy.CertificateDERBytes || len(in.IntermediatesDER)+1 > policy.MaxCertificates ||
+		len(in.PresentedLeafDER) == 0 && len(in.IntermediatesDER) != 0 {
+		return nil, nil, denied
+	}
+	release, err := a.acquireSLHProofValidation(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
+	header, err := jose.ParseSLHProofV1Header(in.Proof, policy.JWSBytes, policy.HeaderBytes)
+	if err != nil {
+		return nil, nil, denied
+	}
+	now := time.Now().UTC()
+	old, prior, err := a.registeredHolderPath(a.issuerRuntime.snapshot(), header.Thumbprint, in.PresentedLeafDER, in.IntermediatesDER, now, policy.ResolutionBytes)
+	if err != nil {
+		return nil, nil, denied
+	}
+	key, err := slhProofV1LeafPublicKey(old.Raw, policy)
+	if err != nil {
+		return nil, nil, denied
+	}
+	payload, err := jose.VerifySLHProofV1(in.Proof, old.Raw, key, policy.JWSBytes, policy.HeaderBytes)
+	if err != nil {
+		return nil, nil, denied
+	}
+	claims, err := jose.ParseSLHProofV1Claims(payload)
+	if err != nil {
+		return nil, nil, denied
+	}
 	subject, err := jose.SLHProofV1Subject(old.Raw)
 	id := a.config.AuthorityConfig.AuthorityID
-	if err != nil || claims.CheckRequest(in.Request, op, http.MethodPost, "x509."+op, map[string]string{}) != nil ||
-		claims.CheckIdentityAndTime(prov.GetID(), subject, id, now, policy.Lifetime, policy.ClockSkew) != nil {
-		return nil, uuid.Nil, denied
+	if err != nil || sha256.Sum256([]byte(claims.Issuer)) != prior.Request.Provisioner || claims.CheckRequest(in.Request, op, http.MethodPost, "x509."+op, map[string]string{}) != nil ||
+		claims.CheckIdentityAndTime(claims.Issuer, subject, id, now, policy.Lifetime, policy.ClockSkew) != nil {
+		return nil, nil, denied
 	}
 	consume := func() error {
 		ok, err := a.slhProofReplay.ReserveSLHProof(id, subject, claims.ID, in.Proof, time.Unix(claims.Expiry, 0).Add(policy.ClockSkew))
@@ -197,7 +220,7 @@ func (a *Authority) RenewRoutedSLH(ctx context.Context, in SLHProofV1RenewReques
 		}
 		return nil
 	}
-	return a.renewRouted(ctx, old, csr, "slh-v1", consume)
+	return old, consume, nil
 }
 
 func holderReplayKey(token, jti string) (string, error) {

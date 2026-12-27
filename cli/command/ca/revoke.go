@@ -71,16 +71,18 @@ A generated or supplied provisioner token must name that UUID as its subject.
 With mTLS, the selected issuance must also match the holder certificate.
 The response preserves the issuance ID and the server's publication observation;
 this observation does not replace independent verification of the current CRL.
-This selector is unavailable for offline, ACME and SLH proof-envelope revocation.
+The selector is also carried in a native holder SLH proof envelope. Offline
+and ACME revocation do not carry it.
 
 For an online SLH-DSA certificate, **--cert** and **--key** use a versioned
 X.509 proof in the request body instead of mTLS. Set **--authority-id** and
-**--provisioner-id** to the stable IDs of the CA and authorizing X5C
-provisioner. **--root** trusts the service TLS endpoint; **--ca-root**
+**--provisioner-id** to the stable IDs of the CA and the original issuance
+provisioner for a scoped authority, or the authorizing X5C provisioner otherwise. **--root** trusts the service TLS endpoint; **--ca-root**
 identifies the X.509 trust anchor. The serial argument is optional and,
 when supplied, is bound to the signed proof. The X5C provisioner still
 decides whether this identity may revoke the selected certificate.
-After the X5C certificate is indexed, **--slh-proof-reference-only** sends
+For a scoped authority the issuance receipt resolves the holder certificate.
+For a legacy X5C authority it must first be indexed. **--slh-proof-reference-only** sends
 its thumbprint without its chain; an unknown thumbprint is refused.
 
 For ACME account revocation of any supported leaf, supply **--cert**, **--ca-root**, **--acme** and the encrypted
@@ -219,7 +221,7 @@ attribute certificate have been compromised (reasonCode=10).
 `,
 			},
 			flags.Token,
-			cli.StringSliceFlag{Name: "issuance-id", EnvVar: step.IgnoreEnvVar, Usage: "One canonical issuance UUID for native token or mTLS revocation; the serial must also match"},
+			cli.StringSliceFlag{Name: "issuance-id", EnvVar: step.IgnoreEnvVar, Usage: "One canonical issuance UUID for native token, mTLS or SLH holder-proof revocation; the serial must also match"},
 			flags.PasswordFile,
 			flags.Provisioner,
 			flags.ProvisionerPasswordFile,
@@ -234,7 +236,7 @@ attribute certificate have been compromised (reasonCode=10).
 			cli.BoolFlag{Name: "check-crl", Usage: "After revocation, check the serial in the issuer CRL from --ca-url."},
 			cli.StringFlag{Name: "target-chain", Usage: "Leaf-first PEM of the revocation target for --check-crl with a serial."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
-			cli.StringFlag{Name: "provisioner-id", Usage: "Stable X5C provisioner ID for an online SLH proof."},
+			cli.StringFlag{Name: "provisioner-id", Usage: "Stable original issuance or X5C provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH X5C certificate already indexed by the CA instead of presenting its chain."},
 			cli.Int64Flag{Name: "slh-proof-max-jws-bytes", Usage: "Maximum encoded SLH proof JWS size in bytes."},
 			cli.Int64Flag{Name: "slh-proof-max-csr-bytes", Usage: "Maximum DER size of an SLH proof CSR in bytes."},

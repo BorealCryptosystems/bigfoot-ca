@@ -144,6 +144,27 @@ func parseScopedRevoke(body io.Reader) (RevokeRequest, uuid.UUID, error) {
 
 func revokeScoped(w http.ResponseWriter, r *http.Request, a *authority.Authority) {
 	w.Header().Set("Cache-Control", "no-store")
+	policy := a.GetConfig().EffectiveSLHProofPolicy()
+	selected, mediaErr := selectSLHProofV1MediaType(r, policy.HeaderBytes)
+	if mediaErr != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if selected {
+		if !a.GetConfig().SLHProofActive() || r.URL.RawQuery != "" ||
+			len(r.Header.Values("Authorization"))+len(r.Header.Values("Bigfoot-Proof"))+len(r.Header.Values("Content-Encoding")) != 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		envelope, err := ReadSLHProofV1Envelope(r, policy)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		result, err := a.RevokeRoutedSLH(r.Context(), authority.SLHProofV1RenewRequest(envelope))
+		writeScopedRevocation(w, r, result, err)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		var limit *http.MaxBytesError
@@ -173,6 +194,10 @@ func revokeScoped(w http.ResponseWriter, r *http.Request, a *authority.Authority
 	}
 	ctx := provisioner.NewContextWithMethod(r.Context(), provisioner.RevokeMethod)
 	res, err := a.RevokeScoped(ctx, id, o)
+	writeScopedRevocation(w, r, res, err)
+}
+
+func writeScopedRevocation(w http.ResponseWriter, r *http.Request, res authority.RevocationResult, err error) {
 	if !res.Recorded {
 		switch {
 		case errors.Is(err, registry.ErrInvalid):

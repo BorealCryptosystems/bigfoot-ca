@@ -16,6 +16,7 @@ import (
 )
 
 type slhProofV1RevokeRequest struct {
+	IssuanceID string `json:"issuanceId,omitempty"`
 	Serial     string `json:"serial"`
 	ReasonCode int    `json:"reasonCode"`
 	Reason     string `json:"reason"`
@@ -34,8 +35,9 @@ func slhRevokeV1(ctx *cli.Context, certFile, keyFile string, publication *cautil
 	if err != nil || !selected {
 		return selected, err
 	}
-	if ctx.IsSet("issuance-id") {
-		return true, errors.New("--issuance-id is not carried by the SLH proof envelope; use native provisioner-token authorization")
+	issuanceID, err := revokeIssuanceReference(ctx)
+	if err != nil {
+		return true, err
 	}
 	if ctx.String("token") != "" || keyFile == "" || ctx.NArg() > 1 {
 		return true, errors.New("SLH proof revocation requires a certificate and key without an OTT")
@@ -65,7 +67,8 @@ func slhRevokeV1(ctx *cli.Context, certFile, keyFile string, publication *cautil
 	}
 	defer clear(password)
 	request, err := json.Marshal(slhProofV1RevokeRequest{
-		Serial: serial, ReasonCode: reasonCode,
+		IssuanceID: issuanceID,
+		Serial:     serial, ReasonCode: reasonCode,
 		Reason: ctx.String("reason"), Passive: true,
 	})
 	if err != nil {
@@ -88,9 +91,9 @@ func slhRevokeV1(ctx *cli.Context, certFile, keyFile string, publication *cautil
 		return true, err
 	}
 	defer client.CloseIdleConnections()
-	if err := client.RevokeWithSLHProofV1(context.Background(),
-		body, policy.BodyBytes, policy.ResponseBytes); err != nil {
+	response, err := client.RevokeWithSLHProofV1(context.Background(), body, policy.BodyBytes, policy.ResponseBytes)
+	if err != nil {
 		return true, err
 	}
-	return true, publication.Report(ctx, serial)
+	return true, reportRevocationResponse(ctx, serial, response, publication)
 }

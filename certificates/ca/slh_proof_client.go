@@ -47,22 +47,23 @@ func (c *Client) SignWithSLHProofV1(ctx context.Context, body []byte,
 }
 
 // RevokeWithSLHProofV1 sends an X.509 proof bound to a serial and revocation
-// reason. A successful response is the inherited {"status":"ok"} object.
+// reason. The response retains the scoped issuance reference and publication
+// observation. An explicit signed issuance ID must match the returned ID.
+// Legacy authorities return status alone. Errors never cause a second POST.
 func (c *Client) RevokeWithSLHProofV1(ctx context.Context, body []byte,
 	maxRequestBytes, maxResponseBytes int64,
-) error {
+) (*api.RevokeResponse, error) {
+	id, err := slhRevocationReference(body, maxRequestBytes)
+	if err != nil {
+		return nil, err
+	}
 	encoded, err := c.sendSLHProofV1(ctx, "/revoke", body,
 		maxRequestBytes, maxResponseBytes, http.StatusOK)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var response struct {
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(encoded, &response); err != nil || response.Status != "ok" {
-		return errors.New("SLH proof revocation response is invalid")
-	}
-	return nil
+	defer clear(encoded)
+	return readRevocationResponse(io.NopCloser(bytes.NewReader(encoded)), id)
 }
 
 // SSHSignWithSLHProofV1 requests an SSH certificate with an X.509 proof in

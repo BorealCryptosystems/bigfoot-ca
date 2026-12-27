@@ -56,9 +56,19 @@ A generated token binds its subject to the selected UUID; a supplied token
 must already name that UUID. The CLI displays the returned reference and
 server publication observation separately from any independent CRL check.
 Output failure after recording remains an error and must not trigger another
-revocation POST. Offline, ACME and SLH proof-envelope revocation do not carry
-this selector and explicitly refuse it. An SLH subject can instead be targeted
-by a provisioner-authorized native request using its issuance ID and serial.
+revocation POST. Offline and ACME revocation do not carry this selector and explicitly refuse it.
+A scoped native SLH holder proof carries the same optional reference inside
+its signed request. The proof must identify the exact recorded leaf and its
+original provisioner; the historical Self permission still applies. It cannot
+revoke a different certificate under a provisioner-wide right. Presented chains
+must agree with the stored historical path; reference-only proofs resolve the
+same leaf by its signed thumbprint. Proof consumption prevents replay.
+
+`RevokeWithSLHProofV1` now returns `(*api.RevokeResponse, error)`, retaining
+the issuance ID and publication observation. Callers must handle both return
+values. The CLI reports the same fields for holder proofs as for mTLS. A
+provisioner-authorized native request can still target an SLH subject by ID
+and serial without presenting a holder proof.
 
 ## Certificate daemon failures
 

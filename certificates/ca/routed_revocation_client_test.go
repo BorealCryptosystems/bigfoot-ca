@@ -32,25 +32,48 @@ import (
 )
 
 type revocationClientFixture struct {
-	client     transitionClient
-	store      *registry.Store
-	posts      *atomic.Int64
-	renewPosts *atomic.Int64
-	root       string
-	holderRoot string
-	password   string
+	client      transitionClient
+	store       *registry.Store
+	posts       *atomic.Int64
+	renewPosts  *atomic.Int64
+	root        string
+	holderRoot  string
+	password    string
+	config      *config.Config
+	replyStatus *atomic.Int64
 }
 
 func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationClientFixture {
+	return newRevocationProfileFixture(t, "", len(allowRenewal) == 1 && allowRenewal[0])
+}
+
+type revocationFixtureOptions struct {
+	DenySelf     bool
+	Publish      bool
+	LoseResponse bool
+}
+
+func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenewal bool, options ...revocationFixtureOptions) revocationClientFixture {
 	t.Helper()
+	var option revocationFixtureOptions
+	if len(options) != 0 {
+		require.Len(t, options, 1)
+		option = options[0]
+	}
 	cfg := budgetAuthorityConfig(t)
 	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
 	cfg.Address = native.Addr().String()
 	cfg.InsecureAddress = public.Addr().String()
 	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}}
+	cfg.CRL.GenerateOnRevoke = option.Publish
 	require.Equal(t, boundProvisioner, enableBoundOrders(t, cfg, acme))
 	signer, private := transitionSignerWithKey(t, cfg)
 	prov := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.JWK)
+	if subjectProfile != "" {
+		cfg.AuthorityConfig.AuthorityID = uuid.NewString()
+		cfg.AuthorityConfig.SLHProof = &config.SLHProofOptions{Enabled: true}
+		prov.SignaturePolicy.AllowedProfiles = append(prov.SignaturePolicy.AllowedProfiles, subjectProfile)
+	}
 	password := prepareSelectionProvisioner(t, prov, private)
 	e := makeTransitionIssuer(t, "revocation-client", cfg.InsecureAddress, false)
 	root := filepath.Join(t.TempDir(), "holder-root.pem")
@@ -74,11 +97,14 @@ func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationCl
 		Signer:     e.spec.Profile, Protocol: decision.Native, Provisioner: transitionID, Population: "all",
 		Subject: decision.Profile{Algorithm: e.spec.Profile, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
 	}
+	if subjectProfile != "" {
+		scope.Subject.Algorithm = decision.Algorithm{Name: subjectProfile}
+	}
 	rules.Certificates = []decision.Policy{{Scope: scope, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}}
-	if len(allowRenewal) == 1 && allowRenewal[0] {
+	if allowRenewal {
 		rules.Certificates[0].Global.Renew = decision.Allow
 	}
-	rules.Revocation = []authority.RevocationGrant{{Self: true, Token: true,
+	rules.Revocation = []authority.RevocationGrant{{Self: !option.DenySelf, Token: true,
 		Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny}},
 	}}
 	f.changeListener(t, spec, rules, []issuers.Source{e.source}, e.spec.CRLScope)
@@ -86,10 +112,25 @@ func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationCl
 	require.NoError(t, err)
 	posts := new(atomic.Int64)
 	renewPosts := new(atomic.Int64)
+	replyStatus := new(atomic.Int64)
 	handler := instance.srv.Handler
 	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && (r.URL.Path == "/revoke" || r.URL.Path == "/1.0/revoke") {
 			posts.Add(1)
+			if option.LoseResponse {
+				capture := &lostRevocationResponse{ResponseWriter: w}
+				handler.ServeHTTP(capture, r)
+				replyStatus.Store(int64(capture.status))
+				connection, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error("failed to inject response loss")
+					return
+				}
+				if err := connection.Close(); err != nil {
+					t.Error("failed to close response-loss connection")
+				}
+				return
+			}
 		}
 		if r.Method == http.MethodPost && (r.URL.Path == "/renew" || r.URL.Path == "/1.0/renew") {
 			renewPosts.Add(1)
@@ -109,6 +150,8 @@ func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationCl
 	return revocationClientFixture{
 		client: newTransitionClient(t, cfg, roots, signer), store: f.store,
 		posts: posts, renewPosts: renewPosts, root: serviceRoot, holderRoot: root, password: password,
+		config:      cfg,
+		replyStatus: replyStatus,
 	}
 }
 
