@@ -24,6 +24,9 @@ type Layout struct {
 	KeyRegistry bool
 }
 
+// The versioned header is 1 + 4 + name length + 4 + 8 bytes.
+const schemaV1MaxName = 1024 - 17
+
 var dataFile = regexp.MustCompile("^[0-9]{6,20}[.](sst|vlog)$")
 
 // Run writes a deterministic physical stream and optionally makes an exclusive
@@ -31,6 +34,8 @@ var dataFile = regexp.MustCompile("^[0-9]{6,20}[.](sst|vlog)$")
 // and destination ancestors and must have stopped all writers.
 func Run(ctx context.Context, path, target string, limits database.ClosedFileLimits, stream io.Writer, layout Layout) (result error) {
 	if ctx == nil || stream == nil || limits.MaxFiles <= 0 || limits.MaxBytes <= 0 ||
+		(limits.Encoding != database.ClosedFileLength64 && limits.Encoding != database.ClosedFileSchemaV1) ||
+		limits.Encoding == database.ClosedFileSchemaV1 && len(limits.SingleFileName) > schemaV1MaxName ||
 		limits.SingleFileName == "" || limits.SingleFileName == "." || limits.SingleFileName == ".." ||
 		strings.ContainsAny(limits.SingleFileName, "/\\:") || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return database.ErrInvalidSnapshot
@@ -39,9 +44,18 @@ func Run(ctx context.Context, path, target string, limits database.ClosedFileLim
 		return err
 	}
 	if target != "" {
+		if !filepath.IsAbs(target) || filepath.Clean(target) != target {
+			return database.ErrInvalidSnapshot
+		}
 		relative, err := filepath.Rel(path, target)
-		if err != nil || !filepath.IsAbs(target) || filepath.Clean(target) != target ||
-			relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		if err != nil {
+			// Absolute paths on different Windows volumes cannot be related.
+			// No rename is used: copying to an absent target is still valid.
+			if filepath.VolumeName(path) == "" || filepath.VolumeName(target) == "" ||
+				strings.EqualFold(filepath.VolumeName(path), filepath.VolumeName(target)) {
+				return database.ErrInvalidSnapshot
+			}
+		} else if relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			return database.ErrInvalidSnapshot
 		}
 	}
@@ -79,7 +93,7 @@ func Run(ctx context.Context, path, target string, limits database.ClosedFileLim
 	}
 	remaining := limits.MaxBytes
 	if !layout.Directory {
-		if err := copyFile(ctx, input, target, limits.SingleFileName, stream, &remaining, &owned, true); err != nil {
+		if err := copyFile(ctx, input, target, limits.SingleFileName, stream, &remaining, &owned, true, limits.Encoding); err != nil {
 			return err
 		}
 	} else {
@@ -117,7 +131,7 @@ func Run(ctx context.Context, path, target string, limits database.ClosedFileLim
 			} else if !os.SameFile(prior, info) {
 				copyErr = database.ErrInvalidSnapshot
 			} else {
-				copyErr = copyFile(ctx, child, destination, name, stream, &remaining, nil, false)
+				copyErr = copyFile(ctx, child, destination, name, stream, &remaining, nil, false, limits.Encoding)
 			}
 			if err := errors.Join(copyErr, child.Close()); err != nil {
 				return err
@@ -185,7 +199,7 @@ func (reader contextReader) Read(data []byte) (int, error) {
 	return reader.reader.Read(data)
 }
 
-func copyFile(ctx context.Context, input *os.File, target, name string, stream io.Writer, remaining *int64, owned *bool, nonempty bool) (result error) {
+func copyFile(ctx context.Context, input *os.File, target, name string, stream io.Writer, remaining *int64, owned *bool, nonempty bool, encoding database.ClosedFileEncoding) (result error) {
 	before, err := input.Stat()
 	if err != nil {
 		return err
@@ -194,13 +208,24 @@ func copyFile(ctx context.Context, input *os.File, target, name string, stream i
 		return database.ErrInvalidSnapshot
 	}
 	*remaining -= before.Size()
-	// A field is uint64 big-endian length followed by bytes. File content
-	// follows its uint64 size. This is a framing contract, not a hash choice.
-	for _, part := range [][]byte{
+	parts := [][]byte{
 		binary.BigEndian.AppendUint64(nil, uint64(len(name))),
 		[]byte(name),
 		binary.BigEndian.AppendUint64(nil, uint64(before.Size())),
-	} {
+	}
+	if encoding == database.ClosedFileSchemaV1 {
+		if len(name) > schemaV1MaxName {
+			return database.ErrInvalidSnapshot
+		}
+		parts = [][]byte{
+			{1},
+			binary.BigEndian.AppendUint32(nil, uint32(len(name))),
+			[]byte(name),
+			binary.BigEndian.AppendUint32(nil, 8),
+			binary.BigEndian.AppendUint64(nil, uint64(before.Size())),
+		}
+	}
+	for _, part := range parts {
 		written, err := stream.Write(part)
 		if err != nil {
 			return err
@@ -218,7 +243,10 @@ func copyFile(ctx context.Context, input *os.File, target, name string, stream i
 		if owned != nil {
 			*owned = true
 		}
-		defer func() { result = errors.Join(result, output.Close()) }()
+		defer func() {
+			syncErr := output.Sync()
+			result = errors.Join(result, syncErr, output.Close())
+		}()
 		destination = io.MultiWriter(stream, output)
 	}
 	if _, err := io.CopyN(destination, contextReader{context: ctx, reader: input}, before.Size()); err != nil {

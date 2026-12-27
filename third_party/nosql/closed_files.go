@@ -17,7 +17,9 @@ import (
 // absent target. Driver names must be canonical (bbolt, badgerv1, badgerv2).
 // The caller must stop all writers and control both paths and their ancestors. This operation does not validate database identity or admit
 // a restore. Files are sorted by name; each stream record is the uint64 big-endian
-// name length, name bytes, uint64 content size and content bytes. The stream can
+// name length, name bytes, uint64 content size and content bytes by default.
+// ClosedFileSchemaV1 selects the separately documented versioned header.
+// Copied files are synced before success. The stream can
 // contain secrets: use a hash or protected destination, never a public log.
 // With an empty target no copy is made. Source is never opened for writing.
 // A failed stream must be discarded. Only a target created by this call is
