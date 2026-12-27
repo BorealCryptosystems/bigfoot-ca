@@ -68,6 +68,7 @@ $ bigfoot crl inspect --from https://www.google.com
 '''`,
 		Flags: append([]cli.Flag{
 			endpoint, root,
+			cli.StringFlag{Name: "crl-url", EnvVar: step.IgnoreEnvVar, Usage: "Explicit complete HTTP(S) publication URL; requires --target-chain and --ca, plus --root for HTTPS"},
 			cli.StringFlag{Name: "target-chain", Usage: "Leaf-first public PEM bundle for an authenticated serial check under --ca"},
 			cli.StringFlag{Name: "minimum-number", Value: "0", Usage: "Lowest trusted CRL number for --target-chain"},
 			cli.StringFlag{
@@ -121,7 +122,7 @@ func inspectAction(ctx *cli.Context) error {
 		return err
 	}
 
-	if ctx.IsSet("target-chain") || ctx.IsSet("minimum-number") || ctx.IsSet("ca-url") || cautils.TransportFlagsSet(ctx) || ctx.IsSet("root") {
+	if ctx.IsSet("target-chain") || ctx.IsSet("minimum-number") || ctx.IsSet("ca-url") || ctx.IsSet("crl-url") || cautils.TransportFlagsSet(ctx) || ctx.IsSet("root") {
 		return inspectPublication(ctx)
 	}
 	isFrom := ctx.Bool("from")

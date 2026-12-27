@@ -75,6 +75,35 @@ oversized or incompletely closed response is not confirmation of failure on
 the server: the effect may already be durable. No automatic POST retry occurs;
 callers must not resubmit the operation after such an error.
 
+## Qualified CRL publication checks
+
+`ca revoke --check-crl --crl-url <complete-url>` checks the CRL at the exact
+operator-selected publication URL after recording the revocation. Supply the
+target chain with `--cert` or `--target-chain`, and its trust anchors with
+`--ca-root`. The URL must match a signed distribution point of that verified
+target. A mismatch is refused before revocation. Without `--crl-url`, the
+existing `--ca-url` plus `/crl` behavior remains available for a legacy authority.
+
+For independent observation, use `crl inspect --crl-url <complete-url>
+--target-chain <leaf-first.pem> --ca <issuer-roots.pem> --format json`.
+Add `--root <https-roots.pem>` for HTTPS; `--minimum-number <decimal>` refuses
+a CRL older than an already trusted number. Select one of `--crl-url`, the
+legacy `--ca-url`, or a local file. The JSON retains issuer fingerprint,
+serial, CRL number, distribution point and presence in that verified snapshot.
+
+HTTP and HTTPS publication URLs carry public signed CRLs. These requests do
+not send service credentials, client certificates or cookies, and do not follow
+redirects. HTTPS still verifies the server. No URL is fetched automatically
+from certificate metadata. The read budget is 300 seconds; expiration leaves
+publication unconfirmed and never triggers a second revocation POST. A missing
+serial describes the current list only, not the absence of a durable decision.
+
+SDK callers validate the explicit URL with `ValidateCRLPublicationURL` before
+mutation, construct a `Client` for that complete URL, and call
+`CheckCRLPublicationWithContext(ctx, target, minimum)`. The target comes from
+`composite.VerifyRevocationTarget`. The method verifies signature, issuer,
+scope, freshness and the optional minimum number before returning a publication.
+
 ## Certificate daemon failures
 
 The CLI renewal daemons and the supported SLH rekey daemon stop with an error

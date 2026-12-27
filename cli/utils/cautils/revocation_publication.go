@@ -20,8 +20,8 @@ import (
 // PublicationCheck keeps the authenticated, immutable target selected before
 // the mutation. A nil check means no publication check was requested.
 type PublicationCheck struct {
-	client *ca.Client
-	target *composite.RevocationTarget
+	target  *composite.RevocationTarget
+	observe func(context.Context) (*composite.Publication, error)
 }
 
 // ReadRevocationTarget opens bounded public PEM files, leaf first.
@@ -46,8 +46,8 @@ func ReadRevocationTarget(file, trust string) (*composite.RevocationTarget, erro
 func PreparePublication(ctx *cli.Context, certificate, serial string) (*PublicationCheck, error) {
 	path := ctx.String("target-chain")
 	if !ctx.Bool("check-crl") {
-		if path != "" {
-			return nil, errors.New("--target-chain requires --check-crl")
+		if path != "" || ctx.IsSet("crl-url") {
+			return nil, errors.New("--target-chain and --crl-url require --check-crl")
 		}
 		return nil, nil
 	}
@@ -72,7 +72,26 @@ func PreparePublication(ctx *cli.Context, certificate, serial string) (*Publicat
 
 func preparePublication(ctx *cli.Context, target *composite.RevocationTarget) (*PublicationCheck, error) {
 	if !ctx.Bool("check-crl") {
+		if ctx.IsSet("crl-url") {
+			return nil, errors.New("--crl-url requires --check-crl")
+		}
 		return nil, nil
+	}
+	if ctx.IsSet("crl-url") {
+		if ctx.Bool("offline") {
+			return nil, errors.New("--check-crl requires online mode")
+		}
+		client, err := NewCRLPublicationClient(ctx.String("crl-url"), ctx.String("root"), target)
+		if err != nil {
+			return nil, err
+		}
+		return &PublicationCheck{
+			target: target,
+			observe: func(request context.Context) (*composite.Publication, error) {
+				defer client.CloseIdleConnections()
+				return client.CheckCRLPublicationWithContext(request, target, nil)
+			},
+		}, nil
 	}
 	endpoint := ctx.String("ca-url")
 	u, err := url.Parse(endpoint)
@@ -83,7 +102,17 @@ func preparePublication(ctx *cli.Context, target *composite.RevocationTarget) (*
 	if err != nil {
 		return nil, err
 	}
-	return &PublicationCheck{client: client, target: target}, nil
+	return &PublicationCheck{
+		target: target,
+		observe: func(request context.Context) (*composite.Publication, error) {
+			defer client.CloseIdleConnections()
+			raw, err := client.CRLWithContext(request)
+			if err != nil {
+				return nil, err
+			}
+			return target.CheckPublication(raw, time.Now(), nil)
+		},
+	}, nil
 }
 
 func (p *PublicationCheck) Matches(serial string) bool {
@@ -94,13 +123,16 @@ func (p *PublicationCheck) Matches(serial string) bool {
 // invalid list is never treated as proof of successful publication.
 func (p *PublicationCheck) Report(ctx *cli.Context, serial string) error {
 	status := "unknown"
+	var observationErr error
 	if p != nil && p.Matches(serial) {
-		if raw, err := p.client.CRLWithContext(context.Background()); err == nil {
-			if result, err := p.target.CheckPublication(raw, time.Now(), nil); err == nil {
-				status = "serial absent from current CRL"
-				if result.Present {
-					status = "serial present"
-				}
+		request, stop := AdminCommandContext()
+		defer stop()
+		result, err := p.observe(request)
+		observationErr = err
+		if err == nil {
+			status = "serial absent from current CRL"
+			if result.Present {
+				status = "serial present"
 			}
 		}
 	}
@@ -108,7 +140,7 @@ func (p *PublicationCheck) Report(ctx *cli.Context, serial string) error {
 		return errors.New("revocation recorded but output failed; CRL publication unknown")
 	}
 	if p != nil && status != "serial present" {
-		return errors.New("revocation recorded but CRL publication unconfirmed")
+		return errors.Join(errors.New("revocation recorded but CRL publication unconfirmed; do not resubmit"), observationErr)
 	}
 	return nil
 }

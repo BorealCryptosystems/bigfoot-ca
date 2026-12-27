@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,15 +33,17 @@ import (
 )
 
 type revocationClientFixture struct {
-	client      transitionClient
-	store       *registry.Store
-	posts       *atomic.Int64
-	renewPosts  *atomic.Int64
-	root        string
-	holderRoot  string
-	password    string
-	config      *config.Config
-	replyStatus *atomic.Int64
+	client         transitionClient
+	store          *registry.Store
+	posts          *atomic.Int64
+	renewPosts     *atomic.Int64
+	root           string
+	holderRoot     string
+	password       string
+	config         *config.Config
+	replyStatus    *atomic.Int64
+	crlGets        *atomic.Int64
+	crlCredentials *atomic.Bool
 }
 
 func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationClientFixture {
@@ -52,6 +55,8 @@ type revocationFixtureOptions struct {
 	Publish          bool
 	LoseResponse     bool
 	TruncateResponse bool
+	PublicationTLS   bool
+	RedirectCRL      bool
 }
 
 func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenewal bool, options ...revocationFixtureOptions) revocationClientFixture {
@@ -73,10 +78,15 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	if subjectProfile != "" {
 		cfg.AuthorityConfig.AuthorityID = uuid.NewString()
 		cfg.AuthorityConfig.SLHProof = &config.SLHProofOptions{Enabled: true}
-		prov.SignaturePolicy.AllowedProfiles = append(prov.SignaturePolicy.AllowedProfiles, subjectProfile)
+		if !slices.Contains(prov.SignaturePolicy.AllowedProfiles, subjectProfile) {
+			prov.SignaturePolicy.AllowedProfiles = append(prov.SignaturePolicy.AllowedProfiles, subjectProfile)
+		}
 	}
 	password := prepareSelectionProvisioner(t, prov, private)
 	e := makeTransitionIssuer(t, "revocation-client", cfg.InsecureAddress, false)
+	if option.PublicationTLS {
+		e.url = "https://" + cfg.Address + "/crl/revocation-client"
+	}
 	root := filepath.Join(t.TempDir(), "holder-root.pem")
 	require.NoError(t, os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.parent.Raw}), 0600))
 	cfg.Root = append(cfg.Root, root)
@@ -114,8 +124,22 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	posts := new(atomic.Int64)
 	renewPosts := new(atomic.Int64)
 	replyStatus := new(atomic.Int64)
+	crlGets := new(atomic.Int64)
+	crlCredentials := new(atomic.Bool)
+	observeCRL := func(r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/crl/") {
+			crlGets.Add(1)
+			if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.TLS != nil && len(r.TLS.PeerCertificates) != 0 {
+				crlCredentials.Store(true)
+			}
+		}
+	}
 	handler := instance.srv.Handler
 	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observeCRL(r)
+		if option.RedirectCRL && strings.HasPrefix(r.URL.Path, "/crl/") {
+			w = redirectCRLResponse{ResponseWriter: w, location: e.url + "/redirected"}
+		}
 		if r.Method == http.MethodPost && (r.URL.Path == "/revoke" || r.URL.Path == "/1.0/revoke") {
 			posts.Add(1)
 			if option.LoseResponse {
@@ -156,6 +180,14 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 		}
 		handler.ServeHTTP(w, r)
 	})
+	publicHandler := instance.insecureSrv.Handler
+	instance.insecureSrv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observeCRL(r)
+		if option.RedirectCRL && strings.HasPrefix(r.URL.Path, "/crl/") {
+			w = redirectCRLResponse{ResponseWriter: w, location: e.url + "/redirected"}
+		}
+		publicHandler.ServeHTTP(w, r)
+	})
 	roots := serveBudgetListener(t, instance, instance.srv, native)
 	serveBudgetListener(t, instance, instance.acmeSrv, acme)
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
@@ -169,8 +201,10 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	return revocationClientFixture{
 		client: newTransitionClient(t, cfg, roots, signer), store: f.store,
 		posts: posts, renewPosts: renewPosts, root: serviceRoot, holderRoot: root, password: password,
-		config:      cfg,
-		replyStatus: replyStatus,
+		config:         cfg,
+		replyStatus:    replyStatus,
+		crlGets:        crlGets,
+		crlCredentials: crlCredentials,
 	}
 }
 

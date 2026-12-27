@@ -27,6 +27,13 @@ type RevocationTarget struct {
 func (t *RevocationTarget) Serial() string       { return t.serial }
 func (t *RevocationTarget) IssuerSHA256() string { return t.issuerID }
 
+// AllowsDistributionPoint checks an explicitly selected location against the
+// authenticated leaf. It does not fetch a URL or authorize client credentials.
+func (t *RevocationTarget) AllowsDistributionPoint(location string) bool {
+	return t != nil && t.childView.directCRLCompatible && location != "" &&
+		slices.Contains(t.childView.crlDistributionPoints, location)
+}
+
 // VerifyRevocationTarget verifies the leaf-first path under explicit roots.
 // Only the leaf may have expired. Check an expired leaf at its signed expiry,
 // and require every CA in that exact path to be valid now as well.

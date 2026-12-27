@@ -121,7 +121,11 @@ func inspectPublication(ctx *cli.Context) error {
 		return errors.New("verified publication requires --target-chain, --ca and text or json output")
 	}
 	remote := ctx.IsSet("ca-url") && ctx.String("ca-url") != ""
-	if !remote && (ctx.NArg() != 1 || ctx.IsSet("ca-url") || cautils.TransportFlagsSet(ctx) || ctx.IsSet("root")) {
+	qualified := ctx.IsSet("crl-url")
+	if qualified && (ctx.IsSet("ca-url") || ctx.NArg() != 0 || cautils.TransportFlagsSet(ctx)) {
+		return errors.New("--crl-url selects a public publication URL without --ca-url, a file or client identity flags")
+	}
+	if !remote && !qualified && (ctx.NArg() != 1 || ctx.IsSet("ca-url") || cautils.TransportFlagsSet(ctx) || ctx.IsSet("root")) {
 		return errors.New("supply one local CRL, or --ca-url and --root")
 	}
 	target, err := cautils.ReadRevocationTarget(ctx.String("target-chain"), ctx.String("ca"))
@@ -133,7 +137,17 @@ func inspectPublication(ctx *cli.Context) error {
 		return errors.New("invalid minimum CRL number")
 	}
 	var raw []byte
-	if remote {
+	var result *composite.Publication
+	if qualified {
+		client, e := cautils.NewCRLPublicationClient(ctx.String("crl-url"), ctx.String("root"), target)
+		if e != nil {
+			return e
+		}
+		defer client.CloseIdleConnections()
+		request, stop := cautils.AdminCommandContext()
+		defer stop()
+		result, err = client.CheckCRLPublicationWithContext(request, target, floor)
+	} else if remote {
 		endpoint := ctx.String("ca-url")
 		if ctx.NArg() != 0 || ctx.String("root") == "" {
 			return errors.New("select one API and --root without a local file")
@@ -142,6 +156,7 @@ func inspectPublication(ctx *cli.Context) error {
 		if e != nil {
 			return e
 		}
+		defer client.CloseIdleConnections()
 		requestCtx, stop := cautils.AdminCommandContext()
 		defer stop()
 		raw, err = client.CRLWithContext(requestCtx)
@@ -152,11 +167,13 @@ func inspectPublication(ctx *cli.Context) error {
 		raw, err = readPublicationFile(ctx.Args().First())
 	}
 	if err != nil {
-		return errors.New("CRL unavailable")
+		return errors.Join(errors.New("CRL unavailable"), err)
 	}
-	result, err := target.CheckPublication(raw, time.Now(), floor)
-	if err != nil {
-		return errors.New("unverified, stale, rolled back or out-of-scope CRL")
+	if !qualified {
+		result, err = target.CheckPublication(raw, time.Now(), floor)
+		if err != nil {
+			return errors.New("unverified, stale, rolled back or out-of-scope CRL")
+		}
 	}
 	if ctx.String("format") == "json" {
 		return json.NewEncoder(ctx.App.Writer).Encode(struct {
