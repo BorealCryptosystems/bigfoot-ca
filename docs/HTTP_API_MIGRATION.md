@@ -77,6 +77,32 @@ callers must not resubmit the operation after such an error.
 
 ## Qualified CRL publication checks
 
+`ca revoke --json` emits exactly one JSON object on stdout after confirmed
+recording. It supports native token, holder mTLS, SLH proof and ACME account
+revocation. Normal diagnostics remain on stderr. The fields are:
+
+| Field | Meaning |
+|---|---|
+| `status` | `recorded`; this does not assert CRL publication. |
+| `serial` | Decimal serial of the revocation target. |
+| `issuanceId` | Validated scoped issuance UUID, omitted when unavailable. |
+| `serverPublished` | Server announcement (`true` or `false`); `null` when unavailable, including the ACME response. |
+| `crlCheck` | `not_requested`, `unconfirmed`, `absent` or `present`. |
+| `crl` | Verified CRL number, distribution point and serial presence; omitted if no CRL was verified. |
+| `issuerSHA256` | SHA-256 fingerprint of the verified target issuer certificate, in hexadecimal; present only with `crl`. |
+
+With `--check-crl`, `absent` and `unconfirmed` produce a nonzero exit status
+**after** the recording object has been written. Preserve that result; do not
+repeat the revocation. Without `--check-crl`, `serverPublished: true` still
+leaves `crlCheck: "not_requested"`. An absent serial describes only the verified
+CRL snapshot, not an absence of durable revocation. A lost or invalid revocation
+response emits no recording object; output failure also returns an error and
+does not undo the operation. Neither condition authorizes a second POST.
+
+The SDK CRL readers preserve HTTP status through `errs.Error`, and retain
+underlying read and close errors for `errors.Is`/`errors.As`. They return no
+bytes or publication result on failure and do not echo remote error bodies.
+
 `ca revoke --check-crl --crl-url <complete-url>` checks the CRL at the exact
 operator-selected publication URL after recording the revocation. Supply the
 target chain with `--cert` or `--target-chain`, and its trust anchors with

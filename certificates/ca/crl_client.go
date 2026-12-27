@@ -6,17 +6,14 @@ package ca
 import (
 	"context"
 	"errors"
-	"mime"
 	"net/http"
 	"net/url"
-
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
 
 // CRLWithContext downloads the complete DER from the configured CA. The
 // caller must verify signer, scope, freshness and serial before using it.
 func (c *Client) CRLWithContext(ctx context.Context) ([]byte, error) {
-	if ctx == nil || c == nil || c.client == nil || c.endpoint == nil || c.endpoint.Scheme != "https" {
+	if ctx == nil || c == nil || c.client == nil || c.client.Client == nil || c.endpoint == nil || c.endpoint.Scheme != "https" {
 		return nil, errors.New("an HTTPS CA is required")
 	}
 	u := c.endpoint.ResolveReference(&url.URL{Path: "/crl"})
@@ -27,10 +24,5 @@ func (c *Client) CRLWithContext(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, clientError(err)
 	}
-	defer response.Body.Close()
-	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil || response.StatusCode != http.StatusOK || media != "application/pkix-crl" || len(response.Header.Values("Content-Type")) != 1 {
-		return nil, errors.New("invalid CA CRL response")
-	}
-	return readLimitedClientBody(response.Body, composite.MaxCompositeCRLDERBytes)
+	return readCRLResponse(response)
 }

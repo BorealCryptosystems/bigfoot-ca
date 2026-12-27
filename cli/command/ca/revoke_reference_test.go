@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"io"
 	"strings"
@@ -77,4 +78,46 @@ func TestRevocationReferenceOutput(t *testing.T) {
 	require.ErrorContains(t, err, "do not resubmit")
 	ctx.App.Writer = io.Discard
 	require.NoError(t, reportRevocationResponse(ctx, "123", response, nil))
+}
+
+func TestRevocationJSON(t *testing.T) {
+	for _, state := range []string{"legacy", "false", "true"} {
+		t.Run(state, func(t *testing.T) {
+			response := &api.RevokeResponse{Status: "ok"}
+			args := []string{"--json"}
+			if state != "legacy" {
+				published := state == "true"
+				response.IssuanceID, response.Published = uuid.NewString(), &published
+				args = append(args, "--issuance-id="+response.IssuanceID)
+			}
+			ctx, out := revokeReferenceContext(t, args...)
+			require.NoError(t, reportRevocationResponse(ctx, "123", response, nil))
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+			require.Equal(t, "recorded", result["status"])
+			require.Equal(t, "123", result["serial"])
+			require.Equal(t, "not_requested", result["crlCheck"])
+			require.Contains(t, result, "serverPublished")
+			if response.Published == nil {
+				require.Nil(t, result["serverPublished"])
+				require.NotContains(t, result, "issuanceId")
+			} else {
+				require.Equal(t, *response.Published, result["serverPublished"])
+				require.Equal(t, response.IssuanceID, result["issuanceId"])
+			}
+			require.NotContains(t, result, "crl")
+			require.NotContains(t, result, "issuerSHA256")
+		})
+	}
+	ctx, out := revokeReferenceContext(t, "--json", "--issuance-id="+uuid.NewString())
+	require.Error(t, reportRevocationResponse(ctx, "123", &api.RevokeResponse{Status: "ok"}, nil))
+	require.Empty(t, out.Bytes())
+	ctx, _ = revokeReferenceContext(t, "--json")
+	r, w := io.Pipe()
+	require.NoError(t, r.Close())
+	defer w.Close()
+	ctx.App.Writer = w
+	err := reportRevocationResponse(ctx, "123", &api.RevokeResponse{Status: "ok"}, nil)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.ErrorContains(t, err, "do not resubmit")
 }

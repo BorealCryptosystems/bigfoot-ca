@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
@@ -136,7 +137,9 @@ func TestQualifiedCRLNoRedirect(t *testing.T) {
 	require.NoError(t, err)
 	before := f.crlGets.Load()
 	result, err := client.CheckCRLPublicationWithContext(t.Context(), target, nil)
-	require.Error(t, err)
+	var status *errs.Error
+	require.ErrorAs(t, err, &status)
+	require.Equal(t, http.StatusFound, status.StatusCode())
 	require.Nil(t, result)
 	require.Equal(t, before+1, f.crlGets.Load())
 }

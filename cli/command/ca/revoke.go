@@ -63,6 +63,11 @@ observed at that moment. A failed publication
 check does not undo a recorded revocation. Do not repeat a request after an
 uncertain response without reconciling the result.
 
+With **--json**, stdout contains one recording result only after confirmation.
+The server publication announcement and the independent CRL check are separate.
+A failed requested CRL check returns a nonzero exit status while retaining that
+recording result. Diagnostics go to stderr; do not repeat the revocation.
+
 The CA authorizes the requested serial using the selected credential.
 
 For a native scoped authority, **--issuance-id** binds the request to one exact
@@ -233,6 +238,7 @@ attribute certificate have been compromised (reasonCode=10).
 			acmeAccountFileFlag,
 			acmeAccountPasswordFileFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trust anchors for X.509 proof, ACME revocation or CRL verification."},
+			cli.BoolFlag{Name: "json", Usage: "Print one JSON recording result, separately identifying the server publication announcement and the verified CRL check."},
 			cli.BoolFlag{Name: "check-crl", Usage: "After revocation, verify the issuer CRL at --crl-url or the legacy --ca-url/crl endpoint."},
 			cli.StringFlag{Name: "crl-url", EnvVar: step.IgnoreEnvVar, Usage: "Explicit complete HTTP(S) publication URL matching the target certificate; requires --check-crl."},
 			cli.StringFlag{Name: "target-chain", Usage: "Leaf-first PEM of the revocation target for --check-crl with a serial."},
@@ -599,7 +605,7 @@ func reportRevocationResponse(ctx *cli.Context, serial string, response *api.Rev
 	if err := reportRevocationReference(ctx, response); err != nil {
 		return err
 	}
-	return publication.Report(ctx, serial)
+	return publication.ReportWithReference(ctx, serial, response.IssuanceID, response.Published)
 }
 
 // RevocationReasonCodes is a map between string reason codes

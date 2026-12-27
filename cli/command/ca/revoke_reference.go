@@ -43,8 +43,11 @@ func reportRevocationReference(ctx *cli.Context, response *api.RevokeResponse) e
 		expected != "" && expected != id.String() {
 		return errors.New("revocation recording unconfirmed: invalid issuance observation; do not resubmit")
 	}
+	if ctx.Bool("json") {
+		return nil
+	}
 	if _, err := fmt.Fprintf(ctx.App.Writer, "Issuance %s. Server reports CRL publication: %t.\n", id, *response.Published); err != nil {
-		return errors.New("revocation recorded but reference output failed; do not resubmit")
+		return errors.Join(errors.New("revocation recorded but reference output failed; do not resubmit"), err)
 	}
 	return nil
 }

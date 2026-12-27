@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"math/big"
-	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -67,14 +66,12 @@ func (c *Client) CheckCRLPublicationWithContext(ctx context.Context, target *com
 	if err != nil {
 		return nil, clientError(err)
 	}
-	data, readErr := readLimitedClientBody(response.Body, composite.MaxCompositeCRLDERBytes)
-	if err := errors.Join(readErr, response.Body.Close()); err != nil {
+	data, err := readCRLResponse(response)
+	if err != nil {
 		return nil, err
 	}
 	defer clear(data)
-	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil || media != "application/pkix-crl" || len(response.Header.Values("Content-Type")) != 1 ||
-		len(response.Header.Values("Content-Encoding")) != 0 || response.StatusCode != http.StatusOK {
+	if len(response.Header.Values("Content-Encoding")) != 0 {
 		return nil, errors.New("invalid CRL publication response")
 	}
 	result, err := target.CheckPublication(data, time.Now(), minimum)

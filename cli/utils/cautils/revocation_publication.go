@@ -5,6 +5,7 @@ package cautils
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -122,25 +123,84 @@ func (p *PublicationCheck) Matches(serial string) bool {
 // Report runs only after an authenticated recording response. A missing or
 // invalid list is never treated as proof of successful publication.
 func (p *PublicationCheck) Report(ctx *cli.Context, serial string) error {
-	status := "unknown"
+	return p.ReportWithReference(ctx, serial, "", nil)
+}
+
+// ReportWithReference additionally carries the validated issuance reference
+// and server publication announcement. Neither substitutes for a verified CRL.
+// JSON output is emitted even when the subsequent publication check fails;
+// callers must retain that recorded result and must not repeat the mutation.
+func (p *PublicationCheck) ReportWithReference(ctx *cli.Context, serial, issuanceID string, serverPublished *bool) error {
+	check := "not_requested"
+	text := "unknown"
+	var result *composite.Publication
 	var observationErr error
-	if p != nil && p.Matches(serial) {
-		request, stop := AdminCommandContext()
-		defer stop()
-		result, err := p.observe(request)
-		observationErr = err
-		if err == nil {
-			status = "serial absent from current CRL"
-			if result.Present {
-				status = "serial present"
+	if p != nil {
+		check = "unconfirmed"
+		if !p.Matches(serial) {
+			observationErr = errors.New("revocation serial differs from publication target")
+		} else {
+			request, stop := AdminCommandContext()
+			defer stop()
+			result, observationErr = p.observe(request)
+			if observationErr == nil && result != nil {
+				check, text = "absent", "serial absent from current CRL"
+				if result.Present {
+					check, text = "present", "serial present"
+				}
+			} else {
+				result = nil
 			}
 		}
 	}
-	if _, err := fmt.Fprintf(ctx.App.Writer, "Revocation recorded for serial %s. CRL publication: %s.\n", serial, status); err != nil {
-		return errors.New("revocation recorded but output failed; CRL publication unknown")
+	var outputErr error
+	if ctx.Bool("json") {
+		report := revocationReport{
+			Status:          "recorded",
+			Serial:          serial,
+			IssuanceID:      issuanceID,
+			ServerPublished: serverPublished,
+			CRLCheck:        check,
+			CRL:             result,
+		}
+		if result != nil {
+			report.IssuerSHA256 = p.target.IssuerSHA256()
+		}
+		outputErr = json.NewEncoder(ctx.App.Writer).Encode(report)
+	} else {
+		_, outputErr = fmt.Fprintf(ctx.App.Writer, "Revocation recorded for serial %s. CRL publication: %s.\n", serial, text)
 	}
-	if p != nil && status != "serial present" {
-		return errors.Join(errors.New("revocation recorded but CRL publication unconfirmed; do not resubmit"), observationErr)
+	var publicationErr error
+	if p != nil && check != "present" {
+		publicationErr = errors.Join(errors.New("revocation recorded but CRL publication unconfirmed; do not resubmit"), observationErr)
+	}
+	if outputErr != nil {
+		return &recordedRevocationError{cause: errors.Join(errors.New("revocation recorded but output failed; do not resubmit"), outputErr, publicationErr)}
+	}
+	if publicationErr != nil {
+		return &recordedRevocationError{cause: publicationErr}
 	}
 	return nil
 }
+
+// Only public, validated result fields belong in the machine-readable receipt.
+// A nil ServerPublished is encoded as null, independently of CRLCheck.
+type revocationReport struct {
+	Status          string                 `json:"status"`
+	Serial          string                 `json:"serial"`
+	IssuanceID      string                 `json:"issuanceId,omitempty"`
+	ServerPublished *bool                  `json:"serverPublished"`
+	CRLCheck        string                 `json:"crlCheck"`
+	CRL             *composite.Publication `json:"crl,omitempty"`
+	IssuerSHA256    string                 `json:"issuerSHA256,omitempty"`
+}
+
+// Keep the operation outcome visible when the CLI selects Message from a
+// nested HTTP error. Unwrap retains all original causes for SDK consumers.
+type recordedRevocationError struct {
+	cause error
+}
+
+func (e *recordedRevocationError) Error() string   { return e.cause.Error() }
+func (e *recordedRevocationError) Message() string { return e.Error() }
+func (e *recordedRevocationError) Unwrap() error   { return e.cause }

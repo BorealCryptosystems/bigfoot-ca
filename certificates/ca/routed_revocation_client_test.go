@@ -51,12 +51,13 @@ func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationCl
 }
 
 type revocationFixtureOptions struct {
-	DenySelf         bool
-	Publish          bool
-	LoseResponse     bool
-	TruncateResponse bool
-	PublicationTLS   bool
-	RedirectCRL      bool
+	DenySelf          bool
+	Publish           bool
+	LoseResponse      bool
+	TruncateResponse  bool
+	PublicationTLS    bool
+	LegacyPublication bool
+	RedirectCRL       bool
 }
 
 func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenewal bool, options ...revocationFixtureOptions) revocationClientFixture {
@@ -86,6 +87,9 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	e := makeTransitionIssuer(t, "revocation-client", cfg.InsecureAddress, false)
 	if option.PublicationTLS {
 		e.url = "https://" + cfg.Address + "/crl/revocation-client"
+	}
+	if option.LegacyPublication {
+		e.url = strings.TrimSuffix(e.url, "/revocation-client")
 	}
 	root := filepath.Join(t.TempDir(), "holder-root.pem")
 	require.NoError(t, os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.parent.Raw}), 0600))
@@ -127,7 +131,7 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	crlGets := new(atomic.Int64)
 	crlCredentials := new(atomic.Bool)
 	observeCRL := func(r *http.Request) {
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/crl/") {
+		if r.Method == http.MethodGet && (r.URL.Path == "/crl" || strings.HasPrefix(r.URL.Path, "/crl/")) {
 			crlGets.Add(1)
 			if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.TLS != nil && len(r.TLS.PeerCertificates) != 0 {
 				crlCredentials.Store(true)

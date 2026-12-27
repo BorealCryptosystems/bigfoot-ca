@@ -4,7 +4,9 @@
 package ca
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"os/exec"
@@ -27,7 +29,7 @@ func TestRoutedSLHCLIRevocation(t *testing.T) {
 	profile, err := slhdsa.ProfileFor(slhdsa.SHA2_128f, slhdsa.Pure)
 	require.NoError(t, err)
 	f := newRevocationProfileFixture(t, profile.String(), false)
-	for _, mode := range []string{"presented", "reference", "foreign-reference"} {
+	for _, mode := range []string{"presented", "reference", "foreign-reference", "json"} {
 		t.Run(mode, func(t *testing.T) {
 			leaf, key, _ := newSLHRevocationInput(t, f, profile)
 			dir := t.TempDir()
@@ -48,25 +50,41 @@ func TestRoutedSLHCLIRevocation(t *testing.T) {
 				"--password-file=" + f.password, "--root=" + f.root, "--ca-root=" + f.holderRoot,
 				"--ca-url=" + f.client.base, "--authority-id=" + f.config.AuthorityConfig.AuthorityID,
 				"--provisioner-id=" + transitionID, "--issuance-id=" + id}
+			if mode == "json" {
+				args = append(args, "--json")
+			}
 			if mode == "reference" {
 				args = append(args, "--slh-proof-reference-only")
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Second)
 			defer cancel()
 			before := f.posts.Load()
-			output, err := exec.CommandContext(ctx, binary, args...).CombinedOutput()
+			command := exec.CommandContext(ctx, binary, args...)
+			var stderr bytes.Buffer
+			command.Stderr = &stderr
+			output, err := command.Output()
 			require.NoError(t, ctx.Err())
 			require.Equal(t, before+1, f.posts.Load(), "CLI did not submit exactly one revocation")
 			if mode == "foreign-reference" {
 				require.Error(t, err)
-				require.Contains(t, string(output), "HTTP 404")
+				require.Contains(t, stderr.String(), "HTTP 404")
 				_, err = f.store.Revocation(leaf.id)
 				require.ErrorIs(t, err, registry.ErrMissing)
 				return
 			}
 			require.NoError(t, err, "CLI output: %s", output)
-			require.Contains(t, string(output), "Issuance "+id+". Server reports CRL publication: false.")
-			require.Contains(t, string(output), "Revocation recorded for serial "+leaf.cert.SerialNumber.String())
+			if mode == "json" {
+				var result map[string]any
+				require.NoError(t, json.Unmarshal(output, &result))
+				require.Equal(t, "recorded", result["status"])
+				require.Equal(t, id, result["issuanceId"])
+				require.Equal(t, leaf.cert.SerialNumber.String(), result["serial"])
+				require.Equal(t, false, result["serverPublished"])
+				require.Equal(t, "not_requested", result["crlCheck"])
+			} else {
+				require.Contains(t, string(output), "Issuance "+id+". Server reports CRL publication: false.")
+				require.Contains(t, string(output), "Revocation recorded for serial "+leaf.cert.SerialNumber.String())
+			}
 			_, err = f.store.Revocation(leaf.id)
 			require.NoError(t, err)
 		})
