@@ -111,6 +111,15 @@ func dbOrderToACME(dbo *dbOrder) (*acme.Order, error) {
 
 // CreateOrder creates ACME Order resources and saves them to the DB.
 func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
+	if ctx == nil {
+		return errors.New("ACME order creation context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if db == nil || db.db == nil {
+		return errors.New("ACME order store is unavailable")
+	}
 	db.orderMu.Lock()
 	if o == nil || o.Assignment != nil || o.MTC != nil || o.MTCLifecycle != nil || o.PoP != nil ||
 		o.Replaces != "" ||
@@ -157,15 +166,11 @@ func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 		return db.createSQLOrder(ctx, dbo)
 	}
 	defer db.orderMu.Unlock()
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return err
 	}
 	accountKey := []byte(dbo.AccountID)
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return errors.New("bounded ACME account reads are unavailable")
-	}
-	accountRaw, err := getter.GetBounded(accountTable, accountKey,
+	accountRaw, err := db.getBoundedContext(ctx, accountTable, accountKey,
 		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		return errors.Wrap(err, "read ACME account for order")
@@ -179,10 +184,10 @@ func (db *DB) CreateOrder(ctx context.Context, o *acme.Order) error {
 	}
 	tx := new(database.Tx)
 	tx.Cmp(accountTable, accountKey, accountRaw)
-	if err := db.createOrderV3Tx(tx, dbo); err != nil {
+	if err := db.createOrderV3Tx(ctx, tx, dbo); err != nil {
 		return err
 	}
-	return db.db.Update(tx)
+	return db.updateContext(ctx, tx)
 }
 
 // UpdateOrder saves an updated ACME Order to the database.

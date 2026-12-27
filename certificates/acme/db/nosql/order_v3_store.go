@@ -307,7 +307,7 @@ func (db *DB) putOrderV3DetailTxContext(ctx context.Context, tx *database.Tx, ta
 // createOrderV3Tx adds all order records to the caller's transaction. The
 // caller includes account checks and any profile-specific records before
 // Update; no signature or append may precede that commit.
-func (db *DB) createOrderV3Tx(tx *database.Tx, order *dbOrder) error {
+func (db *DB) createOrderV3Tx(ctx context.Context, tx *database.Tx, order *dbOrder) error {
 	if tx == nil || order == nil || order.MTC != nil ||
 		order.MTCLifecycle != nil || order.Error != nil ||
 		(order.Status != acme.StatusPending &&
@@ -366,7 +366,7 @@ func (db *DB) createOrderV3Tx(tx *database.Tx, order *dbOrder) error {
 	}
 	storedBytes += int(proofCharge)
 	quotaTx := new(database.Tx)
-	if err := db.updateOrderV3QuotaTx(quotaTx, order, 1,
+	if err := db.updateOrderV3QuotaTxContext(ctx, quotaTx, order, 1,
 		int64(storedBytes), true, true); err != nil {
 		return err
 	}
