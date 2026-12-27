@@ -34,7 +34,7 @@ import (
 type issuerLocalFixture struct {
 	dir, config, anchorFile, chainFile string
 	cfg                                registry.Config
-	anchor, issuer, csr                []byte
+	anchor, issuer, csr, parentCRL     []byte
 	generation                         uuid.UUID
 }
 
@@ -73,6 +73,10 @@ func newIssuerLocalFixture(t *testing.T) issuerLocalFixture {
 	der, err := x509.CreateCertificate(rand.Reader, template, root, &key.PublicKey, rootKey)
 	require.NoError(t, err)
 	f := issuerLocalFixture{dir: dir, config: config, cfg: cfg, anchor: root.Raw, issuer: der, csr: csr, generation: generation}
+	f.parentCRL, err = x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number: big.NewInt(1), ThisUpdate: at, NextUpdate: at.Add(30 * time.Minute),
+	}, root, rootKey)
+	require.NoError(t, err)
 	f.anchorFile = f.write(t, root.Raw)
 	f.chainFile = f.write(t, root.Raw, der)
 	return f

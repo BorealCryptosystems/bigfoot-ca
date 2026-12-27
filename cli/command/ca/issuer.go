@@ -26,6 +26,11 @@ func issuerCommand() cli.Command {
 		Usage: "manage public issuer material in a stopped local registry",
 		Subcommands: cli.Commands{
 			issuerInitCommand(),
+			issuerBootstrapCommand("prepare-first"),
+			issuerBootstrapCommand("publish-first-crl"),
+			issuerBootstrapCommand("activate-first"),
+			issuerLocalCommand("crl-scope", "register a CRL population without publishing or activating it", "<scope.json>", issuerScopeAction),
+			issuerParentCommand(),
 			issuerLocalCommand("trust", "archive an explicitly approved trust anchor", "<anchor.pem>", issuerTrustAction,
 				cli.StringFlag{Name: "fingerprint", EnvVar: step.IgnoreEnvVar, Usage: "Independently authenticated lowercase SHA-256 of the anchor certificate DER"}),
 			issuerLocalCommand("import", "archive an issuer chain under an already approved anchor", "<chain.pem>", issuerImportAction,

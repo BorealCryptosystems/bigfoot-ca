@@ -21,7 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,6 +114,12 @@ func TestIssuerInitializationCommand(t *testing.T) {
 
 func signInitialRequest(t *testing.T, request *x509.CertificateRequest) ([]byte, []byte) {
 	t.Helper()
+	root, child, _ := signInitialRequestWithStatus(t, request)
+	return root, child
+}
+
+func signInitialRequestWithStatus(t *testing.T, request *x509.CertificateRequest) ([]byte, []byte, []byte) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	at := time.Now().UTC().Truncate(time.Second)
@@ -131,9 +140,24 @@ func signInitialRequest(t *testing.T, request *x509.CertificateRequest) ([]byte,
 	child.SerialNumber = big.NewInt(2)
 	child.Subject = request.Subject
 	child.RawSubject = request.RawSubject
-	childDER, err := x509.CreateCertificate(rand.Reader, &child, parent, request.PublicKey, key)
+	public, _, err := decision.ParseSigningKey(request.RawSubjectPublicKeyInfo)
 	require.NoError(t, err)
-	return rootDER, childDER
+	limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}
+	var childDER []byte
+	switch public := public.(type) {
+	case *composite.PublicKey:
+		childDER, err = composite.CreateCompositeSubjectCertificate(&child, rootDER, public, key, limits)
+	case *slhdsa.PublicKey:
+		childDER, err = composite.CreateSLHSubjectCertificateFromIssuer(&child, rootDER, public, key, limits)
+	default:
+		childDER, err = x509.CreateCertificate(rand.Reader, &child, parent, public, key)
+	}
+	require.NoError(t, err)
+	crl, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number: big.NewInt(1), ThisUpdate: at, NextUpdate: at.Add(30 * time.Minute),
+	}, parent, key)
+	require.NoError(t, err)
+	return rootDER, childDER, crl
 }
 
 func TestIssuerInitializationPKCS11(t *testing.T) {

@@ -238,6 +238,104 @@ private key and never generates a replacement CSR. SDK users call the existing
 `registry.Store.PinAnchor`, `RegisterPath` and `InitialCSR` services and close
 their store after use. These commands do not create the registry or an enrollment.
 
+## Preparing and activating the first revision
+
+After importing a subordinate CA, record its parent's signed CRL. Only the
+public CRL is needed; the parent signing key stays offline. Use the exact
+generation, certificate version and chain references returned by `issuer import`:
+
+```sh
+bigfoot ca issuer parent-status parent.crl --generation "$GENERATION" \
+  --version "$VERSION" --chain "$CHAIN" --max-age-seconds 0 \
+  --offline --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/pinned-registry.json --json
+```
+
+The input is DER or one `X509 CRL` PEM block. The registry verifies its signature,
+parent binding, validity and monotonic status. `--max-age-seconds` is required:
+zero selects recorded-status mode; a positive value requires fresh evidence.
+It must match the selected issuer's `parentStatus` policy in `ca.json`. The
+JSON result is `registry.ParentEvidence`, including the exact version, parent
+key, serial, CRL fingerprint and number, observation times and revocation state.
+An invalid replacement leaves the previous signed observation intact. The SDK
+equivalents are `registry.Store.RecordParent` and `ParentStatus`.
+
+Register the issuing CA's own CRL population separately with
+`bigfoot ca issuer crl-scope scope.json`, using the same three offline/store
+flags. `scope.json` is the canonical JSON encoding of `registry.CRLScope`:
+`Owner` is the imported `registry.Path` (`Generation`, `Version`, `Chain`),
+`IDP` is the exact distribution URL, and `Aliases` is null or a sorted array
+of historical URLs. Digest fields in typed registry JSON are arrays of 32 byte
+values, unlike hexadecimal command flags and command results. Encode the typed
+object in field order; indentation is permitted. Unknown/duplicate fields and
+noncanonical encodings are refused. The operation registers but does not fetch
+or publish the URL. `--json` returns `scope`, the lowercase hexadecimal digest
+to put in the issuer selection and publication policy. SDK users call
+`registry.Store.RegisterCRLScope`.
+
+Create an operator-controlled bootstrap manifest with these three fields:
+
+| Field | Required value |
+| --- | --- |
+| `service` | The `IssuerServiceFile` described above, with the independently retained initial `revision` (number from initialization, zero candidate), exact registry configuration, sources, other-role inventory and admission limits. |
+| `approval` | A nonzero 32-byte digest identifying the operator's approval record. It is an attribution reference, not a credential or an automatically generated approval. |
+| `policies` | The complete typed `authority.IssuerPolicies`: `Publication`, `Revocation`, `Certificates`, and `LifetimeSeconds`. Each allowed operation needs an explicit policy row; no grant is inferred. |
+
+Each publication row binds the registered scope to its exact generation and
+signing profile. Certificate and revocation rows additionally bind the protocol,
+provisioner and subject population. Use the same approved policy semantics as
+the runtime; merely including an issuer in `ca.json` grants no operation.
+The bootstrap manifest uses the typed SDK JSON encoding; secret values are
+excluded, while protected secret-file paths remain in `service.sources`.
+
+Run each step explicitly, with all writers stopped:
+
+```sh
+bigfoot ca issuer prepare-first /etc/bigfoot-ca/bootstrap.json \
+  --offline --ca-config /etc/bigfoot-ca/ca.json --json
+# Retain the returned candidate digest as CANDIDATE.
+bigfoot ca issuer publish-first-crl /etc/bigfoot-ca/bootstrap.json \
+  --offline --ca-config /etc/bigfoot-ca/ca.json \
+  --candidate "$CANDIDATE" --scope "$CRL_SCOPE" --json
+# Repeat publication only for each different required scope.
+bigfoot ca issuer activate-first /etc/bigfoot-ca/bootstrap.json \
+  --offline --ca-config /etc/bigfoot-ca/ca.json \
+  --candidate "$CANDIDATE" --json
+```
+
+Preparation checks the archived paths and signer ownership, then stores an
+inactive proposal. Publication checks the complete policy set and configured
+local listener ownership, signs the named first CRL and verifies its local
+durable readback. It does not start a listener or contact an external URL.
+Activation rechecks the exact candidate, policy, key possession, role separation
+and required CRL evidence before switching the durable revision. Missing CRLs
+are an error, never an instruction to sign them automatically.
+
+`prepare-first` and `publish-first-crl` return `candidate` in JSON.
+`activate-first --json` returns the complete `IssuerServiceFile`; retain this
+output independently as the runtime file before starting the server. The text
+form reports the revision and candidate only. All commands default to a 300 s
+supervision deadline checked between stages; a synchronous provider call may
+finish after that deadline. This is not a signing latency promise.
+
+These commands refuse a registry that already has an active revision. Use the
+running `IssuerService.Runtime()` API for later revision changes; the first
+activation adapter does not hot-reload a running service. A scope with any prior
+CRL reservation is refused by `publish-first-crl`, including a completed one.
+Output or cleanup failure can follow a durable effect. Inspect the existing
+public registry inventory and results instead of replaying the operation. After
+lost activation output, verify the head against the independently retained
+candidate and expected successor number before retaining a runtime document;
+never adopt an arbitrary current revision from the registry.
+
+SDK callers use `ca.PrepareInitialIssuerRevision`,
+`ca.PublishInitialIssuerCRL` and `ca.ActivateInitialIssuerRevision`. Each call
+opens and closes its own store, catalog and provider managers. A non-nil
+activation result with an error means the revision committed but cleanup failed.
+An uncertain signer retirement keeps its resources intact and reports failure.
+These local adapters do not generate keys, approve roots, repair incomplete
+operations or provide an administrative HTTP route to local files.
+
 ## Files, errors and shutdown
 
 Keep the runtime file, secret files and their parent directories under the
