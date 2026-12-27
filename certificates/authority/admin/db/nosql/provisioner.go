@@ -9,6 +9,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -134,13 +135,16 @@ func (db *DB) GetProvisioner(ctx context.Context, id string) (*linkedca.Provisio
 
 // GetProvisioners retrieves and unmarshals all active (not deleted) provisioners
 // from the database.
-func (db *DB) GetProvisioners(_ context.Context) ([]*linkedca.Provisioner, error) {
-	dbEntries, err := db.db.List(provisionersTable)
+func (db *DB) GetProvisioners(ctx context.Context) ([]*linkedca.Provisioner, error) {
+	dbEntries, err := database.ReadListContext(ctx, db.db, provisionersTable)
 	if err != nil {
 		return nil, errors.Wrap(err, "error loading provisioners")
 	}
 	var provs []*linkedca.Provisioner
 	for _, entry := range dbEntries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		prov, err := db.unmarshalProvisioner(entry.Value, string(entry.Key))
 		if err != nil {
 			var ae *admin.Error
@@ -156,6 +160,9 @@ func (db *DB) GetProvisioners(_ context.Context) ([]*linkedca.Provisioner, error
 			continue
 		}
 		provs = append(provs, prov)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return provs, nil
 }

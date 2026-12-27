@@ -193,11 +193,17 @@ func (db *DB) Del(bucket, key []byte) error {
 
 // List returns the full list of entries in a bucket.
 func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
-	var (
-		entries     []*database.Entry
-		tableExists bool
-	)
-	err := db.db.View(func(txn *badger.Txn) error {
+	return db.ListContext(context.Background(), bucket)
+}
+
+// ListContext preserves List semantics while observing caller cancellation.
+func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*database.Entry, err error) {
+	if err := database.ValidateContextList(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { entries, err = database.FinishContextList(ctx, entries, err) }()
+	var tableExists bool
+	err = db.db.View(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
 		defer it.Close()
 		prefix, err := badgerEncode(bucket)
@@ -205,6 +211,9 @@ func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
 			return err
 		}
 		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			tableExists = true
 			item := it.Item()
 			bk := item.KeyCopy(nil)

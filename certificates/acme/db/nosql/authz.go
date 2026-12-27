@@ -336,13 +336,16 @@ func (db *DB) updateAuthorizationOnce(ctx context.Context,
 }
 
 // GetAuthorizationsByAccountID retrieves and unmarshals ACME authz types from the database.
-func (db *DB) GetAuthorizationsByAccountID(_ context.Context, accountID string) ([]*acme.Authorization, error) {
-	entries, err := db.db.List(authzTable)
+func (db *DB) GetAuthorizationsByAccountID(ctx context.Context, accountID string) ([]*acme.Authorization, error) {
+	entries, err := database.ReadListContext(ctx, db.db, authzTable)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error listing authz")
 	}
 	authzs := []*acme.Authorization{}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		dbaz := new(dbAuthz)
 		if err = json.Unmarshal(entry.Value, dbaz); err != nil {
 			return nil, errors.Wrapf(err, "error unmarshaling dbAuthz key '%s' into dbAuthz struct", string(entry.Key))
@@ -367,5 +370,8 @@ func (db *DB) GetAuthorizationsByAccountID(_ context.Context, accountID string) 
 		})
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return authzs, nil
 }

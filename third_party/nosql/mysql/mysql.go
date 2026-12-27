@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -296,8 +297,20 @@ func (db *DB) Del(bucket, key []byte) error {
 
 // List returns the full list of entries in a column.
 func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
-	ctx, cancel := db.operationContext()
+	return db.ListContext(context.Background(), bucket)
+}
+
+// ListContext preserves List semantics while observing caller cancellation.
+func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*database.Entry, err error) {
+	if err := database.ValidateContextList(ctx); err != nil {
+		return nil, err
+	}
+	ctx, cancel, err := db.recordContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer cancel()
+	defer func() { entries, err = database.FinishContextList(ctx, entries, err) }()
 	rows, err := db.db.QueryContext(ctx, fmt.Sprintf("SELECT nkey, nvalue FROM %s", quoteIdentifier(string(bucket))))
 	if err != nil {
 		estr := err.Error()
@@ -306,12 +319,16 @@ func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
 		}
 		return nil, errors.Wrapf(err, "error querying table %s", bucket)
 	}
-	defer rows.Close()
-	var (
-		key, value string
-		entries    []*database.Entry
-	)
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = stderrors.Join(err, errors.Wrap(closeErr, "error closing list rows"))
+		}
+	}()
+	var key, value string
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		err := rows.Scan(&key, &value)
 		if err != nil {
 			return nil, errors.Wrap(err, "error getting key and value from row")

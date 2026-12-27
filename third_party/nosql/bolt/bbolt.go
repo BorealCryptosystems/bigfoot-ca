@@ -123,8 +123,16 @@ func (db *DB) Del(bucket, key []byte) error {
 
 // List returns the full list of entries in a bucket.
 func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
-	var entries []*database.Entry
-	err := db.db.View(func(tx *bolt.Tx) error {
+	return db.ListContext(context.Background(), bucket)
+}
+
+// ListContext preserves List semantics while observing caller cancellation.
+func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*database.Entry, err error) {
+	if err := database.ValidateContextList(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { entries, err = database.FinishContextList(ctx, entries, err) }()
+	err = db.db.View(func(tx *bolt.Tx) error {
 		b, err := db.getBucket(tx, bucket)
 		if err != nil {
 			return errors.Wrap(err, "getBucket failed")
@@ -132,6 +140,9 @@ func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
 
 		c := b.Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			entries = append(entries, &database.Entry{
 				Bucket: bucket,
 				Key:    cloneBytes(k),

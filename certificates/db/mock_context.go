@@ -34,3 +34,13 @@ func (m *MockNoSQLDB) GetBoundedContext(ctx context.Context, bucket, key []byte,
 	value, err := m.GetBounded(bucket, key, maxValueBytes)
 	return database.FinishContextRead(ctx, value, err)
 }
+
+// ListContext adapts legacy unit-test hooks only. Real-store tests establish
+// list cancellation, ownership and driver error behavior.
+func (m *MockNoSQLDB) ListContext(ctx context.Context, bucket []byte) ([]*database.Entry, error) {
+	if err := database.ValidateContextList(ctx); err != nil {
+		return nil, err
+	}
+	entries, err := m.List(bucket)
+	return database.FinishContextList(ctx, entries, err)
+}
