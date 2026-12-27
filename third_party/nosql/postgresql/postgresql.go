@@ -529,6 +529,15 @@ func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
 func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 	sqlTx *sql.Tx,
 ) (error, bool) {
+	return db.updateOnSQLTxWithCancellation(ctx, ctx, tx, sqlTx)
+}
+
+// updateOnSQLTxWithCancellation separates a pinned session's bounded native
+// requests from cooperative request cancellation. Cancellation is observed
+// between requests and before commit, without discarding the owning connection.
+func (db *DB) updateOnSQLTxWithCancellation(ctx, request context.Context, tx *database.Tx,
+	sqlTx *sql.Tx,
+) (error, bool) {
 	rollback := func(err error) (error, bool) {
 		if rollbackErr := sqlTx.Rollback(); rollbackErr != nil {
 			return fmt.Errorf("UPDATE failed: %w; rollback failed: %v", err, rollbackErr), false
@@ -538,6 +547,9 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 	type slot struct{ bucket, key string }
 	absent := make(map[slot]struct{})
 	for _, q := range tx.Operations {
+		if err := request.Err(); err != nil {
+			return rollback(err)
+		}
 		currentSlot := slot{string(q.Bucket), string(q.Key)}
 		if db.boundedMTCCRL.Load() && bytes.Equal(q.Bucket, []byte("x509_crl")) &&
 			(q.Cmd == database.Set || q.Cmd == database.CmpAndSwap) &&
@@ -656,6 +668,9 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 		}
 	}
 
+	if err := request.Err(); err != nil {
+		return rollback(err)
+	}
 	if err := sqlTx.Commit(); err != nil {
 		if isSerializationFailure(err) {
 			// PostgreSQL's explicit 40001 response means the transaction aborted.

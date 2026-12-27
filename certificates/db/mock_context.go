@@ -1,0 +1,26 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package db
+
+import (
+	"context"
+
+	"github.com/smallstep/nosql/database"
+)
+
+// UpdateContext adapts the existing storage hooks for isolated unit tests.
+// It does not model transactions, cancellation races or durable atomicity;
+// those contracts must be tested with real stores.
+func (m *MockNoSQLDB) UpdateContext(ctx context.Context, tx *database.Tx) (err error) {
+	if err = database.PrepareContextUpdate(ctx, tx); err != nil {
+		return err
+	}
+	defer func() { err = database.FinishContextUpdate(ctx, tx, err) }()
+	if len(tx.Operations) == 1 && tx.Operations[0].Cmd == database.CmpAndSwap {
+		op := tx.Operations[0]
+		op.Result, op.Swapped, err = m.CmpAndSwap(op.Bucket, op.Key, op.CmpValue, op.Value)
+		return err
+	}
+	return m.Update(tx)
+}

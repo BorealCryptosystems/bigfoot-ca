@@ -3,6 +3,7 @@ package nosql
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -38,8 +39,8 @@ func (db *DB) CreateNonce(ctx context.Context) (acme.Nonce, error) {
 
 // DeleteNonce verifies that the nonce is valid (by checking if it exists),
 // and if so, consumes the nonce resource by deleting it from the database.
-func (db *DB) DeleteNonce(_ context.Context, nonce acme.Nonce) error {
-	err := db.db.Update(&database.Tx{
+func (db *DB) DeleteNonce(ctx context.Context, nonce acme.Nonce) error {
+	err := db.updateContext(ctx, &database.Tx{
 		Operations: []*database.TxEntry{
 			{
 				Bucket: nonceTable,
@@ -55,6 +56,8 @@ func (db *DB) DeleteNonce(_ context.Context, nonce acme.Nonce) error {
 	})
 
 	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return acme.WrapError(acme.ErrorServerInternalType, err, "error deleting nonce")
 	case nosql.IsErrNotFound(err):
 		return acme.NewError(acme.ErrorBadNonceType, "nonce %s not found", string(nonce))
 	case err != nil:

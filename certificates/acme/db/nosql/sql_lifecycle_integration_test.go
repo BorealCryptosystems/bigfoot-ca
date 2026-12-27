@@ -280,15 +280,7 @@ func runSQLACMELifecycle(t *testing.T, writer, reader *DB) {
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	canceledNonce, err := writer.CreateNonce(canceled)
-	switch {
-	case err == nil:
-		if err := reader.DeleteNonce(ctx, canceledNonce); err != nil {
-			t.Fatalf("nonce written after cancellation was not visible: %v", err)
-		}
-		t.Log("canceled context did not stop the inherited nosql write")
-	case errors.Is(err, context.Canceled):
-		t.Log("canceled context stopped the SQL write")
-	default:
-		t.Fatalf("canceled write returned an unrelated error: %v", err)
+	if !errors.Is(err, context.Canceled) || canceledNonce != "" {
+		t.Fatalf("cancelled nonce creation must fail without a result: %v", err)
 	}
 }

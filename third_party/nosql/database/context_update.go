@@ -18,8 +18,11 @@ import (
 // Cancellation is checked before execution and before committing local changes.
 // Native local lock acquisition and commit are not interruptible; cancellation
 // racing a successful commit does not undo it or turn its success into failure.
-// Shared drivers propagate the context to native requests and retain their
-// configured operation timeout. Missing capability must be refused by consumers.
+// Shared stores propagate the context to native requests. Pinned ownership
+// sessions instead check it between requests and before commit, so cancellation
+// does not discard the owning connection. An in-flight native request is still
+// bounded by the configured operation timeout; it can delay cancellation.
+// Missing capability must be refused by consumers.
 type ContextUpdater interface {
 	UpdateContext(context.Context, *Tx) error
 }

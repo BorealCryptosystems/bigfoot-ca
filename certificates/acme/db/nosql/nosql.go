@@ -199,7 +199,7 @@ func newWithExistingTables(db nosqlDB.DB) *DB {
 
 // save writes the new data to the database, overwriting the old data if it
 // existed.
-func (db *DB) save(_ context.Context, id string, nu, old any, typ string, table []byte) error {
+func (db *DB) save(ctx context.Context, id string, nu, old any, typ string, table []byte) error {
 	var (
 		err  error
 		newB []byte
@@ -231,7 +231,11 @@ func (db *DB) save(_ context.Context, id string, nu, old any, typ string, table 
 			len(oldB) > maxWireTokenRecordBytes) {
 		return errors.New("Wire token capacity exceeded")
 	}
-	_, swapped, err := db.db.CmpAndSwap(table, []byte(id), oldB, newB)
+	tx := new(database.Tx)
+	tx.Cas(table, []byte(id), newB)
+	tx.Operations[0].CmpValue = oldB
+	err = db.updateContext(ctx, tx)
+	swapped := tx.Operations[0].Swapped
 	switch {
 	case err != nil:
 		return errors.Wrapf(err, "error saving acme %s", typ)
