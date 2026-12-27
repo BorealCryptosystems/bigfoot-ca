@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -40,9 +41,16 @@ func validateLocalBootstrap(cfg *config.Config, o *options) error {
 	if o.initializeKEMStore && cfg.ACMEPoP == nil {
 		return errors.New("KEM initialization requires a new local ACME PoP authority")
 	}
-	if cfg.DB == nil || isSQLAuthorityStore(cfg.DB) || cfg.RAOperations != nil ||
+	if cfg.DB == nil || cfg.RAOperations != nil ||
 		(cfg.AuthorityConfig != nil && cfg.AuthorityConfig.RevocationOnlyIssuerSHA256 != "") {
 		return errors.New("local initialization requires a new embedded authority without RA operations or issuer retirement")
+	}
+	scope, err := nosql.DriverScope(cfg.DB.Type)
+	if err != nil {
+		return fmt.Errorf("local initialization requires an available embedded store: %w", err)
+	}
+	if scope != database.ExclusiveFileTransactions {
+		return errors.New("local initialization requires an embedded store")
 	}
 	return nil
 }

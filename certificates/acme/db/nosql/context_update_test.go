@@ -154,9 +154,7 @@ func exerciseACMEContext(t *testing.T, store storage.DB) {
 						}
 						var problem *acme.Error
 						if !errors.As(err, &problem) || problem.Type != acme.NewError(acme.ErrorBadNonceType, "").Type {
-							if !errors.Is(err, database.ErrTransactionConflict) {
-								t.Errorf("unexpected nonce error: %v", err)
-							}
+							t.Errorf("unexpected nonce error: %v", err)
 						}
 					})
 				}

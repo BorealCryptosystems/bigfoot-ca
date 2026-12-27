@@ -135,6 +135,15 @@ func TestBigfootACMESerializableNonceHTTP(t *testing.T) {
 	if exhausted.Code != http.StatusInternalServerError || handlerCalled {
 		t.Fatalf("retry exhaustion: status=%d handler=%v", exhausted.Code, handlerCalled)
 	}
+	// Two attempts handled the initial single abort; persistent conflicts
+	// must stop after the existing sixteen-attempt nonce consumption bound.
+	exhaustedCalls, err := probe.Attempts(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exhaustedCalls-triggerCalls != 16 {
+		t.Fatalf("persistent conflict attempts=%d, want 16", exhaustedCalls-triggerCalls)
+	}
 	if err := json.Unmarshal(exhausted.Body.Bytes(), &problem); err != nil {
 		t.Fatal(err)
 	}
