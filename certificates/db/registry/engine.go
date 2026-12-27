@@ -4,7 +4,6 @@
 package registry
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	bolt "go.etcd.io/bbolt"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 // Engine identifies one local storage format. It cannot be changed on reopen.
@@ -164,18 +164,18 @@ func openDB(dir string, engine Engine, create, readonly bool) (backend, error) {
 }
 
 func openBolt(path string, create, readonly bool) (backend, error) {
-	bucket := []byte("bigfoot-registry-v1")
 	if !create {
 		stat, err := os.Lstat(path)
 		if err != nil || !stat.Mode().IsRegular() || stat.Size() == 0 {
 			return backend{}, ErrStore
 		}
 	}
-	opts := &bolt.Options{
-		ReadOnly: readonly,
+	opts := database.FileOptions{
+		ReadOnly:     readonly,
+		ExistingOnly: !create,
 		// The outer owner lock already excludes other users. Do not wait for
 		// a competing maintenance handle beyond one lock polling interval.
-		Timeout: 50 * time.Millisecond,
+		LockTimeout: 50 * time.Millisecond,
 		OpenFile: func(name string, flags int, mode os.FileMode) (*os.File, error) {
 			if create {
 				flags |= os.O_EXCL
@@ -185,40 +185,9 @@ func openBolt(path string, create, readonly bool) (backend, error) {
 			return os.OpenFile(name, flags, mode)
 		},
 	}
-	db, err := bolt.Open(path, 0600, opts)
+	db, err := nosql.New(string(Bolt), path, nosql.WithFileOptions(opts))
 	if err != nil {
 		return backend{}, ErrStore
 	}
-	wrap := func(op func(func(*bolt.Tx) error) error) func(func(transaction) error) error {
-		return func(f func(transaction) error) error {
-			return op(func(tx *bolt.Tx) error {
-				b := tx.Bucket(bucket)
-				if b == nil && create && tx.Writable() {
-					var err error
-					b, err = tx.CreateBucket(bucket)
-					if err != nil {
-						return ErrStore
-					}
-				}
-				if b == nil {
-					return ErrStore
-				}
-				return f(transaction{
-					get: func(k []byte) ([]byte, error) {
-						v := b.Get(k)
-						if v == nil {
-							return nil, ErrMissing
-						}
-						if len(v) > maxRecord {
-							return nil, ErrStore
-						}
-						return bytes.Clone(v), nil
-					},
-					set:  b.Put,
-					walk: b.ForEach,
-				})
-			})
-		}
-	}
-	return backend{view: wrap(db.View), update: wrap(db.Update), close: db.Close}, nil
+	return transactionalBackend(db, []byte("bigfoot-registry-v1"), create)
 }
