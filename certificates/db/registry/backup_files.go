@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -82,8 +83,13 @@ func BeginRestore(ctx context.Context, archiveDir, targetDir string, frozen Froz
 		if err != nil || current != i {
 			return ErrConflict
 		}
-	} else if syncDirectory(filepath.Dir(targetDir)) != nil || publish(targetDir, restoreIntentFile, i) != nil {
-		return ErrUncertain
+	} else {
+		if err := syncDirectory(filepath.Dir(targetDir)); err != nil {
+			return uncertainSite("restore target directory sync", err)
+		}
+		if err := publish(targetDir, restoreIntentFile, i); err != nil {
+			return fmt.Errorf("%w: restore intent publication: %w", ErrUncertain, err)
+		}
 	}
 	if sameOrPublish(targetDir, intentFile, i.Config.Site) != nil {
 		return ErrConflict
@@ -159,8 +165,23 @@ func installPart(staging, target, name string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ErrStore
 	}
-	if os.Rename(filepath.Join(staging, name), dst) != nil || syncDirectory(target) != nil {
-		return ErrUncertain
+	source := filepath.Join(staging, name)
+	info, err := os.Lstat(source)
+	if err != nil {
+		return uncertainSite("restore source inspection", err)
+	}
+	if info.IsDir() {
+		// Use the same protected directory move as initial installation. Only
+		// an explicitly refused Windows rename may be retried; no database
+		// transaction, archive reconstruction or PKI operation is repeated.
+		if err := installSite(source, dst); err != nil {
+			return err
+		}
+	} else if err := os.Rename(source, dst); err != nil {
+		return uncertainSite("restore file rename", err)
+	}
+	if err := syncDirectory(target); err != nil {
+		return uncertainSite("restore installation directory sync", err)
 	}
 	return nil
 }

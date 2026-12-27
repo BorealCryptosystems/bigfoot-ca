@@ -6,13 +6,11 @@ package registry
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/smallstep/nosql"
-	"github.com/smallstep/nosql/database"
 )
 
 // Engine identifies one local storage format. It cannot be changed on reopen.
@@ -157,37 +155,20 @@ func (s *Store) execute(write bool, action func(transaction) error) error {
 }
 
 func openDB(dir string, engine Engine, create, readonly bool) (backend, error) {
-	if engine == Bolt {
-		return openBolt(filepath.Join(dir, "ledger.db"), create, readonly)
-	}
-	return openBadger(dir, engine, create, readonly)
-}
-
-func openBolt(path string, create, readonly bool) (backend, error) {
-	if !create {
-		stat, err := os.Lstat(path)
-		if err != nil || !stat.Mode().IsRegular() || stat.Size() == 0 {
-			return backend{}, ErrStore
-		}
-	}
-	opts := database.FileOptions{
+	table := []byte("bigfoot-registry-v1")
+	db, err := nosql.OpenLocalKeyspace(string(engine), dir, nosql.LocalKeyspaceOptions{
+		FileName:     "ledger.db",
+		Table:        table,
 		ReadOnly:     readonly,
 		ExistingOnly: !create,
 		// The outer owner lock already excludes other users. Do not wait for
 		// a competing maintenance handle beyond one lock polling interval.
 		LockTimeout: 50 * time.Millisecond,
-		OpenFile: func(name string, flags int, mode os.FileMode) (*os.File, error) {
-			if create {
-				flags |= os.O_EXCL
-			} else {
-				flags &^= os.O_CREATE
-			}
-			return os.OpenFile(name, flags, mode)
-		},
-	}
-	db, err := nosql.New(string(Bolt), path, nosql.WithFileOptions(opts))
+		// The registry already holds the site's exclusive OS ownership lock.
+		BorrowedReadLock: readonly,
+	})
 	if err != nil {
-		return backend{}, ErrStore
+		return backend{}, errors.Join(ErrStore, err)
 	}
-	return transactionalBackend(db, []byte("bigfoot-registry-v1"), create)
+	return transactionalBackend(db, table, create)
 }
