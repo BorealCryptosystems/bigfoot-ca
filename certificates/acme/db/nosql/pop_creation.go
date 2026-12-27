@@ -608,7 +608,11 @@ func resetPoPIDs(order *acme.Order, authorizations []*acme.Authorization) {
 }
 
 func (db *DB) readPoPSlot(slot int) (popActiveRef, error) {
-	encoded, err := db.getPoPBounded(popActiveTable, popSlotKey(slot), 512)
+	return db.readPoPSlotContext(context.Background(), slot)
+}
+
+func (db *DB) readPoPSlotContext(ctx context.Context, slot int) (popActiveRef, error) {
+	encoded, err := db.getBoundedContext(ctx, popActiveTable, popSlotKey(slot), 512)
 	if err != nil {
 		return popActiveRef{}, err
 	}

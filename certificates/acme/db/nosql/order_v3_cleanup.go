@@ -277,10 +277,16 @@ func normalizeOrderV3CleanupTx(tx *database.Tx) error {
 func (db *DB) reserveNoClassicOrSLHIntent(tx *database.Tx,
 	orderID string,
 ) error {
+	return db.reserveNoClassicOrSLHIntentContext(context.Background(), tx, orderID)
+}
+
+func (db *DB) reserveNoClassicOrSLHIntentContext(ctx context.Context, tx *database.Tx,
+	orderID string,
+) error {
 	if tx == nil {
 		return errors.New("ACME intent reservation is unavailable")
 	}
-	if err := db.ensureNoClassicOrSLHIntent(orderID); err != nil {
+	if err := db.ensureNoClassicOrSLHIntentContext(ctx, orderID); err != nil {
 		return err
 	}
 	for _, table := range [][]byte{
@@ -292,9 +298,13 @@ func (db *DB) reserveNoClassicOrSLHIntent(tx *database.Tx,
 }
 
 func (db *DB) ensureNoClassicOrSLHIntent(orderID string) error {
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return errors.New("bounded ACME intent reads are unavailable")
+	return db.ensureNoClassicOrSLHIntentContext(context.Background(), orderID)
+}
+
+func (db *DB) ensureNoClassicOrSLHIntentContext(ctx context.Context, orderID string) error {
+	getter := contextBoundedPointView{
+		ctx:   ctx,
+		store: db,
 	}
 	for _, table := range [][]byte{
 		classicFinalizationTable, slhFinalizationTable,

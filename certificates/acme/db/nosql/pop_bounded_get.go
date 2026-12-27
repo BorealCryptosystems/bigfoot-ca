@@ -40,3 +40,14 @@ func (db *DB) getBoundedContext(ctx context.Context, bucket, key []byte, maxValu
 	}
 	return reader.GetBoundedContext(ctx, bucket, key, maxValueBytes)
 }
+
+// contextBoundedPointView binds existing bounded-reader consumers to a request.
+// It delegates only to the owner's contextual nosql capability.
+type contextBoundedPointView struct {
+	ctx   context.Context
+	store *DB
+}
+
+func (view contextBoundedPointView) GetBounded(bucket, key []byte, limit int) ([]byte, error) {
+	return view.store.getBoundedContext(view.ctx, bucket, key, limit)
+}

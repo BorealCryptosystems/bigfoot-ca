@@ -264,6 +264,12 @@ func readOrderV3Detail(ctx context.Context, getter database.ContextBoundedReader
 func (db *DB) putOrderV3DetailTx(tx *database.Tx, table []byte,
 	orderID string, digest *[sha256.Size]byte, data []byte,
 ) (int, error) {
+	return db.putOrderV3DetailTxContext(context.Background(), tx, table, orderID, digest, data)
+}
+
+func (db *DB) putOrderV3DetailTxContext(ctx context.Context, tx *database.Tx, table []byte,
+	orderID string, digest *[sha256.Size]byte, data []byte,
+) (int, error) {
 	if digest == nil {
 		if len(data) != 0 {
 			return 0, errors.New("unreferenced ACME order detail")
@@ -278,9 +284,9 @@ func (db *DB) putOrderV3DetailTx(tx *database.Tx, table []byte,
 	if err != nil {
 		return 0, err
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return 0, errors.New("bounded ACME order reads are unavailable")
+	getter := contextBoundedPointView{
+		ctx:   ctx,
+		store: db,
 	}
 	prior, err := getter.GetBounded(table, key, maxOrderV3DetailBytes)
 	if nosql.IsErrNotFound(err) {
@@ -288,7 +294,10 @@ func (db *DB) putOrderV3DetailTx(tx *database.Tx, table []byte,
 		tx.Set(table, key, data)
 		return len(key) + len(data), nil
 	}
-	if err != nil || !bytes.Equal(prior, data) {
+	if err != nil {
+		return 0, err
+	}
+	if !bytes.Equal(prior, data) {
 		return 0, errors.New("ACME order detail hash collision or read failure")
 	}
 	tx.Cmp(table, key, prior)
@@ -456,6 +465,12 @@ func (db *DB) transitionOrderV3HistoricalExternalTx(tx *database.Tx,
 func (db *DB) transitionOrderV3TxWithRecoveryMode(tx *database.Tx,
 	old, next *dbOrder, recovery historicalOrderRecovery,
 ) error {
+	return db.transitionOrderV3TxWithRecoveryModeContext(context.Background(), tx, old, next, recovery)
+}
+
+func (db *DB) transitionOrderV3TxWithRecoveryModeContext(ctx context.Context, tx *database.Tx,
+	old, next *dbOrder, recovery historicalOrderRecovery,
+) error {
 	if db == nil || tx == nil || old == nil || next == nil ||
 		len(old.coreRaw) == 0 || len(old.stateRaw) == 0 ||
 		len(old.indexRaw) == 0 {
@@ -489,7 +504,7 @@ func (db *DB) transitionOrderV3TxWithRecoveryMode(tx *database.Tx,
 		if next.Status == acme.StatusInvalid &&
 			(oldState.Status == acme.StatusPending || oldState.Status == acme.StatusReady) &&
 			next.MTC == nil {
-			if err := db.reserveNoClassicOrSLHIntent(tx, next.ID); err != nil {
+			if err := db.reserveNoClassicOrSLHIntentContext(ctx, tx, next.ID); err != nil {
 				return err
 			}
 			if next.PoP != nil {
@@ -516,13 +531,13 @@ func (db *DB) transitionOrderV3TxWithRecoveryMode(tx *database.Tx,
 	if err != nil {
 		return err
 	}
-	lifecycleAdded, err := db.putOrderV3DetailTx(tx, orderLifecycleV3Table,
+	lifecycleAdded, err := db.putOrderV3DetailTxContext(ctx, tx, orderLifecycleV3Table,
 		next.ID, records.stateData.LifecycleHash,
 		records.lifecycle)
 	if err != nil {
 		return err
 	}
-	problemAdded, err := db.putOrderV3DetailTx(tx, orderProblemV3Table,
+	problemAdded, err := db.putOrderV3DetailTxContext(ctx, tx, orderProblemV3Table,
 		next.ID, records.stateData.ProblemHash,
 		records.problem)
 	if err != nil {
@@ -538,7 +553,7 @@ func (db *DB) transitionOrderV3TxWithRecoveryMode(tx *database.Tx,
 		len(indexRaw) - len(old.indexRaw) + lifecycleAdded + problemAdded)
 	terminal := next.Status == acme.StatusValid ||
 		next.Status == acme.StatusInvalid
-	if err := db.updateOrderV3QuotaTx(tx, next, activeDelta,
+	if err := db.updateOrderV3QuotaTxContext(ctx, tx, next, activeDelta,
 		bytesDelta, false, !terminal); err != nil {
 		return err
 	}
@@ -596,7 +611,7 @@ func (db *DB) setOrderV3Retention(ctx context.Context,
 	if order.terminalAt != nil && order.retainUntil != nil {
 		return nil
 	}
-	limits, policyRaw, err := db.readOrderV3Limits()
+	limits, policyRaw, err := db.readOrderV3LimitsContext(ctx)
 	if err != nil {
 		return err
 	}

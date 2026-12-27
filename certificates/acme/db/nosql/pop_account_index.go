@@ -4,6 +4,7 @@
 package nosql
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -21,6 +22,10 @@ type popAccountRef struct {
 }
 
 func (db *DB) readPoPAccountSlots(accountID string, capacity int) ([]popAccountRef, error) {
+	return db.readPoPAccountSlotsContext(context.Background(), accountID, capacity)
+}
+
+func (db *DB) readPoPAccountSlotsContext(ctx context.Context, accountID string, capacity int) ([]popAccountRef, error) {
 	limit := db.popAccountCapacity
 	if limit == 0 {
 		limit = config.MaxPoPAccountOrders
@@ -29,7 +34,7 @@ func (db *DB) readPoPAccountSlots(accountID string, capacity int) ([]popAccountR
 		return nil, errors.New("ACME PoP account capacity is out of range")
 	}
 	maxBytes := limit * (2*idLen + 80)
-	encoded, err := db.getPoPBounded(popAccountActiveTable,
+	encoded, err := db.getBoundedContext(ctx, popAccountActiveTable,
 		[]byte(accountID), maxBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, nil

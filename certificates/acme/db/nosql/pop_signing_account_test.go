@@ -206,7 +206,11 @@ func (f *claimReplyLoss) ServerNow(ctx context.Context) (time.Time, error) {
 }
 
 func (f *claimReplyLoss) Update(tx *database.Tx) error {
-	if err := f.DB.Update(tx); err != nil {
+	return f.UpdateContext(context.Background(), tx)
+}
+
+func (f *claimReplyLoss) UpdateContext(ctx context.Context, tx *database.Tx) error {
+	if err := f.DB.(database.ContextUpdater).UpdateContext(ctx, tx); err != nil {
 		return err
 	}
 	f.commits++
