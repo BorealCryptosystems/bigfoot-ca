@@ -50,7 +50,7 @@ func (a *dbOrder) clone() *dbOrder {
 
 // getDBOrder retrieves and unmarshals an ACME Order type from the database.
 func (db *DB) getDBOrder(ctx context.Context, id string) (*dbOrder, error) {
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return nil, err
 	}
 	return db.loadOrderV3(ctx, id)

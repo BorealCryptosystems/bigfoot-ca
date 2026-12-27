@@ -53,10 +53,23 @@ func (db *DB) orderV3Active() (bool, error) {
 	}
 	value, err := getter.GetBounded(orderV3MetaTable,
 		orderV3CompleteKey, len(orderV3CompleteValue))
+	return validateOrderV3Marker(value, err)
+}
+
+func (db *DB) orderV3ActiveContext(ctx context.Context) (bool, error) {
+	value, err := db.getBoundedContext(ctx, orderV3MetaTable,
+		orderV3CompleteKey, len(orderV3CompleteValue))
+	return validateOrderV3Marker(value, err)
+}
+
+func validateOrderV3Marker(value []byte, err error) (bool, error) {
 	if nosql.IsErrNotFound(err) {
-		return false, errors.New("ACME order v3 schema marker is absent")
+		return false, fmt.Errorf("ACME order v3 schema marker is absent: %w", err)
 	}
-	if err != nil || !bytes.Equal(value, orderV3CompleteValue) {
+	if err != nil {
+		return false, fmt.Errorf("read ACME order schema marker: %w", err)
+	}
+	if !bytes.Equal(value, orderV3CompleteValue) {
 		return false, errors.New("invalid ACME order schema marker")
 	}
 	if !orderV3WritersIntegrated {
@@ -89,8 +102,8 @@ func (db *DB) loadOrderV3WithIndex(ctx context.Context, id string,
 			return order, err
 		}
 		lastErr = err
-		if ctx == nil || ctx.Err() != nil {
-			return nil, lastErr
+		if ctx != nil && ctx.Err() != nil {
+			return nil, errors.Join(lastErr, ctx.Err())
 		}
 	}
 	return nil, lastErr
@@ -99,15 +112,18 @@ func (db *DB) loadOrderV3WithIndex(ctx context.Context, id string,
 func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 	requireIndex bool,
 ) (*dbOrder, error) {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+	if db == nil || db.db == nil || ctx == nil ||
 		!validAccountOrderID(id) {
 		return nil, errors.New("invalid ACME order read")
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return nil, errors.New("bounded ACME order reads are unavailable")
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	coreRaw, err := getter.GetBounded(orderCoreV3Table,
+	getter, ok := db.db.(database.ContextBoundedReader)
+	if !ok {
+		return nil, fmt.Errorf("bounded ACME order reads are unavailable: %w", database.ErrOpNotSupported)
+	}
+	coreRaw, err := getter.GetBoundedContext(ctx, orderCoreV3Table,
 		[]byte(id), maxOrderV3CoreBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read ACME order core: %w", err)
@@ -126,7 +142,7 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 		core.PoP != nil && (!core.PoP.Valid() || core.Profile != "") {
 		return nil, errors.New("invalid ACME order core")
 	}
-	stateRaw, err := getter.GetBounded(orderStateV3Table,
+	stateRaw, err := getter.GetBoundedContext(ctx, orderStateV3Table,
 		[]byte(id), maxOrderV3StateBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read ACME order state: %w", err)
@@ -145,7 +161,7 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 	}
 	var indexRaw []byte
 	if requireIndex {
-		indexRaw, err = getter.GetBounded(accountOrderPageV3Table,
+		indexRaw, err = getter.GetBoundedContext(ctx, accountOrderPageV3Table,
 			indexKey, maxOrderV3IndexBytes)
 		if err != nil {
 			return nil, fmt.Errorf("read ACME order index: %w", err)
@@ -174,7 +190,7 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 		indexRaw: indexRaw, terminalAt: state.TerminalAt,
 		retainUntil: state.RetainUntil,
 	}
-	proofRaw, err := getter.GetBounded(orderV3ProofReservationTable,
+	proofRaw, err := getter.GetBoundedContext(ctx, orderV3ProofReservationTable,
 		[]byte(id), maxOrderV3QuotaRecordBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read ACME order proof reservation: %w", err)
@@ -183,7 +199,7 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 		return nil, err
 	}
 	if state.LifecycleHash != nil {
-		data, err := readOrderV3Detail(getter, orderLifecycleV3Table,
+		data, err := readOrderV3Detail(ctx, getter, orderLifecycleV3Table,
 			id, *state.LifecycleHash)
 		if err != nil {
 			return nil, err
@@ -200,7 +216,7 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 		order.MTCLifecycle = detail.Binding
 	}
 	if state.ProblemHash != nil {
-		data, err := readOrderV3Detail(getter, orderProblemV3Table,
+		data, err := readOrderV3Detail(ctx, getter, orderProblemV3Table,
 			id, *state.ProblemHash)
 		if err != nil {
 			return nil, err
@@ -217,23 +233,29 @@ func (db *DB) readOrderV3Snapshot(ctx context.Context, id string,
 	}
 	// A mutation during a multi-record read is an uncertain snapshot. The
 	// caller may retry the whole read, never combine two revisions.
-	confirmed, err := getter.GetBounded(orderStateV3Table,
+	confirmed, err := getter.GetBoundedContext(ctx, orderStateV3Table,
 		[]byte(id), maxOrderV3StateBytes)
-	if err != nil || !bytes.Equal(stateRaw, confirmed) {
+	if err != nil {
+		return nil, fmt.Errorf("confirm ACME order state: %w", err)
+	}
+	if !bytes.Equal(stateRaw, confirmed) {
 		return nil, errOrderV3SnapshotChanged
 	}
 	return order, nil
 }
 
-func readOrderV3Detail(getter boundedPointGetter, table []byte,
+func readOrderV3Detail(ctx context.Context, getter database.ContextBoundedReader, table []byte,
 	orderID string, digest [sha256.Size]byte,
 ) ([]byte, error) {
 	key, err := orderV3DetailKey(orderID, digest)
 	if err != nil {
 		return nil, err
 	}
-	data, err := getter.GetBounded(table, key, maxOrderV3DetailBytes)
-	if err != nil || sha256.Sum256(data) != digest {
+	data, err := getter.GetBoundedContext(ctx, table, key, maxOrderV3DetailBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read ACME order detail: %w", err)
+	}
+	if sha256.Sum256(data) != digest {
 		return nil, errors.New("ACME order detail is missing or invalid")
 	}
 	return data, nil

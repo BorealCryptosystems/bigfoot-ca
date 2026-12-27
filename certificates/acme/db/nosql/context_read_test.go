@@ -108,6 +108,19 @@ func exerciseACMEBoundedContext(t *testing.T, store storage.DB) {
 					}
 				})
 			}
+			serial := leaf.SerialNumber.String()
+			serialWire, err := json.Marshal(dbSerial{Serial: serial, CertificateID: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Set(certBySerialTable, []byte(serial), serialWire); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := store.Del(certBySerialTable, []byte(serial)); err != nil {
+					t.Error(err)
+				}
+			})
 			cases := []struct {
 				name string
 				read func(context.Context, string) (bool, error)
@@ -150,6 +163,17 @@ func exerciseACMEBoundedContext(t *testing.T, store storage.DB) {
 				}},
 				{"pop-certificate", func(ctx context.Context, key string) (bool, error) {
 					got, err := adapter.getPoPCertificate(ctx, key)
+					return got != nil && got.ID == id && got.Leaf.Equal(leaf), err
+				}},
+				{"certificate", func(ctx context.Context, key string) (bool, error) {
+					got, err := adapter.GetCertificate(ctx, key)
+					return got != nil && got.ID == id && got.Leaf.Equal(leaf), err
+				}},
+				{"certificate-serial", func(ctx context.Context, key string) (bool, error) {
+					if key == id {
+						key = serial
+					}
+					got, err := adapter.GetCertificateBySerial(ctx, key)
 					return got != nil && got.ID == id && got.Leaf.Equal(leaf), err
 				}},
 				{"dpop-token", func(ctx context.Context, key string) (bool, error) {

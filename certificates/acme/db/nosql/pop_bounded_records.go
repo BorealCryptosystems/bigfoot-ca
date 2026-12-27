@@ -14,7 +14,7 @@ import (
 )
 
 func (db *DB) getPoPDBOrder(ctx context.Context, id string) (*dbOrder, error) {
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return nil, err
 	}
 	order, err := db.loadOrderV3(ctx, id)
