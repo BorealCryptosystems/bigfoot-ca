@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -30,13 +32,20 @@ import (
 
 func startupPlan(t *testing.T, cfg *config.Config, store *registry.Store, spec registry.RevisionSpec) *config.IssuerPlan {
 	t.Helper()
+	plan, err := config.ParseIssuerPlan(startupSelectionDocument(t, cfg, store, spec), "ca.json", config.IssuerInputs{})
+	require.NoError(t, err)
+	return plan
+}
+
+func startupSelectionDocument(t *testing.T, cfg *config.Config, store *registry.Store, spec registry.RevisionSpec) []byte {
+	t.Helper()
 	var roots []string
 	var entries []map[string]any
 	for _, v := range spec.Issuers {
 		chain, err := store.LoadPath(v.Path)
 		require.NoError(t, err)
-		root := filepath.Join(t.TempDir(), "root.der")
-		require.NoError(t, os.WriteFile(root, chain.DER[0], 0600))
+		root := filepath.Join(t.TempDir(), "root.crt")
+		require.NoError(t, os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: chain.DER[0]}), 0600))
 		roots = append(roots, root)
 		profile := map[string]any{"name": v.Profile.Name}
 		if v.Profile.Curve != "" {
@@ -78,9 +87,7 @@ func startupPlan(t *testing.T, cfg *config.Config, store *registry.Store, spec r
 		},
 	})
 	require.NoError(t, err)
-	plan, err := config.ParseIssuerPlan(doc, "ca.json", config.IssuerInputs{})
-	require.NoError(t, err)
-	return plan
+	return doc
 }
 
 func startupInput(t *testing.T, cfg *config.Config, f issuerListenerFixture) IssuerStartup {
@@ -97,6 +104,12 @@ func startupInput(t *testing.T, cfg *config.Config, f issuerListenerFixture) Iss
 }
 
 func TestIssuerStartupReopensRecordedSelection(t *testing.T) {
+	for _, mode := range []string{"embedded", "configured"} {
+		t.Run(mode, func(t *testing.T) { runIssuerStartupSelection(t, mode == "configured") })
+	}
+}
+
+func runIssuerStartupSelection(t *testing.T, configured bool) {
 	cfg := budgetAuthorityConfig(t)
 	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
 	cfg.Address, cfg.InsecureAddress = native.Addr().String(), public.Addr().String()
@@ -144,6 +157,9 @@ func TestIssuerStartupReopensRecordedSelection(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	guard, err := registry.NewGuard([]*registry.Store{store}, 300*time.Second, 32)
 	require.NoError(t, err)
+	if configured {
+		cfg = managedStartupConfiguration(t, cfg, store, input.Plan.Spec())
+	}
 	service, err := ReopenIssuerService(t.Context(), cfg, store, guard, input)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Runtime().Close()) })
@@ -159,6 +175,11 @@ func TestIssuerStartupReopensRecordedSelection(t *testing.T) {
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(service))
 	require.NoError(t, err)
 	roots := serveBudgetListener(t, instance, instance.srv, native)
+	if configured {
+		root, err := authority.LoadServiceTLSRoot(cfg.ServiceTLS.Root)
+		require.NoError(t, err)
+		roots.AddCert(root)
+	}
 	serveBudgetListener(t, instance, instance.acmeSrv, acme)
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
 	client := newTransitionClient(t, cfg, roots, signer)
@@ -169,6 +190,8 @@ func TestIssuerStartupReopensRecordedSelection(t *testing.T) {
 	require.Equal(t, raw, leaf.issuer.Raw)
 	require.NoError(t, leaf.cert.CheckSignatureFrom(leaf.issuer))
 	client.issue(t, "denied.example", false, f.assignment.Path.Generation, http.StatusForbidden)
+	require.NoError(t, service.Runtime().Close())
+	client.issue(t, "closed.example", true, next.Path.Generation, http.StatusServiceUnavailable)
 }
 
 func TestIssuerStartupRefusalsPreserveState(t *testing.T) {

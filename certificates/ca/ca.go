@@ -228,6 +228,14 @@ func New(cfg *config.Config, opts ...Option) (*CA, error) {
 
 // Init initializes the CA with the given configuration.
 func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
+	if cfg.HasIssuerPlan() {
+		if ca.opts.issuerService == nil {
+			return nil, authority.ErrRevisionRequired
+		}
+		if err := ca.opts.issuerService.Runtime().CheckConfiguration(cfg); err != nil {
+			return nil, err
+		}
+	}
 	if cfg != nil && cfg.Restoration != "" {
 		if ca.opts.database != nil || ca.opts.initializingLocalStore() {
 			return nil, errors.New("recovery requires a stopped local store")

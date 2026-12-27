@@ -92,9 +92,11 @@ var (
 // Config represents the CA configuration and it's mapped to a JSON object.
 type Config struct {
 	Root                     multiString            `json:"root"`
+	Issuers                  json.RawMessage        `json:"issuers,omitempty"`
+	IssuerBindings           json.RawMessage        `json:"issuerBindings,omitempty"`
 	FederatedRoots           []string               `json:"federatedRoots"`
-	IntermediateCert         string                 `json:"crt"`
-	IntermediateKey          string                 `json:"key"`
+	IntermediateCert         string                 `json:"crt,omitempty"`
+	IntermediateKey          string                 `json:"key,omitempty"`
 	Address                  string                 `json:"address"`
 	ACMEAddress              string                 `json:"acmeAddress"`
 	ACMEPublicURL            string                 `json:"acmePublicURL"`
@@ -330,6 +332,12 @@ func ParseConfigurationBytes(data []byte, filename string) (*Config, error) {
 		return nil, errors.Wrapf(err, "error parsing %s", filename)
 	}
 
+	if c.HasIssuerPlan() {
+		if _, err := ParseIssuerPlan(data, filename, IssuerInputs{}); err != nil {
+			return nil, err
+		}
+	}
+
 	// store filename that was read to populate Config
 	c.loadedFromFilepath = filename
 
@@ -452,9 +460,9 @@ func (c *Config) Validate() error {
 		switch {
 		case c.Root.HasEmpties():
 			return errors.New("root cannot be empty")
-		case c.IntermediateCert == "":
+		case !c.HasIssuerPlan() && c.IntermediateCert == "":
 			return errors.New("crt cannot be empty")
-		case c.IntermediateKey == "":
+		case !c.HasIssuerPlan() && c.IntermediateKey == "":
 			return errors.New("key cannot be empty")
 		}
 	}
@@ -519,6 +527,11 @@ func (c *Config) Validate() error {
 // ValidateX509Profile prevents an unavailable profile from reaching key,
 // database, or network initialization, including when SkipValidation is set.
 func (c *Config) ValidateX509Profile() error {
+	if c.HasIssuerPlan() {
+		if _, err := c.ConfiguredIssuerPlan(); err != nil {
+			return err
+		}
+	}
 	if err := c.ValidateRAOperations(); err != nil {
 		return err
 	}
@@ -534,6 +547,10 @@ func (c *Config) ValidateX509Profile() error {
 		Claims:         c.AuthorityConfig.RenewalClaims(),
 	}
 	for _, prov := range c.AuthorityConfig.Provisioners {
+		if c.HasIssuerPlan() {
+			// The exact per-issuer settings were checked by ConfiguredIssuerPlan.
+			continue
+		}
 		if err := settings.ValidateAdapterSettings(prov); err != nil {
 			return err
 		}

@@ -100,7 +100,7 @@ func (c transitionClient) post(t *testing.T, op, sub string, claims, body map[st
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	require.NoError(t, err)
 	require.False(t, bytes.Contains(data, []byte(token)))
-	require.Equal(t, want, resp.StatusCode, op)
+	require.Equal(t, want, resp.StatusCode, "%s: %s", op, data)
 	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 	return data
 }
@@ -133,7 +133,7 @@ func (c transitionClient) issueWithKey(t *testing.T, name string, key crypto.Sig
 		body["issuerGeneration"] = selected.String()
 	}
 	data := c.post(t, "sign", name, claims, body, want)
-	if want == http.StatusForbidden || want == http.StatusUnauthorized {
+	if want == http.StatusForbidden || want == http.StatusUnauthorized || want == http.StatusServiceUnavailable {
 		require.NotContains(t, string(data), "BEGIN CERTIFICATE")
 		return observedLeaf{}
 	}

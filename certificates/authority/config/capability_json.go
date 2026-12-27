@@ -26,6 +26,7 @@ func checkProfileJSON(input io.Reader) error {
 	authoritySeen := false
 	mtcSeen := false
 	dbSeen := false
+	issuerFields := make(map[string]bool)
 	var listener listenerJSON
 	for decoder.More() {
 		name, err := decoder.Token()
@@ -40,10 +41,13 @@ func checkProfileJSON(input io.Reader) error {
 		if err := decoder.Decode(&value); err != nil {
 			return err
 		}
-		// Offline issuer plans must never be silently accepted as a legacy
-		// service configuration, including when SkipValidation is requested.
+		// Selection fields are validated as a complete issuer plan after this
+		// envelope check. Never let duplicate or case aliases collapse here.
 		if strings.EqualFold(field, "issuers") || strings.EqualFold(field, "issuerBindings") {
-			return fmt.Errorf("issuer revisions require offline preparation")
+			if (field != "issuers" && field != "issuerBindings") || issuerFields[field] || bytes.Equal(value, []byte("null")) {
+				return ErrIssuerPlan
+			}
+			issuerFields[field] = true
 		}
 		if strings.EqualFold(field, "restoration") {
 			var state string

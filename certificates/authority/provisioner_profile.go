@@ -117,10 +117,16 @@ func (a *Authority) checkRenderedProfile(issuer string, p provisioner.Interface,
 			return errs.Forbidden("invalid rendered subject")
 		}
 	}
+	providerReady := a.x509CAService != nil
+	if a.UsesIssuerRuntime() {
+		// Managed issuance must come through a revision-bound route. The
+		// catalog validates the selected signer again immediately before use.
+		providerReady = preauthorized && a.issuerRuntime.snapshot() != nil
+	}
 	reason := provisioner.ResolveX509WithClaims(provisioner.X509RequestDecision{
 		Provisioner: p, Operation: op, Proof: proof, Issuer: issuer, Subject: subject,
 		RevocationOnly: a.retiredIssuer != nil, Active: a.activeX509Provisioner(p) || a.activeRAIssuance(p, preauthorized, op),
-		ProviderReady: a.x509CAService != nil, EngineReady: !a.mtcRole || mtc, StorageReady: storage,
+		ProviderReady: providerReady, EngineReady: !a.mtcRole || mtc, StorageReady: storage,
 	}, a.config.AuthorityConfig.RenewalClaims())
 	if reason != "" {
 		return errs.Forbidden("X.509 request denied: %s", reason)
