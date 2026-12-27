@@ -5,6 +5,7 @@ package bolt
 import (
 	"bytes"
 	"context"
+	stderrors "errors"
 	"os"
 	"time"
 
@@ -245,35 +246,36 @@ func validLocalTableName(name []byte) bool {
 
 // CmpAndSwap modifies the value at the given bucket and key (to newValue)
 // only if the existing (current) value matches oldValue.
-func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
+func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) (value []byte, swapped bool, err error) {
 	boltTx, err := db.db.Begin(true)
 	if err != nil {
 		return nil, false, errors.Wrap(err, "error creating Bolt transaction")
 	}
+	// Every path owns this transaction until commit or rollback. In particular,
+	// a missing bucket must not leave the database's writer lock held.
+	defer func() {
+		rollbackErr := boltTx.Rollback()
+		if rollbackErr != nil && !errors.Is(rollbackErr, berrors.ErrTxClosed) {
+			value, swapped = nil, false
+			err = stderrors.Join(err, errors.Wrap(rollbackErr, "failed to rollback CmpAndSwap transaction"))
+		}
+	}()
 
 	boltBucket := boltTx.Bucket(bucket)
 	if boltBucket == nil {
 		return nil, false, errors.Errorf("failed to get bucket %s", bucket)
 	}
 
-	val, swapped, err := cmpAndSwap(boltBucket, key, oldValue, newValue)
-	switch {
-	case err != nil:
-		if err := boltTx.Rollback(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to execute CmpAndSwap transaction on %s/%s and failed to rollback transaction", bucket, key)
-		}
+	value, swapped, err = cmpAndSwap(boltBucket, key, oldValue, newValue)
+	if err != nil {
 		return nil, false, err
-	case swapped:
-		if err := boltTx.Commit(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to commit badger transaction")
-		}
-		return val, swapped, nil
-	default:
-		if err := boltTx.Rollback(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to rollback read-only CmpAndSwap transaction on %s/%s", bucket, key)
-		}
-		return val, swapped, err
 	}
+	if swapped {
+		if err := boltTx.Commit(); err != nil {
+			return nil, false, errors.Wrap(err, "failed to commit bbolt transaction")
+		}
+	}
+	return value, swapped, nil
 }
 
 func cmpAndSwap(boltBucket *bolt.Bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
