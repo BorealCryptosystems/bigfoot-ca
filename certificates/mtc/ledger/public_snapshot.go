@@ -4,7 +4,9 @@
 package ledger
 
 import (
-	"go.etcd.io/bbolt"
+	"errors"
+
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 )
@@ -18,9 +20,9 @@ func (j *Journal) PublicSnapshot() (effect.PublicSnapshot, bool, error) {
 	}
 	var snapshot effect.PublicSnapshot
 	var found bool
-	err := j.db.View(func(tx *bbolt.Tx) error {
+	err := j.read(func(tx database.ReadTransaction) error {
 		var readErr error
-		snapshot, found, readErr = effect.ReadPublicSnapshot(tx)
+		snapshot, found, readErr = effect.ReadPublicSnapshotTransaction(tx)
 		return readErr
 	})
 	if err != nil || !found {
@@ -28,7 +30,7 @@ func (j *Journal) PublicSnapshot() (effect.PublicSnapshot, bool, error) {
 	}
 	root, err := j.RootAt(snapshot.Proof.Candidate.Size)
 	if err != nil || root != snapshot.Proof.Candidate.Root {
-		return effect.PublicSnapshot{}, false, ErrCorrupt
+		return effect.PublicSnapshot{}, false, errors.Join(err, ErrCorrupt)
 	}
 	return snapshot, true, nil
 }
@@ -49,19 +51,19 @@ func (j *Journal) StorePublicSnapshotFenced(effects effect.Claimer,
 	}
 	var stored effect.PublicSnapshot
 	var result []byte
-	err := j.db.Update(func(tx *bbolt.Tx) error {
+	err := j.write(func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, true); err != nil {
 			return err
 		}
-		published, err := decodePublished(tx.Bucket(metaBucket))
+		published, err := decodePublished(tx)
 		if err != nil || published != snapshot.Proof.Candidate.State {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
-		result, err = effect.WritePublicSnapshot(tx, snapshot)
+		result, err = effect.WritePublicSnapshotTransaction(tx, snapshot)
 		if err != nil {
 			return err
 		}
-		stored, _, err = effect.ReadPublicSnapshot(tx)
+		stored, _, err = effect.ReadPublicSnapshotTransaction(tx)
 		return err
 	})
 	if err != nil {

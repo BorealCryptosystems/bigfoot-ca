@@ -6,8 +6,9 @@ package ledger
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 )
 
 // ErrPublicationPending means the requested entry has not reached a
@@ -23,9 +24,15 @@ func (j *Journal) IssuancePayload(requestID [32]byte) (uint64, []byte, error) {
 	}
 	var index uint64
 	var payload []byte
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		intent := tx.Bucket(intentsBucket).Get(requestID[:])
-		stored := tx.Bucket(issuancePayloadBucket).Get(requestID[:])
+	err := j.readLimit(math.MaxInt, func(tx database.ReadTransaction) error {
+		intent, intentErr := journalRecord(tx, intentsBucket, requestID[:])
+		if intentErr != nil {
+			return intentErr
+		}
+		stored, storedErr := journalRecord(tx, issuancePayloadBucket, requestID[:])
+		if storedErr != nil {
+			return storedErr
+		}
 		if len(intent) != 8+32 || len(stored) == 0 {
 			return ErrCorrupt
 		}
@@ -45,17 +52,19 @@ func (j *Journal) PublicationInterval(index uint64) (uint64, uint64, error) {
 		return 0, 0, ErrCorrupt
 	}
 	var start, end uint64
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		published, err := decodePublished(tx.Bucket(metaBucket))
+	err := j.read(func(tx database.ReadTransaction) error {
+		published, err := decodePublished(tx)
 		if err != nil {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		if index >= published.Size {
 			return ErrPublicationPending
 		}
 		key := indexKey(index + 1)
-		cursor := tx.Bucket(publishedIntervalsBucket).Cursor()
-		foundKey, value := cursor.Seek(key[:])
+		foundKey, value, seekErr := journalSeek(tx, publishedIntervalsBucket, key[:], database.ScanAscending)
+		if seekErr != nil {
+			return seekErr
+		}
 		if len(foundKey) != 8 || len(value) != 8 {
 			return ErrCorrupt
 		}
