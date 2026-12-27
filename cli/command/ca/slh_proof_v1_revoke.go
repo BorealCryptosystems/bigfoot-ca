@@ -34,6 +34,9 @@ func slhRevokeV1(ctx *cli.Context, certFile, keyFile string, publication *cautil
 	if err != nil || !selected {
 		return selected, err
 	}
+	if ctx.IsSet("issuance-id") {
+		return true, errors.New("--issuance-id is not carried by the SLH proof envelope; use native provisioner-token authorization")
+	}
 	if ctx.String("token") != "" || keyFile == "" || ctx.NArg() > 1 {
 		return true, errors.New("SLH proof revocation requires a certificate and key without an OTT")
 	}

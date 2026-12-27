@@ -18,6 +18,48 @@ credentials and proofs for the current operation and audience. Never repeat a
 signing request merely because its response was lost. The MTC role continues
 to exclude these classic operations.
 
+## Native scoped revocation
+
+For a configured issuer registry, `POST /revoke` accepts a canonical nonzero
+`issuanceId` UUID, a positive decimal `serial`, or both. When both are present,
+they must identify the same issuance. A bare serial must resolve unambiguously.
+Include `passive: true` and the applicable `reasonCode`. Omit an unavailable
+serial rather than sending an empty string. With holder mTLS, omit `ott`;
+an explicitly empty token is refused. The presented leaf must be the exact
+target certificate. With a provisioner token, its subject identifies the
+issuance UUID or an unambiguous serial within the authorized provisioner.
+
+The scoped response contains `status: "ok"`, `issuanceId` and the boolean
+`published`. Recording and publication are distinct: `published: false` means
+recording succeeded but publication is not confirmed by that server response.
+Even `true` is a server observation, not an independent check of the current
+signed CRL. The legacy response contains only `status`; absence of publication
+information is **unknown**, never a default `false` or `true` observation.
+
+The Go client retains these fields in `api.RevokeResponse`. `Published` is a
+pointer: nil means omitted. `RevokeWithContext` checks that a request with an
+explicit issuance ID receives that same ID and an explicit publication
+observation. It rejects ambiguous, incomplete or malformed results and does
+not repeat the POST. A response decoding or transport failure does not prove
+that recording failed. HTTP refusals with an empty body preserve their status
+and request ID in `errs.Error`; they do not manufacture an issuance reference.
+
+For native token or holder-mTLS authorization, the CLI accepts one reference:
+
+```sh
+bigfoot ca revoke SERIAL --issuance-id ISSUANCE_UUID \
+  --provisioner PROVISIONER --provisioner-password-file /protected/password \
+  --ca-url https://ca.example --root /etc/bigfoot-ca/service-root.pem
+```
+
+A generated token binds its subject to the selected UUID; a supplied token
+must already name that UUID. The CLI displays the returned reference and
+server publication observation separately from any independent CRL check.
+Output failure after recording remains an error and must not trigger another
+revocation POST. Offline, ACME and SLH proof-envelope revocation do not carry
+this selector and explicitly refuse it. An SLH subject can instead be targeted
+by a provisioner-authorized native request using its issuance ID and serial.
+
 ## SSH configuration
 
 Send a single JSON object to `POST /ssh/config`, `POST /ssh/config/user` or

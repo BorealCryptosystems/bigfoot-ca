@@ -944,6 +944,9 @@ func (c *Client) Revoke(req *api.RevokeRequest, tr http.RoundTripper) (*api.Revo
 // RevokeWithContext performs the revoke request to the CA with the provided context and
 // returns the api.RevokeResponse struct.
 func (c *Client) RevokeWithContext(ctx context.Context, req *api.RevokeRequest, tr http.RoundTripper) (*api.RevokeResponse, error) {
+	if err := validateRevocationReference(req); err != nil {
+		return nil, err
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error marshaling request")
@@ -963,11 +966,7 @@ func (c *Client) RevokeWithContext(ctx context.Context, req *api.RevokeRequest, 
 	if resp.StatusCode >= 400 {
 		return nil, readError(resp)
 	}
-	var revoke api.RevokeResponse
-	if err := readJSON(resp.Body, &revoke); err != nil {
-		return nil, errors.Wrapf(err, "error reading %s", u)
-	}
-	return &revoke, nil
+	return readRevocationResponse(resp.Body, req.IssuanceID)
 }
 
 // Provisioners performs the provisioners request to the CA with an empty context

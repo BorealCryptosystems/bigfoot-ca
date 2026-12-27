@@ -48,6 +48,18 @@ func (e *IssuanceError) StatusCode() int {
 // data has already been bounded by the caller's response limit. The ordinary
 // API error type stays unchanged for responses without an issuance reference.
 func decodeCAError(response *http.Response, data []byte) error {
+	// Some routes intentionally return only an HTTP refusal. Preserve that
+	// status instead of replacing it with a JSON syntax error. An empty body
+	// provides no issuance reference and is never permission to repeat a write.
+	if len(bytes.TrimSpace(data)) == 0 {
+		message := fmt.Sprintf("CA returned HTTP %d (%s) without an error body", response.StatusCode, http.StatusText(response.StatusCode))
+		return &errs.Error{
+			Status:    response.StatusCode,
+			Err:       errors.New(message),
+			Msg:       message,
+			RequestID: response.Header.Get("X-Request-Id"),
+		}
+	}
 	apiErr := new(errs.Error)
 	if err := json.Unmarshal(data, apiErr); err != nil {
 		return fmt.Errorf("failed decoding CA error response: %w", err)

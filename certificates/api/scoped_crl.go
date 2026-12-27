@@ -190,10 +190,9 @@ func revokeScoped(w http.ResponseWriter, r *http.Request, a *authority.Authority
 		}
 		return
 	}
-	type response struct {
-		Status    string `json:"status"`
-		Issuance  string `json:"issuanceId"`
-		Published bool   `json:"published"`
-	}
-	render.JSON(w, r, response{Status: "ok", Issuance: res.Issuance.String(), Published: res.Published})
+	render.JSON(w, r, RevokeResponse{
+		Status:     "ok",
+		IssuanceID: res.Issuance.String(),
+		Published:  &res.Published,
+	})
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -40,6 +41,7 @@ func revokeCertificateCommand() cli.Command {
 		UsageText: `**bigfoot ca revoke** [<serial-number>]
 [**--cert**=<file>] [**--key**=<file>] [**--token**=<ott>]
 [**--reason**=<string>] [**--reasonCode**=<code>] [**--offline**]
+[**--issuance-id**=<uuid>]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
 [**--acme**=<url> **--acme-account-file**=<file> **--ca-root**=<file>
  [**--acme-account-password-file**=<file>]]
@@ -62,6 +64,14 @@ check does not undo a recorded revocation. Do not repeat a request after an
 uncertain response without reconciling the result.
 
 The CA authorizes the requested serial using the selected credential.
+
+For a native scoped authority, **--issuance-id** binds the request to one exact
+issuance as well as its serial. It is accepted once and must be a canonical UUID.
+A generated or supplied provisioner token must name that UUID as its subject.
+With mTLS, the selected issuance must also match the holder certificate.
+The response preserves the issuance ID and the server's publication observation;
+this observation does not replace independent verification of the current CRL.
+This selector is unavailable for offline, ACME and SLH proof-envelope revocation.
 
 For an online SLH-DSA certificate, **--cert** and **--key** use a versioned
 X.509 proof in the request body instead of mTLS. Set **--authority-id** and
@@ -209,6 +219,7 @@ attribute certificate have been compromised (reasonCode=10).
 `,
 			},
 			flags.Token,
+			cli.StringSliceFlag{Name: "issuance-id", EnvVar: step.IgnoreEnvVar, Usage: "One canonical issuance UUID for native token or mTLS revocation; the serial must also match"},
 			flags.PasswordFile,
 			flags.Provisioner,
 			flags.ProvisionerPasswordFile,
@@ -247,6 +258,9 @@ func revokeCertificateAction(ctx *cli.Context) error {
 	certFile, keyFile := ctx.String("cert"), ctx.String("key")
 	token := ctx.String("token")
 	offline := ctx.Bool("offline")
+	if _, err := revokeIssuanceReference(ctx); err != nil {
+		return err
+	}
 
 	// Validate the reasonCode arg early in the flow.
 	reasonCode, err := ReasonCodeToNum(ctx.String("reasonCode"))
@@ -259,6 +273,9 @@ func revokeCertificateAction(ctx *cli.Context) error {
 			return err
 		}
 		if selected || ctx.String("acme") != "" {
+			if ctx.IsSet("issuance-id") {
+				return errors.New("--issuance-id requires native online revocation")
+			}
 			if ctx.NArg() > 1 {
 				return errors.New("ACME revocation accepts at most one serial")
 			}
@@ -335,7 +352,11 @@ func revokeCertificateAction(ctx *cli.Context) error {
 		serial = sn.String()
 		if token == "" {
 			// No token and no cert/key pair - so generate a token.
-			token, err = flow.GenerateToken(ctx, &serial)
+			subject := serial
+			if flow.issuanceID != "" {
+				subject = flow.issuanceID
+			}
+			token, err = flow.GenerateToken(ctx, &subject)
 			if err != nil {
 				return err
 			}
@@ -355,6 +376,7 @@ type revokeTokenClaims struct {
 }
 
 type revokeFlow struct {
+	issuanceID  string
 	publication *cautils.PublicationCheck
 	offlineCA   *cautils.OfflineCA
 	offline     bool
@@ -363,6 +385,10 @@ type revokeFlow struct {
 func newRevokeFlow(ctx *cli.Context, certFile, keyFile string) (*revokeFlow, error) {
 	var err error
 	var offlineClient *cautils.OfflineCA
+	issuanceID, err := revokeIssuanceReference(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	offline := ctx.Bool("offline")
 	if offline {
@@ -382,8 +408,9 @@ func newRevokeFlow(ctx *cli.Context, certFile, keyFile string) (*revokeFlow, err
 	}
 
 	return &revokeFlow{
-		offlineCA: offlineClient,
-		offline:   offline,
+		issuanceID: issuanceID,
+		offlineCA:  offlineClient,
+		offline:    offline,
 	}, nil
 }
 
@@ -409,8 +436,12 @@ func (f *revokeFlow) getClient(ctx *cli.Context, serial, token string) (cautils.
 		if err := tok.UnsafeClaimsWithoutVerification(&claims); err != nil {
 			return nil, errors.Wrap(err, "error parsing flag '--token'")
 		}
-		if !strings.EqualFold(claims.Subject, serial) {
-			return nil, errors.Errorf("token subject '%s' and serial number '%s' do not match", claims.Subject, serial)
+		expected := serial
+		if f.issuanceID != "" {
+			expected = f.issuanceID
+		}
+		if claims.Subject != expected {
+			return nil, errors.New("token subject does not match the selected revocation target")
 		}
 
 		// Prepare client for bootstrap or provisioning tokens
@@ -544,6 +575,7 @@ func (f *revokeFlow) Revoke(ctx *cli.Context, serial, token string) error {
 	}
 
 	req := &api.RevokeRequest{
+		IssuanceID: f.issuanceID,
 		Serial:     serial,
 		Reason:     reason,
 		ReasonCode: reasonCode,
@@ -560,6 +592,9 @@ func (f *revokeFlow) Revoke(ctx *cli.Context, serial, token string) error {
 func reportRevocationResponse(ctx *cli.Context, serial string, response *api.RevokeResponse, publication *cautils.PublicationCheck) error {
 	if response == nil || response.Status != "ok" {
 		return errors.New("revocation recording unconfirmed; CRL publication unknown")
+	}
+	if err := reportRevocationReference(ctx, response); err != nil {
+		return err
 	}
 	return publication.Report(ctx, serial)
 }

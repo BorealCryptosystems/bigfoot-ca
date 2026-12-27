@@ -14,16 +14,22 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/logging"
 )
 
-// RevokeResponse is the response object that returns the health of the server.
+// RevokeResponse confirms durable revocation recording. A scoped authority
+// also returns the exact issuance reference and its publication observation.
+// Published nil means that the server supplied no publication observation;
+// false must not be confused with an omitted legacy field. Neither value
+// replaces independent verification of the current CRL by a relying party.
 type RevokeResponse struct {
-	Status string `json:"status"`
+	Status     string `json:"status"`
+	IssuanceID string `json:"issuanceId,omitempty"`
+	Published  *bool  `json:"published,omitempty"`
 }
 
 // RevokeRequest is the request body for a revocation request.
 type RevokeRequest struct {
 	IssuanceID string `json:"issuanceId,omitempty"`
-	Serial     string `json:"serial"`
-	OTT        string `json:"ott"`
+	Serial     string `json:"serial,omitempty"`
+	OTT        string `json:"ott,omitempty"`
 	ReasonCode int    `json:"reasonCode"`
 	Reason     string `json:"reason"`
 	Passive    bool   `json:"passive"`
