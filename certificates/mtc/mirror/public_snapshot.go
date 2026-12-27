@@ -6,7 +6,7 @@ package mirror
 import (
 	"bytes"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
@@ -29,13 +29,14 @@ func (r *Replica) VerifyPublicCandidate(candidate checkpoint.Candidate) error {
 	if err != nil || previousRoot != candidate.PreviousRoot {
 		return ErrReplica
 	}
-	return r.state.View(func(tx *bbolt.Tx) error {
-		checkpoints := tx.Bucket(checkpointsBucket)
-		if checkpoints == nil {
-			return ErrReplica
-		}
+	return r.read(func(tx database.ReadTransaction) error {
+		checkpoints := checkpointsBucket
 		key := sizeKey(candidate.Size)
-		if !bytes.Equal(checkpoints.Get(key[:]), candidate.Root[:]) {
+		storedCurrentRoot, storedCurrentRootErr := mirrorRecord(tx, checkpoints, key[:])
+		if storedCurrentRootErr != nil {
+			return storedCurrentRootErr
+		}
+		if !bytes.Equal(storedCurrentRoot, candidate.Root[:]) {
 			return ErrReplica
 		}
 		if candidate.PreviousSize == 0 {
@@ -45,7 +46,11 @@ func (r *Replica) VerifyPublicCandidate(candidate checkpoint.Candidate) error {
 			return nil
 		}
 		key = sizeKey(candidate.PreviousSize)
-		if !bytes.Equal(checkpoints.Get(key[:]), candidate.PreviousRoot[:]) {
+		storedPreviousRoot, storedPreviousRootErr := mirrorRecord(tx, checkpoints, key[:])
+		if storedPreviousRootErr != nil {
+			return storedPreviousRootErr
+		}
+		if !bytes.Equal(storedPreviousRoot, candidate.PreviousRoot[:]) {
 			return ErrReplica
 		}
 		return nil
@@ -60,9 +65,9 @@ func (r *Replica) PublicSnapshot() (effect.PublicSnapshot, bool, error) {
 	}
 	var snapshot effect.PublicSnapshot
 	var found bool
-	err := r.state.View(func(tx *bbolt.Tx) error {
+	err := r.read(func(tx database.ReadTransaction) error {
 		var readErr error
-		snapshot, found, readErr = effect.ReadPublicSnapshot(tx)
+		snapshot, found, readErr = effect.ReadPublicSnapshotTransaction(tx)
 		return readErr
 	})
 	if err != nil || !found {
@@ -92,25 +97,28 @@ func (r *Replica) StorePublicSnapshotFenced(snapshot effect.PublicSnapshot) (
 	defer r.mu.Unlock()
 	var stored effect.PublicSnapshot
 	var result []byte
-	err = r.state.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if !mirrorModeAllows(meta, true) {
-			return ErrReplica
+	err = r.write(func(tx database.WriteTransaction) error {
+		if err := checkMirrorMode(tx, true); err != nil {
+			return err
 		}
-		current, err := readState(meta, r.origin)
+		current, err := readState(tx, r.origin)
 		if err != nil || current != snapshot.Proof.Candidate.State {
 			return ErrReplica
 		}
 		key := sizeKey(snapshot.Proof.Candidate.Size)
-		checkpointRoot := tx.Bucket(checkpointsBucket).Get(key[:])
+		storedCheckpointRoot, storedCheckpointRootErr := mirrorRecord(tx, checkpointsBucket, key[:])
+		if storedCheckpointRootErr != nil {
+			return storedCheckpointRootErr
+		}
+		checkpointRoot := storedCheckpointRoot
 		if !bytes.Equal(checkpointRoot, snapshot.Proof.Candidate.Root[:]) {
 			return ErrReplica
 		}
-		result, err = effect.WritePublicSnapshot(tx, snapshot)
+		result, err = effect.WritePublicSnapshotTransaction(tx, snapshot)
 		if err != nil {
 			return err
 		}
-		stored, _, err = effect.ReadPublicSnapshot(tx)
+		stored, _, err = effect.ReadPublicSnapshotTransaction(tx)
 		return err
 	})
 	if err != nil {

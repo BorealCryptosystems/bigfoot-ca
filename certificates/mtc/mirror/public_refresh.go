@@ -6,7 +6,7 @@ package mirror
 import (
 	"encoding/json"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
@@ -39,13 +39,20 @@ func (r *Replica) RefreshPublicCheckpoint(refresh effect.PublicRefresh,
 	}
 	var prior effect.Result
 	var first bool
-	if err := r.state.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if !mirrorModeAllows(meta, true) || meta.Get(pendingKey) != nil {
+	if err := r.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		if err := checkMirrorMode(tx, true); err != nil {
+			return err
+		}
+		storedPending, storedPendingErr := mirrorRecord(tx, meta, pendingKey)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		if storedPending != nil {
 			return ErrReplica
 		}
 		var err error
-		prior, first, err = effect.Begin(tx, claim)
+		prior, first, err = effect.BeginTransaction(tx, claim)
 		return err
 	}); err != nil {
 		return nil, err

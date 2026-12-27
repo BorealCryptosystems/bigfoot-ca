@@ -6,7 +6,7 @@ package mirror
 import (
 	"encoding/binary"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 )
 
 // Tile returns a C2SP tlog-tiles resource for an authenticated checkpoint.
@@ -88,11 +88,13 @@ func (r *Replica) widthServable(level uint8, index uint64, width uint16,
 	span := uint64(1) << (8 * level)
 	wanted := index*256 + uint64(width)
 	var found bool
-	err = r.state.View(func(tx *bbolt.Tx) error {
+	err = r.read(func(tx database.ReadTransaction) error {
 		lower := sizeKey(wanted * span)
-		key, _ := tx.Bucket(checkpointsBucket).Cursor().Seek(lower[:])
-		found = len(key) == 8 && binary.BigEndian.Uint64(key)/span == wanted
-		return nil
+		return tx.Scan(checkpointsBucket, database.ScanOptions{Start: lower[:], Limit: 1},
+			func(key, _ []byte) (bool, error) {
+				found = len(key) == 8 && binary.BigEndian.Uint64(key)/span == wanted
+				return false, nil
+			})
 	})
 	return err == nil && found
 }
