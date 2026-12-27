@@ -15,16 +15,18 @@ import (
 )
 
 func TestOrdersV3IndexOnRealEmptyStore(t *testing.T) {
-	configPath, _ := maintenancetest.EmptyClassicV3(t)
-	if err := run(context.Background(), []string{
-		"--config", configPath, "--offline-confirmed",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(context.Background(), []string{
-		"--config", configPath, "--offline-confirmed", "--repair",
-	}); err != nil {
-		t.Fatal(err)
+	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
+		t.Run(driver, func(t *testing.T) {
+			configPath, _ := maintenancetest.EmptyClassicV3OnDriver(t, driver)
+			for _, args := range [][]string{
+				{"--config", configPath, "--offline-confirmed"},
+				{"--config", configPath, "--offline-confirmed", "--repair"},
+			} {
+				if err := run(context.Background(), args); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

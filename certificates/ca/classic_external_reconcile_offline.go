@@ -9,7 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"strings"
+
+	"github.com/smallstep/nosql"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
@@ -30,9 +31,7 @@ func ReconcileClassicExternalACMEOrder(ctx context.Context,
 	}
 	var localPathBefore os.FileInfo
 	if !isSQLAuthorityStore(cfg.DB) {
-		switch strings.ToLower(cfg.DB.Type) {
-		case "bbolt", "badger", "badgerv1", "badgerv2":
-		default:
+		if _, err := nosql.CanonicalLocalDriver(cfg.DB.Type); err != nil {
 			return errors.New("offline external reconciliation needs a persistent authority store")
 		}
 		var checkErr error

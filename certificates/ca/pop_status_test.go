@@ -17,6 +17,7 @@ import (
 
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 )
 
 func TestOfflinePoPStatus(t *testing.T) {
@@ -25,12 +26,14 @@ func TestOfflinePoPStatus(t *testing.T) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	maintenancetest.PrivateDirectory(t, dir)
 	opts := OfflinePoPOptions{CAConfig: filepath.Join(dir, "ca.json")}
 	write := func(name string, data []byte) {
 		t.Helper()
 		if err := os.WriteFile(name, data, 0600); err != nil {
 			t.Fatal(err)
 		}
+		maintenancetest.PrivateFile(t, name)
 	}
 	save := func() {
 		t.Helper()
@@ -101,7 +104,11 @@ func TestOfflinePoPStatus(t *testing.T) {
 		refused()
 	}
 	write(opts.OrderFile, []byte(ref))
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "windows" {
+		maintenancetest.PublicFile(t, opts.OrderFile)
+		refused()
+		maintenancetest.PrivateFile(t, opts.OrderFile)
+	} else {
 		if err := os.Chmod(opts.OrderFile, 0644); err != nil {
 			t.Fatal(err)
 		}

@@ -88,7 +88,13 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
+func run(ctx context.Context, args []string, input io.Reader, output io.Writer) (resultErr error) {
+	if ctx == nil {
+		return errors.New("offline PoP repair requires a context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	o, err := parseOptions(args)
 	if err != nil {
 		return err
@@ -108,12 +114,10 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	if err != nil {
 		return errors.New("report destination parent is not private")
 	}
-	if cfg.ACMEPoP == nil || cfg.ACMEPoP.Validate() != nil || cfg.DB == nil ||
+	if cfg.ACMEPoP == nil || cfg.ACMEPoP.Validate() != nil || cfg.DB == nil || cfg.AuthorityConfig == nil ||
 		!cfg.AuthorityConfig.Options.Is(cas.SoftCAS) ||
 		cfg.DB.ValueDir != "" || cfg.DB.Database != "" ||
-		(cfg.DB.Type != "bbolt" && cfg.DB.Type != "badgerv1" &&
-			cfg.DB.Type != "badgerv2") ||
-		(cfg.DB.Type != "bbolt" && cfg.DB.BadgerFileLoadingMode != nosql.BadgerFileIO) {
+		nosql.ValidateLocalMaintenance(cfg.DB.Type, cfg.DB.BadgerFileLoadingMode) != nil {
 		return errors.New("offline PoP repair requires a qualified local CA configuration")
 	}
 	if cfg.KMS != nil {
@@ -130,21 +134,27 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	if err != nil {
 		return err
 	}
-	var storeOptions []nosql.Option
-	if cfg.DB.Type != "bbolt" {
-		storeOptions = append(storeOptions,
-			nosql.WithBadgerFileLoadingMode(nosql.BadgerFileIO))
+	before, err := nosql.InspectLocalStore(cfg.DB.Type, dbPath, "")
+	if err != nil {
+		return errors.New("existing local authority store is unavailable")
 	}
-	store, err := nosql.New(cfg.DB.Type, dbPath, storeOptions...)
+	localConfig := *cfg.DB
+	localConfig.DataSource = dbPath
+	authorityStore, err := authoritydb.OpenForRole(&localConfig)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
-	if !maintenancecli.SamePrivateOutputParent(dbPath, dbParent) {
-		return errors.New("CA database parent changed during open")
+	defer func() { resultErr = errors.Join(resultErr, authorityStore.Shutdown()) }()
+	store := authorityStore.DB
+	after, inspectErr := nosql.InspectLocalStore(cfg.DB.Type, dbPath, "")
+	if inspectErr != nil || !os.SameFile(before, after) ||
+		!maintenancecli.SamePrivateOutputParent(dbPath, dbParent) {
+		return errors.New("CA database path changed during open")
 	}
-	authorityStore := &authoritydb.DB{DB: store}
 	if err := ca.CheckKEMStore(authorityStore, cfg); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	session, err := poprepair.Start(store, store, authorityStore,
@@ -175,7 +185,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	if err != nil {
 		return err
 	}
-	defer report.Close()
+	defer func() { resultErr = errors.Join(resultErr, report.Close()) }()
 	if !maintenancecli.PrivateOpenFile(report) ||
 		!maintenancecli.SamePrivateOutputParent(o.reportPath, reportParent) {
 		return errors.New("intervention report is not private")
