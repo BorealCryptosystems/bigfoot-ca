@@ -18,13 +18,19 @@ import (
 func (db *DB) incidentPoPOrder(order *dbOrder, challenge *dbChallenge,
 	slot int, trace *popTrace, guard *poPTimeGuard,
 ) error {
+	return db.incidentPoPOrderContext(context.Background(), order, challenge, slot, trace, guard)
+}
+
+func (db *DB) incidentPoPOrderContext(ctx context.Context, order *dbOrder, challenge *dbChallenge,
+	slot int, trace *popTrace, guard *poPTimeGuard,
+) error {
 	if order == nil || trace == nil ||
 		(trace.Phase != popTraceEngaged && trace.Phase != popTraceSigned &&
 			trace.Phase != popTraceStored &&
 			trace.Phase != popTraceIncident) {
 		return acme.NewErrorISE("invalid PoP incident transition")
 	}
-	return db.finishPoPIncident(order, challenge, slot, trace, nil, guard)
+	return db.finishPoPIncidentContext(ctx, order, challenge, slot, trace, nil, guard)
 }
 
 func (db *DB) finishPoPIncident(order *dbOrder, challenge *dbChallenge,

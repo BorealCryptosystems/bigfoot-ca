@@ -41,20 +41,28 @@ func (db *DB) updatePoPAtomicContext(ctx context.Context, tx *database.Tx) error
 // Account deactivation and exact post-effect trace preservation may proceed
 // without the damaged PoP generation/index. They do not admit new issuance.
 func (db *DB) updatePoPAtomicNoGeneration(tx *database.Tx) error {
-	return db.updatePoPAtomicWithGeneration(tx, false, time.Time{})
+	return db.updatePoPAtomicNoGenerationContext(context.Background(), tx)
+}
+
+func (db *DB) updatePoPAtomicNoGenerationContext(ctx context.Context, tx *database.Tx) error {
+	return db.updatePoPAtomicWithGenerationContext(ctx, tx, false, time.Time{})
 }
 
 // A signer that already holds a durable claim may preserve its exact result
 // after another SQL instance quarantines PoP. This path never admits or
 // claims a new signing operation.
 func (db *DB) poPTracePreservationQuarantined() (bool, error) {
+	return db.poPTracePreservationQuarantinedContext(context.Background())
+}
+
+func (db *DB) poPTracePreservationQuarantinedContext(ctx context.Context) (bool, error) {
 	if db.popPoisoned {
 		return true, nil
 	}
 	if !db.sqlShared {
 		return false, nil
 	}
-	_, err := db.getPoPBounded(popMetadataTable,
+	_, err := db.getBoundedContext(ctx, popMetadataTable,
 		[]byte(popSQLPoisonKey), 32)
 	if nosql.IsErrNotFound(err) {
 		return false, nil
@@ -72,13 +80,17 @@ func (db *DB) poPTracePreservationQuarantined() (bool, error) {
 // no shared server clock: under accountMu and popMu, check local time again
 // immediately before submitting the atomic write, after all read-back work.
 func (db *DB) updatePoPBeforeSigning(tx *database.Tx, deadline time.Time) error {
+	return db.updatePoPBeforeSigningContext(context.Background(), tx, deadline)
+}
+
+func (db *DB) updatePoPBeforeSigningContext(ctx context.Context, tx *database.Tx, deadline time.Time) error {
 	if deadline.IsZero() {
 		return acme.NewError(acme.ErrorOrderNotReadyType, "PoP order has no expiry")
 	}
 	if db.sqlShared {
 		tx.AssertBeforeServerTime(deadline)
 	}
-	err := db.updatePoPAtomicWithGeneration(tx, true, deadline)
+	err := db.updatePoPAtomicWithGenerationContext(ctx, tx, true, deadline)
 	if errors.Is(err, database.ErrTimeConditionFailed) {
 		return acme.NewError(acme.ErrorOrderNotReadyType, "PoP order is expired")
 	}

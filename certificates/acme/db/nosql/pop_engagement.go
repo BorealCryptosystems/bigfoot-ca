@@ -42,7 +42,7 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP signing claim is unavailable")
 	}
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return err
 	}
 	defer db.clearPoPSQLGeneration()
@@ -51,12 +51,18 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 			provisionerID, orderID, token)
 	}
 	account, _, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || account.Status != acme.StatusValid {
+	if err != nil {
+		return err
+	}
+	if account.Status != acme.StatusValid {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive")
 	}
 	order, err := db.getPoPDBOrder(ctx, orderID)
-	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+	if err != nil {
+		return err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
 		order.AccountID != accountID ||
 		order.ProvisionerID != provisionerID ||
 		order.Status != acme.StatusProcessing ||
@@ -65,8 +71,11 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is ineligible for signing")
 	}
-	trace, err := db.readPoPTrace(orderID)
-	if err != nil || !trace.checkDecision(ctx) || !trace.matchesOrder(order) || trace.AccountID != accountID ||
+	trace, err := db.readPoPTraceContext(ctx, orderID)
+	if err != nil {
+		return err
+	}
+	if !trace.checkDecision(ctx) || !trace.matchesOrder(order) || trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token ||
 		(trace.Phase != popTraceReserved &&
@@ -74,13 +83,19 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 		return acme.NewErrorISE("PoP signing intent is inconsistent")
 	}
 	challenge, slot, err := db.activePoPChallenge(ctx, order)
-	if err != nil || slot != trace.Slot ||
+	if err != nil {
+		return err
+	}
+	if slot != trace.Slot ||
 		challenge.Status != acme.StatusValid ||
 		len(challenge.PoPVerifier) != 0 {
 		return acme.NewErrorISE("PoP signing proof is inconsistent")
 	}
 	ready, err := db.poPAuthorizationsReady(ctx, order, nil)
-	if err != nil || !ready {
+	if err != nil {
+		return err
+	}
+	if !ready {
 		return acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP order authorizations are incomplete")
 	}
@@ -96,12 +111,12 @@ func (db *DB) claimPoPSigningOnce(ctx context.Context, accountID,
 		return err
 	}
 	tx := new(database.Tx)
-	if err := db.fencePoPRevision(tx, trace); err != nil {
+	if err := db.fencePoPRevisionContext(ctx, tx, trace); err != nil {
 		return err
 	}
 	if err := trace.compareSerial(tx); err != nil {
 		return err
 	}
 	tx.Set(popTraceTable, []byte(orderID), encoded)
-	return db.updatePoPBeforeSigning(tx, order.ExpiresAt)
+	return db.updatePoPBeforeSigningContext(ctx, tx, order.ExpiresAt)
 }

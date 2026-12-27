@@ -31,7 +31,7 @@ func (db *DB) abortPoPOrderOnce(ctx context.Context, accountID,
 	}
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return err
 	}
 	defer db.clearPoPSQLGeneration()
@@ -56,15 +56,21 @@ func (db *DB) abortPoPOrderOnce(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP order is not processing issuance")
 	}
-	trace, err := db.readPoPTrace(orderID)
-	if err != nil || !trace.matchesOrder(order) || trace.Phase != popTraceReserved ||
+	trace, err := db.readPoPTraceContext(ctx, orderID)
+	if err != nil {
+		return err
+	}
+	if !trace.matchesOrder(order) || trace.Phase != popTraceReserved ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
 		trace.FinalizerID != token {
 		return acme.NewErrorISE("PoP order has a signed or corrupt trace")
 	}
 	challenge, slot, err := db.activePoPChallenge(ctx, order)
-	if err != nil || challenge.Status != acme.StatusValid ||
+	if err != nil {
+		return err
+	}
+	if challenge.Status != acme.StatusValid ||
 		len(challenge.PoPVerifier) != 0 {
 		return acme.NewErrorISE("PoP proof state is inconsistent")
 	}
@@ -72,6 +78,6 @@ func (db *DB) abortPoPOrderOnce(ctx context.Context, accountID,
 	next.Status = acme.StatusInvalid
 	next.Error = acme.NewError(acme.ErrorOrderNotReadyType,
 		"ML-KEM certificate issuance failed after reservation")
-	return db.commitPoPTransitionWithExtra(slot, nil, nil,
-		next, nil, true, orderID)
+	return db.commitPoPTransitionWithGuardContext(ctx, slot, nil, nil,
+		next, nil, true, orderID, nil)
 }

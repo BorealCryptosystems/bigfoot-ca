@@ -631,7 +631,7 @@ func (db *DB) setOrderV3Retention(ctx context.Context,
 			certificate.OrderID != order.ID {
 			return errors.New("valid ACME order certificate is unavailable")
 		}
-		return db.setOrderV3RetentionFromCertificateAt(order,
+		return db.setOrderV3RetentionFromCertificateAtContext(ctx, order,
 			certificate, now)
 	}
 	order.terminalAt = &now
@@ -653,11 +653,17 @@ func (db *DB) setOrderV3RetentionFromCertificateWithContext(
 	if err != nil {
 		return err
 	}
-	return db.setOrderV3RetentionFromCertificateAt(order,
+	return db.setOrderV3RetentionFromCertificateAtContext(ctx, order,
 		certificate, now)
 }
 
 func (db *DB) setOrderV3RetentionFromCertificateAt(order *dbOrder,
+	certificate *acme.Certificate, now time.Time,
+) error {
+	return db.setOrderV3RetentionFromCertificateAtContext(context.Background(), order, certificate, now)
+}
+
+func (db *DB) setOrderV3RetentionFromCertificateAtContext(ctx context.Context, order *dbOrder,
 	certificate *acme.Certificate, now time.Time,
 ) error {
 	if order == nil || order.Status != acme.StatusValid ||
@@ -670,7 +676,7 @@ func (db *DB) setOrderV3RetentionFromCertificateAt(order *dbOrder,
 	if order.terminalAt != nil && order.retainUntil != nil {
 		return nil
 	}
-	limits, policyRaw, err := db.readOrderV3Limits()
+	limits, policyRaw, err := db.readOrderV3LimitsContext(ctx)
 	if err != nil {
 		return err
 	}

@@ -25,7 +25,10 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return errors.New("ACME PoP SQL generation is unavailable")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || account == nil || account.Status != acme.StatusValid ||
+	if err != nil {
+		return err
+	}
+	if account == nil || account.Status != acme.StatusValid ||
 		account.ProvisionerID != provisionerID {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive")
@@ -58,7 +61,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is ineligible for signing")
 	}
-	traceRaw, err := db.getPoPBounded(popTraceTable, []byte(orderID), maxPoPTraceBytes)
+	traceRaw, err := db.getBoundedContext(ctx, popTraceTable, []byte(orderID), maxPoPTraceBytes)
 	if err != nil {
 		return fmt.Errorf("read PoP signing trace: %w", err)
 	}
@@ -90,7 +93,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 			return errors.New("PoP authorization ID is duplicated")
 		}
 		seen[authorizationID] = struct{}{}
-		authorizationRaw, err := db.getPoPBounded(authzTable,
+		authorizationRaw, err := db.getBoundedContext(ctx, authzTable,
 			[]byte(authorizationID), maxClassicSQLAuthorizationRecordBytes)
 		if err != nil {
 			return fmt.Errorf("read PoP authorization: %w", err)
@@ -120,7 +123,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 			return errors.New("PoP proof authorization is ambiguous")
 		}
 		proofAuthorizationID = authorizationID
-		proofChallengeRaw, err = db.getPoPBounded(challengeTable,
+		proofChallengeRaw, err = db.getBoundedContext(ctx, challengeTable,
 			[]byte(authorization.ChallengeIDs[0]), maxACMEChallengeRecordBytes)
 		if err != nil {
 			return fmt.Errorf("read PoP proof challenge: %w", err)
@@ -147,7 +150,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 		return err
 	}
 	slotKey := popSlotKey(trace.Slot)
-	slotRaw, err := db.getPoPBounded(popActiveTable, slotKey, 512)
+	slotRaw, err := db.getBoundedContext(ctx, popActiveTable, slotKey, 512)
 	if err != nil {
 		return fmt.Errorf("read PoP active slot: %w", err)
 	}
@@ -160,7 +163,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 	if err := compare(popActiveTable, slotKey, slotRaw); err != nil {
 		return err
 	}
-	accountSlots, err := db.readPoPAccountSlots(accountID, db.popCapacity)
+	accountSlots, err := db.readPoPAccountSlotsContext(ctx, accountID, db.popCapacity)
 	if err != nil {
 		return err
 	}
@@ -168,7 +171,7 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 	if accountSlotLimit == 0 {
 		accountSlotLimit = config.MaxPoPAccountOrders
 	}
-	accountSlotRaw, err := db.getPoPBounded(popAccountActiveTable,
+	accountSlotRaw, err := db.getBoundedContext(ctx, popAccountActiveTable,
 		[]byte(accountID), accountSlotLimit*(2*idLen+80))
 	if err != nil {
 		return fmt.Errorf("read PoP account active slots: %w", err)
@@ -201,20 +204,20 @@ func (db *DB) claimPoPSQLSigning(ctx context.Context, accountID,
 	if err != nil || len(encoded) > maxPoPTraceBytes {
 		return errors.New("PoP signing trace exceeds its bound")
 	}
-	if err := db.fencePoPRevision(tx, trace); err != nil {
+	if err := db.fencePoPRevisionContext(ctx, tx, trace); err != nil {
 		return err
 	}
 	if err := trace.compareSerial(tx); err != nil {
 		return err
 	}
 	tx.Set(popTraceTable, []byte(orderID), encoded)
-	return db.updatePoPBeforeSigning(tx, deadline)
+	return db.updatePoPBeforeSigningContext(ctx, tx, deadline)
 }
 
 func (db *DB) readPoPSQLClaimOrder(ctx context.Context, orderID string,
 	compare func(table, key, raw []byte) error, tx *database.Tx,
 ) (*dbOrder, error) {
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return nil, err
 	}
 	order, err := db.getPoPDBOrder(ctx, orderID)
@@ -246,7 +249,7 @@ func (db *DB) readPoPSQLClaimOrder(ctx context.Context, orderID string,
 		order.indexRaw); err != nil {
 		return nil, err
 	}
-	proofRaw, err := db.getPoPBounded(orderV3ProofReservationTable,
+	proofRaw, err := db.getBoundedContext(ctx, orderV3ProofReservationTable,
 		[]byte(orderID), maxOrderV3QuotaRecordBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read PoP order proof reservation: %w", err)

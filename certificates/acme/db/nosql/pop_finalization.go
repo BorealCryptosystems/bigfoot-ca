@@ -25,14 +25,19 @@ func (db *DB) RefreshPoPOrder(ctx context.Context, accountID,
 func (db *DB) refreshPoPOrderOnce(ctx context.Context, accountID,
 	provisionerID, orderID string,
 ) (*acme.Order, error) {
-	if ctx == nil || ctx.Err() != nil || accountID == "" ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if ctx == nil || accountID == "" ||
 		provisionerID == "" || orderID == "" {
 		return nil, acme.NewError(acme.ErrorMalformedType,
 			"invalid PoP order lookup")
 	}
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return nil, err
 	}
 	defer db.clearPoPSQLGeneration()
@@ -58,7 +63,10 @@ func (db *DB) refreshPoPOrderOnce(ctx context.Context, accountID,
 		order.Status == acme.StatusReady ||
 		order.Status == acme.StatusProcessing {
 		challenge, slot, err := db.activePoPChallenge(ctx, order)
-		if err != nil || challenge == nil {
+		if err != nil {
+			return nil, err
+		}
+		if challenge == nil {
 			return nil, acme.NewErrorISE("active PoP order has no challenge slot")
 		}
 		now, err := db.orderNow(ctx)
@@ -89,7 +97,12 @@ func (db *DB) ReservePoPOrder(ctx context.Context, accountID,
 func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 	provisionerID, orderID, token string,
 ) (*acme.Order, error) {
-	if ctx == nil || ctx.Err() != nil || accountID == "" ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if ctx == nil || accountID == "" ||
 		provisionerID == "" || orderID == "" || token == "" {
 		return nil, acme.NewError(acme.ErrorMalformedType,
 			"invalid PoP order reservation")
@@ -104,7 +117,7 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP finalizer does not own this order")
 	}
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return nil, err
 	}
 	defer db.clearPoPSQLGeneration()
@@ -133,24 +146,33 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 			"PoP order is not ready for issuance")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || !poPAccountMaySign(account, order.ProvisionerID, order.PoP) {
+	if err != nil {
+		return nil, err
+	}
+	if !poPAccountMaySign(account, order.ProvisionerID, order.PoP) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account or key is no longer authorized")
 	}
 	challenge, slot, err := db.activePoPChallenge(ctx, order)
-	if err != nil || challenge.Status != acme.StatusValid ||
+	if err != nil {
+		return nil, err
+	}
+	if challenge.Status != acme.StatusValid ||
 		len(challenge.PoPVerifier) != 0 {
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP proof has not been consumed")
 	}
 	ready, err := db.poPAuthorizationsReady(ctx, order, nil)
-	if err != nil || !ready {
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP order authorizations are incomplete")
 	}
 	next := order.clone()
 	next.Status = acme.StatusProcessing
-	if _, err := db.getPoPBounded(popTraceTable, []byte(orderID), 1); !nosql.IsErrNotFound(err) {
+	if _, err := db.getBoundedContext(ctx, popTraceTable, []byte(orderID), 1); !nosql.IsErrNotFound(err) {
 		if err == nil {
 			return nil, acme.NewErrorISE("PoP order already has a durable trace")
 		}
@@ -178,10 +200,10 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 	if db.sqlShared {
 		tx.Cmp(accountTable, []byte(accountID), accountRaw)
 	}
-	if err := db.putPoPOrderTransitionTx(tx, next, nil); err != nil {
+	if err := db.putPoPOrderTransitionTxWithContext(ctx, tx, next, nil); err != nil {
 		return nil, err
 	}
-	if err := db.fencePoPRevision(tx, &trace); err != nil {
+	if err := db.fencePoPRevisionContext(ctx, tx, &trace); err != nil {
 		return nil, err
 	}
 	if err := trace.reserveSerial(tx); err != nil {
@@ -189,7 +211,7 @@ func (db *DB) reservePoPOrderOnce(ctx context.Context, accountID,
 	}
 	tx.Cmp(popTraceTable, []byte(orderID), nil)
 	tx.Set(popTraceTable, []byte(orderID), encodedTrace)
-	if err := db.updatePoPBeforeSigning(tx, order.ExpiresAt); err != nil {
+	if err := db.updatePoPBeforeSigningContext(ctx, tx, order.ExpiresAt); err != nil {
 		return nil, err
 	}
 	return db.getPoPOrder(ctx, orderID)

@@ -42,7 +42,12 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	provisionerID, orderID, token string, cert *acme.Certificate,
 	recovery bool,
 ) (*acme.Order, error) {
-	if db == nil || ctx == nil || ctx.Err() != nil || accountID == "" ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if db == nil || ctx == nil || accountID == "" ||
 		provisionerID == "" || orderID == "" ||
 		(!recovery && token == "") ||
 		cert == nil || cert.Leaf == nil || len(cert.Intermediates) == 0 ||
@@ -73,7 +78,7 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	defer db.accountMu.Unlock()
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return nil, err
 	}
 	defer db.clearPoPSQLGeneration()
@@ -84,12 +89,18 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 			"PoP finalizer is no longer authorized")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || account.Status != acme.StatusValid {
+	if err != nil {
+		return nil, err
+	}
+	if account.Status != acme.StatusValid {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive")
 	}
 	order, err := db.getPoPDBOrder(ctx, orderID)
-	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+	if err != nil {
+		return nil, err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
 		order.AccountID != accountID ||
 		order.ProvisionerID != provisionerID ||
 		!accountMatchesPoPProvisioner(account, provisionerID, order.PoP) ||
@@ -106,8 +117,11 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	if err != nil || key.Profile() != order.PoP.Profile {
 		return nil, acme.NewErrorISE("PoP certificate subject key changed")
 	}
-	trace, err := db.readPoPTrace(orderID)
-	if err != nil || !trace.matchesOrder(order) || trace.Phase != popTraceStored ||
+	trace, err := db.readPoPTraceContext(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !trace.matchesOrder(order) || trace.Phase != popTraceStored ||
 		!trace.Engaged || trace.StoredAt.IsZero() ||
 		trace.AccountID != accountID ||
 		trace.ProvisionerID != provisionerID ||
@@ -117,18 +131,24 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		trace.DERHash != sha256.Sum256(encodedDER) {
 		return nil, acme.NewErrorISE("PoP signed trace does not match certificate")
 	}
-	storedDER, err := db.getPoPBounded(popTraceDERTable, []byte(orderID),
+	storedDER, err := db.getBoundedContext(ctx, popTraceDERTable, []byte(orderID),
 		2*composite.MaxTransportChainDERBytes)
-	if err != nil || !bytes.Equal(storedDER, encodedDER) {
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(storedDER, encodedDER) {
 		return nil, acme.NewErrorISE("PoP signed DER is unavailable or changed")
 	}
 	challenge, slot, err := db.activePoPChallenge(ctx, order)
-	if err != nil || slot != trace.Slot ||
+	if err != nil {
+		return nil, err
+	}
+	if slot != trace.Slot ||
 		challenge.Status != acme.StatusValid ||
 		len(challenge.PoPVerifier) != 0 {
 		return nil, acme.NewErrorISE("PoP proof state is inconsistent")
 	}
-	if _, err := db.getPoPBounded(certBySerialTable,
+	if _, err := db.getBoundedContext(ctx, certBySerialTable,
 		[]byte(trace.Serial), 1); !nosql.IsErrNotFound(err) {
 		if err == nil {
 			return nil, acme.NewErrorISE("PoP certificate serial already exists")
@@ -153,17 +173,20 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType, "PoP order expired before publication")
 	}
 	ready, err := db.poPAuthorizationsReady(ctx, order, nil)
-	if err != nil || !ready {
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
 		return nil, acme.NewError(acme.ErrorOrderNotReadyType, "PoP authorization unavailable before publication")
 	}
 	cert.ID = "pop-" + orderID
-	if _, err := db.getPoPBounded(certTable, []byte(cert.ID), 1); !nosql.IsErrNotFound(err) {
+	if _, err := db.getBoundedContext(ctx, certTable, []byte(cert.ID), 1); !nosql.IsErrNotFound(err) {
 		if err == nil {
 			return nil, acme.NewErrorISE("PoP certificate ID already exists")
 		}
 		return nil, err
 	}
-	accountSlots, err := db.readPoPAccountSlots(accountID, db.popCapacity)
+	accountSlots, err := db.readPoPAccountSlotsContext(ctx, accountID, db.popCapacity)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +210,7 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	tx := new(database.Tx)
 	tx.Cmp(certTable, []byte(cert.ID), nil)
 	tx.Cmp(certBySerialTable, []byte(trace.Serial), nil)
-	if err := db.fencePoPRevision(tx, trace); err != nil {
+	if err := db.fencePoPRevisionContext(ctx, tx, trace); err != nil {
 		return nil, err
 	}
 	if db.sqlShared {
@@ -223,7 +246,7 @@ func (db *DB) publishPoPCertificateOnce(ctx context.Context, accountID,
 	tx.Del(popActiveTable, popSlotKey(slot))
 	tx.Del(popTraceTable, []byte(orderID))
 	tx.Del(popTraceDERTable, []byte(orderID))
-	if err := db.updatePoPAtomic(tx); err != nil {
+	if err := db.updatePoPAtomicContext(ctx, tx); err != nil {
 		return nil, err
 	}
 	return db.getPoPOrder(ctx, orderID)

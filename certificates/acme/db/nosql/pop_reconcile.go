@@ -171,34 +171,46 @@ func (db *DB) SweepPoPBatch(ctx context.Context, now time.Time,
 func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 	now time.Time, startup bool,
 ) error {
-	ref, err := db.readPoPSlot(slot)
+	ref, err := db.readPoPSlotContext(ctx, slot)
 	if nosql.IsErrNotFound(err) {
 		return nil
 	}
-	if err != nil || ref.Version != 1 || ref.OrderID == "" ||
+	if err != nil {
+		return err
+	}
+	if ref.Version != 1 || ref.OrderID == "" ||
 		ref.ChallengeID == "" || ref.ExpiresAt.IsZero() {
 		return acme.NewErrorISE("ACME PoP active slot is corrupt")
 	}
 	order, err := db.getPoPDBOrder(ctx, ref.OrderID)
-	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+	if err != nil {
+		return err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
 		!order.ExpiresAt.Equal(ref.ExpiresAt) {
 		return acme.NewErrorISE("ACME PoP active slot has no matching order")
 	}
-	accountSlots, err := db.readPoPAccountSlots(order.AccountID,
+	accountSlots, err := db.readPoPAccountSlotsContext(ctx, order.AccountID,
 		db.popCapacity)
-	if err != nil || !slices.Contains(accountSlots, popAccountRef{
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(accountSlots, popAccountRef{
 		Slot: slot, OrderID: ref.OrderID,
 		ChallengeID: ref.ChallengeID,
 	}) {
 		return acme.NewErrorISE("ACME PoP account index has no matching slot")
 	}
 	challenge, actualSlot, err := db.activePoPChallenge(ctx, order)
-	if err != nil || actualSlot != slot || challenge.ID != ref.ChallengeID {
+	if err != nil {
+		return err
+	}
+	if actualSlot != slot || challenge.ID != ref.ChallengeID {
 		return acme.NewErrorISE("ACME PoP active slot has no matching challenge")
 	}
 	account, err := db.getPoPDBAccount(ctx, order.AccountID)
 	if err != nil {
-		return acme.NewErrorISE("ACME PoP active account is unavailable")
+		return acme.WrapErrorISE(err, "ACME PoP active account is unavailable")
 	}
 	if db.sqlShared {
 		now, err = db.orderNow(ctx)
@@ -214,16 +226,22 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 	// processed below without granting a new signing claim.
 	if order.Status == acme.StatusPending ||
 		order.Status == acme.StatusReady {
-		if _, err := db.readPoPTrace(order.ID); !nosql.IsErrNotFound(err) {
+		if _, err := db.readPoPTraceContext(ctx, order.ID); !nosql.IsErrNotFound(err) {
+			if err != nil {
+				return err
+			}
 			return acme.NewErrorISE("ACME PoP unprocessed order carries an intent or unreadable trace")
 		}
 	}
 	if order.Status == acme.StatusProcessing {
-		trace, traceErr := db.readPoPTrace(order.ID)
+		trace, traceErr := db.readPoPTraceContext(ctx, order.ID)
 		if nosql.IsErrNotFound(traceErr) {
-			return acme.NewErrorISE("ACME PoP processing order has no issuance trace")
+			return acme.WrapErrorISE(traceErr, "ACME PoP processing order has no issuance trace")
 		}
-		if traceErr != nil || !trace.matchesOrder(order) || trace.AccountID != order.AccountID ||
+		if traceErr != nil {
+			return traceErr
+		}
+		if !trace.matchesOrder(order) || trace.AccountID != order.AccountID ||
 			trace.ProvisionerID != order.ProvisionerID || trace.Slot != slot {
 			return acme.NewErrorISE("ACME PoP processing trace is corrupt")
 		}
@@ -244,7 +262,7 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 						order.ProvisionerID, order.PoP) {
 					guard = &poPTimeGuard{deadline: order.ExpiresAt}
 				}
-				return db.incidentPoPOrder(order, challenge, slot, trace,
+				return db.incidentPoPOrderContext(ctx, order, challenge, slot, trace,
 					guard)
 			}
 			return nil
@@ -267,7 +285,7 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 		nextOrder.Status = acme.StatusInvalid
 		nextOrder.Error = acme.NewError(acme.ErrorOrderNotReadyType,
 			"PoP finalizer ended before recording a signed certificate")
-		return db.commitPoPTransitionWithGuard(slot, nil, nil,
+		return db.commitPoPTransitionWithGuardContext(ctx, slot, nil, nil,
 			nextOrder, nil, true, order.ID, guard)
 	}
 	terminal := order.Status == acme.StatusValid ||
@@ -286,14 +304,17 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 		}
 		if order.Status == acme.StatusReady {
 			ready, err := db.poPAuthorizationsReady(ctx, order, nil)
-			if err != nil || !ready {
+			if err != nil {
+				return err
+			}
+			if !ready {
 				return acme.NewErrorISE("ACME PoP ready order has incomplete authorizations")
 			}
 		}
 		return nil
 	}
 	if terminal && len(challenge.PoPVerifier) == 0 {
-		return db.commitPoPTransition(slot, nil, nil, nil, true)
+		return db.commitPoPTransitionWithGuardContext(ctx, slot, nil, nil, nil, nil, true, "", nil)
 	}
 	nextOrder := order.clone()
 	if !terminal {
@@ -319,6 +340,6 @@ func (db *DB) reconcilePoPSlot(ctx context.Context, slot int,
 			order.ProvisionerID, order.PoP) {
 		guard = &poPTimeGuard{deadline: order.ExpiresAt}
 	}
-	return db.commitPoPTransitionWithGuard(slot, nextChallenge,
+	return db.commitPoPTransitionWithGuardContext(ctx, slot, nextChallenge,
 		nextAuthorization, nextOrder, nil, true, "", guard)
 }
