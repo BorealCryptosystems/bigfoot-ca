@@ -16,23 +16,10 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-const insertSLHProofHandleMySQL = `
-INSERT INTO slh_proof_handle_v1 (nkey, nvalue)
-VALUES (?, ?)
-ON DUPLICATE KEY UPDATE nvalue = nvalue`
-
-const selectSLHProofHandleMySQL = `
-SELECT CASE WHEN OCTET_LENGTH(nvalue) <= ? THEN nvalue ELSE NULL END
-FROM slh_proof_handle_v1 WHERE nkey = ?`
-
-const consumeSLHProofHandleMySQL = `
-UPDATE slh_proof_handle_v1 SET nvalue = ?
-WHERE nkey = ? AND nvalue = ?`
-
 func (store *mySQLSLHProofStore) createHandle(ctx context.Context,
 	key [sha256.Size]byte, encoded []byte, expiry time.Time,
 ) (bool, error) {
-	if store == nil || store.connection == nil || ctx == nil ||
+	if store == nil || store.records == nil || store.closed.Load() || ctx == nil ||
 		ctx.Err() != nil || !expiry.After(time.Now()) ||
 		len(encoded) == 0 || len(encoded) > maxSLHProofStoredValueBytes {
 		return false, errors.New("SLH proof MySQL handle request is invalid")
@@ -43,29 +30,14 @@ func (store *mySQLSLHProofStore) createHandle(ctx context.Context,
 	}
 	queryCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	result, err := store.connection.ExecContext(queryCtx,
-		insertSLHProofHandleMySQL, key[:], encoded)
+	changed, err := store.records.InsertIfAbsentContext(queryCtx, slhProofHandleTable, key[:], encoded)
 	if err != nil {
-		if store.handleReadbackMatches(key, encoded) {
-			return slhProofHandleStillValid(expiry)
-		}
-		return false, errors.New("SLH proof MySQL handle store is unavailable")
+		return store.handleReadbackMatches(key, encoded), err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		if store.handleReadbackMatches(key, encoded) {
-			return slhProofHandleStillValid(expiry)
-		}
-		return false, errors.New("SLH proof MySQL handle outcome is uncertain")
-	}
-	switch changed {
-	case 1:
+	if changed {
 		return slhProofHandleStillValid(expiry)
-	case 0:
-		return false, nil
-	default:
-		return false, errors.New("SLH proof MySQL handle outcome is invalid")
 	}
+	return false, nil
 }
 
 func slhProofHandleStillValid(expiry time.Time) (bool, error) {
@@ -78,7 +50,7 @@ func slhProofHandleStillValid(expiry time.Time) (bool, error) {
 func (store *mySQLSLHProofStore) lookupHandle(ctx context.Context,
 	key [sha256.Size]byte, maxBytes int64,
 ) ([]byte, error) {
-	if store == nil || store.connection == nil || ctx == nil ||
+	if store == nil || store.records == nil || store.closed.Load() || ctx == nil ||
 		ctx.Err() != nil || maxBytes <= 0 {
 		return nil, errors.New("SLH proof MySQL handle lookup is invalid")
 	}
@@ -88,10 +60,11 @@ func (store *mySQLSLHProofStore) lookupHandle(ctx context.Context,
 	queryCtx, cancel := context.WithTimeout(ctx,
 		database.DefaultSQLOperationTimeout)
 	defer cancel()
-	var encoded []byte
-	if err := store.connection.QueryRowContext(queryCtx,
-		selectSLHProofHandleMySQL, maxBytes, key[:]).Scan(&encoded); err != nil ||
-		len(encoded) == 0 || int64(len(encoded)) > maxBytes {
+	encoded, err := store.records.GetBoundedContext(queryCtx, slhProofHandleTable, key[:], int(maxBytes))
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) == 0 {
 		return nil, errors.New("SLH proof MySQL handle is unavailable")
 	}
 	return encoded, nil
@@ -100,7 +73,7 @@ func (store *mySQLSLHProofStore) lookupHandle(ctx context.Context,
 func (store *mySQLSLHProofStore) consumeHandle(ctx context.Context,
 	key [sha256.Size]byte, encoded []byte,
 ) (bool, error) {
-	if store == nil || store.connection == nil || ctx == nil ||
+	if store == nil || store.records == nil || store.closed.Load() || ctx == nil ||
 		ctx.Err() != nil || len(encoded) == 0 ||
 		len(encoded) > maxSLHProofStoredValueBytes {
 		return false, errors.New("SLH proof MySQL handle consumption is invalid")
@@ -113,29 +86,11 @@ func (store *mySQLSLHProofStore) consumeHandle(ctx context.Context,
 	queryCtx, cancel := context.WithTimeout(ctx,
 		database.DefaultSQLOperationTimeout)
 	defer cancel()
-	result, err := store.connection.ExecContext(queryCtx,
-		consumeSLHProofHandleMySQL, consumed, key[:], encoded)
+	changed, err := store.records.ReplaceIfEqualContext(queryCtx, slhProofHandleTable, key[:], encoded, consumed)
 	if err != nil {
-		if store.handleReadbackMatches(key, consumed) {
-			return true, nil
-		}
-		return false, errors.New("SLH proof MySQL handle consumption is uncertain")
+		return store.handleReadbackMatches(key, consumed), err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		if store.handleReadbackMatches(key, consumed) {
-			return true, nil
-		}
-		return false, errors.New("SLH proof MySQL handle consumption is uncertain")
-	}
-	switch changed {
-	case 1:
-		return true, nil
-	case 0:
-		return false, nil
-	default:
-		return false, errors.New("SLH proof MySQL handle consumption is invalid")
-	}
+	return changed, nil
 }
 
 func (store *mySQLSLHProofStore) handleReadbackMatches(
@@ -144,13 +99,8 @@ func (store *mySQLSLHProofStore) handleReadbackMatches(
 	ctx, cancel := context.WithTimeout(context.Background(),
 		database.DefaultSQLOperationTimeout)
 	defer cancel()
-	var actual []byte
-	if err := store.connection.QueryRowContext(ctx,
-		selectSLHProofHandleMySQL, maxSLHProofStoredValueBytes,
-		key[:]).Scan(&actual); err != nil {
-		return false
-	}
-	return bytes.Equal(actual, expected)
+	actual, err := store.records.GetBoundedContext(ctx, slhProofHandleTable, key[:], maxSLHProofStoredValueBytes)
+	return err == nil && bytes.Equal(actual, expected)
 }
 
 var _ slhProofSQLHandleStore = (*mySQLSLHProofStore)(nil)

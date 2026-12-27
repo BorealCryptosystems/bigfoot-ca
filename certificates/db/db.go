@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	stderrors "errors"
@@ -122,6 +123,8 @@ type DB struct {
 	nosql.DB
 	isUp                     bool
 	sqlSchemaValidationOnly  bool
+	proofSource              [sha256.Size]byte
+	proofDatabase            string
 	authorityFence           atomic.Pointer[authorityFence]
 	adminFence               atomic.Pointer[authorityFence]
 	adminBlocked             atomic.Bool
@@ -268,6 +271,8 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	opened := &DB{
 		DB:                      db,
 		isUp:                    true,
+		proofSource:             sha256.Sum256([]byte(c.DataSource)),
+		proofDatabase:           c.Database,
 		sqlSchemaValidationOnly: sqlStore,
 	}
 	if prepareTables {

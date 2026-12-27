@@ -10,36 +10,20 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
-	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
-	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/smallstep/nosql/database"
 	"github.com/smallstep/nosql/mysql"
 )
 
-const insertSLHProofReplayMySQL = `
-INSERT INTO slh_proof_replay_v1 (nkey, nvalue)
-VALUES (?, ?)
-ON DUPLICATE KEY UPDATE nvalue = nvalue`
-
-const selectSLHProofReplayMySQL = `
-SELECT CASE WHEN OCTET_LENGTH(nvalue) <= ? THEN nvalue ELSE NULL END
-FROM slh_proof_replay_v1 WHERE nkey = ?`
-
-// mySQLSLHProofStore uses one pool for bounded proof reads and one-shot
-// operations. Certificate writes use database.Update so their proof index and
-// authority certificate commit in the same transaction.
+// mySQLSLHProofStore borrows the authority's nosql handle.
 type mySQLSLHProofStore struct {
-	database   *DB
-	connection *sql.DB
-	closeOnce  sync.Once
-	closeErr   error
+	database *DB
+	records  database.ConditionalRecords
+	closed   atomic.Bool
 }
 
 // EnableMySQLSLHProofCertificateIndex selects the MySQL multi-instance proof
@@ -75,89 +59,18 @@ func (db *DB) EnableMySQLSLHProofCertificateIndex(dataSource,
 	if err := db.EnsureMySQLSLHProofCapacity(false); err != nil {
 		return nil, err
 	}
-	parsed, err := mysqldriver.ParseDSN(dataSource)
-	if err != nil || parsed.ClientFoundRows {
-		return nil, errors.New("SLH proof MySQL connection is invalid")
+	if db.proofSource != sha256.Sum256([]byte(dataSource)) ||
+		db.proofDatabase != databaseName {
+		return nil, errors.New("SLH proof configuration differs from the authority")
 	}
-	if databaseName != "" {
-		parsed.DBName = databaseName
+	records, ok := db.DB.(database.ConditionalRecords)
+	if !ok {
+		return nil, errors.New("SLH proof record operations are unavailable")
 	}
-	if parsed.DBName == "" {
-		return nil, errors.New("SLH proof MySQL database name is absent")
-	}
-	connection, err := sql.Open("mysql", parsed.FormatDSN())
-	if err != nil {
-		return nil, errors.New("SLH proof MySQL connection is unavailable")
-	}
-	// This is an additional pool beside the authority driver's pool. Keep it
-	// bounded even when the latter uses database/sql's unlimited default.
-	maxConnections := driver.MaxOpenConns()
-	if maxConnections <= 0 {
-		maxConnections = 1
-	}
-	connection.SetMaxOpenConns(maxConnections)
-	ctx, cancel := context.WithTimeout(context.Background(),
-		database.DefaultSQLOperationTimeout)
-	defer cancel()
-	if err := connection.PingContext(ctx); err != nil {
-		_ = connection.Close()
-		return nil, errors.New("SLH proof MySQL connection is unavailable")
-	}
-	if parsed.MaxAllowedPacket != 0 &&
-		parsed.MaxAllowedPacket < 2*maxSLHProofStoredValueBytes {
-		_ = connection.Close()
-		return nil, errors.New("SLH proof MySQL client packet ceiling is insufficient")
-	}
-	var globalPacket, sessionPacket int64
-	var globalMode, sessionMode string
-	if err := connection.QueryRowContext(ctx, `
-		SELECT @@GLOBAL.max_allowed_packet, @@SESSION.max_allowed_packet,
-		       @@GLOBAL.sql_mode, @@SESSION.sql_mode`).Scan(
-		&globalPacket, &sessionPacket, &globalMode, &sessionMode); err != nil ||
-		globalPacket < 2*maxSLHProofStoredValueBytes ||
-		sessionPacket < 2*maxSLHProofStoredValueBytes ||
-		!slhProofMySQLStrictMode(globalMode) ||
-		!slhProofMySQLStrictMode(sessionMode) {
-		_ = connection.Close()
-		return nil, errors.New("SLH proof MySQL packet or strict-mode policy is unavailable")
-	}
-	primaryTarget, err := db.SQLMigrationTargetIdentity(ctx)
-	if err != nil {
-		_ = connection.Close()
-		return nil, errors.New("SLH proof MySQL authority target is unavailable")
-	}
-	var schema, serverUUID string
-	if err := connection.QueryRowContext(ctx,
-		`SELECT DATABASE(), @@GLOBAL.server_uuid`).Scan(
-		&schema, &serverUUID); err != nil || schema == "" || serverUUID == "" {
-		_ = connection.Close()
-		return nil, errors.New("SLH proof MySQL query target is unavailable")
-	}
-	secondaryTarget, err := json.Marshal(struct {
-		Schema     string `json:"schema"`
-		ServerUUID string `json:"serverUUID"`
-	}{schema, serverUUID})
-	if err != nil || !bytes.Equal(primaryTarget, secondaryTarget) {
-		_ = connection.Close()
-		return nil, errors.New("SLH proof MySQL pools select different authorities")
-	}
-	store := &mySQLSLHProofStore{
-		database:   db,
-		connection: connection,
-	}
+	store := &mySQLSLHProofStore{database: db, records: records}
 	db.slhProofMySQL = store
 	db.slhProofCertificateIndex.Store(true)
 	return store, nil
-}
-
-func slhProofMySQLStrictMode(value string) bool {
-	for _, mode := range strings.Split(strings.ToUpper(value), ",") {
-		switch strings.TrimSpace(mode) {
-		case "STRICT_ALL_TABLES", "STRICT_TRANS_TABLES":
-			return true
-		}
-	}
-	return false
 }
 
 // ReserveSLHProof performs an insert-once transaction. A duplicate means the
@@ -166,7 +79,7 @@ func slhProofMySQLStrictMode(value string) bool {
 func (store *mySQLSLHProofStore) ReserveSLHProof(authorityID, subject,
 	jti, compact string, expires time.Time,
 ) (bool, error) {
-	if store == nil || store.connection == nil || authorityID == "" ||
+	if store == nil || store.records == nil || store.closed.Load() || authorityID == "" ||
 		subject == "" || jti == "" || compact == "" ||
 		len(authorityID) > maxSLHProofStoredValueBytes ||
 		len(subject) > maxSLHProofStoredValueBytes ||
@@ -195,29 +108,16 @@ func (store *mySQLSLHProofStore) ReserveSLHProof(authorityID, subject,
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	result, err := store.connection.ExecContext(ctx,
-		insertSLHProofReplayMySQL, keyDigest[:], value)
+	changed, err := store.records.InsertIfAbsentContext(ctx, slhProofReplayTable, keyDigest[:], value)
 	if err != nil {
-		if store.replayReadbackMatches(keyDigest, value) {
-			return slhProofReservationStillValid(expires)
-		}
-		return false, errors.New("SLH proof MySQL replay store is unavailable")
+		// Observation never erases a failed write's diagnostic or authorizes a
+		// replay. A matching claim records only that this write became durable.
+		return store.replayReadbackMatches(keyDigest, value), err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		if store.replayReadbackMatches(keyDigest, value) {
-			return slhProofReservationStillValid(expires)
-		}
-		return false, errors.New("SLH proof MySQL replay outcome is uncertain")
-	}
-	switch changed {
-	case 1:
+	if changed {
 		return slhProofReservationStillValid(expires)
-	case 0:
-		return false, nil
-	default:
-		return false, errors.New("SLH proof MySQL replay outcome is invalid")
 	}
+	return false, nil
 }
 
 func slhProofReservationStillValid(expires time.Time) (bool, error) {
@@ -233,20 +133,14 @@ func (store *mySQLSLHProofStore) replayReadbackMatches(
 	ctx, cancel := context.WithTimeout(context.Background(),
 		database.DefaultSQLOperationTimeout)
 	defer cancel()
-	var actual []byte
-	if err := store.connection.QueryRowContext(ctx,
-		selectSLHProofReplayMySQL, len(expected), key[:]).Scan(&actual); err != nil {
-		return false
-	}
-	return bytes.Equal(actual, expected)
+	actual, err := store.records.GetBoundedContext(ctx, slhProofReplayTable, key[:], len(expected))
+	return err == nil && bytes.Equal(actual, expected)
 }
 
+// Close disables this view; its owner remains responsible for the store.
 func (store *mySQLSLHProofStore) Close() error {
-	if store == nil || store.connection == nil {
-		return nil
+	if store != nil {
+		store.closed.Store(true)
 	}
-	store.closeOnce.Do(func() {
-		store.closeErr = store.connection.Close()
-	})
-	return store.closeErr
+	return nil
 }

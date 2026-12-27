@@ -8,62 +8,50 @@ package db
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/binary"
 	"errors"
-	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/smallstep/nosql/database"
 	"github.com/smallstep/nosql/postgresql"
 )
 
-const insertSLHProofReplayPostgreSQL = `
-INSERT INTO slh_proof_replay_v1 (nkey, nvalue)
-VALUES ($1, $2)
-ON CONFLICT (nkey) DO NOTHING
-RETURNING 1`
-
-// postgreSQLSLHProofReplayStore uses a separate SQL connection pool because
-// the nosql PostgreSQL driver does not expose its pool. It connects to the
-// same configured database and must be closed when the authority stops.
+// postgreSQLSLHProofReplayStore borrows the configured nosql handle.
+// Closing this view never closes the authority's store.
 type postgreSQLSLHProofReplayStore struct {
-	database   *DB
-	connection *sql.DB
-	closeOnce  sync.Once
-	closeErr   error
+	database *DB
+	records  database.ConditionalRecords
+	closed   atomic.Bool
 }
 
 // NewPostgreSQLSLHProofReplayStore qualifies a real PostgreSQL driver and
 // creates the proof replay table before serving proofs. The DSN and database
 // override must be the same values passed to db.New. This function never logs them.
-func NewPostgreSQLSLHProofReplayStore(database *DB, driver, dataSource,
+func NewPostgreSQLSLHProofReplayStore(owner *DB, driver, dataSource,
 	databaseName string,
 ) (*postgreSQLSLHProofReplayStore, error) {
-	if database == nil || database.DB == nil || driver != "postgresql" ||
+	if owner == nil || owner.DB == nil || driver != "postgresql" ||
 		dataSource == "" {
 		return nil, errors.New("SLH proof PostgreSQL backend is not qualified")
 	}
-	if _, ok := database.DB.(*postgresql.DB); !ok {
+	if _, ok := owner.DB.(*postgresql.DB); !ok {
 		return nil, errors.New("SLH proof PostgreSQL driver does not match")
 	}
-	config, err := pgx.ParseConfig(dataSource)
-	if err != nil {
-		return nil, errors.New("SLH proof PostgreSQL connection is invalid")
+	if owner.proofSource != sha256.Sum256([]byte(dataSource)) ||
+		owner.proofDatabase != databaseName {
+		return nil, errors.New("SLH proof configuration differs from the authority")
 	}
-	if databaseName != "" {
-		config.Database = databaseName
+	records, ok := owner.DB.(database.ConditionalRecords)
+	if !ok {
+		return nil, errors.New("SLH proof record operations are unavailable")
 	}
-	if config.Database == "" {
-		return nil, errors.New("SLH proof PostgreSQL database is absent")
-	}
-	if err := database.CreateTable(slhProofReplayTable); err != nil {
+	if err := owner.CreateTable(slhProofReplayTable); err != nil {
 		return nil, errors.New("SLH proof PostgreSQL replay table is unavailable")
 	}
 	return &postgreSQLSLHProofReplayStore{
-		database:   database,
-		connection: stdlib.OpenDB(*config),
+		database: owner,
+		records:  records,
 	}, nil
 }
 
@@ -73,7 +61,7 @@ func NewPostgreSQLSLHProofReplayStore(database *DB, driver, dataSource,
 func (store *postgreSQLSLHProofReplayStore) ReserveSLHProof(
 	authorityID, subject, jti, compact string, expires time.Time,
 ) (bool, error) {
-	if store == nil || store.connection == nil || authorityID == "" ||
+	if store == nil || store.records == nil || store.closed.Load() || authorityID == "" ||
 		subject == "" || jti == "" || compact == "" ||
 		!expires.After(time.Now()) {
 		return false, errors.New("SLH proof replay reservation is invalid")
@@ -93,25 +81,20 @@ func (store *postgreSQLSLHProofReplayStore) ReserveSLHProof(
 	// application never reports a timeout as a successful reservation.
 	ctx, cancel := context.WithDeadline(context.Background(), expires)
 	defer cancel()
-	var inserted int
-	err := store.connection.QueryRowContext(ctx,
-		insertSLHProofReplayPostgreSQL, keyDigest[:], value).Scan(&inserted)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+	inserted, err := store.records.InsertIfAbsentContext(ctx, slhProofReplayTable, keyDigest[:], value)
+	if err != nil {
+		return false, err
 	}
-	if err != nil || inserted != 1 {
-		return false, errors.New("SLH proof PostgreSQL replay store is unavailable")
+	if inserted && !time.Now().Before(expires) {
+		return false, errors.New("SLH proof expired before replay reservation completed")
 	}
-	return true, nil
+	return inserted, nil
 }
 
-// Close releases the dedicated SQL pool. It is safe to call more than once.
+// Close disables this borrowed view without closing the authority store.
 func (store *postgreSQLSLHProofReplayStore) Close() error {
-	if store == nil || store.connection == nil {
-		return nil
+	if store != nil {
+		store.closed.Store(true)
 	}
-	store.closeOnce.Do(func() {
-		store.closeErr = store.connection.Close()
-	})
-	return store.closeErr
+	return nil
 }

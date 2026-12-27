@@ -7,6 +7,7 @@ package mysql
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"fmt"
 
@@ -15,15 +16,24 @@ import (
 
 // GetBounded reads one value without transferring an oversized BLOB to Go.
 func (db *DB) GetBounded(bucket, key []byte, maxValueBytes int) ([]byte, error) {
+	return db.GetBoundedContext(context.Background(), bucket, key, maxValueBytes)
+}
+
+// GetBoundedContext reads a value with caller cancellation and the configured
+// operation deadline, without opening a new connection pool.
+func (db *DB) GetBoundedContext(ctx context.Context, bucket, key []byte, maxValueBytes int) ([]byte, error) {
 	if err := database.ValidateBoundedGet(key, maxValueBytes); err != nil {
 		return nil, err
 	}
-	ctx, cancel := db.operationContext()
+	ctx, cancel, err := db.recordContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer cancel()
 	query := fmt.Sprintf("SELECT SUBSTRING(nvalue, 1, ?) FROM %s WHERE nkey = ?",
 		quoteIdentifier(string(bucket)))
 	var value []byte
-	err := db.db.QueryRowContext(ctx, query, maxValueBytes+1, key).Scan(&value)
+	err = db.db.QueryRowContext(ctx, query, maxValueBytes+1, key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("%w: bounded key is absent", database.ErrNotFound)
 	}
