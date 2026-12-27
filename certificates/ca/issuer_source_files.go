@@ -90,25 +90,128 @@ func issuerDigest(raw string) (registry.Digest, error) {
 	return digest, nil
 }
 
-func (s *LocalIssuerService) openSources(ctx context.Context, doc IssuerServiceFile, plan registry.RevisionSpec) (map[registry.Digest]issuers.Source, func(), error) {
-	var secrets [][]byte
-	clearSecrets := func() {
-		for _, secret := range secrets {
-			clear(secret)
-		}
+// issuerSourceReader shares provider selection between initialization and
+// reopening. The owner closes managers; clearSecrets releases read buffers.
+type issuerSourceReader struct {
+	owner    *LocalIssuerService
+	managers map[string]IssuerTokenManager
+	opened   map[string]*pkcs11.PKCS11
+	software *softkms.SoftKMS
+	secrets  [][]byte
+}
+
+func newIssuerSourceReader(owner *LocalIssuerService, definitions []IssuerTokenManager) (*issuerSourceReader, error) {
+	r := &issuerSourceReader{
+		owner:    owner,
+		managers: map[string]IssuerTokenManager{},
+		opened:   map[string]*pkcs11.PKCS11{},
 	}
-	password := func(path string) ([]byte, error) {
-		// Match the existing command password-file convention, with a bound.
-		data, err := readIssuerFile(path, 4096)
-		if err != nil {
-			return nil, err
-		}
-		secrets = append(secrets, data)
-		data = bytes.TrimRightFunc(data, unicode.IsSpace)
-		if len(data) == 0 {
+	for _, m := range definitions {
+		if m.Name == "" || r.managers[m.Name].Name != "" {
 			return nil, ErrIssuerServiceFile
 		}
-		return data, nil
+		if _, err := IssuerTokenInstance(m.URI); err != nil {
+			return nil, err
+		}
+		r.managers[m.Name] = m
+	}
+	return r, nil
+}
+
+func (r *issuerSourceReader) clearSecrets() {
+	for _, secret := range r.secrets {
+		clear(secret)
+	}
+}
+
+func (r *issuerSourceReader) password(path string) ([]byte, error) {
+	data, err := readIssuerFile(path, 4096)
+	if err != nil {
+		return nil, err
+	}
+	r.secrets = append(r.secrets, data)
+	data = bytes.TrimRightFunc(data, unicode.IsSpace)
+	if len(data) == 0 {
+		return nil, ErrIssuerServiceFile
+	}
+	return data, nil
+}
+
+func (r *issuerSourceReader) source(ctx context.Context, entry IssuerSourceFile, profile decision.Algorithm, index int) (issuers.Source, error) {
+	if err := ctx.Err(); err != nil {
+		return issuers.Source{}, err
+	}
+	modes := 0
+	if entry.Local != nil {
+		modes++
+	}
+	if entry.Software != nil {
+		modes++
+	}
+	if entry.Token != nil {
+		modes++
+	}
+	if modes != 1 {
+		return issuers.Source{}, ErrIssuerServiceFile
+	}
+	var source issuers.Source
+	if key := entry.Local; key != nil {
+		pass, err := r.password(key.PasswordFile)
+		if err != nil {
+			return source, err
+		}
+		source = issuers.Local(profile, key.Reference, pass)
+	} else if key := entry.Software; key != nil {
+		pass, err := r.password(key.PasswordFile)
+		if err != nil {
+			return source, err
+		}
+		if r.software == nil {
+			r.software, err = softkms.New(ctx, apiv1.Options{Type: apiv1.SoftKMS})
+			if err != nil {
+				return source, ErrIssuerServiceFile
+			}
+			r.owner.managers = append(r.owner.managers, r.software)
+		}
+		source = issuers.Software(profile, r.software, key.Reference, pass)
+	} else {
+		key := entry.Token
+		m, exists := r.managers[key.Manager]
+		if !exists {
+			return source, ErrIssuerServiceFile
+		}
+		instance, err := IssuerTokenInstance(m.URI)
+		if err != nil {
+			return source, err
+		}
+		manager := r.opened[m.Name]
+		if manager == nil {
+			var pin []byte
+			if m.PINFile != "" {
+				pin, err = r.password(m.PINFile)
+				if err != nil {
+					return source, err
+				}
+			}
+			manager, err = pkcs11.New(ctx, apiv1.Options{Type: apiv1.PKCS11, URI: m.URI, Pin: string(pin)})
+			if err != nil {
+				return source, fmt.Errorf("issuer source %d: PKCS#11 manager unavailable", index+1)
+			}
+			r.owner.managers = append(r.owner.managers, manager)
+			r.opened[m.Name] = manager
+		}
+		source = issuers.Token(profile, manager, instance, key.Primary, key.Second)
+	}
+	if source.Reference() == (registry.Digest{}) {
+		return issuers.Source{}, issuers.ErrSource
+	}
+	return source, nil
+}
+
+func (s *LocalIssuerService) openSources(ctx context.Context, doc IssuerServiceFile, plan registry.RevisionSpec) (map[registry.Digest]issuers.Source, func(), error) {
+	reader, err := newIssuerSourceReader(s, doc.TokenManagers)
+	if err != nil {
+		return nil, func() {}, err
 	}
 	profiles := map[registry.Digest]decision.Algorithm{}
 	for _, v := range plan.Issuers {
@@ -117,98 +220,26 @@ func (s *LocalIssuerService) openSources(ctx context.Context, doc IssuerServiceF
 		}
 	}
 	if len(profiles) != len(doc.Sources) {
-		return nil, clearSecrets, ErrIssuerServiceFile
+		return nil, reader.clearSecrets, ErrIssuerServiceFile
 	}
-	managers := map[string]IssuerTokenManager{}
-	for _, m := range doc.TokenManagers {
-		if m.Name == "" || managers[m.Name].Name != "" {
-			return nil, clearSecrets, ErrIssuerServiceFile
-		}
-		if _, err := IssuerTokenInstance(m.URI); err != nil {
-			return nil, clearSecrets, err
-		}
-		managers[m.Name] = m
-	}
-	opened := map[string]*pkcs11.PKCS11{}
-	var software *softkms.SoftKMS
 	sources := map[registry.Digest]issuers.Source{}
 	for index, entry := range doc.Sources {
-		if err := ctx.Err(); err != nil {
-			return nil, clearSecrets, err
-		}
 		ref, err := issuerDigest(entry.KeyRef)
 		profile, exists := profiles[ref]
 		if err != nil || !exists || sources[ref].Reference() != (registry.Digest{}) {
-			return nil, clearSecrets, ErrIssuerServiceFile
+			return nil, reader.clearSecrets, ErrIssuerServiceFile
 		}
-		modes := 0
-		if entry.Local != nil {
-			modes++
-		}
-		if entry.Software != nil {
-			modes++
-		}
-		if entry.Token != nil {
-			modes++
-		}
-		if modes != 1 {
-			return nil, clearSecrets, ErrIssuerServiceFile
-		}
-		var source issuers.Source
-		if key := entry.Local; key != nil {
-			pass, err := password(key.PasswordFile)
-			if err != nil {
-				return nil, clearSecrets, err
-			}
-			source = issuers.Local(profile, key.Reference, pass)
-		} else if key := entry.Software; key != nil {
-			pass, err := password(key.PasswordFile)
-			if err != nil {
-				return nil, clearSecrets, err
-			}
-			if software == nil {
-				software, err = softkms.New(ctx, apiv1.Options{Type: apiv1.SoftKMS})
-				if err != nil {
-					return nil, clearSecrets, ErrIssuerServiceFile
-				}
-				s.managers = append(s.managers, software)
-			}
-			source = issuers.Software(profile, software, key.Reference, pass)
-		} else {
-			key := entry.Token
-			m, exists := managers[key.Manager]
-			if !exists {
-				return nil, clearSecrets, ErrIssuerServiceFile
-			}
-			instance, err := IssuerTokenInstance(m.URI)
-			if err != nil {
-				return nil, clearSecrets, err
-			}
-			manager := opened[m.Name]
-			if manager == nil {
-				var pin []byte
-				if m.PINFile != "" {
-					pin, err = password(m.PINFile)
-					if err != nil {
-						return nil, clearSecrets, err
-					}
-				}
-				manager, err = pkcs11.New(ctx, apiv1.Options{Type: apiv1.PKCS11, URI: m.URI, Pin: string(pin)})
-				if err != nil {
-					return nil, clearSecrets, fmt.Errorf("issuer source %d: PKCS#11 manager unavailable", index+1)
-				}
-				s.managers = append(s.managers, manager)
-				opened[m.Name] = manager
-			}
-			source = issuers.Token(profile, manager, instance, key.Primary, key.Second)
+		source, err := reader.source(ctx, entry, profile, index)
+		if err != nil {
+			return nil, reader.clearSecrets, err
 		}
 		if source.Reference() != ref {
-			return nil, clearSecrets, issuers.ErrSource
+			return nil, reader.clearSecrets, issuers.ErrSource
 		}
 		sources[ref] = source
 	}
-	if len(opened) != len(managers) {
-		return nil, clearSecrets, ErrIssuerServiceFile
+	if len(reader.opened) != len(reader.managers) {
+		return nil, reader.clearSecrets, ErrIssuerServiceFile
 	}
-	return sources, clearSecrets, nil
+	return sources, reader.clearSecrets, nil
 }

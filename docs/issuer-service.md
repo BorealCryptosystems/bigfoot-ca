@@ -90,6 +90,97 @@ reference and requires an approved change, not an automatic remapping.
 Software availability of an algorithm does not imply that a PKCS#11 provider
 supports it.
 
+## Initialize a registry with an existing key
+
+`bigfoot ca issuer init` creates a new local registry for one explicitly
+selected key. It generates neither the private key nor a CA certificate.
+Prepare the key with the existing key tools or provider workflow, and export
+its public SPKI as a single `PUBLIC KEY` PEM block. For composite keys, use
+the indivisible encrypted local object or the explicit SoftKMS/provider
+workflow described in [Composite signing CAs](composite-signing-ca.md).
+A local composite object cannot be reused as a SoftKMS object by changing its
+reference: these two modes deliberately use different protection domains.
+
+For example, retain this local manifest with operator-controlled absolute paths:
+
+```json
+{
+  "engine": "bbolt",
+  "subject": {
+    "CommonName": "Example issuing CA",
+    "Organization": ["Example"]
+  },
+  "publicKeyFile": "/etc/bigfoot-ca/issuer-public.pem",
+  "source": {
+    "local": {
+      "reference": "/etc/bigfoot-ca/issuer-key.pem",
+      "passwordFile": "/etc/bigfoot-ca/issuer-password"
+    }
+  },
+  "otherRoles": []
+}
+```
+
+`engine` is explicitly `bbolt`, `badgerv1` or `badgerv2`; these are registry
+formats, independent of the authority database configuration. `subject` uses
+the standard Go `pkix.Name` fields (`CommonName`, `SerialNumber`, `Country`,
+`Organization`, `OrganizationalUnit`, `Locality`, `Province`, `StreetAddress`
+and `PostalCode`). Custom `Names` and `ExtraNames` are refused. The signing
+profile is derived from the exact public SPKI, then checked against the key.
+
+The source uses the same `local`, `softkms` or `pkcs11` definitions as the
+runtime file. Initialization accepts one token manager, used by both components
+of a composite key. `source.keyRef` may be omitted at initialization; if
+provided, it must match. The result supplies its canonical value for later
+runtime configuration. `otherRoles` is required and contains DER SPKIs encoded
+as base64 JSON strings for all other managed roles. `[]` explicitly declares
+no other roles. Shared material, including a reused composite component, is
+refused. The inventory remains operator-supplied and cannot discover unknown
+third-party keys.
+
+```sh
+bigfoot ca issuer init /etc/bigfoot-ca/initialization.json \
+  --offline --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/pinned-registry.json --json
+```
+
+The output configuration file must be new and outside the registry directory;
+an existing file is never overwritten. Its parent must already exist and be
+under operator control. The command reserves this file before initializing,
+writes the canonical public registry configuration and synchronizes it before
+printing the result. On Unix it also synchronizes the directory reservation;
+Windows uses the file flush. These steps do not replace a verified backup or
+guarantee storage hardware behavior.
+
+The JSON result contains `authority`, `generation`, `keyRef`, `sha256` (CSR
+DER hash) and `csr` (PEM). Text output contains the same public references and
+CSR. Generation equals the initialization attempt UUID. Retain the configuration
+independently: later commands compare it against the site instead of adopting
+the site's contents as trusted input. Send the CSR to the offline parent;
+after receiving its chain, use the trust and import commands below. Policy,
+CRL preparation and activation remain separate authorized operations.
+
+Malformed manifests, unknown/duplicate fields, invalid role inventories,
+ambiguous provider selections and existing sites fail. The manifest is bounded
+by `config.MaxConfigurationFileSize`, the public key by
+`composite.MaxTransportPEMObjectBytes`, and roles by `registry.MaxPlanBindings`.
+No source is substituted. The initialization intent precedes signing, and
+the exact CSR is retained in the completed registry. A second invocation cannot
+generate a replacement request at that site. An error retains durable site
+evidence; it does not authorize deleting the site and retrying an uncertain
+signing call. An unused empty output reservation is removed; a partially
+written configuration is retained for inspection. A later standard-output error
+does not erase the completed registry or its independent configuration: use
+`initial-csr` to read the saved request.
+
+`--timeout` defaults to 300 seconds and is checked between stages. A synchronous
+provider call must return before its resources can safely be closed. A timeout
+does not establish that the provider had no effect. SDK users call
+`ca.InitializeIssuerRegistry(ctx, directory, manifestPath)` and retain its
+public `Configuration`, `Generation` and exact CSR DER. The function closes its
+store and managers; an uncertain signer retirement reports an error and retains
+provider resources instead of closing them beneath that handle.
+
 ## Local anchor approval and chain import
 
 Stop every writer before using `bigfoot ca issuer`. These commands use an
