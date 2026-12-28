@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"crypto/tls"
 	"net"
 	"net/http"
 	"testing"
@@ -20,6 +21,16 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	mirrorFault ...func(http.Handler) http.Handler,
 ) {
 	runConfiguredMTCServiceCaseWithStopHook(t, prepare, beforeStart, inspect, nil, mirrorFault...)
+}
+
+func runConfiguredMTCServiceCaseWithStopHook(t *testing.T,
+	prepare func(*testing.T, *config.Config),
+	beforeStart func(*config.Config),
+	inspect func(*testing.T, *CA, error, *config.Config, mtcOptions, []net.Listener),
+	afterStop func(*testing.T, *config.Config, tls.Certificate, []byte),
+	mirrorFault ...func(http.Handler) http.Handler,
+) {
+	runConfiguredMTCServiceCaseWithMirrorHook(t, prepare, beforeStart, inspect, afterStop, nil, mirrorFault...)
 }
 
 func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {

@@ -100,11 +100,21 @@ type mtcLabValidated struct {
 	public       *mtcPublicValidated
 }
 
+// MaxMTCServiceConfigurationBytes is the input bound for a private service's
+// configuration, including offline preparation of a replacement mirror.
+const MaxMTCServiceConfigurationBytes = 1 << 20
+
 func loadMTCLabConfig(path string) (mtcLabConfig, error) {
-	const maxConfigBytes = 1 << 20
-	data, err := readMTCFile(path, maxConfigBytes)
+	data, err := readMTCFile(path, MaxMTCServiceConfigurationBytes)
 	if err != nil {
 		return mtcLabConfig{}, err
+	}
+	return parseMTCLabConfig(data)
+}
+
+func parseMTCLabConfig(data []byte) (mtcLabConfig, error) {
+	if len(data) == 0 || len(data) > MaxMTCServiceConfigurationBytes {
+		return mtcLabConfig{}, errors.New("MTC service configuration exceeds its size bound")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
