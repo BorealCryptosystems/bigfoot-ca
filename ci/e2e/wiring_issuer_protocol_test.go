@@ -9,7 +9,7 @@ import (
 )
 
 func (r *functionReview) reviewIssuerProtocolInterfaces(t *testing.T) {
-	r.add(t, "certificates/db/conversion", unwired, "the required stopped-registry conversion and its independent inventory approval still lack a local operator command",
+	r.add(t, "certificates/db/conversion", localOnly, "ca issuer conversion seal/inspect/apply uses a separately pinned frozen inventory and approved plan under exclusive local custody; no online conversion or PKI replay",
 		"Inspect InspectOrders SourceSeal Convert")
 	r.add(t, "certificates/db/conversion", sdkOnly, "bounded cold-archive readers and public references for embedding tools; caller owns local custody and authorization, never an online signing or trust grant",
 		"Issuer.Reference OpenLegacySecurity LegacySecurity.Counts LegacySecurity.UsedToken LegacySecurity.UsedRA LegacySecurity.ReservedProof OpenLegacyOrders LegacyOrders.Account LegacyOrders.Order")
@@ -36,8 +36,8 @@ func (r *functionReview) reviewIssuerProtocolInterfaces(t *testing.T) {
 func TestIssuerProtocolInventory(t *testing.T) {
 	r := reviewedFunctions(t)
 	for key, want := range map[string]functionClass{
-		"certificates/db/conversion.Convert":                           unwired,
-		"certificates/db/conversion.Inspect":                           unwired,
+		"certificates/db/conversion.Convert":                           localOnly,
+		"certificates/db/conversion.Inspect":                           localOnly,
 		"certificates/db/conversion.LegacySecurity.UsedToken":          sdkOnly,
 		"crypto/jose.VerifyHolderX5C":                                  sdkOnly,
 		"cli/flags.ParseIssuerGeneration":                              internalOnly,

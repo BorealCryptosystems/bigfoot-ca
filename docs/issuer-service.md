@@ -1,5 +1,9 @@
 # Starting a prepared issuer registry
 
+For a stopped pre-registry 0.4.0 authority, follow the
+[offline conversion workflow](issuer-conversion.md) before preparing service
+activation. Conversion is local and does not activate an issuer.
+
 Use `bigfoot-ca --issuer-runtime` to serve an existing, approved issuer
 revision. Preparation and approval must already be complete. This command
 does not create a registry, select its current revision automatically,

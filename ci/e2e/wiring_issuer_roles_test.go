@@ -31,7 +31,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"BeginRestore OpenRecovery RestoreState ResumeRestore FinishRestore")
 	r.add(t, ca, localOnly, "operator-controlled files and stopped writers; ca issuer commands and server startup",
 		`
-		InitializeIssuerRegistry CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
+		InitializeIssuerRegistry InspectIssuerConversion ConvertIssuerRegistry CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
 		ActivateInitialIssuerRevision PrepareNextIssuerRevision PublishNextIssuerCRL LoadIssuerService
 		ReopenIssuerService RefreshIssuerCRLs LocalIssuerService.Service LocalIssuerService.Close`)
 	r.add(t, ca, sdkOnly, "embedding process constructs and owns the service; no remote pointer or provider injection",

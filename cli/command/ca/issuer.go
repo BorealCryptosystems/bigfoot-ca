@@ -28,6 +28,7 @@ func issuerCommand() cli.Command {
 			issuerInitCommand(),
 			issuerBackupCommand(),
 			issuerRefreshCommand(),
+			issuerConversionCommand(),
 			issuerEnrollCommand(),
 			issuerLocalCommand("csr", "read an existing issuer CSR by enrollment ID without invoking a signer", "<enrollment-id>", issuerCSRAction),
 			issuerBootstrapCommand("prepare-first"),
