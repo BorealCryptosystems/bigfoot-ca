@@ -51,6 +51,22 @@ UUID. The durable authority role records it; changing it at restart is
 rejected. Choosing another UUID does not migrate or repair an existing store.
 The configuration check performs this validation without opening a store.
 
+For an embedded application sharing a local guard with X.509 registries,
+call `CA.MTCParticipant()` after `ca.New` and before `CA.Run`, then include
+the returned participant in `registry.NewGuardWithMTC`. The observer borrows
+the authority's existing nosql owner and rechecks the journal identity and
+the role captured during startup. It cannot be reconstructed from a remote
+request or a public identifier alone. No additional store is opened.
+
+The guard pins the complete domain set. Its public key reservations prevent
+MTC signing material, including a component of a composite key, from being
+registered as an X.509 CA, subject, listener or enrollment key. Reservations
+remain after restart; a failed installation can retain conservative public
+reservations and grants no permission. Omitting a previously registered
+participant is refused. This SDK registration does not attach an append
+adapter or start services, and must not be treated as authorization to append.
+The caller must stop services before closing their owned stores.
+
 For an embedded MTC CA, use [explicit local initialization](../../docs/local-authority-store.md)
 with `--initialize-local-store` once on new, reserved stores. Remove the flag
 for all subsequent starts. Configure `db` and `mtc.viewStore` with the same

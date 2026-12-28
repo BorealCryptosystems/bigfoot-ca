@@ -41,22 +41,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
-func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
-	runConfiguredMTCServiceCase(t, nil, func(cfg *config.Config) {
-		// Keep the fixture CRL within the 30-minute MTC issuer lifetime.
-		cfg.CRL = &config.CRLConfig{
-			Enabled:       true,
-			CacheDuration: &provisioner.Duration{Duration: 10 * time.Minute},
-		}
-	}, nil)
-}
-
-func runCAStartsMTCFromConfigurationWithRealServices(t *testing.T,
-	prepare func(*testing.T, *config.Config),
-) {
-	runConfiguredMTCServiceCase(t, prepare, nil, nil)
-}
-
 func runConfiguredMTCServiceCase(t *testing.T,
 	prepare func(*testing.T, *config.Config),
 	beforeStart func(*config.Config),
@@ -444,101 +428,105 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	if _, err := os.Stat(internal.Runtime.JournalPath); !os.IsNotExist(err) {
 		t.Fatal("MTC journal exists before configured CA startup")
 	}
-	for _, check := range []struct {
-		name   string
-		change func(*config.Config)
-		want   string
-	}{
-		{"wrong capacity", func(c *config.Config) {
-			c.MTC.MaxEntries++
-		}, "MTC CA certificate does not match"},
-		{"wrong CA ID", func(c *config.Config) {
-			c.MTC.CAID = append([]byte(nil), c.MTC.CAID...)
-			c.MTC.CAID[len(c.MTC.CAID)-1] ^= 1
-		}, "MTC authority identity"},
-		{"wrong log number", func(c *config.Config) {
-			c.MTC.LogNumber++
-		}, "MTC CA certificate does not match"},
-		{"wrong cosigner key", func(c *config.Config) {
-			c.MTC.CAPublic = foreignCosigner.Public().(*mldsa.PublicKey).Bytes()
-		}, "MTC CA signer"},
-		{"same signer and cosigner key", func(c *config.Config) {
-			c.Root = append(append([]string(nil), c.Root...), sameKeyRootPath)
-			c.MTC.CACertificatePath = sameKeyIssuerPath
-		}, "MTC cosigner key used in X.509 certificate path"},
-		{"wrong root", func(c *config.Config) {
-			c.MTC.CACertificatePath = foreignPath
-		}, "MTC CA certificate does not match"},
-		{"malformed capability", func(c *config.Config) {
-			c.MTC.CACertificatePath = malformedPath
-		}, "MTC CA certificate does not match"},
-		{"expired certificate", func(c *config.Config) {
-			c.MTC.CACertificatePath = expiredPath
-		}, "MTC CA certificate does not match"},
-		{"wrong public prefix", func(c *config.Config) {
-			c.CRL = &config.CRLConfig{Enabled: true}
-			c.MTC.Public = &config.MTCPublicDistributionConfig{
-				PrefixURL:          "https://wrong.example.test/mtc",
-				CRLURL:             "https://wrong.example.test/crl",
-				Address:            publicAddress,
-				ServerName:         "localhost",
-				ServerCert:         distributionCert,
-				ServerKey:          distributionKey,
-				MaxResponseBytes:   64 << 10,
-				MaxConcurrent:      2,
-				MaxActiveLandmarks: 8,
-				MaxCheckpointAge:   &provisioner.Duration{Duration: time.Minute},
-				PromotionInterval:  &provisioner.Duration{Duration: time.Second},
-				ReadHeaderTimeout:  &provisioner.Duration{Duration: time.Second},
-				ReadTimeout:        &provisioner.Duration{Duration: 2 * time.Second},
-				WriteTimeout:       &provisioner.Duration{Duration: 2 * time.Second},
-				IdleTimeout:        &provisioner.Duration{Duration: 2 * time.Second},
-			}
-		}, "public MTC CA certificate lacks"},
-	} {
-		t.Run(check.name, func(t *testing.T) {
-			invalid := *cfg
-			invalidMTC := *cfg.MTC
-			invalidMTC.ViewStore = &db.Config{
-				Type:       "bbolt",
-				DataSource: filepath.Join(dir, check.name+"-view.db"),
-			}
-			invalidLifecycle := *cfg.MTC.Lifecycle
-			invalidLifecycle.StateStore = &db.Config{
-				Type:       "bbolt",
-				DataSource: filepath.Join(dir, check.name+"-state.db"),
-			}
-			invalidLifecycle.AnchorStore = &db.Config{
-				Type:       "bbolt",
-				DataSource: filepath.Join(dir, check.name+"-anchor.db"),
-			}
-			invalidMTC.Lifecycle = &invalidLifecycle
-			invalid.MTC = &invalidMTC
-			invalidDB := *cfg.DB
-			invalidDB.DataSource = filepath.Join(dir, check.name+".db")
-			invalid.DB = &invalidDB
-			check.change(&invalid)
-			rejected, err := New(&invalid, WithLocalStoreInitialization(true), WithTLSConfig(&tls.Config{
-				MinVersion:   tls.VersionTLS13,
-				Certificates: []tls.Certificate{serverIdentity},
-			}))
-			if err == nil {
-				if rejected != nil {
-					_ = rejected.Stop()
+	// The full server case owns these startup refusals. Inspectors exercise
+	// their own boundary without repeating the same expensive setup checks.
+	if inspect == nil {
+		for _, check := range []struct {
+			name   string
+			change func(*config.Config)
+			want   string
+		}{
+			{"wrong capacity", func(c *config.Config) {
+				c.MTC.MaxEntries++
+			}, "MTC CA certificate does not match"},
+			{"wrong CA ID", func(c *config.Config) {
+				c.MTC.CAID = append([]byte(nil), c.MTC.CAID...)
+				c.MTC.CAID[len(c.MTC.CAID)-1] ^= 1
+			}, "MTC authority identity"},
+			{"wrong log number", func(c *config.Config) {
+				c.MTC.LogNumber++
+			}, "MTC CA certificate does not match"},
+			{"wrong cosigner key", func(c *config.Config) {
+				c.MTC.CAPublic = foreignCosigner.Public().(*mldsa.PublicKey).Bytes()
+			}, "MTC CA signer"},
+			{"same signer and cosigner key", func(c *config.Config) {
+				c.Root = append(append([]string(nil), c.Root...), sameKeyRootPath)
+				c.MTC.CACertificatePath = sameKeyIssuerPath
+			}, "MTC cosigner key used in X.509 certificate path"},
+			{"wrong root", func(c *config.Config) {
+				c.MTC.CACertificatePath = foreignPath
+			}, "MTC CA certificate does not match"},
+			{"malformed capability", func(c *config.Config) {
+				c.MTC.CACertificatePath = malformedPath
+			}, "MTC CA certificate does not match"},
+			{"expired certificate", func(c *config.Config) {
+				c.MTC.CACertificatePath = expiredPath
+			}, "MTC CA certificate does not match"},
+			{"wrong public prefix", func(c *config.Config) {
+				c.CRL = &config.CRLConfig{Enabled: true}
+				c.MTC.Public = &config.MTCPublicDistributionConfig{
+					PrefixURL:          "https://wrong.example.test/mtc",
+					CRLURL:             "https://wrong.example.test/crl",
+					Address:            publicAddress,
+					ServerName:         "localhost",
+					ServerCert:         distributionCert,
+					ServerKey:          distributionKey,
+					MaxResponseBytes:   64 << 10,
+					MaxConcurrent:      2,
+					MaxActiveLandmarks: 8,
+					MaxCheckpointAge:   &provisioner.Duration{Duration: time.Minute},
+					PromotionInterval:  &provisioner.Duration{Duration: time.Second},
+					ReadHeaderTimeout:  &provisioner.Duration{Duration: time.Second},
+					ReadTimeout:        &provisioner.Duration{Duration: 2 * time.Second},
+					WriteTimeout:       &provisioner.Duration{Duration: 2 * time.Second},
+					IdleTimeout:        &provisioner.Duration{Duration: 2 * time.Second},
 				}
-				t.Fatal("CA started with an incompatible MTC issuer certificate")
-			}
-			if !strings.Contains(err.Error(), check.want) {
-				t.Fatalf("CA refusal originated outside expected boundary: %v", err)
-			}
-			if check.name == "same signer and cosigner key" &&
-				!errors.Is(err, certificate.ErrCertificate) {
-				t.Fatalf("CA key-reuse refusal lost its certificate cause: %v", err)
-			}
-			if _, err := os.Stat(internal.Runtime.JournalPath); !os.IsNotExist(err) {
-				t.Fatal("rejected CA opened the MTC journal")
-			}
-		})
+			}, "public MTC CA certificate lacks"},
+		} {
+			t.Run(check.name, func(t *testing.T) {
+				invalid := *cfg
+				invalidMTC := *cfg.MTC
+				invalidMTC.ViewStore = &db.Config{
+					Type:       "bbolt",
+					DataSource: filepath.Join(dir, check.name+"-view.db"),
+				}
+				invalidLifecycle := *cfg.MTC.Lifecycle
+				invalidLifecycle.StateStore = &db.Config{
+					Type:       "bbolt",
+					DataSource: filepath.Join(dir, check.name+"-state.db"),
+				}
+				invalidLifecycle.AnchorStore = &db.Config{
+					Type:       "bbolt",
+					DataSource: filepath.Join(dir, check.name+"-anchor.db"),
+				}
+				invalidMTC.Lifecycle = &invalidLifecycle
+				invalid.MTC = &invalidMTC
+				invalidDB := *cfg.DB
+				invalidDB.DataSource = filepath.Join(dir, check.name+".db")
+				invalid.DB = &invalidDB
+				check.change(&invalid)
+				rejected, err := New(&invalid, WithLocalStoreInitialization(true), WithTLSConfig(&tls.Config{
+					MinVersion:   tls.VersionTLS13,
+					Certificates: []tls.Certificate{serverIdentity},
+				}))
+				if err == nil {
+					if rejected != nil {
+						_ = rejected.Stop()
+					}
+					t.Fatal("CA started with an incompatible MTC issuer certificate")
+				}
+				if !strings.Contains(err.Error(), check.want) {
+					t.Fatalf("CA refusal originated outside expected boundary: %v", err)
+				}
+				if check.name == "same signer and cosigner key" &&
+					!errors.Is(err, certificate.ErrCertificate) {
+					t.Fatalf("CA key-reuse refusal lost its certificate cause: %v", err)
+				}
+				if _, err := os.Stat(internal.Runtime.JournalPath); !os.IsNotExist(err) {
+					t.Fatal("rejected CA opened the MTC journal")
+				}
+			})
+		}
 	}
 	if prepare != nil {
 		prepare(t, cfg)

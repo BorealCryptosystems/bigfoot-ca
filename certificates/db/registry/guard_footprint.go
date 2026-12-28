@@ -85,7 +85,7 @@ func (g *Guard) normalize(s *Store, b Binding) (Binding, error) {
 	if g == nil || s == nil || s.effects.Load() != g || !present(b.Provider) {
 		return Binding{}, ErrInvalid
 	}
-	if len(b.Participants) != len(g.stores) {
+	if len(b.Participants) != len(g.domains) {
 		return Binding{}, ErrConflict
 	}
 	b.Participants = slices.Clone(b.Participants)

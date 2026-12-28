@@ -61,6 +61,7 @@ func withMTC(configuration mtcOptions) Option {
 
 type mtcServices struct {
 	runtime            *mtcruntime.Runtime
+	participant        *mtcRegistryParticipant
 	viewStore          *authoritydb.DB
 	completion         *acme.MTCCompletionService
 	gate               *mtcIssuerGate
@@ -156,6 +157,10 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 			viewError = viewStore.Shutdown()
 		}
 		return nil, errors.Join(source, runtimeError, viewError)
+	}
+	participant, err := ca.newMTCRegistryParticipant(opened, options)
+	if err != nil {
+		return closeOnError(err)
 	}
 	var health func() error
 	var confirmed func() (checkpoint.State, bool, error)
@@ -264,7 +269,8 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	}
 	ca.mtc = &mtcServices{
 		runtime: opened, viewStore: viewStore,
-		completion: completion, options: options,
+		participant: participant,
+		completion:  completion, options: options,
 		gate: &mtcIssuerGate{
 			issuer: adapter, validator: validator, health: health,
 			issuerDER:      bytes.Clone(options.CACertificateDER),
