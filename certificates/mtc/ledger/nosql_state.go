@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/google/uuid"
 	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
@@ -67,6 +68,12 @@ func AddInitialNoSQLJournalState(tx *database.Tx, origin string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	domain, err := newJournalDomain(origin)
+	if err != nil {
+		return nil, err
+	}
+	tx.Cmp(noSQLJournalTable, domainKey, nil)
+	tx.Set(noSQLJournalTable, domainKey, domain)
 	tx.Cmp(noSQLJournalTable, noSQLStateKey, nil)
 	tx.Set(noSQLJournalTable, noSQLStateKey, initial)
 	published := make([]byte, stateBytes)
@@ -99,6 +106,7 @@ type NoSQLJournal struct {
 	publicationMu   sync.RWMutex
 	db              boundedJournalDB
 	origin          string
+	domain          uuid.UUID
 	maxEntries      uint64
 	maxEntryBytes   int
 	maxPayloadBytes int
@@ -166,6 +174,14 @@ func openNoSQLJournal(store database.DB, origin string,
 		return nil, err
 	}
 	if _, err := journal.latestLandmark(); err != nil {
+		return nil, err
+	}
+	domain, err := bounded.GetBounded(noSQLJournalTable, domainKey, domainRecordBytes)
+	if err != nil {
+		return nil, err
+	}
+	journal.domain, err = parseJournalDomain(domain, origin)
+	if err != nil {
 		return nil, err
 	}
 	return journal, nil

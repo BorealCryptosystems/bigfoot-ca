@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/google/uuid"
 	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
@@ -54,6 +55,7 @@ type Journal struct {
 	publicationMu         sync.RWMutex
 	db                    database.AtomicStore
 	origin                string
+	domain                uuid.UUID
 	maxEntries            uint64
 	workerBound           atomic.Bool
 	landmarkBound         atomic.Bool
@@ -182,6 +184,21 @@ func Open(path, origin string, maxEntries uint64) (*Journal, error) {
 			return ErrConflict
 		}
 		if old == nil {
+			previousDomain, err := journalBoundedRecord(tx, meta, domainKey, domainRecordBytes)
+			if err != nil || previousDomain != nil {
+				return errors.Join(ErrCorrupt, err)
+			}
+			domain, err := newJournalDomain(origin)
+			if err != nil {
+				return err
+			}
+			if err = tx.Set(meta, domainKey, domain); err != nil {
+				return err
+			}
+			j.domain, err = parseJournalDomain(domain, origin)
+			if err != nil {
+				return err
+			}
 			if err = tx.Set(meta, originKey, []byte(origin)); err != nil {
 				return err
 			}
@@ -198,6 +215,14 @@ func Open(path, origin string, maxEntries uint64) (*Journal, error) {
 			var empty [8 + 32]byte
 			copy(empty[8:], root[:])
 			return tx.Set(meta, publishedKey, empty[:])
+		}
+		domain, err := journalBoundedRecord(tx, meta, domainKey, domainRecordBytes)
+		if err != nil {
+			return err
+		}
+		j.domain, err = parseJournalDomain(domain, origin)
+		if err != nil {
+			return err
 		}
 		_, err = readState(tx)
 		if err != nil {
