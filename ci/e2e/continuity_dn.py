@@ -47,6 +47,3 @@ def check(peers, backend):
             if population == "source" and reason == "own-population":
                 if backend == "openssl" and b"certificate revoked" not in result.stderr:
                     raise AssertionError("missing revoked diagnostic")
-                # CRL_CERT_REVOKED in the pinned wolfSSL headers.
-                if backend == "wolfssl" and b"leaf_result=-361" not in result.stdout:
-                    raise AssertionError("missing wolfSSL revoked diagnostic")

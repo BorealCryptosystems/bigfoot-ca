@@ -91,6 +91,7 @@ class OpenSSLPeers:
         self.binary = Path(os.environ["BIGFOOT_CONTINUITY_OPENSSL"])
         self.environment = dict(os.environ, OPENSSL_CONF=os.environ["BIGFOOT_CONTINUITY_OPENSSL_CONF"])
         self.records = []
+        self.classical_only = False
 
     def expected_chain(self, pair, role):
         raw = (self.fixture / pair["chain"]).read_bytes()
@@ -126,27 +127,33 @@ class OpenSSLPeers:
             raise AssertionError("CRL rejection did not identify revocation")
 
     def connect(self, port, pair, trust):
-        return self.run("s_client", "-connect", "127.0.0.1:" + str(port),
+        args = ["s_client", "-connect", "127.0.0.1:" + str(port),
                                   "-servername", "localhost", "-verify_hostname", "localhost",
                                   "-verify_return_error", "-CAfile", trust,
                                   "-no-CApath", "-no-CAstore", "-cert", pair["client"],
                                   "-key", pair["client_key"], "-cert_chain", pair["chain"],
                                   "-tls1_3", "-groups", "SecP384r1MLKEM1024",
-                                  "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-msg", "-ign_eof",
-                                  data=b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+                                  "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-msg", "-ign_eof"]
+        if self.classical_only:
+            args += ["-sigalgs", "ecdsa_secp256r1_sha256"]
+        return self.run(*args, data=b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
 
-    def mtls(self, server_pair, client_pair, server_trust, client_trust, expected, crl=None):
-        with socket.socket() as reserve:
-            reserve.bind(("127.0.0.1", 0))
-            port = reserve.getsockname()[1]
+    def server_command(self, port, pair, trust, crl):
         args = [str(self.binary), "s_server", "-accept", "127.0.0.1:" + str(port),
-                "-cert", server_pair["server"], "-key", server_pair["server_key"],
-                "-cert_chain", server_pair["chain"], "-CAfile", server_trust,
+                "-cert", pair["server"], "-key", pair["server_key"],
+                "-cert_chain", pair["chain"], "-CAfile", trust,
                 "-no-CApath", "-no-CAstore", "-Verify", "8", "-verify_return_error",
                 "-tls1_3", "-groups", "SecP384r1MLKEM1024",
                 "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-no_ticket", "-www"]
         if crl:
             args += ["-CRL", crl, "-crl_check", "-extended_crl"]
+        return args
+
+    def mtls(self, server_pair, client_pair, server_trust, client_trust, expected, crl=None):
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        args = self.server_command(port, server_pair, server_trust, crl)
         with (self.fixture / "server.stdout").open("wb") as out, (self.fixture / "server.stderr").open("wb") as err:
             process = subprocess.Popen(list(map(str, args)), stdout=out, stderr=err,
                                        cwd=self.fixture, env=self.environment)
@@ -168,6 +175,7 @@ class OpenSSLPeers:
                 record = {"kind": "mtls", "server": server_pair["name"], "client": client_pair["name"],
                           "server_trust": server_trust.name, "client_trust": client_trust.name,
                           "crl": crl, "expected": expected, "accepted": accepted,
+                          "classical_only": self.classical_only,
                           "rc": result.returncode, "diagnostic": result.stderr.decode(errors="replace")[-1800:]}
                 if accepted:
                     summary = handshake_summary(text)
@@ -242,6 +250,9 @@ def main():
     if backend == "wolfssl":
         from continuity_wolf import WolfPeers
         peers = WolfPeers(fixture, proof)
+    elif backend == "wolfssl-server":
+        from continuity_wolf_server import WolfServerPeers
+        peers = WolfServerPeers(fixture, proof)
     elif backend == "openssl":
         peers = OpenSSLPeers(fixture, proof)
     else:
@@ -253,7 +264,7 @@ def main():
             check(peers, backend)
         else:
             peers.campaign(manifest)
-        outcome = "PASS_SCOPED" if backend == "wolfssl" else "PASS"
+        outcome = "PASS" if backend == "openssl" else "PASS_SCOPED"
     finally:
         # Exact public artifacts are retained; private peer keys and raw server
         # output stay in the fixture that the Go integration test removes.
@@ -276,6 +287,8 @@ def main():
         if backend == "wolfssl":
             result["wolf_native_sha256"] = digest(peers.native.read_bytes())
             result["wolf_observed_sha256"] = digest(peers.observed.read_bytes())
+        if backend == "wolfssl-server":
+            result["wolf_server_sha256"] = digest(peers.server.read_bytes())
         if backend == "wolfssl" and manifest.get("kind") == "dn":
             result["wolf_verify_sha256"] = digest(Path(os.environ["BIGFOOT_CONTINUITY_WOLF_VERIFY"]).read_bytes())
         result["pairs"] = [{k: v for k, v in pair.items() if not k.endswith("_key")} for pair in manifest.get("pairs", [])]

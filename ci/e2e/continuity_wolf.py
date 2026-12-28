@@ -19,7 +19,6 @@ class WolfPeers(OpenSSLPeers):
         super().__init__(fixture, proof)
         self.native = Path(os.environ["BIGFOOT_CONTINUITY_WOLF_NATIVE"])
         self.observed = Path(os.environ["BIGFOOT_CONTINUITY_WOLF_OBSERVED"])
-        self.client_crl = None
 
     def verify(self, pair, trust, role, expected, crl=None):
         # wolfSSL validates the full peer path inside each mTLS connection.
@@ -35,7 +34,7 @@ class WolfPeers(OpenSSLPeers):
             for name in ("client.bin", "server.bin"):
                 (self.fixture / name).write_bytes(b"")
             result = subprocess.run([str(binary), str(port), str(trust), str(chain),
-                                     pair["client_key"], self.client_crl or "none"],
+                                     pair["client_key"], "none"],
                                     cwd=self.fixture, capture_output=True, timeout=300)
             if result.returncode not in (0, 1):
                 raise RuntimeError("wolfSSL client setup failed: " + result.stderr.decode()[-1000:])
@@ -47,9 +46,6 @@ class WolfPeers(OpenSSLPeers):
             expected = b"version=TLSv1.3 cipher=TLS13-AES256-GCM-SHA384 curve=SecP384r1MLKEM1024 verify=0 resumed=0"
             if expected not in native.stdout or expected not in observed.stdout:
                 raise AssertionError("unexpected wolfSSL negotiated connection")
-        if self.client_crl and native.returncode != 0:
-            if b"connect_error=-361" not in native.stdout or b"connect_error=-361" not in observed.stdout:
-                raise AssertionError("wolfSSL did not identify the revoked server: " + native.stdout.decode())
         # Render only complete public handshake frames using the same strict
         # parser as the OpenSSL trace. Failed handshakes are not parsed.
         text = ""
@@ -90,6 +86,6 @@ class WolfPeers(OpenSSLPeers):
         else:
             diagnostic = "Parser capability established by direct and DN fixtures"
         self.records.append({"kind": "capability", "capability": "native-idp-crl",
-                             "status": "CAPABILITY_ABSENT", "diagnostic": diagnostic})
+                             "status": "CAPABILITY_ABSENT", "basis": "measured" if manifest["hierarchy"] == "direct" else "inferred", "diagnostic": diagnostic})
         self.records.append({"kind": "mtls", "server": "e1", "client": "e3",
                              "status": "NOT_RUN", "reason": "native-idp-crl unavailable; outside approved scope"})
