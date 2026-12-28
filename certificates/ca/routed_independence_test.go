@@ -7,6 +7,7 @@ package ca
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
 // Hold a request at the real signer's entry, after durable engagement and while
@@ -59,7 +61,7 @@ func exerciseIndependentOperations(t *testing.T, engine registry.Engine) {
 	storeConfig, err := registry.Resume(home, site, csr, first.source.CheckPossession)
 	require.NoError(t, err)
 	f := issuerListenerFixture{home: home, config: storeConfig}
-	f.openTransition(t, cfg, nil)
+	guard := f.openTransition(t, cfg, nil)
 	first.register(t, f.store)
 	rights := decision.Rights{Issue: decision.Allow, Revoke: decision.Allow}
 	f.transitionRights(t, []transitionIssuer{first}, first.spec.CRLScope, rights)
@@ -96,7 +98,8 @@ func exerciseIndependentOperations(t *testing.T, engine registry.Engine) {
 	serveBudgetListener(t, instance, instance.acmeSrv, acme)
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
 	client := newTransitionClient(t, cfg, roots, signer)
-	issue := func(label string, selected transitionIssuer) observedLeaf {
+	issue := func(t *testing.T, selected transitionIssuer) observedLeaf {
+		t.Helper()
 		key := continuityExternalKey(t, selected.spec.Profile.Name)
 		leaf := client.issueContinuityExternal(t, key, selected.spec.Path.Generation, http.StatusCreated)
 		require.Equal(t, selected.cert.Raw, leaf.issuer.Raw)
@@ -104,12 +107,12 @@ func exerciseIndependentOperations(t *testing.T, engine registry.Engine) {
 		leaf.receipt(t, f.store, selected)
 		return leaf
 	}
-	victim := issue("independent-victim", first)
+	victim := issue(t, first)
 	armed.Store(true)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		issue("held-slh", third.transitionIssuer)
+		t.Run("held-slh", func(t *testing.T) { issue(t, third.transitionIssuer) })
 	}()
 	defer func() { unblock(); <-finished }()
 	select {
@@ -119,23 +122,52 @@ func exerciseIndependentOperations(t *testing.T, engine registry.Engine) {
 	case <-t.Context().Done():
 		t.Fatal("signer entry was not reached")
 	}
-	// A foreign generation remains refused while an unrelated signer is busy.
-	client.issue(t, "foreign-generation.example", false, uuid.New(), http.StatusForbidden)
-	issue("independent-ecdsa", first)
-	ecdsaDone := time.Since(start)
-	client.revoke(t, victim)
-	revokeDone := time.Since(start)
-	select {
-	case <-finished:
-		t.Fatal("held signer unexpectedly completed")
-	default:
-	}
-	// Revocation is durable while publication remains explicitly separate.
-	_, err = f.store.Revocation(victim.id)
+	heldIDs, _, err := f.store.Entries(registry.ByPublication(third.spec.CRLScope), 0, 2)
 	require.NoError(t, err)
+	require.Len(t, heldIDs, 1)
+	engaged, err := guard.Observe(f.store, heldIDs[0])
+	require.NoError(t, err)
+	require.Equal(t, registry.EffectUncertain, engaged.State)
+	require.NotEqual(t, registry.Digest{}, engaged.Commitment)
+	require.Zero(t, engaged.Fingerprint)
+	// An unknown generation remains refused while an unrelated signer is busy.
+	client.issue(t, "foreign-generation.example", false, uuid.New(), http.StatusForbidden)
+	independent := issue(t, first)
+	ecdsaDone := time.Since(start)
+	response := client.post(t, "revoke", victim.id.String(), map[string]any{}, map[string]any{
+		"issuanceId": victim.id.String(), "serial": victim.cert.SerialNumber.String(), "passive": true, "reasonCode": 1,
+	}, http.StatusOK)
+	var revocation struct {
+		Status    string `json:"status"`
+		Published *bool  `json:"published"`
+	}
+	require.NoError(t, json.Unmarshal(response, &revocation))
+	require.Equal(t, "ok", revocation.Status)
+	require.NotNil(t, revocation.Published)
+	require.False(t, *revocation.Published)
+	revokeDone := time.Since(start)
+	// Revocation is durable while publication remains explicitly separate.
+	decision, err := f.store.Revocation(victim.id)
+	require.NoError(t, err)
+	require.Equal(t, 1, decision.Request.Reason)
+	victimKey, err := identity.ParseSPKI(victim.cert.RawSubjectPublicKeyInfo)
+	require.NoError(t, err)
+	require.ErrorIs(t, f.store.CheckNonCAKey(victimKey), registry.ErrConflict)
+	ecdsaResult, err := guard.Observe(f.store, independent.id)
+	require.NoError(t, err)
+	require.Equal(t, registry.EffectIssued, ecdsaResult.State)
+	stillHeld, err := guard.Observe(f.store, heldIDs[0])
+	require.NoError(t, err)
+	require.Equal(t, engaged, stillHeld)
 	releasedAt := time.Since(start)
 	unblock()
 	<-finished
+	slhResult, err := guard.Observe(f.store, heldIDs[0])
+	require.NoError(t, err)
+	require.Equal(t, registry.EffectIssued, slhResult.State)
+	require.Equal(t, engaged.Commitment, slhResult.Commitment)
+	require.NotZero(t, slhResult.Fingerprint)
+	require.False(t, slhResult.ResultObservedAt.Before(ecdsaResult.ResultObservedAt))
 	require.Less(t, enteredAt.Load(), ecdsaDone.Nanoseconds())
 	require.Less(t, revokeDone.Nanoseconds(), releasedAt.Nanoseconds())
 	t.Logf("overlap engine=%s signer_entry_ns=%d ecdsa_done_ns=%d revoke_done_ns=%d release_ns=%d slh_done_ns=%d", engine, enteredAt.Load(), ecdsaDone.Nanoseconds(), revokeDone.Nanoseconds(), releasedAt.Nanoseconds(), time.Since(start).Nanoseconds())
@@ -144,12 +176,12 @@ func exerciseIndependentOperations(t *testing.T, engine registry.Engine) {
 	for round := 0; round < 3; round++ {
 		for _, parallel := range []bool{false, true} {
 			label := fmt.Sprintf("measure-%d-%t", round, parallel)
-			target := issue(label+"-victim", first)
+			target := issue(t, first)
 			durations := make([]time.Duration, 3)
-			jobs := []func(){
-				func() { issue(label+"-ecdsa", first) },
-				func() { issue(label+"-slh", third.transitionIssuer) },
-				func() { client.revoke(t, target) },
+			jobs := []func(*testing.T){
+				func(t *testing.T) { issue(t, first) },
+				func(t *testing.T) { issue(t, third.transitionIssuer) },
+				func(t *testing.T) { client.revoke(t, target) },
 			}
 			var workers sync.WaitGroup
 			begin := time.Now()
@@ -158,7 +190,7 @@ func exerciseIndependentOperations(t *testing.T, engine registry.Engine) {
 				run := func() {
 					defer workers.Done()
 					at := time.Now()
-					job()
+					t.Run(fmt.Sprintf("%s-operation-%d", label, i), job)
 					durations[i] = time.Since(at)
 				}
 				if parallel {
