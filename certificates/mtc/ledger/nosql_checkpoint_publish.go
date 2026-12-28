@@ -16,7 +16,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
-func (j *NoSQLJournal) publishExact(prepared Prepared) error {
+func (j *NoSQLJournal) publishExact(prepared Prepared, receipt []byte) error {
 	if j == nil || j.db == nil || !validPrepared(prepared) ||
 		prepared.Candidate.Origin != j.origin {
 		return ErrConflict
@@ -46,6 +46,7 @@ func (j *NoSQLJournal) publishExact(prepared Prepared) error {
 	tx.Cmp(noSQLJournalTable, intervalKey, nil)
 	tx.Set(noSQLJournalTable, noSQLPublishedKey,
 		encodeNoSQLPublished(prepared.Candidate.State))
+	tx.Set(noSQLJournalTable, publishedCheckpointKey, receipt)
 	tx.Del(noSQLJournalTable, noSQLPendingKey)
 	tx.Set(noSQLJournalTable, intervalKey, previous[:])
 	return j.db.Update(tx)
@@ -65,6 +66,10 @@ func (j *NoSQLJournal) publishedExactly(prepared Prepared) (bool, error) {
 	start, end, err := j.PublicationInterval(prepared.Candidate.Size - 1)
 	if err != nil || start != prepared.Candidate.PreviousSize ||
 		end != prepared.Candidate.Size {
+		return false, errors.Join(err, ErrCorrupt)
+	}
+	state, _, found, err := j.PublishedCheckpoint()
+	if err != nil || !found || state != published {
 		return false, errors.Join(err, ErrCorrupt)
 	}
 	return true, nil
@@ -89,7 +94,11 @@ func (j *NoSQLJournal) Publish(prepared Prepared,
 			prepared.Candidate.Size, prepared.Candidate.Root) != nil {
 		return ErrConflict
 	}
-	mutationErr := j.publishExact(prepared)
+	receipt, err := encodePublishedCheckpoint(prepared, caSignature, mirrorSignature, caPublic, mirrorPublic)
+	if err != nil {
+		return err
+	}
+	mutationErr := j.publishExact(prepared, receipt)
 	if mutationErr == nil {
 		return nil
 	}
@@ -160,7 +169,11 @@ func (j *NoSQLJournal) PublishFenced(effects effect.Claimer,
 			return claim, errors.Join(resultErr, err)
 		}
 	}
-	mutationErr := j.publishExact(prepared)
+	receipt, err := encodePublishedCheckpoint(prepared, caSignature, mirrorSignature, caPublic, mirrorPublic)
+	if err != nil {
+		return claim, err
+	}
+	mutationErr := j.publishExact(prepared, receipt)
 	committed, readErr = j.publishedExactly(prepared)
 	if readErr != nil || !committed {
 		return claim, errors.Join(mutationErr, readErr,

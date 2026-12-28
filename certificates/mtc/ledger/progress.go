@@ -355,6 +355,10 @@ func (j *Journal) publish(fenced bool, prepared Prepared, reservation guard.Rese
 		caSignature.Name == mirrorSignature.Name {
 		return ErrConflict
 	}
+	receipt, err := encodePublishedCheckpoint(prepared, caSignature, mirrorSignature, caPublic, mirrorPublic)
+	if err != nil {
+		return err
+	}
 	return j.write(func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, fenced); err != nil {
 			return err
@@ -398,6 +402,9 @@ func (j *Journal) publish(fenced bool, prepared Prepared, reservation guard.Rese
 		binary.BigEndian.PutUint64(data[:8], prepared.Candidate.Size)
 		copy(data[8:], prepared.Candidate.Root[:])
 		if err := tx.Set(meta, publishedKey, data[:]); err != nil {
+			return err
+		}
+		if err := tx.Set(meta, publishedCheckpointKey, receipt); err != nil {
 			return err
 		}
 		return tx.Del(meta, pendingKey)

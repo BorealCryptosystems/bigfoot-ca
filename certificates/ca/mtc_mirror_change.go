@@ -117,6 +117,11 @@ func ChangeMTCMirror(ctx context.Context, previous, next *config.Config, note []
 	if err := verifyMTCMirrorChangeNote(next.MTC, head, note); err != nil {
 		return result, err
 	}
+	if head.Size != 0 {
+		if err := ledger.AddNoSQLPublishedNoteReplacement(ctx, tx, store, head, note); err != nil {
+			return result, err
+		}
+	}
 	if err := checkMTCMirrorLifecycle(previous, next, before); err != nil {
 		return result, err
 	}

@@ -312,6 +312,11 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	}
 	badMirror := mirrorClient
 	badMirror.RPC = newRPC(guardCert)
+	if _, _, _, err := badMirror.LatestSignature(context.Background()); err == nil {
+		t.Fatal("mirror RPC accepted an unauthorized reader")
+	}
+	// Failure to read the live mirror must not hide an already authenticated,
+	// durably published local note. This read performs no remote operation.
 	if err := SignedCheckpointFixture(context.Background(), PrivateDistribution{
 		Journal: journal, View: view, Mirror: badMirror,
 		CAID: caID, MirrorID: []byte{0x81, 0xfd, 0x59, 2},
@@ -321,8 +326,8 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 			MaxResponseBytes: 64 << 10, MaxConcurrent: 2,
 			MaxActiveLandmarks: 8,
 		},
-	}); err == nil {
-		t.Fatal("CA-owned distribution accepted an unauthorized mirror response")
+	}); err != nil {
+		t.Fatal("CA-owned distribution lost its durable published note", err)
 	}
 	rpc, err := NewClient(readServer.URL, &tls.Config{
 		RootCAs: pool, Certificates: []tls.Certificate{guardCert},

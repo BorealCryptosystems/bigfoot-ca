@@ -358,9 +358,20 @@ func exerciseIdlePublication(t *testing.T, ca *CA, internal mtcOptions, prefix s
 			break
 		}
 		if status, after := get("checkpoint"); status == 200 && !bytes.Equal(before, after) {
-			signed, _, err := cosign.ParseCheckpointNote(after, head.Origin, caName, trust.CAPublic)
-			if err != nil || signed.Size < 2 {
-				t.Fatal("late response installed")
+			// A delayed signature made before the successor was observed is
+			// still valid for its immutable published prefix. An append alone
+			// must not invalidate it or fabricate a newer signed tree.
+			signed, signature, err := cosign.ParseCheckpointNote(after, head.Origin, caName, trust.CAPublic)
+			if err != nil || signed.Size < head.Size || signature.Timestamp == 0 {
+				t.Fatal("delayed response regressed or lost authentication")
+			}
+			publishedNow, err := runtime.Journal.Published()
+			if err != nil || signed.Size > publishedNow.Size {
+				t.Fatal("delayed response exposed an unpublished tree")
+			}
+			root, err := runtime.Journal.RootAt(signed.Size)
+			if err != nil || root != signed.Root {
+				t.Fatal("delayed response changed the published prefix")
 			}
 		}
 		if time.Now().After(deadline) {

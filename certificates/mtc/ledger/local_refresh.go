@@ -8,30 +8,32 @@ import (
 	"sync"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
 type localHead interface {
-	State() (checkpoint.State, error)
 	Published() (checkpoint.State, error)
+	RootAt(uint64) (merkle.Hash, error)
 }
 
-// No network or signing under this lock. A published head cannot advance
-// beyond State, so excluding appends closes the check-to-swap race.
+// No network or signing under this lock. A later append or publication cannot
+// invalidate an already published immutable prefix. Its actual signed times,
+// checked by the caller, determine freshness independently of this barrier.
 func installLocal(ctx context.Context, mu *sync.RWMutex, j localHead, expected checkpoint.State, swap func()) error {
 	if ctx == nil || swap == nil || expected.Size == 0 {
 		return ErrConflict
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	current, err := j.State()
-	if err != nil {
-		return err
-	}
 	published, err := j.Published()
 	if err != nil {
 		return err
 	}
-	if current != expected || published != expected {
+	root, err := j.RootAt(expected.Size)
+	if err != nil {
+		return err
+	}
+	if expected.Origin != published.Origin || expected.Size > published.Size || root != expected.Root {
 		return ErrConflict
 	}
 	if err := ctx.Err(); err != nil {
@@ -41,7 +43,7 @@ func installLocal(ctx context.Context, mu *sync.RWMutex, j localHead, expected c
 	return nil
 }
 
-// InstallLocalRefresh calls swap only while the unfenced head is unchanged.
+// InstallLocalRefresh calls swap only for a verified, published prefix.
 // swap must only store an immutable snapshot and must not call back into j.
 func (j *NoSQLJournal) InstallLocalRefresh(ctx context.Context, expected checkpoint.State, swap func()) error {
 	if j == nil || j.fenced {

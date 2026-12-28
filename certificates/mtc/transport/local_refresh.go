@@ -106,9 +106,9 @@ func (p *PublicDistribution) promoteLocal(ctx context.Context, state checkpoint.
 	if p.lastAttempt.Unix() == now.Unix() {
 		return errors.New("MTC checkpoint refresh already attempted this second")
 	}
-	current, err := p.Source.Journal.State()
+	current, err := p.Source.Journal.Published()
 	if err != nil || current != state {
-		return errors.New("MTC journal advanced before refresh")
+		return errors.New("MTC publication advanced before refresh")
 	}
 	view, ok := p.Source.View.(localRefresher)
 	installer, canInstall := p.Source.Journal.(localInstaller)

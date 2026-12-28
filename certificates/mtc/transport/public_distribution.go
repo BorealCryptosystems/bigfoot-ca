@@ -68,15 +68,18 @@ func NewPublicDistribution(source PrivateDistribution,
 // entry before exposing a larger generation. A failed promotion retains only
 // the previous still-fresh generation.
 func (public *PublicDistribution) Promote(ctx context.Context) error {
-	if public == nil || ctx == nil || ctx.Err() != nil {
+	if public == nil || ctx == nil {
 		return errors.New("public MTC promotion is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	public.promoteMu.Lock()
 	defer public.promoteMu.Unlock()
 	if public.Source.Journal.FencedCheckpointsReady() {
 		return errors.New("public MTC promotion requires an effect claim")
 	}
-	state, note, err := public.Source.signedCheckpoint(ctx)
+	state, note, err := public.Source.publishedCheckpoint()
 	if err != nil {
 		return err
 	}
@@ -101,9 +104,16 @@ func (public *PublicDistribution) Promote(ctx context.Context) error {
 	if public.LDPEnabled {
 		return public.promoteLocal(ctx, state, note, previous)
 	}
+	times, err := public.Source.localTimes(note, state, time.Now())
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	public.snapshot.Store(&publicSnapshot{
 		state: state, note: append([]byte(nil), note...),
-		promotedAt: time.Now(),
+		promotedAt: times.oldest(), local: &times,
 	})
 	return nil
 }

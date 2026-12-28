@@ -21,8 +21,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
 
-// PrivateDistribution serves the CA's published journal after checking the
-// independently authenticated mirror. It is mounted only on a private mTLS
+// PrivateDistribution serves the CA's published journal after authenticating
+// both checkpoint signatures. It is mounted only on a private mTLS
 // listener; the ordinary ACME listener does not expose these resources.
 type PrivateDistribution struct {
 	Journal DistributionLog
@@ -41,7 +41,8 @@ type PrivateDistribution struct {
 }
 
 // Handler requires a verified client chain and an explicitly allowed leaf.
-// The mirror RPC is checked on every request, including tile and entry reads.
+// Local reads use the durably published note, independently of mirror uptime.
+// Shared-store reads additionally require the exact confirmed checkpoint.
 func (config PrivateDistribution) Handler() (http.Handler, error) {
 	limits := config.Limits
 	if nilDistributionStore(config.Journal) ||
@@ -167,6 +168,15 @@ func (config PrivateDistribution) Handler() (http.Handler, error) {
 func (config PrivateDistribution) signedCheckpoint(ctx context.Context) (
 	checkpoint.State, []byte, error,
 ) {
+	if ctx == nil {
+		return checkpoint.State{}, nil, ErrRemote
+	}
+	if err := ctx.Err(); err != nil {
+		return checkpoint.State{}, nil, err
+	}
+	if !nilDistributionStore(config.Journal) && !config.Journal.FencedCheckpointsReady() {
+		return config.publishedCheckpoint()
+	}
 	published, err := config.Journal.Published()
 	if err != nil || published.Size == 0 {
 		return checkpoint.State{}, nil, ErrRemote
