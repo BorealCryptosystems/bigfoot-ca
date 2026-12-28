@@ -4,6 +4,11 @@ For a stopped pre-registry 0.4.0 authority, follow the
 [offline conversion workflow](issuer-conversion.md) before preparing service
 activation. Conversion is local and does not activate an issuer.
 
+Before preparing a revision that reuses an issuer distinguished name with a
+different key, follow the [local continuity dossier workflow](issuer-continuity.md).
+Its evidence must bind that exact proposed revision; preparation grants no
+signing or activation rights.
+
 Use `bigfoot-ca --issuer-runtime` to serve an existing, approved issuer
 revision. Preparation and approval must already be complete. This command
 does not create a registry, select its current revision automatically,

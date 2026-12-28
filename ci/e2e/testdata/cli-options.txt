@@ -14,6 +14,9 @@ ca.issuerBootstrapAction/prepare-next active-config ca-config issuer-runtime jso
 ca.issuerBootstrapAction/publish-first-crl ca-config candidate json offline scope timeout
 ca.issuerBootstrapAction/publish-next-crl active-config ca-config candidate issuer-runtime json offline scope timeout
 ca.issuerCSRAction/csr json offline registry-config registry-dir
+ca.issuerContinuityCheckAction/check json max-input-bytes offline registry-config registry-dir timeout
+ca.issuerContinuityInspectAction/inspect json max-input-bytes offline registry-config registry-dir timeout
+ca.issuerContinuityPrepareAction/prepare fingerprint json max-input-bytes offline registry-config registry-dir timeout
 ca.issuerConversionApplyAction/apply max-input-bytes offline registry-dir report timeout
 ca.issuerConversionInspectAction/inspect max-input-bytes offline timeout
 ca.issuerConversionSealAction/seal engine max-bytes max-files offline timeout

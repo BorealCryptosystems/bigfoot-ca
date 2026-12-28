@@ -18,8 +18,10 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	r.add(t, issuers, internalOnly, "authenticated authority adapters own exact assignments and guards before catalog signing or activation; no independent catalog endpoint",
 		"Catalog.IssueNative Catalog.IssueRA Catalog.IssueACME Catalog.IssueACMEKEM Catalog.IssueACMEAttested Catalog.SignCRL Catalog.Activate Catalog.ValidateActivation Catalog.CheckCurrent Catalog.CheckPublisher")
 	r.add(t, registry, unwired, "local CA-incident mutation awaits the approved operator authentication contract; remote administration must not acquire this power", "Store.DeclareCACompromise")
-	r.add(t, registry, unwired, "operator continuity preparation and abandonment need a bounded local workflow with verified evidence; ordinary prepare-next cannot silently substitute it",
-		"Store.PrepareContinuity Guard.AbandonContinuity")
+	r.add(t, registry, localOnly, "ca issuer continuity inspect/prepare/check validates an approved public dossier in a stopped registry; no signing, activation or remote grant",
+		"Store.PrepareContinuity")
+	r.add(t, registry, unwired, "abandoning an isolated continuity producer requires a separately approved operator workflow; ordinary preparation cannot silently substitute it",
+		"Guard.AbandonContinuity")
 	r.add(t, registry, unwired, "offline uncertain-effect and publication reconciliation need an explicit operator workflow consistent with the later no-replay decision; do not expose raw proof digests as authorization",
 		"Guard.Reconcile Guard.SuspendPublication Guard.ReconcilePublication")
 	r.add(t, registry, localOnly, "local initialization, conversion or service startup owns site identity and handles; Resume completes only the owning initialization transaction, not a new PKI attempt",
@@ -53,7 +55,8 @@ func TestIssuerStorageInventory(t *testing.T) {
 		"certificates/authority/issuers.Catalog.IssueACME":   internalOnly,
 		"certificates/authority/issuers.PrepareCSR":          localOnly,
 		"certificates/db/registry.Guard.Reconcile":           unwired,
-		"certificates/db/registry.Store.PrepareContinuity":   unwired,
+		"certificates/db/registry.Store.PrepareContinuity":   localOnly,
+		"certificates/db/registry.Guard.AbandonContinuity":   unwired,
 		"certificates/db/registry.Store.DeclareCACompromise": unwired,
 		"certificates/db/registry.Store.RecordParent":        localOnly,
 		"certificates/db/registry.Store.InventoryReport":     sdkOnly,
