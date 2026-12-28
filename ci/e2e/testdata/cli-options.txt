@@ -7,6 +7,7 @@ ca.healthAction/health ca-url client-cert client-key client-key-password-file co
 ca.initAction/init acme acme-address acme-public-url address admin-subject,admin-name authority context credentials-file deployment-type dns helm issuer issuer-fingerprint issuer-provisioner key key-password-file kms kms-intermediate kms-intermediate-traditional kms-root kms-root-traditional kms-ssh-host kms-ssh-user kms-uri mtc-ca-certificate mtc-ca-id mtc-ca-public mtc-log-number mtc-max-entries mtc-not-after mtc-not-before mtc-prefix-url name no-context no-db password-file pki profile provisioner provisioner-password-file ra remote-management root root-x509-profile ssh with-ca-url x509-profile
 ca.inline/intermediates ca-root ca-url client-cert client-key client-key-password-file context f,force pem root
 ca.inventoryAction/inventory as-of json max-observation-bytes max-read-bytes max-read-rows observations registry-config registry-dir retire-key timeout
+ca.issuerBackupAction/backup json max-bytes max-files max-open max-rows max-scopes offline registry-config registry-dir timeout
 ca.issuerBootstrapAction/activate-first ca-config candidate json offline timeout
 ca.issuerBootstrapAction/prepare-first ca-config json offline timeout
 ca.issuerBootstrapAction/prepare-next active-config ca-config issuer-runtime json offline timeout

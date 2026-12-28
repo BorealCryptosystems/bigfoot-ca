@@ -26,6 +26,7 @@ func issuerCommand() cli.Command {
 		Usage: "manage public issuer material in a stopped local registry",
 		Subcommands: cli.Commands{
 			issuerInitCommand(),
+			issuerBackupCommand(),
 			issuerEnrollCommand(),
 			issuerLocalCommand("csr", "read an existing issuer CSR by enrollment ID without invoking a signer", "<enrollment-id>", issuerCSRAction),
 			issuerBootstrapCommand("prepare-first"),
@@ -71,19 +72,27 @@ Errors after a durable write or during output do not imply that nothing changed.
 	}
 }
 
-func issuerOpen(ctx *cli.Context, arguments int) (*registry.Store, registry.Config, error) {
+func issuerLocalConfiguration(ctx *cli.Context, arguments int) (registry.Config, error) {
 	var cfg registry.Config
 	if ctx.NArg() != arguments || !ctx.Bool("offline") || ctx.String("registry-dir") == "" || ctx.String("registry-config") == "" {
-		return nil, cfg, errors.New("issuer: supply the required arguments, --offline, registry directory and pinned configuration")
+		return cfg, errors.New("issuer: supply the required arguments, --offline, registry directory and pinned configuration")
 	}
 	raw, err := issuerReadFile(ctx.String("registry-config"), 2<<20)
 	if err != nil {
-		return nil, cfg, err
+		return cfg, err
 	}
 	defer clear(raw)
 	cfg, err = registry.ReadInventoryConfiguration(bytes.NewReader(raw))
 	if err != nil {
-		return nil, cfg, errors.New("issuer: invalid pinned registry configuration")
+		return cfg, errors.New("issuer: invalid pinned registry configuration")
+	}
+	return cfg, nil
+}
+
+func issuerOpen(ctx *cli.Context, arguments int) (*registry.Store, registry.Config, error) {
+	cfg, err := issuerLocalConfiguration(ctx, arguments)
+	if err != nil {
+		return nil, cfg, err
 	}
 	s, err := registry.Open(ctx.String("registry-dir"), cfg)
 	return s, cfg, err

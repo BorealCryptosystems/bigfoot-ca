@@ -14,6 +14,11 @@ import (
 func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	const ca = "certificates/ca"
 	const authority = "certificates/authority"
+	r.add(t, "certificates/db/registry", localOnly, "stopped local store backup through ca issuer backup; no remote archive export", "FreezeBackup")
+	r.add(t, "certificates/db/registry", sdkOnly, "canonical local configuration decoding and public inventory integrity reference; not independent PKI effects",
+		"ReadInventoryConfiguration FrozenInventory.Digest")
+	r.add(t, "certificates/db/registry", unwired, "declared local restoration requires a complete operator workflow consistent with the no-replay contract",
+		"BeginRestore OpenRecovery RestoreState ResumeRestore FinishRestore")
 	r.add(t, ca, localOnly, "operator-controlled files and stopped writers; ca issuer commands and server startup",
 		`
 		InitializeIssuerRegistry CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
@@ -90,6 +95,10 @@ func TestIssuerInventoryRejectsUnreviewedOperation(t *testing.T) {
 func TestIssuerInventoryDistinguishesLocalAndRemote(t *testing.T) {
 	r := reviewedFunctions(t)
 	for key, want := range map[string]functionClass{
+		"certificates/db/registry.FreezeBackup":                         localOnly,
+		"certificates/db/registry.FrozenInventory.Digest":               sdkOnly,
+		"certificates/db/registry.BeginRestore":                         unwired,
+		"certificates/db/registry.RestoreState":                         unwired,
 		"certificates/ca.PrepareNextIssuerRevision":                     localOnly,
 		"certificates/ca.LoadIssuerService":                             localOnly,
 		"certificates/ca.AdminClient.ActivateIssuerRevisionWithContext": fullAccess,

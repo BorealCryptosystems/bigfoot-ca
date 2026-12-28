@@ -656,3 +656,59 @@ and `Store.Compromise` with `LocalCACompromise` for the durable record. The
 caller owns and closes the store. The latter returns protected attribution;
 authorize and filter it before any external disclosure. Neither SDK read
 authorizes a compromise declaration.
+
+## Backing up a stopped local registry
+
+The local SDK `registry.FreezeBackup` and `bigfoot ca issuer backup` export the
+same frozen inventory and archive. There is no HTTP backup endpoint. Stop every
+writer, including auxiliary ACME writers, before calling either interface.
+Control the source, destination and their ancestors throughout the operation;
+the local registry lock does not stop an unrelated auxiliary writer.
+
+Supply the independently retained registry configuration. Both directory paths
+must be absolute, normalized and free of symbolic links. The archive directory
+must not exist, and must be outside the source. The operation takes exclusive
+local registry ownership, checks its identity, and refuses a busy or mismatched
+store. Supported local stores are bbolt, Badger v1 and Badger v2, through the
+existing nosql boundary. This command does not export a shared remote store.
+
+For example, set bounds appropriate to the stopped site's measured contents:
+
+```sh
+bigfoot ca issuer backup /srv/protected-backups/registry-snapshot --offline \
+  --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/registry.json \
+  --max-rows 2000 --max-files 64 --max-bytes 33554432 \
+  --max-scopes 10 --max-open 32 --timeout 300s --json
+```
+
+All five positive bounds are mandatory. The example values are input bounds,
+not capacity recommendations: `max-rows` limits registry rows; `max-files`
+limits auxiliary store files; `max-bytes` limits each registry or auxiliary
+snapshot stream in bytes; `max-scopes` limits CRL scope entries; and `max-open`
+limits unfinished operation records included in the inventory. Exceeding any
+bound fails instead of returning a partial success. The positive timeout
+defaults to 300 seconds and is checked between snapshot steps. It does not
+interrupt a synchronous storage call or promise completion within that period.
+
+JSON output contains `inventory` and its lowercase SHA-256 `sha256`. Text output
+contains the authority, epoch, seal and row count. The archive's `frozen.json`
+retains the exact public inventory. Keep the inventory and seal independently
+protected so a later archive alteration cannot replace its reference. The seal
+is an integrity reference, not a signature or an independent authenticity proof.
+
+The archive contains registry and auxiliary records, which may include protected
+data, and is created with private local permissions. Protect it at rest and in
+transit under the operator's policy. It has no startup marker and cannot be used
+as a running registry. It does not back up external signer keys, service
+configuration, the RA witness or other separately operated stores. This is not
+a claim of a complete deployment backup or of successful restoration.
+
+An incomplete archive created by the call is removed after an error; an existing
+destination is never overwritten or removed. Once completed, the archive is
+retained even if writing the terminal output fails. Inspect its retained
+inventory instead of treating the error as proof that no archive exists.
+Cleanup failures are errors too. Neither interface signs, restores, generates
+keys, changes the active issuer or replays an operation. The SDK caller supplies
+a context and `registry.RecoveryLimits`; the function owns and releases the
+temporary store handles it opens.
