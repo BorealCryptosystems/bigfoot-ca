@@ -49,6 +49,7 @@ type Issuer struct {
 	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error)
 	ldpExtension     *pkix.Extension
 	authorityKeyID   []byte
+	admission        *localAppendAdmission
 }
 
 // WithFencedWorker binds a SQL issuer to its runtime's checkpoint worker.
@@ -269,6 +270,7 @@ func newIssuer(journal Log, view SigningView, mirror Mirror,
 	return &Issuer{
 		journal: journal, view: view, mirror: mirror, trust: trust,
 		ldpExtension: ldpExtension, authorityKeyID: authorityKeyID,
+		admission: &localAppendAdmission{},
 	}, nil
 }
 
@@ -293,6 +295,7 @@ func (issuer *Issuer) SubmitContext(ctx context.Context, requestID [32]byte,
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	subjectSPKI = bytes.Clone(subjectSPKI)
 	if len(issuer.authorityKeyID) == 0 ||
 		len(template.AuthorityKeyId) != 0 &&
 			!bytes.Equal(template.AuthorityKeyId, issuer.authorityKeyID) {
@@ -341,6 +344,23 @@ func (issuer *Issuer) SubmitContext(ctx context.Context, requestID [32]byte,
 	if issuer.effects != nil {
 		return issuer.submitFenced(requestID, template, subjectSPKI)
 	}
+	if issuer.admission == nil {
+		return 0, ErrInvalid
+	}
+	admission := issuer.localAdmission()
+	if admission != nil {
+		var index uint64
+		err := admission(ctx, bytes.Clone(subjectSPKI), func() error {
+			var err error
+			index, err = issuer.appendLocal(requestID, template, subjectSPKI)
+			return err
+		})
+		return index, err
+	}
+	return issuer.appendLocal(requestID, template, subjectSPKI)
+}
+
+func (issuer *Issuer) appendLocal(requestID [32]byte, template *x509.Certificate, subjectSPKI []byte) (uint64, error) {
 	return issuer.journal.AppendAuthorizedIssuance(requestID,
 		func(index uint64) ([]byte, []byte, error) {
 			entry, tbs, err := certificate.BuildEntry(template, subjectSPKI,
