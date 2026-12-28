@@ -127,6 +127,8 @@ func serviceBoundary(pkg, receiver, name string) bool {
 		switch pkg {
 		case "crypto/identity", "crypto/nssdb", "certificates/mtc/effect":
 			return true
+		case "crypto/composite":
+			return receiver == "RoutedLeaf."
 		case "certificates/authority/config":
 			return receiver == "IssuerPlan."
 		case "certificates/authority/provisioner/decision", "certificates/internal/mandate":
