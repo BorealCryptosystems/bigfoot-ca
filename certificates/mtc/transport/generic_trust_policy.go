@@ -20,6 +20,8 @@ import (
 // revocation choice and trusted landmark subtrees are authenticated together.
 // Distribution "policy" means the policy publisher has authenticated the
 // landmark subtrees against the configured cosigner requirements before update.
+// Distribution "c2sp-private" instead permits live landmark retrieval from the
+// separately pinned private C2SP client under the same cosigner policy.
 type GenericTrustPolicyV1 struct {
 	FormatVersion        uint8
 	PolicyVersion        uint64
@@ -104,8 +106,10 @@ func DecodeGenericTrustPolicyV1(data []byte, now time.Time,
 		document.FormatVersion != 1 || document.PolicyVersion == 0 ||
 		!trustPolicyActiveAt(document.ExpiresAt, now) ||
 		(document.Distribution != "none" && document.Distribution != "policy" &&
+			document.Distribution != "c2sp-private" &&
 			document.Distribution != "ldp-amendment-v1") ||
 		(document.Distribution == "none" && len(document.Landmarks) != 0) ||
+		(document.Distribution == "c2sp-private" && len(document.Landmarks) != 0) ||
 		(document.Distribution == "policy" && len(document.Landmarks) == 0) ||
 		(document.Distribution == "ldp-amendment-v1" &&
 			len(document.Landmarks) != 0) ||
@@ -211,9 +215,10 @@ func ValidateGenericTrustPolicyForIdentity(identity string,
 // VerifiedGenericTrust binds standalone and relative verification to one
 // durable policy snapshot. Updates during verification cause refusal.
 type VerifiedGenericTrust struct {
-	state    *truststate.Store
-	snapshot truststate.Snapshot
-	trust    certificate.GenericTrust
+	state        *truststate.Store
+	snapshot     truststate.Snapshot
+	trust        certificate.GenericTrust
+	distribution string
 }
 
 func (verified VerifiedGenericTrust) current() bool {
@@ -248,6 +253,7 @@ func OpenGenericTrust(state *truststate.Store,
 	}
 	return VerifiedGenericTrust{
 		state: state, snapshot: snapshot, trust: trust,
+		distribution: policy.Distribution,
 	}, nil
 }
 

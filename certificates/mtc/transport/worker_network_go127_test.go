@@ -383,6 +383,9 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("C2SP tile-backed subtree: %v", err)
 	}
+	t.Run("versioned mirror trust", func(t *testing.T) {
+		checkGenericMirrorPolicyDistribution(t, distributed, trust)
+	})
 	landmarkNumber, landmarkExpiry, err := trusted.Landmark()
 	if err != nil || landmarkNumber != firstLandmark.Number ||
 		landmarkExpiry.Unix() != firstLandmark.Expires {

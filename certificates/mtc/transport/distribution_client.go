@@ -449,6 +449,12 @@ func remoteConsistencyPath(source tlog.HashReader,
 func (client DistributionClient) fetchTrustedSubtree(ctx context.Context,
 	trust certificate.Trust, index uint64,
 ) (certificate.TrustedSubtree, uint64, error) {
+	return client.fetchTrustedSubtreeBound(ctx, trust, index, nil)
+}
+
+func (client DistributionClient) fetchTrustedSubtreeBound(ctx context.Context,
+	trust certificate.Trust, index uint64, binding *subtreePolicyBinding,
+) (certificate.TrustedSubtree, uint64, error) {
 	if client.LogNumber == 0 || client.LogNumber != trust.LogNumber ||
 		client.State == nil ||
 		client.MaxCheckpointBytes <= 0 || client.MaxLandmarkBytes <= 0 ||
@@ -467,13 +473,19 @@ func (client DistributionClient) fetchTrustedSubtree(ctx context.Context,
 	if err != nil {
 		return certificate.TrustedSubtree{}, 0, err
 	}
-	return client.fetchTrustedSubtreeWithNote(ctx, trust, index, note)
+	return client.fetchTrustedSubtreeWithNoteBound(ctx, trust, index, note, binding)
 }
 
 func (client DistributionClient) fetchTrustedSubtreeWithNote(ctx context.Context,
 	trust certificate.Trust, index uint64, note []byte,
 ) (certificate.TrustedSubtree, uint64, error) {
-	if client.LogNumber == 0 || client.LogNumber != trust.LogNumber ||
+	return client.fetchTrustedSubtreeWithNoteBound(ctx, trust, index, note, nil)
+}
+
+func (client DistributionClient) fetchTrustedSubtreeWithNoteBound(ctx context.Context,
+	trust certificate.Trust, index uint64, note []byte, binding *subtreePolicyBinding,
+) (certificate.TrustedSubtree, uint64, error) {
+	if ctx == nil || client.LogNumber == 0 || client.LogNumber != trust.LogNumber ||
 		client.State == nil || client.MaxCheckpointBytes <= 0 ||
 		client.MaxCheckpointBytes > math.MaxInt ||
 		client.MaxLandmarkBytes <= 0 || client.MaxLandmarkBytes > math.MaxInt ||
@@ -492,11 +504,18 @@ func (client DistributionClient) fetchTrustedSubtreeWithNote(ctx context.Context
 		return certificate.TrustedSubtree{}, 0, ErrRemote
 	}
 	stateIdentity, err := certificate.TrustStateIdentity(trust)
+	if binding != nil {
+		stateIdentity = binding.identity
+	}
 	if err != nil || client.State.Identity() != stateIdentity {
 		return certificate.TrustedSubtree{}, 0, errInput
 	}
 	policy, err := client.State.Snapshot()
 	if err != nil {
+		return certificate.TrustedSubtree{}, 0, ErrRemote
+	}
+	if binding != nil && (policy.Version != binding.snapshot.Version ||
+		policy.Digest != binding.snapshot.Digest || !time.Now().Before(binding.expires)) {
 		return certificate.TrustedSubtree{}, 0, ErrRemote
 	}
 	prior, priorFound, err := client.State.Checkpoint()
@@ -601,7 +620,13 @@ func (client DistributionClient) fetchTrustedSubtreeWithNote(ctx context.Context
 			return certificate.TrustedSubtree{}, 0, err
 		}
 	}
-	if err := client.State.AdvanceCheckpoint(truststate.Checkpoint{
+	if err := ctx.Err(); err != nil {
+		return certificate.TrustedSubtree{}, 0, err
+	}
+	if binding != nil && !time.Now().Before(binding.expires) {
+		return certificate.TrustedSubtree{}, 0, ErrRemote
+	}
+	if err := client.State.AdvanceCheckpointForPolicy(policy.Version, policy.Digest, truststate.Checkpoint{
 		Size: checkpoint.Size, Root: checkpoint.Root,
 	}, continuity); err != nil {
 		return certificate.TrustedSubtree{}, 0, ErrRemote

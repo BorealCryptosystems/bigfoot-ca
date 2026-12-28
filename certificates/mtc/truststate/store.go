@@ -249,6 +249,25 @@ func (s *Store) Checkpoint() (Checkpoint, bool, error) {
 func (s *Store) AdvanceCheckpoint(next Checkpoint,
 	proof []merkle.Hash,
 ) error {
+	return s.advanceCheckpoint(0, [32]byte{}, next, proof)
+}
+
+// AdvanceCheckpointForPolicy additionally compares the policy version and
+// digest under the same lock as the checkpoint update. A verifier must not
+// persist a checkpoint under a policy changed since signature verification.
+// The previously accepted checkpoint remains untouched on a policy mismatch.
+func (s *Store) AdvanceCheckpointForPolicy(version uint64, digest [32]byte,
+	next Checkpoint, proof []merkle.Hash,
+) error {
+	if version == 0 {
+		return ErrState
+	}
+	return s.advanceCheckpoint(version, digest, next, proof)
+}
+
+func (s *Store) advanceCheckpoint(version uint64, digest [32]byte,
+	next Checkpoint, proof []merkle.Hash,
+) error {
 	if s == nil || next.Size == 0 || next.Size > merkle.MaxTreeSize ||
 		len(proof) > 96 {
 		return ErrState
@@ -265,6 +284,9 @@ func (s *Store) AdvanceCheckpoint(next Checkpoint,
 	anchor, anchorFound, err := readRecord(s.anchor, s.maxBytes, false)
 	if err != nil || !anchorFound || config.Version != anchor.Version ||
 		config.Digest != anchor.Digest {
+		return ErrState
+	}
+	if version != 0 && (config.Version != version || config.Digest != digest) {
 		return ErrState
 	}
 	previous, previousFound, err := readCheckpoint(s.config)
