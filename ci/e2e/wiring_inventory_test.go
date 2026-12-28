@@ -260,6 +260,7 @@ func reviewedFunctions(t *testing.T) *functionReview {
 	r.reviewIssuerProtocolInterfaces(t)
 	r.reviewIssuerUtilities(t)
 	r.reviewIssuerPipeline(t)
+	r.reviewIssuerStorage(t)
 	return r
 }
 
