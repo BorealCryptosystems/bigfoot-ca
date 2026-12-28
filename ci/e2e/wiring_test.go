@@ -39,7 +39,7 @@ func wireInventory(t *testing.T) []string {
 	// returning HTTP 200 alone cannot establish a usable client result.
 	decoders := map[string]string{
 		"GetAdminWithContext":                          "readProtoJSON",
-		"RevokeWithContext":                            "readJSON",
+		"RevokeWithContext":                            "readRevocationResponse",
 		"RekeyWithContext":                             "readJSON",
 		"RenewWithTokenAndContext":                     "readJSON",
 		"signWithLimit":                                "ReadAll Unmarshal",

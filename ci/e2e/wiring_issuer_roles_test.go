@@ -1,0 +1,114 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package e2e
+
+import (
+	"go/ast"
+	"testing"
+)
+
+// Classify the operational interfaces independently of route discovery. Local
+// key loading and process ownership are not remote administration operations.
+// These decisions describe exposure; runtime evidence is recorded separately.
+func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
+	const ca = "certificates/ca"
+	const authority = "certificates/authority"
+	r.add(t, ca, localOnly, "operator-controlled files and stopped writers; ca issuer commands and server startup",
+		`
+		InitializeIssuerRegistry CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
+		ActivateInitialIssuerRevision PrepareNextIssuerRevision PublishNextIssuerCRL LoadIssuerService
+		ReopenIssuerService LocalIssuerService.Service LocalIssuerService.Close`)
+	r.add(t, ca, sdkOnly, "embedding process constructs and owns the service; no remote pointer or provider injection",
+		"NewIssuerService WithIssuerService IssuerService.Runtime TLSRenewer.ServiceChainVersion")
+	r.add(t, ca, internalOnly, "public-input validation and provider identity canonicalization, not independent operations",
+		"IssuerTokenInstance IssuerRevisionRequest.Validate KeyCompromiseRequest.Validate ValidateCRLPublicationURL")
+	r.add(t, ca+".AdminClient", fullAccess, "authenticated issuer administration routes and ca admin issuer/keys/issuance commands",
+		`
+		GetIssuerRevisionWithContext ValidateIssuerRevisionWithContext ActivateIssuerRevisionWithContext
+		DeclareKeyCompromiseWithContext GetKeyImpactsWithContext GetIssuanceStatusWithContext`)
+	r.add(t, ca+".Client", fullAccess, "exact CRL distribution URL readback through crl publication and ca revoke",
+		"CheckCRLPublicationWithContext")
+	r.add(t, ca, sdkOnly, "typed error diagnostics consumed by HTTP and CLI renderers; no independent effect",
+		`
+		IssuanceError.Error IssuanceError.Message IssuanceError.StatusCode IssuanceError.Unwrap
+		IssuerAdminError.Error IssuerAdminError.Message IssuerAdminError.StatusCode IssuerAdminError.Unwrap
+		IssuerAdminError.OperationExitStatus IssuerActivationCleanupError.Error
+		IssuerActivationCleanupError.Message IssuerActivationCleanupError.Unwrap
+		IssuerActivationCleanupError.OperationExitStatus IssuerAdminOutcomeUnknownError.Error
+		IssuerAdminOutcomeUnknownError.Message IssuerAdminOutcomeUnknownError.Unwrap
+		IssuerAdminOutcomeUnknownError.OperationExitStatus`)
+	r.add(t, authority+".Authority", fullAccess, "native sign, renew, rekey and revoke dispatch with exact issuer and issuance references",
+		"SignRouted SignWithSLHProofV1Result RenewRoutedPeer RenewRoutedToken RenewRoutedSLH RevokeRoutedSLH RevokeScoped")
+	r.add(t, authority+".Authority", fullAccess, "authenticated issuer administration read and validation handlers",
+		"CurrentIssuerRevision PreviewIssuerRevision")
+	r.add(t, authority+".Authority", internalOnly, "service selection and protected owners used by the authenticated operation",
+		"UsesIssuerRuntime ScopedLists IssuerAdministration")
+	r.add(t, authority+".Authority", internalOnly, "ACME account/order authorization owns assignment, signing and result recording",
+		"AssignACMEOrder PrepareACMEIssuer ObserveACMEResult InspectACMEResult ObserveACMEKEMResult ConfirmACMEKEMStored")
+	r.add(t, authority+".Authority", internalOnly, "RA service authenticates and binds the operation before using its issuer transaction",
+		"PrepareRAIssuer ReadRAResult RevokeRA ReadRARevocation PublishRAList CurrentRAList SettleRAIssue SettleRARevocation")
+	r.add(t, authority, internalOnly, "authorized ACME or RA transaction stage; never an independent signing endpoint",
+		`
+		PreparedACMEIssuer.Sign PreparedACMEIssuer.SignKEM PreparedACMEIssuer.CertificateData
+		PreparedACMEIssuer.IssuerFingerprint PreparedPreauthorizedSign.BindRA
+		ACMEOrderBinding.RequestDigest ACMEKEMResultFromContext ObservedACMEResult.Chain
+		ObservedACMEResult.ResultTime ObservedACMEResult.KEMResultTime IssuerPolicies.Digest`)
+	r.add(t, authority, sdkOnly, "embedding process supplies the registry, catalog and distribution binding",
+		"NewIssuerRuntime WithIssuerRuntime NewScopedLists WithScopedLists")
+	r.add(t, authority+".IssuerAdministration", fullAccess, "authenticated issuer activation, subject incident and object status routes",
+		"Activate DeclareSubject Impact Status")
+	r.add(t, authority+".IssuerAdministration", localOnly, "startup loads the exact prepared catalog and shutdown releases it",
+		"Stage Withdraw")
+	r.add(t, authority+".IssuerRuntime", localOnly, "local startup/bootstrap and authenticated administration own runtime transitions",
+		"EnableAdministration CheckConfiguration Activate Validate Prepublish Reopen Close Current")
+	r.add(t, authority+".IssuerRuntime", unwired, "maintenance exposure and its no-replay contract still require completion", "Repair")
+	r.add(t, authority+".ScopedLists", fullAccess, "registered CRL distribution handler and its SDK/CLI readers", "Distribution")
+	r.add(t, authority+".ScopedLists", internalOnly, "authorized revocation, explicit local publication or scheduled CRL refresh owns signing",
+		"Publish Refresh")
+	r.add(t, "certificates/api", localOnly, "server binds bounded readback to its own distribution handler without a network connection",
+		"LocalCRLReader")
+	r.add(t, "certificates/api", fullAccess, "native HTTP dispatch and registered CRL distribution; existing client and CLI flows",
+		"ScopedCRL signRouted successorRouted revokeScoped serveList")
+	r.add(t, "certificates/api", internalOnly, "validated result encoding is part of its owning HTTP operation",
+		"writeRoutedError writeRoutedResponse writeScopedRevocation writeSLHSignResponseWithReference")
+	r.add(t, "certificates/authority/admin/api", fullAccess, "issuer administration endpoints use the matching AdminClient and ca admin operations",
+		"issuerCurrent issuerChange declareSubject keyImpact issuanceStatus")
+	r.add(t, "certificates/authority/admin/api", internalOnly, "shared authorized handler dispatch and bounded failure encoding",
+		"issuerHandler issuerFailure")
+	r.add(t, "cli/command/ca", localOnly, "registered ca inventory, issuer and keys commands own protected files and local store access",
+		`
+		inventoryAction issuerImportAction issuerInitialCSRAction issuerTrustAction issuerBootstrapAction
+		issuerScopeAction issuerCSRAction issuerEnrollAction issuerInitAction issuerParentAction`)
+	r.add(t, "cli/command/ca/admin", fullAccess, "registered ca admin issuer/keys/issuance commands call the authenticated SDK", "issuerAction")
+}
+
+func TestIssuerInventoryRejectsUnreviewedOperation(t *testing.T) {
+	for _, receiver := range []string{"IssuerRuntime", "IssuerAdministration", "ScopedLists"} {
+		files, tree := fixtureAST(t, "package authority\nfunc (x *"+receiver+") NewOperation() {}")
+		fn := tree.Decls[0].(*ast.FuncDecl)
+		r := functionReview{groups: map[string]bool{"certificates/authority": true}}
+		if got := r.classify("certificates/authority", receiver+".", fn, files); got.class != unwired {
+			t.Errorf("unreviewed %s operation inherited %s", receiver, got.class)
+		}
+	}
+}
+
+func TestIssuerInventoryDistinguishesLocalAndRemote(t *testing.T) {
+	r := reviewedFunctions(t)
+	for key, want := range map[string]functionClass{
+		"certificates/ca.PrepareNextIssuerRevision":                     localOnly,
+		"certificates/ca.LoadIssuerService":                             localOnly,
+		"certificates/ca.AdminClient.ActivateIssuerRevisionWithContext": fullAccess,
+		"certificates/ca.WithIssuerService":                             sdkOnly,
+		"certificates/authority.IssuerAdministration.Stage":             localOnly,
+		"certificates/authority.IssuerAdministration.Activate":          fullAccess,
+		"certificates/authority.Authority.ReadRAResult":                 internalOnly,
+		"certificates/authority.IssuerRuntime.Repair":                   unwired,
+	} {
+		got, ok := r.decisions[key]
+		if !ok || got.class != want || got.reason == "" {
+			t.Errorf("%s: got %v, want %s with rationale", key, got, want)
+		}
+	}
+}

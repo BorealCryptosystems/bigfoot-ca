@@ -121,6 +121,11 @@ func checkClientMethod(fn *ast.FuncDecl, c clientBinding) error {
 				}
 			}
 		case *ast.ReturnStmt:
+			if c.handler == "Revoke" && len(v.Results) == 1 &&
+				text(v.Results[0]) == "readRevocationResponse(resp.Body, req.IssuanceID)" {
+				decoded = text(v.Results[0])
+				returned = append(returned, decoded)
+			}
 			if len(v.Results) == 2 && text(v.Results[1]) == "nil" {
 				returned = append(returned, text(v.Results[0]))
 			}
@@ -166,6 +171,32 @@ func TestSDKBindingControl(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, file := fixtureAST(t, strings.Replace(valid, tc.before, tc.after, 1))
 			err := checkClientMethod(file.Decls[0].(*ast.FuncDecl), nativeClients["HealthWithContext"])
+			if (err != nil) != (tc.before != "") {
+				t.Fatalf("unexpected result: %v", err)
+			}
+		})
+	}
+}
+
+func TestSDKRevocationBindingControl(t *testing.T) {
+	const valid = `package fixture
+ func (c *Client) RevokeWithContext(ctx context.Context)(*Response,error){
+ u:=c.endpoint.ResolveReference(&url.URL{Path:"/revoke"})
+ resp,err:=c.client.PostWithContext(ctx,u.String())
+ if err!=nil{return nil,err}
+ if resp.StatusCode>=400{return nil,readError(resp)}
+ return readRevocationResponse(resp.Body,req.IssuanceID)
+ }`
+	for _, tc := range []struct{ name, before, after string }{
+		{"valid", "", ""},
+		{"foreign body", "resp.Body", "other.Body"},
+		{"foreign issuance", "req.IssuanceID", "other.IssuanceID"},
+		{"ignored result", "return readRevocationResponse(resp.Body,req.IssuanceID)", "readRevocationResponse(resp.Body,req.IssuanceID);return &Response{},nil"},
+		{"wrong endpoint", "/revoke", "/sign"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, file := fixtureAST(t, strings.Replace(valid, tc.before, tc.after, 1))
+			err := checkClientMethod(file.Decls[0].(*ast.FuncDecl), nativeClients["RevokeWithContext"])
 			if (err != nil) != (tc.before != "") {
 				t.Fatalf("unexpected result: %v", err)
 			}

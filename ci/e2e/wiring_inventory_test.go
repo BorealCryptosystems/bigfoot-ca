@@ -254,6 +254,7 @@ func reviewedFunctions(t *testing.T) *functionReview {
 	r.reviewIntegrationObjects(t)
 	r.reviewResponders(t)
 	r.reviewCommands(t)
+	r.reviewIssuerInterfaces(t)
 	return r
 }
 
