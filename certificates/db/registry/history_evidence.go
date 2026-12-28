@@ -48,7 +48,7 @@ func (s *Store) ImportList(scope Digest, bound string, der []byte) error {
 	if err != nil {
 		return err
 	}
-	if h.Phase != CRLSuspended || h.Reserved != "" || bound == "0" && len(der) == 0 {
+	if h.Phase != CRLSuspended || h.Reserved != "" {
 		return ErrConflict
 	}
 	var hash Digest

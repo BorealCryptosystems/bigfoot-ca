@@ -378,7 +378,9 @@ func TestRoutedRevocationProtectsCAKey(t *testing.T) {
 	}
 	require.NotEqual(t, leaf.cert.SerialNumber.String(), request.Serial)
 	result, err := client.RevokeWithContext(t.Context(), request, nil)
-	require.Error(t, err)
+	var status *errs.Error
+	require.ErrorAs(t, err, &status)
+	require.Equal(t, http.StatusConflict, status.StatusCode())
 	require.Nil(t, result)
 	_, err = f.store.Revocation(leaf.id)
 	require.ErrorIs(t, err, registry.ErrMissing)

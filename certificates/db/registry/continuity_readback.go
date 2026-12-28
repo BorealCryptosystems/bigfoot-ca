@@ -10,13 +10,13 @@ import (
 	"slices"
 )
 
-func (p *publicationPlan) stageContinuity(ctx context.Context, der []byte) (Digest, error) {
+func (p *publicationPlan) stageContinuity(ctx context.Context, prior *ticket, der []byte) (Digest, error) {
 	r, s := p.auth.Reservation, p.store
 	if err := s.verifyCRL(p.scope, r, der, s.now().UTC()); err != nil {
 		return Digest{}, ErrUncertain
 	}
 	fp := sha256.Sum256(der)
-	_, err := p.admit(ctx, false, true, func(tx transaction) error {
+	_, err := p.admitTicket(ctx, false, true, prior, func(tx transaction) error {
 		d, err := s.continuityDraft(tx, r.Owner.Generation, p.auth.Candidate)
 		if err != nil || d.Reservation != r || present(d.Staged) || !currentList(der, s.now().UTC()) {
 			return ErrConflict

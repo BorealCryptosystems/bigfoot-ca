@@ -699,7 +699,8 @@ its number stays consumed. When the service guard starts under exclusive local
 ownership, it clears incomplete publication reservations without signing or
 replaying them. This command can then publish a new list at a higher number.
 Ordinary store inspection does not perform this cleanup. Normal server startup
-still refuses incomplete publication and never signs a replacement implicitly.
+still requires the configured publication evidence and freshness; it never
+signs a replacement implicitly.
 Independent operations are not blocked solely by a lost provider response;
 their own authorization, key status and publication requirements still apply.
 
@@ -799,7 +800,9 @@ key blocks and known results are retained. Reserved operations proven never
 dispatched become rejected without releasing their identifiers; uncertain
 effects remain uncertain. Restoration invokes no signer, makes no network call,
 replays no operation and does not republish CRLs. Expired CRLs remain historical
-evidence and cannot be served as fresh lists.
+evidence and cannot be served as fresh lists. A restored incomplete CRL
+reservation is cleared when the service guard takes ownership, with its number
+still consumed. Read-only inspection leaves it unchanged.
 
 There is no multi-step restoration or resume command. A returned failure cleans
 up the new incomplete copy where filesystem access permits and reports cleanup

@@ -6,6 +6,7 @@ package registry
 import (
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,7 +64,7 @@ type Store struct {
 func (s *Store) Close() error {
 	if g := s.effects.Load(); g != nil {
 		g.mu.Lock()
-		if len(g.running) > 0 || g.maintenance {
+		if len(g.running) > 0 || g.maintenance || slices.ContainsFunc(g.queue, func(t *ticket) bool { return t.continuation }) {
 			g.mu.Unlock()
 			return ErrBusy
 		}

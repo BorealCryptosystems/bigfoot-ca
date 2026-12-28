@@ -222,14 +222,20 @@ func (p *publicationPlan) checkPeer(s *Store, tx transaction, want Revision, res
 }
 
 func (p *publicationPlan) admit(ctx context.Context, reserve bool, mutation bool, action func(transaction) error) (*ticket, error) {
+	return p.admitTicket(ctx, reserve, mutation, nil, action)
+}
+
+func (p *publicationPlan) admitTicket(ctx context.Context, reserve bool, mutation bool, prior *ticket, action func(transaction) error) (*ticket, error) {
 	g := p.owner
-	t, err := g.acquire(ctx, p.claims(reserve, mutation), false)
+	t, err := g.acquireTicket(ctx, p.claims(reserve, mutation), false, prior)
 	if err != nil {
 		return nil, err
 	}
 	keep := false
 	defer func() {
-		if !keep {
+		if prior != nil {
+			g.retainRank(t, 0)
+		} else if !keep {
 			g.release(t)
 		}
 	}()
@@ -319,8 +325,9 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 		return Digest{}, err
 	}
 	defer g.release(t)
+	staged := false
 	defer func() {
-		if !p.continuity {
+		if !p.continuity && !staged {
 			if err := s.runPublication(func(tx transaction) error { return s.clearIncompleteCRL(tx, r) }); err != nil {
 				out = errors.Join(out, ErrUncertain, err)
 			}
@@ -343,12 +350,12 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 	}
 	der = bytes.Clone(der)
 	if p.continuity {
-		return p.stageContinuity(ctx, der)
+		return p.stageContinuity(ctx, t, der)
 	}
 	if err = s.verifyCRL(p.scope, r, der, s.now().UTC()); err != nil {
 		return Digest{}, ErrUncertain
 	}
-	_, err = p.admit(ctx, false, true, func(tx transaction) error {
+	_, err = p.admitTicket(ctx, false, true, t, func(tx transaction) error {
 		if !currentList(der, s.now().UTC()) {
 			return ErrConflict
 		}
@@ -357,5 +364,6 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 	if err != nil {
 		return Digest{}, ErrUncertain
 	}
+	staged = true
 	return sha256.Sum256(der), nil
 }
