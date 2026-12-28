@@ -212,3 +212,33 @@ func TestSLHProofValidationGateProtectsAdminHandle(t *testing.T) {
 		t.Fatalf("failed certificate validation consumed the handle: %v", err)
 	}
 }
+
+// A saturated or cancelled validator must refuse before parsing or verifying
+// the replacement CSR. Releasing its slot must preserve the malformed-input
+// refusal rather than retaining a validation slot.
+func TestRoutedSLHRekeyValidationGate(t *testing.T) {
+	a := &Authority{config: &config.Config{AuthorityConfig: &config.AuthConfig{}}}
+	input := SLHProofV1RenewRequest{Request: json.RawMessage(`{}`)}
+	release, err := a.slhProofValidationGate.acquire(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, id, err := a.RenewRoutedSLH(t.Context(), input, true)
+	if len(chain) != 0 || id != [16]byte{} || !slhProofGateUnavailable(err) {
+		t.Fatalf("saturated rekey parsed the CSR: chain=%d id=%s error=%v", len(chain), id, err)
+	}
+	release()
+	chain, id, err = a.RenewRoutedSLH(t.Context(), input, true)
+	var status interface{ StatusCode() int }
+	if len(chain) != 0 || id != [16]byte{} || !errors.As(err, &status) || status.StatusCode() != http.StatusUnauthorized {
+		t.Fatalf("invalid CSR changed refusal after release: chain=%d id=%s error=%v", len(chain), id, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err = a.RenewRoutedSLH(ctx, input, true); !slhProofGateUnavailable(err) {
+		t.Fatalf("cancelled rekey parsed the CSR: %v", err)
+	}
+	if len(a.slhProofValidationGate.slots) != 0 {
+		t.Fatal("rekey retained a validation slot")
+	}
+}

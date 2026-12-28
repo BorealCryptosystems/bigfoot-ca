@@ -150,7 +150,12 @@ func (a *Authority) RenewRoutedSLH(ctx context.Context, in SLHProofV1RenewReques
 	var csr []byte
 	if rekey {
 		op = "rekey"
+		release, err := a.acquireSLHProofValidation(ctx)
+		if err != nil {
+			return nil, uuid.Nil, err
+		}
 		request, err := parseSLHProofV1RekeyRequest(in.Request, a.config.EffectiveSLHProofPolicy())
+		release()
 		if err != nil {
 			return nil, uuid.Nil, denied
 		}
