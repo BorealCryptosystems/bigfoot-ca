@@ -15,6 +15,10 @@ import (
 
 // GetBounded checks Badger's value size before materializing it.
 func (db *DB) GetBounded(bucket, key []byte, maxValueBytes int) ([]byte, error) {
+	if err := db.beginOperation(); err != nil {
+		return nil, err
+	}
+	defer db.lifecycle.RUnlock()
 	if err := database.ValidateBoundedGet(key, maxValueBytes); err != nil {
 		return nil, err
 	}
@@ -50,6 +54,10 @@ func (db *DB) GetBounded(bucket, key []byte, maxValueBytes int) ([]byte, error) 
 func (db *DB) ListPage(bucket, after []byte,
 	limit, maxValueBytes int,
 ) ([]*database.Entry, error) {
+	if err := db.beginOperation(); err != nil {
+		return nil, err
+	}
+	defer db.lifecycle.RUnlock()
 	if err := database.ValidateListPage(after, limit, maxValueBytes); err != nil {
 		return nil, err
 	}

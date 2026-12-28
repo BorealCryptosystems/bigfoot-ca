@@ -14,7 +14,11 @@ import (
 
 // HasOnlyTable inspects every visible local key without mutation.
 func (db *DB) HasOnlyTable(table []byte) (bool, error) {
-	if db == nil || db.db == nil || !validLocalTableName(table) {
+	if err := db.beginOperation(); err != nil {
+		return false, err
+	}
+	defer db.lifecycle.RUnlock()
+	if !validLocalTableName(table) {
 		return false, errors.New("invalid local table inventory")
 	}
 	sentinel, err := badgerEncode(table)

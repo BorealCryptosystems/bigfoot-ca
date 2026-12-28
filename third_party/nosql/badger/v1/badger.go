@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"strings"
+	"sync"
 
 	"github.com/dgraph-io/badger"
 	"github.com/dgraph-io/badger/options"
@@ -16,11 +17,20 @@ import (
 
 // DB is a wrapper over *badger.DB,
 type DB struct {
-	db *badger.DB
+	db        *badger.DB
+	lifecycle sync.RWMutex
 }
 
 // Open opens or creates a BoltDB database in the given path.
 func (db *DB) Open(dir string, opt ...database.Option) (err error) {
+	if db == nil {
+		return database.ErrTransactionClosed
+	}
+	db.lifecycle.Lock()
+	defer db.lifecycle.Unlock()
+	if db.db != nil {
+		return errors.New("Badger database is already open")
+	}
 	opts := &database.Options{}
 	for _, o := range opt {
 		if err := o(opts); err != nil {
@@ -61,12 +71,30 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 
 // Close closes the DB database.
 func (db *DB) Close() error {
-	return errors.Wrap(db.db.Close(), "error closing Badger database")
+	if db == nil {
+		return database.ErrTransactionClosed
+	}
+	db.lifecycle.Lock()
+	defer db.lifecycle.Unlock()
+	if db.db == nil {
+		return database.ErrTransactionClosed
+	}
+	native := db.db
+	db.db = nil
+	return errors.Wrap(native.Close(), "error closing Badger database")
 }
 
 // CreateTable creates a token element with the 'bucket' prefix so that such
 // that their appears to be a table.
 func (db *DB) CreateTable(bucket []byte) error {
+	if err := db.beginOperation(); err != nil {
+		return err
+	}
+	defer db.lifecycle.RUnlock()
+	return db.createTable(bucket)
+}
+
+func (db *DB) createTable(bucket []byte) error {
 	bk, err := badgerEncode(bucket)
 	if err != nil {
 		return err
@@ -79,6 +107,14 @@ func (db *DB) CreateTable(bucket []byte) error {
 // DeleteTable deletes a root or embedded bucket. Returns an error if the
 // bucket cannot be found or if the key represents a non-bucket value.
 func (db *DB) DeleteTable(bucket []byte) error {
+	if err := db.beginOperation(); err != nil {
+		return err
+	}
+	defer db.lifecycle.RUnlock()
+	return db.deleteTable(bucket)
+}
+
+func (db *DB) deleteTable(bucket []byte) error {
 	var tableExists bool
 	prefix, err := badgerEncode(bucket)
 	if err != nil {
@@ -136,6 +172,10 @@ func (db *DB) DeleteTable(bucket []byte) error {
 
 // Compact triggers a value log garbage collection.
 func (db *DB) Compact(discardRatio float64) error {
+	if err := db.beginOperation(); err != nil {
+		return err
+	}
+	defer db.lifecycle.RUnlock()
 	return db.db.RunValueLogGC(discardRatio)
 }
 
@@ -158,6 +198,10 @@ func badgerGet(txn *badger.Txn, key []byte) ([]byte, error) {
 
 // Get returns the value stored in the given bucked and key.
 func (db *DB) Get(bucket, key []byte) (ret []byte, err error) {
+	if err := db.beginOperation(); err != nil {
+		return nil, err
+	}
+	defer db.lifecycle.RUnlock()
 	bk, err := toBadgerKey(bucket, key)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error converting %s/%s to badgerKey", bucket, key)
@@ -171,6 +215,10 @@ func (db *DB) Get(bucket, key []byte) (ret []byte, err error) {
 
 // Set stores the given value on bucket and key.
 func (db *DB) Set(bucket, key, value []byte) error {
+	if err := db.beginOperation(); err != nil {
+		return err
+	}
+	defer db.lifecycle.RUnlock()
 	bk, err := toBadgerKey(bucket, key)
 	if err != nil {
 		return errors.Wrapf(err, "error converting %s/%s to badgerKey", bucket, key)
@@ -182,6 +230,10 @@ func (db *DB) Set(bucket, key, value []byte) error {
 
 // Del deletes the value stored in the given bucked and key.
 func (db *DB) Del(bucket, key []byte) error {
+	if err := db.beginOperation(); err != nil {
+		return err
+	}
+	defer db.lifecycle.RUnlock()
 	bk, err := toBadgerKey(bucket, key)
 	if err != nil {
 		return errors.Wrapf(err, "error converting %s/%s to badgerKey", bucket, key)
@@ -202,6 +254,10 @@ func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*databa
 		return nil, err
 	}
 	defer func() { entries, err = database.FinishContextList(ctx, entries, err) }()
+	if err := db.beginOperation(); err != nil {
+		return nil, err
+	}
+	defer db.lifecycle.RUnlock()
 	var tableExists bool
 	err = db.db.View(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
@@ -248,6 +304,10 @@ func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*databa
 
 // HasAny reports whether a table has a real record, excluding its sentinel.
 func (db *DB) HasAny(bucket []byte) (bool, error) {
+	if err := db.beginOperation(); err != nil {
+		return false, err
+	}
+	defer db.lifecycle.RUnlock()
 	prefix, err := badgerEncode(bucket)
 	if err != nil {
 		return false, err
@@ -273,7 +333,11 @@ func (db *DB) HasAny(bucket []byte) (bool, error) {
 // writes its role. The role table sentinel must be the sole visible key;
 // unknown table sentinels and malformed keys are not treated as empty.
 func (db *DB) HasOnlyEmptyRoleTable(role []byte) (bool, error) {
-	if db == nil || db.db == nil || len(role) == 0 || len(role) > 255 {
+	if err := db.beginOperation(); err != nil {
+		return false, err
+	}
+	defer db.lifecycle.RUnlock()
+	if len(role) == 0 || len(role) > 255 {
 		return false, errors.New("invalid local authority role inspection")
 	}
 	sentinel, err := badgerEncode(role)
@@ -302,9 +366,10 @@ func (db *DB) HasOnlyEmptyRoleTable(role []byte) (bool, error) {
 // HasNoTablesOrKeys checks the visible user namespace before CreateTable can
 // overwrite a table sentinel. It reads no values and stops at the first key.
 func (db *DB) HasNoTablesOrKeys() (bool, error) {
-	if db == nil || db.db == nil {
-		return false, errors.New("local authority store is unavailable")
+	if err := db.beginOperation(); err != nil {
+		return false, err
 	}
+	defer db.lifecycle.RUnlock()
 	var empty bool
 	err := db.db.View(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
@@ -322,7 +387,11 @@ func (db *DB) HasNoTablesOrKeys() (bool, error) {
 // TableExists reads the exact table sentinel without creating it or loading
 // its value. A nonempty sentinel is corrupt, not evidence of a valid table.
 func (db *DB) TableExists(bucket []byte) (bool, error) {
-	if db == nil || db.db == nil || !validLocalTableName(bucket) {
+	if err := db.beginOperation(); err != nil {
+		return false, err
+	}
+	defer db.lifecycle.RUnlock()
+	if !validLocalTableName(bucket) {
 		return false, errors.New("invalid local authority table lookup")
 	}
 	sentinel, err := badgerEncode(bucket)
@@ -364,6 +433,10 @@ func validLocalTableName(name []byte) bool {
 // CmpAndSwap modifies the value at the given bucket and key (to newValue)
 // only if the existing (current) value matches oldValue.
 func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
+	if err := db.beginOperation(); err != nil {
+		return nil, false, err
+	}
+	defer db.lifecycle.RUnlock()
 	bk, err := toBadgerKey(bucket, key)
 	if err != nil {
 		return nil, false, err
@@ -415,6 +488,10 @@ func (db *DB) Update(txn *database.Tx) error {
 }
 
 func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
+	if err := db.beginOperation(); err != nil {
+		return err
+	}
+	defer db.lifecycle.RUnlock()
 	err := db.db.Update(func(badgerTxn *badger.Txn) (err error) {
 		for _, q := range txn.Operations {
 			if err := ctx.Err(); err != nil {
@@ -422,12 +499,12 @@ func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
 			}
 			switch q.Cmd {
 			case database.CreateTable:
-				if err := db.CreateTable(q.Bucket); err != nil {
+				if err := db.createTable(q.Bucket); err != nil {
 					return err
 				}
 				continue
 			case database.DeleteTable:
-				if err := db.DeleteTable(q.Bucket); err != nil {
+				if err := db.deleteTable(q.Bucket); err != nil {
 					return err
 				}
 				continue
