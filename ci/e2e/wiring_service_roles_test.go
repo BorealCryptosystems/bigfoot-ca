@@ -129,6 +129,8 @@ func serviceBoundary(pkg, receiver, name string) bool {
 			return receiver == "IssuerPlan."
 		case "certificates/authority/provisioner/decision", "certificates/internal/mandate":
 			return true
+		case "certificates/db/conversion":
+			return true
 		case "certificates/authority":
 			return receiver == "IssuerRuntime." || receiver == "IssuerAdministration." || receiver == "ScopedLists."
 		case "certificates/mtc/issuer":

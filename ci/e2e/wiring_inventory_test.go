@@ -228,6 +228,7 @@ func (s *Server) Execute(){}
 func (a *AnyClient) Execute(){}
 func (k *ExternalKMS) Rotate(){}
 func (s *Replica) Rotate(){}
+func ConvertAnother(){}
 `)
 	for i, item := range []struct{ pkg, receiver string }{
 		{"certificates/api", ""}, {"certificates/authority", "Authority."},
@@ -236,6 +237,7 @@ func (s *Replica) Rotate(){}
 		{"certificates/acme", "Order."}, {"certificates/cas/softcas", "SoftCAS."},
 		{"crypto/kms/softkms", "SoftKMS."}, {"certificates/server", "Server."},
 		{"certificates/ca", "AnyClient."}, {"crypto/kms/newkms", "ExternalKMS."}, {"certificates/mtc/mirror", "Replica."},
+		{"certificates/db/conversion", ""},
 	} {
 		fn := f.Decls[i].(*ast.FuncDecl)
 		r := functionReview{groups: map[string]bool{item.pkg: true}}
@@ -255,6 +257,7 @@ func reviewedFunctions(t *testing.T) *functionReview {
 	r.reviewResponders(t)
 	r.reviewCommands(t)
 	r.reviewIssuerInterfaces(t)
+	r.reviewIssuerProtocolInterfaces(t)
 	return r
 }
 
