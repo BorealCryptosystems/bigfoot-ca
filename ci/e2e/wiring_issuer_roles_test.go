@@ -14,6 +14,16 @@ import (
 func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	const ca = "certificates/ca"
 	const authority = "certificates/authority"
+	r.add(t, authority+"/admin", sdkOnly, "preserves the existing error cause for SDK and CLI diagnostics without an independent operation", "Error.Unwrap")
+	r.add(t, authority+"/admin/db/nosql", internalOnly, "authorized provisioner update binds the exact current and next rows before the owning store transaction", "DB.PrepareEnrollmentUpdate DB.PrepareProfileUpdate")
+	r.add(t, authority+"/admin/db/nosql", internalOnly, "local administration bootstrap owns and commits the complete initialization transaction", "AddInitialAdministration")
+	r.add(t, authority+"/config", localOnly, "local configuration validation, first/next preparation and server startup; never accepts signer files through HTTP",
+		"ParseIssuerPlan Config.HasIssuerPlan Config.ConfiguredIssuerPlan IssuerPlan.Prepare IssuerPlan.PrepareRevision")
+	r.add(t, authority+"/config", sdkOnly, "independent copy of a parsed public issuer selection; no activation or signing", "IssuerPlan.Spec")
+	r.add(t, authority+"/provisioner/decision", internalOnly, "pure policy and public-key checks used inside authenticated issuance and revocation guards; not an authorization endpoint",
+		"Evaluate EvaluateBoth CompareSubjectKeys ExtendedUsages ParseSigningKey ParseSingleSigner Algorithm.ValidSigner Policy.ValidRow Result.Allowed")
+	r.add(t, "certificates/internal/mandate", internalOnly, "private context binds an already authenticated protocol request, provisioner and CSR for the signing adapter",
+		"Bind Lookup AfterChallenge BindSCEP")
 	r.add(t, "certificates/db/registry", localOnly, "stopped local store backup through ca issuer backup; no remote archive export", "FreezeBackup")
 	r.add(t, "certificates/db/registry", sdkOnly, "canonical local configuration decoding and public inventory integrity reference; not independent PKI effects",
 		"ReadInventoryConfiguration FrozenInventory.Digest")
