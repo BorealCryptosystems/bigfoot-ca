@@ -657,6 +657,39 @@ caller owns and closes the store. The latter returns protected attribution;
 authorize and filter it before any external disclosure. Neither SDK read
 authorizes a compromise declaration.
 
+## Maintaining CRLs while the registry is stopped
+
+`bigfoot ca issuer refresh-crls` and the local SDK `ca.RefreshIssuerCRLs` maintain
+the exact committed revision pinned in an issuer runtime manifest. Stop all
+writers and protect both configuration files, signer files and their ancestors.
+This local operation is not an HTTP endpoint and does not start a listener.
+
+```sh
+bigfoot ca issuer refresh-crls /etc/bigfoot-ca/issuer-runtime.json --offline \
+  --ca-config /etc/bigfoot-ca/ca.json --timeout 300s --json
+```
+
+The command checks the independent registry identity, revision, issuer selection,
+stored policies, signer possession and local CRL distribution binding used at
+startup. It uses the selected provider without fallback. An unavailable signer,
+busy registry, mismatched configuration or invalid policy fails the operation.
+It does not stage a pending revision, enable administration or activate traffic.
+
+Current complete CRLs are unchanged. A due list is signed and published under
+its existing policy. If exact signed DER is already durable but its readback was
+interrupted, only that DER is verified and confirmed; no second signature or
+number is produced. A reservation with an unknown signing result and no retained
+DER is refused. Normal server startup still refuses incomplete publication and
+never invokes this maintenance implicitly.
+
+The positive timeout defaults to 300 seconds. It bounds context-aware steps;
+synchronous provider calls may finish later. JSON output contains the confirmed
+`revision` number and lowercase SHA-256 `candidate`; text output identifies the
+same revision. The SDK returns that revision only after resource cleanup succeeds.
+An error, cancellation or output failure can follow a durable publication of one
+or more lists. Inspect the existing state; an error is not evidence of no effect.
+No private key or credential is included in the result.
+
 ## Backing up a stopped local registry
 
 The local SDK `registry.FreezeBackup` and `bigfoot ca issuer backup` export the

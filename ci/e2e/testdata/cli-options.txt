@@ -19,6 +19,7 @@ ca.issuerImportAction/import anchor generation json key-ref offline registry-con
 ca.issuerInitAction/init json offline registry-config registry-dir timeout
 ca.issuerInitialCSRAction/initial-csr json offline registry-config registry-dir
 ca.issuerParentAction/parent-status chain generation json max-age-seconds offline registry-config registry-dir version
+ca.issuerRefreshAction/refresh-crls ca-config json offline timeout
 ca.issuerScopeAction/crl-scope json offline registry-config registry-dir
 ca.issuerTrustAction/trust fingerprint json offline registry-config registry-dir
 ca.keysCAIncident/ca-incident json offline registry-config registry-dir

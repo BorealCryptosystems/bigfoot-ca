@@ -33,7 +33,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		`
 		InitializeIssuerRegistry CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
 		ActivateInitialIssuerRevision PrepareNextIssuerRevision PublishNextIssuerCRL LoadIssuerService
-		ReopenIssuerService LocalIssuerService.Service LocalIssuerService.Close`)
+		ReopenIssuerService RefreshIssuerCRLs LocalIssuerService.Service LocalIssuerService.Close`)
 	r.add(t, ca, sdkOnly, "embedding process constructs and owns the service; no remote pointer or provider injection",
 		"NewIssuerService WithIssuerService IssuerService.Runtime TLSRenewer.ServiceChainVersion")
 	r.add(t, ca, internalOnly, "public-input validation and provider identity canonicalization, not independent operations",
@@ -77,7 +77,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"Stage Withdraw")
 	r.add(t, authority+".IssuerRuntime", localOnly, "local startup/bootstrap and authenticated administration own runtime transitions",
 		"EnableAdministration CheckConfiguration Activate Validate Prepublish Reopen Close Current")
-	r.add(t, authority+".IssuerRuntime", unwired, "maintenance exposure and its no-replay contract still require completion", "Repair")
+	r.add(t, authority+".IssuerRuntime", localOnly, "explicit ca issuer refresh-crls verifies the pinned revision; no automatic startup repair or replay of an unknown signature", "Repair")
 	r.add(t, authority+".ScopedLists", fullAccess, "registered CRL distribution handler and its SDK/CLI readers", "Distribution")
 	r.add(t, authority+".ScopedLists", internalOnly, "authorized revocation, explicit local publication or scheduled CRL refresh owns signing",
 		"Publish Refresh")
@@ -111,12 +111,13 @@ func TestIssuerInventoryDistinguishesLocalAndRemote(t *testing.T) {
 		"certificates/db/registry.RestoreState":                         unwired,
 		"certificates/ca.PrepareNextIssuerRevision":                     localOnly,
 		"certificates/ca.LoadIssuerService":                             localOnly,
+		"certificates/ca.RefreshIssuerCRLs":                             localOnly,
 		"certificates/ca.AdminClient.ActivateIssuerRevisionWithContext": fullAccess,
 		"certificates/ca.WithIssuerService":                             sdkOnly,
 		"certificates/authority.IssuerAdministration.Stage":             localOnly,
 		"certificates/authority.IssuerAdministration.Activate":          fullAccess,
 		"certificates/authority.Authority.ReadRAResult":                 internalOnly,
-		"certificates/authority.IssuerRuntime.Repair":                   unwired,
+		"certificates/authority.IssuerRuntime.Repair":                   localOnly,
 	} {
 		got, ok := r.decisions[key]
 		if !ok || got.class != want || got.reason == "" {

@@ -41,7 +41,15 @@ type IssuerStartup struct {
 // preserved. On success close Runtime after stopping the attached CA. Neither
 // the store nor the caller's provider managers are closed by this function.
 func ReopenIssuerService(ctx context.Context, cfg *config.Config, store *registry.Store, guard *registry.Guard, input IssuerStartup) (*IssuerService, error) {
+	return openIssuerService(ctx, cfg, store, guard, input, authority.ReopenRevision)
+}
+
+// Both local operations verify the same pinned selection and policies. Only
+// reopening transfers the prepared catalog to the live runtime; maintenance
+// closes it without enabling traffic or changing the active revision.
+func openIssuerService(ctx context.Context, cfg *config.Config, store *registry.Store, guard *registry.Guard, input IssuerStartup, action authority.RevisionAction) (*IssuerService, error) {
 	if ctx == nil || cfg == nil || store == nil || guard == nil || input.Plan == nil ||
+		action != authority.ReopenRevision && action != authority.RepairPublication ||
 		input.OtherRoles == nil || len(input.OtherRoles) > registry.MaxPlanBindings ||
 		len(input.Sources) > registry.MaxPlanIssuers || input.Revision.Number == 0 ||
 		input.Revision.Candidate == (registry.Digest{}) {
@@ -84,7 +92,7 @@ func ReopenIssuerService(ctx context.Context, cfg *config.Config, store *registr
 		return nil, errors.Join(err, service.Runtime().Close())
 	}
 	permit := authority.RevisionPermit{
-		Action: authority.ReopenRevision, Expected: head, Candidate: head.Candidate,
+		Action: action, Expected: head, Candidate: head.Candidate,
 		Approval: proposal.Approval, Epoch: store.Epoch(),
 	}
 	candidate := authority.IssuerCandidate{
@@ -94,6 +102,13 @@ func ReopenIssuerService(ctx context.Context, cfg *config.Config, store *registr
 			Expected: head, Candidate: head.Candidate,
 			Approval: proposal.Approval, Policy: proposal.Policy, OtherRoles: input.OtherRoles,
 		},
+	}
+	if action == authority.RepairPublication {
+		err = errors.Join(service.Runtime().Repair(ctx, permit, candidate), catalog.Close())
+		if err != nil {
+			return nil, errors.Join(err, service.Runtime().Close())
+		}
+		return service, nil
 	}
 	if _, err = service.Runtime().Reopen(ctx, permit, candidate); err != nil {
 		return nil, errors.Join(err, catalog.Close(), service.Runtime().Close())

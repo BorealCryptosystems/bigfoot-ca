@@ -94,6 +94,13 @@ func (s *LocalIssuerService) Close() error {
 // The caller must protect the configuration and secret files and their parent
 // directories against untrusted replacement while loading.
 func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string) (*LocalIssuerService, error) {
+	return loadIssuerService(ctx, cfg, filename, authority.ReopenRevision)
+}
+
+func loadIssuerService(ctx context.Context, cfg *config.Config, filename string, action authority.RevisionAction) (*LocalIssuerService, error) {
+	if action != authority.ReopenRevision && action != authority.RepairPublication {
+		return nil, ErrIssuerServiceFile
+	}
 	if ctx == nil || ctx.Err() != nil {
 		if ctx != nil {
 			return nil, ctx.Err()
@@ -154,9 +161,9 @@ func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string)
 	if err != nil {
 		return fail(err)
 	}
-	owned.service, err = ReopenIssuerService(ctx, cfg, owned.store, guard, IssuerStartup{
+	owned.service, err = openIssuerService(ctx, cfg, owned.store, guard, IssuerStartup{
 		Revision: doc.Revision, Plan: plan, Sources: sources, OtherRoles: roles,
-	})
+	}, action)
 	if err != nil {
 		if errors.Is(err, issuers.ErrClose) {
 			// The catalog could not prove retirement of every signer. Do not
@@ -164,6 +171,11 @@ func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string)
 			return nil, err
 		}
 		return fail(err)
+	}
+	if action == authority.RepairPublication {
+		// Maintenance must not stage a future catalog or enable administrative
+		// mutation. The caller receives only the maintenance result, not a CA.
+		return owned, nil
 	}
 	if len(doc.Administration) > 0 {
 		management, err := owned.service.Runtime().EnableAdministration(doc.Administration)
