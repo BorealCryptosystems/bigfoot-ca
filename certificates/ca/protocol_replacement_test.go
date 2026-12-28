@@ -177,8 +177,10 @@ func TestProtocolReplacementHTTP(t *testing.T) {
 						require.ErrorAs(t, err, &problem)
 						require.Equal(t, "urn:ietf:params:acme:error:unauthorized", problem.Type)
 						require.Empty(t, stored.CertificateID)
+						require.Equal(t, acme.StatusReady, stored.Status)
 						_, err = f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(stored.ID)), sha256.Sum256([]byte(stored.AccountID)))
 						require.ErrorIs(t, err, registry.ErrMissing)
+						protocolReceiptCount(t, &f, stored.AccountID, 1)
 						return
 					}
 					require.NoError(t, err)
@@ -198,6 +200,9 @@ func TestProtocolReplacementHTTP(t *testing.T) {
 					require.Equal(t, operation, receipt.Request.Operation)
 					require.Equal(t, selected, receipt.Request.Path)
 					require.Equal(t, prior.ID, receipt.Request.Previous)
+					byIntent, err := f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(stored.ID)), sha256.Sum256([]byte(stored.AccountID)))
+					require.NoError(t, err)
+					require.Equal(t, receipt.ID, byIntent.ID)
 					ids, _, err := f.issuer.store.Entries(registry.ByAccount(sha256.Sum256([]byte(stored.AccountID))), 0, 10)
 					require.NoError(t, err)
 					require.Len(t, ids, 2)
@@ -230,10 +235,14 @@ func TestProtocolClientWithoutARI(t *testing.T) {
 			stored, readErr := f.db.GetOrder(t.Context(), path.Base(location))
 			require.NoError(t, readErr)
 			if !allow {
-				require.Error(t, err)
+				var problem *acme.Error
+				require.ErrorAs(t, err, &problem)
+				require.Equal(t, "urn:ietf:params:acme:error:unauthorized", problem.Type)
 				require.Empty(t, stored.CertificateID)
+				require.Equal(t, acme.StatusReady, stored.Status)
 				_, err = f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(stored.ID)), sha256.Sum256([]byte(stored.AccountID)))
 				require.ErrorIs(t, err, registry.ErrMissing)
+				protocolReceiptCount(t, &f, stored.AccountID, 0)
 				return
 			}
 			require.NoError(t, err)
@@ -249,4 +258,11 @@ func TestProtocolClientWithoutARI(t *testing.T) {
 			require.Equal(t, registry.Request{}.Previous, receipt.Request.Previous)
 		})
 	}
+}
+
+func protocolReceiptCount(t *testing.T, f *preparedACMEFixture, account string, want int) {
+	t.Helper()
+	ids, _, err := f.issuer.store.Entries(registry.ByAccount(sha256.Sum256([]byte(account))), 0, 10)
+	require.NoError(t, err)
+	require.Len(t, ids, want)
 }

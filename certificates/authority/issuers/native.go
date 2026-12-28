@@ -119,8 +119,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 		return empty, err
 	}
 	subject, err := identity.ParseSPKI(spki)
-	if err != nil || !separate(subject, b.keys) || !separate(subject, c.membership.roles) || s.CheckNonCAKey(subject) != nil {
+	if err != nil || !separate(subject, b.keys) || !separate(subject, c.membership.roles) {
 		return empty, ErrConflict
+	}
+	if err = s.CheckNonCAKey(subject); err != nil {
+		return empty, errors.Join(ErrConflict, err)
 	}
 	leaf := *template
 	if err = prepareNativeFields(s, spec, auth, spki, &leaf, now); err != nil {
