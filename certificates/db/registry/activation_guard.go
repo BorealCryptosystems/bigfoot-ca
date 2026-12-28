@@ -13,7 +13,6 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
-	"github.com/google/uuid"
 )
 
 // Activation records contain public digests only. The grant and authority
@@ -114,7 +113,7 @@ func (s *Store) activationRecord(tx transaction, head Revision) (activationRecor
 }
 
 func (p *activationPlan) checkPeer(peer *Store, tx transaction, want stamp) error {
-	if !p.g.registered(peer) || peer.recovering() {
+	if !p.g.registered(peer) {
 		return ErrClosed
 	}
 	if err := p.g.checkDomains(peer, tx); err != nil {
@@ -164,14 +163,6 @@ func (p *activationPlan) checkPeer(peer *Store, tx transaction, want stamp) erro
 				if err = requireAbsent(tx, peer.config.index("managed-role", hash[:])); err != nil {
 					return err
 				}
-			}
-		}
-		if b, ok := p.signers[id]; ok {
-			if err := peer.checkEffectProvider(tx, b.Provider, uuid.Nil); err != nil {
-				return err
-			}
-			if err := peer.checkCRLProvider(tx, b.Provider); err != nil {
-				return err
 			}
 		}
 	}

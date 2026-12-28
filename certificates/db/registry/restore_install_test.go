@@ -33,9 +33,10 @@ func TestRestoreInstallPartBoundaries(t *testing.T) {
 	before, err := os.ReadFile(filepath.Join(target, backupAux))
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(staging, backupAux), []byte("must not replace the existing store"), 0600))
-	// An already installed part is left intact. BeginRestore still verifies
-	// the entire image before marking its installation complete.
-	must(t, installPart(staging, target, backupAux))
+	// A second installation is refused and leaves existing bytes intact.
+	if err := installPart(staging, target, backupAux); err != ErrConflict {
+		t.Fatal("existing target accepted", err)
+	}
 	after, err := os.ReadFile(filepath.Join(target, backupAux))
 	must(t, err)
 	if string(before) != string(after) {

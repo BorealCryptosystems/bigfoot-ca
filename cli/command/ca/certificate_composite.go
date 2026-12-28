@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/urfave/cli"
@@ -47,7 +46,7 @@ func selectCompositeServiceRoot(ctx *cli.Context) error {
 }
 
 func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
-	ott, subject string, sans []string, certPath, keyPath string,
+	authorization cautils.CertificateAuthorization, certPath, keyPath string,
 ) error {
 	maxBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
@@ -81,21 +80,9 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	if len(password) == 0 {
 		return localkey.ErrPassword
 	}
-	template, err := flow.CreateSignTemplate(ott, subject, sans)
+	template, err := authorization.Template()
 	if err != nil {
 		return err
-	}
-	jwt, err := token.ParseInsecure(ott)
-	if err != nil {
-		return err
-	}
-	if jwt.Payload.Type() == token.JWK {
-		if ctx.String("token") != "" && len(sans) != 0 {
-			return errors.New("--token and --san are mutually exclusive")
-		}
-		if !strings.EqualFold(subject, template.Subject.CommonName) {
-			return errors.New("token subject and certificate subject do not match")
-		}
 	}
 	if err := newSignatureOutput(certPath); err != nil {
 		return err
@@ -120,6 +107,10 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 		csr.VerifySignature(csr.SubjectPublicKey()) != nil {
 		return errors.New("generated composite CSR is invalid")
 	}
+	ott, err := authorization.Token(ctx, &x509.CertificateRequest{Raw: csrDER})
+	if err != nil {
+		return err
+	}
 	if err := submitCompositeCSR(ctx, flow, ott, csr, certPath); err != nil {
 		return err
 	}
@@ -127,7 +118,11 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	return nil
 }
 
-func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr *composite.CertificateRequest, certPath string) error {
+func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr *composite.CertificateRequest, certPath string) (result error) {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
 	maxBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
 		return err
@@ -151,8 +146,9 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 		return err
 	}
 	signRequest := &api.SignRequest{
-		CsrPEM: api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csr.RawDER()}},
-		OTT:    ott, NotBefore: notBefore, NotAfter: notAfter,
+		IssuerGeneration: selected,
+		CsrPEM:           api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csr.RawDER()}},
+		OTT:              ott, NotBefore: notBefore, NotAfter: notAfter,
 		TemplateData: templateData,
 	}
 	var response *api.SignResponse
@@ -188,6 +184,7 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 	if err != nil {
 		return err
 	}
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
 	if err := validateCompositeSignResponse(ctx, csr.Profile(), csr.SubjectPublicKey(), response); err != nil {
 		return err
 	}

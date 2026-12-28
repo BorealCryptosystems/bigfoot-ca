@@ -129,9 +129,12 @@ func (a *Authority) signCompositeWithPrepared(
 		prov               provisioner.Interface
 		attData            *provisioner.AttestationData
 		webhookCtl         webhookController
+		verifiedX5C        *provisioner.X5C
 	)
 	for _, option := range extraOpts {
 		switch selected := option.(type) {
+		case verifiedSLHSignProvider:
+			verifiedX5C = selected.provider
 		case provisioner.Interface:
 			if prov != nil {
 				return nil, nil, errs.Forbidden("ambiguous signing provisioner")
@@ -165,6 +168,10 @@ func (a *Authority) signCompositeWithPrepared(
 	}
 	if !a.permitsSignatureSubject(prov, issuerName, subjectName) {
 		return nil, prov, errs.Forbidden("signature subject profile is not authorized")
+	}
+	if provider, ok := prov.(*provisioner.X5C); ok && capability.IsSLH(subjectName) &&
+		(provider == nil || verifiedX5C != provider) {
+		return nil, prov, errs.Forbidden("SLH X5C issuance requires a verified proof")
 	}
 	if err := a.callEnrichingWebhooksX509(ctx, prov, webhookCtl, attData, projectedCSR); err != nil {
 		return nil, prov, errs.ForbiddenErr(err, "error enriching composite certificate")

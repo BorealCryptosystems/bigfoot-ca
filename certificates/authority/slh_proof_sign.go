@@ -8,13 +8,15 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 	"io"
+
+	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 )
 
 // The grant is private to the authority and accompanies only the request
@@ -45,21 +47,32 @@ type slhProofV1SignApplication struct {
 func (a *Authority) SignWithSLHProofV1(ctx context.Context,
 	input SLHProofV1RenewRequest,
 ) ([]casapi.X509Certificate, error) {
+	chain, _, err := a.SignWithSLHProofV1Result(ctx, input)
+	return chain, err
+}
+
+// SignWithSLHProofV1Result also returns the managed issuance reference once
+// reserved, including on a later error. The reference grants no permission to
+// repeat or read the operation. Unmanaged issuance and pre-reservation refusals
+// return uuid.Nil. The caller owns the returned certificate representations.
+func (a *Authority) SignWithSLHProofV1Result(ctx context.Context,
+	input SLHProofV1RenewRequest,
+) ([]casapi.X509Certificate, uuid.UUID, error) {
 	if a != nil && a.mtcRole {
-		return nil, errs.Forbidden("classical signing is unavailable in an MTC authority")
+		return nil, uuid.Nil, errs.Forbidden("classical signing is unavailable in an MTC authority")
 	}
 	if a == nil || a.config == nil {
-		return nil, errs.Unauthorized("X5C proof signing is unavailable")
+		return nil, uuid.Nil, errs.Unauthorized("X5C proof signing is unavailable")
 	}
 	policy := a.config.EffectiveSLHProofPolicy()
 	application, request, tokenData, err := a.parseSLHProofV1SignApplicationGuarded(ctx,
 		input.Request, policy)
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	verified, err := a.verifySLHProofV1X5C(ctx, input, "sign", "x509.sign")
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	data := provisioner.X5CVerifiedSignData{
 		Leaf: verified.leaf, Subject: application.Subject,
@@ -73,10 +86,10 @@ func (a *Authority) SignWithSLHProofV1(ctx context.Context,
 	}
 	options, err := verified.provisioner.AuthorizeSignWithVerifiedCertificate(ctx, data)
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	if err := a.reserveSLHProofV1X5C(ctx, input, verified); err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	signOptions := provisioner.SignOptions{
 		NotBefore:    application.NotBefore,
@@ -86,28 +99,37 @@ func (a *Authority) SignWithSLHProofV1(ctx context.Context,
 	if a.UsesIssuerRuntime() {
 		ctx = provisioner.NewContextWithMethod(ctx, provisioner.SignMethod)
 		ctx = mandate.Bind(ctx, mandate.X5CProof, request.RawDER(), input.Proof, options)
-		chain, err := a.signIndirect(ctx, &x509.CertificateRequest{Raw: request.RawDER()}, signOptions, options)
+		chain, id, err := a.signIndirectResult(ctx, &x509.CertificateRequest{Raw: request.RawDER()}, signOptions, options)
 		if err != nil {
-			return nil, err
+			return nil, id, err
 		}
-		return projectRoutedProofChain(chain)
+		projected, err := projectRoutedProofChain(chain)
+		return projected, id, err
+	}
+	if _, compositeIssuer := a.CompositeX509Profile(); compositeIssuer {
+		options = append(options, verifiedSLHSignProvider{provider: verified.provisioner})
+		chain, err := a.SignCompositeWithContext(ctx, request, signOptions, options...)
+		return chain, uuid.Nil, err
 	}
 	if _, err := request.SLH(); err == nil {
 		options = append(options, verifiedSLHSignProvider{provider: verified.provisioner})
-		return a.SignSLHWithContext(ctx, request, signOptions, options...)
+		chain, err := a.SignSLHWithContext(ctx, request, signOptions, options...)
+		return chain, uuid.Nil, err
 	}
 	classic, err := request.Classic()
 	if err != nil || classic == nil {
-		return nil, errs.BadRequest("invalid X5C proof CSR")
+		return nil, uuid.Nil, errs.BadRequest("invalid X5C proof CSR")
 	}
 	if _, slhIssuer := a.SLHX509Profile(); slhIssuer {
-		return a.SignSLHWithContext(ctx, request, signOptions, options...)
+		chain, err := a.SignSLHWithContext(ctx, request, signOptions, options...)
+		return chain, uuid.Nil, err
 	}
 	chain, err := a.SignWithContext(ctx, classic, signOptions, options...)
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
-	return projectClassicSLHProofChain(chain)
+	projected, err := projectClassicSLHProofChain(chain)
+	return projected, uuid.Nil, err
 }
 
 func (a *Authority) parseSLHProofV1SignApplicationGuarded(ctx context.Context,

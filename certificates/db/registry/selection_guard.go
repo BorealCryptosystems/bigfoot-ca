@@ -151,7 +151,7 @@ func (p routePlan) claims(g *Guard, s *Store) []access {
 }
 
 func (p routePlan) peer(g *Guard, s *Store, tx transaction) error {
-	if !g.registered(s) || s.recovering() {
+	if !g.registered(s) {
 		return ErrClosed
 	}
 	if err := g.checkDomains(s, tx); err != nil {

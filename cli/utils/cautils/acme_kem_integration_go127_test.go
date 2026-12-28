@@ -330,6 +330,9 @@ func testKEMWithChallengeProbe(t *testing.T, binary string, interruption *kemInt
 				if issuer == 0 && hierarchy == nil && p == mlkem.MLKEM512 {
 					checkMaintenanceCommands(t, binary, common, trusted, cert, key, &rotation)
 				}
+				if issuer == 0 && hierarchy == nil && !detailed {
+					checkACMERevocationJSON(t, binary, common, cert, cfg.Root[0], server.URL)
+				}
 			})
 		}
 		return

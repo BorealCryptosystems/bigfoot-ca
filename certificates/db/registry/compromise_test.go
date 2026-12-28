@@ -135,9 +135,9 @@ func TestCompromisePropagation(t *testing.T) {
 		before := incidentStatus(t, s, c, false)
 		must(t, s.CheckNonCAKey(c))
 		decision := incidentDecision(s, shared)
-		must(t, s.DeclareCompromise(shared.RawDER(), decision))
-		ref := CompromiseRef{Source: SubjectDeclaration, ID: decision.ID}
-		if err := s.DeclareCompromise(shared.RawDER(), decision); err != ErrConflict {
+		must(t, blockTestSubject(s, shared.RawDER(), decision))
+		ref := CompromiseRef{Source: RevocationCompromise, ID: decision.ID}
+		if err := blockTestSubject(s, shared.RawDER(), decision); err != ErrConflict {
 			t.Fatal("duplicate decision accepted", err)
 		}
 		must(t, s.Close())
@@ -171,17 +171,17 @@ func TestCompromisePropagation(t *testing.T) {
 		}
 		// A second declaration can identify the whole pair independently.
 		whole := incidentDecision(s, c)
-		if err := s.DeclareCompromise(c.RawDER(), whole); err != ErrConflict {
+		if err := blockTestSubject(s, c.RawDER(), whole); err != ErrConflict {
 			t.Fatal("stale administrative preflight accepted", err)
 		}
 		whole.KeyVersion = incidentStatus(t, s, c, true).Version
-		must(t, s.DeclareCompromise(c.RawDER(), whole))
+		must(t, blockTestSubject(s, c.RawDER(), whole))
 		incidentStatus(t, s, c.Components()[0], true)
 		incidentStatus(t, s, d.Components()[0], false)
 		if incidentStatus(t, s, d, true).Version != 2 {
 			t.Fatal("shared component version stale")
 		}
-		incidentInventory(t, s, CompromiseRef{Source: SubjectDeclaration, ID: whole.ID}, ids)
+		incidentInventory(t, s, CompromiseRef{Source: RevocationCompromise, ID: whole.ID}, ids)
 	})
 }
 
@@ -195,16 +195,16 @@ func TestCompromiseSelectedComponent(t *testing.T) {
 		incidentIssue(t, s, e, 22, d.RawDER())
 		claim := incidentDecision(s, c)
 		claim.Component = d.Components()[0].Digest()
-		if err := s.DeclareCompromise(c.RawDER(), claim); err != ErrInvalid {
+		if err := blockTestSubject(s, c.RawDER(), claim); err != ErrInvalid {
 			t.Fatal("unrelated component accepted", err)
 		}
 		claim.Component = c.Components()[0].Digest()
-		must(t, s.DeclareCompromise(c.RawDER(), claim))
+		must(t, blockTestSubject(s, c.RawDER(), claim))
 		incidentStatus(t, s, c, true)
 		incidentStatus(t, s, shared, false)
 		incidentStatus(t, s, d, false)
 		incidentIssue(t, s, e, 23, shared.RawDER())
-		incidentInventory(t, s, CompromiseRef{Source: SubjectDeclaration, ID: claim.ID}, []uuid.UUID{affected})
+		incidentInventory(t, s, CompromiseRef{Source: RevocationCompromise, ID: claim.ID}, []uuid.UUID{affected})
 	})
 }
 
@@ -220,7 +220,7 @@ func TestCompromiseCA(t *testing.T) {
 		if err := s.CheckNonCAKey(key); err != ErrConflict {
 			t.Fatal("issuer used for another role", err)
 		}
-		if err := s.DeclareCompromise(key.RawDER(), decision); err != ErrMissing {
+		if err := blockTestSubject(s, key.RawDER(), decision); err != ErrMissing {
 			t.Fatal("remote CA compromise", err)
 		}
 		for _, change := range []func(*CompromiseDeclaration){
@@ -234,12 +234,12 @@ func TestCompromiseCA(t *testing.T) {
 		} {
 			bad := decision
 			change(&bad)
-			if err := s.DeclareCACompromise(key.RawDER(), bad); err != ErrInvalid {
+			if err := recordTestCARevocation(s, key.RawDER(), bad); err != ErrInvalid {
 				t.Fatal("invalid confirmation", err)
 			}
 		}
 		incidentStatus(t, s, key, false)
-		must(t, s.DeclareCACompromise(key.RawDER(), decision))
+		must(t, recordTestCARevocation(s, key.RawDER(), decision))
 		ref := CompromiseRef{Source: LocalCACompromise, ID: decision.ID}
 		incidentInventory(t, s, ref, []uuid.UUID{id})
 		incidentStatus(t, s, key, true)
@@ -275,7 +275,7 @@ func TestCompromiseCAAliases(t *testing.T) {
 			if err := s.CheckNonCAKey(key); err != ErrConflict {
 				t.Fatal("cross-role alias escaped", err)
 			}
-			if err := s.DeclareCompromise(key.RawDER(), incidentDecision(s, key)); err != ErrMissing {
+			if err := blockTestSubject(s, key.RawDER(), incidentDecision(s, key)); err != ErrMissing {
 				t.Fatal("remote CA alias accepted", err)
 			}
 			r, _ := planWithKey(t, e, 51, "alias", key.RawDER())
@@ -288,11 +288,33 @@ func TestCompromiseCAAliases(t *testing.T) {
 		if err := s.CheckNonCAKey(identity.PublicKey{}); err != ErrInvalid {
 			t.Fatal("zero key accepted")
 		}
-		if err := s.DeclareCACompromise(asn1.NullBytes, incidentDecision(s, c)); err != ErrInvalid {
+		if err := recordTestCARevocation(s, asn1.NullBytes, incidentDecision(s, c)); err != ErrInvalid {
 			t.Fatal("malformed SPKI accepted")
 		}
-		must(t, s.DeclareCACompromise(c.RawDER(), incidentDecision(s, c)))
+		must(t, recordTestCARevocation(s, c.RawDER(), incidentDecision(s, c)))
 		incidentStatus(t, s, shared, true)
 		incidentStatus(t, s, d, true)
+	})
+}
+
+// Unit-level exercise of the key guard, independently of protocol adapters.
+// End-to-end revocation coverage uses Guard.Revoke and RecordRevocation.
+func blockTestSubject(s *Store, spki []byte, d CompromiseDeclaration) error {
+	key, err := identity.ParseSPKI(spki)
+	if err != nil {
+		return ErrInvalid
+	}
+	return s.withBlock(key, d.Component, func() error {
+		return s.run(true, func(tx transaction) error {
+			return s.blockKey(tx, key, d, RevocationCompromise)
+		})
+	})
+}
+
+func recordTestCARevocation(s *Store, spki []byte, d CompromiseDeclaration) error {
+	return s.RecordRevocation(RevocationRequest{
+		CAKey:     &CAKeyRevocation{ID: d.ID, SPKI: spki, Key: d.Key, Version: d.KeyVersion},
+		Authority: d.Authority, Epoch: d.Epoch, Revision: d.Revision,
+		Reason: 2, At: d.At, Actor: d.Actor, Proof: d.Proof, Component: d.Component,
 	})
 }

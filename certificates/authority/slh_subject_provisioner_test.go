@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	authorityconfig "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -180,6 +181,27 @@ func TestSLHSubjectProvisionerBoundary(t *testing.T) {
 		}
 		if err := a.authorizeSignatureSubject("classic", key.Public(), x5c); err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("explicit-composite-holder", func(t *testing.T) {
+		issuer, err := composite.MLDSA44Ed25519.Name()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.activeSLHHolder(issuer, x5c) {
+			t.Fatal("composite issuer admitted without explicit subject policy")
+		}
+		x5c.SignaturePolicy = &provisioner.SignaturePolicy{AllowedProfiles: []string{profile.String()}}
+		if a.activeSLHHolder(issuer, x5c) {
+			t.Fatal("composite issuer admitted without the proof service")
+		}
+		a.config.AuthorityConfig.SLHProof = &authorityconfig.SLHProofOptions{Enabled: true}
+		if !a.activeSLHHolder(issuer, x5c) {
+			t.Fatal("active explicitly configured X5C holder rejected")
+		}
+		foreign := *x5c
+		if a.activeSLHHolder(issuer, &foreign) || a.activeSLHHolder(issuer, (*provisioner.X5C)(nil)) {
+			t.Fatal("inactive X5C instance admitted")
 		}
 	})
 }

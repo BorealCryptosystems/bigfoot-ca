@@ -47,22 +47,23 @@ func (c *Client) SignWithSLHProofV1(ctx context.Context, body []byte,
 }
 
 // RevokeWithSLHProofV1 sends an X.509 proof bound to a serial and revocation
-// reason. A successful response is the inherited {"status":"ok"} object.
+// reason. The response retains the scoped issuance reference and publication
+// observation. An explicit signed issuance ID must match the returned ID.
+// Legacy authorities return status alone. Errors never cause a second POST.
 func (c *Client) RevokeWithSLHProofV1(ctx context.Context, body []byte,
 	maxRequestBytes, maxResponseBytes int64,
-) error {
+) (*api.RevokeResponse, error) {
+	id, err := slhRevocationReference(body, maxRequestBytes)
+	if err != nil {
+		return nil, err
+	}
 	encoded, err := c.sendSLHProofV1(ctx, "/revoke", body,
 		maxRequestBytes, maxResponseBytes, http.StatusOK)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var response struct {
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(encoded, &response); err != nil || response.Status != "ok" {
-		return errors.New("SLH proof revocation response is invalid")
-	}
-	return nil
+	defer clear(encoded)
+	return readRevocationResponse(io.NopCloser(bytes.NewReader(encoded)), id)
 }
 
 // SSHSignWithSLHProofV1 requests an SSH certificate with an X.509 proof in
@@ -128,14 +129,34 @@ func (c *Client) sendSLHProofV1(ctx context.Context, path string, body []byte,
 	if err != nil {
 		return nil, clientError(err)
 	}
-	defer response.Body.Close()
-	encoded, err := io.ReadAll(io.LimitReader(response.Body,
-		maxResponseBytes+1))
-	if err != nil || int64(len(encoded)) > maxResponseBytes {
-		return nil, errors.New("SLH proof response exceeds its limit or cannot be read")
+	encoded, err := readSLHProofResponse(response.Body, maxResponseBytes)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode >= http.StatusBadRequest {
+		defer clear(encoded)
+		return nil, decodeCAError(response, encoded)
 	}
 	if response.StatusCode != expectedStatus {
+		clear(encoded)
 		return nil, errors.New("SLH proof CA returned an unsuccessful status")
+	}
+	return encoded, nil
+}
+
+// The caller validates the positive limit, including room for a sentinel byte.
+// This function owns closing the body. A partial response never becomes success;
+// preserve read and close causes without including the response in diagnostics.
+func readSLHProofResponse(body io.ReadCloser, limit int64) ([]byte, error) {
+	encoded, readErr := io.ReadAll(io.LimitReader(body, limit+1))
+	closeErr := body.Close()
+	var limitErr error
+	if int64(len(encoded)) > limit {
+		limitErr = errors.New("SLH proof response exceeds its limit")
+	}
+	if err := errors.Join(readErr, closeErr, limitErr); err != nil {
+		clear(encoded)
+		return nil, errors.Join(errors.New("SLH proof response could not be completed; do not resubmit"), err)
 	}
 	return encoded, nil
 }

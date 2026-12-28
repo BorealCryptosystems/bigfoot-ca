@@ -78,19 +78,28 @@ func (x *ScopedLists) resolve(id uuid.UUID, serial string) (registry.Reservation
 // UUID or an independently unambiguous serial. A verified TLS peer can only
 // revoke its own exact leaf. The caller supplies the verified TLS chain.
 func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOptions) (RevocationResult, error) {
+	return a.revokeScoped(ctx, id, o, nil, nil)
+}
+
+// holder is populated only by a verified application proof. It is not a
+// synthetic TLS peer. Both holder transports require the historical Self right.
+func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOptions, holder []byte, consume func() error) (RevocationResult, error) {
 	var out RevocationResult
 	x := a.ScopedLists()
+	proof := len(holder) != 0
 	if x == nil || a.mtcRole || o == nil || !o.PassiveOnly || o.ReasonCode < 0 || o.ReasonCode > 10 ||
-		o.ReasonCode == 7 || o.ReasonCode == 8 || id == uuid.Nil && o.Serial == "" || o.MTLS == (o.OTT != "") || o.ACME {
+		o.ReasonCode == 7 || o.ReasonCode == 8 || id == uuid.Nil && o.Serial == "" || o.ACME ||
+		proof && (o.MTLS || o.OTT != "" || consume == nil) || !proof && o.MTLS == (o.OTT != "") {
 		return out, registry.ErrInvalid
 	}
+	self := o.MTLS || proof
 	var provisionerID, subject string
 	if o.MTLS {
 		if o.Crt == nil || len(o.VerifiedChains) == 0 || len(o.VerifiedChains[0]) == 0 || o.VerifiedChains[0][0] == nil ||
 			!bytes.Equal(o.VerifiedChains[0][0].Raw, o.Crt.Raw) {
 			return out, ErrRevocationCredential
 		}
-	} else {
+	} else if !proof {
 		if provisioner.MethodFromContext(ctx) != provisioner.RevokeMethod {
 			return out, ErrRevocationCredential
 		}
@@ -110,7 +119,7 @@ func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 	}
 	r := v.Request
 	var actor registry.Digest
-	if !o.MTLS {
+	if !self {
 		if sha256.Sum256([]byte(provisionerID)) != r.Provisioner {
 			return out, registry.ErrMissing
 		}
@@ -132,8 +141,11 @@ func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 	if err != nil {
 		return out, err
 	}
-	if o.MTLS {
-		if !bytes.Equal(o.Crt.Raw, leaf.Leaf) {
+	if self {
+		if o.MTLS {
+			holder = o.Crt.Raw
+		}
+		if !bytes.Equal(holder, leaf.Leaf) {
 			return out, registry.ErrMissing
 		}
 		actor = leaf.Fingerprint
@@ -155,7 +167,7 @@ func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 		return out, err
 	}
 	grant, ok := x.grants[revocationKey{r.Path.Generation, r.Provisioner, protocol, profile}]
-	if !ok || o.MTLS && !grant.Self || !o.MTLS && !grant.Token {
+	if !ok || self && !grant.Self || !self && !grant.Token {
 		return out, ErrRevocationDenied
 	}
 	if _, ok := x.rules[r.Publication]; !ok {
@@ -183,6 +195,11 @@ func (a *Authority) RevokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 	auth.Facts.Now = request.At
 	if !decision.Evaluate(auth.Facts, auth.Policy).Allowed() {
 		return out, ErrRevocationDenied
+	}
+	if consume != nil {
+		if err := consume(); err != nil {
+			return out, errors.Join(ErrRevocationCredential, err)
+		}
 	}
 	d, err := x.guard.Revoke(ctx, x.store, auth)
 	if err != nil {

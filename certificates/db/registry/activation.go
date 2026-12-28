@@ -113,7 +113,7 @@ func (g *Guard) CheckPublisher(ctx context.Context, s *Store, a Activation) erro
 }
 
 func (g *Guard) activatePlan(ctx context.Context, s *Store, a Activation, mode activationMode) (Revision, error) {
-	if ctx == nil || !g.registered(s) || s.recovering() || s.importing || !present(a.Candidate) || a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() ||
+	if ctx == nil || !g.registered(s) || s.importing || !present(a.Candidate) || a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() ||
 		a.Signers == nil || a.OtherRoles == nil || len(a.Signers) > MaxPlanIssuers || len(a.OtherRoles) > MaxPlanBindings || len(a.Continuity) > MaxPlanIssuers {
 		return Revision{}, ErrInvalid
 	}
@@ -170,7 +170,7 @@ func (p *activationPlan) prepare() error {
 	}
 	p.proposal = q
 	for _, peer := range p.g.stores {
-		if peer.recovering() || !p.g.registered(peer) {
+		if !p.g.registered(peer) {
 			return ErrConflict
 		}
 		head, err := peer.CurrentRevision()

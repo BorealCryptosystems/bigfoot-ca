@@ -6,6 +6,7 @@ package registry
 import (
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,7 +31,7 @@ var (
 	ErrAmbiguous = errors.New("registry: qualified reference required")
 	ErrClosed    = errors.New("registry: closed")
 	ErrBusy      = errors.New("registry: site already owned")
-	ErrUncertain = errors.New("registry: storage outcome unknown, reconcile before proceeding")
+	ErrUncertain = errors.New("registry: storage outcome unknown; observe the durable result, do not repeat the operation")
 )
 
 // Values belong to the transaction. All data crossing this boundary is copied.
@@ -51,7 +52,6 @@ type Store struct {
 	// request, configuration field or provider.
 	now       func() time.Time
 	effects   atomic.Pointer[Guard]
-	recovery  *Restoration
 	mu        sync.RWMutex
 	writer    sync.Mutex
 	db        backend
@@ -64,7 +64,7 @@ type Store struct {
 func (s *Store) Close() error {
 	if g := s.effects.Load(); g != nil {
 		g.mu.Lock()
-		if len(g.running) > 0 || g.maintenance {
+		if len(g.running) > 0 || slices.ContainsFunc(g.queue, func(t *ticket) bool { return t.continuation }) {
 			g.mu.Unlock()
 			return ErrBusy
 		}
@@ -86,34 +86,12 @@ func (s *Store) Close() error {
 	return nil
 }
 
-func (s *Store) recovering() bool { return s.recovery != nil }
-
 func (s *Store) run(write bool, action func(transaction) error) error {
-	if write {
-		if s.recovering() {
-			return ErrConflict
-		}
-		// A guard shares key permissions across its immutable participant
-		// set. No participant can begin an ordinary effect while recovery
-		// of one domain is underway.
-		if g := s.effects.Load(); g != nil {
-			for _, peer := range g.stores {
-				if peer.recovering() {
-					return ErrConflict
-				}
-			}
-		}
-	}
 	return s.execute(write, action)
 }
 
-// Publication and evidence reconciliation are the only mutations available
-// to an offline recovery handle. No access to a normal issuer is implied.
+// Publication uses the same owned backend transaction.
 func (s *Store) runPublication(action func(transaction) error) error {
-	return s.execute(true, action)
-}
-
-func (s *Store) runReconciliation(action func(transaction) error) error {
 	return s.execute(true, action)
 }
 
@@ -134,9 +112,6 @@ func (s *Store) execute(write bool, action func(transaction) error) error {
 	var inner error
 	err := op(func(t transaction) error {
 		inner = checkMode(t, s.config, s.importing)
-		if inner == nil && s.recovering() {
-			inner = s.checkRecoveryHandle(t)
-		}
 		if inner == nil {
 			inner = action(t)
 		}

@@ -145,7 +145,7 @@ func TestGuardNativeReplacement(t *testing.T) {
 			called := false
 			if op == Rekey {
 				key := incidentKey(t, r.SPKI)
-				must(t, s.DeclareCompromise(r.SPKI, incidentDecision(s, key)))
+				must(t, blockTestSubject(s, r.SPKI, incidentDecision(s, key)))
 			}
 			_, err = g.Commit(t.Context(), f, func() ([]byte, error) { called = true; return sign(t, e, tbs), nil })
 			if op == Renew {
@@ -181,7 +181,7 @@ func TestGuardPriorityAndCancellation(t *testing.T) {
 			t.Fatal("reader passed closed admission", err)
 		}
 		key := incidentKey(t, r.SPKI)
-		must(t, s.DeclareCompromise(r.SPKI, incidentDecision(s, key)))
+		must(t, blockTestSubject(s, r.SPKI, incidentDecision(s, key)))
 		incidentStatus(t, s, key, true)
 		observeState(t, g, s, id, EffectReserved)
 	})

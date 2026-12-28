@@ -95,7 +95,7 @@ func TestBoundClassicStartupNotices(t *testing.T) {
 				f.interruptResult = errors.New("test cut after real signing")
 				f.sign(t, true)
 				if cause == "delivery-withheld" {
-					forbidTestSubject(t, f.issuer.store, f.csr.RawSubjectPublicKeyInfo)
+					forbidTestSubject(t, f.instance, f.issuer.guard, f.issuer.store, f.csr.RawSubjectPublicKeyInfo, f.order.ProvisionerID, f.order.AccountID)
 				}
 			}
 			captured := captureRecoveryNotices(t)
@@ -132,7 +132,7 @@ func TestBoundPoPStartupAndSweepNotices(t *testing.T) {
 			}
 			raw, _ := f.cut(t, cut)
 			if cause == "delivery-withheld" {
-				forbidTestSubject(t, f.issuer.store, f.spki)
+				forbidTestSubject(t, f.instance, f.issuer.guard, f.issuer.store, f.spki, f.order.ProvisionerID, f.order.AccountID)
 			}
 			captured := captureRecoveryNotices(t)
 			f.restart(t)
@@ -242,7 +242,7 @@ func TestBoundClassicRecoveryInspectionDoesNotRelease(t *testing.T) {
 			after, err := f.issuer.guard.Observe(f.issuer.store, reserved.ID)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
-			forbidTestSubject(t, f.issuer.store, f.csr.RawSubjectPublicKeyInfo)
+			forbidTestSubject(t, f.instance, f.issuer.guard, f.issuer.store, f.csr.RawSubjectPublicKeyInfo, f.order.ProvisionerID, f.order.AccountID)
 			require.NoError(t, f.db.ReportBoundClassicRecovery(t.Context(), f.instance.auth))
 			assertRecoveryNotice(t, captured, f.order, "delivery-withheld")
 			after, err = f.issuer.guard.Observe(f.issuer.store, reserved.ID)

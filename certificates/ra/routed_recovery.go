@@ -60,7 +60,7 @@ func (s *Service) settleRoute(rec record) error {
 	switch state {
 	case registry.EffectRejected:
 		return s.rejectUnsigned(rec)
-	case registry.EffectUncertain, registry.EffectIsolated:
+	case registry.EffectUncertain:
 		return nil
 	case registry.EffectIssued:
 		result, err := s.auth.ReadRAResult(context.Background(), rec.Routed.Binding, true)

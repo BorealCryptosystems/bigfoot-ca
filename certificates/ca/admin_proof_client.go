@@ -128,6 +128,12 @@ func (transport *slhAdminProofTransport) exchangeHandleAndSend(
 	if err != nil {
 		return nil, err
 	}
+	if response.StatusCode >= http.StatusBadRequest && response.StatusCode <= 599 {
+		// Authentication failed before the business request was sent. Preserve
+		// the bounded server response for the caller's usual error decoder,
+		// including its HTTP status and request reference. The caller owns Body.
+		return response, nil
+	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusCreated {
 		return nil, errors.New("SLH admin proof exchange was refused")
@@ -183,7 +189,6 @@ var slhAdminRoutePatterns = []slhAdminRoutePattern{
 	{"GET", "/issuer-revisions/current"},
 	{"POST", "/issuer-revisions/validate"},
 	{"POST", "/issuer-revisions/activate"},
-	{"POST", "/key-compromises"},
 	{"GET", "/key-impacts/{id}"},
 	{"GET", "/issuances/{id}/status"},
 	{"GET", "/provisioners/{name}"}, {"GET", "/provisioners"},

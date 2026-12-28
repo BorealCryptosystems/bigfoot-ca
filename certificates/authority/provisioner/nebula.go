@@ -45,7 +45,7 @@ const (
 type Nebula struct {
 	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
 	PolicyRevision  string           `json:"policyRevision,omitempty"`
-	ID              string           `json:"-"`
+	ID              string           `json:"id,omitempty"`
 	Type            string           `json:"type"`
 	Name            string           `json:"name"`
 	Roots           []byte           `json:"roots"`

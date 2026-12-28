@@ -119,7 +119,7 @@ func TestCRLGuardProducerRace(t *testing.T) {
 	})
 }
 
-func TestCRLGuardRecovery(t *testing.T) {
+func TestCRLGuardInterruptedPublication(t *testing.T) {
 	engines(t, func(t *testing.T, engine Engine) {
 		site := initFixture(t, engine)
 		s := site.open(t)
@@ -150,16 +150,6 @@ func TestCRLGuardRecovery(t *testing.T) {
 		if err = s.StoreCRL(a.Reservation, lost, clock()); err != ErrConflict {
 			t.Fatal("late producer", err)
 		}
-		attempt := uuid.New()
-		actor := digest("recovery officer")
-		if err = g.SuspendPublication(ctx, s, ref, 1, attempt, Digest{}); err == nil {
-			t.Fatal("no recovery actor")
-		}
-		must(t, g.SuspendPublication(ctx, s, ref, 1, attempt, actor))
-		must(t, g.SuspendPublication(ctx, s, ref, 1, attempt, actor))
-		if err = g.SuspendPublication(ctx, s, ref, 1, attempt, digest("other actor")); err == nil {
-			t.Fatal("replaced recovery actor")
-		}
 		req.Reason = 1
 		d, err := g.Revoke(ctx, s, crlRevokeGrant(t, s, req))
 		must(t, err)
@@ -168,23 +158,13 @@ func TestCRLGuardRecovery(t *testing.T) {
 		if incident.Declaration.Revision != req.Revision || d.Request != req {
 			t.Fatal("compromise not bound")
 		}
-		h := crlRead(t, s, ref)
-		recovery := CRLRecovery{
-			Authority: s.AuthorityID(), Epoch: s.Epoch(), Revision: req.Revision, Term: h.Term, Attempt: attempt,
-			Final: h.CRLCheckpoint, Evidence: digest("full frozen proof"),
-		}
-		if err = g.ReconcilePublication(ctx, s, recovery, actor); err == nil {
-			t.Fatal("accepted incomplete exclusion")
-		}
-		recovery.Exclusion = digest("former producer stopped")
-		must(t, g.ReconcilePublication(ctx, s, recovery, actor))
 		next, body := crlPublishGrant(t, s, e, ref)
-		if next.Reservation.Number != "2" || next.Reservation.Term <= a.Reservation.Term {
+		if next.Reservation.Number != "2" || next.Reservation.Term != a.Reservation.Term {
 			t.Fatal("number not burned")
 		}
 		der := crlGuardSign(t, g, s, e, next, body)
-		if _, err = g.DistributionCRL(s, crlFirstURL); err == nil {
-			t.Fatal("served before recovery confirmation")
+		if got, err := g.DistributionCRL(s, crlFirstURL); err != nil || !bytes.Equal(got, der) {
+			t.Fatal("staged bytes unavailable for ordinary readback", err)
 		}
 		if err = g.ConfirmCRL(ctx, s, a, map[string][]byte{crlFirstURL: lost}); err == nil {
 			t.Fatal("old producer confirmed")
@@ -222,7 +202,7 @@ func TestCRLGuardIncident(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			block = s.DeclareCACompromise(key.RawDER(), incident)
+			block = recordTestCARevocation(s, key.RawDER(), incident)
 			return der, nil
 		})
 		must(t, block)

@@ -209,8 +209,16 @@ func (r *functionReview) reviewResponders(t *testing.T) {
 		GetOrder FinalizeOrder GetRenewalInfo RevokeCert finalizePoP`)
 	r.add(t, acme, internalOnly, "protocol decoding, logging or unmounted rejection helper",
 		"NotImplemented logNonce readJWSBody logOrdersByAccount logRevoke")
+	seenAdmin := make(map[string]bool)
 	for handler := range adminEvidence() {
 		name := handler
+		if strings.HasPrefix(handler, "issuerChange(") {
+			name = "issuerChange"
+			if seenAdmin[name] {
+				continue
+			}
+			seenAdmin[name] = true
+		}
 		switch {
 		case strings.HasSuffix(handler, "Policy"):
 			name = "policyAdminResponder." + handler
@@ -222,7 +230,11 @@ func (r *functionReview) reviewResponders(t *testing.T) {
 			r.add(t, admin, sdkOnly, adminAction(handler), name)
 			continue
 		}
-		r.add(t, admin, fullAccess, adminAction(handler), name)
+		reason := adminAction(handler)
+		if name == "issuerChange" {
+			reason = "ca/admin/issuer/validate ca/admin/issuer/activate"
+		}
+		r.add(t, admin, fullAccess, reason, name)
 	}
 	r.add(t, admin, fullAccess, "delegated EAB management",
 		"acmeAdminResponder.getExternalAccountKeys acmeAdminResponder.createExternalAccountKey acmeAdminResponder.deleteExternalAccountKey")

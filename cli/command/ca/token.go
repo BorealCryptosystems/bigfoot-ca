@@ -34,7 +34,7 @@ func tokenCommand() cli.Command {
 [**--output-file**=<file>] [**--kms**=uri] [**--key**=<file>] [**--san**=<SAN>] [**--offline**]
 [**--revoke**] [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--x5c-insecure**]
 [**--sshpop-cert**=<file>] [**--sshpop-key**=<file>]
-[**--cnf**=<fingerprint>] [**--cnf-file**=<file>]
+[**--cnf**=<fingerprint>] [**--cnf-file**=<file>] [**--issuer-generation**=<uuid>]
 [**--ssh**] [**--host**] [**--principal**=<name>] [**--k8ssa-token-path**=<file>]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
 [**--set**=<key=value>] [**--set-file**=<file>]`,
@@ -101,6 +101,14 @@ $ bigfoot ca token --cnf PJLNhtQoBE1yGN_ZKzr4Y2U5pyqIGiyyszkoz2raDOw internal.ex
 Get a new token with a confirmation claim to enforce the use of a given CSR:
 '''
 bigfoot ca token --cnf-file internal.csr internal.example.com
+'''
+
+Authorize one issuer generation for the exact CSR. This requires an online
+JWK provisioner and either --cnf-file or --cnf. Pass the same generation and
+CSR to **bigfoot ca sign**; the authority checks the signed selection and its
+permissions. Token generation alone does not reserve or issue a certificate:
+'''
+$ bigfoot ca token --issuer-generation <uuid> --cnf-file internal.csr internal.example.com
 '''
 
 Get a new token signed with the given private key, the public key must be
@@ -241,6 +249,7 @@ multiple principals.`,
 			flags.NebulaKey,
 			flags.Confirmation,
 			flags.ConfirmationFile,
+			flags.IssuerGeneration,
 			cli.StringFlag{
 				Name: "key",
 				Usage: `The private key <file> used to sign the JWT. This is usually downloaded from
@@ -281,6 +290,18 @@ be invalid for any other API request.`,
 }
 
 func tokenAction(ctx *cli.Context) error {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
+	if selected != nil {
+		if ctx.Bool("offline") || ctx.Bool("ssh") || ctx.Bool("revoke") || ctx.Bool("renew") || ctx.Bool("rekey") || ctx.String("x5c-cert") != "" {
+			return errors.New("--issuer-generation requires an online JWK token for initial X.509 issuance")
+		}
+		if ctx.String("cnf") == "" && ctx.String("cnf-file") == "" {
+			return errors.New("--issuer-generation requires --cnf-file or --cnf for the exact CSR")
+		}
+	}
 	if err := errs.NumberOfArguments(ctx, 1); err != nil {
 		return err
 	}
@@ -360,7 +381,13 @@ func tokenAction(ctx *cli.Context) error {
 	// Add options to create a confirmation claim if a CSR or SSH public key is
 	// passed.
 	var tokenOpts []cautils.Option
-	if cnfFile != "" {
+	if cnfFile != "" && selected != nil {
+		csr, err := readSelectedTokenCSR(ctx, cnfFile)
+		if err != nil {
+			return err
+		}
+		tokenOpts = append(tokenOpts, cautils.WithCertificateRequest(csr))
+	} else if cnfFile != "" {
 		in, err := utils.ReadFile(cnfFile)
 		if err != nil {
 			return err

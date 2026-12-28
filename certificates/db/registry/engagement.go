@@ -21,7 +21,6 @@ type EffectState string
 const (
 	EffectReserved  EffectState = "reserved"
 	EffectUncertain EffectState = "uncertain"
-	EffectIsolated  EffectState = "isolated"
 	EffectIssued    EffectState = "issued"
 	EffectRejected  EffectState = "rejected"
 )
@@ -95,7 +94,7 @@ func (s *Store) effect(tx transaction, v Reservation) (effectRecord, error) {
 		if err != nil || r.Fingerprint != e.Fingerprint {
 			return zero, ErrStore
 		}
-	case EffectUncertain, EffectRejected, EffectIsolated:
+	case EffectUncertain, EffectRejected:
 		if !e.ResultObservedAt.IsZero() || e.Delivery != "" || present(e.Fingerprint) || requireAbsent(tx, idx("receipt", v.ID[:])) != nil {
 			return zero, ErrStore
 		}
@@ -212,9 +211,7 @@ func (g *Guard) engage(ctx context.Context, f Footprint) (*ticket, error) {
 		g.release(t)
 		return nil, err
 	}
-	if f.plan.Binding.Class != TransactionalEffect {
-		g.signing(t)
-	}
+	g.signing(t)
 	return t, nil
 }
 
@@ -222,11 +219,6 @@ func (g *Guard) engage(ctx context.Context, f Footprint) (*ticket, error) {
 // resources. Other uses of an issuer or provider remain independent.
 func (f Footprint) reserveConflicts(tx transaction) error {
 	r := f.reserved.Request
-	if f.plan.Binding.Class != SoftwareEffect {
-		if err := write(tx, f.store.config.index("effect-provider", f.plan.Binding.Provider[:]), f.plan.ID); err != nil {
-			return err
-		}
-	}
 	if r.Previous != uuid.Nil && r.Protocol == ACME {
 		return insert(tx, f.store.config.index("effect-replaces", r.Previous[:]), f.plan.ID)
 	}
@@ -256,7 +248,7 @@ func (f Footprint) dispatch(ctx context.Context) error {
 // spans this call. Returned metadata excludes DER, even after success.
 // Cancellation after dispatch never authorizes a retry.
 func (g *Guard) Commit(ctx context.Context, f Footprint, sign func() ([]byte, error)) (Result, error) {
-	if sign == nil || f.plan.Binding.Class == TransactionalEffect {
+	if sign == nil {
 		return Result{}, ErrInvalid
 	}
 	t, err := g.engage(ctx, f)

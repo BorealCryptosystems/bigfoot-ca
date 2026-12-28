@@ -136,7 +136,7 @@ func (a *Authority) init() (err error) {
 	}
 
 	// Initialize the X.509 CA Service if it has not been set in the options.
-	if a.x509CAService == nil {
+	if a.x509CAService == nil && !a.managedServiceTLS() {
 		var options casapi.Options
 		if a.config.AuthorityConfig.Options != nil {
 			options = *a.config.AuthorityConfig.Options

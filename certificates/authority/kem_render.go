@@ -186,7 +186,7 @@ func (a *Authority) renderKEM(ctx context.Context, subject *mlkem.PublicKey,
 	if err != nil || current != selected {
 		return nil, prov, errs.Forbidden("KEM provisioner changed before signing")
 	}
-	if err := a.checkRenderedProfile(profile, prov, provisioner.IssueX509, leaf, false); err != nil {
+	if err := a.checkRenderedProfile(profile, prov, provisioner.IssueX509, leaf, route != nil); err != nil {
 		return nil, prov, err
 	}
 	chain, err := issue(leaf, selected, pInfo, signOpts)

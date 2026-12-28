@@ -88,6 +88,9 @@ func (c *Client) postCompositeProof(ctx context.Context, path, proof string, bod
 	if int64(len(data)) > maxBytes {
 		return nil, errors.New("composite CA response exceeds the configured input limit")
 	}
+	if response.StatusCode >= http.StatusBadRequest {
+		return nil, decodeCAError(response, data)
+	}
 	if response.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("composite CA returned HTTP %d", response.StatusCode)
 	}

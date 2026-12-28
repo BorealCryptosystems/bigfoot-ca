@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -155,15 +157,21 @@ func slhCSRRequestProbe(r *http.Request, limit int64) bool {
 func writeSLHSignResponse(w http.ResponseWriter, r *http.Request,
 	a Authority, chain []casapi.X509Certificate,
 ) {
+	writeSLHSignResponseWithReference(w, r, a, chain, uuid.Nil)
+}
+
+func writeSLHSignResponseWithReference(w http.ResponseWriter, r *http.Request,
+	a Authority, chain []casapi.X509Certificate, id uuid.UUID,
+) {
 	if len(chain) == 0 {
-		render.Error(w, r, errs.InternalServer("SLH CA response is empty"))
+		writeRoutedError(w, r, id, errs.InternalServer("SLH CA response is empty"))
 		return
 	}
 	projections := make([]*x509.Certificate, 0, len(chain))
 	for _, item := range chain {
 		certificate, err := x509.ParseCertificate(item.RawDER())
 		if err != nil {
-			render.Error(w, r, errs.InternalServerErr(err))
+			writeRoutedError(w, r, id, errs.InternalServerErr(err))
 			return
 		}
 		projections = append(projections, certificate)
@@ -171,7 +179,7 @@ func writeSLHSignResponse(w http.ResponseWriter, r *http.Request,
 	if issued, err := chain[0].SLH(); err == nil {
 		public, parseErr := issued.SubjectPublicKey()
 		if parseErr != nil {
-			render.Error(w, r, errs.InternalServerErr(parseErr))
+			writeRoutedError(w, r, id, errs.InternalServerErr(parseErr))
 			return
 		}
 		projections[0].PublicKey = public
@@ -180,11 +188,11 @@ func writeSLHSignResponse(w http.ResponseWriter, r *http.Request,
 	} else if issued, err := chain[0].Classic(); err == nil {
 		if issued.PublicKey == nil ||
 			!bytes.Equal(issued.Raw, projections[0].Raw) {
-			render.Error(w, r, errs.InternalServer("classical renewal certificate is invalid"))
+			writeRoutedError(w, r, id, errs.InternalServer("classical renewal certificate is invalid"))
 			return
 		}
 	} else {
-		render.Error(w, r, errs.InternalServer("SLH renewal certificate variant is invalid"))
+		writeRoutedError(w, r, id, errs.InternalServer("SLH renewal certificate variant is invalid"))
 		return
 	}
 	encoded := certChainToPEM(projections)
@@ -192,9 +200,14 @@ func writeSLHSignResponse(w http.ResponseWriter, r *http.Request,
 	if len(encoded) > 1 {
 		issuer = encoded[1]
 	}
+	reference := ""
+	if id != uuid.Nil {
+		reference = id.String()
+	}
 	LogCertificate(w, projections[0])
 	render.JSONStatus(w, r, &SignResponse{
 		ServerPEM: encoded[0], CaPEM: issuer,
+		IssuanceID:   reference,
 		CertChainPEM: encoded, TLSOptions: a.GetTLSOptions(),
 	}, http.StatusCreated)
 }

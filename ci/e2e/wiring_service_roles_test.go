@@ -125,6 +125,20 @@ func (r *functionReview) reviewServices(t *testing.T) {
 func serviceBoundary(pkg, receiver, name string) bool {
 	if ast.IsExported(name) {
 		switch pkg {
+		case "crypto/identity", "crypto/nssdb", "certificates/mtc/effect":
+			return true
+		case "certificates/authority/issuers", "certificates/db/registry":
+			return true
+		case "crypto/composite":
+			return receiver == "RoutedLeaf."
+		case "certificates/authority/config":
+			return receiver == "IssuerPlan."
+		case "certificates/authority/provisioner/decision", "certificates/internal/mandate":
+			return true
+		case "certificates/db/conversion":
+			return true
+		case "certificates/authority":
+			return receiver == "IssuerRuntime." || receiver == "IssuerAdministration." || receiver == "ScopedLists."
 		case "certificates/mtc/issuer":
 			return receiver == "Issuer."
 		case "certificates/acme":

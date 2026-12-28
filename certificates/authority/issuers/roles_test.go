@@ -112,12 +112,12 @@ func TestRoleSeparationAndCleanup(t *testing.T) {
 		t.Fatal("valid service denied")
 	}
 	compromised := subjectIdentity(t, f.spki)
-	must(t, store.DeclareCACompromise(f.spki, registry.CompromiseDeclaration{
-		ID:        uuid.New(),
+	must(t, store.RecordRevocation(registry.RevocationRequest{
+		CAKey:     &registry.CAKeyRevocation{ID: uuid.New(), SPKI: f.spki, Key: compromised.Digest()},
+		Reason:    2,
 		Authority: cfg.Site.Authority,
 		Epoch:     cfg.Epoch,
 		Revision:  cfg.Revision,
-		Key:       compromised.Digest(),
 		Component: compromised.Components()[1].Digest(),
 		Actor:     sha256.Sum256([]byte("test actor")),
 		Proof:     sha256.Sum256([]byte("test evidence")),

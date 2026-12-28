@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,26 @@ func TestRunSLHDaemonStopsOnUncertainRekey(t *testing.T) {
 	}
 }
 
+// These are scheduler unit tests, not substitutes for a CA or signer.
+// Cancellation bounds the old implementation without waiting for its retry.
+func TestRunSLHDaemonStopsOnEveryError(t *testing.T) {
+	for _, failure := range []error{io.ErrUnexpectedEOF, context.Canceled, errors.New("certificate installation failed"), errors.New("service reload failed")} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			err := runSLHDaemon(ctx, 0, func() (time.Duration, error) {
+				calls++
+				cancel()
+				return time.Hour, failure
+			})
+			if !errors.Is(err, failure) || calls != 1 {
+				t.Fatalf("operation error lost or repeated: error=%v calls=%d", err, calls)
+			}
+		})
+	}
+}
+
 func TestRunSLHDaemonStopsAfterIteration(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -85,5 +106,22 @@ func TestRunSLHDaemonStopsAfterIteration(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("daemon did not stop after cancellation")
+	}
+}
+
+func TestRunSLHDaemonSchedulesSuccessfulCycles(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	err := runSLHDaemon(ctx, 0, func() (time.Duration, error) {
+		calls++
+		if calls == 1 {
+			return time.Nanosecond, nil
+		}
+		cancel()
+		return time.Hour, nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("successful cycles were not scheduled: error=%v calls=%d", err, calls)
 	}
 }

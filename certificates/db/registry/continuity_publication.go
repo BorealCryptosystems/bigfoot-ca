@@ -4,7 +4,6 @@
 package registry
 
 import (
-	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,7 +31,6 @@ type continuityDraft struct {
 	Reservation  CRLReservation
 	Staged       Digest
 	Proof        CRLProof
-	Abandoned    Digest
 }
 
 func (s *Store) continuityDraft(tx transaction, id uuid.UUID, ref Digest) (continuityDraft, error) {
@@ -67,7 +65,7 @@ func (s *Store) continuityCharge(tx transaction, v continuityReceipt, h CRLStatu
 	}
 	d, err := s.continuityDraft(tx, v.Target.Generation, v.Candidate)
 	r := d.Reservation
-	return err == nil && !present(d.Abandoned) && d.SourceChange == v.SourceChange &&
+	return err == nil && d.SourceChange == v.SourceChange &&
 		r.Scope == v.Scope && r.Owner == v.Target && r.Term == h.Term+1 && r.Epoch == v.Epoch &&
 		r.Revision == v.Revision && r.Number == h.Reserved && r.Sequence == h.Sequence && r.Decisions == h.Decisions
 }
@@ -79,7 +77,7 @@ func (s *Store) continuityCharge(tx transaction, v continuityReceipt, h CRLStatu
 func (s *Store) ContinuityPublication(candidate Digest, target Path) (CRLStatus, Digest, error) {
 	var h CRLStatus
 	var grant Digest
-	if !present(candidate) || !validID(target.Generation) || s.recovering() || s.importing {
+	if !present(candidate) || !validID(target.Generation) || s.importing {
 		return h, grant, ErrInvalid
 	}
 	err := s.run(false, func(tx transaction) error {
@@ -121,7 +119,7 @@ func (s *Store) continuityStatus(tx transaction, v continuityReceipt) (CRLStatus
 	d, err := s.continuityDraft(tx, v.Target.Generation, v.Candidate)
 	if err == nil {
 		r := d.Reservation
-		if present(d.Abandoned) || r.Scope != v.Scope || r.Owner != v.Target || r.Epoch != v.Epoch || r.Revision != v.Revision ||
+		if r.Scope != v.Scope || r.Owner != v.Target || r.Epoch != v.Epoch || r.Revision != v.Revision ||
 			d.SourceChange != v.SourceChange || r.Term != h.Term || r.Sequence != h.Sequence || r.Decisions != h.Decisions {
 			return zero, ErrConflict
 		}
@@ -158,7 +156,7 @@ func (s *Store) continuityStatus(tx transaction, v continuityReceipt) (CRLStatus
 }
 
 func (s *Store) checkContinuityProducer(tx transaction, r CRLReservation, candidate Digest, now time.Time) error {
-	if s.recovering() || s.importing || !r.validFor(s) || !present(candidate) {
+	if s.importing || !r.validFor(s) || !present(candidate) {
 		return ErrInvalid
 	}
 	v, err := read[continuityReceipt](tx, s.config.index("continuity", r.Owner.Generation[:], candidate[:]))
@@ -224,62 +222,6 @@ func (s *Store) reserveContinuityCRL(tx transaction, r CRLReservation, candidate
 	}
 	h.Reserved = r.Number
 	return s.updateCRL(tx, h)
-}
-
-func (s *Store) checkContinuityFence(tx transaction, f publicationFence) error {
-	d, err := s.continuityDraft(tx, f.Owner.Generation, f.Candidate)
-	r := d.Reservation
-	if err != nil || r.Owner != f.Owner || r.Scope != f.Scope || r.Number != f.Number || r.Term != f.Term {
-		return ErrStore
-	}
-	if !present(d.Staged) && !present(d.Abandoned) {
-		return ErrBusy
-	}
-	return nil
-}
-
-// AbandonContinuity fences a failed isolated producer after authenticated
-// proof of its exclusion. The number stays consumed and a new proposal is
-// required. An activated transfer is immutable.
-func (g *Guard) AbandonContinuity(ctx context.Context, s *Store, target Path, candidate, actor, exclusion Digest) error {
-	if !g.registered(s) || ctx == nil || !present(exclusion) || !present(actor) || !present(candidate) {
-		return ErrInvalid
-	}
-	var ref Digest
-	if err := s.run(false, func(tx transaction) error {
-		d, err := s.continuityDraft(tx, target.Generation, candidate)
-		if err != nil || d.Reservation.Owner != target {
-			return ErrConflict
-		}
-		ref = d.Reservation.Scope
-		return nil
-	}); err != nil {
-		return err
-	}
-	return g.recoverPublication(ctx, s, ref, actor, func() error {
-		return s.runPublication(func(tx transaction) error {
-			d, err := s.continuityDraft(tx, target.Generation, candidate)
-			if err != nil || d.Reservation.Scope != ref || d.Reservation.Owner != target {
-				return ErrConflict
-			}
-			if err = requireAbsent(tx, s.config.index("continuity-active", target.Generation[:])); err != nil {
-				return err
-			}
-			evidence := struct{ Actor, Exclusion Digest }{actor, exclusion}
-			seal := publicHash(evidence)
-			if present(d.Abandoned) {
-				if d.Abandoned == seal {
-					return nil
-				}
-				return ErrConflict
-			}
-			d.Abandoned = seal
-			if err = insert(tx, s.config.index("continuity-abandoned", target.Generation[:], candidate[:]), evidence); err != nil {
-				return err
-			}
-			return s.saveDraft(tx, d)
-		})
-	})
 }
 
 // A prepared transfer must never stop cold reopening of the old service.

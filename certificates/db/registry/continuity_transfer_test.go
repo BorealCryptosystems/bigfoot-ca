@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
-	"github.com/google/uuid"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -350,9 +349,7 @@ func TestContinuityTransfer(t *testing.T) {
 				archive, target := filepath.Join(dir, "frozen"), filepath.Join(dir, "target")
 				frozen, err := FreezeBackup(t.Context(), f.dir, archive, f.c, backupLimits())
 				must(t, err)
-				id := uuid.New()
-				must(t, BeginRestore(t.Context(), archive, target, frozen, id, backupLimits()))
-				_, err = ResumeRestore(t.Context(), target, restoreEvidence(frozen, frozen, id), backupLimits())
+				_, err = RestoreBackup(t.Context(), archive, target, frozen, frozen.Digest(), backupLimits())
 				must(t, err)
 				s = f.open(t)
 				g = guardOpen(t, s)
@@ -393,15 +390,6 @@ func TestContinuityProducerLost(t *testing.T) {
 			must(t, g.CheckCurrent(t.Context(), s, x.active))
 			if _, err := g.SignCRL(t.Context(), s, a, callback); err == nil || calls != 1 {
 				t.Fatal("replayed lost signature")
-			}
-			actor, proof := digest("recovery operator"), digest("provider stopped")
-			if err := g.AbandonContinuity(t.Context(), s, x.c.target.path, a.Candidate, actor, Digest{}); err == nil {
-				t.Fatal("missing exclusion accepted")
-			}
-			must(t, g.AbandonContinuity(t.Context(), s, x.c.target.path, a.Candidate, actor, proof))
-			must(t, g.AbandonContinuity(t.Context(), s, x.c.target.path, a.Candidate, actor, proof))
-			if _, err := g.SignCRL(t.Context(), s, a, callback); err == nil || calls != 1 {
-				t.Fatal("revived abandoned preview")
 			}
 			restored, err := g.DistributionCRL(s, crlFirstURL)
 			must(t, err)

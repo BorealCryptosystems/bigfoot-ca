@@ -26,6 +26,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
@@ -118,6 +119,8 @@ func TestRoutedProofHTTP(t *testing.T) {
 	serveBudgetListener(t, instance, instance.acmeSrv, acme)
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
 	a := newTransitionClient(t, cfg, roots, signer)
+	sdk, err := NewClient("https://"+cfg.Address, WithTransport(a.http.Transport), WithTimeout(300*time.Second))
+	require.NoError(t, err)
 	limits := composite.DERLimits{MaxBytes: composite.MaxTransportChainDERBytes, MaxDepth: 32, MaxElements: 10000}
 	const name = "cycle.example"
 	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}}
@@ -157,6 +160,27 @@ func TestRoutedProofHTTP(t *testing.T) {
 		a.successor(t, "rekey", pairEnvelope(t, key, old, der), headers, 403)
 		rekeyed := a.successor(t, "rekey", pairEnvelope(t, key, old, replacement), headers, 201)
 		check(t, old, renewed, rekeyed)
+		t.Run("SDK", func(t *testing.T) {
+			var envelope struct {
+				Token string `json:"token"`
+			}
+			require.NoError(t, json.Unmarshal(pairEnvelope(t, key, renewed, nil), &envelope))
+			headers := http.Header{
+				"Bigfoot-Proof": {"composite-x5c"},
+				"Authorization": {"Bearer " + envelope.Token},
+			}
+			a.successor(t, "renew", []byte(`{"unexpected":true}`), headers, 400)
+			a.successor(t, "renew", []byte(`[]`), headers, 400)
+			response, err := sdk.RenewWithCompositeProof(t.Context(), envelope.Token, 1<<20)
+			require.NoError(t, err)
+			checkSDKRenewal(t, response, renewed, f, limits)
+			response, err = sdk.RenewWithCompositeProof(t.Context(), envelope.Token, 1<<20)
+			require.Nil(t, response)
+			var refused *errs.Error
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, http.StatusUnauthorized, refused.StatusCode())
+			require.NotContains(t, err.Error(), envelope.Token)
+		})
 	})
 	t.Run("SLH", func(t *testing.T) {
 		profile, err := slhdsa.ProfileFor(slhdsa.SHA2_128f, slhdsa.Pure)
@@ -187,7 +211,37 @@ func TestRoutedProofHTTP(t *testing.T) {
 		require.NoError(t, err)
 		rekeyed := a.successor(t, "rekey", body, headers, 201)
 		check(t, old, renewed, rekeyed)
+		t.Run("SDK", func(t *testing.T) {
+			input.AuthenticationLeafDER = renewed.cert.Raw
+			input.PresentedDER = [][]byte{renewed.cert.Raw, renewed.issuer.Raw}
+			input.Operation = "renew"
+			input.Route = "x509.renew"
+			input.Request = json.RawMessage("{}")
+			body, err := api.BuildSLHProofV1Envelope(input)
+			require.NoError(t, err)
+			response, err := sdk.RenewWithSLHProofV1(t.Context(), body, 1<<20, 1<<20)
+			require.NoError(t, err)
+			checkSDKRenewal(t, response, renewed, f, limits)
+			response, err = sdk.RenewWithSLHProofV1(t.Context(), body, 1<<20, 1<<20)
+			require.Nil(t, response)
+			var refused *errs.Error
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, http.StatusUnauthorized, refused.StatusCode())
+			require.NotContains(t, err.Error(), string(body))
+		})
 	})
+}
+
+func checkSDKRenewal(t *testing.T, response *api.SignResponse, old observedLeaf, f issuerListenerFixture, limits composite.DERLimits) {
+	t.Helper()
+	require.NotNil(t, response)
+	require.Len(t, response.CertChainPEM, 2)
+	require.Equal(t, old.cert.RawSubjectPublicKeyInfo, response.ServerPEM.RawSubjectPublicKeyInfo)
+	require.NoError(t, composite.CheckMixedIssuer(response.ServerPEM.Raw, response.CaPEM.Raw, limits))
+	stored, err := f.store.ByLeaf(response.ServerPEM.Raw)
+	require.NoError(t, err)
+	require.Equal(t, old.id, stored.Request.Previous)
+	require.Equal(t, stored.ID.String(), response.IssuanceID)
 }
 
 // For this fixed subject profile the PKCS#8 private octets end with

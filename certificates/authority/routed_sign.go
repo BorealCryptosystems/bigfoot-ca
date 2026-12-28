@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"time"
@@ -20,6 +21,7 @@ import (
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
@@ -73,7 +75,8 @@ func (r *nativeRoute) distributionPoint(leaf *x509.Certificate) error {
 	return nil
 }
 
-// SignRouted authorizes a JWK request and issues through the selected catalog.
+// SignRouted authorizes a JWK or X5C request through the selected catalog.
+// X5C uses a fixed binding and rejects an explicit generation selector.
 // Omit selector with nil. A choice requires one canonical generation UUID
 // matching the signed issuerGeneration claim. A selectable binding also
 // requires cnf.x5rt#S256 over the exact CSR DER, even on default selection.
@@ -97,8 +100,14 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 	}
 	ctx = provisioner.NewContextWithMethod(ctx, provisioner.SignMethod)
 	raw, err := a.authorizeToken(NewContextWithSkipTokenReuse(ctx), ott)
+	if err != nil || !a.activeX509Provisioner(raw) {
+		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
+	}
+	if p, ok := raw.(*provisioner.X5C); ok {
+		return a.signRoutedX5C(ctx, p, request, parsed, opts, ott, selector)
+	}
 	p, ok := raw.(*provisioner.JWK)
-	if err != nil || !ok || !a.activeX509Provisioner(p) {
+	if !ok {
 		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
 	}
 	options, err := p.AuthorizeSign(ctx, ott)
@@ -127,6 +136,38 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 		return nil, uuid.Nil, errs.Unauthorized("one-time authorization unavailable")
 	}
 	return a.issueRouted(ctx, route, req, parsed, p, opts, options)
+}
+
+// X5C has no authenticated issuer selector. Its verified token authorizes
+// only a fixed binding; SLH subjects still require the versioned proof route.
+func (a *Authority) signRoutedX5C(ctx context.Context, p *provisioner.X5C, request casapi.X509Request, csr *x509.CertificateRequest,
+	opts provisioner.SignOptions, ott string, selector []string) ([]*x509.Certificate, uuid.UUID, error) {
+	if len(selector) != 0 {
+		return nil, uuid.Nil, errs.Forbidden("X5C requires a fixed issuer binding")
+	}
+	if _, err := request.Classic(); err != nil {
+		return nil, uuid.Nil, errs.Forbidden("X5C subject requires a dedicated proof")
+	}
+	options, err := p.AuthorizeSign(ctx, ott)
+	if err != nil {
+		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
+	}
+	if err := validateFixedX5CClaims(ott); err != nil {
+		return nil, uuid.Nil, errs.Forbidden("invalid X5C fixed issuer binding")
+	}
+	jti, err := p.GetTokenID(ott)
+	if err != nil {
+		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
+	}
+	if jti == "" {
+		digest := sha256.Sum256([]byte(ott))
+		jti = hex.EncodeToString(digest[:])
+	}
+	if err := a.useVerifiedTokenID("consumed", jti); err != nil {
+		return nil, uuid.Nil, errs.Unauthorized("one-time authorization unavailable")
+	}
+	ctx = mandate.Bind(ctx, mandate.X5CProof, request.RawDER(), ott, options)
+	return a.signIndirectResult(ctx, csr, opts, options)
 }
 
 func (a *Authority) issueRouted(ctx context.Context, route *nativeRoute, req registry.Selection, parsed *x509.CertificateRequest, p provisioner.Interface,

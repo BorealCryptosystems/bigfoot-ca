@@ -19,19 +19,18 @@ import (
 // installed offline before serving. Reopening any member requires reopening
 // the entire set. No transaction is held while waiting on a resource.
 type Guard struct {
-	mu          sync.Mutex
-	stores      []*Store
-	domains     []uuid.UUID
-	mtc         []mtcParticipant
-	wait        time.Duration
-	capacity    int
-	changed     chan struct{}
-	queue       []*ticket
-	running     map[*ticket]bool
-	closed      bool
-	maintenance bool
-	frozen      map[resource]bool
-	producers   sync.Map // liveProducer to context.Context, scoped to this guard lifetime
+	mu        sync.Mutex
+	stores    []*Store
+	domains   []uuid.UUID
+	mtc       []mtcParticipant
+	wait      time.Duration
+	capacity  int
+	changed   chan struct{}
+	queue     []*ticket
+	running   map[*ticket]bool
+	closed    bool
+	frozen    map[resource]bool
+	producers sync.Map // liveProducer to context.Context, scoped to this guard lifetime
 }
 
 type resource struct {
@@ -126,9 +125,6 @@ func newGuard(stores []*Store, participants []MTCParticipant, wait time.Duration
 		err := s.run(false, func(tx transaction) error {
 			err := g.checkDomains(s, tx)
 			if err == ErrMissing {
-				if s.recovering() && len(g.domains) != 1 {
-					return ErrConflict
-				}
 				missing = append(missing, s)
 				return g.bindMTC(s, tx, true, false)
 			}
@@ -173,6 +169,16 @@ func newGuard(stores []*Store, participants []MTCParticipant, wait time.Duration
 			return nil, ErrBusy
 		}
 	}
+	// Startup owns these handles before any producer is dispatched. Preserve
+	// durable results and numbers while releasing abandoned pending slots.
+	for _, s := range g.stores {
+		if err := s.cleanIncompleteCRLs(); err != nil {
+			for _, other := range g.stores {
+				other.effects.CompareAndSwap(g, nil)
+			}
+			return nil, err
+		}
+	}
 	return g, nil
 }
 
@@ -190,6 +196,8 @@ func (g *Guard) checkDomains(s *Store, tx transaction) error {
 type ticket struct {
 	claims   []access
 	priority bool
+	// A result-storage continuation remains live even while queued.
+	continuation bool
 }
 
 func (g *Guard) signal() {
@@ -226,6 +234,13 @@ func (g *Guard) blocked(claims []access) bool {
 // Atomic admission of a sorted, coalesced footprint precludes promotion
 // and partial holds. A queued block overtakes readers, never a prior block.
 func (g *Guard) acquire(ctx context.Context, claims []access, priority bool) (*ticket, error) {
+	return g.acquireTicket(ctx, claims, priority, nil)
+}
+
+// A continuation reuses its admitted slot while acquiring a new footprint.
+// It joins the ordinary queue and keeps the guard alive on failure. It cannot
+// promote claims: the provider footprint must have been released first.
+func (g *Guard) acquireTicket(ctx context.Context, claims []access, priority bool, prior *ticket) (*ticket, error) {
 	if ctx == nil || len(claims) == 0 {
 		return nil, ErrInvalid
 	}
@@ -237,11 +252,17 @@ func (g *Guard) acquire(ctx context.Context, claims []access, priority bool) (*t
 	if g.closed {
 		return nil, ErrClosed
 	}
-	if g.maintenance {
+	if prior == nil && !priority && len(g.queue)+len(g.running) >= g.capacity {
 		return nil, ErrBusy
 	}
-	if !priority && len(g.queue)+len(g.running) >= g.capacity {
-		return nil, ErrBusy
+	if prior != nil {
+		if priority || !g.running[prior] || len(prior.claims) != 0 {
+			return nil, ErrInvalid
+		}
+		t = prior
+		t.continuation = true
+		delete(g.running, t)
+		t.claims = claims
 	}
 	if priority {
 		if len(g.queue)+len(g.running) >= 2*g.capacity {
@@ -260,6 +281,10 @@ func (g *Guard) acquire(ctx context.Context, claims []access, priority bool) (*t
 	defer func() {
 		i := slices.Index(g.queue, t)
 		g.queue = slices.Delete(g.queue, i, i+1)
+		if prior != nil && !g.running[t] {
+			t.claims = nil
+			g.running[t] = true
+		}
 		g.signal()
 	}()
 	for {

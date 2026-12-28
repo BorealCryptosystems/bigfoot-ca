@@ -23,6 +23,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/pki"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/step"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -40,6 +41,7 @@ func revokeCertificateCommand() cli.Command {
 		UsageText: `**bigfoot ca revoke** [<serial-number>]
 [**--cert**=<file>] [**--key**=<file>] [**--token**=<ott>]
 [**--reason**=<string>] [**--reasonCode**=<code>] [**--offline**]
+[**--issuance-id**=<uuid>]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
 [**--acme**=<url> **--acme-account-file**=<file> **--ca-root**=<file>
  [**--acme-account-password-file**=<file>]]
@@ -61,16 +63,40 @@ observed at that moment. A failed publication
 check does not undo a recorded revocation. Do not repeat a request after an
 uncertain response without reconciling the result.
 
+With **--json**, stdout contains one recording result only after confirmation.
+The server publication announcement and the independent CRL check are separate.
+A failed requested CRL check returns a nonzero exit status while retaining that
+recording result. Diagnostics go to stderr; do not repeat the revocation.
+
 The CA authorizes the requested serial using the selected credential.
+
+For local CA-key compromise, use **--offline --local-ca-key <ca.pem>** with
+**--registry-dir**, **--registry-config**, **--operation-id**, **--actor-digest**,
+**--proof-digest** and **--reasonCode CACompromise**. Stop every writer and use
+operator-controlled paths. This blocks the exact registered CA key locally;
+it neither revokes the CA certificate at its parent nor creates a CRL entry.
+No signer, private key or network call is needed. The default blocks the whole
+key; **--compromised-component** restricts the compromised material selector.
+Read a lost response with **ca keys ca-revocation <operation-id>**; do not retry.
+
+For a native scoped authority, **--issuance-id** binds the request to one exact
+issuance as well as its serial. It is accepted once and must be a canonical UUID.
+A generated or supplied provisioner token must name that UUID as its subject.
+With mTLS, the selected issuance must also match the holder certificate.
+The response preserves the issuance ID and the server's publication observation;
+this observation does not replace independent verification of the current CRL.
+The selector is also carried in a native holder SLH proof envelope. Offline
+and ACME revocation do not carry it.
 
 For an online SLH-DSA certificate, **--cert** and **--key** use a versioned
 X.509 proof in the request body instead of mTLS. Set **--authority-id** and
-**--provisioner-id** to the stable IDs of the CA and authorizing X5C
-provisioner. **--root** trusts the service TLS endpoint; **--ca-root**
+**--provisioner-id** to the stable IDs of the CA and the original issuance
+provisioner for a scoped authority, or the authorizing X5C provisioner otherwise. **--root** trusts the service TLS endpoint; **--ca-root**
 identifies the X.509 trust anchor. The serial argument is optional and,
 when supplied, is bound to the signed proof. The X5C provisioner still
 decides whether this identity may revoke the selected certificate.
-After the X5C certificate is indexed, **--slh-proof-reference-only** sends
+For a scoped authority the issuance receipt resolves the holder certificate.
+For a legacy X5C authority it must first be indexed. **--slh-proof-reference-only** sends
 its thumbprint without its chain; an unknown thumbprint is refused.
 
 For ACME account revocation of any supported leaf, supply **--cert**, **--ca-root**, **--acme** and the encrypted
@@ -208,7 +234,15 @@ Note: This is specific to the CertificateHold reason and is only used in DeltaCR
 attribute certificate have been compromised (reasonCode=10).
 `,
 			},
+			cli.StringFlag{Name: "local-ca-key", EnvVar: step.IgnoreEnvVar, Usage: "CA certificate selecting the exact local key to block; requires offline mode and reason CACompromise; does not revoke at a parent"},
+			cli.StringFlag{Name: "registry-dir", EnvVar: step.IgnoreEnvVar, Usage: "Existing stopped registry for local CA-key revocation"},
+			cli.StringFlag{Name: "registry-config", EnvVar: step.IgnoreEnvVar, Usage: "Independently pinned registry configuration for local CA-key revocation"},
+			cli.StringFlag{Name: "operation-id", EnvVar: step.IgnoreEnvVar, Usage: "Stable canonical UUID for the local CA-key revocation result"},
+			cli.StringFlag{Name: "actor-digest", EnvVar: step.IgnoreEnvVar, Usage: "Non-secret SHA-256 attribution reference for local CA-key revocation"},
+			cli.StringFlag{Name: "proof-digest", EnvVar: step.IgnoreEnvVar, Usage: "Non-secret SHA-256 of the protected local revocation mandate"},
+			cli.StringFlag{Name: "compromised-component", EnvVar: step.IgnoreEnvVar, Usage: "Optional canonical component SHA-256 within the exact local composite CA key"},
 			flags.Token,
+			cli.StringSliceFlag{Name: "issuance-id", EnvVar: step.IgnoreEnvVar, Usage: "One canonical issuance UUID for native token, mTLS or SLH holder-proof revocation; the serial must also match"},
 			flags.PasswordFile,
 			flags.Provisioner,
 			flags.ProvisionerPasswordFile,
@@ -220,10 +254,12 @@ attribute certificate have been compromised (reasonCode=10).
 			acmeAccountFileFlag,
 			acmeAccountPasswordFileFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trust anchors for X.509 proof, ACME revocation or CRL verification."},
-			cli.BoolFlag{Name: "check-crl", Usage: "After revocation, check the serial in the issuer CRL from --ca-url."},
+			cli.BoolFlag{Name: "json", Usage: "Print one JSON recording result, separately identifying the server publication announcement and the verified CRL check."},
+			cli.BoolFlag{Name: "check-crl", Usage: "After revocation, verify the issuer CRL at --crl-url or the legacy --ca-url/crl endpoint."},
+			cli.StringFlag{Name: "crl-url", EnvVar: step.IgnoreEnvVar, Usage: "Explicit complete HTTP(S) publication URL matching the target certificate; requires --check-crl."},
 			cli.StringFlag{Name: "target-chain", Usage: "Leaf-first PEM of the revocation target for --check-crl with a serial."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online SLH proof."},
-			cli.StringFlag{Name: "provisioner-id", Usage: "Stable X5C provisioner ID for an online SLH proof."},
+			cli.StringFlag{Name: "provisioner-id", Usage: "Stable original issuance or X5C provisioner ID for an online SLH proof."},
 			cli.BoolFlag{Name: "slh-proof-reference-only", Usage: "Refer to an SLH X5C certificate already indexed by the CA instead of presenting its chain."},
 			cli.Int64Flag{Name: "slh-proof-max-jws-bytes", Usage: "Maximum encoded SLH proof JWS size in bytes."},
 			cli.Int64Flag{Name: "slh-proof-max-csr-bytes", Usage: "Maximum DER size of an SLH proof CSR in bytes."},
@@ -242,11 +278,22 @@ attribute certificate have been compromised (reasonCode=10).
 }
 
 func revokeCertificateAction(ctx *cli.Context) error {
+	if ctx.IsSet("local-ca-key") {
+		return revokeLocalCAKey(ctx)
+	}
+	for _, name := range []string{"registry-dir", "registry-config", "operation-id", "actor-digest", "proof-digest", "compromised-component"} {
+		if ctx.IsSet(name) {
+			return errors.Errorf("--%s requires --local-ca-key", name)
+		}
+	}
 	args := ctx.Args()
 	serial := args.Get(0)
 	certFile, keyFile := ctx.String("cert"), ctx.String("key")
 	token := ctx.String("token")
 	offline := ctx.Bool("offline")
+	if _, err := revokeIssuanceReference(ctx); err != nil {
+		return err
+	}
 
 	// Validate the reasonCode arg early in the flow.
 	reasonCode, err := ReasonCodeToNum(ctx.String("reasonCode"))
@@ -259,6 +306,9 @@ func revokeCertificateAction(ctx *cli.Context) error {
 			return err
 		}
 		if selected || ctx.String("acme") != "" {
+			if ctx.IsSet("issuance-id") {
+				return errors.New("--issuance-id requires native online revocation")
+			}
 			if ctx.NArg() > 1 {
 				return errors.New("ACME revocation accepts at most one serial")
 			}
@@ -335,7 +385,11 @@ func revokeCertificateAction(ctx *cli.Context) error {
 		serial = sn.String()
 		if token == "" {
 			// No token and no cert/key pair - so generate a token.
-			token, err = flow.GenerateToken(ctx, &serial)
+			subject := serial
+			if flow.issuanceID != "" {
+				subject = flow.issuanceID
+			}
+			token, err = flow.GenerateToken(ctx, &subject)
 			if err != nil {
 				return err
 			}
@@ -355,6 +409,7 @@ type revokeTokenClaims struct {
 }
 
 type revokeFlow struct {
+	issuanceID  string
 	publication *cautils.PublicationCheck
 	offlineCA   *cautils.OfflineCA
 	offline     bool
@@ -363,6 +418,10 @@ type revokeFlow struct {
 func newRevokeFlow(ctx *cli.Context, certFile, keyFile string) (*revokeFlow, error) {
 	var err error
 	var offlineClient *cautils.OfflineCA
+	issuanceID, err := revokeIssuanceReference(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	offline := ctx.Bool("offline")
 	if offline {
@@ -382,8 +441,9 @@ func newRevokeFlow(ctx *cli.Context, certFile, keyFile string) (*revokeFlow, err
 	}
 
 	return &revokeFlow{
-		offlineCA: offlineClient,
-		offline:   offline,
+		issuanceID: issuanceID,
+		offlineCA:  offlineClient,
+		offline:    offline,
 	}, nil
 }
 
@@ -409,8 +469,12 @@ func (f *revokeFlow) getClient(ctx *cli.Context, serial, token string) (cautils.
 		if err := tok.UnsafeClaimsWithoutVerification(&claims); err != nil {
 			return nil, errors.Wrap(err, "error parsing flag '--token'")
 		}
-		if !strings.EqualFold(claims.Subject, serial) {
-			return nil, errors.Errorf("token subject '%s' and serial number '%s' do not match", claims.Subject, serial)
+		expected := serial
+		if f.issuanceID != "" {
+			expected = f.issuanceID
+		}
+		if claims.Subject != expected {
+			return nil, errors.New("token subject does not match the selected revocation target")
 		}
 
 		// Prepare client for bootstrap or provisioning tokens
@@ -544,6 +608,7 @@ func (f *revokeFlow) Revoke(ctx *cli.Context, serial, token string) error {
 	}
 
 	req := &api.RevokeRequest{
+		IssuanceID: f.issuanceID,
 		Serial:     serial,
 		Reason:     reason,
 		ReasonCode: reasonCode,
@@ -561,7 +626,10 @@ func reportRevocationResponse(ctx *cli.Context, serial string, response *api.Rev
 	if response == nil || response.Status != "ok" {
 		return errors.New("revocation recording unconfirmed; CRL publication unknown")
 	}
-	return publication.Report(ctx, serial)
+	if err := reportRevocationReference(ctx, response); err != nil {
+		return err
+	}
+	return publication.ReportWithReference(ctx, serial, response.IssuanceID, response.Published)
 }
 
 // RevocationReasonCodes is a map between string reason codes

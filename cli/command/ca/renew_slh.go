@@ -35,7 +35,7 @@ func slhRenew(ctx *cli.Context, certPath, keyPath string) error {
 
 func slhRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	afterRenew func() error,
-) error {
+) (result error) {
 	var err error
 	output := ctx.String("out")
 	if output == "" {
@@ -97,6 +97,7 @@ func slhRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if err != nil {
 		return err
 	}
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
 	if err := validateSLHResponseSPKI(ctx, leaf.SubjectPublicKeyInfoDER(),
 		response); err != nil {
 		return err

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
 )
 
@@ -47,7 +46,7 @@ func (c *heldRestoreContext) Err() error {
 	return nil
 }
 
-func TestWindowsBeginRestorePreservesInstallationDiagnostic(t *testing.T) {
+func TestWindowsRestorePreservesInstallationDiagnostic(t *testing.T) {
 	for _, engine := range []Engine{Bolt, BadgerV1, BadgerV2} {
 		parts := []string{dataDir}
 		if engine == Bolt {
@@ -78,7 +77,7 @@ func TestWindowsBeginRestorePreservesInstallationDiagnostic(t *testing.T) {
 						}
 					}
 				})
-				err = BeginRestore(ctx, archive, target, frozen, uuid.New(), limits)
+				_, err = RestoreBackup(ctx, archive, target, frozen, frozen.Digest(), limits)
 				if ctx.handle == windows.InvalidHandle {
 					t.Fatal("fixture did not hold the staged part")
 				}
@@ -87,16 +86,20 @@ func TestWindowsBeginRestorePreservesInstallationDiagnostic(t *testing.T) {
 					strings.Contains(err.Error(), target) || strings.Contains(err.Error(), archive) {
 					t.Fatalf("lost end-to-end restoration diagnostic: %v", err)
 				}
-				for _, name := range []string{part, restoreInstalledFile} {
+				for _, name := range []string{part, configFile} {
 					if _, err := os.Lstat(filepath.Join(target, name)); !errors.Is(err, os.ErrNotExist) {
 						t.Fatalf("refused restoration exposed %s", name)
 					}
 				}
-				// No failed restoration may retain the owner lock. The filesystem
-				// obstruction remains until the test closes its independent handle.
-				owner, err := acquire(target, site.c.Site)
-				must(t, err)
-				must(t, owner.Close())
+				// The new target is never runnable after the failed installation.
+				if _, err := Open(target, site.c); err == nil {
+					t.Fatal("opened failed restoration")
+				}
+				must(t, windows.CloseHandle(ctx.handle))
+				ctx.handle = windows.InvalidHandle
+				// After releasing the independent obstruction, the operator can
+				// remove the incomplete output. There is no application resume.
+				must(t, os.RemoveAll(target))
 			})
 		}
 	}

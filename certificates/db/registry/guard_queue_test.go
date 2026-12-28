@@ -53,7 +53,7 @@ func TestGuardWriterPriority(t *testing.T) {
 			}
 		}()
 		block := make(chan error, 1)
-		go func() { block <- s.DeclareCompromise(r.SPKI, incidentDecision(s, k)) }()
+		go func() { block <- blockTestSubject(s, r.SPKI, incidentDecision(s, k)) }()
 		awaitGuardQueue(t, ctx, g, 1)
 		result := make(chan error, 1)
 		calls := 0
@@ -93,10 +93,6 @@ func TestGuardCancellationInFlight(t *testing.T) {
 			cancel()
 			if err := s.Close(); err != ErrBusy {
 				t.Fatal("owner released with signer in flight", err)
-			}
-			p := recovery(t, g, s, id)
-			if _, err := g.Reconcile(s, p); err != ErrBusy {
-				t.Fatal("reconciled live producer", err)
 			}
 			return guardSign(e, tbs)
 		}

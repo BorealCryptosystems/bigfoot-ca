@@ -258,7 +258,7 @@ func AdapterRestriction(p Interface, issuer string, op X509Operation) string {
 		}
 		return "acme_order_required"
 	case *X5C:
-		if v != nil && (capability.IsSLH(issuer) || capability.IsMLDSA(issuer)) {
+		if v != nil && (capability.IsSLH(issuer) || capability.IsMLDSA(issuer) || capability.IsComposite(issuer)) {
 			return ""
 		}
 	case *OIDC, *Azure, *AWS, *GCP, *K8sSA, *Nebula:

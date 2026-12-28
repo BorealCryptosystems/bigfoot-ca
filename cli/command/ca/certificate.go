@@ -39,6 +39,7 @@ func certificateCommand() cli.Command {
 [**--kty**=<type>] [**--curve**=<curve>] [**--size**=<size>] [**--console**]
 [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--k8ssa-token-path**=<file>]
 [**--offline**] [**--password-file**] [**--ca-url**=<uri>] [**--root**=<file>]
+[**--issuer-generation**=<uuid>]
 [**--context**=<name>]`,
 		Description: `**bigfoot ca certificate** command generates a new certificate pair
 
@@ -47,6 +48,11 @@ a mixed chain. Set --password-file for a new protected subject key.
 For online native issuance without --ca-root, pass an explicit --token
 or a separate --provisioner-password-file to distinguish the subject
 password from the provisioner password.
+For an online JWK provisioner, the command creates the CSR before signing its
+authorization token. --issuer-generation selects an authorized generation;
+omitting it leaves the choice to the authority's default. The token binds the
+exact CSR and any explicit generation. Other provisioners cannot select a
+generation through this option.
 Composite, SLH and pinned ACME requests require --acme-account-file. A new encrypted
 account is saved before ordering. Use a separate --acme-account-password-file
 or enter the password when prompted. The private order URL is recorded
@@ -205,6 +211,7 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			flags.TemplateSetFile,
 			flags.CaConfig,
 			flags.CaURL,
+			flags.IssuerGeneration,
 			flags.Root,
 			cli.StringFlag{
 				Name:  "ca-root",
@@ -250,7 +257,18 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 	}
 }
 
-func certificateAction(ctx *cli.Context) error {
+func certificateAction(ctx *cli.Context) (result error) {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return err
+	}
+	if selected != nil {
+		_, kem := certificateKEMProfile(ctx.String("kty"))
+		if ctx.Bool("offline") || ctx.IsSet("acme") || hasSignedACMEFiles(ctx) || ctx.String("x5c-cert") != "" ||
+			ctx.Bool("retrieve-order") || kem {
+			return errors.New("--issuer-generation requires online native signing with a JWK token")
+		}
+	}
 	if _, err := utils.ExpectedEKUs(ctx); err != nil {
 		return err
 	}
@@ -326,24 +344,23 @@ func certificateAction(ctx *cli.Context) error {
 		return err
 	}
 
-	if tok == "" {
-		// Use the ACME protocol with a different certificate authority.
-		if ctx.IsSet("acme") {
-			return cautils.ACMECreateCertFlow(ctx, "")
-		}
-		if tok, err = flow.GenerateToken(ctx, subject, sans); err != nil {
-			var acmeTokenErr *cautils.ACMETokenError
-			if errors.As(err, &acmeTokenErr) {
-				if capability.IsComposite(ctx.String("kty")) {
-					return issueACMECompositeCertificate(ctx, acmeTokenErr.Name)
-				}
-				if capability.IsSLH(ctx.String("kty")) {
-					return issueACMESLHCertificate(ctx, acmeTokenErr.Name)
-				}
-				return cautils.ACMECreateCertFlow(ctx, acmeTokenErr.Name)
+	// Use the ACME protocol with a different certificate authority.
+	if tok == "" && ctx.IsSet("acme") {
+		return cautils.ACMECreateCertFlow(ctx, "")
+	}
+	authorization, err := flow.PrepareCertificateAuthorization(ctx, tok, subject, sans)
+	if err != nil {
+		var acmeTokenErr *cautils.ACMETokenError
+		if errors.As(err, &acmeTokenErr) {
+			if capability.IsComposite(ctx.String("kty")) {
+				return issueACMECompositeCertificate(ctx, acmeTokenErr.Name)
 			}
-			return err
+			if capability.IsSLH(ctx.String("kty")) {
+				return issueACMESLHCertificate(ctx, acmeTokenErr.Name)
+			}
+			return cautils.ACMECreateCertFlow(ctx, acmeTokenErr.Name)
 		}
+		return err
 	}
 	if hasSignedACMEFiles(ctx) {
 		return errors.New("ACME account and order files require ACME issuance")
@@ -352,17 +369,18 @@ func certificateAction(ctx *cli.Context) error {
 		return errors.New("--acme-account-algorithm requires ACME")
 	}
 	if capability.IsComposite(ctx.String("kty")) {
-		return issueCompositeCertificate(ctx, flow, tok, subject, sans, crtFile, keyFile)
+		return issueCompositeCertificate(ctx, flow, authorization, crtFile, keyFile)
 	}
 	if capability.IsSLH(ctx.String("kty")) {
-		return issueSLHCertificate(ctx, flow, tok, subject, sans, crtFile, keyFile)
+		return issueSLHCertificate(ctx, authorization, crtFile, keyFile)
 	}
 
-	req, pk, err := flow.CreateSignRequest(ctx, tok, subject, sans)
+	req, pk, err := flow.CreateAuthorizedSignRequest(ctx, authorization)
 	if err != nil {
 		return err
 	}
 
+	tok = req.OTT
 	jwt, err := token.ParseInsecure(tok)
 	if err != nil {
 		return err
@@ -407,13 +425,17 @@ func certificateAction(ctx *cli.Context) error {
 		if err := protectNativeSubjectKey(ctx, keyFile, pk); err != nil {
 			return err
 		}
-		if err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile); err != nil {
+		response, err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile)
+		defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
+		if err != nil {
 			return err
 		}
 		ui.PrintSelected("Certificate", crtFile)
 		return nil
 	}
-	if err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile); err != nil {
+	response, err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile)
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
+	if err != nil {
 		return err
 	}
 

@@ -24,14 +24,21 @@ var ErrIssuerPermission = errors.New("issuer administration permission required"
 // authority UUID is checked separately. Key operations are always scoped to
 // one provisioner. Global operations additionally require a super admin.
 type IssuerAdminGrant struct {
-	Authority                                                  uuid.UUID
-	AdminAuthority                                             string
-	AdminID                                                    string
-	LoginProvisioner                                           string
-	TargetProvisioner                                          string
-	Read, Validate, Activate, Restrict, Retire, AllowException bool
-	DeclareSubject, ReadImpact, ReadStatus                     bool
-	RotateJWK, UpdateACMEReplacement                           bool
+	Authority             uuid.UUID `json:"authority"`
+	AdminAuthority        string    `json:"adminAuthority"`
+	AdminID               string    `json:"adminId"`
+	LoginProvisioner      string    `json:"loginProvisioner"`
+	TargetProvisioner     string    `json:"targetProvisioner,omitempty"`
+	Read                  bool      `json:"read,omitempty"`
+	Validate              bool      `json:"validate,omitempty"`
+	Activate              bool      `json:"activate,omitempty"`
+	Restrict              bool      `json:"restrict,omitempty"`
+	Retire                bool      `json:"retire,omitempty"`
+	AllowException        bool      `json:"allowException,omitempty"`
+	ReadImpact            bool      `json:"readImpact,omitempty"`
+	ReadStatus            bool      `json:"readStatus,omitempty"`
+	RotateJWK             bool      `json:"rotateJWK,omitempty"`
+	UpdateACMEReplacement bool      `json:"updateACMEReplacement,omitempty"`
 }
 
 // IssuerAdministration is bound to one runtime. Slots hold only locally
@@ -49,7 +56,6 @@ type IssuerAdministration struct {
 
 type issuerCursor struct {
 	owner    string
-	incident uuid.UUID
 	issuance uuid.UUID
 	position registry.ImpactCursor
 	expires  time.Time
@@ -74,7 +80,7 @@ func (r *IssuerRuntime) EnableAdministration(grants []IssuerAdminGrant) (*Issuer
 	m := &IssuerAdministration{runtime: r, grants: make(map[string]IssuerAdminGrant), cursors: make(map[string]issuerCursor)}
 	for _, g := range grants {
 		if g.Authority != o.store.AuthorityID() || !adminLabel(g.AdminAuthority) || !adminLabel(g.AdminID) || !adminLabel(g.LoginProvisioner) ||
-			(g.DeclareSubject || g.ReadImpact || g.ReadStatus || g.RotateJWK || g.UpdateACMEReplacement) && !adminLabel(g.TargetProvisioner) ||
+			(g.ReadImpact || g.ReadStatus || g.RotateJWK || g.UpdateACMEReplacement) && !adminLabel(g.TargetProvisioner) ||
 			(g.Retire || g.Restrict || g.AllowException) && !g.Activate {
 			return nil, registry.ErrInvalid
 		}

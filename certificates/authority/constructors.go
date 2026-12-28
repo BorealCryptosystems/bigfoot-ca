@@ -110,9 +110,9 @@ func NewEmbedded(opts ...Option) (*Authority, error) {
 	switch {
 	case len(a.rootX509Certs) == 0 && a.config.Root.HasEmpties():
 		return nil, errors.New("cannot create an authority without a root certificate")
-	case a.x509CAService == nil && a.config.IntermediateCert == "":
+	case a.x509CAService == nil && !a.managedServiceTLS() && a.config.IntermediateCert == "":
 		return nil, errors.New("cannot create an authority without an issuer certificate")
-	case a.x509CAService == nil && a.config.IntermediateKey == "":
+	case a.x509CAService == nil && !a.managedServiceTLS() && a.config.IntermediateKey == "":
 		return nil, errors.New("cannot create an authority without an issuer signer")
 	}
 

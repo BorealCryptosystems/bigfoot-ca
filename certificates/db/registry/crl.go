@@ -33,7 +33,7 @@ type CRLScope struct {
 	Aliases []string
 }
 
-// CRLPhase separates ordinary operation, a recovery hold and republication.
+// CRLPhase separates live operation, incomplete import and first publication.
 // Recording revocations remains possible in every phase.
 type CRLPhase string
 
@@ -188,7 +188,7 @@ func (s *Store) RegisterCRLScope(p CRLScope) (Digest, error) {
 			Policy:        p, Phase: CRLOpen, Term: 1,
 		}
 		// A converted site has no implicit zero watermark. Explicit offline
-		// reconciliation must precede even its first local publication.
+		// import of the verified bound precedes its first local publication.
 		if s.importing {
 			h.Phase = CRLSuspended
 			h.Recovery = s.config.Site.Attempt

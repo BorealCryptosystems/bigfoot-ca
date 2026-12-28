@@ -25,7 +25,7 @@ func (a *Authority) HasCompositeParent() bool {
 // independent HTTPS identity. Native crypto/x509 cannot verify an issuer
 // signed by a composite or SLH-DSA authority, even if its own key is native.
 func (a *Authority) RequiresSeparateServiceTLS() bool {
-	return a != nil && (a.HasCompositeParent() || hasNonNativeSignature(a.intermediateX509Certs))
+	return a != nil && (a.config != nil && a.config.ServiceTLS != nil || a.HasCompositeParent() || hasNonNativeSignature(a.intermediateX509Certs))
 }
 
 func hasNonNativeSignature(chain []*x509.Certificate) bool {

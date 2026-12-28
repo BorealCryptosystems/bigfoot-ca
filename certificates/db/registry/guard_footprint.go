@@ -17,25 +17,21 @@ import (
 	"github.com/google/uuid"
 )
 
-// EffectClass determines the independently admissible recovery evidence.
+// EffectClass identifies the authorized signing adapter.
 type EffectClass string
 
 const (
-	SoftwareEffect      EffectClass = "software"
-	ProviderEffect      EffectClass = "provider"
-	TransactionalEffect EffectClass = "append"
+	SoftwareEffect EffectClass = "software"
+	ProviderEffect EffectClass = "provider"
 )
 
 // Binding is supplied by the trusted adapter after final authorization,
 // never decoded from an application request. Provider is a stable digest
 // of the actual provider handle. Participants must include every domain.
-// A transactional append binds both its destination and exact public DER.
 type Binding struct {
 	Class        EffectClass
 	Provider     Digest
 	Participants []uuid.UUID
-	Target       uuid.UUID
-	Payload      Digest
 }
 
 type stamp struct {
@@ -93,16 +89,7 @@ func (g *Guard) normalize(s *Store, b Binding) (Binding, error) {
 	if !slices.Equal(b.Participants, g.domains) {
 		return Binding{}, ErrConflict
 	}
-	switch b.Class {
-	case SoftwareEffect, ProviderEffect:
-		if b.Target != uuid.Nil || present(b.Payload) {
-			return Binding{}, ErrInvalid
-		}
-	case TransactionalEffect:
-		if !present(b.Payload) || b.Target == s.config.Site.Domain || !slices.Contains(g.domains, b.Target) {
-			return Binding{}, ErrInvalid
-		}
-	default:
+	if b.Class != SoftwareEffect && b.Class != ProviderEffect {
 		return Binding{}, ErrInvalid
 	}
 	return b, nil
@@ -241,9 +228,6 @@ func (g *Guard) describe(s *Store, id uuid.UUID, expected Revision, b Binding, d
 	}
 	claims.add(4, false, "publication", domain[:], r.Publication[:])
 	if !delivery {
-		if b.Class == TransactionalEffect {
-			claims.add(4, true, "append", b.Target[:], b.Provider[:])
-		}
 		claims.add(5, true, "handle", b.Provider[:])
 	}
 	f.plan.Claims = claims.ordered()
@@ -290,21 +274,6 @@ func (f Footprint) checkPeer(peer *Store, tx transaction, want stamp) error {
 			if peer == f.store && (i < f.subject && len(v.Owner) == 0 || i >= f.subject && v.Count == 0) {
 				return ErrStore
 			}
-		}
-	}
-	if !f.delivery {
-		// One open, potentially late operation on this provider or journal
-		// is enough to hold the corresponding logical resource. Its
-		// original owner keeps the marker across an unclean shutdown.
-		except := uuid.Nil
-		if peer == f.store {
-			except = f.plan.ID
-		}
-		if err := peer.checkEffectProvider(tx, f.plan.Binding.Provider, except); err != nil {
-			return err
-		}
-		if err := peer.checkCRLProvider(tx, f.plan.Binding.Provider); err != nil {
-			return err
 		}
 	}
 	if peer != f.store {

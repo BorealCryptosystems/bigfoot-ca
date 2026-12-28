@@ -81,14 +81,18 @@ func migrationNumber(t *testing.T, engine registry.Engine, number int64) migrati
 		}},
 		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: idp}},
 	}
-	crl, err := x509.CreateRevocationList(rand.Reader, list, ca, key)
+	var crl []byte
+	var last *db.CertificateRevocationListInfo
+	if number >= 0 {
+		crl, err = x509.CreateRevocationList(rand.Reader, list, ca, key)
+		sourceMust(t, err)
+		last = &db.CertificateRevocationListInfo{DER: crl, Number: number, ExpiresAt: list.NextUpdate, Duration: time.Hour}
+	}
 	sourceMust(t, err)
 	rev := &db.RevokedCertificateInfo{
 		Serial: "25", ReasonCode: 1, RevokedAt: at, ExpiresAt: leaf.NotAfter, ProvisionerID: "p1",
 	}
-	src := sealedSource(t, engine, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}), der, rev, &db.CertificateRevocationListInfo{
-		DER: crl, Number: number, ExpiresAt: list.NextUpdate, Duration: time.Hour,
-	})
+	src := sealedSource(t, engine, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}), der, rev, last)
 	seal, err := Inspect(src)
 	if err != nil {
 		t.Fatal("initial inspection", err, seal.Unknown)
@@ -183,7 +187,7 @@ func TestOfflineConversion(t *testing.T) {
 			sourceMust(t, err)
 			next, err := h.NextNumber()
 			sourceMust(t, err)
-			if next != "6" || h.Sequence != 1 || h.Published.Number != "" || h.Phase != registry.CRLSuspended {
+			if next != "6" || h.Sequence != 1 || h.Published.Number != "" || h.Phase != registry.CRLRepublishing {
 				t.Fatal("consumption or publication changed", next, h.Phase)
 			}
 			archived, err := live.ImportedList(h.Scope)
@@ -329,6 +333,36 @@ func TestConversionCutover(t *testing.T) {
 			sourceMust(t, live.Close())
 			if totals != (registry.ImportTotals{Leaves: 1, Revocations: 1, Inventories: 1}) || !m.src.unchanged() {
 				t.Fatal("wrong destination counts")
+			}
+		})
+	}
+}
+
+func TestConversionWithoutPriorList(t *testing.T) {
+	for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
+		t.Run(string(engine), func(t *testing.T) {
+			m := migrationNumber(t, engine, -1)
+			m.plan.Issuers[0].Bound = "0"
+			dir := filepath.Join(m.src.WorkDir, "no-prior-list")
+			report, err := Convert(t.Context(), m.src, dir, m.plan, m.prove)
+			sourceMust(t, err)
+			if report.After.HasList || report.After.Leaves != 1 {
+				t.Fatal("invented prior CRL")
+			}
+			live, err := registry.Open(dir, report.Config)
+			sourceMust(t, err)
+			defer func() { sourceMust(t, live.Close()) }()
+			v, err := live.Resolve("25", uuid.Nil)
+			sourceMust(t, err)
+			h, err := live.CRLStatus(v.Request.Publication)
+			sourceMust(t, err)
+			n, err := h.NextNumber()
+			sourceMust(t, err)
+			if n != "1" || h.Phase != registry.CRLRepublishing || h.Reserved != "" || h.Published.Number != "" {
+				t.Fatal("wrong first publication state", h, n)
+			}
+			if _, err := live.PublishedCRL(h.Scope, m.plan.Issuers[0].At); err == nil {
+				t.Fatal("missing list treated as published")
 			}
 		})
 	}

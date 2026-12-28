@@ -65,10 +65,9 @@ type InventoryIssuance struct {
 // InventoryRevocation separates a durable decision from confirmed CRL
 // coverage. Coverage is historical and does not imply freshness at a client.
 type InventoryRevocation struct {
-	Scope        Digest
-	Sequence     uint64
-	Covered      bool
-	Conservatory bool
+	Scope    Digest
+	Sequence uint64
+	Covered  bool
 }
 
 // InventoryCRL omits producer grants and attribution. Published zero values
@@ -313,7 +312,7 @@ func (s *Store) inventoryIssuance(tx transaction, id uuid.UUID) (InventoryIssuan
 			return InventoryIssuance{}, ErrStore
 		}
 		out.Revocation = &InventoryRevocation{Scope: d.Scope, Sequence: d.Sequence,
-			Covered: h.Published.Covered >= d.Sequence, Conservatory: d.Conservatory}
+			Covered: h.Published.Covered >= d.Sequence}
 	} else if err != ErrMissing {
 		return InventoryIssuance{}, err
 	}

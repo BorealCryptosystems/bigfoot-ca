@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"io"
 	"strings"
@@ -51,7 +52,7 @@ func TestRevocationRequiresConfirmedRecording(t *testing.T) {
 	defer writer.Close()
 	app.Writer = writer
 	if err := reportRevocationResponse(ctx, "123", &api.RevokeResponse{Status: "ok"}, nil); err == nil ||
-		err.Error() != "revocation recorded but output failed; CRL publication unknown" {
+		!strings.Contains(err.Error(), "revocation recorded but output failed; do not resubmit") || !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal("lost output obscures a recorded revocation")
 	}
 }

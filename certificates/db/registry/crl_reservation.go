@@ -22,8 +22,8 @@ type CRLReservation struct {
 }
 
 // ReserveCRL consumes exactly one number before signing. Only the winner
-// may sign. On an uncertain outcome the producer must reconcile without
-// repeating the operation, including after reopening the database.
+// may sign. Uncertainty never permits repeating the operation, including
+// after reopening the database. Numbers remain consumed after cleanup.
 func (s *Store) ReserveCRL(r CRLReservation) error {
 	if s.importing || !r.validFor(s) {
 		return ErrInvalid
@@ -44,7 +44,7 @@ func (r CRLReservation) validFor(s *Store) bool {
 // Once installed, the durable participant set precludes restarting through
 // a legacy, unguarded mutation before the coordinator has been reopened.
 func (s *Store) unguardedCRL(tx transaction) error {
-	if s.effects.Load() != nil || s.recovering() {
+	if s.effects.Load() != nil {
 		return ErrConflict
 	}
 	return requireAbsent(tx, s.config.index("effect-domains"))

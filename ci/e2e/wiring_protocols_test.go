@@ -17,6 +17,10 @@ func (m *operationMatrix) protocol(t *testing.T, route string) {
 		strings.HasPrefix(route, "ca/mtc_role.go "):
 		return
 	case strings.HasPrefix(route, "ca/ca.go Init insecureMux.Get("):
+		if operationHandler(route) == "ScopedCRL" {
+			m.record(t, route, "HTTP / and /1.0", "anonymous", "ScopedCRL", "CheckCRLPublicationWithContext", "crl/inspect ca/revoke", "DER selected by the exact registered scope URL", "TestScopedHTTPDistribution")
+			return
+		}
 		m.record(t, route, "HTTP / and /1.0", "anonymous", "CRL", "signed CRL consumer", "exception: distribution point for certificate clients", "current issuer-signed DER", "TestListenerContracts")
 	case strings.HasPrefix(route, "ca/ca.go Init apiMux.Method("):
 		effect := ""

@@ -18,6 +18,181 @@ credentials and proofs for the current operation and audience. Never repeat a
 signing request merely because its response was lost. The MTC role continues
 to exclude these classic operations.
 
+## Native issuance references
+
+For managed issuers, successful native signing, renewal and rekey return
+`issuanceId` with the exact certificate chain in `api.SignResponse`. The SDK
+retains that reference. The CLI commands `ca certificate`, `ca sign`,
+`ca renew` and `ca rekey` display `Issuance <UUID>.` after successful local
+processing, including scheduled renewals and classical, ML-DSA, composite
+and SLH subject paths. The certificate files keep their existing PEM format.
+
+This also applies to signing authenticated by a versioned X5C SLH proof,
+whether its authentication chain is presented or referenced by fingerprint.
+The provisioner's configured fixed issuer binding remains required; the proof
+does not grant a new issuer-selection permission. If the managed operation
+fails after reservation, HTTP 503 includes its `issuanceId`; the SDK exposes
+an `IssuanceError` and the CLI retains the reference in its diagnostic. A
+reservation alone does not prove issuance: consult the durable result without
+resubmitting. Authentication failures before reservation have no issuance
+reference. Embedders calling the authority directly can use
+`SignWithSLHProofV1Result` to retain the same reference on success or error;
+the original `SignWithSLHProofV1` signature remains available.
+
+X5C also supports composite signing issuers. An ordinary X5C token on
+`POST /sign` authenticates a classical or ML-DSA subject request; SLH subject
+requests require the signed v1 application proof. The active X5C provisioner
+must explicitly permit the subject profile. Both paths require a fixed issuer
+binding in the managed registry and reject `issuerGeneration` selection.
+The signing CA does not replace the provisioner's authentication trust roots.
+Composite subject proofs remain outside the X5C adapter's capabilities.
+
+A missing authorized issuer binding is a structured HTTP 403 refusal before
+reservation, with no issuance reference. When an error response has an empty
+message or a status inconsistent with HTTP, the SDK retains the actual HTTP
+status and supplies a generic diagnostic without reflecting the invalid body.
+Valid structured diagnostics and the stricter validation of reference-bearing
+errors remain unchanged.
+
+If verification, installation or a local lifecycle action fails after a
+response has been received, the command still fails. The received reference
+is preserved in its diagnostic or in the preceding result line. Inspect the
+recorded result and the local files; do not submit another signing request.
+On success, the certificate and any new private key owned by the command are
+stored before reporting the reference. A failed output write retains its cause and reference
+in the returned error, when the operating system lets the process return that
+error. A closed output pipe may terminate the process without a diagnostic;
+the already stored files remain available.
+Invalid reference strings are refused without being echoed. A response that
+does not supply a reference does not acquire a fabricated one.
+
+An issuance reference is neither a read credential nor a replay token. Use the
+existing authorized status interface for observation. Losing the entire
+response does not provide a reference and never authorizes a second POST.
+
+## Native scoped revocation
+
+For a configured issuer registry, `POST /revoke` accepts a canonical nonzero
+`issuanceId` UUID, a positive decimal `serial`, or both. When both are present,
+they must identify the same issuance. A bare serial must resolve unambiguously.
+Include `passive: true` and the applicable `reasonCode`. Omit an unavailable
+serial rather than sending an empty string. With holder mTLS, omit `ott`;
+an explicitly empty token is refused. The presented leaf must be the exact
+target certificate. With a provisioner token, its subject identifies the
+issuance UUID or an unambiguous serial within the authorized provisioner.
+
+The scoped response contains `status: "ok"`, `issuanceId` and the boolean
+`published`. Recording and publication are distinct: `published: false` means
+recording succeeded but publication is not confirmed by that server response.
+Even `true` is a server observation, not an independent check of the current
+signed CRL. The legacy response contains only `status`; absence of publication
+information is **unknown**, never a default `false` or `true` observation.
+
+The Go client retains these fields in `api.RevokeResponse`. `Published` is a
+pointer: nil means omitted. `RevokeWithContext` checks that a request with an
+explicit issuance ID receives that same ID and an explicit publication
+observation. It rejects ambiguous, incomplete or malformed results and does
+not repeat the POST. A response decoding or transport failure does not prove
+that recording failed. HTTP refusals with an empty body preserve their status
+and request ID in `errs.Error`; they do not manufacture an issuance reference.
+
+For native token or holder-mTLS authorization, the CLI accepts one reference:
+
+```sh
+bigfoot ca revoke SERIAL --issuance-id ISSUANCE_UUID \
+  --provisioner PROVISIONER --provisioner-password-file /protected/password \
+  --ca-url https://ca.example --root /etc/bigfoot-ca/service-root.pem
+```
+
+A generated token binds its subject to the selected UUID; a supplied token
+must already name that UUID. The CLI displays the returned reference and
+server publication observation separately from any independent CRL check.
+Output failure after recording remains an error and must not trigger another
+revocation POST. Offline and ACME revocation do not carry this selector and explicitly refuse it.
+A scoped native SLH holder proof carries the same optional reference inside
+its signed request. The proof must identify the exact recorded leaf and its
+original provisioner; the historical Self permission still applies. It cannot
+revoke a different certificate under a provisioner-wide right. Presented chains
+must agree with the stored historical path; reference-only proofs resolve the
+same leaf by its signed thumbprint. Proof consumption prevents replay.
+
+`RevokeWithSLHProofV1` now returns `(*api.RevokeResponse, error)`, retaining
+the issuance ID and publication observation. Callers must handle both return
+values. The CLI reports the same fields for holder proofs as for mTLS. A
+provisioner-authorized native request can still target an SLH subject by ID
+and serial without presenting a holder proof.
+
+The SLH proof SDK preserves response-read and close error causes. A truncated,
+oversized or incompletely closed response is not confirmation of failure on
+the server: the effect may already be durable. No automatic POST retry occurs;
+callers must not resubmit the operation after such an error.
+
+## Qualified CRL publication checks
+
+`ca revoke --json` emits exactly one JSON object on stdout after confirmed
+recording. It supports native token, holder mTLS, SLH proof and ACME account
+revocation. Normal diagnostics remain on stderr. The fields are:
+
+| Field | Meaning |
+|---|---|
+| `status` | `recorded`; this does not assert CRL publication. |
+| `serial` | Decimal serial of the revocation target. |
+| `issuanceId` | Validated scoped issuance UUID, omitted when unavailable. |
+| `serverPublished` | Server announcement (`true` or `false`); `null` when unavailable, including the ACME response. |
+| `crlCheck` | `not_requested`, `unconfirmed`, `absent` or `present`. |
+| `crl` | Verified CRL number, distribution point and serial presence; omitted if no CRL was verified. |
+| `issuerSHA256` | SHA-256 fingerprint of the verified target issuer certificate, in hexadecimal; present only with `crl`. |
+
+With `--check-crl`, `absent` and `unconfirmed` produce a nonzero exit status
+**after** the recording object has been written. Preserve that result; do not
+repeat the revocation. Without `--check-crl`, `serverPublished: true` still
+leaves `crlCheck: "not_requested"`. An absent serial describes only the verified
+CRL snapshot, not an absence of durable revocation. A lost or invalid revocation
+response emits no recording object; output failure also returns an error and
+does not undo the operation. Neither condition authorizes a second POST.
+
+The SDK CRL readers preserve HTTP status through `errs.Error`, and retain
+underlying read and close errors for `errors.Is`/`errors.As`. They return no
+bytes or publication result on failure and do not echo remote error bodies.
+
+`ca revoke --check-crl --crl-url <complete-url>` checks the CRL at the exact
+operator-selected publication URL after recording the revocation. Supply the
+target chain with `--cert` or `--target-chain`, and its trust anchors with
+`--ca-root`. The URL must match a signed distribution point of that verified
+target. A mismatch is refused before revocation. Without `--crl-url`, the
+existing `--ca-url` plus `/crl` behavior remains available for a legacy authority.
+
+For independent observation, use `crl inspect --crl-url <complete-url>
+--target-chain <leaf-first.pem> --ca <issuer-roots.pem> --format json`.
+Add `--root <https-roots.pem>` for HTTPS; `--minimum-number <decimal>` refuses
+a CRL older than an already trusted number. Select one of `--crl-url`, the
+legacy `--ca-url`, or a local file. The JSON retains issuer fingerprint,
+serial, CRL number, distribution point and presence in that verified snapshot.
+
+HTTP and HTTPS publication URLs carry public signed CRLs. These requests do
+not send service credentials, client certificates or cookies, and do not follow
+redirects. HTTPS still verifies the server. No URL is fetched automatically
+from certificate metadata. The read budget is 300 seconds; expiration leaves
+publication unconfirmed and never triggers a second revocation POST. A missing
+serial describes the current list only, not the absence of a durable decision.
+
+SDK callers validate the explicit URL with `ValidateCRLPublicationURL` before
+mutation, construct a `Client` for that complete URL, and call
+`CheckCRLPublicationWithContext(ctx, target, minimum)`. The target comes from
+`composite.VerifyRevocationTarget`. The method verifies signature, issuer,
+scope, freshness and the optional minimum number before returning a publication.
+
+## Certificate daemon failures
+
+The CLI renewal daemons and the supported SLH rekey daemon stop with an error
+after a failed request, response verification, file installation or service
+reload. They retain the error cause and do not schedule another PKI operation.
+Successful cycles continue on the configured schedule. A failed reload does
+not undo a certificate already issued or installed. Check the durable result
+and the local certificate/key files before restarting the command; configure
+any external supervisor accordingly. A lost response is not proof that no
+certificate was issued.
+
 ## SSH configuration
 
 Send a single JSON object to `POST /ssh/config`, `POST /ssh/config/user` or

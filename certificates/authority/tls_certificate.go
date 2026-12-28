@@ -29,7 +29,7 @@ func (a *Authority) GetTLSCertificate() (*tls.Certificate, error) {
 	if a.config.AuthorityConfig != nil {
 		profile = a.config.AuthorityConfig.X509Profile
 	}
-	if capability.IsComposite(profile) || capability.IsSLH(profile) || a.RequiresSeparateServiceTLS() {
+	if a.config.ServiceTLS != nil || capability.IsComposite(profile) || capability.IsSLH(profile) || a.RequiresSeparateServiceTLS() {
 		if a.config.ServiceTLS == nil {
 			return fatal(errors.New("missing service TLS identity"))
 		}

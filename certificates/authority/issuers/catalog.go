@@ -26,9 +26,18 @@ func PrepareCSR(store *registry.Store, e registry.Enrollment, source Source) ([]
 	if store == nil || !source.valid() || source.Reference() != e.KeyRef {
 		return nil, ErrSource
 	}
-	return store.EnrollCSR(e, func() ([]byte, error) {
-		return source.CreateCSR(e.SubjectDER, e.SPKI)
+	var signingErr error
+	der, err := store.EnrollCSR(e, func() ([]byte, error) {
+		var csr []byte
+		csr, signingErr = source.CreateCSR(e.SubjectDER, e.SPKI)
+		return csr, signingErr
 	})
+	// Preserve the safe provider classification, particularly uncertain signer
+	// retirement, without losing the registry's durable uncertainty verdict.
+	if signingErr == nil {
+		return der, err
+	}
+	return der, errors.Join(err, signingErr)
 }
 
 // Handle owns a single signer until Close or transfer to NewCatalog. Its

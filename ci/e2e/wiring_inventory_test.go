@@ -228,6 +228,7 @@ func (s *Server) Execute(){}
 func (a *AnyClient) Execute(){}
 func (k *ExternalKMS) Rotate(){}
 func (s *Replica) Rotate(){}
+func ConvertAnother(){}
 `)
 	for i, item := range []struct{ pkg, receiver string }{
 		{"certificates/api", ""}, {"certificates/authority", "Authority."},
@@ -236,6 +237,7 @@ func (s *Replica) Rotate(){}
 		{"certificates/acme", "Order."}, {"certificates/cas/softcas", "SoftCAS."},
 		{"crypto/kms/softkms", "SoftKMS."}, {"certificates/server", "Server."},
 		{"certificates/ca", "AnyClient."}, {"crypto/kms/newkms", "ExternalKMS."}, {"certificates/mtc/mirror", "Replica."},
+		{"certificates/db/conversion", ""},
 	} {
 		fn := f.Decls[i].(*ast.FuncDecl)
 		r := functionReview{groups: map[string]bool{item.pkg: true}}
@@ -254,6 +256,11 @@ func reviewedFunctions(t *testing.T) *functionReview {
 	r.reviewIntegrationObjects(t)
 	r.reviewResponders(t)
 	r.reviewCommands(t)
+	r.reviewIssuerInterfaces(t)
+	r.reviewIssuerProtocolInterfaces(t)
+	r.reviewIssuerUtilities(t)
+	r.reviewIssuerPipeline(t)
+	r.reviewIssuerStorage(t)
 	return r
 }
 
@@ -299,6 +306,7 @@ func (r *functionReview) reviewCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	commandDecisions := make(map[string]functionClass)
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		key, options, _ := strings.Cut(strings.TrimSpace(line), " ")
 		pkg, cmd, _ := strings.Cut(key, ".")
@@ -316,7 +324,15 @@ func (r *functionReview) reviewCommands(t *testing.T) {
 			t.Logf("callback\t%s\t%s\t%s", key, class, reason)
 			continue
 		}
-		r.add(t, "cli/command/"+pkg, class, reason, action)
+		actionKey := pkg + "." + action
+		if previous, exists := commandDecisions[actionKey]; exists {
+			if previous != class {
+				t.Errorf("conflicting exposure for command factory %s", actionKey)
+			}
+			continue
+		}
+		commandDecisions[actionKey] = class
+		r.add(t, "cli/command/"+pkg, class, reason+"; shared action variants are listed in the CLI manifest", action)
 	}
 	r.add(t, "cli/command/ca", fullAccess, "registered intermediate bundle retrieval", "intermediatesCommand")
 	r.add(t, "cli/command/ca/acme", fullAccess, "registered account, order and authorization actions", "managed")

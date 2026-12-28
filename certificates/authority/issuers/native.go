@@ -119,8 +119,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 		return empty, err
 	}
 	subject, err := identity.ParseSPKI(spki)
-	if err != nil || !separate(subject, b.keys) || !separate(subject, c.membership.roles) || s.CheckNonCAKey(subject) != nil {
+	if err != nil || !separate(subject, b.keys) || !separate(subject, c.membership.roles) {
 		return empty, ErrConflict
+	}
+	if err = s.CheckNonCAKey(subject); err != nil {
+		return empty, errors.Join(ErrConflict, err)
 	}
 	leaf := *template
 	if err = prepareNativeFields(s, spec, auth, spki, &leaf, now); err != nil {
@@ -181,6 +184,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 		return empty, err
 	}
 	pending := registry.Result{ID: id}
+	if r.Protocol == registry.Native {
+		if err := racut.Check(ctx, racut.NativeAllocated); err != nil {
+			return pending, err
+		}
+	}
 	if r.Protocol == registry.RA {
 		if err := racut.Check(ctx, racut.Allocated); err != nil {
 			return pending, err
@@ -202,6 +210,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 				return nil, err
 			}
 		}
+		if r.Protocol == registry.Native {
+			if err := racut.Check(ctx, racut.NativeSigning); err != nil {
+				return nil, err
+			}
+		}
 		switch key := b.key.(type) {
 		case singleKey:
 			return plan.Sign(key.signer)
@@ -213,6 +226,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 	})
 	if err != nil {
 		return pending, err
+	}
+	if r.Protocol == registry.Native {
+		if err := racut.Check(ctx, racut.NativeIssued); err != nil {
+			return pending, err
+		}
 	}
 	delivered, err := guard.Deliver(ctx, s, id, r.Principal)
 	if err != nil {

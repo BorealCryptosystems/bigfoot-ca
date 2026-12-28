@@ -353,7 +353,8 @@ func (r *IssuerRuntime) Close() error {
 
 // Repair verifies the committed catalog at cold start and refreshes only
 // missing, pending or stale lists. A staged DER is read back without another
-// signature. Unknown effects still require explicit reconciliation.
+// signature. An interrupted publication retains its consumed number; a fresh
+// publication uses a new number and never retries the uncertain signature.
 // This operation neither opens traffic nor assumes ownership of the catalog.
 func (r *IssuerRuntime) Repair(ctx context.Context, p RevisionPermit, c IssuerCandidate) error {
 	if r == nil || r.owner == nil {

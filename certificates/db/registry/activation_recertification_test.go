@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/google/uuid"
 )
 
@@ -72,7 +73,7 @@ func TestActivationRecertification(t *testing.T) {
 	})
 }
 
-func TestActivationPublisherRecovery(t *testing.T) {
+func TestActivationPublisherAfterFailure(t *testing.T) {
 	engines(t, func(t *testing.T, engine Engine) {
 		ctx := t.Context()
 		f := initFixture(t, engine)
@@ -87,18 +88,15 @@ func TestActivationPublisherRecovery(t *testing.T) {
 		head, err := g.Activate(ctx, s, a)
 		must(t, err)
 		a.Expected = head
-		attempt := uuid.New()
-		actor := digest("authorized recovery")
-		must(t, g.SuspendPublication(ctx, s, scope, crlRead(t, s, scope).Term, attempt, actor))
-		if err = g.CheckPublisher(ctx, s, a); err == nil {
-			t.Fatal("uncertain producer reopened")
+		grant, _ := crlPublishGrant(t, s, e, scope)
+		grant.Reservation.Revision = head.Number
+		grant.Policy.Issuer.PublishCRL = decision.Allow
+		if _, err = g.SignCRL(ctx, s, grant, func() ([]byte, error) { return nil, ErrUncertain }); err != ErrUncertain {
+			t.Fatal("lost publication result", err)
 		}
-		h := crlRead(t, s, scope)
-		recovery := CRLRecovery{
-			Authority: s.AuthorityID(), Epoch: s.Epoch(), Revision: head.Number, Term: h.Term, Attempt: attempt,
-			Final: h.CRLCheckpoint, Evidence: digest("complete frozen inventory"), Exclusion: digest("previous producer excluded"),
-		}
-		must(t, g.ReconcilePublication(ctx, s, recovery, actor))
+		must(t, s.Close())
+		s = f.open(t)
+		g = guardOpen(t, s)
 		if err = g.CheckCurrent(ctx, s, a); err == nil {
 			t.Fatal("opened before republication")
 		}

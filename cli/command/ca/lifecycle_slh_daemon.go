@@ -15,7 +15,7 @@ import (
 	"github.com/urfave/cli"
 )
 
-const slhDaemonRetryDelay = time.Minute
+var errCertificateDaemonStopped = errors.New("certificate daemon stopped; inspect the durable result and local files before restarting")
 
 var errSLHRekeyRecovery = errors.New("rekey interrupted after key preparation, check the protected key and certificate before retrying")
 
@@ -151,7 +151,6 @@ func runSLHDaemon(ctx context.Context, next time.Duration,
 		ctx = context.Background()
 	}
 	infoLog := log.New(os.Stdout, "INFO: ", log.LstdFlags)
-	errLog := log.New(os.Stderr, "ERROR: ", log.LstdFlags)
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -181,13 +180,9 @@ func runSLHDaemon(ctx context.Context, next time.Duration,
 		}
 		following, err := operation()
 		if err != nil {
-			if errors.Is(err, errSLHRekeyRecovery) || errors.Is(err, errCompositeRenewalStopped) {
-				return err
-			}
-			errLog.Println(err)
-			if following == 0 {
-				following = slhDaemonRetryDelay
-			}
+			// A request, installation or reload may have completed despite its
+			// error. Preserve the cause and stop without another operation.
+			return errors.Join(errCertificateDaemonStopped, err)
 		}
 		next = following
 		infoLog.Printf("next renewal in %s", next.Round(time.Second))

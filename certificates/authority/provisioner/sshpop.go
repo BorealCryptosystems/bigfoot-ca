@@ -29,7 +29,7 @@ type sshPOPPayload struct {
 // signature requests.
 type SSHPOP struct {
 	*base
-	ID                        string  `json:"-"`
+	ID                        string  `json:"id,omitempty"`
 	Type                      string  `json:"type"`
 	Name                      string  `json:"name"`
 	Claims                    *Claims `json:"claims,omitempty"`

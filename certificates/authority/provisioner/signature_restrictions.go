@@ -13,6 +13,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
@@ -196,6 +198,10 @@ func (p *SignaturePolicy) CheckTemplate(cert *x509.Certificate) error {
 	return nil
 }
 
+// Explicit stored identities share the issuer registry's 256-byte identifier
+// bound. Omitting id retains each adapter's existing derived identity.
+const maxExplicitProvisionerIDBytes = 256
+
 func validateProfileFields(data []byte, typ string) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	if _, err := d.Token(); err != nil {
@@ -212,7 +218,7 @@ func validateProfileFields(data []byte, typ string) error {
 		if err := d.Decode(&value); err != nil {
 			return err
 		}
-		for _, key := range []string{"signaturePolicy", "kemPolicy", "kemEnrollment", "type", "challenges", "replacementIdentifierPolicy"} {
+		for _, key := range []string{"id", "signaturePolicy", "kemPolicy", "kemEnrollment", "type", "challenges", "replacementIdentifierPolicy"} {
 			if !strings.EqualFold(field, key) {
 				continue
 			}
@@ -223,6 +229,15 @@ func validateProfileFields(data []byte, typ string) error {
 				return errors.New("duplicate, null or noncanonical provisioner field")
 			}
 			seen[key] = true
+			if key == "id" {
+				var id string
+				if !utf8.Valid(value) || json.Unmarshal(value, &id) != nil || id == "" ||
+					len(id) > maxExplicitProvisionerIDBytes || strings.TrimSpace(id) != id ||
+					strings.IndexFunc(id, unicode.IsControl) >= 0 {
+					return errors.New("invalid explicit provisioner id")
+				}
+				continue
+			}
 			if key == "replacementIdentifierPolicy" {
 				var mode string
 				if json.Unmarshal(value, &mode) != nil || (mode != "exact" && mode != "overlap") {

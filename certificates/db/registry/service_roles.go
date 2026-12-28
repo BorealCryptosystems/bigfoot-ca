@@ -26,7 +26,7 @@ func (g *Guard) ReserveEnrollmentKey(ctx context.Context, s *Store, expected Rev
 }
 
 func (g *Guard) reserveRoles(ctx context.Context, s *Store, expected Revision, leaf, signer *identity.PublicKey, enrollment []identity.PublicKey) error {
-	if ctx == nil || !g.registered(s) || s.importing || s.recovering() || !present(expected.Candidate) || len(enrollment) > MaxPlanBindings {
+	if ctx == nil || !g.registered(s) || s.importing || !present(expected.Candidate) || len(enrollment) > MaxPlanBindings {
 		return ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {

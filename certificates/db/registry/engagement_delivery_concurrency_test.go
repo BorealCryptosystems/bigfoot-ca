@@ -90,7 +90,7 @@ func TestGuardDeliveryCheckDoesNotMutate(t *testing.T) {
 		}
 		s.now = clock
 		key := incidentKey(t, request.SPKI)
-		must(t, s.DeclareCompromise(request.SPKI, incidentDecision(s, key)))
+		must(t, blockTestSubject(s, request.SPKI, incidentDecision(s, key)))
 		if err := g.CheckDelivery(t.Context(), s, original.ID, request.Principal); err != ErrConflict {
 			t.Fatal("compromised result accepted", err)
 		}

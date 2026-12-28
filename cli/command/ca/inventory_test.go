@@ -218,7 +218,7 @@ func TestInventoryTextHistoricalAlternative(t *testing.T) {
 
 func TestInventoryTextPotentialStates(t *testing.T) {
 	// Pure rendering test of public report values; no issuing component is faked.
-	for _, state := range []registry.EffectState{registry.EffectUncertain, registry.EffectIsolated} {
+	for _, state := range []registry.EffectState{registry.EffectUncertain} {
 		id := uuid.New()
 		report := registry.InventoryReport{
 			RetirementKeys:              []registry.Digest{{1}},
@@ -227,7 +227,7 @@ func TestInventoryTextPotentialStates(t *testing.T) {
 		}
 		var output bytes.Buffer
 		require.NoError(t, writeInventoryText(&output, report))
-		require.Contains(t, output.String(), "1 uncertain or isolated effects potentially depend")
+		require.Contains(t, output.String(), "1 uncertain effects potentially depend")
 		require.Contains(t, output.String(), "Potentially dependent effect "+id.String()+": state="+string(state))
 		require.Contains(t, output.String(), "leaf not known")
 		require.NotContains(t, output.String(), "reconcile before retirement")

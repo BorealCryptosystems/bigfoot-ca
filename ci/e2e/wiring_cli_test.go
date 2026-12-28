@@ -202,7 +202,7 @@ func (i *commandInputs) read(c commandCode, found map[string]string, visited map
 			}
 			if id, ok := sel.X.(*ast.Ident); ok {
 				switch id.Name + "." + sel.Sel.Name {
-				case "flow.GenerateSSHToken", "flow.GenerateToken", "flow.GetClient", "flow.GenerateIdentityToken":
+				case "flow.GenerateSSHToken", "flow.GenerateToken", "flow.GetClient", "flow.GenerateIdentityToken", "flow.PrepareCertificateAuthorization", "flow.CreateAuthorizedSignRequest":
 					next = "cli/utils/cautils.CertificateFlow." + sel.Sel.Name
 					if owner == "cli/command/ca.revokeCertificateAction" {
 						next = "cli/command/ca.revokeFlow." + sel.Sel.Name
@@ -212,6 +212,20 @@ func (i *commandInputs) read(c commandCode, found map[string]string, visited map
 				case "pemutil.ToFile":
 					if i.has("cli/internal/cmd.newApp", "pemutil.WriteFile = fileutil.WriteFile") {
 						next = "cli-utils/fileutil.WriteFile"
+					}
+				}
+				if id.Obj != nil {
+					if field, ok := id.Obj.Decl.(*ast.Field); ok {
+						typ := field.Type
+						if pointer, ok := typ.(*ast.StarExpr); ok {
+							typ = pointer.X
+						}
+						if receiver, ok := typ.(*ast.Ident); ok {
+							candidate := c.pkg + "." + receiver.Name + "." + sel.Sel.Name
+							if _, exists := i.symbols[candidate]; exists {
+								next = candidate
+							}
+						}
 					}
 				}
 			}
@@ -366,7 +380,10 @@ func (i *commandInputs) check(t *testing.T) {
 		base := i.inspect(c)
 		ops := []actionOptions{base}
 		if strings.HasSuffix(base.id, "/") {
-			ops = i.managedActions(c, base)
+			ops = i.issuerActions(t, c, base)
+			if len(ops) == 0 {
+				ops = i.managedActions(c, base)
+			}
 			if len(ops) == 0 {
 				t.Errorf("unresolved command name in %s", base.id)
 			}

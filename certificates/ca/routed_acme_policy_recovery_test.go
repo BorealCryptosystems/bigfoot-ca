@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -25,25 +24,44 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
 )
 
-func forbidTestSubject(t *testing.T, store *registry.Store, spki []byte) {
+func forbidTestSubject(t *testing.T, instance *CA, guard *registry.Guard, store *registry.Store, spki []byte, provisionerID, accountID string) {
 	t.Helper()
 	key, err := identity.ParseSPKI(spki)
 	require.NoError(t, err)
-	status, err := store.KeyStatus(key)
+	ids, next, err := store.Entries(registry.ByKey(key), 0, 2)
+	require.NoError(t, err)
+	require.Len(t, ids, 1)
+	require.Equal(t, uint64(1), next)
+	issuance, err := store.Issuance(ids[0])
+	require.NoError(t, err)
+	require.Equal(t, sha256.Sum256([]byte(provisionerID)), issuance.Request.Provisioner)
+	require.Equal(t, sha256.Sum256([]byte(accountID)), issuance.Request.Account)
+	profile, err := store.IssuedProfile(ids[0])
+	require.NoError(t, err)
+	state, err := store.IssuerState(issuance.Request.Path.Generation)
 	require.NoError(t, err)
 	head, err := store.CurrentRevision()
 	require.NoError(t, err)
-	require.NoError(t, store.DeclareCompromise(spki, registry.CompromiseDeclaration{
-		ID:         uuid.New(),
-		Authority:  store.AuthorityID(),
-		Epoch:      store.Epoch(),
-		Revision:   head.Number,
-		KeyVersion: status.Version,
-		Key:        key.Digest(),
-		Actor:      sha256.Sum256([]byte("test-authorized-operator")),
-		Proof:      sha256.Sum256([]byte("synthetic-subject-incident")),
-		At:         time.Now().UTC(),
-	}))
+	scope := decision.Scope{
+		Protocol: decision.ACME, Generation: issuance.Request.Path.Generation,
+		Signer:  decision.Algorithm{Name: "ECDSA", Curve: "P-256"},
+		Subject: profile, Provisioner: provisionerID, Population: "test-revocation",
+	}
+	_, err = guard.Revoke(t.Context(), store, registry.RevocationAuthorization{
+		Request: registry.RevocationRequest{
+			Issuance: ids[0], Authority: store.AuthorityID(), Epoch: store.Epoch(), Revision: head.Number,
+			Reason: 1, At: time.Now().UTC().Truncate(time.Second),
+			Actor: sha256.Sum256([]byte("test-authorized-revoker")),
+			Proof: sha256.Sum256([]byte("synthetic-key-compromise-revocation")),
+		},
+		Facts: decision.Request{Scope: scope, Intent: decision.Revoke, State: state,
+			Authorized: true, Proof: decision.AuthorizedRevocation, Account: accountID},
+		Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow}},
+	})
+	require.NoError(t, err)
+	// Complete the real revocation publication before reopening the issuer.
+	// A key block alone must not stand in for a certificate revocation.
+	require.NoError(t, instance.auth.ScopedLists().Publish(t.Context(), issuance.Request.Publication))
 }
 
 func expectWithheldOrder(t *testing.T, client *ACMEClient, location string) {
@@ -92,7 +110,7 @@ func TestBoundACMECompromiseBeforeRecovery(t *testing.T) {
 	var exact acme.ClassicLocalSignedResult
 	f.checkResult = func(result acme.ClassicLocalSignedResult) { exact = result }
 	f.sign(t, true)
-	forbidTestSubject(t, f.issuer.store, f.csr.RawSubjectPublicKeyInfo)
+	forbidTestSubject(t, f.instance, f.issuer.guard, f.issuer.store, f.csr.RawSubjectPublicKeyInfo, f.order.ProvisionerID, f.order.AccountID)
 	f.reopen(t)
 	expectWithheldOrder(t, f.public.client, f.public.location)
 	reserved, err := f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(f.order.ID)), sha256.Sum256([]byte(f.order.AccountID)))
@@ -105,7 +123,7 @@ func TestBoundACMECompromiseBeforeRecovery(t *testing.T) {
 func TestBoundPoPCompromiseBeforeRecovery(t *testing.T) {
 	f := newBoundPoPFixture(t, mlkem.MLKEM768)
 	raw, _ := f.cut(t, "before-journal")
-	forbidTestSubject(t, f.issuer.store, f.spki)
+	forbidTestSubject(t, f.instance, f.issuer.guard, f.issuer.store, f.spki, f.order.ProvisionerID, f.order.AccountID)
 	f.restart(t)
 	expectWithheldOrder(t, f.client, f.location)
 	reserved, err := f.issuer.store.ByIntent(registry.ACME, sha256.Sum256([]byte(f.order.ID)), sha256.Sum256([]byte(f.order.AccountID)))

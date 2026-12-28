@@ -75,7 +75,7 @@ func routeHolder(w http.ResponseWriter, r *http.Request, a *authority.Authority,
 	if err != nil {
 		return nil, uuid.Nil, invalid
 	}
-	if len(bytes.TrimSpace(raw)) != 0 && (len(fields) == 0 || readExactFields(bytes.NewReader(raw), fields) != nil) {
+	if len(bytes.TrimSpace(raw)) != 0 && readExactFields(bytes.NewReader(raw), fields) != nil {
 		return nil, uuid.Nil, invalid
 	}
 	var csr []byte

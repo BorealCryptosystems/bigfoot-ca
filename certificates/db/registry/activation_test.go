@@ -171,7 +171,7 @@ func TestActivationProof(t *testing.T) {
 		a.Signers[0].Prove = func(ctx context.Context, challenge Digest) ([]byte, error) {
 			calls.Add(1)
 			der, err := prove(ctx, challenge)
-			must(t, s.DeclareCACompromise(key.RawDER(), incidentDecision(s, key)))
+			must(t, recordTestCARevocation(s, key.RawDER(), incidentDecision(s, key)))
 			return der, err
 		}
 		if _, err = g.Activate(ctx, s, a); err != ErrConflict {

@@ -25,6 +25,7 @@ func Command() cli.Command {
 			addCommand(),
 			removeCommand(),
 			updateCommand(),
+			issuerCommand(),
 		},
 		Description: `**bigfoot ca admin** command group provides facilities for managing the
 certificate authority admins.

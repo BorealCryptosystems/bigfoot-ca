@@ -103,7 +103,7 @@ type ACME struct {
 	// PublicDNSOnly confines orders and challenge validation to public DNS names.
 	PublicDNSOnly bool `json:"publicDNSOnly,omitempty"`
 	*base
-	ID      string `json:"-"`
+	ID      string `json:"id,omitempty"`
 	Type    string `json:"type"`
 	Name    string `json:"name"`
 	ForceCN bool   `json:"forceCN,omitempty"`

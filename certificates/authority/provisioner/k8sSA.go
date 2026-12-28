@@ -45,7 +45,7 @@ type K8sSA struct {
 	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
 	PolicyRevision  string           `json:"policyRevision,omitempty"`
 	*base
-	ID      string   `json:"-"`
+	ID      string   `json:"id,omitempty"`
 	Type    string   `json:"type"`
 	Name    string   `json:"name"`
 	PubKeys []byte   `json:"publicKeys,omitempty"`

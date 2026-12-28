@@ -56,6 +56,46 @@ func (s *Store) InitialCSR() ([]byte, error) {
 	return raw, nil
 }
 
+// EnrollmentCSR reads an existing local enrollment without reserving anything
+// or invoking a provider. A completed request returns its exact verified CSR.
+// ErrUncertain returns only the public request whose signing result is missing;
+// it never authorizes another attempt. ErrMissing means no record was found,
+// not proof that an external effect could not have occurred. Returned buffers
+// belong to the caller. Access requires local registry ownership.
+func (s *Store) EnrollmentCSR(id uuid.UUID) (Enrollment, []byte, error) {
+	if !validID(id) {
+		return Enrollment{}, nil, ErrInvalid
+	}
+	var record enrollmentRecord
+	err := s.run(false, func(tx transaction) error {
+		var err error
+		record, err = read[enrollmentRecord](tx, s.config.index("enrollment", id[:]))
+		return err
+	})
+	if err != nil {
+		return Enrollment{}, nil, err
+	}
+	e := record.Request
+	if e.ID != id || !validID(e.Generation) || !present(e.KeyRef) || len(e.SubjectDER) > maxDER {
+		return Enrollment{}, nil, ErrStore
+	}
+	if _, err := identity.ParseDN(e.SubjectDER); err != nil {
+		return Enrollment{}, nil, ErrStore
+	}
+	if _, err := identity.ParseSPKI(e.SPKI); err != nil {
+		return Enrollment{}, nil, ErrStore
+	}
+	e.SubjectDER = bytes.Clone(e.SubjectDER)
+	e.SPKI = bytes.Clone(e.SPKI)
+	if len(record.CSR) == 0 {
+		return e, nil, ErrUncertain
+	}
+	if !e.verifies(record.CSR) {
+		return Enrollment{}, nil, ErrStore
+	}
+	return e, bytes.Clone(record.CSR), nil
+}
+
 // EnrollCSR reserves the generation and exact request before calling the
 // local signer without a write lock. Reopening a completed request returns
 // the original bytes. Use Site.Attempt as ID to bind the initial public CSR

@@ -60,7 +60,7 @@ func (s *Store) ByFingerprint(fingerprint Digest) (Reservation, []byte, error) {
 // adapter supplies the original principal and a digest of the full request
 // after checking holder proof. Only a rekey carries a verified CSR digest.
 func (g *Guard) AssignSuccessor(ctx context.Context, s *Store, expected Revision, prior uuid.UUID, op Operation, req Selection) (Assignment, error) {
-	if ctx == nil || !g.registered(s) || s.recovering() || s.importing || !validID(prior) ||
+	if ctx == nil || !g.registered(s) || s.importing || !validID(prior) ||
 		req.Protocol != Native || !validProvisioner(req.Provisioner) || !present(req.Intent) || !present(req.Principal) ||
 		!present(req.RequestHash) || req.Selector != nil || req.SignedSelector != nil || present(req.SignedCSRHash) ||
 		(op != Renew && op != Rekey) || (op == Rekey) != present(req.CSRHash) {

@@ -121,6 +121,11 @@ func checkClientMethod(fn *ast.FuncDecl, c clientBinding) error {
 				}
 			}
 		case *ast.ReturnStmt:
+			if c.handler == "Revoke" && len(v.Results) == 1 &&
+				text(v.Results[0]) == "readRevocationResponse(resp.Body, req.IssuanceID)" {
+				decoded = text(v.Results[0])
+				returned = append(returned, decoded)
+			}
 			if len(v.Results) == 2 && text(v.Results[1]) == "nil" {
 				returned = append(returned, text(v.Results[0]))
 			}
@@ -173,18 +178,43 @@ func TestSDKBindingControl(t *testing.T) {
 	}
 }
 
+func TestSDKRevocationBindingControl(t *testing.T) {
+	const valid = `package fixture
+ func (c *Client) RevokeWithContext(ctx context.Context)(*Response,error){
+ u:=c.endpoint.ResolveReference(&url.URL{Path:"/revoke"})
+ resp,err:=c.client.PostWithContext(ctx,u.String())
+ if err!=nil{return nil,err}
+ if resp.StatusCode>=400{return nil,readError(resp)}
+ return readRevocationResponse(resp.Body,req.IssuanceID)
+ }`
+	for _, tc := range []struct{ name, before, after string }{
+		{"valid", "", ""},
+		{"foreign body", "resp.Body", "other.Body"},
+		{"foreign issuance", "req.IssuanceID", "other.IssuanceID"},
+		{"ignored result", "return readRevocationResponse(resp.Body,req.IssuanceID)", "readRevocationResponse(resp.Body,req.IssuanceID);return &Response{},nil"},
+		{"wrong endpoint", "/revoke", "/sign"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, file := fixtureAST(t, strings.Replace(valid, tc.before, tc.after, 1))
+			err := checkClientMethod(file.Decls[0].(*ast.FuncDecl), nativeClients["RevokeWithContext"])
+			if (err != nil) != (tc.before != "") {
+				t.Fatalf("unexpected result: %v", err)
+			}
+		})
+	}
+}
+
 // Administrative reads, mutations and pagination must stay interruptible.
 // Pair each concrete request with the handler rather than treating all
 // uses of one HTTP method or decoder as interchangeable.
-func checkAdminClients(t *testing.T, methods map[string]string, routes []string) {
+func checkAdminClients(t *testing.T, methods map[string]string, functions map[string]*ast.FuncDecl, routes []string) {
 	t.Helper()
 	evidence := adminEvidence()
 	for _, line := range routes {
 		if !strings.HasPrefix(line, "authority/admin/api/") {
 			continue
 		}
-		tail := strings.TrimRight(line, ")")
-		handler := tail[strings.LastIndexAny(tail, ".( ")+1:]
+		handler := operationHandler(line)
 		if handler == "issueSLHProofAdminHandle" || handler == "getRevocationStatus" {
 			continue
 		}
@@ -196,6 +226,12 @@ func checkAdminClients(t *testing.T, methods map[string]string, routes []string)
 			continue
 		}
 		verb, resource := parts[1], parts[3]
+		if binding, ok := issuerClientBindings[handler]; ok {
+			if err := checkIssuerClientMethod(functions[binding.sdk], binding, verb, resource); err != nil {
+				t.Errorf("%s: %v", binding.sdk, err)
+			}
+			continue
+		}
 		operation := methods[method+"WithContext"]
 		if !strings.Contains(methods[method], "return c."+method+"WithContext(context.Background()") {
 			t.Errorf("%s wrapper no longer delegates", method)
@@ -232,5 +268,8 @@ func checkAdminClients(t *testing.T, methods map[string]string, routes []string)
 	}
 	if !strings.Contains(methods["IsEnabledWithContext"], "http.NewRequestWithContext(ctx, http.MethodGet,") {
 		t.Error("administrative discovery must use the caller context")
+	}
+	if err := checkIssuerAdminTransport(methods["issuerAdminCall"]); err != nil {
+		t.Error(err)
 	}
 }

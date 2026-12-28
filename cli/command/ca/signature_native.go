@@ -89,68 +89,73 @@ func (r *renewer) verifyIssuedSignature(resp *api.SignResponse, spki []byte) err
 
 // A CA signing anchor is distinct from the HTTPS trust bundle. Keep the
 // inherited non-mixed path for operators who did not request an anchor.
-func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr api.CertificateRequest, out string) error {
+func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr api.CertificateRequest, out string) (*api.SignResponse, error) {
+	selected, err := flags.ParseIssuerGeneration(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if ctx.String("ca-root") == "" {
-		return flow.Sign(ctx, ott, csr, out)
+		return flow.SignWithResult(ctx, ott, csr, out)
 	}
 	if ctx.Bool("offline") {
-		return errors.New("pinned native signing requires an online request")
+		return nil, errors.New("pinned native signing requires an online request")
 	}
 	if err := selectSLHServiceRoot(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if err := newSignatureOutput(out); err != nil {
-		return err
+		return nil, err
 	}
 	maxBytes, err := utils.SLHMaxBytes(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	anchor, err := readSLHRootCertificate(ctx.String("ca-root"), maxBytes)
 	if err != nil || composite.ValidateMixedTrustAnchor(anchor, time.Now(), utils.SLHDERLimits(maxBytes)) != nil {
-		return errors.New("invalid signing trust anchor")
+		return nil, errors.New("invalid signing trust anchor")
 	}
 	caURL, err := flags.ParseCaURLIfExists(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	jwt, err := token.ParseInsecure(ott)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if caURL == "" && len(jwt.Payload.Audience) > 0 {
 		caURL = jwt.Payload.Audience[0]
 	}
 	if caURL == "" {
-		return errors.New("missing CA URL")
+		return nil, errors.New("missing CA URL")
 	}
 	client, err := cautils.NewOnlineClient(ctx, caURL, clientca.WithRootFile(ctx.String("root")))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer client.CloseIdleConnections()
 	before, after, err := flags.ParseTimeDuration(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data, err := slhOnlineTemplateData(ctx, maxBytes)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := client.SignSLHWithLimit(context.Background(), &api.SignRequest{
-		CsrPEM: csr, OTT: ott, NotBefore: before, NotAfter: after, TemplateData: data,
+		IssuerGeneration: selected,
+		CsrPEM:           csr, OTT: ott, NotBefore: before, NotAfter: after, TemplateData: data,
 	}, maxBytes)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	leaf, err := verifiedNativeResponse(ctx, resp, csr.RawSubjectPublicKeyInfo, maxBytes, time.Now())
 	if err != nil {
-		return err
+		return resp, err
 	}
 	if !sameCompositeSubject(csr.RawSubject, csr.Extensions, leaf) || utils.CheckSigningLeaf(ctx, csr.CertificateRequest, leaf) != nil {
-		return errors.New("certificate subject or SAN differs from the signed request")
+		return resp, errors.New("certificate subject or SAN differs from the signed request")
 	}
-	return installIssuedCertificate(out, compositeBundle(resp.CertChainPEM))
+	return resp, installIssuedCertificate(out, compositeBundle(resp.CertChainPEM))
 }
 
 func newSignatureOutput(path string) error {
@@ -196,11 +201,22 @@ func signSLHSubject(ctx *cli.Context, data []byte, maxBytes int64) (bool, error)
 		return true, issueProtectedNativeACME(ctx, csr)
 	}
 	ott := ctx.String("token")
+	if ott == "" {
+		flow, err := cautils.NewCertificateFlow(ctx, cautils.WithCertificateRequest(csr))
+		if err != nil {
+			return true, err
+		}
+		ott, err = flow.GenerateToken(ctx, csr.Subject.CommonName, mergeSans(nil, csr))
+		if err != nil {
+			return true, err
+		}
+	}
 	jwt, err := token.ParseInsecure(ott)
 	if err != nil || jwt.Payload.Type() != token.JWK || !strings.EqualFold(jwt.Payload.Subject, csr.Subject.CommonName) {
 		return true, errors.New("a signed SLH CSR requires a matching JWK token or ACME")
 	}
-	if err := signNativeWithAnchor(ctx, nil, ott, api.NewCertificateRequest(csr), ctx.Args().Get(1)); err != nil {
+	response, err := signNativeWithAnchor(ctx, nil, ott, api.NewCertificateRequest(csr), ctx.Args().Get(1))
+	if err := cautils.ReportIssuanceResult(ctx.App.Writer, response, err); err != nil {
 		return true, err
 	}
 	ui.PrintSelected("Certificate", ctx.Args().Get(1))

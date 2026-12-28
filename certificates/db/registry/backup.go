@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,6 +41,8 @@ func independentPath(src, dst string) bool {
 // initialized site. The operator must first drain producers and stop all
 // ancillary writers. Protect the returned seal independently of this new,
 // private archive. It contains no startup marker and cannot be served.
+// An incomplete archive created by this call is removed on failure. Once its
+// inventory is durable, cleanup or output failures do not remove that result.
 func FreezeBackup(ctx context.Context, sourceDir, archiveDir string, c Config, limits RecoveryLimits) (out FrozenInventory, err error) {
 	if err := recoveryContext(ctx); err != nil {
 		return out, err
@@ -76,8 +79,22 @@ func FreezeBackup(ctx context.Context, sourceDir, archiveDir string, c Config, l
 			err = ErrStore
 		}
 	}()
-	if makeSite(archiveDir) != nil || !privateDir(archiveDir) {
+	if makeSite(archiveDir) != nil {
 		return out, ErrConflict
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			out = FrozenInventory{}
+			// Only this call's newly created directory is owned here. Its
+			// ancestors must remain under the operator's exclusive control.
+			if os.RemoveAll(archiveDir) != nil {
+				err = errors.Join(err, ErrStore)
+			}
+		}
+	}()
+	if !privateDir(archiveDir) {
+		return out, ErrStore
 	}
 	file, err := os.OpenFile(filepath.Join(archiveDir, backupLedger), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -108,6 +125,7 @@ func FreezeBackup(ctx context.Context, sourceDir, archiveDir string, c Config, l
 		syncDirectory(filepath.Dir(archiveDir)) != nil {
 		return FrozenInventory{}, ErrUncertain
 	}
+	complete = true
 	return out, nil
 }
 

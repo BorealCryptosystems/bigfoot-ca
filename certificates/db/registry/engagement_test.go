@@ -6,8 +6,6 @@ package registry
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"testing"
@@ -77,25 +75,6 @@ func describeGuard(t *testing.T, g *Guard, s *Store, id uuid.UUID, b Binding) Fo
 	f, err := g.Describe(s, id, head, b, guardAuthorization(t, g, s, id))
 	must(t, err)
 	return f
-}
-
-func recovery(t *testing.T, g *Guard, s *Store, id uuid.UUID) RecoveryProof {
-	t.Helper()
-	head, err := s.CurrentRevision()
-	must(t, err)
-	o, err := g.Observe(s, id)
-	must(t, err)
-	return RecoveryProof{
-		Authority:  s.config.Site.Authority,
-		Epoch:      s.config.Epoch,
-		Expected:   head,
-		ID:         id,
-		Version:    o.Version,
-		Commitment: o.Commitment,
-		Actor:      digest("authorized recovery operator"),
-		Proof:      digest("authenticated recovery manifest"),
-		Exclusion:  digest("exclusive local producer closure"),
-	}
 }
 
 func observeState(t *testing.T, g *Guard, s *Store, id uuid.UUID, want EffectState) Observation {
@@ -174,37 +153,18 @@ func TestEngagementCuts(t *testing.T) {
 					observeState(t, g, s, id, EffectRejected)
 				case "after-engagement", "after-effect":
 					observeState(t, g, s, id, EffectUncertain)
-					p := recovery(t, g, s, id)
-					if cut == "after-effect" {
-						if _, err = g.Reconcile(s, p); err != ErrUncertain {
-							t.Fatal("absence treated as non-issuance", err)
-						}
-						if err = s.Complete(id, der, clock()); err != ErrConflict {
-							t.Fatal("uncontrolled completion", err)
-						}
-						p.Leaf = bytes.Clone(der)
-						p.Leaf[len(p.Leaf)-1] ^= 1
-						if _, err = g.Reconcile(s, p); err == nil {
-							t.Fatal("accepted damaged evidence")
-						}
-						p.Leaf = der
+					if _, err := s.Receipt(id); err != ErrMissing {
+						t.Fatal("uncertain effect fabricated a receipt", err)
 					}
-					first, err := g.Reconcile(s, p)
-					must(t, err)
-					again, err := g.Reconcile(s, p)
-					must(t, err)
-					if first != again {
-						t.Fatal("recovery not idempotent")
-					}
-					if cut == "after-engagement" {
-						observeState(t, g, s, id, EffectRejected)
+					if cut == "after-effect" && s.Complete(id, der, clock()) != ErrConflict {
+						t.Fatal("uncontrolled late completion accepted")
 					}
 				}
 				previous := count
 				if _, err = g.Commit(t.Context(), f, invoke); err != ErrConflict || count != previous {
 					t.Fatal("second invocation", err, count)
 				}
-				if cut == "after-result" || cut == "after-effect" {
+				if cut == "after-result" {
 					observeState(t, g, s, id, EffectIssued)
 					if _, err := g.Deliver(t.Context(), s, id, digest("foreign")); err != ErrMissing {
 						t.Fatal("foreign delivery")
@@ -217,139 +177,8 @@ func TestEngagementCuts(t *testing.T) {
 					if observeState(t, g, s, id, EffectIssued).Delivery != DeliveryRecorded {
 						t.Fatal("release not journaled")
 					}
-				} else if count != 0 {
+				} else if cut != "after-effect" && count != 0 {
 					t.Fatal("unexpected signature")
-				}
-			})
-		}
-	})
-}
-
-func TestEngagementIsolation(t *testing.T) {
-	engines(t, func(t *testing.T, engine Engine) {
-		site := initFixture(t, engine)
-		s := site.open(t)
-		e := guardIssuer(t, s, site)
-		ref := crlRegister(t, s, e, "https://example.test/registry.crl")
-		r, tbs := plan(t, e, 18, "isolation")
-		r.Publication = ref
-		id, err := s.Reserve(r)
-		must(t, err)
-		g := guardOpen(t, s)
-		f := describeGuard(t, g, s, id, guardBinding(s))
-		var actual []byte
-		_, err = g.Commit(t.Context(), f, func() ([]byte, error) {
-			actual = sign(t, e, tbs)
-			return nil, context.DeadlineExceeded
-		})
-		if err != ErrUncertain {
-			t.Fatal("signature outcome guessed", err)
-		}
-		p := recovery(t, g, s, id)
-		for _, change := range []func(*RecoveryProof){
-			func(p *RecoveryProof) { p.Authority = uuid.New() },
-			func(p *RecoveryProof) { p.Exclusion = Digest{} },
-			func(p *RecoveryProof) { p.Epoch++ },
-			func(p *RecoveryProof) { p.Expected.Number++ },
-			func(p *RecoveryProof) { p.Version++ },
-			func(p *RecoveryProof) { p.Commitment = digest("wrong evidence") },
-			func(p *RecoveryProof) { p.Isolation = &RevocationRequest{} },
-		} {
-			wrong := p
-			change(&wrong)
-			if _, err = g.Reconcile(s, wrong); err == nil {
-				t.Fatal("accepted foreign closure")
-			}
-		}
-		p.Isolation = &RevocationRequest{
-			Authority: p.Authority,
-			Epoch:     p.Epoch,
-			Revision:  p.Expected.Number,
-			Issuance:  id,
-			At:        clock(),
-			Actor:     digest("revocation officer"),
-			Proof:     digest("authorization of serial prohibition"),
-			Reason:    6,
-		}
-		observed, err := g.Reconcile(s, p)
-		must(t, err)
-		if observed.State != EffectIsolated {
-			t.Fatal("potential effect falsely closed")
-		}
-		d, err := s.Revocation(id)
-		must(t, err)
-		if !d.Conservatory || d.Serial != r.Serial || d.Scope != ref || d.Sequence != 1 || present(d.Fingerprint) {
-			t.Fatal("wrong conservative serial decision")
-		}
-		decisions, err := s.CRLDecisions(ref, 1, 0, 1)
-		must(t, err)
-		if len(decisions) != 1 || decisions[0] != d {
-			t.Fatal("missing publication work")
-		}
-		if _, err = s.Reserve(r); err != ErrConflict {
-			t.Fatal("serial recycled")
-		}
-		next, body := plan(t, e, 19, "unrelated")
-		next.Publication = ref
-		nextID, err := s.Reserve(next)
-		must(t, err)
-		_, err = g.Commit(t.Context(), describeGuard(t, g, s, nextID, guardBinding(s)), func() ([]byte, error) { return sign(t, e, body), nil })
-		must(t, err)
-		proof := recovery(t, g, s, id)
-		proof.Leaf = actual
-		_, err = g.Reconcile(s, proof)
-		must(t, err)
-		observeState(t, g, s, id, EffectIssued)
-		if out, err := g.Deliver(t.Context(), s, id, r.Principal); err != ErrConflict || len(out.Leaf) != 0 {
-			t.Fatal("isolated serial released")
-		}
-		again, err := g.Reconcile(s, p)
-		must(t, err)
-		if observed != again {
-			t.Fatal("changed prior recovery fact")
-		}
-	})
-}
-
-func TestEngagementProviderEvidence(t *testing.T) {
-	engines(t, func(t *testing.T, engine Engine) {
-		site := initFixture(t, engine)
-		s := site.open(t)
-		e := guardIssuer(t, s, site)
-		g := guardOpen(t, s)
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
-		must(t, err)
-		b := guardBinding(s)
-		b.Class = ProviderEffect
-		b.Provider = sha256.Sum256(pub)
-		for i, caseName := range []string{"result", "final-refusal"} {
-			t.Run(caseName, func(t *testing.T) {
-				r, tbs := plan(t, e, uint64(20+i), caseName)
-				id, err := s.Reserve(r)
-				must(t, err)
-				f := describeGuard(t, g, s, id, b)
-				ticket, err := g.engage(t.Context(), f)
-				must(t, err)
-				must(t, f.dispatch(t.Context()))
-				var der []byte
-				var fingerprint Digest
-				if caseName == "result" {
-					der = sign(t, e, tbs)
-					fingerprint = sha256.Sum256(der)
-				}
-				g.release(ticket)
-				proof := recovery(t, g, s, id)
-				proof.Leaf = der
-				proof.ProviderKey = pub
-				proof.Attestation = ed25519.Sign(priv, ProviderStatement(digest("foreign operation"), fingerprint))
-				if _, err = g.Reconcile(s, proof); err != ErrConflict {
-					t.Fatal("foreign provider attestation", err)
-				}
-				proof.Attestation = ed25519.Sign(priv, ProviderStatement(proof.Commitment, fingerprint))
-				observed, err := g.Reconcile(s, proof)
-				must(t, err)
-				if caseName == "result" && observed.State != EffectIssued || caseName == "final-refusal" && observed.State != EffectRejected {
-					t.Fatal("wrong conclusion")
 				}
 			})
 		}
@@ -395,5 +224,62 @@ func TestEngagementParticipants(t *testing.T) {
 		if _, err = NewGuard([]*Store{s}, time.Second, 3); err != ErrConflict {
 			t.Fatal("forgot mandatory peer on restart", err)
 		}
+	})
+}
+
+func TestProviderFailureNoReplay(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		e := guardIssuer(t, s, f)
+		g := guardOpen(t, s)
+		binding := guardBinding(s)
+		binding.Class = ProviderEffect
+		request, tbs := plan(t, e, 72, "lost-provider-response")
+		id, err := s.Reserve(request)
+		must(t, err)
+		footprint := describeGuard(t, g, s, id, binding)
+		calls := 0
+		_, err = g.Commit(t.Context(), footprint, func() ([]byte, error) {
+			calls++
+			_, err := guardSign(e, tbs)
+			if err != nil {
+				return nil, err
+			}
+			return nil, context.DeadlineExceeded
+		})
+		if err != ErrUncertain || calls != 1 {
+			t.Fatal("unknown provider effect misrepresented", err, calls)
+		}
+		before := observeState(t, g, s, id, EffectUncertain)
+		must(t, s.Close())
+		s = f.open(t)
+		g = guardOpen(t, s)
+		if after := observeState(t, g, s, id, EffectUncertain); after != before {
+			t.Fatal("restart changed an unknown result")
+		}
+		if _, err := g.Deliver(t.Context(), s, id, request.Principal); err != ErrConflict {
+			t.Fatal("unknown result delivered", err)
+		}
+		if _, err := s.Receipt(id); err != ErrMissing {
+			t.Fatal("receipt invented", err)
+		}
+		footprint = describeGuard(t, g, s, id, binding)
+		_, err = g.Commit(t.Context(), footprint, func() ([]byte, error) {
+			calls++
+			return guardSign(e, tbs)
+		})
+		if err != ErrConflict || calls != 1 {
+			t.Fatal("provider effect replayed", err, calls)
+		}
+		next, body := plan(t, e, 73, "independent-after-provider-failure")
+		nextID, err := s.Reserve(next)
+		must(t, err)
+		_, err = g.Commit(t.Context(), describeGuard(t, g, s, nextID, binding), func() ([]byte, error) {
+			return guardSign(e, body)
+		})
+		must(t, err)
+		observeState(t, g, s, nextID, EffectIssued)
+		observeState(t, g, s, id, EffectUncertain)
 	})
 }
