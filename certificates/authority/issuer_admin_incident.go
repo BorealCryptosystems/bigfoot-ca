@@ -16,15 +16,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// SubjectIncident binds a public identifier to the exact material confirmed
-// by the administrator. The evidence digest, actor and time are derived
-// locally. The administrative adapter never accepts public key bytes.
-type SubjectIncident struct {
-	ID, Issuance, Authority     uuid.UUID
-	Epoch, Revision, KeyVersion uint64
-	Key, Component              registry.Digest
-}
-
 func fingerprintText(d registry.Digest) string { return hex.EncodeToString(d[:]) }
 
 func (m *IssuerAdministration) object(g IssuerAdminGrant, id uuid.UUID) (registry.Request, error) {
@@ -38,63 +29,6 @@ func (m *IssuerAdministration) object(g IssuerAdminGrant, id uuid.UUID) (registr
 		return registry.Request{}, registry.ErrMissing
 	}
 	return r, nil
-}
-
-func incidentProof(g IssuerAdminGrant, id uuid.UUID, key registry.Digest) registry.Digest {
-	return sha256.Sum256([]byte("subject-incident/v1\x00" + g.Authority.String() + "\x00" + g.TargetProvisioner + "\x00" + id.String() + "\x00" + fingerprintText(key)))
-}
-
-// DeclareSubject blocks the full subject or one confirmed component.
-// The registry revalidates the role and revision at commitment. No proof
-// of revocation or publication is implied by an incident declaration.
-func (m *IssuerAdministration) DeclareSubject(ctx context.Context, in SubjectIncident) error {
-	g, err := m.principal(ctx, false)
-	if err != nil || !g.DeclareSubject {
-		return ErrIssuerPermission
-	}
-	if in.Authority != g.Authority {
-		return registry.ErrMissing
-	}
-	r, err := m.object(g, in.Issuance)
-	if err != nil {
-		return err
-	}
-	key, err := identity.ParseSPKI(r.SPKI)
-	if err != nil {
-		return registry.ErrStore
-	}
-	if key.Digest() != in.Key {
-		return registry.ErrMissing
-	}
-	s := m.runtime.owner.store
-	d := registry.CompromiseDeclaration{
-		ID: in.ID, Authority: g.Authority, Epoch: in.Epoch, Revision: in.Revision, KeyVersion: in.KeyVersion,
-		Key: in.Key, Component: in.Component, Actor: g.actor(), Proof: incidentProof(g, in.Issuance, in.Key),
-	}
-	ref := registry.CompromiseRef{ID: in.ID, Source: registry.SubjectDeclaration}
-	// Repeat only the acknowledgement of an identical authenticated decision.
-	// The original registration time is assigned by the server.
-	if saved, err := s.Compromise(ref); err == nil {
-		d.At = saved.Declaration.At
-		if d != saved.Declaration {
-			return registry.ErrConflict
-		}
-		return nil
-	} else if !errors.Is(err, registry.ErrMissing) {
-		return err
-	}
-	status, err := s.KeyStatus(key)
-	if err != nil {
-		return err
-	}
-	if in.Epoch != status.Epoch || in.Revision != status.Revision || in.KeyVersion != status.Version {
-		return registry.ErrConflict
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	d.At = time.Now().UTC()
-	return s.DeclareCompromise(r.SPKI, d)
 }
 
 // ImpactItem describes a reservation. No fingerprint means there is no
@@ -112,9 +46,9 @@ type ImpactPage struct {
 }
 
 // Impact pages are limited to 32 index reads. Opaque positions remain
-// server-side, bound to the caller, incident, authority and store revision.
+// server-side, bound to the caller, revoked issuance, authority and store revision.
 // Restart, revision change or expiry requires restarting the read.
-func (m *IssuerAdministration) Impact(ctx context.Context, id, issuance uuid.UUID, token string) (ImpactPage, error) {
+func (m *IssuerAdministration) Impact(ctx context.Context, issuance uuid.UUID, token string) (ImpactPage, error) {
 	var empty ImpactPage
 	g, err := m.principal(ctx, false)
 	if err != nil || !g.ReadImpact {
@@ -129,12 +63,12 @@ func (m *IssuerAdministration) Impact(ctx context.Context, id, issuance uuid.UUI
 		return empty, registry.ErrStore
 	}
 	s := m.runtime.owner.store
-	ref := registry.CompromiseRef{ID: id, Source: registry.SubjectDeclaration}
+	ref := registry.CompromiseRef{ID: issuance, Source: registry.RevocationCompromise}
 	record, err := s.Compromise(ref)
 	if err != nil {
 		return empty, err
 	}
-	if record.Declaration.Proof != incidentProof(g, issuance, key.Digest()) || record.Declaration.Key != key.Digest() {
+	if record.Declaration.Key != key.Digest() {
 		return empty, registry.ErrMissing
 	}
 	now := time.Now()
@@ -147,14 +81,14 @@ func (m *IssuerAdministration) Impact(ctx context.Context, id, issuance uuid.UUI
 	}
 	if token != "" {
 		previous, ok := m.cursors[token]
-		if !ok || previous.owner != g.AdminID || previous.incident != id || previous.issuance != issuance {
+		if !ok || previous.owner != g.AdminID || previous.issuance != issuance {
 			m.pages.Unlock()
 			return empty, registry.ErrMissing
 		}
 		pos = previous.position
 	}
 	m.pages.Unlock()
-	// The registry compares authority, epoch, revision and incident version
+	// The registry compares authority, epoch, revision and revocation block version
 	// inside the very transaction which scans the next index entries.
 	items, next, err := s.KeyImpacts(ref, pos, 32)
 	if token != "" && errors.Is(err, registry.ErrInvalid) {
@@ -198,7 +132,7 @@ func (m *IssuerAdministration) Impact(ctx context.Context, id, issuance uuid.UUI
 				continue
 			}
 			active++
-			if c.incident == id && c.issuance == issuance && c.position == next {
+			if c.issuance == issuance && c.position == next {
 				page.Cursor = k
 				return page, nil
 			}
@@ -207,7 +141,7 @@ func (m *IssuerAdministration) Impact(ctx context.Context, id, issuance uuid.UUI
 			return empty, registry.ErrConflict
 		}
 		page.Cursor = rand.Text()
-		m.cursors[page.Cursor] = issuerCursor{owner: g.AdminID, incident: id, issuance: issuance, position: next, expires: now.Add(m.runtime.owner.lifetime)}
+		m.cursors[page.Cursor] = issuerCursor{owner: g.AdminID, issuance: issuance, position: next, expires: now.Add(m.runtime.owner.lifetime)}
 	}
 	return page, nil
 }

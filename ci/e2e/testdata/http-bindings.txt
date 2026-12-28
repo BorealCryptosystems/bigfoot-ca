@@ -83,7 +83,6 @@ authority/admin/api/handler.go Route r.MethodFunc("POST", "/admins", authnz(Crea
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/auth/proof", requireAPIEnabled(issueSLHProofAdminHandle))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-revisions/activate", authnz(issuerHandler(issuerChange(true))))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-revisions/validate", authnz(issuerHandler(issuerChange(false))))
-authority/admin/api/handler.go Route r.MethodFunc("POST", "/key-compromises", authnz(issuerHandler(declareSubject)))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/policy", authorityPolicyMiddleware(router.policyResponder.CreateAuthorityPolicy))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/provisioners", authnz(CreateProvisioner))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/provisioners/{provisionerName}/policy", provisionerPolicyMiddleware(router.policyResponder.CreateProvisionerPolicy))

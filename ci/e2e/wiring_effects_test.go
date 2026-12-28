@@ -133,8 +133,6 @@ func adminAction(name string) string {
 		return "ca/admin/issuer/validate"
 	case "issuerChange(true)":
 		return "ca/admin/issuer/activate"
-	case "declareSubject":
-		return "ca/admin/issuer/compromise"
 	case "keyImpact":
 		return "ca/admin/issuer/impacts"
 	case "issuanceStatus":

@@ -168,13 +168,20 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 		},
 		Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted,
 	}}
+	policy.Revocation = []authority.RevocationGrant{{
+		Token: true,
+		Policy: decision.Policy{
+			Scope:  policy.Certificates[0].Scope,
+			Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny},
+		},
+	}}
 	f.changeListener(t, spec, policy, []issuers.Source{e.source}, e.spec.CRLScope)
 	s := f.store
 	r := f.service.Runtime()
 	grant := authority.IssuerAdminGrant{
 		Authority: s.AuthorityID(), AdminAuthority: first.AuthorityId, AdminID: first.Id,
 		LoginProvisioner: login.GetID(), TargetProvisioner: login.GetID(),
-		Validate: true, Activate: true, DeclareSubject: true,
+		Validate: true, Activate: true,
 	}
 	reader := grant
 	reader.AdminID = second.Id
@@ -183,10 +190,9 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	reader.ReadStatus = true
 	reader.Activate = false
 	reader.Validate = false
-	reader.DeclareSubject = false
 	registrar := authority.IssuerAdminGrant{
 		Authority: s.AuthorityID(), AdminAuthority: first.AuthorityId, AdminID: third.Id,
-		LoginProvisioner: login.GetID(), TargetProvisioner: orders.GetID(), UpdateACMEReplacement: true, ReadStatus: true,
+		LoginProvisioner: login.GetID(), TargetProvisioner: orders.GetID(), UpdateACMEReplacement: true, ReadStatus: true, ReadImpact: true,
 	}
 	auditor := reader
 	auditor.AdminID = fourth.Id
@@ -206,7 +212,7 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 		if strings.HasPrefix(req.URL.Path, "/admin/issuer-revisions/") || strings.HasPrefix(req.URL.Path, "/admin/key-") || strings.HasPrefix(req.URL.Path, "/admin/issuances/") {
 			requests.Add(1)
 		}
-		if loss != nil && req.Method == http.MethodPost && (req.URL.Path == "/admin/issuer-revisions/activate" || req.URL.Path == "/admin/key-compromises") && loss.armed.CompareAndSwap(true, false) {
+		if loss != nil && req.Method == http.MethodPost && req.URL.Path == "/admin/issuer-revisions/activate" && loss.armed.CompareAndSwap(true, false) {
 			capture := &issuerDiscardResponse{ResponseWriter: w}
 			handler.ServeHTTP(capture, req)
 			loss.status.Store(int64(capture.status))
@@ -307,6 +313,9 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	auditorClient := other
 	auditorClient.credentials = newIssuerClient("auditor")
 	continuation := exerciseIssuerPages(t, native, actor, other, auditorClient)
+	// Complete the normal CRL publication before changing the issuer revision.
+	// The revoked key remains blocked; publication does not clear that decision.
+	require.NoError(t, instance.auth.ScopedLists().Publish(t.Context(), e.spec.CRLScope))
 	policy.Certificates[0].GraceSeconds = 60
 	policy.Certificates[0].MaxGraceSeconds = 60
 	policy.Certificates[0].Provisioner.Issue = decision.Deny
@@ -362,55 +371,48 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	foreign.call(t, "GET", path, nil, 404)
 	other.call(t, "GET", "/issuances/"+uuid.NewString()+"/status", nil, 404)
 	require.False(t, state.Blocked)
-	id := uuid.New()
-	incident := map[string]any{
-		"authority": state.Authority, "epoch": state.Epoch, "revision": state.Revision,
-		"id": id, "keyVersion": state.KeyVersion, "issuanceId": leaf.id, "keySHA256": state.Key,
+	impact := "/key-impacts/" + leaf.id.String()
+	other.call(t, "GET", impact, nil, 404)
+	// The removed declaration route cannot mutate state, even for an administrator.
+	if !sdk && binary == "" {
+		actor.call(t, "POST", "/key-compromises", map[string]any{"issuanceId": leaf.id}, 404)
 	}
-	const declare = "/key-compromises"
-	other.call(t, "POST", declare, incident, 403)
-	caKey, err := identity.ParseSPKI(e.cert.RawSubjectPublicKeyInfo)
-	require.NoError(t, err)
-	digestCA := caKey.Digest()
-	incident["keySHA256"] = hex.EncodeToString(digestCA[:])
-	actor.call(t, "POST", declare, incident, 404)
-	incident["keySHA256"] = state.Key
-	actor.call(t, "POST", declare, incident, 200)
-	actor.call(t, "POST", declare, incident, 200)
-	incident["keyVersion"] = state.KeyVersion + 1
-	actor.call(t, "POST", declare, incident, 409)
-	impact := "/key-impacts/" + id.String() + "?issuanceId=" + leaf.id.String()
+	native.post(t, "revoke", leaf.id.String(), map[string]any{}, map[string]any{
+		"issuanceId": leaf.id.String(), "serial": leaf.cert.SerialNumber.String(), "passive": true, "reasonCode": 1,
+	}, http.StatusOK)
 	actor.call(t, "GET", impact, nil, 403)
+	foreign.call(t, "GET", impact, nil, 404)
 	var page authority.ImpactPage
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", impact, nil, 200), &page))
 	require.Len(t, page.Items, 1)
 	require.Equal(t, leaf.id, page.Items[0].Issuance)
-	other.call(t, "GET", impact+"&cursor=invalid", nil, 404)
+	other.call(t, "GET", impact+"?cursor=invalid", nil, 404)
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", path, nil, 200), &state))
 	require.True(t, state.Blocked)
-	require.False(t, state.Revoked)
+	require.True(t, state.Revoked)
+	require.False(t, state.Covered)
 }
 
 func exerciseIssuerPages(t *testing.T, native transitionClient, actor, reader, other issuerAPIClient) string {
 	t.Helper()
 	key := transitionKey(t, false)
 	var first uuid.UUID
+	var firstLeaf observedLeaf
 	want := map[uuid.UUID]bool{}
 	for i := 0; i < 33; i++ {
 		leaf := native.issueWithKey(t, "pages.example", key, uuid.Nil, http.StatusCreated)
 		if i == 0 {
 			first = leaf.id
+			firstLeaf = leaf
 		}
 		want[leaf.id] = true
 	}
 	var state authority.IssuanceView
 	require.NoError(t, json.Unmarshal(reader.call(t, "GET", "/issuances/"+first.String()+"/status", nil, 200), &state))
-	id := uuid.New()
-	actor.call(t, "POST", "/key-compromises", map[string]any{
-		"authority": state.Authority, "epoch": state.Epoch, "revision": state.Revision,
-		"id": id, "keyVersion": state.KeyVersion, "issuanceId": first, "keySHA256": state.Key,
-	}, 200)
-	base := "/key-impacts/" + id.String() + "?issuanceId=" + first.String()
+	native.post(t, "revoke", first.String(), map[string]any{}, map[string]any{
+		"issuanceId": first.String(), "serial": firstLeaf.cert.SerialNumber.String(), "passive": true, "reasonCode": 1,
+	}, http.StatusOK)
+	base := "/key-impacts/" + first.String()
 	read := func(c issuerAPIClient, path string) authority.ImpactPage {
 		t.Helper()
 		var p authority.ImpactPage
@@ -420,7 +422,7 @@ func exerciseIssuerPages(t *testing.T, native transitionClient, actor, reader, o
 	one := read(reader, base)
 	require.Len(t, one.Items, 32)
 	require.NotEmpty(t, one.Cursor)
-	token := base + "&cursor=" + one.Cursor
+	token := base + "?cursor=" + one.Cursor
 	other.call(t, "GET", token, nil, 404)
 	alternate := read(other, base)
 	require.NotEqual(t, one.Cursor, alternate.Cursor)
@@ -434,5 +436,5 @@ func exerciseIssuerPages(t *testing.T, native transitionClient, actor, reader, o
 	reader.call(t, "GET", token, nil, 404)
 	pending := read(reader, base)
 	require.NotEmpty(t, pending.Cursor)
-	return base + "&cursor=" + pending.Cursor
+	return base + "?cursor=" + pending.Cursor
 }

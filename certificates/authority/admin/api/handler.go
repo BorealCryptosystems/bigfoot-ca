@@ -52,7 +52,6 @@ func Route(r api.Router, options ...RouterOption) {
 	r.MethodFunc("GET", "/issuer-revisions/current", authnz(issuerHandler(issuerCurrent)))
 	r.MethodFunc("POST", "/issuer-revisions/validate", authnz(issuerHandler(issuerChange(false))))
 	r.MethodFunc("POST", "/issuer-revisions/activate", authnz(issuerHandler(issuerChange(true))))
-	r.MethodFunc("POST", "/key-compromises", authnz(issuerHandler(declareSubject)))
 	r.MethodFunc("GET", "/key-impacts/{id}", authnz(issuerHandler(keyImpact)))
 	r.MethodFunc("GET", "/issuances/{id}/status", authnz(issuerHandler(issuanceStatus)))
 

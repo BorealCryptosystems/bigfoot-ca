@@ -221,38 +221,14 @@ func issuerChange(activate bool) issuerEndpoint {
 	}
 }
 
-func declareSubject(m *authority.IssuerAdministration, r *http.Request) (any, error) {
-	f, err := readIssuerFields(r, "id", "authority", "epoch", "revision", "issuanceId", "keySHA256", "componentSHA256", "keyVersion")
-	if err != nil {
-		return nil, err
-	}
-	in := authority.SubjectIncident{
-		ID: f.id("id"), Authority: f.id("authority"), Issuance: f.id("issuanceId"),
-		Key: f.digest("keySHA256"), Component: f.digest("componentSHA256"),
-	}
-	var versionOK bool
-	in.Epoch, _ = f.number("epoch")
-	in.Revision, _ = f.number("revision")
-	in.KeyVersion, versionOK = f.number("keyVersion")
-	if !versionOK || in.Authority == uuid.Nil || in.Issuance == uuid.Nil || in.ID == uuid.Nil || in.Epoch == 0 || in.Revision == 0 ||
-		in.Key == (registry.Digest{}) || f["componentSHA256"] != nil && in.Component == (registry.Digest{}) {
-		return nil, registry.ErrInvalid
-	}
-	if err = m.DeclareSubject(r.Context(), in); err != nil {
-		return nil, err
-	}
-	return map[string]any{"id": in.ID, "recorded": true}, nil
-}
-
 func keyImpact(m *authority.IssuerAdministration, r *http.Request) (any, error) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	id := canonicalAdminID(chi.URLParam(r, "id"))
-	issuance := canonicalAdminID(q.Get("issuanceId"))
-	if err != nil || id == uuid.Nil || issuance == uuid.Nil || len(q["issuanceId"]) != 1 ||
-		len(q) > 1 && (len(q) != 2 || len(q["cursor"]) != 1 || q.Get("cursor") == "") {
+	if err != nil || id == uuid.Nil ||
+		len(q) > 0 && (len(q) != 1 || len(q["cursor"]) != 1 || q.Get("cursor") == "") {
 		return nil, registry.ErrInvalid
 	}
-	return m.Impact(r.Context(), id, issuance, q.Get("cursor"))
+	return m.Impact(r.Context(), id, q.Get("cursor"))
 }
 
 func issuanceStatus(m *authority.IssuerAdministration, r *http.Request) (any, error) {

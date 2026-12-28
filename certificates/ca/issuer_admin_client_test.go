@@ -39,17 +39,10 @@ func TestIssuerAdminInputValidation(t *testing.T) {
 		changed.Candidate = bad
 		require.Error(t, changed.Validate())
 	}
-	incident := KeyCompromiseRequest{ID: id, Authority: id, IssuanceID: id, Epoch: 1, Revision: 1, KeySHA256: digest}
-	require.NoError(t, incident.Validate())
-	incident.ComponentSHA256 = "bad"
-	require.Error(t, incident.Validate())
-	incident.ComponentSHA256 = digest
-	incident.KeyVersion = math.MaxInt64 + 1
-	require.Error(t, incident.Validate())
 	c := &AdminClient{}
 	_, err := c.GetIssuerRevisionWithContext(t.Context(), "../bad")
 	require.Error(t, err)
-	_, err = c.GetKeyImpactsWithContext(t.Context(), id, id, strings.Repeat("x", 4097))
+	_, err = c.GetKeyImpactsWithContext(t.Context(), id, strings.Repeat("x", 4097))
 	require.Error(t, err)
 	_, err = c.GetIssuanceStatusWithContext(t.Context(), "bad")
 	require.Error(t, err)
@@ -86,9 +79,7 @@ func TestIssuerAdminContextBeforeCredentials(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.ActivateIssuerRevisionWithContext(ctx, IssuerRevisionRequest{})
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = c.DeclareKeyCompromiseWithContext(ctx, KeyCompromiseRequest{})
-	require.ErrorIs(t, err, context.Canceled)
-	_, err = c.GetKeyImpactsWithContext(ctx, "", "", "")
+	_, err = c.GetKeyImpactsWithContext(ctx, "", "")
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = c.GetIssuanceStatusWithContext(ctx, "")
 	require.ErrorIs(t, err, context.Canceled)
@@ -134,7 +125,7 @@ func TestIssuerAdminErrorOutcomes(t *testing.T) {
 		require.Error(t, err, body)
 	}
 	response.StatusCode = 403
-	refused, err := decodeIssuerAdminError(response, []byte(`{"status":403,"message":"Forbidden"}`), "key-compromises")
+	refused, err := decodeIssuerAdminError(response, []byte(`{"status":403,"message":"Forbidden"}`), "issuer-revisions/activate")
 	require.NoError(t, err)
 	var refusal *IssuerAdminError
 	require.ErrorAs(t, refused, &refusal)
@@ -144,7 +135,7 @@ func TestIssuerAdminErrorOutcomes(t *testing.T) {
 	require.Contains(t, unknown.Error(), "outcome=unknown")
 	for _, code := range []int{408, 429, 500, 502, 503} {
 		response.StatusCode = code
-		for _, route := range []string{"issuer-revisions/activate", "key-compromises"} {
+		for _, route := range []string{"issuer-revisions/activate"} {
 			out, err := decodeIssuerAdminError(response, []byte(`{"message":"Unavailable"}`), route)
 			require.NoError(t, err)
 			var pending *IssuerAdminOutcomeUnknownError

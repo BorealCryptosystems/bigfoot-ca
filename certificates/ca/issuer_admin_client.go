@@ -41,35 +41,6 @@ type IssuerRevisionResult struct {
 	Candidate string `json:"candidate"`
 }
 
-// KeyCompromiseRequest declares public subject-key material already known to
-// the selected issuance. KeyVersion may be zero. An optional component must
-// be a canonical SHA-256 digest; this is not a CA-key compromise operation.
-type KeyCompromiseRequest struct {
-	ID              string `json:"id"`
-	Authority       string `json:"authority"`
-	Epoch           uint64 `json:"epoch"`
-	Revision        uint64 `json:"revision"`
-	IssuanceID      string `json:"issuanceId"`
-	KeySHA256       string `json:"keySHA256"`
-	ComponentSHA256 string `json:"componentSHA256,omitempty"`
-	KeyVersion      uint64 `json:"keyVersion"`
-}
-
-func (r KeyCompromiseRequest) Validate() error {
-	if !issuerAdminID(r.ID) || !issuerAdminID(r.Authority) || !issuerAdminID(r.IssuanceID) ||
-		!issuerAdminCounter(r.Epoch) || !issuerAdminCounter(r.Revision) || r.KeyVersion > math.MaxInt64 ||
-		!issuerAdminDigest(r.KeySHA256) || r.ComponentSHA256 != "" && !issuerAdminDigest(r.ComponentSHA256) {
-		return errors.New("invalid subject-key compromise declaration")
-	}
-	return nil
-}
-
-// KeyCompromiseResult proves recording, not revocation or CRL publication.
-type KeyCompromiseResult struct {
-	ID       string `json:"id"`
-	Recorded bool   `json:"recorded"`
-}
-
 func issuerAdminID(s string) bool {
 	id, err := uuid.Parse(s)
 	return err == nil && id != uuid.Nil && id.String() == s
@@ -157,36 +128,18 @@ func (c *AdminClient) ActivateIssuerRevisionWithContext(ctx context.Context, in 
 	return &out, nil
 }
 
-// DeclareKeyCompromiseWithContext records one subject-key declaration. It does
-// not revoke certificates. A lost response must be resolved by observation.
-func (c *AdminClient) DeclareKeyCompromiseWithContext(ctx context.Context, in KeyCompromiseRequest) (*KeyCompromiseResult, error) {
-	if err := adminRequestContext(ctx); err != nil {
-		return nil, err
-	}
-	if err := in.Validate(); err != nil {
-		return nil, err
-	}
-	var out KeyCompromiseResult
-	if err := c.issuerAdminCall(ctx, http.MethodPost, "key-compromises", nil, in, &out); err != nil {
-		return nil, err
-	}
-	if out.ID != in.ID || !out.Recorded {
-		return nil, unknownIssuerAdminOutcome(errors.New("compromise receipt does not match declaration"))
-	}
-	return &out, nil
-}
-
-// GetKeyImpactsWithContext reads at most one server-bounded page (32 items).
+// GetKeyImpactsWithContext reads the impacts of a key-compromise revocation.
+// The reference identifies the revoked issuance. Each page has at most 32 items.
 // Cursor is opaque and scoped to this authenticated caller and observation.
 // Pass it explicitly for the next page; no automatic pagination/restart occurs.
-func (c *AdminClient) GetKeyImpactsWithContext(ctx context.Context, incident, issuance, cursor string) (*authority.ImpactPage, error) {
+func (c *AdminClient) GetKeyImpactsWithContext(ctx context.Context, issuance, cursor string) (*authority.ImpactPage, error) {
 	if err := adminRequestContext(ctx); err != nil {
 		return nil, err
 	}
-	if !issuerAdminID(incident) || !issuerAdminID(issuance) {
+	if !issuerAdminID(issuance) {
 		return nil, errors.New("invalid impact reference")
 	}
-	q := url.Values{"issuanceId": {issuance}}
+	q := url.Values{}
 	if cursor != "" {
 		q.Set("cursor", cursor)
 	}
@@ -194,7 +147,7 @@ func (c *AdminClient) GetKeyImpactsWithContext(ctx context.Context, incident, is
 		return nil, errors.New("impact query exceeds server limit")
 	}
 	var out authority.ImpactPage
-	if err := c.issuerAdminCall(ctx, http.MethodGet, "key-impacts/"+incident, q, nil, &out); err != nil {
+	if err := c.issuerAdminCall(ctx, http.MethodGet, "key-impacts/"+issuance, q, nil, &out); err != nil {
 		return nil, err
 	}
 	if len(out.Items) > 32 || len(out.Cursor) > 4096 {

@@ -20,8 +20,7 @@ var issuerClientBindings = map[string]issuerClientBinding{
 	"issuerCurrent":       {"GetIssuerRevisionWithContext", "GET", "/issuer-revisions/current", `"issuer-revisions/current"`, "q", "nil"},
 	"issuerChange(false)": {"ValidateIssuerRevisionWithContext", "POST", "/issuer-revisions/validate", `"issuer-revisions/validate"`, "nil", "in"},
 	"issuerChange(true)":  {"ActivateIssuerRevisionWithContext", "POST", "/issuer-revisions/activate", `"issuer-revisions/activate"`, "nil", "in"},
-	"declareSubject":      {"DeclareKeyCompromiseWithContext", "POST", "/key-compromises", `"key-compromises"`, "nil", "in"},
-	"keyImpact":           {"GetKeyImpactsWithContext", "GET", "/key-impacts/{id}", `"key-impacts/" + incident`, "q", "nil"},
+	"keyImpact":           {"GetKeyImpactsWithContext", "GET", "/key-impacts/{id}", `"key-impacts/" + issuance`, "q", "nil"},
 	"issuanceStatus":      {"GetIssuanceStatusWithContext", "GET", "/issuances/{id}/status", `"issuances/" + id + "/status"`, "nil", "nil"},
 }
 

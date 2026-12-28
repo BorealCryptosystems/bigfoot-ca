@@ -189,7 +189,6 @@ var slhAdminRoutePatterns = []slhAdminRoutePattern{
 	{"GET", "/issuer-revisions/current"},
 	{"POST", "/issuer-revisions/validate"},
 	{"POST", "/issuer-revisions/activate"},
-	{"POST", "/key-compromises"},
 	{"GET", "/key-impacts/{id}"},
 	{"GET", "/issuances/{id}/status"},
 	{"GET", "/provisioners/{name}"}, {"GET", "/provisioners"},

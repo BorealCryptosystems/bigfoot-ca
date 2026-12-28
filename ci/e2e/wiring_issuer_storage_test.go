@@ -18,6 +18,7 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	r.add(t, issuers, internalOnly, "authenticated authority adapters own exact assignments and guards before catalog signing or activation; no independent catalog endpoint",
 		"Catalog.IssueNative Catalog.IssueRA Catalog.IssueACME Catalog.IssueACMEKEM Catalog.IssueACMEAttested Catalog.SignCRL Catalog.Activate Catalog.ValidateActivation Catalog.CheckCurrent Catalog.CheckPublisher")
 	r.add(t, registry, unwired, "local CA-incident mutation awaits the approved operator authentication contract; remote administration must not acquire this power", "Store.DeclareCACompromise")
+	r.add(t, registry, unwired, "standalone subject declarations were removed from API and CLI; this remaining SDK mutation and its consumers must use revocation instead", "Store.DeclareCompromise")
 	r.add(t, registry, localOnly, "ca issuer continuity inspect/prepare/check validates an approved public dossier in a stopped registry; no signing, activation or remote grant",
 		"Store.PrepareContinuity")
 	r.add(t, registry, unwired, "abandoning an isolated continuity producer requires a separately approved operator workflow; ordinary preparation cannot silently substitute it",
@@ -41,7 +42,7 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	r.add(t, registry, internalOnly, "authorized issuer activation and revocation/publication own these guard and store transitions; low-level variants cannot replace the owning adapter's authentication",
 		"Guard.ValidateActivation Guard.Activate Guard.CheckCurrent Guard.CheckPublisher Store.RegisterCRLScope Store.CRLStatus Store.CRLForURL Store.RefreshCRLPath Store.RecordRevocation Store.Revocation Store.CRLDecisions Guard.SignCRL Guard.ReadbackCRL Guard.ConfirmCRL Guard.DistributionCRL Store.CheckPublicationEvidence Guard.Revoke Store.StoreCRL Store.StagedCRL Store.ConfirmCRL Store.PublishedCRL Store.SuspendCRL Store.ReconcileCRL Store.ReserveCRL")
 	r.add(t, registry, internalOnly, "subject incident API and local incident readers own authorization and output; registry checks also run at every protected operation",
-		"Store.Compromise Store.DeclareCompromise Store.KeyStatus Store.CAKeyStatus Store.CheckNonCAKey Store.KeyImpacts")
+		"Store.Compromise Store.KeyStatus Store.CAKeyStatus Store.CheckNonCAKey Store.KeyImpacts")
 	r.add(t, "certificates/acme/db/nosql", internalOnly, "authenticated ACME order or startup observer owns transaction and result readback; these methods never start a new signature",
 		"DB.CreateBoundOrder DB.CheckOrderMandate DB.GetClassicLocalFinalizationIntent DB.RefreshClassicProcessingV3 DB.RecoverBoundPoPOrder DB.RecoverBoundPoPBatch DB.ReportBoundClassicRecovery")
 	r.add(t, "certificates/db", internalOnly, "configured storage owner preserves context and nosql capability checks; returned nosql handle is borrowed for identity checks, never a native connection or remote data API",

@@ -35,7 +35,6 @@ type IssuerAdminGrant struct {
 	Restrict              bool      `json:"restrict,omitempty"`
 	Retire                bool      `json:"retire,omitempty"`
 	AllowException        bool      `json:"allowException,omitempty"`
-	DeclareSubject        bool      `json:"declareSubject,omitempty"`
 	ReadImpact            bool      `json:"readImpact,omitempty"`
 	ReadStatus            bool      `json:"readStatus,omitempty"`
 	RotateJWK             bool      `json:"rotateJWK,omitempty"`
@@ -57,7 +56,6 @@ type IssuerAdministration struct {
 
 type issuerCursor struct {
 	owner    string
-	incident uuid.UUID
 	issuance uuid.UUID
 	position registry.ImpactCursor
 	expires  time.Time
@@ -82,7 +80,7 @@ func (r *IssuerRuntime) EnableAdministration(grants []IssuerAdminGrant) (*Issuer
 	m := &IssuerAdministration{runtime: r, grants: make(map[string]IssuerAdminGrant), cursors: make(map[string]issuerCursor)}
 	for _, g := range grants {
 		if g.Authority != o.store.AuthorityID() || !adminLabel(g.AdminAuthority) || !adminLabel(g.AdminID) || !adminLabel(g.LoginProvisioner) ||
-			(g.DeclareSubject || g.ReadImpact || g.ReadStatus || g.RotateJWK || g.UpdateACMEReplacement) && !adminLabel(g.TargetProvisioner) ||
+			(g.ReadImpact || g.ReadStatus || g.RotateJWK || g.UpdateACMEReplacement) && !adminLabel(g.TargetProvisioner) ||
 			(g.Retire || g.Restrict || g.AllowException) && !g.Activate {
 			return nil, registry.ErrInvalid
 		}

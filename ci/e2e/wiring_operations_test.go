@@ -82,7 +82,6 @@ func adminEvidence() map[string]operationEvidence {
 		"issuerCurrent":            {"GetIssuerRevisionWithContext", "exact revision, public issuer paths and enrollment directions", "TestIssuerAdminSDK"},
 		"issuerChange(false)":      {"ValidateIssuerRevisionWithContext", "validate the exact staged candidate without activation", "TestIssuerPendingRevisionSDK"},
 		"issuerChange(true)":       {"ActivateIssuerRevisionWithContext", "activate the exact staged candidate and retain uncertain outcomes", "TestIssuerPendingRevisionCLI"},
-		"declareSubject":           {"DeclareKeyCompromiseWithContext", "record a scoped subject-key declaration without revocation", "TestIssuerAdminCLI"},
 		"keyImpact":                {"GetKeyImpactsWithContext", "one authorized impact page and explicit cursor", "TestIssuerAdminSDK"},
 		"issuanceStatus":           {"GetIssuanceStatusWithContext", "bound issuance state, revocation and CRL coverage", "TestIssuerAdminCLI"},
 		"issueSLHProofAdminHandle": {"exchangeHandleAndSend", "SLH admin transport, request-bound proof handle", "TestSLHAdminProofRouteInventory"},

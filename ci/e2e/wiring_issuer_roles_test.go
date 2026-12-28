@@ -37,11 +37,11 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, ca, sdkOnly, "embedding process constructs and owns the service; no remote pointer or provider injection",
 		"NewIssuerService WithIssuerService IssuerService.Runtime TLSRenewer.ServiceChainVersion")
 	r.add(t, ca, internalOnly, "public-input validation and provider identity canonicalization, not independent operations",
-		"IssuerTokenInstance IssuerRevisionRequest.Validate KeyCompromiseRequest.Validate ValidateCRLPublicationURL")
+		"IssuerTokenInstance IssuerRevisionRequest.Validate ValidateCRLPublicationURL")
 	r.add(t, ca+".AdminClient", fullAccess, "authenticated issuer administration routes and ca admin issuer/keys/issuance commands",
 		`
 		GetIssuerRevisionWithContext ValidateIssuerRevisionWithContext ActivateIssuerRevisionWithContext
-		DeclareKeyCompromiseWithContext GetKeyImpactsWithContext GetIssuanceStatusWithContext`)
+		GetKeyImpactsWithContext GetIssuanceStatusWithContext`)
 	r.add(t, ca+".Client", fullAccess, "exact CRL distribution URL readback through crl inspect and ca revoke",
 		"CheckCRLPublicationWithContext")
 	r.add(t, ca, sdkOnly, "typed error diagnostics consumed by HTTP and CLI renderers; no independent effect",
@@ -72,7 +72,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, authority, sdkOnly, "embedding process supplies the registry, catalog and distribution binding",
 		"NewIssuerRuntime WithIssuerRuntime NewScopedLists WithScopedLists")
 	r.add(t, authority+".IssuerAdministration", fullAccess, "authenticated issuer activation, subject incident and object status routes",
-		"Activate DeclareSubject Impact Status")
+		"Activate Impact Status")
 	r.add(t, authority+".IssuerAdministration", localOnly, "startup loads the exact prepared catalog and shutdown releases it",
 		"Stage Withdraw")
 	r.add(t, authority+".IssuerRuntime", localOnly, "local startup/bootstrap and authenticated administration own runtime transitions",

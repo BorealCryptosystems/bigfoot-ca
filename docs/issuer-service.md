@@ -122,8 +122,15 @@ registry and the existing administrative records, not inferred from names:
 
 Permission flags default to false. `read`, `validate` and `activate` control
 revision operations. `restrict`, `retire` and `allowException` require
-`activate` as well. `declareSubject`, `readImpact` and `readStatus` govern
-subject-key compromise, its impact inventory and issuance status.
+`activate` as well. `readImpact` and `readStatus` govern the impact inventory
+of a key-compromise revocation and issuance status. Revoke through the normal
+revocation API or `bigfoot ca revoke --reasonCode KeyCompromise`; recording that
+revocation also blocks the subject key locally. There is no separate compromise
+declaration permission, endpoint or command. `bigfoot ca admin issuer impacts
+--issuance-id <uuid>` reads one page for the revoked issuance. The matching SDK
+method is `GetKeyImpactsWithContext(ctx, issuanceID, cursor)`; the HTTP endpoint
+is `GET /admin/key-impacts/{issuanceID}`, with only an optional `cursor` query.
+A block does not implicitly revoke other certificates sharing the key.
 `rotateJWK` and `updateACMEReplacement` govern their respective provisioner
 operations. These flags do not bypass the server's administrator role checks;
 global operations still require a super administrator. A grant does not load

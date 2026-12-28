@@ -34,7 +34,6 @@ func (c issuerAPIClient) callInterface(t *testing.T, method, target string, body
 	require.NoError(t, err)
 	query := u.Query()
 	var selection IssuerRevisionRequest
-	var incident KeyCompromiseRequest
 	var input []byte
 	if body != nil {
 		input, err = json.Marshal(body)
@@ -48,8 +47,6 @@ func (c issuerAPIClient) callInterface(t *testing.T, method, target string, body
 		operation = "validate"
 	case u.Path == "/issuer-revisions/activate":
 		operation = "activate"
-	case u.Path == "/key-compromises":
-		operation = "compromise"
 	case strings.HasPrefix(u.Path, "/key-impacts/"):
 		operation = "impacts"
 	case strings.HasPrefix(u.Path, "/issuances/"):
@@ -60,14 +57,11 @@ func (c issuerAPIClient) callInterface(t *testing.T, method, target string, body
 	if operation == "validate" || operation == "activate" {
 		require.NoError(t, json.Unmarshal(input, &selection))
 	}
-	if operation == "compromise" {
-		require.NoError(t, json.Unmarshal(input, &incident))
-	}
 	id := ""
 	if operation == "impacts" || operation == "status" {
 		id = strings.Split(u.Path, "/")[2]
 	}
-	lost := c.loss != nil && want == 200 && (operation == "activate" || operation == "compromise")
+	lost := c.loss != nil && want == 200 && operation == "activate"
 	if lost {
 		c.loss.status.Store(0)
 		c.loss.armed.Store(true)
@@ -90,10 +84,8 @@ func (c issuerAPIClient) callInterface(t *testing.T, method, target string, body
 		result, err = c.credentials.ValidateIssuerRevisionWithContext(t.Context(), selection)
 	case "activate":
 		result, err = c.credentials.ActivateIssuerRevisionWithContext(t.Context(), selection)
-	case "compromise":
-		result, err = c.credentials.DeclareKeyCompromiseWithContext(t.Context(), incident)
 	case "impacts":
-		result, err = c.credentials.GetKeyImpactsWithContext(t.Context(), id, query.Get("issuanceId"), query.Get("cursor"))
+		result, err = c.credentials.GetKeyImpactsWithContext(t.Context(), id, query.Get("cursor"))
 	case "status":
 		result, err = c.credentials.GetIssuanceStatusWithContext(t.Context(), id)
 	}
@@ -160,7 +152,7 @@ func (c issuerAPIClient) callCLI(t *testing.T, operation, id string, query url.V
 	if len(input) != 0 {
 		require.NoError(t, json.Unmarshal(input, &fields))
 	}
-	names := map[string]string{"expectedRevision": "expected-revision", "issuanceId": "issuance-id", "keySHA256": "key-sha256", "componentSHA256": "component-sha256", "keyVersion": "key-version"}
+	names := map[string]string{"expectedRevision": "expected-revision", "issuanceId": "issuance-id"}
 	keys := make([]string, 0, len(fields))
 	for key := range fields {
 		keys = append(keys, key)
@@ -178,7 +170,7 @@ func (c issuerAPIClient) callCLI(t *testing.T, operation, id string, query url.V
 		args = append(args, "--"+name+"="+value)
 	}
 	if operation == "impacts" {
-		args = append(args, "--id="+id, "--issuance-id="+query.Get("issuanceId"))
+		args = append(args, "--issuance-id="+id)
 	}
 	if operation == "status" {
 		args = append(args, "--issuance-id="+id)

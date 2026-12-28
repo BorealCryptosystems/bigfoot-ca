@@ -149,8 +149,6 @@ func decodeIssuerAdminSuccess(data []byte, output any) error {
 	switch output.(type) {
 	case *IssuerRevisionResult:
 		required = []string{"revision", "candidate"}
-	case *KeyCompromiseResult:
-		required = []string{"id", "recorded"}
 	case *authority.RevisionView:
 		required = []string{"authority", "epoch", "revision", "candidate", "policySHA256", "issuers"}
 		optional = []string{"acme", "renewal", "bindings", "policies"}
@@ -240,5 +238,5 @@ func decodeIssuerAdminError(response *http.Response, data []byte, route string) 
 }
 
 func issuerAdminMutation(route string) bool {
-	return route == "issuer-revisions/activate" || route == "key-compromises"
+	return route == "issuer-revisions/activate"
 }
