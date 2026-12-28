@@ -70,6 +70,18 @@ func decodeCAError(response *http.Response, data []byte) error {
 		return err
 	}
 	if id == "" {
+		// An incomplete or contradictory JSON object must not erase the
+		// transport status or produce an empty operator diagnostic. Keep the
+		// fallback constant rather than reflecting the malformed body.
+		if apiErr.Status != response.StatusCode || strings.TrimSpace(apiErr.Error()) == "" {
+			message := fmt.Sprintf("CA returned HTTP %d (%s) without a valid error object", response.StatusCode, http.StatusText(response.StatusCode))
+			return &errs.Error{
+				Status:    response.StatusCode,
+				Err:       errors.New(message),
+				Msg:       message,
+				RequestID: response.Header.Get("X-Request-Id"),
+			}
+		}
 		return apiErr
 	}
 	if response.StatusCode != http.StatusServiceUnavailable || apiErr.Status != response.StatusCode {

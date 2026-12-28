@@ -60,6 +60,34 @@ func TestReadOrdinaryCAError(t *testing.T) {
 	require.Equal(t, "issuer assignment refused", apiErr.Message())
 }
 
+func TestReadIncompleteCAError(t *testing.T) {
+	for _, body := range []string{
+		`{}`,
+		`{"status":403}`,
+		`{"status":403,"message":" "}`,
+		`{"status":0,"message":"untrusted body message"}`,
+		`{"status":503,"message":"untrusted body message"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			response := &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"X-Request-Id": []string{"diagnostic-reference"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}
+			err := readError(response)
+			var status *errs.Error
+			require.ErrorAs(t, err, &status)
+			require.Equal(t, http.StatusForbidden, status.StatusCode())
+			require.Equal(t, "diagnostic-reference", status.RequestID)
+			require.Contains(t, err.Error(), "HTTP 403 (Forbidden)")
+			require.Contains(t, status.Message(), "HTTP 403 (Forbidden)")
+			require.NotContains(t, err.Error(), "untrusted body message")
+			var outcome *IssuanceError
+			require.False(t, errors.As(err, &outcome))
+		})
+	}
+}
+
 func TestReadIssuanceErrorRejectsAmbiguity(t *testing.T) {
 	const reference = `"issuanceId":"d7a6fa32-b2f4-4408-923c-e901d8123a94"`
 	cases := []struct {

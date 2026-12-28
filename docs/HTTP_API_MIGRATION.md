@@ -39,6 +39,13 @@ reference. Embedders calling the authority directly can use
 `SignWithSLHProofV1Result` to retain the same reference on success or error;
 the original `SignWithSLHProofV1` signature remains available.
 
+A missing authorized issuer binding is a structured HTTP 403 refusal before
+reservation, with no issuance reference. When an error response has an empty
+message or a status inconsistent with HTTP, the SDK retains the actual HTTP
+status and supplies a generic diagnostic without reflecting the invalid body.
+Valid structured diagnostics and the stricter validation of reference-bearing
+errors remain unchanged.
+
 If verification, installation or a local lifecycle action fails after a
 response has been received, the command still fails. The received reference
 is preserved in its diagnostic or in the preceding result line. Inspect the

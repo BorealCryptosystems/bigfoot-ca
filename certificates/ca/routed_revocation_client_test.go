@@ -55,6 +55,7 @@ type revocationFixtureOptions struct {
 	DenySelf          bool
 	AllowRekey        bool
 	X5C               bool
+	UnboundX5C        bool
 	SigningContext    func(context.Context) (context.Context, context.CancelFunc)
 	SubjectTemplate   *config.ASN1DN
 	Publish           bool
@@ -140,7 +141,7 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	if option.AllowRekey {
 		rules.Certificates[0].Global.Rekey = decision.Allow
 	}
-	if option.X5C {
+	if option.X5C && !option.UnboundX5C {
 		spec.Bindings = append(spec.Bindings, registry.IssuerBinding{
 			Protocol:    registry.Native,
 			Provisioner: proofProvisioner,

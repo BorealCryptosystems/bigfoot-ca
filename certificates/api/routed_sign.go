@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -79,6 +80,9 @@ func signRouted(w http.ResponseWriter, r *http.Request) bool {
 // here. This opaque reference is not a read credential or a retry token.
 func writeRoutedError(w http.ResponseWriter, r *http.Request, id uuid.UUID, err error) {
 	if id == uuid.Nil {
+		if errors.Is(err, authority.ErrRevisionRequired) {
+			err = errs.ForbiddenErr(err, "issuer assignment refused")
+		}
 		render.Error(w, r, err)
 		return
 	}
