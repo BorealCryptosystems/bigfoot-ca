@@ -258,6 +258,7 @@ func reviewedFunctions(t *testing.T) *functionReview {
 	r.reviewCommands(t)
 	r.reviewIssuerInterfaces(t)
 	r.reviewIssuerProtocolInterfaces(t)
+	r.reviewIssuerUtilities(t)
 	return r
 }
 
