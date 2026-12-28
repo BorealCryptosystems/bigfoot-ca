@@ -210,6 +210,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 				return nil, err
 			}
 		}
+		if r.Protocol == registry.Native {
+			if err := racut.Check(ctx, racut.NativeSigning); err != nil {
+				return nil, err
+			}
+		}
 		switch key := b.key.(type) {
 		case singleKey:
 			return plan.Sign(key.signer)

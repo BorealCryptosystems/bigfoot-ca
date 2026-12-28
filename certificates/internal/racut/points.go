@@ -18,5 +18,6 @@ const (
 	Revoking        Point = "before-revocation"
 	Revoked         Point = "revoked-before-journal"
 	NativeAllocated Point = "native-registry-reserved"
+	NativeSigning   Point = "native-before-signature"
 	NativeIssued    Point = "native-issued-before-delivery"
 )
