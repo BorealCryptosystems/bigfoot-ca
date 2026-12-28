@@ -41,10 +41,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
-func runConfiguredMTCServiceCase(t *testing.T,
+func runConfiguredMTCServiceCaseWithStopHook(t *testing.T,
 	prepare func(*testing.T, *config.Config),
 	beforeStart func(*config.Config),
 	inspect func(*testing.T, *CA, error, *config.Config, mtcOptions, []net.Listener),
+	afterStop func(*testing.T, *config.Config, tls.Certificate, []byte),
 	mirrorFault ...func(http.Handler) http.Handler,
 ) {
 	dir := t.TempDir()
@@ -919,6 +920,9 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	}
 	if err := <-serveResult; err != http.ErrServerClosed {
 		t.Fatalf("private distribution did not stop with the CA: %v", err)
+	}
+	if afterStop != nil {
+		afterStop(t, loaded, serverIdentity, standalone)
 	}
 	checkMTCAuthorityUUIDRestart(t, loaded, serverIdentity)
 	reopened, err := New(loaded, WithTLSConfig(&tls.Config{

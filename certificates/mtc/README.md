@@ -51,6 +51,29 @@ UUID. The durable authority role records it; changing it at restart is
 rejected. Choosing another UUID does not migrate or repair an existing store.
 The configuration check performs this validation without opening a store.
 
+For an existing version-3 MTC store that predates these UUID fields, stop all
+writers and use the local identity-binding command once. Keep the original
+CA ID, mirror, keys, log number, provisioner and store paths in the configuration.
+Set `authority.authorityId` to the operator-selected canonical UUID, then run:
+
+```sh
+bigfoot-ca mtc bind-identity /absolute/path/ca.json <authority-uuid>
+```
+
+The configuration must be an owner-only regular file without symbolic links;
+the operator must control the store tree. The command compares the complete
+legacy role and validates the existing journal before atomically recording the
+authority UUID and a fresh journal-domain UUID through nosql. Its JSON result
+contains only these public identities and the log origin. It does not change
+certificates, entries, proofs, counters, keys or auxiliary stores. It starts no
+service and makes no signer, guard or mirror request. The SDK equivalent is
+`ca.BindLegacyMTCIdentity`, under the same offline ownership conditions.
+
+An already bound store, a partial binding or a mismatched role is refused.
+This command is not a missing-marker repair procedure. If an update reports an
+unconfirmed outcome, inspect the existing identities before further action;
+never remove a marker to retry. Normal startup still rejects a missing identity.
+
 For an embedded application sharing a local guard with X.509 registries,
 call `CA.MTCParticipant()` after `ca.New` and before `CA.Run`, then include
 the returned participant in `registry.NewGuardWithMTC`. The observer borrows

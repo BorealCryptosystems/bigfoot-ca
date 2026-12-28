@@ -4,12 +4,23 @@
 package ca
 
 import (
+	"net"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
+
+func runConfiguredMTCServiceCase(t *testing.T,
+	prepare func(*testing.T, *config.Config),
+	beforeStart func(*config.Config),
+	inspect func(*testing.T, *CA, error, *config.Config, mtcOptions, []net.Listener),
+	mirrorFault ...func(http.Handler) http.Handler,
+) {
+	runConfiguredMTCServiceCaseWithStopHook(t, prepare, beforeStart, inspect, nil, mirrorFault...)
+}
 
 func TestCAStartsMTCFromConfigurationWithRealServices(t *testing.T) {
 	runConfiguredMTCServiceCase(t, nil, func(cfg *config.Config) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -93,6 +94,13 @@ The **bigfoot-ca** utility does not send usage statistics.
 `
 
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "mtc" && os.Args[2] == "bind-identity" {
+		if err := bindMTCIdentity(context.Background(), os.Args[3:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// The static checker must not initialize contexts or start the profiler.
 	if len(os.Args) >= 3 && os.Args[1] == "recovery" && os.Args[2] == "digest" {
 		if err := recoveryDigest(os.Args[3:], os.Stdout); err != nil {
@@ -141,6 +149,7 @@ func main() {
 using the given configuration.
 Run **bigfoot-ca recovery digest <ca.json>** only on a stopped, isolated local store.
 Run **bigfoot-ca config check [--json] <ca.json>** to inspect local X.509 policies without starting services.
+Run **bigfoot-ca mtc bind-identity <absolute-ca.json> <authority-uuid>** with all writers stopped to bind an existing unbound MTC store.
 See the README.md for more detailed configuration documentation.
 ## POSITIONAL ARGUMENTS
 <config>

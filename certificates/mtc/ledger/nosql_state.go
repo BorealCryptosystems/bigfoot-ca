@@ -136,6 +136,26 @@ func OpenLocalNoSQLJournal(store database.DB, origin string,
 func openNoSQLJournal(store database.DB, origin string,
 	maxEntries uint64, maxEntryBytes, maxPayloadBytes int, fenced bool,
 ) (*NoSQLJournal, error) {
+	journal, err := inspectNoSQLJournal(store, origin, maxEntries, maxEntryBytes, maxPayloadBytes, fenced)
+	if err != nil {
+		return nil, err
+	}
+	domain, err := journal.db.GetBounded(noSQLJournalTable, domainKey, domainRecordBytes)
+	if err != nil {
+		return nil, err
+	}
+	journal.domain, err = parseJournalDomain(domain, origin)
+	if err != nil {
+		return nil, err
+	}
+	return journal, nil
+}
+
+// Inspect the existing state without admitting a runtime journal. The offline
+// identity binding also uses this validation before installing its first UUID.
+func inspectNoSQLJournal(store database.DB, origin string,
+	maxEntries uint64, maxEntryBytes, maxPayloadBytes int, fenced bool,
+) (*NoSQLJournal, error) {
 	if nilNoSQLDependency(store) || (checkpoint.State{
 		Origin: origin, Root: merkle.EmptyHash(),
 	}).Validate() != nil || maxEntries == 0 ||
@@ -174,14 +194,6 @@ func openNoSQLJournal(store database.DB, origin string,
 		return nil, err
 	}
 	if _, err := journal.latestLandmark(); err != nil {
-		return nil, err
-	}
-	domain, err := bounded.GetBounded(noSQLJournalTable, domainKey, domainRecordBytes)
-	if err != nil {
-		return nil, err
-	}
-	journal.domain, err = parseJournalDomain(domain, origin)
-	if err != nil {
 		return nil, err
 	}
 	return journal, nil

@@ -48,6 +48,9 @@ account and password file locations.
   options cannot be combined.
 * An MTC authority needs a canonical, nonzero `authority.authorityId` UUID,
   its separately configured trust identities and reserved stores. Follow the [MTC procedure](../certificates/mtc/README.md).
+  For an existing unbound version-3 MTC store, that procedure provides the
+  explicit offline `bigfoot-ca mtc bind-identity` command. Do not initialize
+  another store or remove existing identity markers to make startup succeed.
 * With [RA operations](RA_OPERATIONS.md), set the authority UUID before
   initializing the ordinary store. Enable the journal separately while
   stopped. A configured RA or [retired issuer](issuer-retirement.md) cannot
