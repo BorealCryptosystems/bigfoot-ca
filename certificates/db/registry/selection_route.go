@@ -158,7 +158,7 @@ func (s *Store) previousRoute(tx transaction, k routingKey) (Assignment, bool, e
 // the original route, even after a change of default. This observation does
 // not transfer permission to reserve, sign or retry an uncertain operation.
 func (g *Guard) AssignIssuer(ctx context.Context, s *Store, expected Revision, req Selection) (Assignment, error) {
-	if ctx == nil || !g.registered(s) || s.recovering() || s.importing {
+	if ctx == nil || !g.registered(s) || s.importing {
 		return Assignment{}, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
@@ -186,7 +186,7 @@ func (g *Guard) AssignIssuer(ctx context.Context, s *Store, expected Revision, r
 // atomically in its own store, without reentry, remote authorization or
 // signature. No registry transaction spans the callback or retries it.
 func (g *Guard) AssignOrder(ctx context.Context, s *Store, expected Revision, provisioner string, create func(Assignment) error) error {
-	if ctx == nil || !g.registered(s) || s.recovering() || s.importing || !validProvisioner(provisioner) || create == nil {
+	if ctx == nil || !g.registered(s) || s.importing || !validProvisioner(provisioner) || create == nil {
 		return ErrInvalid
 	}
 	k := routingKey{Protocol: ACME, Provisioner: provisioner}

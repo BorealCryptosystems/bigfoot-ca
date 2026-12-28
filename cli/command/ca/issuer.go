@@ -27,6 +27,7 @@ func issuerCommand() cli.Command {
 		Subcommands: cli.Commands{
 			issuerInitCommand(),
 			issuerBackupCommand(),
+			issuerRestoreCommand(),
 			issuerRefreshCommand(),
 			issuerConversionCommand(),
 			issuerContinuityCommand(),

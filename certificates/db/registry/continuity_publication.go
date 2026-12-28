@@ -79,7 +79,7 @@ func (s *Store) continuityCharge(tx transaction, v continuityReceipt, h CRLStatu
 func (s *Store) ContinuityPublication(candidate Digest, target Path) (CRLStatus, Digest, error) {
 	var h CRLStatus
 	var grant Digest
-	if !present(candidate) || !validID(target.Generation) || s.recovering() || s.importing {
+	if !present(candidate) || !validID(target.Generation) || s.importing {
 		return h, grant, ErrInvalid
 	}
 	err := s.run(false, func(tx transaction) error {
@@ -158,7 +158,7 @@ func (s *Store) continuityStatus(tx transaction, v continuityReceipt) (CRLStatus
 }
 
 func (s *Store) checkContinuityProducer(tx transaction, r CRLReservation, candidate Digest, now time.Time) error {
-	if s.recovering() || s.importing || !r.validFor(s) || !present(candidate) {
+	if s.importing || !r.validFor(s) || !present(candidate) {
 		return ErrInvalid
 	}
 	v, err := read[continuityReceipt](tx, s.config.index("continuity", r.Owner.Generation[:], candidate[:]))

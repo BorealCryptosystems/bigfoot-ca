@@ -18,7 +18,7 @@ func (p *publicationPlan) checkProposal(tx transaction, head Revision, active Pr
 	s := p.store
 	a := p.auth
 	r := a.Reservation
-	if s.recovering() || a.Policy.Issuer.PublishCRL != decision.Allow {
+	if a.Policy.Issuer.PublishCRL != decision.Allow {
 		return Proposal{}, ErrConflict
 	}
 	q, err := s.proposal(tx, a.Candidate)

@@ -25,13 +25,13 @@ type CRLRecovery struct {
 // number. The same attempt may be resumed after a lost acknowledgement.
 // Old records, including any staged DER, remain available for audit.
 func (s *Store) SuspendCRL(ref Digest, expectedTerm uint64, attempt uuid.UUID) error {
-	if s.effects.Load() != nil || s.recovering() {
+	if s.effects.Load() != nil {
 		return ErrConflict
 	}
 	return s.suspendCRL(ref, expectedTerm, attempt, Digest{})
 }
 func (s *Store) suspendCRL(ref Digest, expectedTerm uint64, attempt uuid.UUID, actor Digest) error {
-	if (s.effects.Load() != nil || s.recovering()) && !present(actor) {
+	if (s.effects.Load() != nil) && !present(actor) {
 		return ErrInvalid
 	}
 	if s.importing || !validCounter(expectedTerm) || !validCounter(expectedTerm+1) || !validID(attempt) {
@@ -80,13 +80,13 @@ func (s *Store) suspendCRL(ref Digest, expectedTerm uint64, attempt uuid.UUID, a
 // facts independently before retrying. Site-wide recovery and advancing
 // the authority epoch remain the offline recovery owner's responsibility.
 func (s *Store) ReconcileCRL(proof CRLRecovery) error {
-	if s.effects.Load() != nil || s.recovering() {
+	if s.effects.Load() != nil {
 		return ErrConflict
 	}
 	return s.reconcileCRL(proof, Digest{})
 }
 func (s *Store) reconcileCRL(proof CRLRecovery, actor Digest) error {
-	if (s.effects.Load() != nil || s.recovering()) && !present(actor) {
+	if (s.effects.Load() != nil) && !present(actor) {
 		return ErrInvalid
 	}
 	if s.importing || proof.Authority != s.config.Site.Authority || proof.Epoch != s.config.Epoch ||

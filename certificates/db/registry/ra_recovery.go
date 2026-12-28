@@ -15,7 +15,7 @@ import (
 // This transaction races both Reserve and dispatch on their own records.
 // It grants no right to sign, call a provider, deliver, or recover a DER.
 func (g *Guard) SettleRAIssue(s *Store, sel Selection, as Assignment, serial string) (EffectState, error) {
-	if !g.registered(s) || s.recovering() || s.importing || !validSerial(serial) ||
+	if !g.registered(s) || s.importing || !validSerial(serial) ||
 		!as.Valid() || as.Epoch != s.Epoch() || as.Authority != s.AuthorityID() || sel.Protocol != RA {
 		return "", ErrInvalid
 	}
@@ -119,7 +119,7 @@ func (g *Guard) SettleRAIssue(s *Store, sel Selection, as Assignment, serial str
 // the winning decision or releases its claim only after a successful seal.
 // A distinct mandate for the same certificate is not suppressed.
 func (g *Guard) SealRARevocation(s *Store, v Reservation, leaf, proof Digest) error {
-	if !g.registered(s) || s.recovering() || s.importing || !validID(v.ID) || v.Request.Protocol != RA ||
+	if !g.registered(s) || s.importing || !validID(v.ID) || v.Request.Protocol != RA ||
 		v.Request.Assignment.Epoch != s.Epoch() || v.Request.Assignment.Authority != s.AuthorityID() ||
 		!present(proof) || !present(leaf) {
 		return ErrInvalid

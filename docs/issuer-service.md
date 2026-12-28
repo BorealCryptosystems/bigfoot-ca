@@ -761,3 +761,47 @@ Cleanup failures are errors too. Neither interface signs, restores, generates
 keys, changes the active issuer or replays an operation. The SDK caller supplies
 a context and `registry.RecoveryLimits`; the function owns and releases the
 temporary store handles it opens.
+
+## Restoring a stopped local registry
+
+Use `registry.RestoreBackup` or `bigfoot ca issuer restore` for a single offline
+installation into a new private directory. There is no HTTP restoration route.
+Stop all writers, preserve the original and restore the complete set of
+participating stores from the same coherent freeze. Restore external keys and
+other separately operated stores under their own procedures before startup.
+The archive cannot establish that no later issuance, revocation or publication
+occurred. If that condition or the consistency of the set is unknown, keep the
+copy stopped; this command cannot reconstruct the missing facts.
+
+```sh
+bigfoot ca issuer restore /srv/protected-backups/registry-snapshot --offline \
+  --registry-dir /var/lib/bigfoot-ca/restored-registry \
+  --registry-config /etc/bigfoot-ca/registry.json \
+  --inventory /srv/protected-backups/registry-snapshot/frozen.json \
+  --seal "$INDEPENDENTLY_RETAINED_LATEST_SEAL" \
+  --max-rows 2000 --max-files 64 --max-bytes 33554432 \
+  --max-scopes 10 --max-open 32 --timeout 300s --json
+```
+
+The same five bounds and path requirements as backup apply. The destination
+must not exist. `--inventory` accepts the canonical public inventory; `--seal`
+must be the independently protected seal of the latest coherent freeze, not a
+value derived from an untrusted archive. It is an integrity reference, not proof
+of freshness. A different pinned configuration, seal or archive is refused.
+
+The restored identity, serials, CRL counters, published bytes, revocations,
+key blocks and known results are retained. Reserved operations proven never
+dispatched become rejected without releasing their identifiers; uncertain
+effects remain uncertain. Restoration invokes no signer, makes no network call,
+replays no operation and does not republish CRLs. Expired CRLs remain historical
+evidence and cannot be served as fresh lists.
+
+There is no multi-step restoration or resume command. A returned failure cleans
+up the new incomplete copy where filesystem access permits and reports cleanup
+errors. An abrupt process stop or an obstructed filesystem may leave an unusable
+partial target; remove only that failed output under operator control before a
+new installation. An existing target is always refused. Completed installations
+are preserved if later cleanup or output fails. The SDK returns a nonzero
+`registry.Config` when installation completed; JSON output contains that same
+configuration. Inspect the target against the pinned configuration instead of
+inferring from an output error that nothing was installed.

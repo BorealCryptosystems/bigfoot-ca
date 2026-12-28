@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
@@ -128,7 +127,8 @@ func TestAncillaryFreezeRestore(t *testing.T) {
 		if frozen.Ancillary != want {
 			t.Fatal("frozen inventory changed its ancillary binding")
 		}
-		must(t, BeginRestore(t.Context(), archive, target, frozen, uuid.New(), backupLimits()))
+		_, err = RestoreBackup(t.Context(), archive, target, frozen, frozen.Digest(), backupLimits())
+		must(t, err)
 		if ancillaryLegacyDigest(t, target, engine) != want {
 			t.Fatal("restoration changed the physical archive")
 		}

@@ -44,7 +44,7 @@ func (r CRLReservation) validFor(s *Store) bool {
 // Once installed, the durable participant set precludes restarting through
 // a legacy, unguarded mutation before the coordinator has been reopened.
 func (s *Store) unguardedCRL(tx transaction) error {
-	if s.effects.Load() != nil || s.recovering() {
+	if s.effects.Load() != nil {
 		return ErrConflict
 	}
 	return requireAbsent(tx, s.config.index("effect-domains"))

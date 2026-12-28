@@ -118,9 +118,6 @@ func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error)
 		err := s.run(false, func(tx transaction) error {
 			err := g.checkDomains(s, tx)
 			if err == ErrMissing {
-				if s.recovering() && len(g.domains) != 1 {
-					return ErrConflict
-				}
 				missing = append(missing, s)
 				return nil
 			}

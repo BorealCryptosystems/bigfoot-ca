@@ -114,7 +114,7 @@ func (s *Store) activationRecord(tx transaction, head Revision) (activationRecor
 }
 
 func (p *activationPlan) checkPeer(peer *Store, tx transaction, want stamp) error {
-	if !p.g.registered(peer) || peer.recovering() {
+	if !p.g.registered(peer) {
 		return ErrClosed
 	}
 	if err := p.g.checkDomains(peer, tx); err != nil {

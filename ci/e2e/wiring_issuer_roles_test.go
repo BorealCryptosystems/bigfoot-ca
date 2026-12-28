@@ -27,8 +27,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, "certificates/db/registry", localOnly, "stopped local store backup through ca issuer backup; no remote archive export", "FreezeBackup")
 	r.add(t, "certificates/db/registry", sdkOnly, "canonical local configuration decoding and public inventory integrity reference; not independent PKI effects",
 		"ReadInventoryConfiguration FrozenInventory.Digest")
-	r.add(t, "certificates/db/registry", unwired, "declared local restoration requires a complete operator workflow consistent with the no-replay contract",
-		"BeginRestore OpenRecovery RestoreState ResumeRestore FinishRestore")
+	r.add(t, "certificates/db/registry", localOnly, "one offline installation through ca issuer restore, independently pinned inventory and new private destination; no remote restore", "RestoreBackup")
 	r.add(t, ca, localOnly, "operator-controlled files and stopped writers; ca issuer commands and server startup",
 		`
 		InitializeIssuerRegistry InspectIssuerConversion ConvertIssuerRegistry InspectIssuerContinuity PrepareIssuerContinuity CheckIssuerContinuity CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
@@ -107,8 +106,7 @@ func TestIssuerInventoryDistinguishesLocalAndRemote(t *testing.T) {
 	for key, want := range map[string]functionClass{
 		"certificates/db/registry.FreezeBackup":                         localOnly,
 		"certificates/db/registry.FrozenInventory.Digest":               sdkOnly,
-		"certificates/db/registry.BeginRestore":                         unwired,
-		"certificates/db/registry.RestoreState":                         unwired,
+		"certificates/db/registry.RestoreBackup":                        localOnly,
 		"certificates/ca.PrepareNextIssuerRevision":                     localOnly,
 		"certificates/ca.LoadIssuerService":                             localOnly,
 		"certificates/ca.RefreshIssuerCRLs":                             localOnly,

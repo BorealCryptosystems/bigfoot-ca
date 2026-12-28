@@ -5,6 +5,7 @@ package ca
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -67,6 +68,37 @@ func TestIssuerBackupCLI(t *testing.T) {
 			afterHead, afterCRL := f.state(t)
 			require.Equal(t, beforeHead, afterHead)
 			require.Equal(t, beforeCRL, afterCRL)
+			// The same compiled CLI restores without opening any issuer key.
+			target := filepath.Join(t.TempDir(), "restored")
+			restoreArgs := []string{"ca", "issuer", "restore", archive, "--offline", "--json",
+				"--registry-dir", target, "--registry-config", pin,
+				"--inventory", filepath.Join(archive, "frozen.json"), "--seal", result.SHA256,
+				"--max-rows", "2000", "--max-files", "64", "--max-bytes", "33554432",
+				"--max-scopes", "10", "--max-open", "32"}
+			out, err = exec.CommandContext(ctx, binary, restoreArgs...).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			var restored registry.Config
+			require.NoError(t, json.Unmarshal(out, &restored))
+			require.Equal(t, service.RegistryConfiguration, restored)
+			store, err := registry.Open(target, restored)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				if err := store.Close(); err != registry.ErrClosed {
+					require.NoError(t, err)
+				}
+			})
+			head, err := store.CurrentRevision()
+			require.NoError(t, err)
+			require.Equal(t, beforeHead, head)
+			crl, err := store.PublishedCRL(f.scope, time.Now().UTC())
+			require.NoError(t, err)
+			require.Equal(t, beforeCRL.Published.Fingerprint, sha256.Sum256(crl))
+			status, err := store.CRLStatus(f.scope)
+			require.NoError(t, err)
+			require.Equal(t, beforeCRL, status)
+			require.NoError(t, store.Close())
+			out, err = exec.CommandContext(ctx, binary, restoreArgs...).CombinedOutput()
+			require.Error(t, err, "%s", out)
 		})
 	}
 }

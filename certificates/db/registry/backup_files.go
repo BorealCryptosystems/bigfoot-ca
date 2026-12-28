@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/google/uuid"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
@@ -59,109 +58,124 @@ func copyAncillary(ctx context.Context, src, dst string, engine Engine, l Recove
 	return Digest(h.Sum(nil)), nil
 }
 
-// BeginRestore installs an authenticated archive onto an unused, isolated
-// target. The persistent hold precedes installation. An interrupted copy
-// can be restaged under its original attempt, never a new identity.
-func BeginRestore(ctx context.Context, archiveDir, targetDir string, frozen FrozenInventory, attempt uuid.UUID, limits RecoveryLimits) (out error) {
+// RestoreBackup installs one complete, authenticated frozen image in a new
+// private directory. latestSeal must come from the independently protected
+// inventory of the last coherent freeze, never be inferred from the archive.
+// The operator must stop all writers, retain the original, and restore every
+// participating store from that same freeze before starting the service.
+// This operation preserves identities, serials, results and uncertainty. It
+// does not reconstruct later facts, contact a signer, or resume a prior attempt.
+// On failure its incomplete target is removed where filesystem access permits.
+// A nonzero returned Config identifies a completed installation even when
+// closing or cleanup subsequently reports an error; observe it, do not repeat.
+func RestoreBackup(ctx context.Context, archiveDir, targetDir string, frozen FrozenInventory, latestSeal Digest, limits RecoveryLimits) (result Config, out error) {
 	if err := recoveryContext(ctx); err != nil {
-		return err
+		return Config{}, err
 	}
-	if !validID(attempt) || !limits.valid() || !independentPath(archiveDir, targetDir) ||
-		!privateDir(archiveDir) || !frozen.valid(limits) {
-		return ErrInvalid
+	if !limits.valid() || !independentPath(archiveDir, targetDir) ||
+		!privateDir(archiveDir) || !frozen.valid(limits) || !present(latestSeal) {
+		return Config{}, ErrInvalid
+	}
+	if frozen.Digest() != latestSeal {
+		return Config{}, ErrConflict
 	}
 	wire, err := metadata[FrozenInventory](archiveDir, frozenFile)
-	if err != nil || wire.Digest() != frozen.Digest() {
-		return ErrConflict
+	if err != nil || wire.Digest() != latestSeal {
+		return Config{}, ErrConflict
 	}
-	i := restoreIntent{Attempt: attempt, Config: wire.Config, Limits: limits, Inventory: wire.Digest()}
 	if err = makeSite(targetDir); err != nil {
-		if !errors.Is(err, os.ErrExist) || !privateDir(targetDir) {
-			return ErrConflict
+		if errors.Is(err, os.ErrExist) {
+			return Config{}, ErrConflict
 		}
-		current, err := restoreIntentAt(targetDir, attempt)
-		if err != nil || current != i {
-			return ErrConflict
-		}
-	} else {
-		if err := syncDirectory(filepath.Dir(targetDir)); err != nil {
-			return uncertainSite("restore target directory sync", err)
-		}
-		if err := publish(targetDir, restoreIntentFile, i); err != nil {
-			return fmt.Errorf("%w: restore intent publication: %w", ErrUncertain, err)
-		}
+		return Config{}, uncertainSite("restore target creation", err)
 	}
-	if sameOrPublish(targetDir, intentFile, i.Config.Site) != nil {
-		return ErrConflict
-	}
-	owner, err := acquire(targetDir, i.Config.Site)
+	created, err := os.Lstat(targetDir)
 	if err != nil {
-		return err
+		return Config{}, errors.Join(ErrStore, err)
+	}
+	complete := false
+	defer func() {
+		if complete {
+			return
+		}
+		current, err := os.Lstat(targetDir)
+		if err != nil || !os.SameFile(created, current) {
+			out = errors.Join(out, fmt.Errorf("%w: restore target identity changed during cleanup", ErrStore))
+			return
+		}
+		if err := os.RemoveAll(targetDir); err != nil {
+			out = errors.Join(out, fmt.Errorf("%w: incomplete restore target cleanup", ErrStore))
+		}
+	}()
+	if err := syncDirectory(filepath.Dir(targetDir)); err != nil {
+		return Config{}, uncertainSite("restore target directory sync", err)
+	}
+	if err := publish(targetDir, intentFile, wire.Config.Site); err != nil {
+		return Config{}, err
+	}
+	owner, err := acquire(targetDir, wire.Config.Site)
+	if err != nil {
+		return Config{}, err
 	}
 	defer func() {
-		if owner.Close() != nil {
+		if err := owner.Close(); err != nil {
 			out = errors.Join(out, fmt.Errorf("%w: restore owner close", ErrStore))
 		}
 	}()
-	if err = matches(targetDir, restoreInstalledFile, i.Config); err == nil {
-		state, err := inspectRestoration(targetDir, i)
-		if err != nil {
-			return err
-		}
-		if state.Phase == RestoreSuspended {
-			return verifyInstalled(ctx, targetDir, wire, limits)
-		}
-		return nil
-	}
-	if err != ErrMissing {
-		return err
-	}
-	if err = sameOrPublish(targetDir, frozenFile, wire); err != nil {
-		return err
-	}
 	staging, err := os.MkdirTemp(targetDir, ".restore-")
 	if err != nil {
-		return ErrStore
+		return Config{}, ErrStore
 	}
 	defer func() {
-		if os.RemoveAll(staging) != nil {
+		if err := os.RemoveAll(staging); err != nil {
 			out = errors.Join(out, fmt.Errorf("%w: restore staging cleanup", ErrStore))
 		}
 	}()
 	dbPath := filepath.Join(staging, dataDir)
-	if makeSite(dbPath) != nil {
-		return ErrStore
+	if err := makeSite(dbPath); err != nil {
+		return Config{}, ErrStore
 	}
-	if err = loadBackup(ctx, archiveDir, dbPath, wire, limits); err != nil {
-		return err
+	if err := loadBackup(ctx, archiveDir, dbPath, wire, limits); err != nil {
+		return Config{}, err
 	}
-	extra, err := copyAncillary(ctx, archiveDir, staging, i.Config.Site.Engine, limits)
+	extra, err := copyAncillary(ctx, archiveDir, staging, wire.Config.Site.Engine, limits)
 	if err != nil || extra != wire.Ancillary {
-		return ErrStore
+		return Config{}, errors.Join(ErrStore, err)
 	}
-	if err = ctx.Err(); err != nil {
-		return err
+	if err := ctx.Err(); err != nil {
+		return Config{}, err
 	}
 	if present(extra) {
-		if err = installPart(staging, targetDir, backupAux); err != nil {
-			return err
+		if err := installPart(staging, targetDir, backupAux); err != nil {
+			return Config{}, err
 		}
 	}
-	if err = installPart(staging, targetDir, dataDir); err != nil {
-		return err
+	if err := installPart(staging, targetDir, dataDir); err != nil {
+		return Config{}, err
 	}
-	if err = verifyInstalled(ctx, targetDir, wire, limits); err != nil {
-		return err
+	if err := verifyInstalled(ctx, targetDir, wire, limits); err != nil {
+		return Config{}, err
 	}
-	return publish(targetDir, restoreInstalledFile, i.Config)
+	if err := rejectRestoredReservations(ctx, targetDir, wire); err != nil {
+		return Config{}, err
+	}
+	for _, name := range []string{bindingFile, sealedFile, configFile} {
+		if err := ctx.Err(); err != nil {
+			return Config{}, err
+		}
+		if err := publish(targetDir, name, wire.Config); err != nil {
+			return Config{}, err
+		}
+	}
+	complete = true
+	return wire.Config, nil
 }
 
 func installPart(staging, target, name string) error {
 	dst := filepath.Join(target, name)
 	if _, err := os.Lstat(dst); err == nil {
-		// Lost acknowledgement after a prior rename. verifyInstalled must
-		// compare the entire installed image before recording completion.
-		return nil
+		// An existing part belongs to another installation; never overwrite it.
+		return ErrConflict
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ErrStore
 	}
@@ -266,8 +280,9 @@ func verifyInstalled(ctx context.Context, dir string, f FrozenInventory, l Recov
 		actual, err = s.inventory(ctx, tx, l, io.Discard)
 		return err
 	})
-	if db.close() != nil || err != nil {
-		return ErrStore
+	closeErr := db.close()
+	if closeErr != nil || err != nil {
+		return errors.Join(ErrStore, err, closeErr)
 	}
 	actual.Ancillary, err = copyAncillary(ctx, dir, "", f.Config.Site.Engine, l)
 	if err != nil || actual.Digest() != f.Digest() {

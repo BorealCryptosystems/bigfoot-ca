@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
-	"github.com/google/uuid"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -350,9 +349,7 @@ func TestContinuityTransfer(t *testing.T) {
 				archive, target := filepath.Join(dir, "frozen"), filepath.Join(dir, "target")
 				frozen, err := FreezeBackup(t.Context(), f.dir, archive, f.c, backupLimits())
 				must(t, err)
-				id := uuid.New()
-				must(t, BeginRestore(t.Context(), archive, target, frozen, id, backupLimits()))
-				_, err = ResumeRestore(t.Context(), target, restoreEvidence(frozen, frozen, id), backupLimits())
+				_, err = RestoreBackup(t.Context(), archive, target, frozen, frozen.Digest(), backupLimits())
 				must(t, err)
 				s = f.open(t)
 				g = guardOpen(t, s)

@@ -102,9 +102,6 @@ func (g *Guard) DistributionCRL(s *Store, rawURL string) ([]byte, error) {
 	if !g.registered(s) {
 		return nil, ErrInvalid
 	}
-	if s.recovering() {
-		return nil, ErrConflict
-	}
 	scope, err := s.CRLForURL(rawURL)
 	if err != nil {
 		return nil, err
