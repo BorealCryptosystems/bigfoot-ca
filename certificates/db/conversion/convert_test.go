@@ -183,7 +183,7 @@ func TestOfflineConversion(t *testing.T) {
 			sourceMust(t, err)
 			next, err := h.NextNumber()
 			sourceMust(t, err)
-			if next != "6" || h.Sequence != 1 || h.Published.Number != "" || h.Phase != registry.CRLSuspended {
+			if next != "6" || h.Sequence != 1 || h.Published.Number != "" || h.Phase != registry.CRLRepublishing {
 				t.Fatal("consumption or publication changed", next, h.Phase)
 			}
 			archived, err := live.ImportedList(h.Scope)

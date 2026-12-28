@@ -22,8 +22,8 @@ type CRLReservation struct {
 }
 
 // ReserveCRL consumes exactly one number before signing. Only the winner
-// may sign. On an uncertain outcome the producer must reconcile without
-// repeating the operation, including after reopening the database.
+// may sign. Uncertainty never permits repeating the operation, including
+// after reopening the database. Numbers remain consumed after cleanup.
 func (s *Store) ReserveCRL(r CRLReservation) error {
 	if s.importing || !r.validFor(s) {
 		return ErrInvalid

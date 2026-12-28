@@ -101,7 +101,7 @@ func (s *Store) transferFacts(tx transaction, q Proposal, target IssuerSpec, ref
 	if err != nil {
 		return zero, err
 	}
-	if present(d.Abandoned) || d.Proof.Authorization != t.Authorization || d.Proof.Owner != target.Path ||
+	if d.Proof.Authorization != t.Authorization || d.Proof.Owner != target.Path ||
 		d.Reservation.Revision != v.Revision || d.Reservation.Epoch != v.Epoch ||
 		d.Reservation.Scope != v.Scope || d.SourceChange != v.SourceChange {
 		return zero, ErrConflict

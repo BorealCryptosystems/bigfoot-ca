@@ -198,7 +198,7 @@ func (x *ScopedLists) authorization(ref registry.Digest, h registry.CRLStatus) (
 	return a, nil
 }
 
-// Publish performs a single signing attempt or resumes the readback of
+// Publish performs a single signing attempt or observes the readback of
 // already staged bytes. Never retries an uncertain signature. A concurrent
 // revocation outside the reserved prefix remains due for the next list.
 func (x *ScopedLists) Publish(ctx context.Context, ref registry.Digest) error {
@@ -235,7 +235,7 @@ func (x *ScopedLists) Publish(ctx context.Context, ref registry.Digest) error {
 		}
 		var der []byte
 		if h.Phase == registry.CRLRepublishing || x.preparation != nil {
-			// Before activation or during recovery only the local owner may
+			// Before activation or after import only the local owner may
 			// observe the new candidate. Ordinary distribution remains shut.
 			der, err = x.guard.ReadbackCRL(x.store, a, raw)
 		} else {

@@ -39,7 +39,7 @@ func (s *Store) ImportRevocation(r RevocationRequest) error {
 // ImportList preserves the last signed list without treating its presence
 // on disk as proof of publication. The offline owner supplies a separately
 // established upper bound on numbers consumed, including unpublished ones.
-// The scope remains suspended until ReconcileCRL and a new publication.
+// A fresh higher-numbered publication is required before live issuance.
 func (s *Store) ImportList(scope Digest, bound string, der []byte) error {
 	if !s.importing || (bound != "0" && !validSerial(bound)) || len(der) > composite.MaxCompositeCRLDERBytes {
 		return ErrInvalid
@@ -99,6 +99,7 @@ func (s *Store) ImportList(scope Digest, bound string, der []byte) error {
 		if bound != "0" {
 			current.Reserved = bound
 		}
+		current.Phase = CRLRepublishing
 		return s.updateCRL(tx, current)
 	})
 }
@@ -250,7 +251,7 @@ func (s *Store) CheckImportedCounts(generation uuid.UUID, scope Digest, leaves, 
 		if err != nil {
 			return err
 		}
-		if h.Policy.Owner.Generation != generation || h.Sequence != revocations || h.Phase != CRLSuspended ||
+		if h.Policy.Owner.Generation != generation || h.Sequence != revocations || h.Phase != CRLRepublishing ||
 			h.Pending != nil || h.Published != (CRLProof{}) || h.Recovery != s.config.Site.Attempt {
 			return ErrConflict
 		}

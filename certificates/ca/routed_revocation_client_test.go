@@ -28,6 +28,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -359,6 +360,35 @@ func TestRoutedSDKRevocationRefusals(t *testing.T) {
 			require.ErrorIs(t, err, registry.ErrMissing)
 		})
 	}
+}
+
+func TestRoutedRevocationProtectsCAKey(t *testing.T) {
+	f := newRevocationClientFixture(t)
+	leaf := f.client.issue(t, "compromised.example", false, uuid.Nil, http.StatusCreated)
+	key, err := identity.ParseSPKI(leaf.issuer.RawSubjectPublicKeyInfo)
+	require.NoError(t, err)
+	before, err := f.store.CAKeyStatus(key)
+	require.NoError(t, err)
+	require.False(t, before.Blocked)
+	client, err := NewClient(f.client.base, WithTransport(f.client.http.Transport), WithTimeout(300*time.Second))
+	require.NoError(t, err)
+	request := &api.RevokeRequest{
+		IssuanceID: leaf.id.String(), Serial: leaf.issuer.SerialNumber.String(),
+		Passive: true, ReasonCode: 1, OTT: f.token(t, leaf.id.String()),
+	}
+	require.NotEqual(t, leaf.cert.SerialNumber.String(), request.Serial)
+	result, err := client.RevokeWithContext(t.Context(), request, nil)
+	require.Error(t, err)
+	require.Nil(t, result)
+	_, err = f.store.Revocation(leaf.id)
+	require.ErrorIs(t, err, registry.ErrMissing)
+	request.Serial = leaf.cert.SerialNumber.String()
+	request.OTT = f.token(t, leaf.id.String())
+	_, err = client.RevokeWithContext(t.Context(), request, nil)
+	require.NoError(t, err)
+	after, err := f.store.CAKeyStatus(key)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "subject revocation must not block the issuer key")
 }
 
 func TestRoutedCLIRevocation(t *testing.T) {

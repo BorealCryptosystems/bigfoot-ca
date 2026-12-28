@@ -257,8 +257,8 @@ func (p *activationPlan) adoptPaths(tx transaction) error {
 	return nil
 }
 
-// An explicitly reconciled scope can only be opened by the offline
-// publisher until the next confirmed list. An unresolved producer cannot.
+// An imported or incomplete scope can only be opened by the offline
+// publisher until the next confirmed list. A live pending producer cannot.
 func (p *activationPlan) reopenScope(tx transaction, v IssuerSpec) error {
 	if p.mode != publisherPlan || !present(v.CRLScope) {
 		return p.s.revisionScope(tx, v)

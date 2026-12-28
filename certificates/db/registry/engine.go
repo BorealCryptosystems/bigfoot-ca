@@ -30,7 +30,7 @@ var (
 	ErrAmbiguous = errors.New("registry: qualified reference required")
 	ErrClosed    = errors.New("registry: closed")
 	ErrBusy      = errors.New("registry: site already owned")
-	ErrUncertain = errors.New("registry: storage outcome unknown, reconcile before proceeding")
+	ErrUncertain = errors.New("registry: storage outcome unknown; observe the durable result, do not repeat the operation")
 )
 
 // Values belong to the transaction. All data crossing this boundary is copied.

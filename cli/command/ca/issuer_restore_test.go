@@ -49,6 +49,7 @@ func TestIssuerRestoreOutput(t *testing.T) {
 			out, err := runIssuerLocal(t, writer, args...)
 			if mode == "broken" {
 				require.ErrorIs(t, err, io.ErrClosedPipe)
+				require.ErrorContains(t, err, "installation completed but output failed")
 			} else {
 				require.NoError(t, err)
 			}

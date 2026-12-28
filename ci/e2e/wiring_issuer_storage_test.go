@@ -21,10 +21,8 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	r.add(t, registry, unwired, "standalone subject declarations were removed from API and CLI; this remaining SDK mutation and its consumers must use revocation instead", "Store.DeclareCompromise")
 	r.add(t, registry, localOnly, "ca issuer continuity inspect/prepare/check validates an approved public dossier in a stopped registry; no signing, activation or remote grant",
 		"Store.PrepareContinuity")
-	r.add(t, registry, unwired, "abandoning an isolated continuity producer requires a separately approved operator workflow; ordinary preparation cannot silently substitute it",
-		"Guard.AbandonContinuity")
-	r.add(t, registry, unwired, "offline uncertain-effect and publication reconciliation need an explicit operator workflow consistent with the later no-replay decision; do not expose raw proof digests as authorization",
-		"Guard.Reconcile Guard.SuspendPublication Guard.ReconcilePublication")
+	r.add(t, registry, unwired, "uncertain-effect reconciliation remains to remove under the no-replay decision; retain durable observations without an operator recovery workflow",
+		"Guard.Reconcile")
 	r.add(t, registry, localOnly, "local initialization, conversion or service startup owns site identity and handles; Resume completes only the owning initialization transaction, not a new PKI attempt",
 		"Begin Resume Published Open Store.Close")
 	r.add(t, registry, localOnly, "local issuer inventory and parent/anchor commands; input custody and explicit approval remain on the operator host",
@@ -40,7 +38,7 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	r.add(t, registry, internalOnly, "authenticated signing adapters own exact reservation, guard, durable result and delivery; observation never grants a second effect",
 		"NewGuard Store.WithProvider Guard.Describe Guard.Revalidate Guard.AssignIssuer Guard.AssignOrder Guard.AssignSuccessor Guard.ReserveServiceRoles Guard.ReserveEnrollmentKey Guard.Observe Guard.Commit Guard.CommitAppend Guard.Reject Guard.Deliver Guard.CheckDelivery Guard.SettleRAIssue Guard.SealRARevocation Store.Reserve Store.ByIntent Store.Resolve Store.Receipt Store.Complete Store.Issuance Store.ByLeaf Store.ByFingerprint Store.ClassifyACME")
 	r.add(t, registry, internalOnly, "authorized issuer activation and revocation/publication own these guard and store transitions; low-level variants cannot replace the owning adapter's authentication",
-		"Guard.ValidateActivation Guard.Activate Guard.CheckCurrent Guard.CheckPublisher Store.RegisterCRLScope Store.CRLStatus Store.CRLForURL Store.RefreshCRLPath Store.RecordRevocation Store.Revocation Store.CRLDecisions Guard.SignCRL Guard.ReadbackCRL Guard.ConfirmCRL Guard.DistributionCRL Store.CheckPublicationEvidence Guard.Revoke Store.StoreCRL Store.StagedCRL Store.ConfirmCRL Store.PublishedCRL Store.SuspendCRL Store.ReconcileCRL Store.ReserveCRL")
+		"Guard.ValidateActivation Guard.Activate Guard.CheckCurrent Guard.CheckPublisher Store.RegisterCRLScope Store.CRLStatus Store.CRLForURL Store.RefreshCRLPath Store.RecordRevocation Store.Revocation Store.CRLDecisions Guard.SignCRL Guard.ReadbackCRL Guard.ConfirmCRL Guard.DistributionCRL Store.CheckPublicationEvidence Guard.Revoke Store.StoreCRL Store.StagedCRL Store.ConfirmCRL Store.PublishedCRL Store.ReserveCRL")
 	r.add(t, registry, internalOnly, "subject incident API and local incident readers own authorization and output; registry checks also run at every protected operation",
 		"Store.Compromise Store.KeyStatus Store.CAKeyStatus Store.CheckNonCAKey Store.KeyImpacts")
 	r.add(t, "certificates/acme/db/nosql", internalOnly, "authenticated ACME order or startup observer owns transaction and result readback; these methods never start a new signature",
@@ -57,7 +55,6 @@ func TestIssuerStorageInventory(t *testing.T) {
 		"certificates/authority/issuers.PrepareCSR":          localOnly,
 		"certificates/db/registry.Guard.Reconcile":           unwired,
 		"certificates/db/registry.Store.PrepareContinuity":   localOnly,
-		"certificates/db/registry.Guard.AbandonContinuity":   unwired,
 		"certificates/db/registry.Store.DeclareCACompromise": unwired,
 		"certificates/db/registry.Store.RecordParent":        localOnly,
 		"certificates/db/registry.Store.InventoryReport":     sdkOnly,

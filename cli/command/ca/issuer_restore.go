@@ -99,8 +99,12 @@ func issuerRestoreAction(ctx *cli.Context) error {
 		return err
 	}
 	if ctx.Bool("json") {
-		return json.NewEncoder(ctx.App.Writer).Encode(installed)
+		err = json.NewEncoder(ctx.App.Writer).Encode(installed)
+	} else {
+		_, err = fmt.Fprintf(ctx.App.Writer, "Authority %s\nEpoch %d\nRegistry restored. Original retained; no PKI effect replayed.\n", installed.Site.Authority, installed.Epoch)
 	}
-	_, err = fmt.Fprintf(ctx.App.Writer, "Authority %s\nEpoch %d\nRegistry restored. Original retained; no PKI effect replayed.\n", installed.Site.Authority, installed.Epoch)
-	return err
+	if err != nil {
+		return fmt.Errorf("issuer: installation completed but output failed; inspect it before further action: %w", err)
+	}
+	return nil
 }

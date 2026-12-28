@@ -6,7 +6,6 @@ package registry
 import (
 	"bytes"
 	"crypto/sha256"
-	"math/big"
 	"sync"
 	"testing"
 	"time"
@@ -15,88 +14,51 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestCRLRecoveryAndFencing(t *testing.T) {
+func TestCRLInterruptedPublication(t *testing.T) {
 	engines(t, func(t *testing.T, engine Engine) {
 		f := initFixture(t, engine)
 		s := f.open(t)
 		e := primary(t, s, f)
 		ref := crlRegister(t, s, e, crlFirstURL)
 		req, _ := crlIssue(t, s, e, ref, 71)
-		crlPublish(t, s, e, ref)
-		old := crlRead(t, s, ref)
+		old := crlPublish(t, s, e, ref)
 		r, tbs := crlPrepare(t, s, e, ref)
 		must(t, s.ReserveCRL(r))
 		late := sign(t, e, tbs)
 		must(t, s.Close())
 		s = f.open(t)
+		must(t, s.cleanIncompleteCRLs())
+		h := crlRead(t, s, ref)
+		if h.Reserved != "2" || h.Pending != nil || h.Term != r.Term || h.Phase != CRLOpen {
+			t.Fatal("incomplete publication not cleaned without releasing number")
+		}
 		if err := s.ReserveCRL(r); err != ErrConflict {
 			t.Fatal("reopened an uncertain authorization", err)
 		}
-		attempt := uuid.New()
-		must(t, s.SuspendCRL(ref, r.Term, attempt))
-		must(t, s.SuspendCRL(ref, r.Term, attempt))
-		if err := s.SuspendCRL(ref, r.Term, uuid.New()); err != ErrConflict {
-			t.Fatal("replaced recovery owner")
+		if err := s.StoreCRL(r, late, clock()); err != ErrConflict {
+			t.Fatal("accepted old producer", err)
+		}
+		got, err := s.PublishedCRL(ref, clock())
+		must(t, err)
+		if !bytes.Equal(got, old) {
+			t.Fatal("last published list lost")
 		}
 		must(t, s.RecordRevocation(req))
-		if _, err := s.PublishedCRL(ref, clock()); err == nil {
-			t.Fatal("current list during hold")
-		}
-		held := crlRead(t, s, ref)
-		if held.Reserved != "2" || held.Sequence != 1 || held.Phase != CRLSuspended || held.Term != r.Term+1 {
-			t.Fatal("did not suspend and preserve the consumed number")
-		}
-		issuance, _ := plan(t, e, 72, "recovery hold")
+		issuance, _ := plan(t, e, 72, "new operation")
 		issuance.Publication = ref
-		if _, err := s.Reserve(issuance); err != ErrConflict {
-			t.Fatal("issued during hold", err)
-		}
-		proof := CRLRecovery{
-			Authority: f.c.Site.Authority, Epoch: f.c.Epoch, Revision: f.c.Revision, Term: held.Term,
-			Attempt: attempt, Final: held.CRLCheckpoint, Exclusion: digest("producer excluded"), Evidence: digest("final inventory"),
-		}
-		for _, mutate := range []func(*CRLRecovery){
-			func(p *CRLRecovery) { p.Final = old.CRLCheckpoint },
-			func(p *CRLRecovery) { p.Final.Reserved = "1" },
-			func(p *CRLRecovery) { p.Final.Decisions = digest("other") },
-			func(p *CRLRecovery) { p.Final.Published.Fingerprint = digest("foreign list") },
-			func(p *CRLRecovery) { p.Exclusion = Digest{} },
-			func(p *CRLRecovery) { p.Evidence = Digest{} },
-			func(p *CRLRecovery) { p.Attempt = uuid.New() },
-			func(p *CRLRecovery) {
-				p.Final.Reserved = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 159), big.NewInt(1)).String()
-			},
-		} {
-			bad := proof
-			mutate(&bad)
-			if err := s.ReconcileCRL(bad); err == nil {
-				t.Fatal("accepted an obsolete, missing, exhausted or contradictory proof")
-			}
-		}
-		proof.Final.Reserved = "18446744073709551616"
-		must(t, s.ReconcileCRL(proof))
-		must(t, s.Close())
-		s = f.open(t)
-		if err := s.ReconcileCRL(proof); err != ErrConflict {
-			t.Fatal("advanced twice")
-		}
-		if err := s.StoreCRL(r, late, clock()); err != ErrConflict {
-			t.Fatal("accepted old producer")
-		}
-		if _, err := s.Reserve(issuance); err != ErrConflict {
-			t.Fatal("reopened before readback")
+		h = crlRead(t, s, ref)
+		if h.Sequence != 1 || h.Published.Covered != 0 {
+			t.Fatal("unpublished revocation was incorrectly credited")
 		}
 		result := crlPublish(t, s, e, ref)
-		h := crlRead(t, s, ref)
-		if h.Published.Number != "18446744073709551617" || h.Published.Covered != 1 || h.Phase != CRLOpen ||
-			h.Published.Fingerprint != sha256.Sum256(result) {
-			t.Fatal("did not publish above all frozen evidence")
+		h = crlRead(t, s, ref)
+		if h.Published.Number != "3" || h.Published.Covered != 1 || h.Published.Fingerprint != sha256.Sum256(result) {
+			t.Fatal("independent publication reused a number or lost decisions")
 		}
-		if _, err := s.Reserve(issuance); err != nil {
-			t.Fatal("still suspended after confirmation", err)
-		}
+		_, err = s.Reserve(issuance)
+		must(t, err)
 		if err := s.StoreCRL(r, late, clock()); err != ErrConflict {
-			t.Fatal("regressed after publication")
+			t.Fatal("regressed after publication", err)
 		}
 	})
 }

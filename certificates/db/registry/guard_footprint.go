@@ -292,21 +292,6 @@ func (f Footprint) checkPeer(peer *Store, tx transaction, want stamp) error {
 			}
 		}
 	}
-	if !f.delivery {
-		// One open, potentially late operation on this provider or journal
-		// is enough to hold the corresponding logical resource. Its
-		// original owner keeps the marker across an unclean shutdown.
-		except := uuid.Nil
-		if peer == f.store {
-			except = f.plan.ID
-		}
-		if err := peer.checkEffectProvider(tx, f.plan.Binding.Provider, except); err != nil {
-			return err
-		}
-		if err := peer.checkCRLProvider(tx, f.plan.Binding.Provider); err != nil {
-			return err
-		}
-	}
 	if peer != f.store {
 		return nil
 	}

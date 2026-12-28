@@ -138,6 +138,13 @@ func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error)
 			return nil, err
 		}
 	}
+	// Startup owns these handles before any producer is dispatched. Preserve
+	// durable results and numbers while releasing abandoned pending slots.
+	for _, s := range g.stores {
+		if err := s.cleanIncompleteCRLs(); err != nil {
+			return nil, err
+		}
+	}
 	for _, s := range g.stores {
 		if !s.effects.CompareAndSwap(nil, g) {
 			for _, other := range g.stores {

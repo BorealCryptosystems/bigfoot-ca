@@ -61,28 +61,19 @@ func TestCRLHistoricalSerial(t *testing.T) {
 		if err := importer.ImportEvidence(InventoryArchive, inventory, payload); err == nil {
 			t.Fatal("duplicate evidence accepted")
 		}
+		must(t, importer.ImportList(first, "14", nil))
+		must(t, importer.ImportList(second, "14", nil))
 		must(t, importer.SealConversion(inventory))
 		must(t, importer.Close())
 		s := f.open(t)
 		if _, err = s.Resolve("13", uuid.Nil); err != ErrAmbiguous {
 			t.Fatal("ambiguous serial")
 		}
-		for ref, owner := range map[Digest]issuer{first: a, second: b} {
+		for _, ref := range []Digest{first, second} {
 			h := crlRead(t, s, ref)
-			if h.Phase != CRLSuspended || h.Recovery != c.Site.Attempt {
-				t.Fatal("import opened with an unproven counter")
+			if h.Phase != CRLRepublishing || h.Reserved != "14" {
+				t.Fatal("import did not retain its verified number bound")
 			}
-			proposal, _ := crlPrepare(t, s, owner, ref)
-			if err := s.ReserveCRL(proposal); err != ErrConflict {
-				t.Fatal("allocated before proving the bound", err)
-			}
-			final := h.CRLCheckpoint
-			final.Reserved = "14"
-			must(t, s.ReconcileCRL(CRLRecovery{
-				Authority: c.Site.Authority, Epoch: c.Epoch, Revision: c.Revision,
-				Term: h.Term, Attempt: h.Recovery, Final: final, Evidence: inventory,
-				Exclusion: digest("old owner stopped"),
-			}))
 		}
 		got, err := s.ImportedEvidence(InventoryArchive, inventory)
 		must(t, err)
@@ -129,7 +120,12 @@ func TestCRLPartialRollback(t *testing.T) {
 		if _, err := s.PublishedCRL(ref, clock()); err != ErrStore {
 			t.Fatal("served an obsolete pointer", err)
 		}
-		if err := s.SuspendCRL(ref, before.Term, uuid.New()); err != ErrStore {
+		proposal := CRLReservation{
+			Scope: ref, Owner: after.Policy.Owner, Term: after.Term,
+			Epoch: s.Epoch(), Revision: s.config.Revision,
+			Producer: uuid.New(), Number: "3", TBSHash: digest("proposed list"),
+		}
+		if err := s.ReserveCRL(proposal); err != ErrStore {
 			t.Fatal("mutated a stale head", err)
 		}
 		altered := after

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
-	"github.com/google/uuid"
 )
 
 func currentList(der []byte, at time.Time) bool {
@@ -20,7 +19,7 @@ func currentList(der []byte, at time.Time) bool {
 }
 
 // ReadbackCRL is restricted to the authorized publication adapter. It
-// supports checking the exact staged bytes in a recovery hold, independently
+// supports checking the exact staged bytes before first publication, independently
 // of public distribution. Only a matching, registered URL is admissible.
 func (g *Guard) ReadbackCRL(s *Store, a PublicationAuthorization, rawURL string) ([]byte, error) {
 	p, err := g.preparePublication(s, a)
@@ -97,7 +96,7 @@ func (g *Guard) ConfirmCRL(ctx context.Context, s *Store, a PublicationAuthoriza
 
 // DistributionCRL resolves one public URL without a fallback. In ordinary
 // operation a verified staged list is visible for readback before coverage
-// can be confirmed. During recovery only authenticated readback is allowed.
+// can be confirmed. After import only authenticated readback is allowed.
 func (g *Guard) DistributionCRL(s *Store, rawURL string) ([]byte, error) {
 	if !g.registered(s) {
 		return nil, ErrInvalid
@@ -257,37 +256,4 @@ func (s *Store) checkConfirmedPublication(tx transaction, h CRLStatus, at time.T
 		return ErrConflict
 	}
 	return s.crlKey(tx, pub.Owner)
-}
-
-// SuspendPublication is a local recovery operation. The trusted operator
-// adapter authenticates the actor and checks its recovery permission first.
-func (g *Guard) SuspendPublication(ctx context.Context, s *Store, ref Digest, expectedTerm uint64, attempt uuid.UUID, actor Digest) error {
-	return g.recoverPublication(ctx, s, ref, actor, func() error { return s.suspendCRL(ref, expectedTerm, attempt, actor) })
-}
-
-// ReconcilePublication accepts an authenticated inventory and positive proof
-// of exclusion. It permits only a higher number, never an immediate reopen.
-func (g *Guard) ReconcilePublication(ctx context.Context, s *Store, p CRLRecovery, actor Digest) error {
-	return g.recoverPublication(ctx, s, p.Final.Scope, actor, func() error { return s.reconcileCRL(p, actor) })
-}
-
-func (g *Guard) recoverPublication(ctx context.Context, s *Store, ref, actor Digest, apply func() error) error {
-	if ctx == nil || !g.registered(s) || !present(actor) || !present(ref) {
-		return ErrInvalid
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	claims := make(resources)
-	claims.add(1, false, "policy", s.config.Site.Domain[:])
-	claims.add(4, true, "publication", s.config.Site.Domain[:], ref[:])
-	return g.priorityContext(ctx, claims, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := s.run(false, func(tx transaction) error { return g.checkDomains(s, tx) }); err != nil {
-			return err
-		}
-		return apply()
-	})
 }

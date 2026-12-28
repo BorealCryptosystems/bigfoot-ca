@@ -5,6 +5,7 @@ package registry
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -64,12 +65,19 @@ func TestCRLGuardFreshness(t *testing.T) {
 		if err != ErrUncertain {
 			t.Fatal("uncertain provider", err)
 		}
-		check := func() {
+		check := func(serial uint64) {
 			t.Helper()
-			other, _ := plan(t, e, 45, "blocked")
+			// After return, cleanup leaves the former number consumed. The
+			// still-fresh published list permits a different issuance.
+			other, _ := plan(t, e, serial, "independent-"+strconv.FormatUint(serial, 10))
 			other.Publication = ref
-			if _, err = s.Reserve(other); err != ErrConflict {
-				t.Fatal("orphan publication", err)
+			_, err := s.Reserve(other)
+			must(t, err)
+			if _, err := g.SignCRL(t.Context(), s, a, func() ([]byte, error) {
+				t.Fatal("replayed the uncertain publication")
+				return nil, nil
+			}); err != ErrConflict {
+				t.Fatal("uncertain publication number reused", err)
 			}
 			out, err := g.Deliver(t.Context(), s, issued.ID, req.Principal)
 			must(t, err)
@@ -77,11 +85,11 @@ func TestCRLGuardFreshness(t *testing.T) {
 				t.Fatal("receipt mismatch")
 			}
 		}
-		check()
+		check(45)
 		must(t, s.Close())
 		s = site.open(t)
 		g = guardOpen(t, s)
-		check()
+		check(46)
 		_, err = g.Revoke(t.Context(), s, crlRevokeGrant(t, s, revoke))
 		must(t, err)
 	})

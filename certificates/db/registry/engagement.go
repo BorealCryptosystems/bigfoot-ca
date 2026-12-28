@@ -222,11 +222,6 @@ func (g *Guard) engage(ctx context.Context, f Footprint) (*ticket, error) {
 // resources. Other uses of an issuer or provider remain independent.
 func (f Footprint) reserveConflicts(tx transaction) error {
 	r := f.reserved.Request
-	if f.plan.Binding.Class != SoftwareEffect {
-		if err := write(tx, f.store.config.index("effect-provider", f.plan.Binding.Provider[:]), f.plan.ID); err != nil {
-			return err
-		}
-	}
 	if r.Previous != uuid.Nil && r.Protocol == ACME {
 		return insert(tx, f.store.config.index("effect-replaces", r.Previous[:]), f.plan.ID)
 	}

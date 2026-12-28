@@ -391,15 +391,6 @@ func TestContinuityProducerLost(t *testing.T) {
 			if _, err := g.SignCRL(t.Context(), s, a, callback); err == nil || calls != 1 {
 				t.Fatal("replayed lost signature")
 			}
-			actor, proof := digest("recovery operator"), digest("provider stopped")
-			if err := g.AbandonContinuity(t.Context(), s, x.c.target.path, a.Candidate, actor, Digest{}); err == nil {
-				t.Fatal("missing exclusion accepted")
-			}
-			must(t, g.AbandonContinuity(t.Context(), s, x.c.target.path, a.Candidate, actor, proof))
-			must(t, g.AbandonContinuity(t.Context(), s, x.c.target.path, a.Candidate, actor, proof))
-			if _, err := g.SignCRL(t.Context(), s, a, callback); err == nil || calls != 1 {
-				t.Fatal("revived abandoned preview")
-			}
 			restored, err := g.DistributionCRL(s, crlFirstURL)
 			must(t, err)
 			if !bytes.Equal(restored, x.c.oldList) {

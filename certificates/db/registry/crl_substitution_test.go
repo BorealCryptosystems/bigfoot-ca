@@ -179,7 +179,7 @@ func TestCRLRelatedRecordsAndHead(t *testing.T) {
 					if _, err := s.CRLStatus(ref); err != ErrStore {
 						t.Fatal("expected inconsistent head", err)
 					}
-					if err := s.SuspendCRL(ref, h.Term, uuid.New()); err != ErrStore {
+					if err := s.ReserveCRL(r); err != ErrStore {
 						t.Fatal("mutated inconsistent scope", err)
 					}
 				}

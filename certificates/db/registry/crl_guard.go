@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"slices"
 	"time"
 
@@ -39,59 +40,6 @@ type publicationPlan struct {
 	checked    checkedPath
 	versions   []Revision
 	scope      CRLScope
-}
-
-// A provider fence is durable across a crash in the signing call. A
-// verified staged result or exclusion of the former producer releases it.
-type publicationFence struct {
-	Candidate Digest `json:",omitzero"`
-	Owner     Path   `json:",omitzero"`
-	Scope     Digest
-	Term      uint64
-	Number    string
-}
-
-func (s *Store) checkCRLProvider(tx transaction, provider Digest) error {
-	f, err := read[publicationFence](tx, s.config.index("crl-provider", provider[:]))
-	if err == ErrMissing {
-		return nil
-	}
-	if err != nil || !validCounter(f.Term) || !validSerial(f.Number) {
-		return ErrStore
-	}
-	if present(f.Candidate) {
-		return s.checkContinuityFence(tx, f)
-	}
-	h, err := s.crlHead(tx, f.Scope)
-	if err != nil || h.Term < f.Term || crlLess(h.Reserved, f.Number) {
-		return ErrStore
-	}
-	if h.Phase == CRLSuspended || h.Term == f.Term && h.Pending != nil && h.Pending.Number == f.Number && !present(h.Staged) {
-		return ErrBusy
-	}
-	return nil
-}
-
-func (s *Store) checkEffectProvider(tx transaction, provider Digest, except uuid.UUID) error {
-	pending, err := read[uuid.UUID](tx, s.config.index("effect-provider", provider[:]))
-	if err == ErrMissing {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	reserved, err := s.reservation(tx, pending)
-	if err != nil {
-		return ErrStore
-	}
-	current, err := s.effect(tx, reserved)
-	if err != nil || current.Plan.Binding.Provider != provider {
-		return ErrStore
-	}
-	if current.State == EffectUncertain && pending != except {
-		return ErrBusy
-	}
-	return nil
 }
 
 func (g *Guard) preparePublication(s *Store, a PublicationAuthorization) (publicationPlan, error) {
@@ -217,14 +165,6 @@ func (p *publicationPlan) checkPeer(s *Store, tx transaction, want Revision, res
 			}
 		}
 	}
-	if reserve {
-		if err := s.checkEffectProvider(tx, p.auth.Provider, uuid.Nil); err != nil {
-			return err
-		}
-		if err := s.checkCRLProvider(tx, p.auth.Provider); err != nil {
-			return err
-		}
-	}
 	if s != p.store {
 		return nil
 	}
@@ -344,8 +284,8 @@ func (g *Guard) producing(s *Store, r CRLReservation) bool {
 
 // SignCRL commits exactly once before invoking the actual provider. It
 // holds no registry transaction during signing. A failure after commitment
-// leaves a consumed number and requires observation or fenced recovery.
-func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorization, sign func() ([]byte, error)) (Digest, error) {
+// leaves a consumed number. Only a new operation may use its successor.
+func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorization, sign func() ([]byte, error)) (fingerprint Digest, out error) {
 	if ctx == nil || sign == nil {
 		return Digest{}, ErrInvalid
 	}
@@ -358,10 +298,7 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 	}
 	r := a.Reservation
 	t, err := p.admit(ctx, true, true, func(tx transaction) error {
-		fence := publicationFence{Scope: r.Scope, Term: r.Term, Number: r.Number}
 		if p.continuity {
-			fence.Candidate = p.auth.Candidate
-			fence.Owner = r.Owner
 			if err := s.reserveContinuityCRL(tx, r, p.auth.Candidate); err != nil {
 				return err
 			}
@@ -376,13 +313,20 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 		if err := insert(tx, s.config.index("crl-authorization", r.Scope[:], []byte(r.Number)), p.hash); err != nil {
 			return err
 		}
-		return write(tx, s.config.index("crl-provider", a.Provider[:]), fence)
+		return nil
 	})
 	if err != nil {
 		return Digest{}, err
 	}
+	defer g.release(t)
+	defer func() {
+		if !p.continuity {
+			if err := s.runPublication(func(tx transaction) error { return s.clearIncompleteCRL(tx, r) }); err != nil {
+				out = errors.Join(out, ErrUncertain, err)
+			}
+		}
+	}()
 	der, err := func() ([]byte, error) {
-		defer g.release(t)
 		if ctx.Err() != nil {
 			return nil, ErrUncertain
 		}
@@ -391,6 +335,9 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 		defer g.producers.Delete(live)
 		return sign()
 	}()
+	// Release the provider claim before joining the publication queue. Keep
+	// the empty lifetime ticket so Close still refuses an unfinished call.
+	g.retainRank(t, 0)
 	if err != nil || len(der) == 0 || len(der) > composite.MaxCompositeCRLDERBytes {
 		return Digest{}, ErrUncertain
 	}

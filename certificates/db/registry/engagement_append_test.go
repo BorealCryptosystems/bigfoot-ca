@@ -97,7 +97,7 @@ func TestEngagementAppend(t *testing.T) {
 	})
 }
 
-func TestEngagementProviderFence(t *testing.T) {
+func TestEngagementProviderIndependence(t *testing.T) {
 	engines(t, func(t *testing.T, engine Engine) {
 		site := initFixture(t, engine)
 		s := site.open(t)
@@ -116,14 +116,20 @@ func TestEngagementProviderFence(t *testing.T) {
 		must(t, s.Close())
 		s = site.open(t)
 		g = guardOpen(t, s)
-		other, _ := plan(t, e, 28, "independent-intent")
+		other, body := plan(t, e, 28, "independent-intent")
 		next, err := s.Reserve(other)
 		must(t, err)
-		auth := guardAuthorization(t, g, s, next)
-		if _, err = g.Describe(s, next, Revision{Number: 1}, b, auth); err != ErrBusy {
-			t.Fatal("lost logical fence", err)
+		footprint := describeGuard(t, g, s, next, b)
+		_, err = g.Commit(t.Context(), footprint, func() ([]byte, error) { return guardSign(e, body) })
+		must(t, err)
+		observeState(t, g, s, next, EffectIssued)
+		observeState(t, g, s, id, EffectUncertain)
+		f = describeGuard(t, g, s, id, b)
+		if _, err := g.Commit(t.Context(), f, func() ([]byte, error) {
+			t.Fatal("replayed uncertain signature")
+			return nil, nil
+		}); err != ErrConflict {
+			t.Fatal("uncertain operation reusable", err)
 		}
-		b.Provider = digest("other signer")
-		_ = describeGuard(t, g, s, next, b)
 	})
 }

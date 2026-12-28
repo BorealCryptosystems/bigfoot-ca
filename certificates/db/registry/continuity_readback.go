@@ -18,7 +18,7 @@ func (p *publicationPlan) stageContinuity(ctx context.Context, der []byte) (Dige
 	fp := sha256.Sum256(der)
 	_, err := p.admit(ctx, false, true, func(tx transaction) error {
 		d, err := s.continuityDraft(tx, r.Owner.Generation, p.auth.Candidate)
-		if err != nil || d.Reservation != r || present(d.Staged) || present(d.Abandoned) || !currentList(der, s.now().UTC()) {
+		if err != nil || d.Reservation != r || present(d.Staged) || !currentList(der, s.now().UTC()) {
 			return ErrConflict
 		}
 		if err = s.saveList(tx, der); err != nil {
@@ -41,7 +41,7 @@ func (p *publicationPlan) readContinuity(ctx context.Context, rawURL string) ([]
 	var der []byte
 	_, err := p.admit(ctx, false, false, func(tx transaction) error {
 		d, err := s.continuityDraft(tx, r.Owner.Generation, p.auth.Candidate)
-		if err != nil || d.Reservation != r || !present(d.Staged) || present(d.Abandoned) {
+		if err != nil || d.Reservation != r || !present(d.Staged) {
 			return ErrConflict
 		}
 		der, err = s.loadList(tx, d.Staged)
@@ -72,7 +72,7 @@ func (p *publicationPlan) confirmContinuity(ctx context.Context, observed map[st
 	fp := sha256.Sum256(der)
 	_, err = p.admit(ctx, false, true, func(tx transaction) error {
 		d, err := s.continuityDraft(tx, r.Owner.Generation, p.auth.Candidate)
-		if err != nil || d.Reservation != r || d.Staged != fp || present(d.Abandoned) ||
+		if err != nil || d.Reservation != r || d.Staged != fp ||
 			d.Proof != (CRLProof{}) || !currentList(der, s.now().UTC()) {
 			return ErrConflict
 		}

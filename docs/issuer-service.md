@@ -694,9 +694,14 @@ It does not stage a pending revision, enable administration or activate traffic.
 Current complete CRLs are unchanged. A due list is signed and published under
 its existing policy. If exact signed DER is already durable but its readback was
 interrupted, only that DER is verified and confirmed; no second signature or
-number is produced. A reservation with an unknown signing result and no retained
-DER is refused. Normal server startup still refuses incomplete publication and
-never invokes this maintenance implicitly.
+number is produced. A signing result that was not retained remains unknown and
+its number stays consumed. When the service guard starts under exclusive local
+ownership, it clears incomplete publication reservations without signing or
+replaying them. This command can then publish a new list at a higher number.
+Ordinary store inspection does not perform this cleanup. Normal server startup
+still refuses incomplete publication and never signs a replacement implicitly.
+Independent operations are not blocked solely by a lost provider response;
+their own authorization, key status and publication requirements still apply.
 
 The positive timeout defaults to 300 seconds. It bounds context-aware steps;
 synchronous provider calls may finish later. JSON output contains the confirmed

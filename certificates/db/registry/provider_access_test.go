@@ -67,8 +67,8 @@ func TestProviderAccess(t *testing.T) {
 		g.release(held)
 		must(t, peer.WithProvider(ctx, a.Provider, possession))
 
-		// Lose the result of a real CRL signature before staging. A
-		// second participant cannot use the fenced handle after restart.
+		// Lose the result of a real CRL signature before staging. The exact
+		// operation remains consumed; independent provider use stays possible.
 		signing, interrupt := context.WithCancel(ctx)
 		defer interrupt()
 		_, err = g.SignCRL(signing, s, a, func() ([]byte, error) {
@@ -79,9 +79,7 @@ func TestProviderAccess(t *testing.T) {
 		if !errors.Is(err, ErrUncertain) {
 			t.Fatal("missing uncertain signature", err)
 		}
-		if err := peer.WithProvider(ctx, a.Provider, possession); err != ErrBusy {
-			t.Fatal("ignored provider fence", err)
-		}
+		must(t, peer.WithProvider(ctx, a.Provider, possession))
 		must(t, s.Close())
 		must(t, peer.Close())
 		s, peer = left.open(t), right.open(t)
@@ -89,8 +87,20 @@ func TestProviderAccess(t *testing.T) {
 			t.Fatal("bypassed guard on cold open", err)
 		}
 		guardOpen(t, peer, s)
-		if err := peer.WithProvider(ctx, a.Provider, possession); err != ErrBusy || calls.Load() != 2 {
-			t.Fatal("ignored persistent provider fence", err, calls.Load())
+		must(t, peer.WithProvider(ctx, a.Provider, possession))
+		if calls.Load() != 4 {
+			t.Fatal("independent provider calls missing", calls.Load())
 		}
+		pending := crlRead(t, s, ref)
+		if pending.Pending != nil || pending.Reserved != a.Reservation.Number {
+			t.Fatal("incomplete CRL was not cleaned or number was released")
+		}
+		must(t, s.run(false, func(tx transaction) error {
+			r, err := read[CRLReservation](tx, s.config.index("crl-reservation", ref[:], []byte(pending.Reserved)))
+			if err != nil || r != a.Reservation {
+				return ErrStore
+			}
+			return nil
+		}))
 	})
 }

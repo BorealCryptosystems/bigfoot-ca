@@ -286,7 +286,7 @@ func verifyInstalled(ctx context.Context, dir string, f FrozenInventory, l Recov
 	}
 	actual.Ancillary, err = copyAncillary(ctx, dir, "", f.Config.Site.Engine, l)
 	if err != nil || actual.Digest() != f.Digest() {
-		return ErrStore
+		return errors.Join(ErrStore, err)
 	}
 	return nil
 }

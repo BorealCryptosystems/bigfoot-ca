@@ -5,8 +5,6 @@ package registry
 
 import (
 	"context"
-
-	"github.com/google/uuid"
 )
 
 // WithProvider serializes local opening and possession checks against live
@@ -37,10 +35,7 @@ func (s *Store) WithProvider(ctx context.Context, provider Digest, open func() e
 			if err := g.checkDomains(peer, tx); err != nil {
 				return err
 			}
-			if err := peer.checkEffectProvider(tx, provider, uuid.Nil); err != nil {
-				return err
-			}
-			return peer.checkCRLProvider(tx, provider)
+			return nil
 		}); err != nil {
 			return err
 		}
