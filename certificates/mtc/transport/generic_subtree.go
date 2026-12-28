@@ -4,7 +4,6 @@
 package transport
 
 import (
-	"bytes"
 	"context"
 	"time"
 
@@ -45,9 +44,11 @@ func (client DistributionClient) FetchTrustedSubtreeWithPolicy(ctx context.Conte
 	if verified.distribution != "c2sp-private" {
 		return VerifiedSubtree{}, errInput
 	}
-	trust, err := genericSubtreeTrust(verified.trust, mirrorID)
+	policy := verified.trust
+	policy.Certificate.Now = time.Now().UTC()
+	trust, err := policy.CheckpointTrust(mirrorID)
 	if err != nil {
-		return VerifiedSubtree{}, err
+		return VerifiedSubtree{}, errInput
 	}
 	identity, err := certificate.GenericTrustStateIdentity(verified.trust)
 	if err != nil {
@@ -80,28 +81,4 @@ func (client DistributionClient) FetchTrustedSubtreeWithPolicy(ctx context.Conte
 		return VerifiedSubtree{}, ErrRemote
 	}
 	return result, nil
-}
-
-func genericSubtreeTrust(policy certificate.GenericTrust, mirrorID []byte) (certificate.Trust, error) {
-	policy.Certificate.Now = time.Now().UTC()
-	if policy.Validate() != nil || policy.MinimumValid > 2 ||
-		bytes.Equal(mirrorID, policy.Certificate.CAID) {
-		return certificate.Trust{}, errInput
-	}
-	trust := policy.Certificate
-	for _, signer := range policy.Cosigners {
-		selected := bytes.Equal(signer.ID, mirrorID)
-		isCA := bytes.Equal(signer.ID, trust.CAID)
-		if signer.Required && !selected && !isCA {
-			return certificate.Trust{}, errInput
-		}
-		if selected {
-			trust.MirrorID = bytes.Clone(signer.ID)
-			trust.MirrorPublic = signer.Public
-		}
-	}
-	if trust.Validate() != nil {
-		return certificate.Trust{}, errInput
-	}
-	return trust, nil
 }

@@ -28,6 +28,8 @@ type mtcLifecycleOptions struct {
 	stateDomainID    [32]byte
 	anchorDomainID   [32]byte
 	policyDigest     [32]byte
+	policy           []byte
+	authorityID      string
 	client           transport.DistributionClient
 	maxProofBytes    int64
 	maxHeaderBytes   int64
@@ -38,6 +40,7 @@ type mtcLifecycleOptions struct {
 
 type mtcLifecycleValidator struct {
 	trust        certificate.Trust
+	policy       *certificate.GenericTrust
 	distribution transport.DistributionClient
 	options      mtcLifecycleOptions
 }
@@ -88,6 +91,13 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 	}
 	var expected [32]byte
 	copy(expected[:], selected.PolicyDigest)
+	var policy []byte
+	if selected.PolicyFile != "" {
+		policy, err = readMTCFile(selected.PolicyFile, selected.MaxPolicyBytes)
+		if err != nil || sha256.Sum256(policy) != expected {
+			return nil, errors.New("MTC lifecycle policy file is unavailable or differs from its pinned digest")
+		}
+	}
 	var stateStore, anchorStore *authoritydb.Config
 	if selected.StateStore != nil {
 		stateCopy := *selected.StateStore
@@ -99,6 +109,7 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 		statePath: selected.StatePath, anchorPath: selected.AnchorPath,
 		stateStore: stateStore, anchorStore: anchorStore,
 		policyDigest: expected,
+		policy:       policy,
 		client: transport.DistributionClient{
 			RPC: rpc, LogNumber: source.LogNumber,
 			MaxCheckpointBytes: selected.MaxCheckpointBytes,
@@ -245,6 +256,9 @@ func openMTCLifecycleState(options mtcLifecycleOptions,
 func openMTCLifecycleValidator(trust certificate.Trust,
 	options mtcLifecycleOptions, excludedTargets ...[]byte,
 ) (*mtcLifecycleValidator, *truststate.Store, error) {
+	if len(options.policy) != 0 {
+		return openMTCGenericLifecycleValidator(trust, options, excludedTargets...)
+	}
 	trust.Now = time.Now().UTC()
 	identity, err := certificate.TrustStateIdentity(trust)
 	if err != nil {
@@ -287,6 +301,9 @@ func (v *mtcLifecycleValidator) VerifyPrevious(ctx context.Context,
 ) (*x509.Certificate, error) {
 	if v == nil || ctx == nil || ctx.Err() != nil || len(der) == 0 {
 		return nil, errMTCUnavailable
+	}
+	if v.policy != nil {
+		return v.verifyGenericPrevious(ctx, der)
 	}
 	trust := v.trust
 	trust.Now = time.Now().UTC()

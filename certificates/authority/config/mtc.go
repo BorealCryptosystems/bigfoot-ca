@@ -126,6 +126,10 @@ type MTCPublicDistributionConfig struct {
 // MTC renew/rekey extension. The two trust-state paths need separate backup
 // domains. The digest pins the operator-approved initial trust policy.
 type MTCLifecycleConfig struct {
+	// PolicyFile selects an independently approved GenericTrustPolicyV1 in
+	// c2sp-private mode. PolicyDigest pins its exact bytes. An omitted file
+	// retains the strict two-cosigner policy derived from this CA configuration.
+	PolicyFile          string                `json:"policyFile,omitempty"`
 	ClientCert          string                `json:"clientCert"`
 	ClientKey           string                `json:"clientKey"`
 	StatePath           string                `json:"statePath"`

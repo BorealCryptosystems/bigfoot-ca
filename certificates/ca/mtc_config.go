@@ -170,6 +170,9 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 		if err != nil {
 			return mtcOptions{}, fmt.Errorf("MTC lifecycle validator: %w", err)
 		}
+		if ca.config.AuthorityConfig != nil {
+			lifecycle.authorityID = ca.config.AuthorityConfig.AuthorityID
+		}
 	}
 	var ldpOptions *mtcruntime.LDPIssuanceOptions
 	if source.LDP != nil {
