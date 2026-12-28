@@ -85,7 +85,10 @@ The guard pins the complete domain set. Its public key reservations prevent
 MTC signing material, including a component of a composite key, from being
 registered as an X.509 CA, subject, listener or enrollment key. Reservations
 remain after restart; a failed installation can retain conservative public
-reservations and grants no permission. Omitting a previously registered
+reservations and grants no permission. Each observed cosigner ID remains
+bound to its role, public key and signature parameters; reopening the guard
+cannot assign that ID to another key or role. These public bindings do not
+authorize changing the configured mirror. Omitting a previously registered
 participant is refused. This SDK registration does not attach an append
 adapter or start services, and must not be treated as authorization to append.
 The caller must stop services before closing their owned stores.

@@ -195,11 +195,15 @@ func (g *Guard) bindMTC(s *Store, tx transaction, initialize, writeRecords bool)
 		}
 		for _, role := range []struct {
 			name string
+			id   []byte
 			key  identity.PublicKey
 		}{
-			{name: "mtc-ca", key: p.identity.CA},
-			{name: "mtc-mirror", key: p.identity.Mirror},
+			{name: "mtc-ca", id: p.identity.CAID, key: p.identity.CA},
+			{name: "mtc-mirror", id: p.identity.MirrorID, key: p.identity.Mirror},
 		} {
+			if err := s.bindMTCCosigner(tx, role.id, role.key, role.name, writeRecords); err != nil {
+				return err
+			}
 			for _, part := range guardParts(role.key) {
 				if err := s.bindMTCMaterial(tx, part, role.name, writeRecords); err != nil {
 					return err
