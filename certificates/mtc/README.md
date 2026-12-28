@@ -450,6 +450,9 @@ record and CRL publication separately. See the [revocation examples](../../cli/d
 for the private and public readers, trust inputs and separate TLS identities.
 
 The local MTC CA configuration is described in [LABORATORY_CA.md](LABORATORY_CA.md).
+The [mirror replacement guide](MIRROR_CHANGE.md) covers a stopped-writer
+change of mirror identity, explicit trust updates and observation of a lost
+preparation result while retaining the CA ID and journal.
 
 The [MTC HTTPS demonstration server](../cmd/mtc-https-demo/README.md)
 preloads standalone and landmark-relative forms of one issuance and serves a

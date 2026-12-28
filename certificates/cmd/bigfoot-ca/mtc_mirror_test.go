@@ -17,6 +17,7 @@ func TestMTCMirrorCommandArguments(t *testing.T) {
 	}{
 		{name: "prepare", run: func(args []string, out *bytes.Buffer) error { return prepareMTCMirror(t.Context(), args, out) }},
 		{name: "change", run: func(args []string, out *bytes.Buffer) error { return changeMTCMirror(t.Context(), args, out) }},
+		{name: "read", run: func(args []string, out *bytes.Buffer) error { return readMTCMirrorCheckpoint(t.Context(), args, out) }},
 	} {
 		t.Run(action.name, func(t *testing.T) {
 			for _, args := range [][]string{nil, {"unopened.json"}, {"unopened.json", "next.json"}, {"relative.json", "next.json", "input"}} {

@@ -3,6 +3,12 @@
 
 # Private MTC guard and mirror services
 
+For an existing mirror whose signing key changes, follow the
+[local mirror replacement procedure](MIRROR_CHANGE.md). A new key requires
+a new cosigner ID; changing configuration alone does not update its durable
+binding. The procedure preserves the existing journal and provides a
+read-only command for retrieving a lost preparation result.
+
 Run one guard and one mirror as separate `bigfoot-ca` processes, each with its
 own configuration and bbolt files:
 

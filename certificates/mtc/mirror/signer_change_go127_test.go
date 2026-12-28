@@ -7,6 +7,8 @@ package mirror
 
 import (
 	"context"
+	"crypto/sha256"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -102,8 +104,20 @@ func TestReplicaSignerChangePreservesJournal(t *testing.T) {
 			state, signature, err := change(t.Context(), old, next)
 			require.NoError(t, err)
 			require.Equal(t, head, state)
+			beforeRead, err := os.ReadFile(statePath)
+			require.NoError(t, err)
+			savedNote, err := ReadPreparedCheckpoint(t.Context(), statePath, origin, ca.PublicName(), next.PublicName(), ca.Public(), next.Public())
+			require.NoError(t, err)
+			_, err = ReadPreparedCheckpoint(t.Context(), statePath, origin, ca.PublicName(), old.PublicName(), ca.Public(), old.Public())
+			require.Error(t, err, "the old signer cannot observe a replacement under a different identity")
+			_, err = ReadPreparedCheckpoint(cancelled, statePath, origin, ca.PublicName(), next.PublicName(), ca.Public(), next.Public())
+			require.ErrorIs(t, err, context.Canceled)
+			afterRead, err := os.ReadFile(statePath)
+			require.NoError(t, err)
+			require.Equal(t, sha256.Sum256(beforeRead), sha256.Sum256(afterRead), "observation cannot write the mirror state")
 			if mode.empty {
 				require.Empty(t, signature.Bytes)
+				require.Empty(t, savedNote)
 			} else {
 				require.NoError(t, cosign.Verify(next.Public(), signature, origin, 0, state.Size, state.Root))
 				_, _, err = cosign.ParseCheckpointNote(originalNote, origin, old.PublicName(), old.Public())
@@ -124,6 +138,7 @@ func TestReplicaSignerChangePreservesJournal(t *testing.T) {
 				require.True(t, r.HasEntry(0))
 				note, err := r.CheckpointNote()
 				require.NoError(t, err)
+				require.Equal(t, savedNote, note, "lost output is read from the durable result, never signed again")
 				_, _, err = cosign.ParseCheckpointNote(note, origin, next.PublicName(), next.Public())
 				require.NoError(t, err)
 				if mode.fenced {

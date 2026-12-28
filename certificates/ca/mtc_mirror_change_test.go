@@ -118,6 +118,8 @@ func TestMTCMirrorChangeLifecycleCLI(t *testing.T) {
 		require.NoError(t, os.WriteFile(passwordFile, []byte("password"), 0600))
 		note := mtcMirrorCommandOutput(t, binary, "mtc", "prepare-mirror", oldFile, serviceFile, passwordFile)
 		require.NotEmpty(t, note)
+		readNote := mtcMirrorCommandOutput(t, binary, "mtc", "read-mirror-checkpoint", serviceFile)
+		require.Equal(t, note, readNote, "a lost preparation result is observable without a password or repeated effect")
 		require.Equal(t, before, snapshotMTCJournal(t, cfg), "preparing a mirror cannot mutate the CA journal")
 
 		policyBytes, err := os.ReadFile(cfg.MTC.Lifecycle.PolicyFile)

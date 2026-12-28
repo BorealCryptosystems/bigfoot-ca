@@ -39,6 +39,10 @@ type MTCMirrorChange struct {
 
 // ChangeMTCMirror admits an explicitly configured replacement mirror while
 // retaining the CA ID, log number, journal UUID and all existing PKI records.
+// Before preparing the mirror, the operator must check its key against all
+// configured X.509 registries and their components. This local metadata change
+// cannot inspect registries it does not own; NewGuardWithMTC refuses conflicting
+// material at installation, even if this change was already committed.
 // The operator must stop all CA and mirror writers and authenticate both
 // configurations. The new mirror's checkpoint must carry valid CA and new
 // mirror signatures over the exact fully published head. An empty journal

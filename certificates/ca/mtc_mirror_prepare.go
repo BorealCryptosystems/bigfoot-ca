@@ -25,6 +25,7 @@ import (
 // The returned public checkpoint can be supplied to ChangeMTCMirror; an empty
 // log returns an empty note. A later CA change or client trust update is not
 // implied. A failure after signing or committing does not authorize replay.
+// ReadPreparedMTCMirrorCheckpoint can observe the stored note after lost output.
 func PrepareMTCMirrorChange(ctx context.Context, previous *config.Config, serviceJSON, password []byte) (note []byte, err error) {
 	if ctx == nil || previous == nil || previous.DB == nil || previous.MTC == nil || len(password) == 0 {
 		return nil, errors.New("MTC mirror preparation requires authenticated configuration and a key password")
@@ -86,4 +87,20 @@ func PrepareMTCMirrorChange(ctx context.Context, previous *config.Config, servic
 		return nil, err
 	}
 	return note, nil
+}
+
+// ReadPreparedMTCMirrorCheckpoint reads a completed preparation's stored public
+// note using authenticated service configuration. Stop all mirror writers first.
+// It needs no password, private key or network access and performs no mutation.
+func ReadPreparedMTCMirrorCheckpoint(ctx context.Context, serviceJSON []byte) ([]byte, error) {
+	service, err := parseMTCLabConfig(serviceJSON)
+	if err != nil {
+		return nil, errors.New("MTC mirror observation configuration cannot be parsed")
+	}
+	valid, err := service.validate()
+	if err != nil || service.Role != "mirror" {
+		return nil, errors.New("MTC mirror observation configuration is invalid")
+	}
+	return mirror.ReadPreparedCheckpoint(ctx, service.MirrorStatePath, valid.origin,
+		valid.caName, valid.mirrorName, valid.caPublic, valid.mirrorPublic)
 }

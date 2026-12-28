@@ -73,3 +73,21 @@ func changeMTCMirror(ctx context.Context, args []string, out io.Writer) error {
 	}
 	return nil
 }
+
+func readMTCMirrorCheckpoint(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) != 1 || ctx == nil || out == nil {
+		return errors.New("usage: bigfoot-ca mtc read-mirror-checkpoint <absolute-mirror.json>; stop all mirror writers first")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Second)
+	defer cancel()
+	service, err := maintenancecli.ReadOwnerOnlyFile(args[0], ca.MaxMTCServiceConfigurationBytes)
+	if err != nil {
+		return err
+	}
+	note, err := ca.ReadPreparedMTCMirrorCheckpoint(ctx, service)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(note)
+	return err
+}

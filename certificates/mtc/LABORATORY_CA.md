@@ -155,10 +155,24 @@ initialization database configuration. Back up and restore the stores as
 separate domains. SQL MTC authority state, including the journal and signing
 view, remains in SQL databases without a local bbolt file.
 
-`policyDigest` is the base64 SHA-256 digest of the canonical version-1 trust
+With `policyFile` omitted, `policyDigest` is the base64 SHA-256 digest of the canonical version-1 trust
 policy encoded from the configured CA ID, log
 number, mirror ID, ML-DSA-44 public keys, direct-key mode and MTC limits.
 Startup refuses a digest mismatch or a missing half of the durable state.
+
+For an explicitly versioned cosigner policy, set `lifecycle.policyFile` to
+the local generic-policy JSON file and pin its exact bytes independently
+with `policyDigest`. The file is bounded by `maxPolicyBytes`. It must select
+`Distribution: "c2sp-private"`, the same `AuthorityID`, CA ID and log, and
+authorize the configured CA and active mirror under its quorum. Construct
+the canonical policy with `transport.EncodeGenericTrustPolicyV1` and retain
+its format and limits. Startup rejects expired or lower-version policies
+and different bytes at the same version. An explicitly configured higher
+version advances the existing trust store; it does not replace its CA/log
+identity or erase checkpoints. Existing strict-policy stores are not
+converted implicitly. See [mirror replacement](MIRROR_CHANGE.md) for the
+stopped-writer procedure and explicit client trust updates.
+
 `maxPolicyBytes`, `maxCheckpointBytes`, `maxLandmarkBytes`,
 `maxActiveLandmarks` and `maxTileRequests` bound authenticated distribution
 validation. `maxCheckpointAge` and `maxFutureSkew` bound signature freshness.
