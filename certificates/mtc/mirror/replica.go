@@ -61,6 +61,17 @@ type Replica struct {
 func Open(logPath, statePath, origin, caName string, caPublic *mldsa.PublicKey,
 	signer *cosign.Signer, maxEntries uint64, maxBatch int,
 ) (*Replica, error) {
+	if signer == nil {
+		return nil, ErrReplica
+	}
+	return openReplica(logPath, statePath, origin, caName, caPublic, signer,
+		maxEntries, maxBatch, signer.PublicName(), signer.Public())
+}
+
+func openReplica(logPath, statePath, origin, caName string, caPublic *mldsa.PublicKey,
+	signer *cosign.Signer, maxEntries uint64, maxBatch int,
+	admittedName string, admittedPublic *mldsa.PublicKey,
+) (*Replica, error) {
 	if logPath == "" || statePath == "" || filepath.Clean(logPath) == filepath.Clean(statePath) ||
 		!mldsa.Supported || caPublic == nil ||
 		caPublic.Parameters().String() != "ML-DSA-44" || signer == nil ||
@@ -98,6 +109,9 @@ func Open(logPath, statePath, origin, caName string, caPublic *mldsa.PublicKey,
 		if old := storedOrigin; old != nil {
 			if !bytes.Equal(old, []byte(origin)) {
 				return ErrReplica
+			}
+			if err := checkActiveSigner(tx, admittedName, admittedPublic); err != nil {
+				return err
 			}
 			current, err := readState(tx, origin)
 			if err != nil {
