@@ -54,6 +54,8 @@ func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationCl
 type revocationFixtureOptions struct {
 	DenySelf          bool
 	AllowRekey        bool
+	X5C               bool
+	SigningContext    func(context.Context) (context.Context, context.CancelFunc)
 	SubjectTemplate   *config.ASN1DN
 	Publish           bool
 	LoseResponse      bool
@@ -100,6 +102,16 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	root := filepath.Join(t.TempDir(), "holder-root.pem")
 	require.NoError(t, os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.parent.Raw}), 0600))
 	cfg.Root = append(cfg.Root, root)
+	const proofProvisioner = "routed-x5c"
+	if option.X5C {
+		cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, &provisioner.X5C{
+			ID:              proofProvisioner,
+			Name:            "proof-witness",
+			Type:            "X5C",
+			Roots:           pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.parent.Raw}),
+			SignaturePolicy: &provisioner.SignaturePolicy{AllowedProfiles: []string{subjectProfile}},
+		})
+	}
 	f := transitionSite(t, e)
 	f.openTransition(t, cfg, nil)
 	e.register(t, f.store)
@@ -128,6 +140,20 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	if option.AllowRekey {
 		rules.Certificates[0].Global.Rekey = decision.Allow
 	}
+	if option.X5C {
+		spec.Bindings = append(spec.Bindings, registry.IssuerBinding{
+			Protocol:    registry.Native,
+			Provisioner: proofProvisioner,
+			Fixed:       e.spec.Path.Generation,
+		})
+		proofScope := scope
+		proofScope.Provisioner = proofProvisioner
+		rules.Certificates = append(rules.Certificates, decision.Policy{
+			Scope:              proofScope,
+			Global:             decision.Rights{Issue: decision.Allow},
+			CertificateSigning: decision.Permitted,
+		})
+	}
 	rules.Revocation = []authority.RevocationGrant{{Self: !option.DenySelf, Token: true,
 		Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny}},
 	}}
@@ -150,6 +176,11 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	}
 	handler := instance.srv.Handler
 	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if option.SigningContext != nil && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sign") {
+			ctx, cancel := option.SigningContext(r.Context())
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		if r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/sign") || strings.HasSuffix(r.URL.Path, "/renew") || strings.HasSuffix(r.URL.Path, "/rekey")) {
 			issuancePosts.Add(1)
 		}

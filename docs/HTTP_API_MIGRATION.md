@@ -27,6 +27,18 @@ retains that reference. The CLI commands `ca certificate`, `ca sign`,
 processing, including scheduled renewals and classical, ML-DSA, composite
 and SLH subject paths. The certificate files keep their existing PEM format.
 
+This also applies to signing authenticated by a versioned X5C SLH proof,
+whether its authentication chain is presented or referenced by fingerprint.
+The provisioner's configured fixed issuer binding remains required; the proof
+does not grant a new issuer-selection permission. If the managed operation
+fails after reservation, HTTP 503 includes its `issuanceId`; the SDK exposes
+an `IssuanceError` and the CLI retains the reference in its diagnostic. A
+reservation alone does not prove issuance: consult the durable result without
+resubmitting. Authentication failures before reservation have no issuance
+reference. Embedders calling the authority directly can use
+`SignWithSLHProofV1Result` to retain the same reference on success or error;
+the original `SignWithSLHProofV1` signature remains available.
+
 If verification, installation or a local lifecycle action fails after a
 response has been received, the command still fails. The received reference
 is preserved in its diagnostic or in the preceding result line. Inspect the
