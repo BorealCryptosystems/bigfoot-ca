@@ -932,6 +932,7 @@ func runConfiguredMTCServiceCase(t *testing.T,
 	if err := <-serveResult; err != http.ErrServerClosed {
 		t.Fatalf("private distribution did not stop with the CA: %v", err)
 	}
+	checkMTCAuthorityUUIDRestart(t, loaded, serverIdentity)
 	reopened, err := New(loaded, WithTLSConfig(&tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{serverIdentity},

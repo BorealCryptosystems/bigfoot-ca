@@ -59,8 +59,9 @@ principal. The two files must name the same SQL type and database. Do not put
 passwords in arguments.
 The tool limits the initialization file to 1 MiB and refuses duplicate or
 unknown fields. In the CA configuration, `authority.authorityId` is a required
-canonical, nonzero UUID for a classic SQL authority, including PQC; the MTC
-authority retains its separate configured CA ID.
+canonical, nonzero UUID for both classic and MTC authorities, including PQC.
+An MTC authority retains its protocol CA ID in a separate field; neither
+identifier is regenerated when opening an existing store.
 
 First inspect the target without DDL:
 

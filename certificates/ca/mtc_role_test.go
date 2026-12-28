@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -22,6 +23,7 @@ func staticMTCRoleConfig() *config.Config {
 	return &config.Config{
 		MTC: &config.MTCConfig{ProvisionerID: "acme/mtc-test"},
 		AuthorityConfig: &config.AuthConfig{
+			AuthorityID: uuid.NewString(),
 			Provisioners: provisioner.List{
 				&provisioner.ACME{Name: "mtc-test", Type: "ACME"},
 			},

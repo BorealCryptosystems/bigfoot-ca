@@ -44,6 +44,9 @@ func TestConfiguredMTCAuthorityRoleWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if record.AuthorityID != cfg.AuthorityConfig.AuthorityID || record.AuthorityID == "" {
+		t.Fatal("logical authority UUID not retained separately from CA ID")
+	}
 	encoded, err := json.Marshal(record)
 	if err != nil {
 		t.Fatal(err)

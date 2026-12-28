@@ -519,6 +519,9 @@ func (c *Config) Validate() error {
 // ValidateX509Profile prevents an unavailable profile from reaching key,
 // database, or network initialization, including when SkipValidation is set.
 func (c *Config) ValidateX509Profile() error {
+	if err := c.ValidateMTCAuthorityID(); err != nil {
+		return err
+	}
 	if err := c.ValidateRAOperations(); err != nil {
 		return err
 	}

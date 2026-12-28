@@ -128,6 +128,10 @@ func inspectConfiguration(path string) checkResult {
 	var result checkResult
 	c, err := config.LoadConfiguration(path)
 	if err != nil {
+		if errors.Is(err, config.ErrMTCAuthorityID) {
+			result.Incompatibilities = []string{config.ErrMTCAuthorityID.Error()}
+			return result
+		}
 		var conflict *provisioner.ConfigurationConflict
 		if errors.As(err, &conflict) {
 			result.Conflict = conflict.Diagnostic

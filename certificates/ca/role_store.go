@@ -31,6 +31,7 @@ var authorityEABIndexKey = []byte("eab-account-index-v1")
 var authorityEABIndexComplete = []byte("complete")
 
 type authorityRoleRecord struct {
+	AuthorityID                string `json:"authorityId,omitempty"`
 	LocalSchema                string `json:"localSchema,omitempty"`
 	LocalIssuerHash            []byte `json:"localIssuerSHA256,omitempty"`
 	KEMSchema                  string `json:"kemSchema,omitempty"`
@@ -60,6 +61,9 @@ type authorityRoleRecord struct {
 func configuredAuthorityRole(cfg *config.Config,
 	options *options,
 ) (authorityRoleRecord, error) {
+	if err := cfg.ValidateMTCAuthorityID(); err != nil {
+		return authorityRoleRecord{}, err
+	}
 	role, err := selectAuthorityRole(cfg, options)
 	if err != nil {
 		return authorityRoleRecord{}, err
@@ -113,6 +117,7 @@ func configuredAuthorityRole(cfg *config.Config,
 	if cfg.MTC == nil {
 		return authorityRoleRecord{}, errors.New("MTC role requires the configured authority profile")
 	}
+	record.AuthorityID = cfg.AuthorityConfig.AuthorityID
 	record.CAID = append([]byte(nil), cfg.MTC.CAID...)
 	caKey, err := mldsa.NewPublicKey(mldsa.MLDSA44(), cfg.MTC.CAPublic)
 	if err != nil {

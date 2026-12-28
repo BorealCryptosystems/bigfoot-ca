@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -150,6 +152,7 @@ func mtcCATestConfig(t *testing.T, dir string) *config.Config {
 	cfg.IntermediateKey = filepath.Join(secrets, "intermediate_ca_key")
 	cfg.FederatedRoots = []string{filepath.Join(secrets, "federated_ca.crt")}
 	cfg.DB = &db.Config{Type: "bbolt", DataSource: filepath.Join(dir, "authority.db")}
+	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
 	cfg.AuthorityConfig.Provisioners = provisioner.List{
 		&provisioner.ACME{Name: "mtc-test", Type: "ACME"},
 	}

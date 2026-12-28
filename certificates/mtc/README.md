@@ -43,6 +43,14 @@ mirror process, load a private key or expose an HTTP route. They run a
 reconciliation step before returning.
 The caller must stop the checkpoint and landmark loops before `Runtime.Close`.
 
+An MTC authority requires `authority.authorityId` as a canonical, nonzero
+UUID, assigned once before initialization and retained in its configuration.
+It identifies the logical authority independently of the protocol's binary
+`mtc.caId`, mirror ID, log origin and the journal's generated storage-domain
+UUID. The durable authority role records it; changing it at restart is
+rejected. Choosing another UUID does not migrate or repair an existing store.
+The configuration check performs this validation without opening a store.
+
 For an embedded MTC CA, use [explicit local initialization](../../docs/local-authority-store.md)
 with `--initialize-local-store` once on new, reserved stores. Remove the flag
 for all subsequent starts. Configure `db` and `mtc.viewStore` with the same

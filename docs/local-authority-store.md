@@ -46,8 +46,8 @@ account and password file locations.
   quotas and policies before initialization. Use either the generic option
   or `--initialize-kem-store`. The dedicated option requires PoP. The two
   options cannot be combined.
-* An MTC authority needs its configured trust identities and separate,
-  reserved stores. Follow the [MTC procedure](../certificates/mtc/README.md).
+* An MTC authority needs a canonical, nonzero `authority.authorityId` UUID,
+  its separately configured trust identities and reserved stores. Follow the [MTC procedure](../certificates/mtc/README.md).
 * With [RA operations](RA_OPERATIONS.md), set the authority UUID before
   initializing the ordinary store. Enable the journal separately while
   stopped. A configured RA or [retired issuer](issuer-retirement.md) cannot
@@ -63,7 +63,8 @@ identifier without surrounding whitespace, up to 512 bytes. Profiles that
 require a canonical UUID retain that requirement. Without an assigned ID,
 the binding uses the SHA-256 fingerprint of the first PEM issuing certificate
 in `crt` (bundle limit 1 MiB). A remote issuer without such a file requires
-an explicit authority ID. MTC uses its own trust and store bindings. Changing
+an explicit authority ID. MTC records its logical authority UUID separately from its protocol CA ID
+and trust and store bindings. Changing
 the identity requires separate planning. A successor issuer needs its own
 store and a new generation of keys.
 
