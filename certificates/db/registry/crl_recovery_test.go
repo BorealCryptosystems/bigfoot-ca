@@ -191,7 +191,7 @@ func TestCRLAncestorCompromise(t *testing.T) {
 			ID: uuid.New(), Authority: f.c.Site.Authority, Epoch: f.c.Epoch, Revision: f.c.Revision,
 			Key: key.Digest(), At: clock(), Actor: digest("local operator"), Proof: digest("anchor compromise"),
 		}
-		must(t, s.DeclareCACompromise(root.cert.RawSubjectPublicKeyInfo, d))
+		must(t, recordTestCARevocation(s, root.cert.RawSubjectPublicKeyInfo, d))
 		if err = s.ConfirmCRL(r, map[string][]byte{crlFirstURL: der}, clock()); err != ErrConflict {
 			t.Fatal("confirmed after ancestor compromise", err)
 		}

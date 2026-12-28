@@ -214,7 +214,7 @@ func (g *Guard) Revoke(ctx context.Context, s *Store, a RevocationAuthorization)
 			if err != nil || receipt.Fingerprint != fingerprint {
 				return ErrStore
 			}
-			if err = s.recordDecision(tx, r, current, fingerprint, false); err != nil {
+			if err = s.recordDecision(tx, r, current, fingerprint); err != nil {
 				return err
 			}
 			d, err = s.crlDecision(tx, v.ID)

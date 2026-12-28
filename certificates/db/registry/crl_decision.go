@@ -11,11 +11,22 @@ import (
 	"github.com/google/uuid"
 )
 
-// RevocationRequest is a previously authorized local decision for a proven
-// issuance. Actor and Proof are non-secret attribution digests. Component
-// selects a proven compromised component only for reason 1. At is UTC,
-// at whole-second precision as used in a CRL.
+// CAKeyRevocation selects an exact local CA key. ID is the stable operation
+// identifier; Key and Version are the confirmed CAKeyStatus snapshot. This
+// target only blocks local use. It cannot revoke the CA certificate at a parent.
+type CAKeyRevocation struct {
+	ID      uuid.UUID
+	SPKI    []byte
+	Key     Digest
+	Version uint64
+}
+
+// RevocationRequest is a previously authorized local decision. Set Issuance
+// for an issued certificate, or CAKey for a local CA-key block, never both.
+// Actor and Proof are non-secret attribution digests. Component is valid for
+// keyCompromise on a leaf or CACompromise on a local key. At is a UTC second.
 type RevocationRequest struct {
+	CAKey     *CAKeyRevocation `json:",omitempty"`
 	Authority uuid.UUID
 	Epoch     uint64
 	Revision  uint64
@@ -31,15 +42,13 @@ type RevocationRequest struct {
 // independently of publication. Confirmed coverage means Sequence is at most
 // Published.Covered in the same scope, not that the list is still fresh.
 type CRLDecision struct {
-	Request    RevocationRequest
-	Scope      Digest
-	Generation uuid.UUID
-	Serial     string
-	// Conservatory decisions cover an uncertain serial, not a proven DER.
-	Conservatory bool `json:",omitempty"`
-	Fingerprint  Digest
-	Sequence     uint64
-	Previous     Digest
+	Request     RevocationRequest
+	Scope       Digest
+	Generation  uuid.UUID
+	Serial      string
+	Fingerprint Digest
+	Sequence    uint64
+	Previous    Digest
 }
 
 type crlDecisionLink struct {
@@ -53,7 +62,7 @@ func (link crlDecisionLink) matches(d CRLDecision) bool {
 }
 
 func (r RevocationRequest) valid() bool {
-	return validID(r.Authority) && validCounter(r.Epoch) && validCounter(r.Revision) &&
+	return r.CAKey == nil && validID(r.Authority) && validCounter(r.Epoch) && validCounter(r.Revision) &&
 		validID(r.Issuance) && present(r.Actor) && present(r.Proof) &&
 		r.Reason >= 0 && r.Reason <= 10 && r.Reason != 7 && r.Reason != 8 &&
 		(r.Reason == 1 || !present(r.Component)) &&
@@ -74,7 +83,14 @@ func (d CRLDecision) digest() (Digest, error) {
 // RecordRevocation commits the decision, pending work and any key compromise
 // in one local transaction. It derives the scope and serial from the original
 // receipt, never from the active issuer. Conflicts require reading Revocation.
+// With CAKey set, reason 2 instead blocks an exact local CA key. That target is
+// restricted to a trusted local operator and must never be forwarded from an
+// application request. Read its durable result through Compromise(LocalCACompromise).
+// No parent revocation, CRL entry or network request is fabricated.
 func (s *Store) RecordRevocation(r RevocationRequest) error {
+	if r.CAKey != nil {
+		return s.recordCAKeyRevocation(r)
+	}
 	if s.importing || !r.valid() || r.Authority != s.config.Site.Authority ||
 		r.Epoch != s.config.Epoch {
 		return ErrInvalid
@@ -101,11 +117,11 @@ func (s *Store) recordRevocation(tx transaction, r RevocationRequest) error {
 	if err != nil {
 		return err
 	}
-	return s.recordDecision(tx, r, v, receipt.Fingerprint, false)
+	return s.recordDecision(tx, r, v, receipt.Fingerprint)
 }
 
-func (s *Store) recordDecision(tx transaction, r RevocationRequest, v Reservation, fingerprint Digest, conservatory bool) error {
-	if v.Request.Protocol == RA && !conservatory {
+func (s *Store) recordDecision(tx transaction, r RevocationRequest, v Reservation, fingerprint Digest) error {
+	if v.Request.Protocol == RA {
 		if err := requireAbsent(tx, s.config.index("ra-revoke-closed", r.Issuance[:], r.Proof[:])); err != nil {
 			return err
 		}
@@ -119,7 +135,7 @@ func (s *Store) recordDecision(tx transaction, r RevocationRequest, v Reservatio
 	}
 	d := CRLDecision{
 		Request: r, Scope: h.Scope, Generation: v.Request.Path.Generation,
-		Serial: v.Request.Serial, Fingerprint: fingerprint, Conservatory: conservatory, Sequence: h.Sequence + 1, Previous: h.Decisions,
+		Serial: v.Request.Serial, Fingerprint: fingerprint, Sequence: h.Sequence + 1, Previous: h.Decisions,
 	}
 	if err := insert(tx, s.config.index("crl-decision", r.Issuance[:]), d); err != nil {
 		return err
@@ -147,8 +163,7 @@ func (s *Store) crlDecision(tx transaction, id uuid.UUID) (CRLDecision, error) {
 		return CRLDecision{}, err
 	}
 	if d.Request.Issuance != id || !d.Request.valid() || d.Request.Authority != s.config.Site.Authority ||
-		!present(d.Scope) || !validID(d.Generation) || !validSerial(d.Serial) || present(d.Fingerprint) == d.Conservatory ||
-		d.Conservatory && d.Request.Reason != 6 ||
+		!present(d.Scope) || !validID(d.Generation) || !validSerial(d.Serial) || !present(d.Fingerprint) ||
 		!validCounter(d.Sequence) || (d.Sequence > 1) != present(d.Previous) {
 		return CRLDecision{}, ErrStore
 	}

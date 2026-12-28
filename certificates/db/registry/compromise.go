@@ -14,12 +14,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// CompromiseSource separates local CA authority, subject administration
-// and certificate revocation. Callers cannot select a source on mutation.
+// CompromiseSource separates local CA-key revocation from revocation of
+// an issued subject certificate. Callers cannot select a source on mutation.
 type CompromiseSource string
 
 const (
-	SubjectDeclaration   CompromiseSource = "subject"
 	LocalCACompromise    CompromiseSource = "local-ca"
 	RevocationCompromise CompromiseSource = "revocation"
 )
@@ -32,7 +31,7 @@ type CompromiseRef struct {
 }
 
 func (ref CompromiseRef) valid() bool {
-	return validID(ref.ID) && (ref.Source == SubjectDeclaration || ref.Source == LocalCACompromise || ref.Source == RevocationCompromise)
+	return validID(ref.ID) && (ref.Source == LocalCACompromise || ref.Source == RevocationCompromise)
 }
 
 // CompromiseDeclaration is a previously authorized, object-bound decision.
@@ -142,32 +141,6 @@ func (s *Store) Compromise(ref CompromiseRef) (CompromiseRecord, error) {
 		return CompromiseRecord{}, err
 	}
 	return record, nil
-}
-
-// DeclareCompromise blocks a registered subject key. The authenticated
-// administrator must hold a mandate for the target and scope. This path
-// cannot declare a CA key, even by referring to a component or an alias.
-func (s *Store) DeclareCompromise(spki []byte, d CompromiseDeclaration) error {
-	return s.declare(spki, d, SubjectDeclaration)
-}
-
-// DeclareCACompromise is restricted to a local operator with distinct CA
-// incident authority. Never expose it in the remote administration API.
-// The key must be the confirmed full SPKI of a pinned or registered CA.
-func (s *Store) DeclareCACompromise(spki []byte, d CompromiseDeclaration) error {
-	return s.declare(spki, d, LocalCACompromise)
-}
-
-func (s *Store) declare(spki []byte, d CompromiseDeclaration, source CompromiseSource) error {
-	key, err := identity.ParseSPKI(spki)
-	if err != nil || s.importing {
-		return ErrInvalid
-	}
-	return s.withBlock(key, d.Component, func() error {
-		return s.run(true, func(tx transaction) error {
-			return s.blockKey(tx, key, d, source)
-		})
-	})
 }
 
 // blockRevocation runs inside the revocation transaction. It never calls a

@@ -24,11 +24,11 @@ func TestCompromiseCommitBoundary(t *testing.T) {
 		key := incidentKey(t, req.SPKI)
 		clean := incidentStatus(t, s, key, false)
 		decision := incidentDecision(s, key)
-		ref := CompromiseRef{Source: SubjectDeclaration, ID: decision.ID}
+		ref := CompromiseRef{Source: RevocationCompromise, ID: decision.ID}
 		// Exercise the real backend rollback after every incident write
 		// but before the storage transaction becomes visible.
 		err = s.run(true, func(tx transaction) error {
-			if err := s.blockKey(tx, key, decision, SubjectDeclaration); err != nil {
+			if err := s.blockKey(tx, key, decision, RevocationCompromise); err != nil {
 				return err
 			}
 			if err := s.checkKey(tx, key, clean); err != ErrConflict {
@@ -49,7 +49,7 @@ func TestCompromiseCommitBoundary(t *testing.T) {
 		}
 		// Signature completed before the incident, but was not yet stored.
 		der := sign(t, e, tbs)
-		must(t, s.DeclareCompromise(key.RawDER(), decision))
+		must(t, blockTestSubject(s, key.RawDER(), decision))
 		// Lose the acknowledgement and reopen without repeating the effect.
 		must(t, s.Close())
 		s = f.open(t)
@@ -179,7 +179,7 @@ func TestCompromiseRolesAndVersion(t *testing.T) {
 		fresh := incidentKey(t, r.SPKI)
 		expected := incidentStatus(t, s, fresh, false)
 		decision := incidentDecision(s, original)
-		must(t, s.DeclareCompromise(originalDER, decision))
+		must(t, blockTestSubject(s, originalDER, decision))
 		incidentStatus(t, s, alias, true)
 		if err := s.CheckNonCAKey(alias); err != ErrConflict {
 			t.Fatal("aliased key accepted")
@@ -188,7 +188,7 @@ func TestCompromiseRolesAndVersion(t *testing.T) {
 		if err := s.run(true, func(tx transaction) error { return s.checkKey(tx, fresh, KeyStatus{}) }); err != ErrConflict {
 			t.Fatal("zero snapshot granted a right")
 		}
-		incidentInventory(t, s, CompromiseRef{Source: SubjectDeclaration, ID: decision.ID}, []uuid.UUID{item})
+		incidentInventory(t, s, CompromiseRef{Source: RevocationCompromise, ID: decision.ID}, []uuid.UUID{item})
 	})
 }
 
@@ -208,7 +208,7 @@ func TestCompromiseConcurrentDeclarations(t *testing.T) {
 		for range n {
 			wg.Go(func() {
 				<-start
-				results <- s.DeclareCompromise(req.SPKI, d)
+				results <- blockTestSubject(s, req.SPKI, d)
 			})
 		}
 		close(start)
@@ -225,7 +225,7 @@ func TestCompromiseConcurrentDeclarations(t *testing.T) {
 		if accepted != 1 || incidentStatus(t, s, key, true).Version != 1 {
 			t.Fatal("a single decision advanced more than once")
 		}
-		ref := CompromiseRef{Source: SubjectDeclaration, ID: d.ID}
+		ref := CompromiseRef{Source: RevocationCompromise, ID: d.ID}
 		incidentInventory(t, s, ref, []uuid.UUID{id})
 		for _, limit := range []int{0, 33} {
 			if _, _, err := s.KeyImpacts(ref, ImpactCursor{}, limit); err != ErrInvalid {
@@ -247,8 +247,8 @@ func TestCompromiseIndexIntegrity(t *testing.T) {
 		incidentIssue(t, s, e, 121, req.SPKI)
 		key := incidentKey(t, req.SPKI)
 		decision := incidentDecision(s, key)
-		must(t, s.DeclareCompromise(req.SPKI, decision))
-		ref := CompromiseRef{Source: SubjectDeclaration, ID: decision.ID}
+		must(t, blockTestSubject(s, req.SPKI, decision))
+		ref := CompromiseRef{Source: RevocationCompromise, ID: decision.ID}
 		record, err := s.Compromise(ref)
 		must(t, err)
 		selector := record.Selectors[0]

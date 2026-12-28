@@ -206,7 +206,7 @@ func TestSelectionOrderFence(t *testing.T) {
 		key := incidentKey(t, d.e1.cert.RawSubjectPublicKeyInfo)
 		declaration := incidentDecision(d.s, key)
 		declaration.Revision = d.head.Number
-		must(t, d.s.DeclareCACompromise(key.RawDER(), declaration))
+		must(t, recordTestCARevocation(d.s, key.RawDER(), declaration))
 		close(release)
 		must(t, <-done)
 		if _, err := d.g.AssignIssuer(ctx, d.s, d.head, choice("blocked")); err == nil {

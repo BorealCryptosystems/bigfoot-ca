@@ -90,12 +90,12 @@ func exerciseCAKeyInspection(t *testing.T, f issuerLocalFixture, run func(*testi
 		Revision: f.cfg.Revision, Key: key.Digest(),
 		Actor: sha256.Sum256([]byte("protected synthetic actor")),
 		Proof: sha256.Sum256([]byte("protected synthetic evidence")),
-		At:    time.Now().UTC(),
+		At:    time.Now().UTC().Truncate(time.Second),
 	}
 	if len(key.Components()) > 0 {
 		d.Component = key.Components()[0].Digest()
 	}
-	require.NoError(t, s.DeclareCACompromise(key.RawDER(), d))
+	require.NoError(t, s.RecordRevocation(registry.RevocationRequest{CAKey: &registry.CAKeyRevocation{ID: d.ID, SPKI: key.RawDER(), Key: d.Key, Version: d.KeyVersion}, Authority: d.Authority, Epoch: d.Epoch, Revision: d.Revision, Reason: 2, At: d.At, Actor: d.Actor, Proof: d.Proof, Component: d.Component}))
 	require.NoError(t, s.Close())
 	// Both CLI invocations reopen the store; no signer credentials are supplied.
 	out, err = run(t, args...)
@@ -104,9 +104,9 @@ func exerciseCAKeyInspection(t *testing.T, f issuerLocalFixture, run func(*testi
 	require.NoError(t, json.Unmarshal([]byte(out), &after))
 	require.True(t, after.Blocked)
 	require.Equal(t, uint64(1), after.KeyVersion)
-	out, err = run(t, append([]string{"ca-incident", d.ID.String(), "--json"}, f.flags()...)...)
+	out, err = run(t, append([]string{"ca-revocation", d.ID.String(), "--json"}, f.flags()...)...)
 	require.NoError(t, err, out)
-	var record caIncidentView
+	var record caRevocationView
 	require.NoError(t, json.Unmarshal([]byte(out), &record))
 	require.Equal(t, d.ID.String(), record.ID)
 	require.Equal(t, "local-ca", record.Source)
@@ -120,9 +120,9 @@ func exerciseCAKeyInspection(t *testing.T, f issuerLocalFixture, run func(*testi
 	if d.Component != (registry.Digest{}) {
 		require.Equal(t, inventoryHex(d.Component), record.Component)
 	}
-	for _, name := range []string{"inspect-ca", "ca-incident"} {
+	for _, name := range []string{"inspect-ca", "ca-revocation"} {
 		target := certFile
-		if name == "ca-incident" {
+		if name == "ca-revocation" {
 			target = d.ID.String()
 		}
 		out, err = run(t, append([]string{name, target}, f.flags()...)...)
@@ -136,7 +136,7 @@ func exerciseCAKeyInspection(t *testing.T, f issuerLocalFixture, run func(*testi
 		_, err = runLocalKeys(t, issuerBrokenOutput{}, append([]string{name, target, "--json"}, f.flags()...)...)
 		require.ErrorIs(t, err, io.ErrClosedPipe)
 	}
-	_, err = run(t, append([]string{"ca-incident", uuid.NewString()}, f.flags()...)...)
+	_, err = run(t, append([]string{"ca-revocation", uuid.NewString()}, f.flags()...)...)
 	require.Error(t, err, "unknown incident cannot become a negative assertion")
 }
 
@@ -161,10 +161,10 @@ func TestCAKeyInspectionRefusals(t *testing.T) {
 		append([]string{"inspect-ca", foreign.anchorFile}, f.flags()...),
 		append([]string{"inspect-ca", f.chainFile}, f.flags()...),
 		append([]string{"inspect-ca", f.config}, f.flags()...),
-		append([]string{"ca-incident", "not-an-id"}, f.flags()...),
-		append([]string{"ca-incident", uuid.Nil.String()}, f.flags()...),
-		append([]string{"ca-incident", strings.ToUpper(uuid.NewString())}, f.flags()...),
-		append([]string{"ca-incident", uuid.NewString(), "extra"}, f.flags()...),
+		append([]string{"ca-revocation", "not-an-id"}, f.flags()...),
+		append([]string{"ca-revocation", uuid.Nil.String()}, f.flags()...),
+		append([]string{"ca-revocation", strings.ToUpper(uuid.NewString())}, f.flags()...),
+		append([]string{"ca-revocation", uuid.NewString(), "extra"}, f.flags()...),
 		{"inspect-ca", certFile, "--offline", "--registry-dir", f.dir, "--registry-config", foreign.config},
 	} {
 		_, err := runLocalKeys(t, nil, args...)

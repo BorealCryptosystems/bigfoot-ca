@@ -70,6 +70,15 @@ recording result. Diagnostics go to stderr; do not repeat the revocation.
 
 The CA authorizes the requested serial using the selected credential.
 
+For local CA-key compromise, use **--offline --local-ca-key <ca.pem>** with
+**--registry-dir**, **--registry-config**, **--operation-id**, **--actor-digest**,
+**--proof-digest** and **--reasonCode CACompromise**. Stop every writer and use
+operator-controlled paths. This blocks the exact registered CA key locally;
+it neither revokes the CA certificate at its parent nor creates a CRL entry.
+No signer, private key or network call is needed. The default blocks the whole
+key; **--compromised-component** restricts the compromised material selector.
+Read a lost response with **ca keys ca-revocation <operation-id>**; do not retry.
+
 For a native scoped authority, **--issuance-id** binds the request to one exact
 issuance as well as its serial. It is accepted once and must be a canonical UUID.
 A generated or supplied provisioner token must name that UUID as its subject.
@@ -225,6 +234,13 @@ Note: This is specific to the CertificateHold reason and is only used in DeltaCR
 attribute certificate have been compromised (reasonCode=10).
 `,
 			},
+			cli.StringFlag{Name: "local-ca-key", EnvVar: step.IgnoreEnvVar, Usage: "CA certificate selecting the exact local key to block; requires offline mode and reason CACompromise; does not revoke at a parent"},
+			cli.StringFlag{Name: "registry-dir", EnvVar: step.IgnoreEnvVar, Usage: "Existing stopped registry for local CA-key revocation"},
+			cli.StringFlag{Name: "registry-config", EnvVar: step.IgnoreEnvVar, Usage: "Independently pinned registry configuration for local CA-key revocation"},
+			cli.StringFlag{Name: "operation-id", EnvVar: step.IgnoreEnvVar, Usage: "Stable canonical UUID for the local CA-key revocation result"},
+			cli.StringFlag{Name: "actor-digest", EnvVar: step.IgnoreEnvVar, Usage: "Non-secret SHA-256 attribution reference for local CA-key revocation"},
+			cli.StringFlag{Name: "proof-digest", EnvVar: step.IgnoreEnvVar, Usage: "Non-secret SHA-256 of the protected local revocation mandate"},
+			cli.StringFlag{Name: "compromised-component", EnvVar: step.IgnoreEnvVar, Usage: "Optional canonical component SHA-256 within the exact local composite CA key"},
 			flags.Token,
 			cli.StringSliceFlag{Name: "issuance-id", EnvVar: step.IgnoreEnvVar, Usage: "One canonical issuance UUID for native token, mTLS or SLH holder-proof revocation; the serial must also match"},
 			flags.PasswordFile,
@@ -262,6 +278,14 @@ attribute certificate have been compromised (reasonCode=10).
 }
 
 func revokeCertificateAction(ctx *cli.Context) error {
+	if ctx.IsSet("local-ca-key") {
+		return revokeLocalCAKey(ctx)
+	}
+	for _, name := range []string{"registry-dir", "registry-config", "operation-id", "actor-digest", "proof-digest", "compromised-component"} {
+		if ctx.IsSet(name) {
+			return errors.Errorf("--%s requires --local-ca-key", name)
+		}
+	}
 	args := ctx.Args()
 	serial := args.Get(0)
 	certFile, keyFile := ctx.String("cert"), ctx.String("key")

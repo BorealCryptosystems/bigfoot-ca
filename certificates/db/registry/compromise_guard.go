@@ -126,8 +126,8 @@ func (s *Store) KeyStatus(key identity.PublicKey) (KeyStatus, error) {
 // CAKeyStatus inspects an exact registered CA key, including its components,
 // in one read transaction. A component or an unregistered recombination is
 // not a CA identity. Blocked keys remain observable. This preflight grants
-// no incident authority and does not reserve a subsequent declaration;
-// DeclareCACompromise rechecks the role, revision and key version atomically.
+// no revocation authority and does not reserve a subsequent mutation;
+// RecordRevocation rechecks the CA role, revision and key version atomically.
 func (s *Store) CAKeyStatus(key identity.PublicKey) (KeyStatus, error) {
 	if len(key.Canonical()) == 0 {
 		return KeyStatus{}, ErrInvalid

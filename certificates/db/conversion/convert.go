@@ -67,8 +67,9 @@ func inventoryOf(snap *sourceSnapshot) Inventory {
 // Issuer is one proven historical path, with the trust anchor first and the
 // issuing CA last. The first path in a Plan names the original active CA.
 // At is the authenticated path validation instant. Bound is the last number
-// consumed, not necessarily published. An empty bound attests no number was
-// ever consumed under the independently approved inventory.
+// consumed, not necessarily published, under the independently approved
+// inventory. Use "0" when none was consumed. An empty bound is permitted
+// only for an issuer without a CRL distribution point.
 type Issuer struct {
 	Generation uuid.UUID
 	KeyRef     registry.Digest

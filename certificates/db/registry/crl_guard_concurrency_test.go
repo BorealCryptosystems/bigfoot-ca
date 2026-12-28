@@ -202,7 +202,7 @@ func TestCRLGuardIncident(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			block = s.DeclareCACompromise(key.RawDER(), incident)
+			block = recordTestCARevocation(s, key.RawDER(), incident)
 			return der, nil
 		})
 		must(t, block)

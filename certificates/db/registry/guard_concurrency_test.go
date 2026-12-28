@@ -123,7 +123,7 @@ func TestGuardInFlight(t *testing.T) {
 		if len(delivered.Leaf) == 0 || delivered.ID != independentID {
 			t.Fatal("disjoint delivery lost")
 		}
-		must(t, other.DeclareCompromise(shared.RawDER(), incidentDecision(other, shared)))
+		must(t, blockTestSubject(other, shared.RawDER(), incidentDecision(other, shared)))
 		incidentStatus(t, other, shared, true)
 		invoked := false
 		_, err = g.Commit(ctx, stale, func() ([]byte, error) {
@@ -151,7 +151,7 @@ func TestGuardInFlight(t *testing.T) {
 		observed, err := g.Observe(s, id)
 		must(t, err)
 		if observed.State != EffectIssued || observed.Delivery != DeliverySuspended ||
-			observed.IncidentDomain != other.config.Site.Domain || observed.Incident.Source != SubjectDeclaration {
+			observed.IncidentDomain != other.config.Site.Domain || observed.Incident.Source != RevocationCompromise {
 			t.Fatal("lost distinction between effect and delivery")
 		}
 	})

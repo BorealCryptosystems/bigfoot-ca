@@ -187,7 +187,7 @@ func (a *Authority) ReadRARevocation(v RARevocation) (registry.CRLDecision, erro
 	if err != nil {
 		return registry.CRLDecision{}, err
 	}
-	if d.Conservatory || d.Fingerprint != v.Leaf || d.Request.Proof != v.Proof || d.Request.Actor != v.Actor || d.Request.Reason != v.Reason || !d.Request.At.Equal(v.At) || d.Scope != res.Request.Publication || d.Serial != res.Request.Serial {
+	if d.Fingerprint != v.Leaf || d.Request.Proof != v.Proof || d.Request.Actor != v.Actor || d.Request.Reason != v.Reason || !d.Request.At.Equal(v.At) || d.Scope != res.Request.Publication || d.Serial != res.Request.Serial {
 		return registry.CRLDecision{}, registry.ErrConflict
 	}
 	return d, nil
@@ -269,10 +269,10 @@ func (a *Authority) SettleRARevocation(v RARevocation) (RARevocationOutcome, err
 		return "", err
 	}
 	if d.Serial != res.Request.Serial || d.Scope != res.Request.Publication || d.Generation != res.Request.Path.Generation ||
-		!d.Conservatory && d.Fingerprint != v.Leaf {
+		d.Fingerprint != v.Leaf {
 		return "", registry.ErrStore
 	}
-	if d.Conservatory || d.Request.Proof != v.Proof {
+	if d.Request.Proof != v.Proof {
 		return RARevocationOther, nil
 	}
 	if _, err = a.ReadRARevocation(v); err != nil {

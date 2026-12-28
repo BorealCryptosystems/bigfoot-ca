@@ -92,7 +92,7 @@ func (f FrozenInventory) valid(l RecoveryLimits) bool {
 		}
 	}
 	for _, op := range f.Open {
-		if !validID(op.ID) || op.State != EffectReserved && op.State != EffectUncertain && op.State != EffectIsolated {
+		if !validID(op.ID) || op.State != EffectReserved && op.State != EffectUncertain {
 			return false
 		}
 	}

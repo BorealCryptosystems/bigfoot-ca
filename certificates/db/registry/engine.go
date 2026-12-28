@@ -64,7 +64,7 @@ type Store struct {
 func (s *Store) Close() error {
 	if g := s.effects.Load(); g != nil {
 		g.mu.Lock()
-		if len(g.running) > 0 || g.maintenance || slices.ContainsFunc(g.queue, func(t *ticket) bool { return t.continuation }) {
+		if len(g.running) > 0 || slices.ContainsFunc(g.queue, func(t *ticket) bool { return t.continuation }) {
 			g.mu.Unlock()
 			return ErrBusy
 		}
@@ -90,12 +90,8 @@ func (s *Store) run(write bool, action func(transaction) error) error {
 	return s.execute(write, action)
 }
 
-// Publication and reconciliation use the same owned backend transaction.
+// Publication uses the same owned backend transaction.
 func (s *Store) runPublication(action func(transaction) error) error {
-	return s.execute(true, action)
-}
-
-func (s *Store) runReconciliation(action func(transaction) error) error {
 	return s.execute(true, action)
 }
 

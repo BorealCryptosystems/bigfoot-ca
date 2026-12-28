@@ -220,7 +220,7 @@ func assessInventory(ctx context.Context, inv PublicInventory, f InventoryObserv
 	}
 	for _, item := range inv.Issuances {
 		if item.Leaf == nil {
-			if item.State == EffectUncertain || item.State == EffectIsolated {
+			if item.State == EffectUncertain {
 				path, ok := pathsByHash[item.Path.Chain]
 				if !ok || path.Path != item.Path {
 					return InventoryReport{}, ErrStore

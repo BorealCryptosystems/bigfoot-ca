@@ -19,18 +19,17 @@ import (
 // installed offline before serving. Reopening any member requires reopening
 // the entire set. No transaction is held while waiting on a resource.
 type Guard struct {
-	mu          sync.Mutex
-	stores      []*Store
-	domains     []uuid.UUID
-	wait        time.Duration
-	capacity    int
-	changed     chan struct{}
-	queue       []*ticket
-	running     map[*ticket]bool
-	closed      bool
-	maintenance bool
-	frozen      map[resource]bool
-	producers   sync.Map // liveProducer to context.Context, scoped to this guard lifetime
+	mu        sync.Mutex
+	stores    []*Store
+	domains   []uuid.UUID
+	wait      time.Duration
+	capacity  int
+	changed   chan struct{}
+	queue     []*ticket
+	running   map[*ticket]bool
+	closed    bool
+	frozen    map[resource]bool
+	producers sync.Map // liveProducer to context.Context, scoped to this guard lifetime
 }
 
 type resource struct {
@@ -228,9 +227,6 @@ func (g *Guard) acquireTicket(ctx context.Context, claims []access, priority boo
 	defer g.mu.Unlock()
 	if g.closed {
 		return nil, ErrClosed
-	}
-	if g.maintenance {
-		return nil, ErrBusy
 	}
 	if prior == nil && !priority && len(g.queue)+len(g.running) >= g.capacity {
 		return nil, ErrBusy

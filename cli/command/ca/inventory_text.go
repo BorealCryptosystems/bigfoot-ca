@@ -52,7 +52,7 @@ func writeInventoryRetirement(w io.Writer, report registry.InventoryReport) erro
 		if _, err := fmt.Fprintf(w, "%d issued certificates depend on retirement keys in their recorded issuance path or leaf.\n", len(report.DependentIssuances)); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(w, "%d uncertain or isolated effects potentially depend on retirement keys in their recorded path.\n", len(report.PotentialDependentIssuances)); err != nil {
+		if _, err := fmt.Fprintf(w, "%d uncertain effects potentially depend on retirement keys in their recorded path.\n", len(report.PotentialDependentIssuances)); err != nil {
 			return err
 		}
 	}
@@ -88,8 +88,8 @@ func writeInventoryRetirement(w io.Writer, report registry.InventoryReport) erro
 			}
 		} else {
 			v := item.Revocation
-			if _, err := fmt.Fprintf(w, "  Issuance %s revoked: scope %x, sequence %d, historical CRL coverage=%t, conservatory=%t\n",
-				item.ID, v.Scope, v.Sequence, v.Covered, v.Conservatory); err != nil {
+			if _, err := fmt.Fprintf(w, "  Issuance %s revoked: scope %x, sequence %d, historical CRL coverage=%t\n",
+				item.ID, v.Scope, v.Sequence, v.Covered); err != nil {
 				return err
 			}
 		}

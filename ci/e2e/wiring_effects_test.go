@@ -48,7 +48,7 @@ func commandPath(key string) string {
 		pkg += "/issuer"
 	case pkg == "ca" && strings.HasPrefix(fn, "issuer"):
 		pkg += "/issuer"
-	case pkg == "ca" && (fn == "keysInspectCA" || fn == "keysCAIncident"):
+	case pkg == "ca" && (fn == "keysInspectCA" || fn == "keysCARevocation"):
 		pkg += "/keys"
 	case pkg == "ca/acme" && fn != "renewalInfo":
 		pkg += "/" + fn

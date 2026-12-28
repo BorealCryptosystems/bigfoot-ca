@@ -151,3 +151,86 @@ func TestGuardQueuedContinuationLifetime(t *testing.T) {
 	g.mu.Unlock()
 	must(t, s.Close())
 }
+
+func TestCRLGuardLiveReservationOwnership(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		e := guardIssuer(t, s, f)
+		ref := crlRegister(t, s, e, crlFirstURL)
+		g, err := NewGuard([]*Store{s}, 300*time.Second, 1)
+		must(t, err)
+		a, tbs := crlPublishGrant(t, s, e, ref)
+		entered, release := make(chan struct{}), make(chan struct{})
+		// Always unblock the real signer even when an assertion fails.
+		done := make(chan error, 1)
+		defer func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+			for range done {
+			}
+		}()
+		go func() {
+			_, err := g.SignCRL(t.Context(), s, a, func() ([]byte, error) {
+				close(entered)
+				<-release
+				return guardSign(e, tbs)
+			})
+			done <- err
+			close(done)
+		}()
+		select {
+		case <-entered:
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
+		for i := 0; i < 8; i++ {
+			if _, err := NewGuard([]*Store{s}, 300*time.Second, 1); err == nil {
+				t.Fatal("competing owner installed during real signature")
+			}
+		}
+		head, err := s.CRLStatus(ref)
+		must(t, err)
+		if head.Pending == nil || *head.Pending != a.Reservation || present(head.Staged) {
+			t.Fatal("live reservation removed or fabricated")
+		}
+		if err := s.Close(); err != ErrBusy {
+			t.Fatal("closed while signing", err)
+		}
+		close(release)
+		must(t, <-done)
+		if _, err := g.ReadbackCRL(s, a, crlFirstURL); err != nil {
+			t.Fatal("signed result unavailable", err)
+		}
+	})
+}
+
+func TestContinuityCapacityOne(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		f := initFixture(t, engine)
+		s := f.open(t)
+		x := preflightHandover(t, s, f, false)
+		x.g.mu.Lock()
+		if len(x.g.running) != 0 || len(x.g.queue) != 0 {
+			x.g.mu.Unlock()
+			t.Fatal("preflight left a live operation")
+		}
+		x.g.capacity = 1
+		x.g.mu.Unlock()
+		_, der := x.confirm(t, s)
+		if len(der) == 0 {
+			t.Fatal("continuity result lost")
+		}
+		calls := 0
+		_, err := x.g.SignCRL(t.Context(), s, x.preview, func() ([]byte, error) {
+			calls++
+			return guardSign(x.c.target, x.tbs)
+		})
+		if err == nil || calls != 0 {
+			t.Fatal("continuity number replayed", err, calls)
+		}
+	})
+}

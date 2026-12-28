@@ -19,10 +19,10 @@ import (
 func keysCommand() cli.Command {
 	return cli.Command{
 		Name:  "keys",
-		Usage: "inspect local CA-key incident state without invoking a signer",
+		Usage: "inspect local CA-key revocation state without invoking a signer",
 		Subcommands: cli.Commands{
 			keysLocalCommand("inspect-ca", "inspect the exact registered CA key in one certificate", "<certificate.pem>", keysInspectCA),
-			keysLocalCommand("ca-incident", "read an existing local CA compromise declaration", "<declaration-id>", keysCAIncident),
+			keysLocalCommand("ca-revocation", "read an existing local CA-key revocation", "<declaration-id>", keysCARevocation),
 		},
 	}
 }
@@ -32,10 +32,10 @@ func keysLocalCommand(name, usage, args string, action func(*cli.Context) error)
 	c.UsageText = "bigfoot ca keys " + name + " " + args + " --offline --registry-dir <directory> --registry-config <file> [--json]"
 	c.Description = `Read a stopped, operator-controlled registry under its local
 access permissions. The independently pinned configuration must match the site.
-No signer or remote service is used and no incident is declared. Inspect-ca
+No signer or remote service is used and no revocation is recorded. Inspect-ca
 checks the canonical key against the registered CA role, not the authenticity
 of the supplied certificate. It is not an authorization to declare compromise.
-Ca-incident reads only local CA declarations by their canonical UUID. Missing
+Ca-revocation reads only local CA-key revocations by their canonical UUID. Missing
 is an unknown result, not evidence that no effect occurred. Output excludes
 protected attribution and evidence references. Protect retained reports.`
 	return c
@@ -97,7 +97,7 @@ func keysInspectCA(ctx *cli.Context) error {
 	return err
 }
 
-type caIncidentView struct {
+type caRevocationView struct {
 	ID         string    `json:"id"`
 	Authority  string    `json:"authority"`
 	Source     string    `json:"source"`
@@ -110,7 +110,7 @@ type caIncidentView struct {
 	At         time.Time `json:"at"`
 }
 
-func keysCAIncident(ctx *cli.Context) error {
+func keysCARevocation(ctx *cli.Context) error {
 	id, err := uuid.Parse(ctx.Args().First())
 	if err != nil || id == uuid.Nil || id.String() != ctx.Args().First() {
 		return errors.New("keys: expected a canonical nonzero declaration UUID")
@@ -124,7 +124,7 @@ func keysCAIncident(ctx *cli.Context) error {
 		return err
 	}
 	d := record.Declaration
-	result := caIncidentView{
+	result := caRevocationView{
 		ID: id.String(), Authority: d.Authority.String(), Source: string(record.Ref.Source),
 		Epoch: d.Epoch, Revision: d.Revision, Key: inventoryHex(d.Key),
 		KeyVersion: d.KeyVersion, Version: record.Version, At: d.At,
@@ -135,7 +135,7 @@ func keysCAIncident(ctx *cli.Context) error {
 	if ctx.Bool("json") {
 		return json.NewEncoder(ctx.App.Writer).Encode(result)
 	}
-	_, err = fmt.Fprintf(ctx.App.Writer, "CA incident %s\nAuthority %s\nSource %s\nEpoch %d\nRevision %d\nKey %s\nPrior key version %d\nIncident version %d\nDeclared %s\n",
+	_, err = fmt.Fprintf(ctx.App.Writer, "Local CA-key revocation %s\nAuthority %s\nSource %s\nEpoch %d\nRevision %d\nKey %s\nPrior key version %d\nKey-block version %d\nRecorded %s\n",
 		result.ID, result.Authority, result.Source, result.Epoch, result.Revision, result.Key,
 		result.KeyVersion, result.Version, result.At.Format(time.RFC3339Nano))
 	if err == nil && result.Component != "" {

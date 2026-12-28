@@ -129,13 +129,12 @@ retirement key, whether or not a client observation exists. Revoked certificates
 remain in that dependency list; their revocation and coverage are separate facts.
 Only actual issued leaves appear in `Unobserved`. A reserved or uncertain
 operation is shown as such in the inventory, not as an unobserved certificate.
-`PotentialDependentIssuances` separately identifies uncertain or isolated
-effects whose recorded issuer path depends on the selected keys. Their missing
-leaf is not proof that no certificate exists. An uncertain effect still needs
-reconciliation; an isolated effect already records a conservatory revocation
-and serial prohibition. Review the recorded state and revocation before
-retirement; isolation does not mean that the missing leaf has been recovered.
-This list covers their known issuer path, not unknown leaf material.
+`PotentialDependentIssuances` separately identifies uncertain effects whose
+recorded issuer path depends on the selected keys. Their missing leaf is not
+proof that no certificate exists. The result remains unknown; neither
+inspection nor restart repeats the operation or fabricates a revocation.
+Review this uncertainty before retirement. This list covers the known issuer
+path, not unknown leaf material.
 In JSON, an empty `RetirementKeys` array means dependencies were not
 evaluated; the two null dependency lists then convey no dependency result.
 With a nonempty `RetirementKeys` array, a null dependency list means no

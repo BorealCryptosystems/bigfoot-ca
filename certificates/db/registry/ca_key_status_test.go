@@ -33,7 +33,7 @@ func TestCAKeyStatus(t *testing.T) {
 			t.Fatal("registered subject accepted as CA", err)
 		}
 		decision := incidentDecision(s, key)
-		must(t, s.DeclareCACompromise(key.RawDER(), decision))
+		must(t, recordTestCARevocation(s, key.RawDER(), decision))
 		status, err = s.CAKeyStatus(key)
 		must(t, err)
 		if !status.Blocked || status.Version != 1 {
@@ -51,7 +51,7 @@ func TestCAKeyStatus(t *testing.T) {
 		}
 		decision = incidentDecision(s, pair)
 		decision.Component = pair.Components()[0].Digest()
-		must(t, s.DeclareCACompromise(pair.RawDER(), decision))
+		must(t, recordTestCARevocation(s, pair.RawDER(), decision))
 		status, err = s.CAKeyStatus(pair)
 		must(t, err)
 		if !status.Blocked || status.Version != 2 {

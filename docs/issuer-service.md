@@ -630,48 +630,68 @@ call `owned.Close()` only after the attached CA has stopped. Failed loads close
 resources they can safely retire; an uncertain signer retirement is reported
 explicitly.
 
-## Inspecting a CA-key incident locally
+## Revoking and inspecting a local CA key
 
-Stop every registry writer and use an operator-controlled directory. Local
-filesystem permissions authorize these reads; a remote administrator's
-subject-key permission does not grant access to this local interface.
+Stop every registry writer and use operator-controlled directories and pinned
+configuration. Filesystem permissions authorize this offline interface; a remote
+administrator's subject-key permission does not grant local CA-key authority.
+Use the existing revocation command with the `CACompromise` reason:
 
 ```sh
 bigfoot ca keys inspect-ca issuer.pem --offline \
   --registry-dir /var/lib/bigfoot-ca/registry \
   --registry-config /etc/bigfoot-ca/registry.json --json
-bigfoot ca keys ca-incident DECLARATION_UUID --offline \
+bigfoot ca revoke --local-ca-key issuer.pem --reasonCode CACompromise --offline \
+  --registry-dir /var/lib/bigfoot-ca/registry \
+  --registry-config /etc/bigfoot-ca/registry.json \
+  --operation-id OPERATION_UUID --actor-digest ACTOR_SHA256 \
+  --proof-digest MANDATE_SHA256 --json
+bigfoot ca keys ca-revocation OPERATION_UUID --offline \
   --registry-dir /var/lib/bigfoot-ca/registry \
   --registry-config /etc/bigfoot-ca/registry.json --json
 ```
 
-`inspect-ca` accepts exactly one PEM CA certificate. Its canonical public key
-must be the complete CA identity registered in this store; a composite
-component, an unregistered recombination, a subject key or an unknown key is
-refused. The certificate supplies the public key, not a new trust assertion:
-this command does not validate its chain, approve an anchor or prove current
-certificate validity. The output identifies the authority, epoch, revision,
-canonical key fingerprint, component fingerprints, key status version and
-whether the key is already blocked. These fingerprints identify canonical
-keys, not certificate DER or raw SPKI hashes. A blocked CA remains readable.
-The snapshot grants neither permission nor a reservation for a later mutation.
+The UUID must be canonical and nonzero. Actor and mandate digests are nonzero
+SHA-256 fingerprints of the authorized operator and protected supporting record;
+never pass their secret contents. The command requires exactly one PEM CA
+certificate whose complete canonical public key is registered as a CA in this
+store. A subject key, unknown key, composite component or unregistered
+recombination is refused. The certificate supplies the public key, not a new
+trust assertion: it does not approve an anchor or establish chain validity.
 
-`ca-incident` accepts a canonical, nonzero UUID for an existing **local CA**
-declaration. It cannot select a subject-key or certificate-revocation record.
-Its result contains the declaration ID, authority, source, epoch, revision,
-key and optional component, prior key version, incident version and UTC time.
-It excludes protected actor and evidence attribution. A missing record is an
-unknown observation, not proof that an earlier mutation did not happen.
-Neither command signs, contacts a provider or changes incident state, trust,
-CRL publication or certificate revocation. Plain text is the default; `--json`
-returns one JSON object. File, reference, store and output failures return an
-error. Protect saved reports according to the operator's retention policy.
+The revocation durably blocks use of the registered CA key and records the
+operation. By default, it marks the whole key as compromised. The optional
+`--compromised-component` selects an exact canonical component fingerprint;
+the enclosing key is still blocked. It does not revoke the CA certificate at
+its parent, add that certificate to a CRL, or revoke every previously issued
+certificate. Request any required parent revocation through that parent's
+normal authorized revocation interface. Existing certificates and proofs remain
+readable. No signer, private key, network call or separate incident workflow is
+used for this local block. Remote credential options are incompatible.
 
-The local Go SDK provides `Store.CAKeyStatus` for the same exact-role preflight
-and `Store.Compromise` with `LocalCACompromise` for the durable record. The
-caller owns and closes the store. The latter returns protected attribution;
-authorize and filter it before any external disclosure. Neither SDK read
-authorizes a compromise declaration.
+`inspect-ca` reports authority, epoch, revision, canonical key and component
+fingerprints, key status version and whether the key is blocked. These identify
+canonical keys, not certificate DER or raw SPKI hashes. This snapshot grants no
+reservation for a later mutation. `ca-revocation` reads an existing local CA-key
+revocation by its UUID. It reports the authority, source, epoch, revision, key,
+optional component, prior key version, record version and UTC time, excluding
+protected actor and mandate attribution. It cannot read a subject-key record.
+
+Plain text is the default; `--json` returns one JSON object. File, reference,
+store and output failures return an error. An output failure after recording
+does not undo the block. After a lost response, read the original operation;
+do not repeat it. An absent record remains an unknown observation, not proof
+that an effect did not occur. Protect saved reports under the operator's
+retention policy.
+
+The local Go SDK uses `Store.RecordRevocation` with a `CAKeyRevocation` target,
+reason 2, exact authority/epoch/revision/key version and a whole-second UTC time.
+It validates role, component and state atomically. `Guard.Revoke` accepts only
+issued-certificate targets and cannot acquire this local CA-key power.
+`Store.CAKeyStatus` and `Store.Compromise` with `LocalCACompromise` provide the
+preflight and durable read. The caller owns and closes the store; the latter
+read includes protected attribution and must be authorized and filtered before
+external disclosure. Neither read authorizes a mutation.
 
 ## Maintaining CRLs while the registry is stopped
 
@@ -813,3 +833,15 @@ are preserved if later cleanup or output fails. The SDK returns a nonzero
 `registry.Config` when installation completed; JSON output contains that same
 configuration. Inspect the target against the pinned configuration instead of
 inferring from an output error that nothing was installed.
+
+An interrupted issuance with no durable result remains uncertain under its
+consumed operation identifier. Bigfoot does not offer an operator command to
+replay it, inject a result, or declare a provider's missing response a refusal.
+Read-only operation observation retains any result already stored. Independent
+operations remain subject to their own authorization and key state. Actual MTC
+checkpoint handling follows its separate protocol; this rule adds no append
+adapter to the X.509 registry.
+
+If result-storage admission times out before signed bytes become durable, the
+publication outcome remains uncertain and its number remains consumed. The
+bounded queue does not permit a retry of that operation.

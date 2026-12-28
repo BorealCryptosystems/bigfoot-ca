@@ -181,7 +181,7 @@ func (c *AdminClient) GetIssuanceStatusWithContext(ctx context.Context, id strin
 		return nil, errors.New("invalid issuance status response")
 	}
 	switch out.State {
-	case registry.EffectReserved, registry.EffectUncertain, registry.EffectIsolated, registry.EffectIssued, registry.EffectRejected:
+	case registry.EffectReserved, registry.EffectUncertain, registry.EffectIssued, registry.EffectRejected:
 	default:
 		return nil, errors.New("unknown issuance effect state")
 	}
