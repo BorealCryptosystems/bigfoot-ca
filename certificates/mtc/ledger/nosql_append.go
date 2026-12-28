@@ -68,6 +68,16 @@ func (j *NoSQLJournal) LookupIssuance(requestID [32]byte,
 	if !hasIntent && !hasPayload {
 		return 0, nil, nil, false, nil
 	}
+	if !hasIntent && hasPayload {
+		// The immutable tuple is written atomically, but the bounded reads
+		// are separate snapshots. An append may commit between them. Read
+		// the intent once more after observing the payload; a still missing
+		// intent is corruption. This never repeats or repairs an append.
+		intent, hasIntent, err = j.readValue(noSQLKey('i', requestID[:]), 40)
+		if err != nil {
+			return 0, nil, nil, false, err
+		}
+	}
 	if !hasIntent || !hasPayload || len(intent) != 40 || len(payload) == 0 {
 		return 0, nil, nil, false, ErrCorrupt
 	}
