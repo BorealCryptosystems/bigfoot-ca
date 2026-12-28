@@ -6,8 +6,9 @@ package ledger
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -25,16 +26,25 @@ func (j *Journal) LookupIssuance(requestID [32]byte,
 	var index uint64
 	var entry, payload []byte
 	var found bool
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		intents := tx.Bucket(intentsBucket)
-		payloads := tx.Bucket(issuancePayloadBucket)
-		meta := tx.Bucket(metaBucket)
-		entries := tx.Bucket(entriesBucket)
-		if intents == nil || payloads == nil || meta == nil || entries == nil {
-			return ErrCorrupt
+	err := j.readLimit(max(maxEntryBytes, maxPayloadBytes), func(tx database.ReadTransaction) error {
+		intents := intentsBucket
+		payloads := issuancePayloadBucket
+		meta := metaBucket
+		entries := entriesBucket
+		if tableErr := requireJournalTables(tx, intents, payloads); tableErr != nil {
+			return tableErr
 		}
-		intent := intents.Get(requestID[:])
-		storedPayload := payloads.Get(requestID[:])
+		if tableErr := requireJournalTables(tx, meta, entries); tableErr != nil {
+			return tableErr
+		}
+		intent, intentErr := journalRecord(tx, intents, requestID[:])
+		if intentErr != nil {
+			return intentErr
+		}
+		storedPayload, payloadErr := journalBoundedRecord(tx, payloads, requestID[:], maxPayloadBytes)
+		if payloadErr != nil {
+			return payloadErr
+		}
 		if intent == nil && storedPayload == nil {
 			return nil
 		}
@@ -43,12 +53,15 @@ func (j *Journal) LookupIssuance(requestID [32]byte,
 			return ErrCorrupt
 		}
 		index = binary.BigEndian.Uint64(intent[:8])
-		state, err := readState(meta)
+		state, err := readState(tx)
 		if err != nil || index >= state.Size {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		key := indexKey(index)
-		storedEntry := entries.Get(key[:])
+		storedEntry, entryErr := journalBoundedRecord(tx, entries, key[:], min(maxEntryBytes, journalRecordLimit))
+		if entryErr != nil {
+			return entryErr
+		}
 		if len(storedEntry) == 0 || len(storedEntry) > maxEntryBytes {
 			return ErrCorrupt
 		}

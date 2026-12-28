@@ -32,12 +32,18 @@ func (e *OrderV3IndexIssue) Error() string {
 // have been verified. Conflicting, malformed and orphaned entries need an
 // explicit operator investigation; this method never overwrites or deletes.
 func (db *DB) AuditOrderV3CompactIndex(ctx context.Context, repair bool) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if db == nil || !db.offlineOrderMaintenance || ctx == nil ||
-		ctx.Err() != nil || !orderV3WritersIntegrated {
+		!orderV3WritersIntegrated {
 		return errors.New("offline ACME order index audit is unavailable")
 	}
-	active, err := db.orderV3Active()
-	if err != nil || !active {
+	active, err := db.orderV3ActiveContext(ctx)
+	if err != nil {
+		return fmt.Errorf("ACME maintenance schema is unavailable: %w", err)
+	}
+	if !active {
 		return errors.New("ACME order index audit requires active v3")
 	}
 	if err := db.scanOrderV3CoresForIndex(ctx, repair, false); err != nil {
@@ -64,7 +70,7 @@ func (db *DB) scanOrderV3CoresForIndex(ctx context.Context,
 	}
 	var after []byte
 	for {
-		page, err := db.boundedPage(orderCoreV3Table, after,
+		page, err := db.boundedPage(ctx, orderCoreV3Table, after,
 			maxOrderV3CoreBytes)
 		if err != nil {
 			return err
@@ -120,7 +126,7 @@ func (db *DB) scanOrderV3CoresForIndex(ctx context.Context,
 func (db *DB) scanOrderV3IndexForCores(ctx context.Context) error {
 	var after []byte
 	for {
-		page, err := db.boundedPage(accountOrderPageV3Table,
+		page, err := db.boundedPage(ctx, accountOrderPageV3Table,
 			after, maxOrderV3IndexBytes)
 		if err != nil {
 			return err

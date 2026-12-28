@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 
 	adminstore "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
@@ -79,6 +80,10 @@ func (trace *popTrace) compareSerial(tx *database.Tx) error {
 // the same transaction as reservation or signing. Never copy that row
 // (which may contain webhook credentials) into the issuance trace.
 func (db *DB) fencePoPRevision(tx *database.Tx, trace *popTrace) error {
+	return db.fencePoPRevisionContext(context.Background(), tx, trace)
+}
+
+func (db *DB) fencePoPRevisionContext(ctx context.Context, tx *database.Tx, trace *popTrace) error {
 	if !trace.Decision.Valid() {
 		return errors.New("incomplete PoP issuance decision")
 	}
@@ -87,9 +92,9 @@ func (db *DB) fencePoPRevision(tx *database.Tx, trace *popTrace) error {
 	}
 	table := []byte("provisioners")
 	key := []byte(trace.ProvisionerID)
-	raw, err := db.getPoPBounded(table, key, maxClassicSQLAccountRecordBytes)
+	raw, err := db.getBoundedContext(ctx, table, key, maxClassicSQLAccountRecordBytes)
 	if err != nil {
-		return errors.New("PoP administration record unavailable")
+		return fmt.Errorf("PoP administration record unavailable: %w", err)
 	}
 	revision, err := adminstore.KEMRevisionFromRecord(raw, trace.Decision.AdminAuthorityID, trace.ProvisionerID)
 	if err != nil || revision != trace.Decision.AdminRevision {

@@ -4,6 +4,9 @@ package bolt
 
 import (
 	"bytes"
+	"context"
+	stderrors "errors"
+	"os"
 	"time"
 
 	"github.com/pkg/errors"
@@ -34,7 +37,27 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) (err error) {
 			return err
 		}
 	}
-	db.db, err = bolt.Open(dataSourceName, 0600, &bolt.Options{Timeout: 5 * time.Second})
+	if opts.MaxOpenConns != 0 {
+		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
+	}
+	openOptions := &bolt.Options{Timeout: 5 * time.Second}
+	if file := opts.File; file != nil {
+		if file.LockTimeout <= 0 {
+			return database.ErrInvalidTransaction
+		}
+		openOptions.ReadOnly = file.ReadOnly
+		openOptions.Timeout = file.LockTimeout
+		openOptions.OpenFile = func(name string, flags int, mode os.FileMode) (*os.File, error) {
+			if file.ExistingOnly {
+				flags &^= os.O_CREATE
+			}
+			if file.OpenFile != nil {
+				return file.OpenFile(name, flags, mode)
+			}
+			return os.OpenFile(name, flags, mode)
+		}
+	}
+	db.db, err = bolt.Open(dataSourceName, 0600, openOptions)
 	return errors.WithStack(err)
 }
 
@@ -101,8 +124,16 @@ func (db *DB) Del(bucket, key []byte) error {
 
 // List returns the full list of entries in a bucket.
 func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
-	var entries []*database.Entry
-	err := db.db.View(func(tx *bolt.Tx) error {
+	return db.ListContext(context.Background(), bucket)
+}
+
+// ListContext preserves List semantics while observing caller cancellation.
+func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*database.Entry, err error) {
+	if err := database.ValidateContextList(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { entries, err = database.FinishContextList(ctx, entries, err) }()
+	err = db.db.View(func(tx *bolt.Tx) error {
 		b, err := db.getBucket(tx, bucket)
 		if err != nil {
 			return errors.Wrap(err, "getBucket failed")
@@ -110,6 +141,9 @@ func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
 
 		c := b.Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			entries = append(entries, &database.Entry{
 				Bucket: bucket,
 				Key:    cloneBytes(k),
@@ -212,35 +246,36 @@ func validLocalTableName(name []byte) bool {
 
 // CmpAndSwap modifies the value at the given bucket and key (to newValue)
 // only if the existing (current) value matches oldValue.
-func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
+func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) (value []byte, swapped bool, err error) {
 	boltTx, err := db.db.Begin(true)
 	if err != nil {
 		return nil, false, errors.Wrap(err, "error creating Bolt transaction")
 	}
+	// Every path owns this transaction until commit or rollback. In particular,
+	// a missing bucket must not leave the database's writer lock held.
+	defer func() {
+		rollbackErr := boltTx.Rollback()
+		if rollbackErr != nil && !errors.Is(rollbackErr, berrors.ErrTxClosed) {
+			value, swapped = nil, false
+			err = stderrors.Join(err, errors.Wrap(rollbackErr, "failed to rollback CmpAndSwap transaction"))
+		}
+	}()
 
 	boltBucket := boltTx.Bucket(bucket)
 	if boltBucket == nil {
 		return nil, false, errors.Errorf("failed to get bucket %s", bucket)
 	}
 
-	val, swapped, err := cmpAndSwap(boltBucket, key, oldValue, newValue)
-	switch {
-	case err != nil:
-		if err := boltTx.Rollback(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to execute CmpAndSwap transaction on %s/%s and failed to rollback transaction", bucket, key)
-		}
+	value, swapped, err = cmpAndSwap(boltBucket, key, oldValue, newValue)
+	if err != nil {
 		return nil, false, err
-	case swapped:
-		if err := boltTx.Commit(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to commit badger transaction")
-		}
-		return val, swapped, nil
-	default:
-		if err := boltTx.Rollback(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to rollback read-only CmpAndSwap transaction on %s/%s", bucket, key)
-		}
-		return val, swapped, err
 	}
+	if swapped {
+		if err := boltTx.Commit(); err != nil {
+			return nil, false, errors.Wrap(err, "failed to commit bbolt transaction")
+		}
+	}
+	return value, swapped, nil
 }
 
 func cmpAndSwap(boltBucket *bolt.Bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
@@ -257,19 +292,22 @@ func cmpAndSwap(boltBucket *bolt.Bucket, key, oldValue, newValue []byte) ([]byte
 
 // Update performs multiple commands on one read-write transaction.
 func (db *DB) Update(tx *database.Tx) error {
-	return db.update(tx, false)
+	return db.update(context.Background(), tx, false)
 }
 
 // UpdateWithClock enables time predicates only for callers that explicitly
 // accept the local writer clock. Update retains its SQL-only predicate refusal.
 func (db *DB) UpdateWithClock(tx *database.Tx) error {
-	return db.update(tx, true)
+	return db.update(context.Background(), tx, true)
 }
 
-func (db *DB) update(tx *database.Tx, localClock bool) error {
+func (db *DB) update(ctx context.Context, tx *database.Tx, localClock bool) error {
 	return db.db.Update(func(boltTx *bolt.Tx) (err error) {
 		var b *bolt.Bucket
 		for _, q := range tx.Operations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime || q.Cmd == database.ServerTimeWindow) {
 				now := time.Now()
 				if !q.TimeCondition(now, now, now) {
@@ -332,7 +370,7 @@ func (db *DB) update(tx *database.Tx, localClock bool) error {
 				return errors.Errorf("operation '%s' is not supported", q.Cmd)
 			}
 		}
-		return nil
+		return ctx.Err()
 	})
 }
 

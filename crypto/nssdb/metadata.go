@@ -18,15 +18,12 @@ type Password struct {
 
 // The schema of the metaData table is (id string, item1, item2)
 func (db *NSSDB) GetMetadata(ctx context.Context, id string) (*Metadata, error) {
-	entry := &Metadata{
-		ID: id,
-	}
-	err := db.Key.QueryRowContext(ctx, "SELECT item1, item2 FROM metaData WHERE id = ?", id).Scan(&entry.Item1, &entry.Item2)
+	item, err := db.store.Metadata(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get metaData.%s: %w", id, err)
 	}
 
-	return entry, nil
+	return &Metadata{ID: item.ID, Item1: item.Item1, Item2: item.Item2}, nil
 }
 
 func (db *NSSDB) GetPassword(ctx context.Context) (*Password, error) {
@@ -43,6 +40,5 @@ func (db *NSSDB) GetPassword(ctx context.Context) (*Password, error) {
 
 func (db *NSSDB) deleteSignatures(ctx context.Context, objectID uint32) error {
 	id := keySignatureID(objectID)
-	_, err := db.Key.ExecContext(ctx, "DELETE FROM metaData WHERE id = ?", id)
-	return err
+	return db.store.DeleteMetadata(ctx, id)
 }

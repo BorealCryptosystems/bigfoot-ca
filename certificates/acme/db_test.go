@@ -1,10 +1,11 @@
 package acme
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/smallstep/nosql/database"
 )
 
 func TestIsErrNotFound(t *testing.T) {
@@ -17,9 +18,11 @@ func TestIsErrNotFound(t *testing.T) {
 		want bool
 	}{
 		{"true ErrNotFound", args{ErrNotFound}, true},
-		{"true sql.ErrNoRows", args{sql.ErrNoRows}, true},
+		{"true nosql missing", args{database.ErrNotFound}, true},
 		{"true wrapped ErrNotFound", args{fmt.Errorf("something failed: %w", ErrNotFound)}, true},
-		{"true wrapped sql.ErrNoRows", args{fmt.Errorf("something failed: %w", sql.ErrNoRows)}, true},
+		{"true wrapped nosql missing", args{fmt.Errorf("something failed: %w", database.ErrNotFound)}, true},
+		{"false nil", args{nil}, false},
+		{"false conflict", args{database.ErrTransactionConflict}, false},
 		{"false other", args{errors.New("not found")}, false},
 	}
 	for _, tt := range tests {

@@ -41,7 +41,13 @@ func New(db nosqlDB.DB, authorityID string) (*DB, error) {
 
 // save writes the new data to the database, overwriting the old data if it
 // existed.
-func (db *DB) save(_ context.Context, id string, nu, old any, typ string, table []byte) error {
+func (db *DB) save(ctx context.Context, id string, nu, old any, typ string, table []byte) error {
+	if ctx == nil {
+		return errors.New("administration write context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var (
 		err  error
 		newB []byte
@@ -51,7 +57,7 @@ func (db *DB) save(_ context.Context, id string, nu, old any, typ string, table 
 	} else {
 		newB, err = json.Marshal(nu)
 		if err != nil {
-			return errors.Wrapf(err, "error marshaling authority type: %s, value: %v", typ, nu)
+			return errors.Wrapf(err, "error marshaling authority type: %s", typ)
 		}
 	}
 	var oldB []byte
@@ -60,11 +66,15 @@ func (db *DB) save(_ context.Context, id string, nu, old any, typ string, table 
 	} else {
 		oldB, err = json.Marshal(old)
 		if err != nil {
-			return errors.Wrapf(err, "error marshaling admin type: %s, value: %v", typ, old)
+			return errors.Wrapf(err, "error marshaling admin type: %s", typ)
 		}
 	}
 
-	_, swapped, err := db.db.CmpAndSwap(table, []byte(id), oldB, newB)
+	tx := new(nosqlDB.Tx)
+	tx.Cas(table, []byte(id), newB)
+	tx.Operations[0].CmpValue = oldB
+	err = db.updateContext(ctx, tx)
+	swapped := tx.Operations[0].Swapped
 	switch {
 	case err != nil:
 		return errors.Wrapf(err, "error saving authority %s", typ)

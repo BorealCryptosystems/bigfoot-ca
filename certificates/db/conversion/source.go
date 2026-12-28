@@ -146,7 +146,7 @@ func readSource(src Source) (snap *sourceSnapshot, err error) {
 	if !snap.checkAdministration(src) {
 		snap.unknown("protected administrative inventory")
 	}
-	if !snap.checkSecurity(src.Engine) {
+	if !snap.checkSecurity() {
 		snap.unknown("security register or replay state")
 	}
 	if src.WitnessPath != "" {

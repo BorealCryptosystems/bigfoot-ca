@@ -2,11 +2,11 @@ package acme
 
 import (
 	"context"
-	"database/sql"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/pkg/errors"
+	"github.com/smallstep/nosql"
 )
 
 // ErrNotFound is an error that should be used by the acme.DB interface to
@@ -48,7 +48,7 @@ func (e *AccountKeyConflictError) Error() string {
 // IsErrNotFound returns true if the error is a "not found" error. Returns false
 // otherwise.
 func IsErrNotFound(err error) bool {
-	return errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows)
+	return errors.Is(err, ErrNotFound) || nosql.IsErrNotFound(err)
 }
 
 // DB is the DB interface expected by the step-ca ACME API.

@@ -192,9 +192,26 @@ func TestLocalStoreInitializationScope(t *testing.T) {
 	if _, err := New(cfg, WithKEMStoreInitialization(true), WithLocalStoreInitialization(true)); err == nil {
 		t.Fatal("conflicting initialization flags accepted")
 	}
-	cfg.DB = &db.Config{Type: "postgresql", DataSource: "not-a-dsn"}
-	if _, err := New(cfg, WithLocalStoreInitialization(true)); err == nil || !strings.Contains(err.Error(), "local initialization") {
-		t.Fatal("local option reached SQL")
+	for _, driver := range []string{"postgresql", "mysql", "unavailable-driver"} {
+		t.Run(driver, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "must-not-be-created")
+			cfg.DB = &db.Config{Type: driver, DataSource: path}
+			if instance, err := New(cfg, WithLocalStoreInitialization(true)); err == nil {
+				if instance != nil {
+					t.Cleanup(func() {
+						if err := instance.Stop(); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				t.Fatal("local initialization accepted a non-embedded or unavailable store")
+			} else if !strings.Contains(err.Error(), "local initialization") {
+				t.Fatalf("local initialization failed outside its scope check: %v", err)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid initialization touched its data path: %v", err)
+			}
+		})
 	}
 	cfg.DB = nil
 	if _, err := New(cfg, WithLocalStoreInitialization(true)); err == nil {

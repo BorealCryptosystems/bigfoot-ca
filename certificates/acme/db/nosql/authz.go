@@ -36,8 +36,8 @@ func (ba *dbAuthz) clone() *dbAuthz {
 
 // getDBAuthz retrieves and unmarshals a database representation of the
 // ACME Authorization type.
-func (db *DB) getDBAuthz(_ context.Context, id string) (*dbAuthz, error) {
-	data, err := db.getPoPBounded(authzTable, []byte(id),
+func (db *DB) getDBAuthz(ctx context.Context, id string) (*dbAuthz, error) {
+	data, err := db.getBoundedContext(ctx, authzTable, []byte(id),
 		maxClassicSQLAuthorizationRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType, "authz %s not found", id)
@@ -131,6 +131,12 @@ func (db *DB) GetAuthorization(ctx context.Context, id string) (*acme.Authorizat
 // CreateAuthorization creates an entry in the database for the Authorization.
 // Implements the acme.DB.CreateAuthorization interface.
 func (db *DB) CreateAuthorization(ctx context.Context, az *acme.Authorization) error {
+	if ctx == nil {
+		return acme.NewErrorISE("authorization context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if az == nil || len(az.Challenges) > acme.MaxPoPIdentifiers {
 		return acme.NewErrorISE("authorization challenge capacity is invalid")
 	}
@@ -181,7 +187,7 @@ func (db *DB) CreateAuthorization(ctx context.Context, az *acme.Authorization) e
 		}
 		tx.Cmp(authzTable, []byte(az.ID), nil)
 		tx.Set(authzTable, []byte(az.ID), encoded)
-		return db.db.Update(tx)
+		return db.updateContext(ctx, tx)
 	})
 }
 
@@ -327,7 +333,7 @@ func (db *DB) updateAuthorizationOnce(ctx context.Context,
 				return err
 			}
 		}
-		if err := db.db.Update(tx); err != nil {
+		if err := db.updateContext(ctx, tx); err != nil {
 			return err
 		}
 		return nil
@@ -336,13 +342,16 @@ func (db *DB) updateAuthorizationOnce(ctx context.Context,
 }
 
 // GetAuthorizationsByAccountID retrieves and unmarshals ACME authz types from the database.
-func (db *DB) GetAuthorizationsByAccountID(_ context.Context, accountID string) ([]*acme.Authorization, error) {
-	entries, err := db.db.List(authzTable)
+func (db *DB) GetAuthorizationsByAccountID(ctx context.Context, accountID string) ([]*acme.Authorization, error) {
+	entries, err := database.ReadListContext(ctx, db.db, authzTable)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error listing authz")
 	}
 	authzs := []*acme.Authorization{}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		dbaz := new(dbAuthz)
 		if err = json.Unmarshal(entry.Value, dbaz); err != nil {
 			return nil, errors.Wrapf(err, "error unmarshaling dbAuthz key '%s' into dbAuthz struct", string(entry.Key))
@@ -367,5 +376,8 @@ func (db *DB) GetAuthorizationsByAccountID(_ context.Context, accountID string) 
 		})
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return authzs, nil
 }

@@ -55,8 +55,10 @@ func (db *DB) BeginClassicLocalSigning(ctx context.Context,
 		return errors.New("local signing intent differs")
 	}
 	intent, intentRaw, err := db.readClassicLocalIntent(record.OrderID)
-	if err != nil || !bytes.Equal(intentRaw, expected) ||
-		intent.CSRHash != record.CSRHash {
+	if err != nil {
+		return fmt.Errorf("local signing intent unavailable: %w", err)
+	}
+	if !bytes.Equal(intentRaw, expected) || intent.CSRHash != record.CSRHash {
 		return errors.New("local signing intent unavailable")
 	}
 	if _, err := db.readClassicLocalStart(record.OrderID); err == nil {
@@ -80,7 +82,10 @@ func (db *DB) BeginClassicLocalSigning(ctx context.Context,
 		return fmt.Errorf("%w: account inactive", acme.ErrClassicLocalSigningDenied)
 	}
 	order, err := db.loadOrderV3(ctx, record.OrderID)
-	if err != nil || order == nil {
+	if err != nil {
+		return fmt.Errorf("local processing order unavailable: %w", err)
+	}
+	if order == nil {
 		return errors.New("local processing order unavailable")
 	}
 	if order.AccountID != record.AccountID ||

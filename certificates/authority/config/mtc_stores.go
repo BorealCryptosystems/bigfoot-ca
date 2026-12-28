@@ -22,16 +22,11 @@ type localMTCTarget struct {
 }
 
 func localMTCDriver(name string) string {
-	switch strings.ToLower(name) {
-	case nosql.BBoltDriver:
-		return nosql.BBoltDriver
-	case nosql.BadgerDriver, nosql.BadgerV1Driver:
-		return nosql.BadgerV1Driver
-	case nosql.BadgerV2Driver:
-		return nosql.BadgerV2Driver
-	default:
+	driver, err := nosql.CanonicalLocalDriver(name)
+	if err != nil {
 		return ""
 	}
+	return driver
 }
 
 func canonicalLocalMTCTarget(path string) (string, error) {
@@ -57,32 +52,22 @@ func canonicalLocalMTCTarget(path string) (string, error) {
 }
 
 func localMTCTargets(store *db.Config) ([]localMTCTarget, error) {
-	if store == nil || localMTCDriver(store.Type) == "" ||
-		store.DataSource == "" {
+	if store == nil {
 		return nil, errors.New("MTC local store driver or target is absent")
 	}
-	primary, err := canonicalLocalMTCTarget(store.DataSource)
+	locations, err := nosql.LocalStorePaths(store.Type, store.DataSource, store.ValueDir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("MTC local store: %w", err)
 	}
-	if localMTCDriver(store.Type) == nosql.BBoltDriver {
-		if store.ValueDir != "" {
-			return nil, errors.New("MTC bbolt store cannot set a value directory")
+	targets := make([]localMTCTarget, 0, len(locations))
+	for _, location := range locations {
+		path, err := canonicalLocalMTCTarget(location.Path)
+		if err != nil {
+			return nil, err
 		}
-		return []localMTCTarget{{path: primary}}, nil
+		targets = append(targets, localMTCTarget{path: path, directory: location.Directory})
 	}
-	valueDir := store.ValueDir
-	if valueDir == "" {
-		valueDir = store.DataSource
-	}
-	valueTarget, err := canonicalLocalMTCTarget(valueDir)
-	if err != nil {
-		return nil, err
-	}
-	return []localMTCTarget{
-		{path: primary, directory: true},
-		{path: valueTarget, directory: true},
-	}, nil
+	return targets, nil
 }
 
 // CanonicalMTCLocalStorePaths returns the physical targets that the durable

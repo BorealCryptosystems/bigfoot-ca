@@ -8,7 +8,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
-	"strings"
+	"github.com/smallstep/nosql/nssstore"
 )
 
 // ToX509Certificate converts an Object to an x509 Certificate.
@@ -194,14 +194,10 @@ func (db *NSSDB) DeleteCertificate(ctx context.Context, id uint32) error {
 // ListCertificateObjects returns all x509 certificate objects from the
 // nssPublic table in the cert db.
 func (db *NSSDB) ListCertificateObjects(ctx context.Context) ([]*Object, error) {
-	// a0 is CKA_CLASS and a80 is CKA_CERTIFICATE_TYPE. Both are ulong.
-	certClass := encodeDBUlong(CKO_CERTIFICATE)
-	certType := encodeDBUlong(CKC_X_509)
-	//nolint:gosec // trusted strings
-	q := fmt.Sprintf("SELECT id, %s FROM nssPublic WHERE a0 = ? AND a80 = ?", strings.Join(db.columns, ", "))
-	rows, err := db.Cert.QueryContext(ctx, q, certClass, certType)
-	if err != nil {
-		return nil, err
-	}
-	return db.scanObjects(ctx, rows, false)
+	return db.readObjects(ctx, nssstore.Public, nssstore.Selection{
+		Equal: map[string][]byte{
+			"a0":  encodeDBUlong(CKO_CERTIFICATE),
+			"a80": encodeDBUlong(CKC_X_509),
+		},
+	}, false)
 }

@@ -5,16 +5,13 @@ package nosql
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"fmt"
 	"os"
 	"sync"
 	"testing"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
-	mysqldriver "github.com/go-sql-driver/mysql"
 	storage "github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/testutil"
 )
 
 // This test uses two independent database handles on a real, isolated SQL
@@ -122,31 +119,7 @@ func TestBigfootSQLAccountKeyUniqueAcrossInstances(t *testing.T) {
 	}
 }
 
-var sqlTestTLSOnce sync.Once
-var sqlTestTLSErr error
-
 func configureSQLTestMySQLTLS(t *testing.T) {
 	t.Helper()
-	if caFile := os.Getenv("BIGFOOT_SQL_TEST_MYSQL_TLS_CA_FILE"); caFile != "" {
-		sqlTestTLSOnce.Do(func() {
-			caPEM, err := os.ReadFile(caFile)
-			if err != nil {
-				sqlTestTLSErr = err
-				return
-			}
-			roots := x509.NewCertPool()
-			if !roots.AppendCertsFromPEM(caPEM) {
-				sqlTestTLSErr = fmt.Errorf("isolated MySQL test CA contains no certificate")
-				return
-			}
-			sqlTestTLSErr = mysqldriver.RegisterTLSConfig("bigfoot-v01-verified", &tls.Config{
-				RootCAs:    roots,
-				ServerName: "localhost",
-				MinVersion: tls.VersionTLS12,
-			})
-		})
-		if sqlTestTLSErr != nil {
-			t.Fatalf("registering isolated MySQL TLS configuration failed: %v", sqlTestTLSErr)
-		}
-	}
+	testutil.ConfigureSQLTLS(t)
 }

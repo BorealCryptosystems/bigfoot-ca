@@ -31,7 +31,12 @@ func (db *DB) VerifyPoPChallenge(ctx context.Context, authenticated *acme.Accoun
 func (db *DB) verifyPoPChallengeOnce(ctx context.Context, authenticated *acme.Account,
 	authorizationID, challengeID string, proof []byte,
 ) (*acme.Challenge, error) {
-	if ctx == nil || ctx.Err() != nil || authenticated == nil ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if ctx == nil || authenticated == nil ||
 		authenticated.ID == "" || authenticated.Status != acme.StatusValid || len(proof) != sha256.Size ||
 		authorizationID == "" || challengeID == "" {
 		return nil, acme.NewError(acme.ErrorMalformedType,
@@ -48,7 +53,7 @@ func (db *DB) verifyPoPChallengeOnce(ctx context.Context, authenticated *acme.Ac
 		return nil, acme.NewError(acme.ErrorNotImplementedType,
 			"ACME PoP storage is unavailable")
 	}
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return nil, err
 	}
 	defer db.clearPoPSQLGeneration()
@@ -82,7 +87,10 @@ func (db *DB) verifyPoPChallengeOnce(ctx context.Context, authenticated *acme.Ac
 		return nil, acme.NewErrorISE("ACME PoP state linkage is corrupt")
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
-	if err != nil || !poPAccountMaySign(account, order.ProvisionerID, order.PoP) ||
+	if err != nil {
+		return nil, err
+	}
+	if !poPAccountMaySign(account, order.ProvisionerID, order.PoP) ||
 		authenticated.ProvisionerID != order.ProvisionerID ||
 		!matchesPoPAccountKey(authenticated.Key, authenticated.KeyGeneration, order.PoP) {
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
@@ -95,8 +103,11 @@ func (db *DB) verifyPoPChallengeOnce(ctx context.Context, authenticated *acme.Ac
 		return nil, acme.NewError(acme.ErrorUnauthorizedType,
 			"ML-KEM proof has already been consumed")
 	}
-	ref, err := db.readPoPSlot(challenge.PoPSlot)
-	if err != nil || ref.Version != 1 || ref.OrderID != order.ID ||
+	ref, err := db.readPoPSlotContext(ctx, challenge.PoPSlot)
+	if err != nil {
+		return nil, err
+	}
+	if ref.Version != 1 || ref.OrderID != order.ID ||
 		ref.ChallengeID != challenge.ID ||
 		!ref.ExpiresAt.Equal(order.ExpiresAt) ||
 		len(challenge.PoPVerifier) != sha256.Size ||
@@ -148,7 +159,7 @@ func (db *DB) verifyPoPChallengeOnce(ctx context.Context, authenticated *acme.Ac
 	if authorization.ExpiresAt.Before(guard.deadline) {
 		guard.deadline = authorization.ExpiresAt
 	}
-	if err := db.commitPoPTransitionWithGuard(challenge.PoPSlot,
+	if err := db.commitPoPTransitionWithGuardContext(ctx, challenge.PoPSlot,
 		nextChallenge, nextAuthorization, nextOrder, nil, !valid,
 		"", guard); err != nil {
 		return nil, err
@@ -221,6 +232,13 @@ func (db *DB) commitPoPTransitionWithGuard(slot int, challenge *dbChallenge,
 	authorization *dbAuthz, order *dbOrder, extra *dbChallenge,
 	consume bool, deleteTrace string, guard *poPTimeGuard,
 ) error {
+	return db.commitPoPTransitionWithGuardContext(context.Background(), slot, challenge, authorization, order, extra, consume, deleteTrace, guard)
+}
+
+func (db *DB) commitPoPTransitionWithGuardContext(ctx context.Context, slot int, challenge *dbChallenge,
+	authorization *dbAuthz, order *dbOrder, extra *dbChallenge,
+	consume bool, deleteTrace string, guard *poPTimeGuard,
+) error {
 	tx := new(database.Tx)
 	if challenge != nil {
 		encoded, err := json.Marshal(challenge)
@@ -239,38 +257,47 @@ func (db *DB) commitPoPTransitionWithGuard(slot int, challenge *dbChallenge,
 	if authorization != nil {
 		db.authzIndexMu.Lock()
 		defer db.authzIndexMu.Unlock()
-		if err := db.stagePoPAuthorization(tx, authorization); err != nil {
+		if err := db.stagePoPAuthorizationContext(ctx, tx, authorization); err != nil {
 			return err
 		}
 		if extra != nil && extra.Type == acme.POP01 && extra.Status == acme.StatusInvalid && extra.PoPAuthzID != authorization.ID {
-			proof, err := db.getPoPDBAuthz(context.Background(), extra.PoPAuthzID)
-			if err != nil || proof.AccountID != authorization.AccountID || proof.PoPOrderID != authorization.PoPOrderID ||
+			proof, err := db.getPoPDBAuthz(ctx, extra.PoPAuthzID)
+			if err != nil {
+				return err
+			}
+			if proof.AccountID != authorization.AccountID || proof.PoPOrderID != authorization.PoPOrderID ||
 				proof.Status != acme.StatusPending || proof.Identifier.Type != acme.PoP ||
 				len(proof.ChallengeIDs) != 1 || proof.ChallengeIDs[0] != extra.ID {
 				return errors.New("ACME PoP proof termination is inconsistent")
 			}
 			proof.Status = acme.StatusInvalid
-			if err := db.stagePoPAuthorization(tx, proof); err != nil {
+			if err := db.stagePoPAuthorizationContext(ctx, tx, proof); err != nil {
 				return err
 			}
 		}
 	}
 	if order != nil {
-		if err := db.putPoPOrderTransitionTx(tx, order, nil); err != nil {
+		if err := db.putPoPOrderTransitionTxWithContext(ctx, tx, order, nil); err != nil {
 			return err
 		}
 	}
 	if consume {
-		ref, err := db.readPoPSlot(slot)
-		if err != nil || ref.Version != 1 || ref.OrderID == "" {
+		ref, err := db.readPoPSlotContext(ctx, slot)
+		if err != nil {
+			return err
+		}
+		if ref.Version != 1 || ref.OrderID == "" {
 			return errors.New("ACME PoP active slot is unavailable")
 		}
-		storedOrder, err := db.getPoPDBOrder(context.Background(), ref.OrderID)
-		if err != nil || storedOrder.PoP == nil ||
+		storedOrder, err := db.getPoPDBOrder(ctx, ref.OrderID)
+		if err != nil {
+			return err
+		}
+		if storedOrder.PoP == nil ||
 			(order != nil && order.ID != storedOrder.ID) {
 			return errors.New("ACME PoP active order is unavailable")
 		}
-		accountSlots, err := db.readPoPAccountSlots(storedOrder.AccountID,
+		accountSlots, err := db.readPoPAccountSlotsContext(ctx, storedOrder.AccountID,
 			db.popCapacity)
 		if err != nil {
 			return err
@@ -289,7 +316,7 @@ func (db *DB) commitPoPTransitionWithGuard(slot int, challenge *dbChallenge,
 		tx.Del(popActiveTable, popSlotKey(slot))
 	}
 	if deleteTrace != "" {
-		raw, err := db.getPoPBounded(popTraceTable, []byte(deleteTrace), maxPoPTraceBytes)
+		raw, err := db.getBoundedContext(ctx, popTraceTable, []byte(deleteTrace), maxPoPTraceBytes)
 		if err != nil {
 			return err
 		}
@@ -320,7 +347,7 @@ func (db *DB) commitPoPTransitionWithGuard(slot int, challenge *dbChallenge,
 			tx.AssertAtOrAfterServerTime(guard.deadline)
 		}
 	}
-	if err := db.updatePoPAtomic(tx); err != nil {
+	if err := db.updatePoPAtomicContext(ctx, tx); err != nil {
 		return err
 	}
 	return nil
@@ -328,7 +355,11 @@ func (db *DB) commitPoPTransitionWithGuard(slot int, challenge *dbChallenge,
 
 // The caller holds authzIndexMu through the transaction commit.
 func (db *DB) stagePoPAuthorization(tx *database.Tx, authorization *dbAuthz) error {
-	prior, err := db.getPoPBounded(authzTable, []byte(authorization.ID),
+	return db.stagePoPAuthorizationContext(context.Background(), tx, authorization)
+}
+
+func (db *DB) stagePoPAuthorizationContext(ctx context.Context, tx *database.Tx, authorization *dbAuthz) error {
+	prior, err := db.getBoundedContext(ctx, authzTable, []byte(authorization.ID),
 		maxClassicSQLAuthorizationRecordBytes)
 	if err != nil {
 		return err

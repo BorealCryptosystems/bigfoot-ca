@@ -7,6 +7,7 @@ package nosql
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -157,4 +158,10 @@ func TestClassicV3TerminalPublicationFailureKeepsSignedResult(t *testing.T) {
 			t.Fatalf("published intermediate %d differs from signed result", index)
 		}
 	}
+}
+
+// GetBoundedContext exposes the real store's read capability without changing
+// this fixture's injected mutation behavior.
+func (store *classicTerminalPublicationFailure) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
 }

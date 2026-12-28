@@ -1,17 +1,15 @@
 package nssdb
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1" //nolint:gosec // NSS uses sha1
-	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // enable sql driver
+	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/nssstore"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/internal/utils/convert"
 )
@@ -25,9 +23,7 @@ func init() {
 }
 
 type NSSDB struct {
-	Key      *sql.DB
-	Cert     *sql.DB
-	columns  []string
+	store    *nssstore.Store
 	colTable map[string]bool
 	// aka "intermediate key", this is derived from the user-provided password and
 	// the "global salt" in the metaData. This is used as input to pbkdf2 for all
@@ -37,13 +33,7 @@ type NSSDB struct {
 }
 
 func (db *NSSDB) Close() error {
-	if err := db.Key.Close(); err != nil {
-		return fmt.Errorf("close key db: %w", err)
-	}
-	if err := db.Cert.Close(); err != nil {
-		return fmt.Errorf("close cert db: %w", err)
-	}
-	return nil
+	return db.store.Close()
 }
 
 // New opens connections to the cert9 and key4 sqlite databases in the provided
@@ -54,64 +44,27 @@ func New(dir string, pw []byte) (*NSSDB, error) {
 	if dir == "" {
 		dir = "."
 	}
-	keyfile := filepath.Join(dir, "key4.db")
-	certfile := filepath.Join(dir, "cert9.db")
-
-	if _, err := os.Stat(keyfile); err != nil {
-		return nil, fmt.Errorf("no nss database found in %q", dir)
+	known := make([]string, 0, len(columns))
+	for _, column := range columns {
+		known = append(known, column)
 	}
-	if _, err := os.Stat(certfile); err != nil {
-		return nil, fmt.Errorf("no nss database found in %q", dir)
-	}
-
-	keydb, err := sql.Open("sqlite", "file:"+keyfile)
-	if err != nil {
-		return nil, fmt.Errorf("open keydb %q: %w", keyfile, err)
-	}
-
-	certdb, err := sql.Open("sqlite", "file:"+certfile)
-	if err != nil {
-		return nil, fmt.Errorf("open certdb %q: %w", certfile, err)
-	}
-
-	// For backward and forward compatibility we need to know what columns are in
-	// the nssPrivate and nssPublic tables. They share the same schema.
-	rows, err := certdb.Query("SELECT * FROM nssPublic LIMIT 0")
+	store, err := nssstore.Open(context.Background(), dir, known)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var dbcolumns []string
-	colTable := map[string]bool{}
-	cols, err := rows.ColumnTypes()
+	metadata, err := store.Metadata(context.Background(), "password")
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, store.Close())
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	dbcolumns := store.Columns()
+	colTable := make(map[string]bool, len(dbcolumns))
+	for _, column := range dbcolumns {
+		colTable[column] = true
 	}
-	for _, col := range cols {
-		name := col.Name()
-		if _, ok := columnNames[name]; !ok {
-			// ignore any unknown columns
-			continue
-		}
-		dbcolumns = append(dbcolumns, name)
-		colTable[name] = true
-	}
-
-	var globalSalt []byte
-	err = keydb.QueryRow(`SELECT item1 FROM metaData WHERE id = 'password'`).Scan(&globalSalt)
-	if err != nil {
-		return nil, fmt.Errorf("get salt from metaData table in key db: %w", err)
-	}
-
 	return &NSSDB{
-		Key:      keydb,
-		Cert:     certdb,
-		columns:  dbcolumns,
+		store:    store,
 		colTable: colTable,
-		passKey:  intermediateKey(pw, globalSalt),
+		passKey:  intermediateKey(pw, metadata.Item1),
 	}, nil
 }
 
@@ -139,31 +92,19 @@ func (db *NSSDB) ListObjects(ctx context.Context) ([]*Object, error) {
 
 // ListObjectsPublic fetches all objects in the nssPublic table in the cert db.
 func (db *NSSDB) ListObjectsPublic(ctx context.Context) ([]*Object, error) {
-	//nolint:gosec // trusted strings
-	q := fmt.Sprintf("SELECT id, %s FROM nssPublic", strings.Join(db.columns, ", "))
-	rows, err := db.Cert.QueryContext(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	return db.scanObjects(ctx, rows, false)
+	return db.readObjects(ctx, nssstore.Public, nssstore.Selection{}, false)
 }
 
 // ListObjectPrivate fetches all rows in the nssPrivate table in the key db.
 func (db *NSSDB) ListObjectsPrivate(ctx context.Context) ([]*Object, error) {
-	//nolint:gosec // trusted strings
-	q := fmt.Sprintf("SELECT id, %s FROM nssPrivate", strings.Join(db.columns, ", "))
-	rows, err := db.Key.QueryContext(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	return db.scanObjects(ctx, rows, false)
+	return db.readObjects(ctx, nssstore.Private, nssstore.Selection{}, false)
 }
 
 // GetObject fetches a single object by id from either the nssPublic table in the cert db
 // or the nssPrivate table in the key db if not found in nssPublic.
 func (db *NSSDB) GetObject(ctx context.Context, id uint32) (*Object, error) {
 	obj, err := db.GetObjectPublic(ctx, id)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !database.IsErrNotFound(err) {
 		return nil, err
 	}
 	if err == nil {
@@ -174,25 +115,21 @@ func (db *NSSDB) GetObject(ctx context.Context, id uint32) (*Object, error) {
 
 // GetObjectPublic fetches a single object by id from the nssPublic table in the cert db.
 func (db *NSSDB) GetObjectPublic(ctx context.Context, id uint32) (*Object, error) {
-	//nolint:gosec // trusted strings
-	q := fmt.Sprintf("SELECT id, %s FROM nssPublic WHERE id = ?", strings.Join(db.columns, ", "))
-	rows, err := db.Cert.QueryContext(ctx, q, id)
+	record, err := db.store.Get(ctx, nssstore.Public, id)
 	if err != nil {
 		return nil, err
 	}
-	return db.scanObject(ctx, rows, false)
+	return db.objectFromRecord(ctx, record, false)
 }
 
 // GetObjectPrivate fetches a single object by id from the nssPrivate table in
 // the key db.
 func (db *NSSDB) GetObjectPrivate(ctx context.Context, id uint32) (*Object, error) {
-	//nolint:gosec // trusted strings
-	q := fmt.Sprintf("SELECT id, %s FROM nssPrivate WHERE id = ?", strings.Join(db.columns, ", "))
-	rows, err := db.Key.QueryContext(ctx, q, id)
+	record, err := db.store.Get(ctx, nssstore.Private, id)
 	if err != nil {
 		return nil, err
 	}
-	obj, err := db.scanObject(ctx, rows, true)
+	obj, err := db.objectFromRecord(ctx, record, true)
 	if err != nil {
 		return nil, err
 	}
@@ -251,80 +188,45 @@ func (db *NSSDB) InsertPrivate(ctx context.Context, obj *Object) (uint32, error)
 }
 
 func (db *NSSDB) insert(ctx context.Context, obj *Object, private bool) error {
-	cols := []string{"id"}
-	vals := []any{obj.ID}
-	params := []string{"?"}
-
-	for name, data := range obj.Attributes {
-		if _, ok := obj.EncryptedAttributes[name]; ok {
-			// insert the encrypted value, not the plaintext value
+	attributes := make(map[string][]byte)
+	add := func(name string, value []byte) error {
+		column := columns[name]
+		if !db.colTable[column] {
+			return fmt.Errorf("db does not have a column for %q", name)
+		}
+		if _, exists := attributes[column]; exists {
+			return fmt.Errorf("duplicate NSS attribute %q", name)
+		}
+		attributes[column] = value
+		return nil
+	}
+	for name, value := range obj.Attributes {
+		if _, encrypted := obj.EncryptedAttributes[name]; encrypted {
 			continue
 		}
-		col := columns[name]
-		if _, ok := db.colTable[col]; !ok {
-			return fmt.Errorf("db does not have a column for %q", name)
+		if err := add(name, value); err != nil {
+			return err
 		}
-		cols = append(cols, col)
-		vals = append(vals, data)
-		params = append(params, "?")
 	}
-	for name, data := range obj.EncryptedAttributes {
-		col := columns[name]
-		if _, ok := db.colTable[col]; !ok {
-			return fmt.Errorf("db does not have a column for %q", name)
+	for name, value := range obj.EncryptedAttributes {
+		if err := add(name, value); err != nil {
+			return err
 		}
-		cols = append(cols, col)
-		vals = append(vals, data)
-		params = append(params, "?")
 	}
-	for name, u := range obj.ULongAttributes {
-		col := columns[name]
-		if _, ok := db.colTable[col]; !ok {
-			return fmt.Errorf("db does not have a column for %q", name)
+	for name, value := range obj.ULongAttributes {
+		if err := add(name, encodeDBUlong(value)); err != nil {
+			return err
 		}
-		cols = append(cols, col)
-		vals = append(vals, encodeDBUlong(u))
-		params = append(params, "?")
 	}
-
-	certTx, err := db.Cert.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	metadata := make([]nssstore.Metadata, 0, len(obj.Metadata))
+	for _, item := range obj.Metadata {
+		metadata = append(metadata, nssstore.Metadata{ID: item.ID, Item1: item.Item1, Item2: item.Item2})
 	}
-	defer certTx.Rollback()
-	keyTx, err := db.Key.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer keyTx.Rollback()
+	area := nssstore.Public
 	if private {
-		//nolint:gosec // trusted strings
-		q := fmt.Sprintf("INSERT INTO nssPrivate (%s) VALUES (%s)", strings.Join(cols, ", "), strings.Join(params, ", "))
-		if _, err := keyTx.ExecContext(ctx, q, vals...); err != nil {
-			return err
-		}
-	} else {
-		//nolint:gosec // trusted strings
-		q := fmt.Sprintf("INSERT INTO nssPublic (%s) VALUES (%s)", strings.Join(cols, ", "), strings.Join(params, ", "))
-		if _, err := certTx.ExecContext(ctx, q, vals...); err != nil {
-			return err
-		}
+		area = nssstore.Private
 	}
-
-	for _, metadata := range obj.Metadata {
-		const q = "INSERT INTO metaData (id, item1, item2) VALUES (?, ?, ?)"
-		if _, err := keyTx.ExecContext(ctx, q, metadata.ID, metadata.Item1, metadata.Item2); err != nil {
-			return err
-		}
-	}
-	if err := keyTx.Commit(); err != nil {
-		return err
-	}
-	if err := certTx.Commit(); err != nil {
-		return err
-	}
-
-	return nil
+	return db.store.Insert(ctx, area, nssstore.Record{ID: obj.ID, Attributes: attributes}, metadata)
 }
 
 // Delete deletes an object.
@@ -340,13 +242,12 @@ func (db *NSSDB) DeleteObject(ctx context.Context, id uint32) error {
 
 // DeletePublic deletes an object from the nssPublic database in the cert db.
 func (db *NSSDB) DeleteObjectPublic(ctx context.Context, id uint32) error {
-	_, err := db.Cert.ExecContext(ctx, "DELETE FROM nssPublic WHERE id = ?", id)
-	return err
+	return db.store.Delete(ctx, nssstore.Public, id)
 }
 
 // DeletePrivate deletes an object from the nssPrivate database in the key db.
 func (db *NSSDB) DeleteObjectPrivate(ctx context.Context, id uint32) error {
-	_, err := db.Key.ExecContext(ctx, "DELETE FROM nssPrivate WHERE id = ?", id)
+	err := db.store.Delete(ctx, nssstore.Private, id)
 	if err != nil {
 		return err
 	}
@@ -360,115 +261,49 @@ func (db *NSSDB) DeleteObjectPrivate(ctx context.Context, id uint32) error {
 // Reset deletes all objects and their metadata from the certificate and key
 // databases. It does not delete the password from the metaData table.
 func (db *NSSDB) Reset(ctx context.Context) error {
-	certTx, err := db.Cert.BeginTx(ctx, nil)
-	if err != nil {
-		return nil
-	}
-	defer certTx.Rollback()
-	keyTx, err := db.Key.BeginTx(ctx, nil)
-	if err != nil {
-		return nil
-	}
-	defer keyTx.Rollback()
-	_, err = certTx.ExecContext(ctx, "DELETE FROM nssPublic")
-	if err != nil {
-		return err
-	}
-	_, err = keyTx.ExecContext(ctx, "DELETE FROM nssPrivate")
-	if err != nil {
-		return err
-	}
-	_, err = keyTx.ExecContext(ctx, `DELETE FROM metaData WHERE id <> "password"`)
-	if err != nil {
-		return err
-	}
-
-	if err := certTx.Commit(); err != nil {
-		return err
-	}
-	if err := keyTx.Commit(); err != nil {
-		return err
-	}
-
-	return nil
+	return db.store.Reset(ctx)
 }
 
-func (db *NSSDB) scanObject(ctx context.Context, rows *sql.Rows, private bool) (*Object, error) {
-	objects, err := db.scanObjects(ctx, rows, private)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(objects) == 0 {
-		return nil, sql.ErrNoRows
-	}
-
-	return objects[0], nil
-}
-
-func (db *NSSDB) scanObjects(ctx context.Context, rows *sql.Rows, private bool) ([]*Object, error) {
+func (db *NSSDB) readObjects(ctx context.Context, area nssstore.Area, selection nssstore.Selection, private bool) ([]*Object, error) {
 	objects := []*Object{}
-
-	for rows.Next() {
-		object, err := db.scan(ctx, rows, private)
+	err := db.store.Read(ctx, area, selection, func(record nssstore.Record) error {
+		object, err := db.objectFromRecord(ctx, record, private)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		objects = append(objects, object)
-	}
-
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-
 	return objects, nil
 }
 
-func (db *NSSDB) scan(ctx context.Context, rows *sql.Rows, private bool) (*Object, error) {
+func (db *NSSDB) objectFromRecord(ctx context.Context, record nssstore.Record, private bool) (*Object, error) {
 	row := &Object{
+		ID:                  record.ID,
 		Attributes:          map[string][]byte{},
 		ULongAttributes:     map[string]uint32{},
 		EncryptedAttributes: map[string][]byte{},
 	}
-	dest := make([]any, len(db.columns)+1)
-	id := sql.NullInt64{}
-	dest[0] = &id
-	for i := range db.columns {
-		dest[i+1] = &sql.Null[[]byte]{}
-	}
-	err := rows.Scan(dest...)
-	if err != nil {
-		return nil, err
-	}
-	for i, dst := range dest[1:] {
-		col := db.columns[i]
-		name := columnNames[col]
-
-		b := dst.(*sql.Null[[]byte])
-		if b.Valid {
-			data := b.V
-			if _, ok := ulongAttributes[name]; ok {
-				row.ULongAttributes[name] = decodeDBUlong(data)
-			} else if _, ok := privateAttributes[name]; ok && private {
-				// private attributes are only encrypted in nssPrivate in the key db
-				row.EncryptedAttributes[name] = data
-			} else {
-				row.Attributes[name] = data
+	for column, data := range record.Attributes {
+		name := columnNames[column]
+		if _, ok := ulongAttributes[name]; ok {
+			if len(data) != 4 {
+				return nil, fmt.Errorf("invalid NSS integer attribute %q length", name)
 			}
+			row.ULongAttributes[name] = decodeDBUlong(data)
+		} else if _, ok := privateAttributes[name]; ok && private {
+			row.EncryptedAttributes[name] = data
+		} else {
+			row.Attributes[name] = data
 		}
 	}
-
-	u32ID, err := convert.SafeUint32(id.Int64)
-	if err != nil {
-		return nil, fmt.Errorf("failed converting %d to uint32: %w", id.Int64, err)
-	}
-
-	row.ID = u32ID
 	if _, ok := row.EncryptedAttributes["CKA_VALUE"]; ok {
-		ckaValSignatureID := keySignatureID(row.ID)
-		md, err := db.GetMetadata(ctx, ckaValSignatureID)
+		md, err := db.GetMetadata(ctx, keySignatureID(row.ID))
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		case database.IsErrNotFound(err):
 		case err != nil:
 			return nil, err
 		default:
@@ -485,14 +320,23 @@ func (db *NSSDB) getObjectID(ctx context.Context) (uint32, error) {
 		return 0, fmt.Errorf("failed converting timestamp to uint32: %w", err)
 	}
 
+	return db.findObjectID(ctx, id)
+}
+
+// findObjectID skips reserved zero and stops promptly if the scan is canceled.
+func (db *NSSDB) findObjectID(ctx context.Context, id uint32) (uint32, error) {
 	for range 0x40000000 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		id &= 0x3fffffff
 		if id == 0 {
+			id++
 			continue
 		}
 		_, err := db.GetObject(ctx, id)
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		case database.IsErrNotFound(err):
 			return id, nil
 		case err != nil:
 			return 0, err
@@ -505,42 +349,34 @@ func (db *NSSDB) getObjectID(ctx context.Context) (uint32, error) {
 
 // findByAttr returns ids of objects having the specified attribute value.
 func (db *NSSDB) findByAttr(ctx context.Context, ckaClass uint32, name string, val []byte) ([]uint32, error) {
-	col := columns[name]
-	if !db.colTable[col] {
+	column := columns[name]
+	if !db.colTable[column] {
 		return nil, fmt.Errorf("this nss db does not have a column for the attribute %q", name)
 	}
-
-	var rows *sql.Rows
-	var err error
+	area := nssstore.Public
+	equal := map[string][]byte{
+		"a0": encodeDBUlong(ckaClass),
+	}
 	switch ckaClass {
 	case CKO_PRIVATE_KEY:
-		q := fmt.Sprintf("SELECT id FROM nssPrivate WHERE %s = ? AND a0 = ? AND id IS NOT NULL", col)
-		rows, err = db.Key.QueryContext(ctx, q, val, encodeDBUlong(CKO_PRIVATE_KEY))
+		area = nssstore.Private
 	case CKO_PUBLIC_KEY:
-		q := fmt.Sprintf("SELECT id FROM nssPublic WHERE %s = ? AND a0 =  ? AND id IS NOT NULL", col)
-		rows, err = db.Cert.QueryContext(ctx, q, val, encodeDBUlong(CKO_PUBLIC_KEY))
 	case CKO_CERTIFICATE:
-		q := fmt.Sprintf("SELECT id FROM nssPublic WHERE %s = ? AND a0 = ? AND a80 = ? AND id IS NOT NULL", col)
-		rows, err = db.Cert.QueryContext(ctx, q, val, encodeDBUlong(CKO_CERTIFICATE), encodeDBUlong(CKC_X_509))
+		equal["a80"] = encodeDBUlong(CKC_X_509)
 	default:
 		return nil, fmt.Errorf("unsupported class %d", ckaClass)
 	}
+	if fixed, exists := equal[column]; exists && !bytes.Equal(fixed, val) {
+		return nil, nil
+	}
+	equal[column] = val
+	var ids []uint32
+	err := db.store.Read(ctx, area, nssstore.Selection{Equal: equal}, func(record nssstore.Record) error {
+		ids = append(ids, record.ID)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var ids []uint32
-	for rows.Next() {
-		var id uint32
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
 	return ids, nil
 }

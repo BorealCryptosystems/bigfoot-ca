@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/smallstep/nosql/database"
 )
 
 // orderV3PageRows reads only compact index records. It never loads a core,
@@ -16,7 +18,7 @@ import (
 func (db *DB) orderV3PageRows(ctx context.Context, accountID string,
 	after []byte, limit int,
 ) ([]orderIndexV3, []byte, error) {
-	if ctx == nil || ctx.Err() != nil || limit <= 0 ||
+	if ctx == nil || limit <= 0 ||
 		limit > maxAccountOrderProjectionPageKeys {
 		return nil, nil, errors.New("invalid ACME account order page request")
 	}
@@ -32,13 +34,16 @@ func (db *DB) orderV3PageRows(ctx context.Context, accountID string,
 		}
 		cursor = after
 	}
-	pager, ok := db.db.(boundedStorePager)
+	pager, ok := db.db.(database.ContextPager)
 	if !ok {
-		return nil, nil, errors.New("bounded ACME order paging is unavailable")
+		return nil, nil, database.ErrOpNotSupported
 	}
-	entries, err := pager.ListPage(accountOrderPageV3Table,
+	entries, err := pager.ListPageContext(ctx, accountOrderPageV3Table,
 		cursor, limit, maxOrderV3IndexBytes)
-	if err != nil || len(entries) > limit {
+	if err != nil {
+		return nil, nil, fmt.Errorf("read ACME order index page: %w", err)
+	}
+	if len(entries) > limit {
 		return nil, nil, errors.New("ACME order index page is unavailable")
 	}
 	rows := make([]orderIndexV3, 0, limit)

@@ -246,6 +246,11 @@ func (db *DB) configurePoPOnce(capacity, perAccount, orderBytes int) error {
 	} else if _, err := db.readPoPGeneration(); err != nil {
 		return errors.New("ACME PoP generation is corrupt")
 	}
+	for slot := range db.popRecoveryNotices {
+		if slot >= capacity {
+			delete(db.popRecoveryNotices, slot)
+		}
+	}
 	db.popCapacity = capacity
 	db.popAccountCapacity = perAccount
 	db.popOrderBytes = orderBytes
@@ -303,6 +308,12 @@ func (db *DB) createPoPOrderWithReplacement(ctx context.Context,
 	order *acme.Order, authorizations []*acme.Authorization,
 	verifier [sha256.Size]byte, replacesID string,
 ) error {
+	if ctx == nil {
+		return errors.New("ACME PoP creation context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if db == nil {
 		return errors.New("ACME PoP store is absent")
 	}
@@ -318,6 +329,9 @@ func (db *DB) createPoPOrderWithReplacement(ctx context.Context,
 		}
 		err := db.createPoPOrderOnce(ctx, order, authorizations,
 			verifier, replacesID)
+		if err != nil && ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
 		if replacesID != "" && errors.Is(err, database.ErrCompareFailed) {
 			if occupied := db.replacementOccupied(ctx, replacesID); occupied != nil {
 				return occupied
@@ -341,7 +355,10 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	authorizations []*acme.Authorization, verifier [sha256.Size]byte,
 	replacesID string,
 ) error {
-	if ctx == nil || ctx.Err() != nil || order == nil || !order.PoP.Valid() ||
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if ctx == nil || order == nil || !order.PoP.Valid() ||
 		order.ID != "" || order.AccountID == "" || order.ProvisionerID == "" ||
 		order.Replaces != replacesID ||
 		order.Status != acme.StatusPending ||
@@ -357,7 +374,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 	if !createdAt.Before(order.ExpiresAt) {
 		return acme.NewError(acme.ErrorMalformedType, "invalid PoP order")
 	}
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return err
 	}
 	db.popMu.Lock()
@@ -434,26 +451,31 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		return acme.NewError(acme.ErrorNotImplementedType,
 			"ACME PoP storage is unavailable")
 	}
-	if err := db.capturePoPSQLGeneration(); err != nil {
+	if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 		return err
 	}
 	defer db.clearPoPSQLGeneration()
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx,
 		order.AccountID)
-	if err != nil || !poPAccountMaySign(account, order.ProvisionerID, order.PoP) {
+	if err != nil {
+		return fmt.Errorf("read PoP creation account: %w", err)
+	}
+	if !poPAccountMaySign(account, order.ProvisionerID, order.PoP) {
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP account is inactive or belongs to another provisioner")
 	}
-	index, err := db.readPoPCapacityIndex()
+	index, err := db.readPoPCapacityIndexContext(ctx)
 	if err != nil {
-		db.popReady = false
-		return acme.NewErrorISE("ACME PoP capacity index is unavailable")
+		if ctx.Err() == nil {
+			db.popReady = false
+		}
+		return fmt.Errorf("ACME PoP capacity index is unavailable: %w", err)
 	}
 	available := index.firstFree()
-	accountSlots, err := db.readPoPAccountSlots(order.AccountID,
+	accountSlots, err := db.readPoPAccountSlotsContext(ctx, order.AccountID,
 		db.popCapacity)
 	if err != nil {
-		return acme.NewErrorISE("ACME PoP account index is inconsistent")
+		return fmt.Errorf("ACME PoP account index is inconsistent: %w", err)
 	}
 	for _, accountSlot := range accountSlots {
 		member, ok := index.Members[accountSlot.OrderID]
@@ -466,14 +488,20 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		index.AccountCounts[order.AccountID] >= db.popAccountCapacity {
 		return acme.NewErrorISE("ACME PoP active order capacity is exhausted")
 	}
-	if _, err := db.readPoPSlot(available); !nosql.IsErrNotFound(err) {
+	if _, err := db.readPoPSlotContext(ctx, available); !nosql.IsErrNotFound(err) {
+		if err != nil {
+			if ctx.Err() == nil {
+				db.popReady = false
+			}
+			return fmt.Errorf("read ACME PoP free slot: %w", err)
+		}
 		db.popReady = false
 		return acme.NewErrorISE("ACME PoP free slot is not empty")
 	}
 	if err := assignPoPIDs(order, authorizations); err != nil {
 		return err
 	}
-	if err := db.ensurePoPIDsFree(order, authorizations); err != nil {
+	if err := db.ensurePoPIDsFree(ctx, order, authorizations); err != nil {
 		return err
 	}
 	tx := new(database.Tx)
@@ -536,7 +564,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 		return acme.NewError(acme.ErrorMalformedType,
 			"PoP order exceeds configured stored size")
 	}
-	if err := db.createOrderV3Tx(tx, &record); err != nil {
+	if err := db.createOrderV3Tx(ctx, tx, &record); err != nil {
 		return err
 	}
 	if replacesID != "" {
@@ -577,7 +605,7 @@ func (db *DB) createPoPOrderOnce(ctx context.Context, order *acme.Order,
 			return err
 		}
 	}
-	if err := db.updatePoPAtomic(tx); err != nil {
+	if err := db.updatePoPAtomicContext(ctx, tx); err != nil {
 		return err
 	}
 	return nil
@@ -603,7 +631,11 @@ func resetPoPIDs(order *acme.Order, authorizations []*acme.Authorization) {
 }
 
 func (db *DB) readPoPSlot(slot int) (popActiveRef, error) {
-	encoded, err := db.getPoPBounded(popActiveTable, popSlotKey(slot), 512)
+	return db.readPoPSlotContext(context.Background(), slot)
+}
+
+func (db *DB) readPoPSlotContext(ctx context.Context, slot int) (popActiveRef, error) {
+	encoded, err := db.getBoundedContext(ctx, popActiveTable, popSlotKey(slot), 512)
 	if err != nil {
 		return popActiveRef{}, err
 	}
@@ -650,10 +682,10 @@ func matchesPoPOrderIdentifier(identifier acme.Identifier,
 	return authorization.Identifier == identifier && !authorization.Wildcard
 }
 
-func (db *DB) ensurePoPIDsFree(order *acme.Order,
+func (db *DB) ensurePoPIDsFree(ctx context.Context, order *acme.Order,
 	authorizations []*acme.Authorization,
 ) error {
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return err
 	}
 	objects := []struct {
@@ -673,7 +705,7 @@ func (db *DB) ensurePoPIDsFree(order *acme.Order,
 		}
 	}
 	for _, object := range objects {
-		_, err := db.getPoPBounded(object.table, []byte(object.id), 1)
+		_, err := db.getBoundedContext(ctx, object.table, []byte(object.id), 1)
 		if err == nil {
 			return errors.New("ACME PoP resource ID collision")
 		}

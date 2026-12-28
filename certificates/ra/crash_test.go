@@ -504,7 +504,12 @@ func checkInterruption(t *testing.T, cut interruption, state string, wantPhase p
 	store, err := db.OpenForRole(cfg.DB)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Shutdown()) })
-	j := journal{store: store, cfg: cfg.RAOperations, identity: proof.Identity, role: []byte("active"), local: cfg.DB.Type == "bbolt"}
+	j := journal{
+		store:    store,
+		cfg:      cfg.RAOperations,
+		identity: proof.Identity,
+		role:     []byte("active"),
+	}
 	observe := func() record {
 		t.Helper()
 		r, err := j.read(proof.ID)

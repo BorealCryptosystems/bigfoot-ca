@@ -165,6 +165,9 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 					return err
 				}
 			}
+			if handled, err := o.refreshClassicProcessing(ctx, db); handled {
+				return err
+			}
 			if classicStore, ok := db.(interface {
 				CheckClassicProcessingV3(context.Context, string, string) error
 			}); ok {
@@ -418,6 +421,9 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 
 	switch o.Status {
 	case StatusInvalid:
+		if o.Assignment != nil {
+			return abandonedBoundOrder()
+		}
 		return NewError(ErrorOrderNotReadyType, "order %s has been abandoned", o.ID)
 	case StatusValid:
 		if o.Assignment != nil {
@@ -437,6 +443,9 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 			}
 			if o.Status == StatusValid {
 				return nil
+			}
+			if o.Status == StatusInvalid {
+				return abandonedBoundOrder()
 			}
 			return NewError(ErrorOrderNotReadyType, "bound signing outcome remains uncertain")
 		}

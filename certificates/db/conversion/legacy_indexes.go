@@ -46,17 +46,14 @@ func (s *sourceSnapshot) checkCAResults(driver nosql.DB) bool {
 	return true
 }
 
-func (s *sourceSnapshot) checkSecurity(engine registry.Engine) bool {
+func (s *sourceSnapshot) checkSecurity() bool {
 	for id, raw := range s.Rows["used_ott"] {
 		if id == "" || len(raw) == 0 {
 			return false
 		}
 	}
-	for _, name := range []string{securityProofs, securityHandles, securityCertificates, securityPaths} {
-		if engine == registry.BadgerV1 && len(s.Rows[name]) != 0 {
-			return false
-		}
-	}
+	// nosql has decoded the physical store. These records share the same
+	// logical format and must pass the same checks on every local driver.
 	for id, raw := range s.Rows[securityProofs] {
 		if !validLegacyProof(id, raw) {
 			return false

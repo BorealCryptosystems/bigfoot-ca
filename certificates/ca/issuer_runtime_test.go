@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -29,10 +30,12 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
 type issuerListenerFixture struct {
+	guard           *registry.Guard
 	closeTransition func()
 	service         *IssuerService
 	store           *registry.Store
@@ -47,17 +50,31 @@ type issuerListenerFixture struct {
 
 func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner string) issuerListenerFixture {
 	t.Helper()
+	return activateIssuerListenerProfile(t, cfg, acmeProvisioner, "ECDSA")
+}
+
+func activateIssuerListenerProfile(t *testing.T, cfg *config.Config, acmeProvisioner, profile string) issuerListenerFixture {
+	t.Helper()
 	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}}
 	require.NotEmpty(t, cfg.InsecureAddress)
 	rawURL := "http://" + cfg.InsecureAddress + "/crl/first"
 	dir := t.TempDir()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	var key crypto.Signer
+	var err error
+	switch profile {
+	case "ECDSA":
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "ML-DSA-65":
+		key, err = mldsa.GenerateKey(mldsa.MLDSA65())
+	default:
+		t.Fatal("unsupported issuer fixture profile")
+	}
 	require.NoError(t, err)
 	now := time.Now().UTC().Truncate(time.Second)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(11), Subject: pkix.Name{CommonName: "List owner"},
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour)}
-	raw, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	raw, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(raw)
 	require.NoError(t, err)
@@ -151,6 +168,7 @@ func activateIssuerListener(t *testing.T, cfg *config.Config, acmeProvisioner st
 	active, err := r.Activate(t.Context(), p, c)
 	require.NoError(t, err)
 	return issuerListenerFixture{
+		guard:   guard,
 		service: service, store: s, ref: ref, issuer: raw, url: rawURL,
 		source: source, config: storeConfig, home: home,
 		assignment: registry.Assignment{

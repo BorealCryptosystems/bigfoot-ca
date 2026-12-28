@@ -5,7 +5,6 @@ package ca
 
 import (
 	"context"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/smallstep/nosql/testutil"
 )
 
 // prepareRAStore is restricted to disposable SQL servers on the isolated
@@ -37,29 +37,18 @@ func prepareRAStore(t *testing.T, cfg *config.Config, backend string) {
 		}
 		return s
 	}
-	var driver, initializer, service, initDSN, runtimeDSN, unlock, lock string
-	var grants []string
+	var initializer, service, initDSN, runtimeDSN string
 	switch backend {
 	case "postgresql":
-		driver, initializer, service = "pgx", "postgres", "ra_service"
+		initializer, service = "postgres", "ra_service"
 		const format = "postgres://%s:%s@pg:5432/ra_test?sslmode=verify-full&sslrootcert=/run/ra/pg-cert.pem"
 		initDSN = fmt.Sprintf(format, initializer, password("pg-root"))
 		runtimeDSN = fmt.Sprintf(format, service, password("pg-app"))
-		grants = []string{
-			"GRANT CONNECT ON DATABASE ra_test TO ra_service",
-			"GRANT USAGE ON SCHEMA public TO ra_service",
-			"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ra_service",
-		}
-		unlock = "ALTER ROLE ra_service LOGIN"
-		lock = "ALTER ROLE ra_service NOLOGIN"
 	case "mysql":
-		driver, initializer, service = "mysql", "root@%", "ra_service@%"
+		initializer, service = "root@%", "ra_service@%"
 		const format = "%s:%s@tcp(mysql:3306)/ra_test?tls=true&parseTime=true"
 		initDSN = fmt.Sprintf(format, "root", password("mysql-root"))
 		runtimeDSN = fmt.Sprintf(format, "ra_service", password("mysql-app"))
-		grants = []string{"GRANT SELECT, INSERT, UPDATE, DELETE ON ra_test.* TO 'ra_service'@'%'"}
-		unlock = "ALTER USER 'ra_service'@'%' ACCOUNT UNLOCK"
-		lock = "ALTER USER 'ra_service'@'%' ACCOUNT LOCK"
 	default:
 		t.Fatal("unsupported disposable SQL backend")
 	}
@@ -83,29 +72,18 @@ func prepareRAStore(t *testing.T, cfg *config.Config, backend string) {
 	if err := InitializeEmptySQLAuthority(ctx, classic, initConfig, initializer, service, target); err != nil {
 		t.Fatalf("initialize disposable SQL authority (%T)", err)
 	}
-	admin, err := sql.Open(driver, initDSN)
-	if err != nil {
-		t.Fatal("open disposable SQL initializer")
-	}
-	t.Cleanup(func() {
-		if err := admin.Close(); err != nil {
-			t.Error("close disposable SQL initializer")
-		}
-	})
-	for _, grant := range grants {
-		if _, err := admin.ExecContext(ctx, grant); err != nil {
-			t.Fatal("grant disposable SQL data access")
-		}
-	}
-	if _, err := admin.ExecContext(ctx, unlock); err != nil {
-		t.Fatal("activate disposable SQL service")
+	if err := testutil.GrantFixtureServiceData(ctx, backend, initDSN, "ra_test", service); err != nil {
+		t.Fatalf("grant disposable SQL data access (%T)", err)
 	}
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
-		if _, err := admin.ExecContext(cleanup, lock); err != nil {
-			t.Error("disable disposable SQL service")
+		if err := testutil.SetFixtureServiceLogin(cleanup, backend, initDSN, service, false); err != nil {
+			t.Errorf("disable disposable SQL service (%T)", err)
 		}
 	})
+	if err := testutil.SetFixtureServiceLogin(ctx, backend, initDSN, service, true); err != nil {
+		t.Fatalf("activate disposable SQL service (%T)", err)
+	}
 	cfg.DB = runtimeConfig
 }

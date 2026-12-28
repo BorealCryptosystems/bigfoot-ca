@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/pkg/errors"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
+	"github.com/pkg/errors"
 	"github.com/smallstep/linkedca"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -40,8 +41,8 @@ func (dba *dbAdmin) clone() *dbAdmin {
 	return &u
 }
 
-func (db *DB) getDBAdminBytes(_ context.Context, id string) ([]byte, error) {
-	data, err := db.db.Get(adminsTable, []byte(id))
+func (db *DB) getDBAdminBytes(ctx context.Context, id string) ([]byte, error) {
+	data, err := database.ReadContext(ctx, db.db, adminsTable, []byte(id))
 	if nosql.IsErrNotFound(err) {
 		return nil, admin.NewError(admin.ErrorNotFoundType, "admin %s not found", id)
 	} else if err != nil {
@@ -102,13 +103,16 @@ func (db *DB) GetAdmin(ctx context.Context, id string) (*linkedca.Admin, error) 
 // GetAdmins retrieves and unmarshals all active (not deleted) admins
 // from the database.
 // TODO should we be paginating?
-func (db *DB) GetAdmins(context.Context) ([]*linkedca.Admin, error) {
-	dbEntries, err := db.db.List(adminsTable)
+func (db *DB) GetAdmins(ctx context.Context) ([]*linkedca.Admin, error) {
+	dbEntries, err := database.ReadListContext(ctx, db.db, adminsTable)
 	if err != nil {
 		return nil, errors.Wrap(err, "error loading admins")
 	}
 	var admins = []*linkedca.Admin{}
 	for _, entry := range dbEntries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		adm, err := db.unmarshalAdmin(entry.Value, string(entry.Key))
 		if err != nil {
 			var ae *admin.Error
@@ -124,6 +128,9 @@ func (db *DB) GetAdmins(context.Context) ([]*linkedca.Admin, error) {
 			continue
 		}
 		admins = append(admins, adm)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return admins, nil
 }

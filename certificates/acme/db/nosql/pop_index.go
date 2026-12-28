@@ -175,7 +175,11 @@ func (db *DB) inspectPoPCapacity(ctx context.Context, capacity, orderBytes int,
 }
 
 func (db *DB) readPoPCapacityIndex() (*popCapacityIndex, error) {
-	data, err := db.getPoPBounded(popMetadataTable, []byte(popIndexKey),
+	return db.readPoPCapacityIndexContext(context.Background())
+}
+
+func (db *DB) readPoPCapacityIndexContext(ctx context.Context) (*popCapacityIndex, error) {
+	data, err := db.getBoundedContext(ctx, popMetadataTable, []byte(popIndexKey),
 		popCapacityIndexByteLimit(db.popCapacity))
 	if err != nil {
 		return nil, err
@@ -213,8 +217,8 @@ func (index *popCapacityIndex) validate() error {
 	return nil
 }
 
-func (db *DB) extendPoPCapacityIndex(tx *database.Tx) error {
-	index, err := db.readPoPCapacityIndex()
+func (db *DB) extendPoPCapacityIndexContext(ctx context.Context, tx *database.Tx) error {
+	index, err := db.readPoPCapacityIndexContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -245,7 +249,7 @@ func (db *DB) extendPoPCapacityIndex(tx *database.Tx) error {
 					return errors.New("ACME PoP active mutation is corrupt")
 				}
 			} else {
-				ref, err = db.readPoPSlot(slot)
+				ref, err = db.readPoPSlotContext(ctx, slot)
 				if err != nil {
 					return err
 				}

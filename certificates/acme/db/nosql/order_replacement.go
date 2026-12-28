@@ -47,7 +47,10 @@ func (db *DB) CreateBoundOrder(ctx context.Context, order *acme.Order,
 func (db *DB) createWithAuthorizations(ctx context.Context, order *acme.Order,
 	authorizations []*acme.Authorization, replacesID string,
 ) error {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if db == nil || db.db == nil || ctx == nil ||
 		order == nil || order.ID != "" || order.AccountID == "" ||
 		order.ProvisionerID == "" || order.Replaces != replacesID ||
 		order.PoP != nil || order.MTC != nil || order.MTCLifecycle != nil ||
@@ -110,19 +113,21 @@ func (db *DB) createWithAuthorizations(ctx context.Context, order *acme.Order,
 				return err
 			}
 		}
-		tx, err := db.prepareReplacementOrderTx(order,
+		tx, err := db.prepareReplacementOrderTx(ctx, order,
 			authorizations, replacesID, createdAt)
 		if err != nil {
 			return err
 		}
-		if err := db.db.Update(tx); err == nil {
+		if err := db.updateContext(ctx, tx); err == nil {
 			return nil
+		} else if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
 		} else if errors.Is(err, database.ErrTimeConditionFailed) {
 			// An expiry or quota assertion refused before COMMIT.
 			// Recheck expiry, then rebuild this same order for a new window.
 			current, clockErr := db.orderNow(ctx)
 			if clockErr != nil {
-				return clockErr
+				return errors.Join(err, clockErr)
 			}
 			if !current.Before(order.ExpiresAt) {
 				return acme.NewError(acme.ErrorMalformedType,
@@ -140,14 +145,10 @@ func (db *DB) createWithAuthorizations(ctx context.Context, order *acme.Order,
 				return err
 			}
 		}
-		if _, err := db.orderV3Active(); err != nil {
+		if _, err := db.orderV3ActiveContext(ctx); err != nil {
 			return err
 		}
-		getter, ok := db.db.(boundedPointGetter)
-		if !ok {
-			return errors.New("bounded replacement order read is unavailable")
-		}
-		if _, err := getter.GetBounded(orderCoreV3Table,
+		if _, err := db.getBoundedContext(ctx, orderCoreV3Table,
 			[]byte(order.ID), maxOrderV3CoreBytes); err == nil {
 			return errors.New("replacement order identifier is occupied")
 		} else if !nosql.IsErrNotFound(err) {
@@ -157,7 +158,7 @@ func (db *DB) createWithAuthorizations(ctx context.Context, order *acme.Order,
 	return errors.New("replacement order index remained contended")
 }
 
-func (db *DB) prepareReplacementOrderTx(order *acme.Order,
+func (db *DB) prepareReplacementOrderTx(ctx context.Context, order *acme.Order,
 	authorizations []*acme.Authorization, replacesID string,
 	createdAt time.Time,
 ) (*database.Tx, error) {
@@ -165,11 +166,7 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 		return nil, errors.New("invalid replacement creation time")
 	}
 	accountKey := []byte(order.AccountID)
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return nil, errors.New("bounded replacement account read is unavailable")
-	}
-	accountRaw, err := getter.GetBounded(accountTable, accountKey,
+	accountRaw, err := db.getBoundedContext(ctx, accountTable, accountKey,
 		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read replacement account: %w", err)
@@ -181,7 +178,7 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 		account.Status != acme.StatusValid {
 		return nil, acme.ErrAccountKeyInactive
 	}
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return nil, err
 	}
 	orderRow := &dbOrder{
@@ -210,7 +207,7 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 	if db.sqlShared {
 		tx.AssertBeforeServerTime(order.ExpiresAt)
 	}
-	if err := db.createOrderV3Tx(tx, orderRow); err != nil {
+	if err := db.createOrderV3Tx(ctx, tx, orderRow); err != nil {
 		return nil, err
 	}
 	for _, authorization := range authorizations {
@@ -260,11 +257,7 @@ func (db *DB) prepareReplacementOrderTx(order *acme.Order,
 func (db *DB) replacementOccupied(ctx context.Context,
 	replacesID string,
 ) error {
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return errors.New("bounded replacement index read is unavailable")
-	}
-	orderID, err := getter.GetBounded(orderReplacementTable,
+	orderID, err := db.getBoundedContext(ctx, orderReplacementTable,
 		[]byte(replacesID), maxAccountOrderIDBytes)
 	if !nosql.IsErrNotFound(err) {
 		if err != nil {
@@ -274,7 +267,10 @@ func (db *DB) replacementOccupied(ctx context.Context,
 			return errors.New("replacement index has no order")
 		}
 		order, err := db.getDBOrder(ctx, string(orderID))
-		if err != nil || order.ID != string(orderID) ||
+		if err != nil {
+			return fmt.Errorf("read indexed replacement order: %w", err)
+		}
+		if order.ID != string(orderID) ||
 			order.Replaces != replacesID {
 			return errors.New("replacement index differs from order")
 		}
@@ -298,25 +294,30 @@ func (db *DB) replacementOccupied(ctx context.Context,
 func (db *DB) ReleaseOrderReplacement(ctx context.Context,
 	orderID string,
 ) error {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if db == nil || db.db == nil || ctx == nil ||
 		orderID == "" {
 		return errors.New("invalid replacement release")
 	}
 	order, err := db.getDBOrder(ctx, orderID)
-	if err != nil || order.ID != orderID || order.Replaces == "" ||
+	if err != nil {
+		return fmt.Errorf("read replacement release order: %w", err)
+	}
+	if order.ID != orderID || order.Replaces == "" ||
 		order.Status != acme.StatusInvalid {
 		return errors.New("replacement order is not invalid")
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return errors.New("bounded replacement index read is unavailable")
-	}
-	indexRaw, err := getter.GetBounded(orderReplacementTable,
+	indexRaw, err := db.getBoundedContext(ctx, orderReplacementTable,
 		[]byte(order.Replaces), maxAccountOrderIDBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil
 	}
-	if err != nil || !validAccountOrderID(string(indexRaw)) {
+	if err != nil {
+		return fmt.Errorf("read replacement release index: %w", err)
+	}
+	if !validAccountOrderID(string(indexRaw)) {
 		return errors.New("invalid replacement reservation")
 	}
 	if bytes.Equal(indexRaw, []byte(orderID)) {
@@ -345,7 +346,7 @@ func (db *DB) expireReplacement(ctx context.Context, order *dbOrder) error {
 	if err := db.setOrderV3Retention(ctx, next); err != nil {
 		return err
 	}
-	if err := db.transitionOrderV3Tx(tx, order, next); err != nil {
+	if err := db.transitionOrderV3TxWithRecoveryModeContext(ctx, tx, order, next, noHistoricalOrderRecovery); err != nil {
 		return err
 	}
 	if db.sqlShared {
@@ -354,7 +355,10 @@ func (db *DB) expireReplacement(ctx context.Context, order *dbOrder) error {
 			return err
 		}
 	}
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateContext(ctx, tx); err != nil {
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
 		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTimeConditionFailed) {
 			return acme.NewError(acme.ErrorAlreadyReplacedType, "replacement order changed")
 		}

@@ -6,20 +6,20 @@ package guard
 import (
 	"encoding/binary"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 )
 
 var fencedModeKey = []byte("fenced-protocol-v2")
 
-func guardModeAllows(meta *bbolt.Bucket, fenced bool) bool {
-	if meta == nil {
-		return false
+func checkGuardMode(tx database.ReadTransaction, fenced bool) error {
+	mode, err := guardRecord(tx, metaBucket, fencedModeKey)
+	if err != nil {
+		return err
 	}
-	mode := meta.Get(fencedModeKey)
-	if fenced {
-		return len(mode) == 1 && mode[0] == 2
+	if fenced && len(mode) == 1 && mode[0] == 2 || !fenced && mode == nil {
+		return nil
 	}
-	return mode == nil
+	return ErrConflict
 }
 
 // EnableFencedProtocol permanently binds this store to the v2 private RPC.
@@ -29,23 +29,33 @@ func (s *Store) EnableFencedProtocol() error {
 	if s == nil || s.db == nil {
 		return ErrCorrupt
 	}
-	return s.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrCorrupt
+	return s.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		mode, err := guardRecord(tx, meta, fencedModeKey)
+		if err != nil {
+			return err
 		}
-		if mode := meta.Get(fencedModeKey); mode != nil {
+		if mode != nil {
 			if len(mode) != 1 || mode[0] != 2 {
 				return ErrCorrupt
 			}
 			return nil
 		}
-		count := meta.Get(countKey)
-		if len(count) != 8 || binary.BigEndian.Uint64(count) != 0 ||
-			meta.Get(latestKey) != nil {
+		count, err := guardRecord(tx, meta, countKey)
+		if err != nil {
+			return err
+		}
+		if len(count) != 8 || binary.BigEndian.Uint64(count) != 0 {
 			return ErrConflict
 		}
-		return meta.Put(fencedModeKey, []byte{2})
+		latest, err := guardRecord(tx, meta, latestKey)
+		if err != nil {
+			return err
+		}
+		if latest != nil {
+			return ErrConflict
+		}
+		return tx.Set(meta, fencedModeKey, []byte{2})
 	})
 }
 
@@ -54,12 +64,12 @@ func (s *Store) FencedProtocol() (bool, error) {
 		return false, ErrCorrupt
 	}
 	var fenced bool
-	err := s.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrCorrupt
+	err := s.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
+		mode, err := guardRecord(tx, meta, fencedModeKey)
+		if err != nil {
+			return err
 		}
-		mode := meta.Get(fencedModeKey)
 		if mode == nil {
 			return nil
 		}

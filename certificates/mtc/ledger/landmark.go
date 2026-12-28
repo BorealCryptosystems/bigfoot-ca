@@ -6,9 +6,10 @@ package ledger
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -68,11 +69,15 @@ func decodeLandmark(number uint64, data []byte) (Landmark, error) {
 	return value, nil
 }
 
-func latestLandmark(bucket *bbolt.Bucket) (Landmark, error) {
-	if bucket == nil {
-		return Landmark{}, ErrCorrupt
+func latestLandmark(tx database.ReadTransaction) (Landmark, error) {
+	bucket := landmarksBucket
+	if tableErr := requireJournalTables(tx, bucket); tableErr != nil {
+		return Landmark{}, tableErr
 	}
-	key, data := bucket.Cursor().Last()
+	key, data, err := journalSeek(tx, bucket, nil, database.ScanDescending)
+	if err != nil {
+		return Landmark{}, err
+	}
 	if key == nil {
 		return Landmark{}, nil
 	}
@@ -91,21 +96,20 @@ type landmarkProposal struct {
 // proposeLandmark reads one exact interval without changing the journal.
 // maxScanEntries=0 retains the local store's historical unbounded contract;
 // fenced callers must supply a positive configured bound.
-func proposeLandmark(tx *bbolt.Tx, now time.Time, cadence,
+func proposeLandmark(tx database.ReadTransaction, now time.Time, cadence,
 	maxLifetime time.Duration, maxScanEntries uint64,
 	expiry EntryExpiry,
 ) (landmarkProposal, error) {
-	if tx.Bucket(landmarksBucket) == nil || tx.Bucket(metaBucket) == nil ||
-		tx.Bucket(entriesBucket) == nil {
-		return landmarkProposal{}, ErrCorrupt
+	if tableErr := requireJournalTables(tx, landmarksBucket, metaBucket, entriesBucket); tableErr != nil {
+		return landmarkProposal{}, tableErr
 	}
-	previous, err := latestLandmark(tx.Bucket(landmarksBucket))
+	previous, err := latestLandmark(tx)
 	if err != nil {
 		return landmarkProposal{}, err
 	}
-	published, err := decodePublished(tx.Bucket(metaBucket))
+	published, err := decodePublished(tx)
 	if err != nil || published.Size > merkle.MaxTreeSize {
-		return landmarkProposal{}, ErrCorrupt
+		return landmarkProposal{}, errors.Join(err, ErrCorrupt)
 	}
 	if published.Size <= previous.Size {
 		return landmarkProposal{}, ErrLandmarkPending
@@ -127,16 +131,19 @@ func proposeLandmark(tx *bbolt.Tx, now time.Time, cadence,
 	if previous.Expires > maxExpiry {
 		maxExpiry = previous.Expires
 	}
-	entries := tx.Bucket(entriesBucket)
+	entries := entriesBucket
 	for index := previous.Size; index < published.Size; index++ {
 		key := indexKey(index)
-		entry := entries.Get(key[:])
+		entry, entryErr := journalRecord(tx, entries, key[:])
+		if entryErr != nil {
+			return landmarkProposal{}, entryErr
+		}
 		if len(entry) == 0 {
 			return landmarkProposal{}, ErrCorrupt
 		}
 		end, err := expiry(entry)
 		if err != nil || end < 0 {
-			return landmarkProposal{}, ErrCorrupt
+			return landmarkProposal{}, errors.Join(err, ErrCorrupt)
 		}
 		if end > maxExpiry {
 			maxExpiry = end
@@ -154,33 +161,45 @@ func proposeLandmark(tx *bbolt.Tx, now time.Time, cadence,
 	}, nil
 }
 
-func writeLandmark(tx *bbolt.Tx, proposal landmarkProposal) error {
-	landmarks := tx.Bucket(landmarksBucket)
-	sizes := tx.Bucket(landmarkSizesBucket)
-	if landmarks == nil || sizes == nil {
-		return ErrCorrupt
+func writeLandmark(tx database.WriteTransaction, proposal landmarkProposal) error {
+	landmarks := landmarksBucket
+	sizes := landmarkSizesBucket
+	if tableErr := requireJournalTables(tx, landmarks, sizes); tableErr != nil {
+		return tableErr
 	}
 	zeroKey := indexKey(0)
-	if landmarks.Get(zeroKey[:]) == nil {
+	zeroLandmarkRecord, zeroLandmarkRecordErr := journalRecord(tx, landmarks, zeroKey[:])
+	if zeroLandmarkRecordErr != nil {
+		return zeroLandmarkRecordErr
+	}
+	if zeroLandmarkRecord == nil {
 		zero := encodeLandmark(Landmark{})
-		if err := landmarks.Put(zeroKey[:], zero[:]); err != nil {
+		if err := tx.Set(landmarks, zeroKey[:], zero[:]); err != nil {
 			return err
 		}
 	}
 	key := indexKey(proposal.Next.Number)
 	sizeKey := indexKey(proposal.Next.Size)
-	if landmarks.Get(key[:]) != nil || sizes.Get(sizeKey[:]) != nil {
+	currentLandmarkRecord, currentLandmarkRecordErr := journalRecord(tx, landmarks, key[:])
+	if currentLandmarkRecordErr != nil {
+		return currentLandmarkRecordErr
+	}
+	sizeRecord, sizeRecordErr := journalRecord(tx, sizes, sizeKey[:])
+	if sizeRecordErr != nil {
+		return sizeRecordErr
+	}
+	if currentLandmarkRecord != nil || sizeRecord != nil {
 		return ErrCorrupt
 	}
 	encoded := encodeLandmark(proposal.Next)
-	if err := landmarks.Put(key[:], encoded[:]); err != nil {
+	if err := tx.Set(landmarks, key[:], encoded[:]); err != nil {
 		return err
 	}
-	return sizes.Put(sizeKey[:], key[:])
+	return tx.Set(sizes, sizeKey[:], key[:])
 }
 
 // AllocateLandmark records one landmark for the published tree. The expiry
-// parser runs under the same bbolt write transaction, so concurrent appends or
+// parser runs under the same nosql write transaction, so concurrent appends or
 // checkpoint publication cannot change the selected interval. A cadence
 // interval is a minimum between allocations, not a timer started by this API.
 func (j *Journal) AllocateLandmark(now time.Time, cadence, maxLifetime time.Duration,
@@ -192,7 +211,7 @@ func (j *Journal) AllocateLandmark(now time.Time, cadence, maxLifetime time.Dura
 		return Landmark{}, ErrCorrupt
 	}
 	var result Landmark
-	err := j.db.Update(func(tx *bbolt.Tx) error {
+	err := j.write(func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, false); err != nil {
 			return err
 		}
@@ -214,25 +233,31 @@ func (j *Journal) FirstLandmarkAfter(index uint64) (Landmark, error) {
 		return Landmark{}, ErrCorrupt
 	}
 	var result Landmark
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		sizes := tx.Bucket(landmarkSizesBucket)
-		landmarks := tx.Bucket(landmarksBucket)
-		if sizes == nil || landmarks == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		sizes := landmarkSizesBucket
+		landmarks := landmarksBucket
+		if tableErr := requireJournalTables(tx, sizes, landmarks); tableErr != nil {
+			return tableErr
 		}
 		key := indexKey(index + 1)
-		size, number := sizes.Cursor().Seek(key[:])
+		size, number, seekErr := journalSeek(tx, sizes, key[:], database.ScanAscending)
+		if seekErr != nil {
+			return seekErr
+		}
 		if size == nil {
 			return ErrLandmarkPending
 		}
 		if len(size) != 8 || len(number) != 8 {
 			return ErrCorrupt
 		}
-		value := landmarks.Get(number)
+		value, valueErr := journalRecord(tx, landmarks, number)
+		if valueErr != nil {
+			return valueErr
+		}
 		var err error
 		result, err = decodeLandmark(binary.BigEndian.Uint64(number), value)
 		if err != nil || result.Size != binary.BigEndian.Uint64(size) {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		return nil
 	})
@@ -245,22 +270,30 @@ func (j *Journal) LandmarkPair(number uint64) (Landmark, Landmark, error) {
 		return Landmark{}, Landmark{}, ErrCorrupt
 	}
 	var previous, current Landmark
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(landmarksBucket)
-		if bucket == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		bucket := landmarksBucket
+		if tableErr := requireJournalTables(tx, bucket); tableErr != nil {
+			return tableErr
 		}
 		priorKey := indexKey(number - 1)
 		currentKey := indexKey(number)
 		var err error
-		previous, err = decodeLandmark(number-1, bucket.Get(priorKey[:]))
+		priorLandmarkRecord, priorLandmarkRecordErr := journalRecord(tx, bucket, priorKey[:])
+		if priorLandmarkRecordErr != nil {
+			return priorLandmarkRecordErr
+		}
+		previous, err = decodeLandmark(number-1, priorLandmarkRecord)
 		if err != nil {
 			return err
 		}
-		current, err = decodeLandmark(number, bucket.Get(currentKey[:]))
+		currentLandmarkRecord, currentLandmarkRecordErr := journalRecord(tx, bucket, currentKey[:])
+		if currentLandmarkRecordErr != nil {
+			return currentLandmarkRecordErr
+		}
+		current, err = decodeLandmark(number, currentLandmarkRecord)
 		if err != nil || previous.Size >= current.Size ||
 			previous.Expires > current.Expires {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		return nil
 	})
@@ -276,40 +309,53 @@ func (j *Journal) ActiveLandmarks(now time.Time, maxActive int) (uint64, []Landm
 	}
 	var latest uint64
 	var result []Landmark
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(landmarksBucket)
-		if bucket == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		bucket := landmarksBucket
+		if tableErr := requireJournalTables(tx, bucket); tableErr != nil {
+			return tableErr
 		}
-		cursor := bucket.Cursor()
-		key, value := cursor.Last()
-		if key == nil {
-			return ErrLandmarkPending
-		}
-		if len(key) != 8 {
-			return ErrCorrupt
-		}
-		latest = binary.BigEndian.Uint64(key)
 		priorSize := uint64(merkle.MaxTreeSize + 1)
 		priorExpiry := int64(^uint64(0) >> 1)
-		for {
+		ended := false
+		scanLimit := maxActive
+		if scanLimit < math.MaxInt {
+			scanLimit++
+		}
+		err := tx.Scan(bucket, database.ScanOptions{
+			Limit: scanLimit,
+			Order: database.ScanDescending,
+		}, func(key, value []byte) (bool, error) {
 			if len(key) != 8 {
-				return ErrCorrupt
+				return false, ErrCorrupt
+			}
+			if len(result) == 0 {
+				latest = binary.BigEndian.Uint64(key)
 			}
 			item, err := decodeLandmark(binary.BigEndian.Uint64(key), value)
 			if err != nil || item.Size >= priorSize || item.Expires > priorExpiry {
-				return ErrCorrupt
+				return false, errors.Join(err, ErrCorrupt)
 			}
 			result = append(result, item)
 			if !item.ActiveAt(now) {
-				return nil
+				ended = true
+				return false, nil
 			}
 			if len(result) > maxActive {
-				return ErrLimit
+				return false, ErrLimit
 			}
 			priorSize, priorExpiry = item.Size, item.Expires
-			key, value = cursor.Prev()
+			return true, nil
+		})
+		if err != nil {
+			return err
 		}
+		if len(result) == 0 {
+			return ErrLandmarkPending
+		}
+		if !ended {
+			return ErrCorrupt
+		}
+		return nil
 	})
 	return latest, result, err
 }

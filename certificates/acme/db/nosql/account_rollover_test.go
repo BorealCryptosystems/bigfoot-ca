@@ -357,3 +357,45 @@ func testAccountKeyRolloverReportedAfterCommit(t *testing.T, driver string) {
 		t.Fatalf("old index persists after committed transaction: %v", err)
 	}
 }
+
+// GetBoundedContext exposes the real store's read capability without changing
+// this fixture's injected mutation behavior.
+func (store *transactionBeforeCommitFailure) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
+}
+
+// GetBoundedContext exposes the real store's read capability without changing
+// this fixture's injected mutation behavior.
+func (store *transactionReportedAfterCommit) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
+}
+
+// GetBoundedContext exposes the real store's read capability without changing
+// this fixture's injected mutation behavior.
+func (store *transactionMidwayFailure) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
+}
+
+// UpdateContext retains the explicit fault injected around the real transaction.
+func (store *transactionBeforeCommitFailure) UpdateContext(ctx context.Context, tx *database.Tx) error {
+	if err := database.PrepareContextUpdate(ctx, tx); err != nil {
+		return err
+	}
+	return database.FinishContextUpdate(ctx, tx, store.Update(tx))
+}
+
+// UpdateContext retains the explicit fault injected around the real transaction.
+func (store *transactionReportedAfterCommit) UpdateContext(ctx context.Context, tx *database.Tx) error {
+	if err := database.PrepareContextUpdate(ctx, tx); err != nil {
+		return err
+	}
+	return database.FinishContextUpdate(ctx, tx, store.Update(tx))
+}
+
+// UpdateContext retains the explicit fault injected around the real transaction.
+func (store *transactionMidwayFailure) UpdateContext(ctx context.Context, tx *database.Tx) error {
+	if err := database.PrepareContextUpdate(ctx, tx); err != nil {
+		return err
+	}
+	return database.FinishContextUpdate(ctx, tx, store.Update(tx))
+}

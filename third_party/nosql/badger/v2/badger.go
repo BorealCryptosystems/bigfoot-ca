@@ -4,6 +4,7 @@ package badger
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"strings"
 
@@ -25,6 +26,12 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 		if err := o(opts); err != nil {
 			return err
 		}
+	}
+	if opts.MaxOpenConns != 0 {
+		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
+	}
+	if opts.File != nil {
+		return database.ErrOpNotSupported
 	}
 
 	bo := badger.DefaultOptions(dir)
@@ -179,11 +186,17 @@ func (db *DB) Del(bucket, key []byte) error {
 
 // List returns the full list of entries in a bucket.
 func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
-	var (
-		entries     []*database.Entry
-		tableExists bool
-	)
-	err := db.db.View(func(txn *badger.Txn) error {
+	return db.ListContext(context.Background(), bucket)
+}
+
+// ListContext preserves List semantics while observing caller cancellation.
+func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*database.Entry, err error) {
+	if err := database.ValidateContextList(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { entries, err = database.FinishContextList(ctx, entries, err) }()
+	var tableExists bool
+	err = db.db.View(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
 		defer it.Close()
 		prefix, err := badgerEncode(bucket)
@@ -191,6 +204,9 @@ func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
 			return err
 		}
 		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			tableExists = true
 			item := it.Item()
 			bk := item.KeyCopy(nil)
@@ -349,13 +365,19 @@ func (db *DB) CmpAndSwap(bucket, key, oldValue, newValue []byte) ([]byte, bool, 
 	badgerTxn := db.db.NewTransaction(true)
 	defer badgerTxn.Discard()
 
+	return cmpAndSwapTransaction(badgerTxn, bk, oldValue, newValue)
+}
+
+// cmpAndSwapTransaction keeps the comparison and commit in one native snapshot.
+// A conflict is a definite refusal; other commit errors remain unclassified.
+func cmpAndSwapTransaction(badgerTxn *badger.Txn, bk, oldValue, newValue []byte) ([]byte, bool, error) {
 	val, swapped, err := cmpAndSwapV2(badgerTxn, bk, oldValue, newValue)
 	switch {
 	case err != nil:
 		return nil, false, err
 	case swapped:
 		if err := badgerTxn.Commit(); err != nil {
-			return nil, false, errors.Wrapf(err, "failed to commit badger transaction")
+			return nil, false, errors.Wrapf(classifyTransactionConflict(err), "failed to commit badger transaction")
 		}
 		return val, swapped, nil
 	default:
@@ -382,8 +404,15 @@ func cmpAndSwapV2(badgerTxn *badger.Txn, bk, oldValue, newValue []byte) ([]byte,
 
 // Update performs multiple commands on one read-write transaction.
 func (db *DB) Update(txn *database.Tx) error {
+	return db.updateContext(context.Background(), txn)
+}
+
+func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
 	err := db.db.Update(func(badgerTxn *badger.Txn) (err error) {
 		for _, q := range txn.Operations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			switch q.Cmd {
 			case database.CreateTable:
 				if err := db.CreateTable(q.Bucket); err != nil {
@@ -433,7 +462,7 @@ func (db *DB) Update(txn *database.Tx) error {
 				return database.ErrOpNotSupported
 			}
 		}
-		return nil
+		return ctx.Err()
 	})
 	return classifyTransactionConflict(err)
 }

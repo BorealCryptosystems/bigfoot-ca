@@ -15,6 +15,25 @@ import (
 // until the distinct release record is durable. The protocol adapter must
 // authenticate read access independently of any issuance mandate.
 func (g *Guard) Deliver(ctx context.Context, s *Store, id uuid.UUID, principal Digest) (Result, error) {
+	return g.accessDelivery(ctx, s, id, principal, deliveryRecord)
+}
+
+// CheckDelivery checks current release prohibitions without releasing bytes or
+// recording or suspending delivery. It is a point-in-time diagnostic, not a
+// capability for a later release; Deliver must still recheck the same guards.
+func (g *Guard) CheckDelivery(ctx context.Context, s *Store, id uuid.UUID, principal Digest) error {
+	_, err := g.accessDelivery(ctx, s, id, principal, deliveryCheckOnly)
+	return err
+}
+
+type deliveryMode uint8
+
+const (
+	deliveryCheckOnly deliveryMode = iota
+	deliveryRecord
+)
+
+func (g *Guard) accessDelivery(ctx context.Context, s *Store, id uuid.UUID, principal Digest, mode deliveryMode) (Result, error) {
 	if !present(principal) {
 		return Result{}, ErrMissing
 	}
@@ -22,7 +41,7 @@ func (g *Guard) Deliver(ctx context.Context, s *Store, id uuid.UUID, principal D
 	if err != nil {
 		return Result{}, err
 	}
-	result, err := g.deliverKnown(ctx, s, e, v)
+	result, err := g.deliverKnown(ctx, s, e, v, mode)
 	if err == ErrMissing {
 		// The reservation exists. A missing dependency is a store failure.
 		return Result{}, ErrStore
@@ -30,7 +49,7 @@ func (g *Guard) Deliver(ctx context.Context, s *Store, id uuid.UUID, principal D
 	return result, err
 }
 
-func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Reservation) (Result, error) {
+func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Reservation, mode deliveryMode) (Result, error) {
 	id := v.ID
 	if e.State != EffectIssued || e.Delivery == DeliverySuspended {
 		return Result{}, ErrConflict
@@ -41,7 +60,7 @@ func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Re
 	}
 	f, err := g.describe(s, id, head, e.Plan.Binding, true)
 	if err != nil {
-		if err == ErrConflict {
+		if err == ErrConflict && mode == deliveryRecord {
 			return Result{}, s.suspend(e, v, CompromiseRef{}, uuid.Nil)
 		}
 		return Result{}, err
@@ -53,7 +72,7 @@ func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Re
 	defer g.release(t)
 	err = g.Revalidate(f)
 	if err != nil {
-		if err != ErrConflict {
+		if err != ErrConflict || mode == deliveryCheckOnly {
 			return Result{}, err
 		}
 		ref, domain, err := f.incident()
@@ -63,7 +82,7 @@ func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Re
 		return Result{}, s.suspend(e, v, ref, domain)
 	}
 	var result Result
-	err = s.run(true, func(tx transaction) error {
+	err = s.run(mode == deliveryRecord, func(tx transaction) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -74,7 +93,11 @@ func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Re
 		if err != nil {
 			return err
 		}
-		if current.Version != e.Version || current.State != EffectIssued || current.Delivery == DeliverySuspended {
+		// Another observer may already have recorded this same immutable
+		// result. Revalidate current prohibitions above, but do not turn
+		// that completed release into a spurious version conflict.
+		if current.State != EffectIssued || current.Delivery == DeliverySuspended ||
+			current.Version != e.Version && current.Delivery != DeliveryRecorded {
 			return ErrConflict
 		}
 		result, err = s.result(tx, id)
@@ -89,14 +112,14 @@ func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Re
 		if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
 			return ErrConflict
 		}
-		if current.Delivery == DeliveryRecorded {
+		if current.Delivery == DeliveryRecorded || mode == deliveryCheckOnly {
 			return nil
 		}
 		current.Delivery = DeliveryRecorded
 		return s.saveEffect(tx, current)
 	})
 	if err != nil {
-		if err == ErrConflict {
+		if err == ErrConflict && mode == deliveryRecord {
 			return Result{}, s.suspend(e, v, CompromiseRef{}, uuid.Nil)
 		}
 		return Result{}, err

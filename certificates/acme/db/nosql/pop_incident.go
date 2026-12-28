@@ -4,6 +4,7 @@
 package nosql
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -17,16 +18,28 @@ import (
 func (db *DB) incidentPoPOrder(order *dbOrder, challenge *dbChallenge,
 	slot int, trace *popTrace, guard *poPTimeGuard,
 ) error {
+	return db.incidentPoPOrderContext(context.Background(), order, challenge, slot, trace, guard)
+}
+
+func (db *DB) incidentPoPOrderContext(ctx context.Context, order *dbOrder, challenge *dbChallenge,
+	slot int, trace *popTrace, guard *poPTimeGuard,
+) error {
 	if order == nil || trace == nil ||
 		(trace.Phase != popTraceEngaged && trace.Phase != popTraceSigned &&
 			trace.Phase != popTraceStored &&
 			trace.Phase != popTraceIncident) {
 		return acme.NewErrorISE("invalid PoP incident transition")
 	}
-	return db.finishPoPIncident(order, challenge, slot, trace, nil, guard)
+	return db.finishPoPIncidentContext(ctx, order, challenge, slot, trace, nil, guard)
 }
 
 func (db *DB) finishPoPIncident(order *dbOrder, challenge *dbChallenge,
+	slot int, trace *popTrace, authorization *dbAuthz, guard *poPTimeGuard,
+) error {
+	return db.finishPoPIncidentContext(context.Background(), order, challenge, slot, trace, authorization, guard)
+}
+
+func (db *DB) finishPoPIncidentContext(ctx context.Context, order *dbOrder, challenge *dbChallenge,
 	slot int, trace *popTrace, authorization *dbAuthz, guard *poPTimeGuard,
 ) error {
 	if trace == nil || !trace.Engaged || trace.AccountID != order.AccountID ||
@@ -34,7 +47,7 @@ func (db *DB) finishPoPIncident(order *dbOrder, challenge *dbChallenge,
 		trace.Slot != slot || order.Status != acme.StatusProcessing {
 		return acme.NewErrorISE("invalid PoP incident ownership")
 	}
-	accountSlots, err := db.readPoPAccountSlots(order.AccountID,
+	accountSlots, err := db.readPoPAccountSlotsContext(ctx, order.AccountID,
 		db.popCapacity)
 	if err != nil {
 		return err
@@ -58,13 +71,13 @@ func (db *DB) finishPoPIncident(order *dbOrder, challenge *dbChallenge,
 	next := order.clone()
 	next.Status = acme.StatusInvalid
 	next.Error = acme.NewError(acme.ErrorOrderNotReadyType, "PoP order is no longer eligible for publication")
-	if err := db.putPoPOrderTransitionTx(tx, next, nil); err != nil {
+	if err := db.putPoPOrderTransitionTxWithContext(ctx, tx, next, nil); err != nil {
 		return err
 	}
 	if authorization != nil {
 		db.authzIndexMu.Lock()
 		defer db.authzIndexMu.Unlock()
-		if err := db.stagePoPAuthorization(tx, authorization); err != nil {
+		if err := db.stagePoPAuthorizationContext(ctx, tx, authorization); err != nil {
 			return err
 		}
 	}
@@ -86,5 +99,5 @@ func (db *DB) finishPoPIncident(order *dbOrder, challenge *dbChallenge,
 	if db.sqlShared && guard != nil {
 		tx.AssertAtOrAfterServerTime(guard.deadline)
 	}
-	return db.updatePoPAtomic(tx)
+	return db.updatePoPAtomicContext(ctx, tx)
 }

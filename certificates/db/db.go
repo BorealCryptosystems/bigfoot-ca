@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	stderrors "errors"
@@ -15,9 +16,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/smallstep/nosql"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -122,6 +120,9 @@ type DB struct {
 	nosql.DB
 	isUp                     bool
 	sqlSchemaValidationOnly  bool
+	proofSource              [sha256.Size]byte
+	proofDriver              string
+	proofDatabase            string
 	authorityFence           atomic.Pointer[authorityFence]
 	adminFence               atomic.Pointer[authorityFence]
 	adminBlocked             atomic.Bool
@@ -130,8 +131,7 @@ type DB struct {
 	slhProofHandlesEnabled   atomic.Bool
 	slhProofHandleMu         sync.Mutex
 	slhProofCertificateMu    sync.Mutex
-	slhProofPostgreSQL       slhProofSQLIndex
-	slhProofMySQL            slhProofSQLIndex
+	slhProofShared           slhProofSQLIndex
 }
 
 // SQLSchemaValidationOnly reports whether SQL schema mutations are disabled
@@ -165,12 +165,7 @@ func (db *DB) ACMEAccountKeyRolloverSupported() bool {
 	if db == nil {
 		return false
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
-		return true
-	default:
-		return false
-	}
+	return database.ScopeOf(db.DB) == database.ExclusiveFileTransactions
 }
 
 // ACMEMTCLifecycleSupported reports stores that bind lifecycle proofs and
@@ -180,12 +175,14 @@ func (db *DB) ACMEMTCLifecycleSupported() bool {
 	if db == nil {
 		return false
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
+	switch database.ScopeOf(db.DB) {
+	case database.ExclusiveFileTransactions:
 		return true
-	default:
+	case database.SharedTransactions:
 		return db.SQLSchemaValidationOnly() &&
 			db.authorityFence.Load() != nil
+	default:
+		return false
 	}
 }
 
@@ -196,11 +193,13 @@ func (db *DB) ACMEPoPSupported() bool {
 	if db == nil {
 		return false
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
+	switch database.ScopeOf(db.DB) {
+	case database.ExclusiveFileTransactions:
 		return true
-	default:
+	case database.SharedTransactions:
 		return db.SQLSchemaValidationOnly()
+	default:
+		return false
 	}
 }
 
@@ -225,18 +224,27 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	if c.MaxOpenConns < 0 {
 		return nil, errors.New("maxOpenConns cannot be negative")
 	}
-	if c.MaxOpenConns > 0 && !strings.EqualFold(c.Type, nosql.MySQLDriver) && !strings.EqualFold(c.Type, nosql.PostgreSQLDriver) {
-		return nil, errors.New("maxOpenConns is supported only for SQL databases")
+	driver, err := nosql.CanonicalDriver(c.Type)
+	if err != nil {
+		return nil, errors.Wrap(err, "unsupported authority store configuration")
 	}
-	if c.SQLOperationTimeout != "" && !strings.EqualFold(c.Type, nosql.MySQLDriver) && !strings.EqualFold(c.Type, nosql.PostgreSQLDriver) {
-		return nil, errors.New("sqlOperationTimeout is supported only for SQL databases")
+	scope, err := nosql.DriverScope(driver)
+	if err != nil {
+		return nil, errors.Wrap(err, "unsupported authority store capabilities")
 	}
-
-	sqlStore := strings.EqualFold(c.Type, nosql.MySQLDriver) ||
-		strings.EqualFold(c.Type, nosql.PostgreSQLDriver)
-	opts := []nosql.Option{nosql.WithDatabase(c.Database),
-		nosql.WithValueDir(c.ValueDir)}
-	if sqlStore {
+	sharedStore := scope == database.SharedTransactions
+	if c.MaxOpenConns > 0 && !sharedStore {
+		return nil, errors.New("maxOpenConns requires a shared database")
+	}
+	if c.SQLOperationTimeout != "" && !sharedStore {
+		return nil, errors.New("sqlOperationTimeout requires a shared database")
+	}
+	opts := []nosql.Option{
+		nosql.WithDatabase(c.Database),
+		nosql.WithValueDir(c.ValueDir),
+		nosql.WithMaxOpenConns(c.MaxOpenConns),
+	}
+	if sharedStore {
 		opts = append(opts, nosql.WithSQLSchemaValidationOnly())
 	}
 	if c.SQLOperationTimeout != "" {
@@ -254,21 +262,14 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	if err != nil {
 		return nil, errors.Wrapf(err, "Error opening database of Type %s", c.Type)
 	}
-	if c.MaxOpenConns > 0 {
-		pool, ok := db.(interface{ SetMaxOpenConns(int) })
-		if !ok {
-			if closeErr := db.Close(); closeErr != nil {
-				return nil, errors.Wrap(closeErr, "SQL database does not expose a connection pool limit and could not close")
-			}
-			return nil, errors.New("SQL database does not expose a connection pool limit")
-		}
-		pool.SetMaxOpenConns(c.MaxOpenConns)
-	}
 
 	opened := &DB{
 		DB:                      db,
 		isUp:                    true,
-		sqlSchemaValidationOnly: sqlStore,
+		proofSource:             sha256.Sum256([]byte(c.DataSource)),
+		proofDatabase:           c.Database,
+		proofDriver:             driver,
+		sqlSchemaValidationOnly: sharedStore,
 	}
 	if prepareTables {
 		if err := opened.PrepareAuthorityTables(); err != nil {
@@ -698,12 +699,8 @@ func (db *DB) GetSSHHostPrincipals() ([]string, error) {
 // Shutdown sends a shutdown message to the database.
 func (db *DB) Shutdown() error {
 	var proofSQLError error
-	if db.slhProofPostgreSQL != nil {
-		proofSQLError = db.slhProofPostgreSQL.Close()
-	}
-	if db.slhProofMySQL != nil {
-		proofSQLError = stderrors.Join(proofSQLError,
-			db.slhProofMySQL.Close())
+	if db.slhProofShared != nil {
+		proofSQLError = db.slhProofShared.Close()
 	}
 	if db.isUp {
 		if err := db.Close(); err != nil {

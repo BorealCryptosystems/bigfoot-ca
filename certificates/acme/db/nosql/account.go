@@ -40,8 +40,8 @@ func (dba *dbAccount) clone() *dbAccount {
 	return &nu
 }
 
-func (db *DB) getAccountIDByKeyID(_ context.Context, kid string) (string, error) {
-	id, err := db.getPoPBounded(accountByKeyIDTable, []byte(kid), 255)
+func (db *DB) getAccountIDByKeyID(ctx context.Context, kid string) (string, error) {
+	id, err := db.getBoundedContext(ctx, accountByKeyIDTable, []byte(kid), 255)
 	if err != nil {
 		if nosqlDB.IsErrNotFound(err) {
 			return "", acme.ErrNotFound
@@ -55,8 +55,8 @@ func (db *DB) getAccountIDByKeyID(_ context.Context, kid string) (string, error)
 }
 
 // getDBAccount retrieves and unmarshals dbAccount.
-func (db *DB) getDBAccount(_ context.Context, id string) (*dbAccount, error) {
-	data, err := db.getPoPBounded(accountTable, []byte(id),
+func (db *DB) getDBAccount(ctx context.Context, id string) (*dbAccount, error) {
+	data, err := db.getBoundedContext(ctx, accountTable, []byte(id),
 		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		if nosqlDB.IsErrNotFound(err) {
@@ -121,6 +121,13 @@ func (db *DB) GetAccountByKeyID(ctx context.Context, kid string) (*acme.Account,
 // transaction. An error from commit can leave the active key uncertain to the
 // caller; it must retain both keys and determine which one opens the account.
 func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, newKey *jose.JSONWebKey) error {
+	if ctx == nil {
+		return errors.New("ACME account context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if !db.accountKeyRollover {
 		return acme.ErrAccountKeyRolloverUnsupported
 	}
@@ -156,12 +163,15 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 		return acme.ErrAccountKeyChanged
 	}
 	indexedAccountID, err := db.getAccountIDByKeyID(ctx, oldID)
-	if err != nil || indexedAccountID != accountID {
+	if err != nil {
+		return errors.Wrap(err, "old account key index is unavailable")
+	}
+	if indexedAccountID != accountID {
 		return errors.New("old account key index does not match account")
 	}
-	// A present but empty index is occupied, not a free key. Older stores can
-	// contain this state, and overwriting it would hide a migration defect.
-	_, err = db.getPoPBounded(accountByKeyIDTable, []byte(newID), 255)
+	// A present but empty index is occupied, not a free key. Never overwrite
+	// it while changing the account key.
+	_, err = db.getBoundedContext(ctx, accountByKeyIDTable, []byte(newID), 255)
 	switch {
 	case err == nil:
 		existing, lookupErr := db.GetAccountByKeyID(ctx, newID)
@@ -170,6 +180,9 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 				AccountID: existing.ID,
 				Location:  existing.GetLocation(),
 			}
+		}
+		if !acme.IsErrNotFound(lookupErr) {
+			return errors.Wrap(lookupErr, "new account key index cannot be resolved")
 		}
 		return errors.New("new account key index is occupied")
 	case !nosqlDB.IsErrNotFound(err):
@@ -194,7 +207,7 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 	tx.Set(accountTable, []byte(accountID), encoded)
 	tx.Set(accountByKeyIDTable, []byte(newID), []byte(accountID))
 	tx.Del(accountByKeyIDTable, []byte(oldID))
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateContext(ctx, tx); err != nil {
 		return errors.Wrap(err, "account key change transaction failed; active key may be uncertain")
 	}
 	return nil
@@ -202,6 +215,13 @@ func (db *DB) UpdateAccountKey(ctx context.Context, accountID string, oldKey, ne
 
 // CreateAccount implements the AcmeDB.CreateAccount interface.
 func (db *DB) CreateAccount(ctx context.Context, acc *acme.Account) error {
+	if ctx == nil {
+		return errors.New("ACME account context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if acc == nil || acc.Key == nil || !acc.Key.Valid() ||
 		!acc.Key.IsPublic() || acc.Status != acme.StatusValid {
 		return acme.NewErrorISE("invalid account")
@@ -240,9 +260,9 @@ func (db *DB) CreateAccount(ctx context.Context, acc *acme.Account) error {
 	if db.sqlShared {
 		return db.createSQLAccount(ctx, acc, dba, kidB)
 	}
-	// An index with an empty value is occupied. Store comparisons treat
-	// empty and nil as equal, so check presence before the transaction.
-	_, err = db.getPoPBounded(accountByKeyIDTable, kidB, 255)
+	// An index with an empty value is occupied. Refuse it before attempting
+	// the atomic account creation.
+	_, err = db.getBoundedContext(ctx, accountByKeyIDTable, kidB, 255)
 	switch {
 	case err == nil:
 		return errors.New("key-id to account-id index already exists")
@@ -255,7 +275,7 @@ func (db *DB) CreateAccount(ctx context.Context, acc *acme.Account) error {
 	tx.Cmp(accountTable, []byte(acc.ID), nil)
 	tx.Set(accountByKeyIDTable, kidB, []byte(acc.ID))
 	tx.Set(accountTable, []byte(acc.ID), encoded)
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateContext(ctx, tx); err != nil {
 		return errors.Wrap(err, "account creation transaction failed")
 	}
 	return nil

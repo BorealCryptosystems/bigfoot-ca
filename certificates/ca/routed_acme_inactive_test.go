@@ -58,7 +58,7 @@ func checkInactiveBoundResult(t *testing.T, db *acmedb.DB, store *registry.Store
 		// incident journal and the original registry result.
 		require.Equal(t, acme.StatusInvalid, retained.Status)
 		require.NotNil(t, retained.Error)
-		require.Contains(t, logged, `"issuerFinalization":"publication-refused"`)
+		require.Contains(t, logged, `"issuerFinalization":"order-invalid"`)
 	}
 	reserved, err := store.ByIntent(registry.ACME,
 		sha256.Sum256([]byte(original.ID)), sha256.Sum256([]byte(original.AccountID)))

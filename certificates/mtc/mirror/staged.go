@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -30,9 +30,9 @@ func (r *Replica) StageCheckpoint(c checkpoint.Candidate, proof []merkle.Hash,
 		cosign.Verify(r.caPublic, caSignature, r.origin, 0, c.Size, c.Root) != nil {
 		return ErrReplica
 	}
-	return r.state.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		current, err := readState(meta, r.origin)
+	return r.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		current, err := readState(tx, r.origin)
 		if err != nil {
 			return err
 		}
@@ -51,7 +51,11 @@ func (r *Replica) StageCheckpoint(c checkpoint.Candidate, proof []merkle.Hash,
 			return ErrReplica
 		}
 		pending := encodePending(c, caSignature)
-		if old := meta.Get(pendingKey); old != nil {
+		storedPending, storedPendingErr := mirrorRecord(tx, meta, pendingKey)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		if old := storedPending; old != nil {
 			if !bytes.Equal(old, pending) {
 				return ErrReplica
 			}
@@ -61,7 +65,7 @@ func (r *Replica) StageCheckpoint(c checkpoint.Candidate, proof []merkle.Hash,
 		if err != nil || logState.Size != current.Size || logState.Root != current.Root {
 			return ErrReplica
 		}
-		return meta.Put(pendingKey, pending)
+		return tx.Set(meta, pendingKey, pending)
 	})
 }
 
@@ -75,8 +79,12 @@ func (r *Replica) Pending() (checkpoint.Candidate, uint64, bool, error) {
 	defer r.mu.Unlock()
 	var candidate checkpoint.Candidate
 	var found bool
-	err := r.state.View(func(tx *bbolt.Tx) error {
-		pending := tx.Bucket(metaBucket).Get(pendingKey)
+	err := r.read(func(tx database.ReadTransaction) error {
+		storedPending, storedPendingErr := mirrorRecord(tx, metaBucket, pendingKey)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		pending := storedPending
 		if pending == nil {
 			return nil
 		}
@@ -132,10 +140,14 @@ func (r *Replica) AddPackage(uploadEnd, start uint64, entries [][]byte,
 	defer r.mu.Unlock()
 	var candidate checkpoint.Candidate
 	var caSignature cosign.Signature
-	err := r.state.View(func(tx *bbolt.Tx) error {
+	err := r.read(func(tx database.ReadTransaction) error {
 		var parseErr error
+		storedPending, storedPendingErr := mirrorRecord(tx, metaBucket, pendingKey)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
 		candidate, caSignature, parseErr = decodePending(r.origin, r.caName,
-			tx.Bucket(metaBucket).Get(pendingKey))
+			storedPending)
 		return parseErr
 	})
 	if err != nil || candidate.Size != uploadEnd ||
@@ -203,30 +215,38 @@ func (r *Replica) AddPackage(uploadEnd, start uint64, entries [][]byte,
 	if err != nil {
 		return cosign.Signature{}, state.Size, false, err
 	}
-	err = r.state.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if !bytes.Equal(meta.Get(pendingKey), encodePending(candidate, caSignature)) {
+	err = r.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		storedPending, storedPendingErr := mirrorRecord(tx, meta, pendingKey)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		if !bytes.Equal(storedPending, encodePending(candidate, caSignature)) {
 			return ErrReplica
 		}
-		if err := meta.Put(caSignatureKey, encodeSignature(caSignature)); err != nil {
+		if err := tx.Set(meta, caSignatureKey, encodeSignature(caSignature)); err != nil {
 			return err
 		}
-		if err := meta.Put(mirrorSignatureKey, encodeSignature(signature)); err != nil {
+		if err := tx.Set(meta, mirrorSignatureKey, encodeSignature(signature)); err != nil {
 			return err
 		}
-		if err := meta.Put(currentKey, encodeState(candidate.State)); err != nil {
+		if err := tx.Set(meta, currentKey, encodeState(candidate.State)); err != nil {
 			return err
 		}
 		key := sizeKey(candidate.Size)
-		checkpoints := tx.Bucket(checkpointsBucket)
-		if oldRoot := checkpoints.Get(key[:]); oldRoot != nil &&
+		checkpoints := checkpointsBucket
+		storedRoot, storedRootErr := mirrorRecord(tx, checkpoints, key[:])
+		if storedRootErr != nil {
+			return storedRootErr
+		}
+		if oldRoot := storedRoot; oldRoot != nil &&
 			!bytes.Equal(oldRoot, candidate.Root[:]) {
 			return ErrReplica
 		}
-		if err := checkpoints.Put(key[:], candidate.Root[:]); err != nil {
+		if err := tx.Set(checkpoints, key[:], candidate.Root[:]); err != nil {
 			return err
 		}
-		return meta.Delete(pendingKey)
+		return tx.Del(meta, pendingKey)
 	})
 	if err != nil {
 		return cosign.Signature{}, state.Size, false, err

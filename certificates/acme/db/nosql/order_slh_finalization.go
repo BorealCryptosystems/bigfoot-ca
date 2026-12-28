@@ -18,8 +18,6 @@ import (
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
-	badgerV1 "github.com/dgraph-io/badger"
-	badgerV2 "github.com/dgraph-io/badger/v2"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
@@ -248,8 +246,7 @@ func (db *DB) ReserveSLHFinalization(ctx context.Context,
 				"SLH finalization order or authorization expired")
 		}
 		if errors.Is(err, database.ErrCompareFailed) ||
-			errors.Is(err, badgerV1.ErrConflict) ||
-			errors.Is(err, badgerV2.ErrConflict) {
+			errors.Is(err, database.ErrTransactionConflict) {
 			return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 				"SLH finalization state changed during reservation")
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
+	"github.com/smallstep/nosql"
 )
 
 // RecoveryDigest binds an independently reconciled cold copy to its
@@ -20,9 +21,12 @@ import (
 // snapshot guarantee. The operator must stop all processes first.
 func RecoveryDigest(c *config.Config) (string, error) {
 	if c == nil || c.AuthorityConfig == nil || c.DB == nil ||
-		!slices.Contains([]string{"bbolt", "badgerv1", "badgerv2"}, c.DB.Type) ||
 		c.DB.ValueDir != "" || !filepath.IsAbs(c.DB.DataSource) || c.MTC != nil || c.RAOperations != nil {
 		return "", errors.New("recovery requires one absolute local authority database")
+	}
+	canonical, err := nosql.CanonicalLocalDriver(c.DB.Type)
+	if err != nil || canonical != c.DB.Type {
+		return "", errors.New("recovery requires a canonical local database driver")
 	}
 	path := c.DB.DataSource
 	parent, err := maintenancecli.PrivateOutputParent(path)

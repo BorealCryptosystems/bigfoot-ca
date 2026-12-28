@@ -41,5 +41,5 @@ func (db *DB) putPoPOrderTransitionTxWithContext(ctx context.Context,
 		}
 	}
 	old := next.clone()
-	return db.transitionOrderV3Tx(tx, old, next)
+	return db.transitionOrderV3TxWithRecoveryModeContext(ctx, tx, old, next, noHistoricalOrderRecovery)
 }

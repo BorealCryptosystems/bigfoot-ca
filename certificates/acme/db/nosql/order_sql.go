@@ -18,23 +18,22 @@ import (
 // record is compared inside the transaction so a simultaneous deactivation
 // cannot leave a newly created order for a disabled account.
 func (db *DB) createSQLOrder(ctx context.Context, order *dbOrder) error {
-	if ctx == nil || ctx.Err() != nil || order == nil ||
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if ctx == nil || order == nil ||
 		order.AccountID == "" || order.ID == "" {
 		return errors.New("ACME order creation was cancelled or invalid")
 	}
-	if _, err := db.orderV3Active(); err != nil {
+	if _, err := db.orderV3ActiveContext(ctx); err != nil {
 		return err
 	}
 	accountKey := []byte(order.AccountID)
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return errors.New("bounded ACME order reads are unavailable")
-	}
 	for attempt := 0; attempt < 16; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		accountRaw, err := getter.GetBounded(accountTable, accountKey,
+		accountRaw, err := db.getBoundedContext(ctx, accountTable, accountKey,
 			maxClassicSQLAccountRecordBytes)
 		if err != nil {
 			return fmt.Errorf("read ACME account for order: %w", err)
@@ -48,11 +47,13 @@ func (db *DB) createSQLOrder(ctx context.Context, order *dbOrder) error {
 		}
 		tx := new(database.Tx)
 		tx.Cmp(accountTable, accountKey, accountRaw)
-		if err := db.createOrderV3Tx(tx, order); err != nil {
+		if err := db.createOrderV3Tx(ctx, tx, order); err != nil {
 			return err
 		}
-		if err := db.db.Update(tx); err == nil {
+		if err := db.updateContext(ctx, tx); err == nil {
 			return nil
+		} else if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
 		} else if errors.Is(err, database.ErrTimeConditionFailed) {
 			// The SQL clock assertion ran before data writes and before COMMIT.
 			// Rebuild the same order transaction for the current window.
@@ -63,7 +64,7 @@ func (db *DB) createSQLOrder(ctx context.Context, order *dbOrder) error {
 		} else if !errors.Is(err, database.ErrCompareFailed) {
 			return fmt.Errorf("ACME order creation outcome is uncertain: %w", err)
 		}
-		if _, err := getter.GetBounded(orderCoreV3Table,
+		if _, err := db.getBoundedContext(ctx, orderCoreV3Table,
 			[]byte(order.ID), maxOrderV3CoreBytes); err == nil {
 			return errors.New("ACME order identifier is already occupied")
 		} else if !nosql.IsErrNotFound(err) {

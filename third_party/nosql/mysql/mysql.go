@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -65,6 +66,9 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 			return err
 		}
 	}
+	if opts.File != nil {
+		return database.ErrOpNotSupported
+	}
 	db.operationTimeout = opts.SQLOperationTimeout
 	db.schemaValidationOnly = opts.SQLSchemaValidationOnly
 	if db.operationTimeout <= 0 {
@@ -93,6 +97,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 	if err != nil {
 		return errors.Wrap(err, "error opening MySQL database")
 	}
+	opened.SetMaxOpenConns(opts.MaxOpenConns)
 	connectErr := opened.PingContext(ctx)
 	if connectErr == nil {
 		db.db = opened
@@ -115,6 +120,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 	if err != nil {
 		return errors.Wrap(err, "error connecting to mysql")
 	}
+	bootstrapDB.SetMaxOpenConns(opts.MaxOpenConns)
 	_, createErr := bootstrapDB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS "+quoteIdentifier(opts.Database))
 	closeErr := bootstrapDB.Close()
 	if createErr != nil {
@@ -131,6 +137,7 @@ func (db *DB) Open(dataSourceName string, opt ...database.Option) error {
 	if err != nil {
 		return errors.Wrapf(err, "error connecting to mysql database")
 	}
+	opened.SetMaxOpenConns(opts.MaxOpenConns)
 	if err := opened.PingContext(ctx); err != nil {
 		if closeErr := opened.Close(); closeErr != nil {
 			return errors.Wrapf(err, "error connecting to MySQL database; connection close also failed: %v", closeErr)
@@ -249,10 +256,23 @@ func deleteTableQry(bucket []byte) string {
 
 // Get retrieves the column/row with given key.
 func (db *DB) Get(bucket, key []byte) ([]byte, error) {
-	ctx, cancel := db.operationContext()
+	return db.GetContext(context.Background(), bucket, key)
+}
+
+// GetContext preserves Get semantics with caller cancellation and the existing
+// operation timeout, without opening a write transaction or new pool.
+func (db *DB) GetContext(ctx context.Context, bucket, key []byte) (value []byte, err error) {
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return nil, err
+	}
+	ctx, cancel, err := db.recordContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer cancel()
+	defer func() { value, err = database.FinishContextRead(ctx, value, err) }()
 	var val string
-	err := db.db.QueryRowContext(ctx, getQry(bucket), key).Scan(&val)
+	err = db.db.QueryRowContext(ctx, getQry(bucket), key).Scan(&val)
 	switch {
 	case err == sql.ErrNoRows:
 		return nil, errors.Wrapf(database.ErrNotFound, "%s/%s not found", bucket, key)
@@ -290,8 +310,20 @@ func (db *DB) Del(bucket, key []byte) error {
 
 // List returns the full list of entries in a column.
 func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
-	ctx, cancel := db.operationContext()
+	return db.ListContext(context.Background(), bucket)
+}
+
+// ListContext preserves List semantics while observing caller cancellation.
+func (db *DB) ListContext(ctx context.Context, bucket []byte) (entries []*database.Entry, err error) {
+	if err := database.ValidateContextList(ctx); err != nil {
+		return nil, err
+	}
+	ctx, cancel, err := db.recordContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer cancel()
+	defer func() { entries, err = database.FinishContextList(ctx, entries, err) }()
 	rows, err := db.db.QueryContext(ctx, fmt.Sprintf("SELECT nkey, nvalue FROM %s", quoteIdentifier(string(bucket))))
 	if err != nil {
 		estr := err.Error()
@@ -300,12 +332,16 @@ func (db *DB) List(bucket []byte) ([]*database.Entry, error) {
 		}
 		return nil, errors.Wrapf(err, "error querying table %s", bucket)
 	}
-	defer rows.Close()
-	var (
-		key, value string
-		entries    []*database.Entry
-	)
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = stderrors.Join(err, errors.Wrap(closeErr, "error closing list rows"))
+		}
+	}()
+	var key, value string
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		err := rows.Scan(&key, &value)
 		if err != nil {
 			return nil, errors.Wrap(err, "error getting key and value from row")
@@ -467,6 +503,15 @@ func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) error {
 func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 	sqlTx *sql.Tx,
 ) error {
+	return db.updateOnSQLTxWithCancellation(ctx, ctx, tx, sqlTx)
+}
+
+// updateOnSQLTxWithCancellation separates a pinned session's bounded native
+// requests from cooperative request cancellation. Cancellation is observed
+// between requests and before commit, without discarding the owning connection.
+func (db *DB) updateOnSQLTxWithCancellation(ctx, request context.Context, tx *database.Tx,
+	sqlTx *sql.Tx,
+) error {
 	rollback := func(err error) error {
 		if rollbackErr := sqlTx.Rollback(); rollbackErr != nil {
 			return fmt.Errorf("UPDATE failed: %w; rollback failed: %v", err, rollbackErr)
@@ -476,6 +521,9 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 	type slot struct{ bucket, key string }
 	absent := make(map[slot]struct{})
 	for _, q := range tx.Operations {
+		if err := request.Err(); err != nil {
+			return rollback(err)
+		}
 		currentSlot := slot{string(q.Bucket), string(q.Key)}
 		if db.boundedMTCCRL.Load() && bytes.Equal(q.Bucket, []byte("x509_crl")) &&
 			(q.Cmd == database.Set || q.Cmd == database.CmpAndSwap) &&
@@ -596,6 +644,9 @@ func (db *DB) updateOnSQLTx(ctx context.Context, tx *database.Tx,
 		}
 	}
 
+	if err := request.Err(); err != nil {
+		return rollback(err)
+	}
 	if err := sqlTx.Commit(); err != nil {
 		return errors.Wrap(err, "UPDATE commit failed; outcome may be uncertain")
 	}

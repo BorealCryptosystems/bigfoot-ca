@@ -4,9 +4,10 @@
 package ledger
 
 import (
+	"errors"
 	"math/bits"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -15,13 +16,17 @@ import (
 // reject absent, oversized, or malformed values before returning a hash.
 type nodeReader func(level uint8, index uint64) (merkle.Hash, error)
 
-func boltNodeReader(bucket *bbolt.Bucket) nodeReader {
+func journalNodeReader(tx database.ReadTransaction) nodeReader {
+	bucket := nodesBucket
 	return func(level uint8, index uint64) (merkle.Hash, error) {
-		if bucket == nil {
-			return merkle.Hash{}, ErrCorrupt
+		if tableErr := requireJournalTables(tx, bucket); tableErr != nil {
+			return merkle.Hash{}, tableErr
 		}
 		key := nodeKey(level, index)
-		value := bucket.Get(key[:])
+		value, valueErr := journalRecord(tx, bucket, key[:])
+		if valueErr != nil {
+			return merkle.Hash{}, valueErr
+		}
 		if len(value) != len(merkle.Hash{}) {
 			return merkle.Hash{}, ErrCorrupt
 		}
@@ -61,18 +66,18 @@ func (j *Journal) RootAt(size uint64) (merkle.Hash, error) {
 		return merkle.Hash{}, ErrCorrupt
 	}
 	var root merkle.Hash
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		if tx.Bucket(metaBucket) == nil || tx.Bucket(nodesBucket) == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		if tableErr := requireJournalTables(tx, metaBucket, nodesBucket); tableErr != nil {
+			return tableErr
 		}
-		state, err := readState(tx.Bucket(metaBucket))
+		state, err := readState(tx)
 		if err != nil {
 			return err
 		}
 		if size > state.Size {
 			return merkle.ErrRange
 		}
-		root, err = hashRange(boltNodeReader(tx.Bucket(nodesBucket)), 0, size)
+		root, err = hashRange(journalNodeReader(tx), 0, size)
 		return err
 	})
 	return root, err
@@ -85,12 +90,12 @@ func (j *Journal) RangeHash(start, end uint64) (merkle.Hash, error) {
 		return merkle.Hash{}, merkle.ErrRange
 	}
 	var result merkle.Hash
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		state, err := readState(tx.Bucket(metaBucket))
+	err := j.read(func(tx database.ReadTransaction) error {
+		state, err := readState(tx)
 		if err != nil || end > state.Size {
-			return merkle.ErrRange
+			return errors.Join(err, merkle.ErrRange)
 		}
-		result, err = hashRange(boltNodeReader(tx.Bucket(nodesBucket)), start, end)
+		result, err = hashRange(journalNodeReader(tx), start, end)
 		return err
 	})
 	return result, err
@@ -153,8 +158,8 @@ func (j *Journal) SubtreeConsistencyProof(start, end, size uint64) ([]merkle.Has
 		return nil, ErrCorrupt
 	}
 	var proof []merkle.Hash
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		state, err := readState(tx.Bucket(metaBucket))
+	err := j.read(func(tx database.ReadTransaction) error {
+		state, err := readState(tx)
 		if err != nil {
 			return err
 		}
@@ -164,7 +169,7 @@ func (j *Journal) SubtreeConsistencyProof(start, end, size uint64) ([]merkle.Has
 		if start == end || start == 0 && end == size {
 			return nil
 		}
-		proof, err = consistencyPath(boltNodeReader(tx.Bucket(nodesBucket)), 0, size,
+		proof, err = consistencyPath(journalNodeReader(tx), 0, size,
 			start, end, true)
 		return err
 	})
@@ -208,12 +213,12 @@ func (j *Journal) InclusionProof(start, end, index uint64) ([]merkle.Hash, error
 		return nil, merkle.ErrRange
 	}
 	var proof []merkle.Hash
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		state, err := readState(tx.Bucket(metaBucket))
+	err := j.read(func(tx database.ReadTransaction) error {
+		state, err := readState(tx)
 		if err != nil || end > state.Size {
-			return merkle.ErrRange
+			return errors.Join(err, merkle.ErrRange)
 		}
-		proof, err = inclusionPath(boltNodeReader(tx.Bucket(nodesBucket)), start, end, index)
+		proof, err = inclusionPath(journalNodeReader(tx), start, end, index)
 		return err
 	})
 	return proof, err

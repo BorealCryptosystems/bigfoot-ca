@@ -451,6 +451,15 @@ func (e *Error) Error() string {
 	return e.Err.Error()
 }
 
+// Unwrap exposes the internal cause to errors.Is and errors.As.
+// It does not change the public problem document or its redacted detail.
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // Cause returns the internal error and implements the Causer interface.
 func (e *Error) Cause() error {
 	if e.Err == nil {

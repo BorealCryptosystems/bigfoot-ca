@@ -91,15 +91,11 @@ func certificateRecord(cert *acme.Certificate) (*dbCert, string, error) {
 // GetCertificate retrieves and unmarshals an ACME certificate type from the
 // datastore.
 func (db *DB) GetCertificate(ctx context.Context, id string) (*acme.Certificate, error) {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+	if db == nil || db.db == nil || ctx == nil ||
 		!validAccountOrderID(id) {
 		return nil, errors.New("invalid ACME certificate read")
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return nil, errors.New("bounded ACME certificate reads are unavailable")
-	}
-	b, err := getter.GetBounded(certTable, []byte(id),
+	b, err := db.getBoundedContext(ctx, certTable, []byte(id),
 		maxClassicSQLCertificateRecordBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType, "certificate %s not found", id)
@@ -135,15 +131,11 @@ func decodeDBCertificate(id string, b []byte) (*acme.Certificate, error) {
 // GetCertificateBySerial retrieves and unmarshals an ACME certificate type from the
 // datastore based on a certificate serial number.
 func (db *DB) GetCertificateBySerial(ctx context.Context, serial string) (*acme.Certificate, error) {
-	if db == nil || db.db == nil || ctx == nil || ctx.Err() != nil ||
+	if db == nil || db.db == nil || ctx == nil ||
 		len(serial) == 0 || len(serial) > 64 {
 		return nil, errors.New("invalid ACME certificate serial read")
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return nil, errors.New("bounded ACME serial reads are unavailable")
-	}
-	b, err := getter.GetBounded(certBySerialTable, []byte(serial),
+	b, err := db.getBoundedContext(ctx, certBySerialTable, []byte(serial),
 		classicOwnerRecordLimit)
 	if nosql.IsErrNotFound(err) {
 		return nil, acme.NewError(acme.ErrorMalformedType, "certificate with serial %s not found", serial)

@@ -6,8 +6,9 @@ package ledger
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -23,16 +24,17 @@ func (j *Journal) CompletedCertificate(requestID [32]byte,
 		return nil, false, ErrCorrupt
 	}
 	var der []byte
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		if tx.Bucket(intentsBucket) == nil ||
-			tx.Bucket(completedCertificateBucket) == nil ||
-			tx.Bucket(completedSerialBucket) == nil {
-			return ErrCorrupt
+	err := j.readLimit(certificateRecordLimit(maxBytes), func(tx database.ReadTransaction) error {
+		if tableErr := requireJournalTables(tx, intentsBucket, completedCertificateBucket, completedSerialBucket); tableErr != nil {
+			return tableErr
 		}
 		if err := checkIssuanceIntent(tx, requestID); err != nil {
 			return err
 		}
-		stored := tx.Bucket(completedCertificateBucket).Get(requestID[:])
+		stored, err := journalBoundedRecord(tx, completedCertificateBucket, requestID[:], certificateRecordLimit(maxBytes))
+		if err != nil {
+			return err
+		}
 		if stored == nil {
 			return nil
 		}
@@ -41,7 +43,11 @@ func (j *Journal) CompletedCertificate(requestID [32]byte,
 		}
 		serial := binary.BigEndian.Uint64(stored[:8])
 		key := indexKey(serial)
-		if !bytes.Equal(tx.Bucket(completedSerialBucket).Get(key[:]),
+		serialRecord, serialRecordErr := journalRecord(tx, completedSerialBucket, key[:])
+		if serialRecordErr != nil {
+			return serialRecordErr
+		}
+		if !bytes.Equal(serialRecord,
 			requestID[:]) {
 			return ErrCorrupt
 		}
@@ -67,38 +73,50 @@ func (j *Journal) saveCompletedCertificate(fenced bool, requestID [32]byte,
 	serial uint64, der []byte, maxBytes int,
 ) ([]byte, error) {
 	if j == nil || j.db == nil || requestID == [32]byte{} ||
-		serial == 0 || len(der) == 0 || maxBytes <= 0 || len(der) > maxBytes {
+		serial == 0 || len(der) == 0 || maxBytes <= 0 || len(der) > maxBytes || len(der) > math.MaxInt-8 {
 		return nil, ErrLimit
 	}
 	var stored []byte
-	err := j.db.Update(func(tx *bbolt.Tx) error {
+	err := j.writeLimit(certificateRecordLimit(maxBytes), func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, fenced); err != nil {
 			return err
 		}
-		if tx.Bucket(intentsBucket) == nil ||
-			tx.Bucket(completedCertificateBucket) == nil ||
-			tx.Bucket(completedSerialBucket) == nil {
-			return ErrCorrupt
+		if tableErr := requireJournalTables(tx, intentsBucket, completedCertificateBucket, completedSerialBucket); tableErr != nil {
+			return tableErr
 		}
 		if err := checkIssuanceIntent(tx, requestID); err != nil {
 			return err
 		}
-		intent := tx.Bucket(intentsBucket).Get(requestID[:])
+		intent, intentErr := journalRecord(tx, intentsBucket, requestID[:])
+		if intentErr != nil {
+			return intentErr
+		}
 		if serial&((uint64(1)<<48)-1) != binary.BigEndian.Uint64(intent[:8]) {
 			return ErrConflict
 		}
 		serialKey := indexKey(serial)
-		serials := tx.Bucket(completedSerialBucket)
-		if existing := serials.Get(serialKey[:]); existing != nil &&
+		serials := completedSerialBucket
+		serialRecord, serialRecordErr := journalRecord(tx, serials, serialKey[:])
+		if serialRecordErr != nil {
+			return serialRecordErr
+		}
+		if existing := serialRecord; existing != nil &&
 			!bytes.Equal(existing, requestID[:]) {
 			return ErrConflict
 		}
-		bucket := tx.Bucket(completedCertificateBucket)
-		prior := bucket.Get(requestID[:])
+		bucket := completedCertificateBucket
+		prior, err := journalBoundedRecord(tx, bucket, requestID[:], certificateRecordLimit(maxBytes))
+		if err != nil {
+			return err
+		}
 		if prior != nil {
+			serialRecord, serialRecordErr := journalRecord(tx, serials, serialKey[:])
+			if serialRecordErr != nil {
+				return serialRecordErr
+			}
 			if len(prior) < 9 || len(prior)-8 > maxBytes ||
 				binary.BigEndian.Uint64(prior[:8]) != serial ||
-				!bytes.Equal(serials.Get(serialKey[:]), requestID[:]) {
+				!bytes.Equal(serialRecord, requestID[:]) {
 				return ErrCorrupt
 			}
 			stored = bytes.Clone(prior[8:])
@@ -107,10 +125,10 @@ func (j *Journal) saveCompletedCertificate(fenced bool, requestID [32]byte,
 		value := make([]byte, 8+len(der))
 		binary.BigEndian.PutUint64(value[:8], serial)
 		copy(value[8:], der)
-		if err := bucket.Put(requestID[:], value); err != nil {
+		if err := tx.Set(bucket, requestID[:], value); err != nil {
 			return err
 		}
-		if err := serials.Put(serialKey[:], requestID[:]); err != nil {
+		if err := tx.Set(serials, serialKey[:], requestID[:]); err != nil {
 			return err
 		}
 		stored = bytes.Clone(der)
@@ -143,15 +161,18 @@ func (j *Journal) completedSerialMatches(serial uint64,
 		return false, ErrCorrupt
 	}
 	var found bool
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		if tx.Bucket(completedSerialBucket) == nil ||
-			tx.Bucket(completedCertificateBucket) == nil ||
-			tx.Bucket(intentsBucket) == nil ||
-			tx.Bucket(issuancePayloadBucket) == nil {
-			return ErrCorrupt
+	err := j.readLimit(certificateRecordLimit(len(der)), func(tx database.ReadTransaction) error {
+		if tableErr := requireJournalTables(tx, completedSerialBucket, completedCertificateBucket); tableErr != nil {
+			return tableErr
+		}
+		if tableErr := requireJournalTables(tx, intentsBucket, issuancePayloadBucket); tableErr != nil {
+			return tableErr
 		}
 		key := indexKey(serial)
-		id := tx.Bucket(completedSerialBucket).Get(key[:])
+		id, idErr := journalRecord(tx, completedSerialBucket, key[:])
+		if idErr != nil {
+			return idErr
+		}
 		if id == nil {
 			return nil
 		}
@@ -163,17 +184,32 @@ func (j *Journal) completedSerialMatches(serial uint64,
 		if err := checkIssuanceIntent(tx, requestID); err != nil {
 			return err
 		}
-		intent := tx.Bucket(intentsBucket).Get(id)
+		intent, intentErr := journalRecord(tx, intentsBucket, id)
+		if intentErr != nil {
+			return intentErr
+		}
 		if serial&((uint64(1)<<48)-1) !=
 			binary.BigEndian.Uint64(intent[:8]) {
 			return ErrCorrupt
 		}
-		stored := tx.Bucket(completedCertificateBucket).Get(id)
-		if len(stored) < 9 || binary.BigEndian.Uint64(stored[:8]) != serial {
+		header, size, err := journalPrefix(tx, completedCertificateBucket, id, 8)
+		if err != nil {
+			return err
+		}
+		if size < 9 || len(header) != 8 || binary.BigEndian.Uint64(header) != serial {
 			return ErrCorrupt
 		}
-		if der != nil && !bytes.Equal(stored[8:], der) {
-			return nil
+		if der != nil {
+			if int64(len(der)) != size-8 {
+				return nil
+			}
+			stored, err := journalBoundedRecord(tx, completedCertificateBucket, id, certificateRecordLimit(len(der)))
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(stored[8:], der) {
+				return nil
+			}
 		}
 		found = true
 		return nil
@@ -181,15 +217,24 @@ func (j *Journal) completedSerialMatches(serial uint64,
 	return found, err
 }
 
-func checkIssuanceIntent(tx *bbolt.Tx, requestID [32]byte) error {
-	intent := tx.Bucket(intentsBucket).Get(requestID[:])
-	if len(intent) != 8+32 ||
-		len(tx.Bucket(issuancePayloadBucket).Get(requestID[:])) == 0 {
+func checkIssuanceIntent(tx database.ReadTransaction, requestID [32]byte) error {
+	intent, intentErr := journalRecord(tx, intentsBucket, requestID[:])
+	if intentErr != nil {
+		return intentErr
+	}
+	_, payloadSize, err := journalPrefix(tx, issuancePayloadBucket, requestID[:], 0)
+	if err != nil {
+		return err
+	}
+	if len(intent) != 8+32 || payloadSize == 0 {
 		return ErrCorrupt
 	}
 	index := binary.BigEndian.Uint64(intent[:8])
 	key := indexKey(index)
-	entry := tx.Bucket(entriesBucket).Get(key[:])
+	entry, entryErr := journalRecord(tx, entriesBucket, key[:])
+	if entryErr != nil {
+		return entryErr
+	}
 	if entry == nil {
 		return ErrCorrupt
 	}

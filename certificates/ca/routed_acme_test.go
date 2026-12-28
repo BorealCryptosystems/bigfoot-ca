@@ -31,17 +31,18 @@ import (
 )
 
 type preparedACMEFixture struct {
-	public          boundOrder
-	issuer          issuerListenerFixture
-	instance        *CA
-	db              *acmedb.DB
-	order           *acme.Order
-	prov            *provisioner.ACME
-	csr             *x509.CertificateRequest
-	binding         authority.ACMEOrderBinding
-	checkResult     func(acme.ClassicLocalSignedResult)
-	interruptResult error
-	afterBegin      func()
+	public           boundOrder
+	issuer           issuerListenerFixture
+	instance         *CA
+	db               *acmedb.DB
+	order            *acme.Order
+	prov             *provisioner.ACME
+	csr              *x509.CertificateRequest
+	binding          authority.ACMEOrderBinding
+	checkResult      func(acme.ClassicLocalSignedResult)
+	interruptResult  error
+	afterBegin       func()
+	cancelAfterBegin bool
 }
 
 func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permission, subjects ...decision.Algorithm) {
@@ -82,6 +83,15 @@ func newPreparedACMEPolicyFixture(t *testing.T, initial, current decision.Permis
 }
 
 func newPreparedACMEBackendFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), engine string, subjects ...decision.Algorithm) preparedACMEFixture {
+	return newPreparedACMEOwnerFixture(t, initial, current, configure, engine, nil, subjects...)
+}
+
+func newPreparedACMEOwnerFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), engine string, instrument func(*certdb.DB), subjects ...decision.Algorithm) preparedACMEFixture {
+	t.Helper()
+	return newPreparedACMEIssuerFixture(t, initial, current, configure, engine, instrument, "ECDSA", subjects...)
+}
+
+func newPreparedACMEIssuerFixture(t *testing.T, initial, current decision.Permission, configure func(*provisioner.ACME), engine string, instrument func(*certdb.DB), issuerProfile string, subjects ...decision.Algorithm) preparedACMEFixture {
 	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	cfg.DB.Type = engine
@@ -102,10 +112,13 @@ func newPreparedACMEBackendFixture(t *testing.T, initial, current decision.Permi
 	if configure != nil {
 		configure(cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.ACME))
 	}
-	f := activateIssuerListener(t, cfg, id)
+	f := activateIssuerListenerProfile(t, cfg, id, issuerProfile)
 	f.acmeRights(t, initial, subjects...)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
+	if instrument != nil {
+		instrument(instance.auth.GetDatabase().(*certdb.DB))
+	}
 	handler := instance.acmeSrv.Handler
 	instance.acmeSrv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := apilog.WithErrorLogger(r.Context(), func(_ http.ResponseWriter, _ *http.Request, err error) {
@@ -156,7 +169,8 @@ func newPreparedACMEBackendFixture(t *testing.T, initial, current decision.Permi
 
 func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 	t.Helper()
-	ctx := t.Context()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	p, err := f.instance.auth.PrepareACMEIssuer(ctx, f.binding, f.order.InitialPolicyJSON)
 	require.NoError(t, err)
 	serial, err := acmedb.NewClassicLocalSerial()
@@ -189,6 +203,9 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 			err := f.db.BeginClassicLocalSigning(ctx, intent, digest)
 			if err == nil && f.afterBegin != nil {
 				f.afterBegin()
+			}
+			if err == nil && f.cancelAfterBegin {
+				cancel()
 			}
 			return err
 		},
@@ -246,6 +263,12 @@ func (f *preparedACMEFixture) sign(t *testing.T, expectSuccess bool) {
 		return f.order.ClassifyFinalization(ctx, f.db, f.prov, s, grant, f.csr.Raw)
 	}
 	chain, err := p.Sign(ctx, f.csr.Raw, opts, cb, check, signOps...)
+	if f.cancelAfterBegin {
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, chain)
+		require.Equal(t, 1, begun)
+		return
+	}
 	if f.interruptResult != nil {
 		require.ErrorIs(t, err, f.interruptResult)
 		require.Empty(t, chain)

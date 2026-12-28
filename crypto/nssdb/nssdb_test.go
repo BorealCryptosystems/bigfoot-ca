@@ -3,7 +3,6 @@ package nssdb
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"embed"
 	"os"
 	"path"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -174,7 +174,7 @@ func TestNSSDB_GetObjectPublic(t *testing.T) {
 
 		t.Run(v.name("not found"), func(t *testing.T) {
 			_, err := db.GetObjectPublic(ctx, 7777)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 	}
 }
@@ -196,7 +196,7 @@ func TestNSSDB_GetObjectPrivate(t *testing.T) {
 
 		t.Run(v.name("not found"), func(t *testing.T) {
 			_, err := db.GetObjectPrivate(ctx, 7777)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 	}
 }
@@ -311,7 +311,7 @@ func TestNSSDB_DeleteObjectPublic(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = db.GetObjectPublic(ctx, v.certID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 
 		t.Run(v.name("ok not found"), func(t *testing.T) {
@@ -332,11 +332,11 @@ func TestNSSDB_DeleteObjectPrivate(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = db.GetObjectPrivate(ctx, v.privateKeyID)
-			assert.Error(t, err, sql.ErrNoRows)
+			assert.Error(t, err, database.ErrNotFound)
 			// verify metadata is deleted too
 			sigKeyID := keySignatureID(v.privateKeyID)
 			_, err = db.GetMetadata(ctx, sigKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 
 		t.Run(v.name("ok not found"), func(t *testing.T) {
@@ -357,7 +357,7 @@ func TestNSSDB_DeleteObject(t *testing.T) {
 			assert.NoError(t, err)
 
 			_, err = db.GetObject(ctx, v.pubKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 
 		t.Run(v.name("ok private"), func(t *testing.T) {
@@ -365,7 +365,7 @@ func TestNSSDB_DeleteObject(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = db.GetObject(ctx, v.privateKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 
 		t.Run(v.name("ok not found"), func(t *testing.T) {
@@ -389,14 +389,13 @@ func TestNSSDB_Reset(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, pubObjs, 0)
 
-			privObjs, err := db.ListObjectsPublic(ctx)
+			privObjs, err := db.ListObjectsPrivate(ctx)
 			require.NoError(t, err)
 			assert.Len(t, privObjs, 0)
 
-			var metaID string
-			err = db.Key.QueryRowContext(ctx, "SELECT id FROM metaData").Scan(&metaID)
+			metaIDs, err := db.store.MetadataIDs(ctx)
 			require.NoError(t, err)
-			assert.Equal(t, "password", metaID)
+			assert.Equal(t, []string{"password"}, metaIDs)
 		})
 	}
 }

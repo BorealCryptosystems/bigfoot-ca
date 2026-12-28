@@ -6,8 +6,9 @@ package ledger
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 )
 
 const maxACMEOrderRefBytes = 4096
@@ -40,18 +41,35 @@ func (j *Journal) BindACMEOrder(ref ACMEOrderRef, maxOutstanding int) error {
 	if err != nil {
 		return err
 	}
-	return j.db.Update(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(acmeOrdersBucket)
-		if old := bucket.Get(ref.RequestID[:]); old != nil {
+	if len(encoded) > maxACMEOrderRefBytes {
+		return ErrLimit
+	}
+	return j.write(func(tx database.WriteTransaction) error {
+		bucket := acmeOrdersBucket
+		existingRecord, existingRecordErr := journalRecord(tx, bucket, ref.RequestID[:])
+		if existingRecordErr != nil {
+			return existingRecordErr
+		}
+		if old := existingRecord; old != nil {
 			if bytes.Equal(old, encoded) {
 				return nil
 			}
 			return ErrConflict
 		}
-		if bucket.Stats().KeyN >= maxOutstanding {
+		count := 0
+		if err := tx.Scan(bucket, database.ScanOptions{Limit: maxOutstanding}, func(key, value []byte) (bool, error) {
+			if len(key) != 32 || len(value) > maxACMEOrderRefBytes {
+				return false, ErrCorrupt
+			}
+			count++
+			return true, nil
+		}); err != nil {
+			return err
+		}
+		if count >= maxOutstanding {
 			return ErrLimit
 		}
-		return bucket.Put(ref.RequestID[:], encoded)
+		return tx.Set(bucket, ref.RequestID[:], encoded)
 	})
 }
 
@@ -62,30 +80,40 @@ func (j *Journal) ACMEOrdersAfter(after [32]byte, limit int) ([]ACMEOrderRef, er
 	if j == nil || j.db == nil || limit <= 0 {
 		return nil, ErrCorrupt
 	}
-	refs := make([]ACMEOrderRef, 0, limit)
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		cursor := tx.Bucket(acmeOrdersBucket).Cursor()
-		var key, value []byte
-		if after == [32]byte{} {
-			key, value = cursor.First()
-		} else {
-			key, value = cursor.Seek(after[:])
-			if bytes.Equal(key, after[:]) {
-				key, value = cursor.Next()
+	refs := make([]ACMEOrderRef, 0)
+	err := j.read(func(tx database.ReadTransaction) error {
+		var start []byte
+		if after != [32]byte{} {
+			// Seek is inclusive; the immediate bytewise successor excludes the
+			// existing ID without a limit+1 overflow or duplicate page entry.
+			next := after
+			incremented := false
+			for i := len(next) - 1; i >= 0; i-- {
+				next[i]++
+				if next[i] != 0 {
+					incremented = true
+					break
+				}
 			}
+			if !incremented {
+				return requireJournalTables(tx, acmeOrdersBucket)
+			}
+			start = next[:]
 		}
-		for ; key != nil && len(refs) < limit; key, value = cursor.Next() {
-			if len(key) != 32 {
-				return ErrCorrupt
+		return tx.Scan(acmeOrdersBucket, database.ScanOptions{
+			Start: start,
+			Limit: limit,
+		}, func(key, value []byte) (bool, error) {
+			if len(key) != 32 || len(value) > maxACMEOrderRefBytes {
+				return false, ErrCorrupt
 			}
 			var ref ACMEOrderRef
-			if err := json.Unmarshal(value, &ref); err != nil || !ref.valid() ||
-				!bytes.Equal(key, ref.RequestID[:]) {
-				return ErrCorrupt
+			if err := json.Unmarshal(value, &ref); err != nil || !ref.valid() || !bytes.Equal(key, ref.RequestID[:]) {
+				return false, ErrCorrupt
 			}
 			refs = append(refs, ref)
-		}
-		return nil
+			return true, nil
+		})
 	})
 	return refs, err
 }
@@ -100,12 +128,15 @@ func (j *Journal) ACMEOrderByRequestID(requestID [32]byte) (
 	}
 	var ref ACMEOrderRef
 	var found bool
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(acmeOrdersBucket)
-		if bucket == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		bucket := acmeOrdersBucket
+		if tableErr := requireJournalTables(tx, bucket); tableErr != nil {
+			return tableErr
 		}
-		value := bucket.Get(requestID[:])
+		value, valueErr := journalRecord(tx, bucket, requestID[:])
+		if valueErr != nil {
+			return valueErr
+		}
 		if value == nil {
 			return nil
 		}
@@ -118,7 +149,7 @@ func (j *Journal) ACMEOrderByRequestID(requestID [32]byte) (
 		}
 		canonical, err := json.Marshal(ref)
 		if err != nil || !bytes.Equal(canonical, value) {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		found = true
 		return nil
@@ -133,13 +164,19 @@ func (j *Journal) ACMEOrderSubmitted(requestID [32]byte) (bool, error) {
 		return false, ErrCorrupt
 	}
 	var submitted bool
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		intent := tx.Bucket(intentsBucket).Get(requestID[:])
-		payload := tx.Bucket(issuancePayloadBucket).Get(requestID[:])
-		if intent == nil && payload == nil {
+	err := j.read(func(tx database.ReadTransaction) error {
+		intent, intentErr := journalRecord(tx, intentsBucket, requestID[:])
+		if intentErr != nil {
+			return intentErr
+		}
+		payloadPrefix, payloadSize, err := journalPrefix(tx, issuancePayloadBucket, requestID[:], 0)
+		if err != nil {
+			return err
+		}
+		if intent == nil && payloadPrefix == nil {
 			return nil
 		}
-		if len(intent) != 8+32 || len(payload) == 0 {
+		if len(intent) != 8+32 || payloadSize == 0 {
 			return ErrCorrupt
 		}
 		submitted = true
@@ -153,9 +190,12 @@ func (j *Journal) ForgetACMEOrder(ref ACMEOrderRef) error {
 	if j == nil || j.db == nil || !ref.valid() {
 		return ErrCorrupt
 	}
-	return j.db.Update(func(tx *bbolt.Tx) error {
-		bucket := tx.Bucket(acmeOrdersBucket)
-		old := bucket.Get(ref.RequestID[:])
+	return j.write(func(tx database.WriteTransaction) error {
+		bucket := acmeOrdersBucket
+		old, oldErr := journalRecord(tx, bucket, ref.RequestID[:])
+		if oldErr != nil {
+			return oldErr
+		}
 		if old == nil {
 			return nil
 		}
@@ -163,6 +203,6 @@ func (j *Journal) ForgetACMEOrder(ref ACMEOrderRef) error {
 		if err := json.Unmarshal(old, &stored); err != nil || stored != ref {
 			return ErrConflict
 		}
-		return bucket.Delete(ref.RequestID[:])
+		return tx.Del(bucket, ref.RequestID[:])
 	})
 }

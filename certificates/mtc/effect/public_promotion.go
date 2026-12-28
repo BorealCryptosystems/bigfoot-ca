@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 )
@@ -158,14 +158,20 @@ func PublicSnapshotResult(wire []byte) ([]byte, error) {
 	})
 }
 
-// ReadPublicSnapshot requires a completed local effect receipt for the exact
+// ReadPublicSnapshotTransaction requires a completed local effect receipt for the exact
 // persisted snapshot. It does not infer success from a pending intent.
-func ReadPublicSnapshot(tx *bbolt.Tx) (PublicSnapshot, bool, error) {
-	bucket := tx.Bucket(publicSnapshotBucket)
-	if bucket == nil {
+func ReadPublicSnapshotTransaction(tx database.ReadTransaction) (PublicSnapshot, bool, error) {
+	present, err := tx.TableExists(publicSnapshotBucket)
+	if err != nil {
+		return PublicSnapshot{}, false, err
+	}
+	if !present {
 		return PublicSnapshot{}, false, nil
 	}
-	wire := bucket.Get(publicSnapshotKey)
+	wire, err := effectRecord(tx, publicSnapshotBucket, publicSnapshotKey)
+	if err != nil {
+		return PublicSnapshot{}, false, err
+	}
 	if wire == nil {
 		return PublicSnapshot{}, false, nil
 	}
@@ -173,7 +179,7 @@ func ReadPublicSnapshot(tx *bbolt.Tx) (PublicSnapshot, bool, error) {
 	if err != nil {
 		return PublicSnapshot{}, false, err
 	}
-	result, found, err := Lookup(tx, snapshot.Claim.ID)
+	result, found, err := LookupTransaction(tx, snapshot.Claim.ID)
 	if err != nil || !found || !result.Complete ||
 		result.Claim != snapshot.Claim {
 		return PublicSnapshot{}, false, ErrCorrupt
@@ -185,24 +191,23 @@ func ReadPublicSnapshot(tx *bbolt.Tx) (PublicSnapshot, bool, error) {
 	return snapshot, true, nil
 }
 
-// WritePublicSnapshot atomically persists the local one-shot effect receipt
+// WritePublicSnapshotTransaction atomically persists the local one-shot effect receipt
 // and the exact snapshot. A conflicting or unresolved prior effect blocks the
 // write; no expiry or timeout grants another promotion.
-func WritePublicSnapshot(tx *bbolt.Tx,
+func WritePublicSnapshotTransaction(tx database.WriteTransaction,
 	snapshot PublicSnapshot,
 ) ([]byte, error) {
 	wire, err := snapshot.Marshal()
 	if err != nil {
 		return nil, err
 	}
-	if err := Init(tx); err != nil {
+	if err := InitTransaction(tx); err != nil {
 		return nil, err
 	}
-	bucket, err := tx.CreateBucketIfNotExists(publicSnapshotBucket)
-	if err != nil {
+	if err := tx.CreateTable(publicSnapshotBucket); err != nil {
 		return nil, err
 	}
-	prior, found, err := ReadPublicSnapshot(tx)
+	prior, found, err := ReadPublicSnapshotTransaction(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +217,7 @@ func WritePublicSnapshot(tx *bbolt.Tx,
 				!bytes.Equal(snapshot.Note, prior.Note))) {
 		return nil, ErrConflict
 	}
-	result, first, err := Begin(tx, snapshot.Claim)
+	result, first, err := BeginTransaction(tx, snapshot.Claim)
 	if err != nil {
 		return nil, err
 	}
@@ -227,10 +232,10 @@ func WritePublicSnapshot(tx *bbolt.Tx,
 	if err != nil {
 		return nil, err
 	}
-	if err := bucket.Put(publicSnapshotKey, wire); err != nil {
+	if err := tx.Set(publicSnapshotBucket, publicSnapshotKey, wire); err != nil {
 		return nil, err
 	}
-	if err := Complete(tx, snapshot.Claim, response); err != nil {
+	if err := CompleteTransaction(tx, snapshot.Claim, response); err != nil {
 		return nil, err
 	}
 	return response, nil

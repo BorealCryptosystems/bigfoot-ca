@@ -7,8 +7,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -20,15 +21,18 @@ import (
 const stateBytes = 8 + 32
 const preparedBytes = 32 + 8 + 32 + 8 + 32
 
-func requireCheckpointMode(tx *bbolt.Tx, fenced bool) error {
+func requireCheckpointMode(tx database.ReadTransaction, fenced bool) error {
 	if tx == nil {
 		return ErrCorrupt
 	}
-	meta := tx.Bucket(metaBucket)
-	if meta == nil {
-		return ErrCorrupt
+	meta := metaBucket
+	if tableErr := requireJournalTables(tx, meta); tableErr != nil {
+		return tableErr
 	}
-	marker := meta.Get(fencedCheckpointKey)
+	marker, markerErr := journalRecord(tx, meta, fencedCheckpointKey)
+	if markerErr != nil {
+		return markerErr
+	}
 	if fenced {
 		if !bytes.Equal(marker, []byte("v2")) {
 			return ErrConflict
@@ -44,12 +48,21 @@ type Prepared struct {
 	Candidate checkpoint.Candidate
 }
 
-func decodePublished(meta *bbolt.Bucket) (checkpoint.State, error) {
-	if meta == nil {
-		return checkpoint.State{}, ErrCorrupt
+func decodePublished(tx database.ReadTransaction) (checkpoint.State, error) {
+	meta := metaBucket
+	if tableErr := requireJournalTables(tx, meta); tableErr != nil {
+		return checkpoint.State{}, tableErr
 	}
-	return decodePublishedState(string(meta.Get(originKey)),
-		meta.Get(publishedKey))
+	originRecord, originRecordErr := journalRecord(tx, meta, originKey)
+	if originRecordErr != nil {
+		return checkpoint.State{}, originRecordErr
+	}
+	publishedRecord, publishedRecordErr := journalRecord(tx, meta, publishedKey)
+	if publishedRecordErr != nil {
+		return checkpoint.State{}, publishedRecordErr
+	}
+	return decodePublishedState(string(originRecord),
+		publishedRecord)
 }
 
 func decodePublishedState(origin string, data []byte) (checkpoint.State, error) {
@@ -95,7 +108,7 @@ func decodePrepared(origin string, data []byte) (Prepared, error) {
 	copy(prepared.Candidate.PreviousRoot[:], data[80:112])
 	id, err := prepared.Candidate.ID()
 	if err != nil || id != prepared.ID {
-		return Prepared{}, ErrCorrupt
+		return Prepared{}, errors.Join(err, ErrCorrupt)
 	}
 	return prepared, nil
 }
@@ -105,9 +118,9 @@ func (j *Journal) Published() (checkpoint.State, error) {
 		return checkpoint.State{}, ErrCorrupt
 	}
 	var state checkpoint.State
-	err := j.db.View(func(tx *bbolt.Tx) error {
+	err := j.read(func(tx database.ReadTransaction) error {
 		var err error
-		state, err = decodePublished(tx.Bucket(metaBucket))
+		state, err = decodePublished(tx)
 		return err
 	})
 	return state, err
@@ -119,12 +132,15 @@ func (j *Journal) Pending() (Prepared, bool, error) {
 	}
 	var prepared Prepared
 	var found bool
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
+		if tableErr := requireJournalTables(tx, meta); tableErr != nil {
+			return tableErr
 		}
-		data := meta.Get(pendingKey)
+		data, dataErr := journalRecord(tx, meta, pendingKey)
+		if dataErr != nil {
+			return dataErr
+		}
 		if data == nil {
 			return nil
 		}
@@ -152,31 +168,35 @@ func (j *Journal) prepare(maxBatch uint64) (Prepared, bool, error) {
 	}
 	var prepared Prepared
 	var found bool
-	err := j.db.Update(func(tx *bbolt.Tx) error {
+	err := j.write(func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, false); err != nil {
 			return err
 		}
-		meta := tx.Bucket(metaBucket)
-		if pending := meta.Get(pendingKey); pending != nil {
+		meta := metaBucket
+		pendingRecord, pendingRecordErr := journalRecord(tx, meta, pendingKey)
+		if pendingRecordErr != nil {
+			return pendingRecordErr
+		}
+		if pending := pendingRecord; pending != nil {
 			var err error
 			prepared, err = decodePrepared(j.origin, pending)
 			found = err == nil
 			return err
 		}
-		published, err := decodePublished(meta)
+		published, err := decodePublished(tx)
 		if err != nil {
 			return err
 		}
-		state, err := readState(meta)
+		state, err := readState(tx)
 		if err != nil {
 			return err
 		}
 		if published.Size > state.Size {
 			return ErrCorrupt
 		}
-		priorRoot, err := hashRange(boltNodeReader(tx.Bucket(nodesBucket)), 0, published.Size)
+		priorRoot, err := hashRange(journalNodeReader(tx), 0, published.Size)
 		if err != nil || priorRoot != published.Root {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		if state.Size == published.Size {
 			return nil
@@ -185,7 +205,7 @@ func (j *Journal) prepare(maxBatch uint64) (Prepared, bool, error) {
 		if end < published.Size || end > state.Size {
 			end = state.Size
 		}
-		root, err := hashRange(boltNodeReader(tx.Bucket(nodesBucket)), 0, end)
+		root, err := hashRange(journalNodeReader(tx), 0, end)
 		if err != nil {
 			return err
 		}
@@ -198,7 +218,7 @@ func (j *Journal) prepare(maxBatch uint64) (Prepared, bool, error) {
 			return err
 		}
 		prepared = Prepared{ID: id, Candidate: candidate}
-		if err := meta.Put(pendingKey, encodePrepared(prepared)); err != nil {
+		if err := tx.Set(meta, pendingKey, encodePrepared(prepared)); err != nil {
 			return err
 		}
 		found = true
@@ -215,15 +235,18 @@ func (j *Journal) MirrorRecords(start, end uint64, maxRecords int) ([]Record, er
 		return nil, checkpoint.ErrInvalid
 	}
 	records := make([]Record, 0, end-start)
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		state, err := readState(tx.Bucket(metaBucket))
+	err := j.read(func(tx database.ReadTransaction) error {
+		state, err := readState(tx)
 		if err != nil || end > state.Size {
-			return merkle.ErrRange
+			return errors.Join(err, merkle.ErrRange)
 		}
-		entries := tx.Bucket(entriesBucket)
+		entries := entriesBucket
 		for index := start; index < end; index++ {
 			key := indexKey(index)
-			value := entries.Get(key[:])
+			value, valueErr := journalRecord(tx, entries, key[:])
+			if valueErr != nil {
+				return valueErr
+			}
 			if value == nil {
 				return ErrCorrupt
 			}
@@ -248,19 +271,29 @@ func (j *Journal) MirrorRecordsBounded(start, end uint64,
 	}
 	var records []Record
 	var used int64
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		entries := tx.Bucket(entriesBucket)
-		if meta == nil || entries == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
+		entries := entriesBucket
+		if tableErr := requireJournalTables(tx, meta, entries); tableErr != nil {
+			return tableErr
 		}
-		state, err := readState(meta)
+		state, err := readState(tx)
 		if err != nil || end > state.Size {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		for index := start; index < end; index++ {
 			key := indexKey(index)
-			value := entries.Get(key[:])
+			_, valueSize, sizeErr := journalPrefix(tx, entries, key[:], 0)
+			if sizeErr != nil {
+				return sizeErr
+			}
+			if valueSize == 0 || valueSize > maxBytes-used {
+				return ErrLimit
+			}
+			value, valueErr := journalRecord(tx, entries, key[:])
+			if valueErr != nil {
+				return valueErr
+			}
 			if len(value) == 0 || int64(len(value)) > maxBytes-used {
 				return ErrLimit
 			}
@@ -322,43 +355,51 @@ func (j *Journal) publish(fenced bool, prepared Prepared, reservation guard.Rese
 		caSignature.Name == mirrorSignature.Name {
 		return ErrConflict
 	}
-	return j.db.Update(func(tx *bbolt.Tx) error {
+	return j.write(func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, fenced); err != nil {
 			return err
 		}
-		meta := tx.Bucket(metaBucket)
-		nodes := tx.Bucket(nodesBucket)
-		intervals := tx.Bucket(publishedIntervalsBucket)
-		if meta == nil || nodes == nil || intervals == nil {
-			return ErrCorrupt
+		meta := metaBucket
+		nodes := nodesBucket
+		intervals := publishedIntervalsBucket
+		if tableErr := requireJournalTables(tx, meta, nodes, intervals); tableErr != nil {
+			return tableErr
 		}
-		pending, err := decodePrepared(j.origin, meta.Get(pendingKey))
+		pendingRecord, pendingRecordErr := journalRecord(tx, meta, pendingKey)
+		if pendingRecordErr != nil {
+			return pendingRecordErr
+		}
+		pending, err := decodePrepared(j.origin, pendingRecord)
 		if err != nil || pending != prepared {
-			return ErrConflict
+			return errors.Join(err, ErrConflict)
 		}
-		published, err := decodePublished(meta)
+		published, err := decodePublished(tx)
 		if err != nil || published.Size != prepared.Candidate.PreviousSize ||
 			published.Root != prepared.Candidate.PreviousRoot {
-			return ErrConflict
+			return errors.Join(err, ErrConflict)
 		}
-		root, err := hashRange(boltNodeReader(nodes), 0, prepared.Candidate.Size)
+		root, err := hashRange(journalNodeReader(tx), 0, prepared.Candidate.Size)
 		if err != nil || root != prepared.Candidate.Root {
-			return ErrConflict
+			return errors.Join(err, ErrConflict)
 		}
 		intervalKey := indexKey(prepared.Candidate.Size)
-		if intervals.Get(intervalKey[:]) != nil {
+		intervalRecord, intervalRecordErr := journalRecord(tx, intervals, intervalKey[:])
+		if intervalRecordErr != nil {
+			return intervalRecordErr
+		}
+		if intervalRecord != nil {
 			return ErrConflict
 		}
 		previousKey := indexKey(prepared.Candidate.PreviousSize)
-		if err := intervals.Put(intervalKey[:], previousKey[:]); err != nil {
+		if err := tx.Set(intervals, intervalKey[:], previousKey[:]); err != nil {
 			return err
 		}
 		var data [stateBytes]byte
 		binary.BigEndian.PutUint64(data[:8], prepared.Candidate.Size)
 		copy(data[8:], prepared.Candidate.Root[:])
-		if err := meta.Put(publishedKey, data[:]); err != nil {
+		if err := tx.Set(meta, publishedKey, data[:]); err != nil {
 			return err
 		}
-		return meta.Delete(pendingKey)
+		return tx.Del(meta, pendingKey)
 	})
 }

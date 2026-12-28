@@ -693,3 +693,19 @@ func TestDB_UpdateAccount(t *testing.T) {
 		})
 	}
 }
+
+// Contextual methods retain the existing faults around the same real store.
+func (store *accountCreateFaultStore) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	if err := nosqldb.ValidateContextBoundedGet(ctx, key, limit); err != nil {
+		return nil, err
+	}
+	value, err := store.GetBounded(bucket, key, limit)
+	return nosqldb.FinishContextRead(ctx, value, err)
+}
+
+func (store *accountCreateFaultStore) UpdateContext(ctx context.Context, tx *nosqldb.Tx) error {
+	if err := nosqldb.PrepareContextUpdate(ctx, tx); err != nil {
+		return err
+	}
+	return nosqldb.FinishContextUpdate(ctx, tx, store.Update(tx))
+}

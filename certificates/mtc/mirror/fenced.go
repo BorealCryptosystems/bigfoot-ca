@@ -6,7 +6,7 @@ package mirror
 import (
 	"encoding/json"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -64,23 +64,23 @@ func SubtreeDigest(reference checkpoint.State,
 func (r *Replica) beginFenced(claim effect.Claim) (effect.Result, bool, error) {
 	var result effect.Result
 	var first bool
-	err := r.state.Update(func(tx *bbolt.Tx) error {
-		if !mirrorModeAllows(tx.Bucket(metaBucket), true) {
-			return ErrReplica
+	err := r.write(func(tx database.WriteTransaction) error {
+		if err := checkMirrorMode(tx, true); err != nil {
+			return err
 		}
 		var err error
-		result, first, err = effect.Begin(tx, claim)
+		result, first, err = effect.BeginTransaction(tx, claim)
 		return err
 	})
 	return result, first, err
 }
 
 func (r *Replica) completeFenced(claim effect.Claim, result []byte) error {
-	return r.state.Update(func(tx *bbolt.Tx) error {
-		if !mirrorModeAllows(tx.Bucket(metaBucket), true) {
-			return ErrReplica
+	return r.write(func(tx database.WriteTransaction) error {
+		if err := checkMirrorMode(tx, true); err != nil {
+			return err
 		}
-		return effect.Complete(tx, claim, result)
+		return effect.CompleteTransaction(tx, claim, result)
 	})
 }
 
@@ -90,9 +90,9 @@ func (r *Replica) LookupEffect(id [32]byte) (effect.Result, bool, error) {
 	}
 	var result effect.Result
 	var found bool
-	err := r.state.View(func(tx *bbolt.Tx) error {
+	err := r.read(func(tx database.ReadTransaction) error {
 		var err error
-		result, found, err = effect.Lookup(tx, id)
+		result, found, err = effect.LookupTransaction(tx, id)
 		return err
 	})
 	return result, found, err

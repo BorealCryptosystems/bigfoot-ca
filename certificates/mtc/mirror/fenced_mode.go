@@ -4,20 +4,20 @@
 package mirror
 
 import (
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 )
 
 var fencedModeKey = []byte("fenced-protocol-v2")
 
-func mirrorModeAllows(meta *bbolt.Bucket, fenced bool) bool {
-	if meta == nil {
-		return false
+func checkMirrorMode(tx database.ReadTransaction, fenced bool) error {
+	mode, err := mirrorRecord(tx, metaBucket, fencedModeKey)
+	if err != nil {
+		return err
 	}
-	mode := meta.Get(fencedModeKey)
-	if fenced {
-		return len(mode) == 1 && mode[0] == 2
+	if fenced && len(mode) == 1 && mode[0] == 2 || !fenced && mode == nil {
+		return nil
 	}
-	return mode == nil
+	return ErrReplica
 }
 
 // EnableFencedProtocol permanently binds this replica to v2 private RPC.
@@ -28,27 +28,36 @@ func (r *Replica) EnableFencedProtocol() error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.state.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrReplica
+	return r.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		storedMode, storedModeErr := mirrorRecord(tx, meta, fencedModeKey)
+		if storedModeErr != nil {
+			return storedModeErr
 		}
-		if mode := meta.Get(fencedModeKey); mode != nil {
+		if mode := storedMode; mode != nil {
 			if len(mode) != 1 || mode[0] != 2 {
 				return ErrReplica
 			}
 			return nil
 		}
-		current, err := readState(meta, r.origin)
+		current, err := readState(tx, r.origin)
 		if err != nil {
 			return err
 		}
 		logState, err := r.log.State()
+		storedPending, storedPendingErr := mirrorRecord(tx, meta, pendingKey)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		storedMirrorSignature, storedMirrorSignatureErr := mirrorRecord(tx, meta, mirrorSignatureKey)
+		if storedMirrorSignatureErr != nil {
+			return storedMirrorSignatureErr
+		}
 		if err != nil || current.Size != 0 || logState.Size != 0 ||
-			meta.Get(pendingKey) != nil || meta.Get(mirrorSignatureKey) != nil {
+			storedPending != nil || storedMirrorSignature != nil {
 			return ErrReplica
 		}
-		return meta.Put(fencedModeKey, []byte{2})
+		return tx.Set(meta, fencedModeKey, []byte{2})
 	})
 }
 
@@ -57,12 +66,13 @@ func (r *Replica) FencedProtocol() (bool, error) {
 		return false, ErrReplica
 	}
 	var fenced bool
-	err := r.state.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrReplica
+	err := r.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
+		storedMode, storedModeErr := mirrorRecord(tx, meta, fencedModeKey)
+		if storedModeErr != nil {
+			return storedModeErr
 		}
-		mode := meta.Get(fencedModeKey)
+		mode := storedMode
 		if mode == nil {
 			return nil
 		}

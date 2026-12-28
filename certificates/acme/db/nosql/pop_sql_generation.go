@@ -31,6 +31,9 @@ func retryPoPSQLConflict[T any](ctx context.Context, db *DB,
 			return zero, ctx.Err()
 		}
 		result, err := apply()
+		if err != nil && ctx != nil && ctx.Err() != nil {
+			return zero, errors.Join(err, ctx.Err())
+		}
 		if !db.sqlShared ||
 			(!errors.Is(err, database.ErrCompareFailed) &&
 				!errors.Is(err, database.ErrTimeConditionFailed)) {
@@ -57,6 +60,10 @@ func retryPoPSQLConflictError(ctx context.Context, db *DB,
 // An unrelated instance changing PoP state then makes the SQL transaction's
 // comparison fail without publishing a stale quota or order transition.
 func (db *DB) capturePoPSQLGeneration() error {
+	return db.capturePoPSQLGenerationContext(context.Background())
+}
+
+func (db *DB) capturePoPSQLGenerationContext(ctx context.Context) error {
 	if db == nil {
 		return errors.New("ACME PoP store is absent")
 	}
@@ -64,10 +71,13 @@ func (db *DB) capturePoPSQLGeneration() error {
 		return nil
 	}
 	db.popSQLObservedGeneration = nil
-	if _, err := db.getPoPBounded(popMetadataTable, []byte(popSQLPoisonKey), 32); !nosql.IsErrNotFound(err) {
+	if _, err := db.getBoundedContext(ctx, popMetadataTable, []byte(popSQLPoisonKey), 32); !nosql.IsErrNotFound(err) {
+		if err != nil {
+			return err
+		}
 		return errors.New("ACME PoP SQL requires repair after account deactivation")
 	}
-	raw, err := db.getPoPBounded(popMetadataTable, []byte("generation"), 20)
+	raw, err := db.getBoundedContext(ctx, popMetadataTable, []byte("generation"), 20)
 	if err != nil {
 		return err
 	}
@@ -99,10 +109,15 @@ func (db *DB) readPoPAccountForMutation(ctx context.Context,
 		account, err := db.getPoPDBAccount(ctx, accountID)
 		return account, nil, err
 	}
-	if ctx == nil || ctx.Err() != nil {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+	if ctx == nil {
 		return nil, nil, errors.New("ACME PoP account read was cancelled")
 	}
-	raw, err := db.getPoPBounded(accountTable, []byte(accountID),
+	raw, err := db.getBoundedContext(ctx, accountTable, []byte(accountID),
 		maxClassicSQLAccountRecordBytes)
 	if err != nil {
 		return nil, nil, err

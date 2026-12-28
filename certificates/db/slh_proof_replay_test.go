@@ -26,7 +26,7 @@ func randomSLHReplayField(t *testing.T) string {
 }
 
 func TestSLHProofReplayLocalAtomicAndPersistent(t *testing.T) {
-	for _, driver := range []string{"bbolt", "badgerv2"} {
+	for _, driver := range []string{"bbolt", "badger", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "replay")
 			if driver == "bbolt" {

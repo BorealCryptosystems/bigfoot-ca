@@ -142,9 +142,18 @@ func (db *DB) recoverSignedPoPSlot(ctx context.Context, now time.Time,
 func (db *DB) readPoPSignedChain(orderID string, trace *popTrace,
 	order *dbOrder,
 ) ([]*x509.Certificate, error) {
-	data, err := db.getPoPBounded(popTraceDERTable, []byte(orderID),
+	return db.readPoPSignedChainContext(context.Background(), orderID, trace, order)
+}
+
+func (db *DB) readPoPSignedChainContext(ctx context.Context, orderID string, trace *popTrace,
+	order *dbOrder,
+) ([]*x509.Certificate, error) {
+	data, err := db.getBoundedContext(ctx, popTraceDERTable, []byte(orderID),
 		2*composite.MaxTransportChainDERBytes)
-	if err != nil || len(data) == 0 ||
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 ||
 		len(data) > 2*composite.MaxTransportChainDERBytes ||
 		sha256.Sum256(data) != trace.DERHash {
 		return nil, errors.New("ACME PoP signed DER is absent or corrupt")
@@ -172,8 +181,11 @@ func (db *DB) readPoPSignedChain(orderID string, trace *popTrace,
 	if err != nil {
 		return nil, err
 	}
-	stored, err := db.getPoPBounded(popTraceDERTable, trace.serialKey(), sha256.Size)
-	if err != nil || !bytes.Equal(binding, stored) {
+	stored, err := db.getBoundedContext(ctx, popTraceDERTable, trace.serialKey(), sha256.Size)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(binding, stored) {
 		return nil, errors.New("ACME PoP serial reservation changed")
 	}
 	leaf := chain[0]

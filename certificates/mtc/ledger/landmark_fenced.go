@@ -11,7 +11,7 @@ import (
 	"errors"
 	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -75,23 +75,28 @@ func (j *Journal) landmarkClaim(generation uint64,
 	}, nil
 }
 
-func (j *Journal) readLandmarkReceipt(tx *bbolt.Tx,
+func (j *Journal) readLandmarkReceipt(tx database.ReadTransaction,
 	latest Landmark,
 ) (landmarkEffectReceipt, []byte, error) {
 	if latest.Number == 0 {
 		return landmarkEffectReceipt{}, nil, nil
 	}
-	bucket := tx.Bucket(landmarkEffectsBucket)
-	landmarks := tx.Bucket(landmarksBucket)
-	sizes := tx.Bucket(landmarkSizesBucket)
-	intervals := tx.Bucket(publishedIntervalsBucket)
-	nodes := tx.Bucket(nodesBucket)
-	if bucket == nil || landmarks == nil || sizes == nil || intervals == nil ||
-		nodes == nil {
-		return landmarkEffectReceipt{}, nil, ErrCorrupt
+	bucket := landmarkEffectsBucket
+	landmarks := landmarksBucket
+	sizes := landmarkSizesBucket
+	intervals := publishedIntervalsBucket
+	nodes := nodesBucket
+	if tableErr := requireJournalTables(tx, bucket, landmarks); tableErr != nil {
+		return landmarkEffectReceipt{}, nil, tableErr
+	}
+	if tableErr := requireJournalTables(tx, sizes, intervals, nodes); tableErr != nil {
+		return landmarkEffectReceipt{}, nil, tableErr
 	}
 	key := indexKey(latest.Number)
-	wire := bucket.Get(key[:])
+	wire, wireErr := journalRecord(tx, bucket, key[:])
+	if wireErr != nil {
+		return landmarkEffectReceipt{}, nil, wireErr
+	}
 	if len(wire) == 0 || len(wire) > 4096 {
 		return landmarkEffectReceipt{}, nil, ErrCorrupt
 	}
@@ -106,40 +111,51 @@ func (j *Journal) readLandmarkReceipt(tx *bbolt.Tx,
 		return landmarkEffectReceipt{}, nil, ErrCorrupt
 	}
 	priorKey := indexKey(latest.Number - 1)
-	prior, err := decodeLandmark(latest.Number-1,
-		landmarks.Get(priorKey[:]))
-	if err != nil || prior != receipt.Input.Proposal.Previous {
-		return landmarkEffectReceipt{}, nil, ErrCorrupt
+	priorLandmarkRecord, priorLandmarkRecordErr := journalRecord(tx, landmarks, priorKey[:])
+	if priorLandmarkRecordErr != nil {
+		return landmarkEffectReceipt{}, nil, priorLandmarkRecordErr
 	}
-	published, err := decodePublished(tx.Bucket(metaBucket))
+	prior, err := decodeLandmark(latest.Number-1,
+		priorLandmarkRecord)
+	if err != nil || prior != receipt.Input.Proposal.Previous {
+		return landmarkEffectReceipt{}, nil, errors.Join(err, ErrCorrupt)
+	}
+	published, err := decodePublished(tx)
 	if err != nil || published.Size < latest.Size {
-		return landmarkEffectReceipt{}, nil, ErrCorrupt
+		return landmarkEffectReceipt{}, nil, errors.Join(err, ErrCorrupt)
 	}
 	// The size must be a real published boundary, and its persisted Merkle
 	// prefix must still have the exact root claimed by the receipt.
 	sizeKey := indexKey(latest.Size)
 	numberKey := indexKey(latest.Number)
-	if !bytes.Equal(sizes.Get(sizeKey[:]), numberKey[:]) {
+	sizeRecord, sizeRecordErr := journalRecord(tx, sizes, sizeKey[:])
+	if sizeRecordErr != nil {
+		return landmarkEffectReceipt{}, nil, sizeRecordErr
+	}
+	if !bytes.Equal(sizeRecord, numberKey[:]) {
 		return landmarkEffectReceipt{}, nil, ErrCorrupt
 	}
-	start := intervals.Get(sizeKey[:])
+	start, startErr := journalRecord(tx, intervals, sizeKey[:])
+	if startErr != nil {
+		return landmarkEffectReceipt{}, nil, startErr
+	}
 	if len(start) != 8 ||
 		binary.BigEndian.Uint64(start) >= latest.Size ||
 		receipt.Input.Proposal.Published.Origin != j.origin {
 		return landmarkEffectReceipt{}, nil, ErrCorrupt
 	}
-	root, err := hashRange(boltNodeReader(nodes), 0, latest.Size)
+	root, err := hashRange(journalNodeReader(tx), 0, latest.Size)
 	if err != nil || root != receipt.Input.Proposal.Published.Root {
-		return landmarkEffectReceipt{}, nil, ErrCorrupt
+		return landmarkEffectReceipt{}, nil, errors.Join(err, ErrCorrupt)
 	}
 	expected, err := j.landmarkClaim(receipt.Claim.Generation,
 		receipt.Input)
 	if err != nil || expected != receipt.Claim {
-		return landmarkEffectReceipt{}, nil, ErrCorrupt
+		return landmarkEffectReceipt{}, nil, errors.Join(err, ErrCorrupt)
 	}
 	canonical, err := json.Marshal(receipt)
 	if err != nil || !bytes.Equal(canonical, wire) {
-		return landmarkEffectReceipt{}, nil, ErrCorrupt
+		return landmarkEffectReceipt{}, nil, errors.Join(err, ErrCorrupt)
 	}
 	return receipt, bytes.Clone(wire), nil
 }
@@ -160,9 +176,9 @@ func (j *Journal) AllocateLandmarkFenced(now time.Time,
 	var previous Landmark
 	var receipt landmarkEffectReceipt
 	var receiptWire []byte
-	if err := j.db.View(func(tx *bbolt.Tx) error {
+	if err := j.read(func(tx database.ReadTransaction) error {
 		var err error
-		previous, err = latestLandmark(tx.Bucket(landmarksBucket))
+		previous, err = latestLandmark(tx)
 		if err != nil {
 			return err
 		}
@@ -197,7 +213,7 @@ func (j *Journal) AllocateLandmarkFenced(now time.Time,
 		Origin: j.origin, Cadence: cadence,
 		MaxLifetime: maxLifetime, MaxScanEntries: maxScanEntries,
 	}
-	err := j.db.View(func(tx *bbolt.Tx) error {
+	err := j.read(func(tx database.ReadTransaction) error {
 		var err error
 		input.Proposal, err = proposeLandmark(tx, now, cadence,
 			maxLifetime, maxScanEntries, expiry)
@@ -217,12 +233,12 @@ func (j *Journal) AllocateLandmarkFenced(now time.Time,
 		Claim: claim, Input: input}
 	wire, err := json.Marshal(newReceipt)
 	if err != nil || len(wire) > 4096 {
-		return Landmark{}, false, ErrLimit
+		return Landmark{}, false, errors.Join(err, ErrLimit)
 	}
 	if err := effects.Claim(claim); err != nil {
 		return Landmark{}, false, err
 	}
-	err = j.db.Update(func(tx *bbolt.Tx) error {
+	err = j.write(func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, true); err != nil {
 			return err
 		}
@@ -231,31 +247,35 @@ func (j *Journal) AllocateLandmarkFenced(now time.Time,
 		if err != nil || actual != input.Proposal {
 			return errors.Join(err, ErrConflict)
 		}
-		bucket, err := tx.CreateBucketIfNotExists(landmarkEffectsBucket)
+		bucket, err := createJournalTable(tx, landmarkEffectsBucket)
 		if err != nil {
 			return err
 		}
 		key := indexKey(actual.Next.Number)
-		if bucket.Get(key[:]) != nil {
+		existingRecord, existingRecordErr := journalRecord(tx, bucket, key[:])
+		if existingRecordErr != nil {
+			return existingRecordErr
+		}
+		if existingRecord != nil {
 			return ErrConflict
 		}
 		if err := writeLandmark(tx, actual); err != nil {
 			return err
 		}
-		return bucket.Put(key[:], wire)
+		return tx.Set(bucket, key[:], wire)
 	})
 	if err != nil {
 		return Landmark{}, false, errors.Join(err, effect.ErrUnresolved)
 	}
 	// Readback proves that the local effect and receipt committed together.
-	err = j.db.View(func(tx *bbolt.Tx) error {
-		latest, err := latestLandmark(tx.Bucket(landmarksBucket))
+	err = j.read(func(tx database.ReadTransaction) error {
+		latest, err := latestLandmark(tx)
 		if err != nil || latest != input.Proposal.Next {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		_, exact, err := j.readLandmarkReceipt(tx, latest)
 		if err != nil || !bytes.Equal(exact, wire) {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		return nil
 	})

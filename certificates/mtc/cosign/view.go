@@ -9,9 +9,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"sync"
-	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
@@ -42,7 +41,7 @@ type GuardReader interface {
 // this package; View stores only public statements and signatures.
 type View struct {
 	mu     sync.Mutex
-	db     *bbolt.DB
+	db     database.AtomicStore
 	origin string
 	signer *Signer
 	guard  GuardReader
@@ -54,22 +53,30 @@ func OpenView(path, origin string, signer *Signer, guardReader GuardReader) (*Vi
 		(checkpoint.State{Origin: origin, Root: merkle.EmptyHash()}).Validate() != nil {
 		return nil, ErrView
 	}
-	db, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: time.Second})
+	db, err := openViewStore(path)
 	if err != nil {
 		return nil, err
 	}
 	v := &View{db: db, origin: origin, signer: signer, guard: guardReader}
-	if err := db.Update(func(tx *bbolt.Tx) error {
-		meta, err := tx.CreateBucketIfNotExists(viewMeta)
+	if err := v.write(func(tx database.WriteTransaction) error {
+		meta, err := createViewTable(tx, viewMeta)
 		if err != nil {
 			return err
 		}
-		if old := meta.Get(viewOrigin); old != nil {
+		storedOrigin, storedOriginErr := viewRecord(tx, meta, viewOrigin)
+		if storedOriginErr != nil {
+			return storedOriginErr
+		}
+		if old := storedOrigin; old != nil {
 			if !bytes.Equal(old, []byte(origin)) {
 				return ErrView
 			}
-			_, err := readViewState(meta)
-			if marker := meta.Get(viewFencedMarker); marker != nil {
+			_, err := readViewState(tx)
+			storedMarker, storedMarkerErr := viewRecord(tx, meta, viewFencedMarker)
+			if storedMarkerErr != nil {
+				return storedMarkerErr
+			}
+			if marker := storedMarker; marker != nil {
 				if !bytes.Equal(marker, []byte("v2")) {
 					return ErrView
 				}
@@ -77,16 +84,15 @@ func OpenView(path, origin string, signer *Signer, guardReader GuardReader) (*Vi
 			}
 			return err
 		}
-		if err := meta.Put(viewOrigin, []byte(origin)); err != nil {
+		if err := tx.Set(meta, viewOrigin, []byte(origin)); err != nil {
 			return err
 		}
-		return meta.Put(viewCurrent, encodeState(checkpoint.State{
+		return tx.Set(meta, viewCurrent, encodeState(checkpoint.State{
 			Origin: origin,
 			Root:   merkle.EmptyHash(),
 		}))
 	}); err != nil {
-		_ = db.Close()
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
 	return v, nil
 }
@@ -105,12 +111,18 @@ func encodeState(s checkpoint.State) []byte {
 	return data[:]
 }
 
-func readViewState(meta *bbolt.Bucket) (checkpoint.State, error) {
-	if meta == nil {
-		return checkpoint.State{}, ErrView
+func readViewState(tx database.ReadTransaction) (checkpoint.State, error) {
+	meta := viewMeta
+	storedOrigin, storedOriginErr := viewRecord(tx, meta, viewOrigin)
+	if storedOriginErr != nil {
+		return checkpoint.State{}, storedOriginErr
 	}
-	return decodeViewState(string(meta.Get(viewOrigin)),
-		meta.Get(viewCurrent))
+	storedState, storedStateErr := viewRecord(tx, meta, viewCurrent)
+	if storedStateErr != nil {
+		return checkpoint.State{}, storedStateErr
+	}
+	return decodeViewState(string(storedOrigin),
+		storedState)
 }
 
 func decodeViewState(origin string, data []byte) (checkpoint.State, error) {
@@ -148,14 +160,18 @@ func (v *View) State() (checkpoint.State, bool, error) {
 	}
 	var state checkpoint.State
 	var pending bool
-	err := v.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
+	err := v.read(func(tx database.ReadTransaction) error {
+		meta := viewMeta
 		var err error
-		state, err = readViewState(meta)
+		state, err = readViewState(tx)
 		if err != nil {
 			return err
 		}
-		pending = meta.Get(viewPending) != nil
+		storedPending, storedPendingErr := viewRecord(tx, meta, viewPending)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		pending = storedPending != nil
 		return nil
 	})
 	return state, pending, err
@@ -168,10 +184,10 @@ func (v *View) LatestSignature() (checkpoint.State, Signature, bool, error) {
 	var state checkpoint.State
 	var signature Signature
 	var found bool
-	err := v.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
+	err := v.read(func(tx database.ReadTransaction) error {
+		meta := viewMeta
 		var err error
-		state, err = readViewState(meta)
+		state, err = readViewState(tx)
 		if err != nil {
 			return err
 		}
@@ -179,8 +195,16 @@ func (v *View) LatestSignature() (checkpoint.State, Signature, bool, error) {
 			return nil
 		}
 		signature.Name = v.signer.name
-		data := meta.Get(viewSignature)
-		if len(meta.Get(viewLatestID)) != 32 || len(data) != 8+2420 {
+		storedSignature, storedSignatureErr := viewRecord(tx, meta, viewSignature)
+		if storedSignatureErr != nil {
+			return storedSignatureErr
+		}
+		data := storedSignature
+		storedID, storedIDErr := viewRecord(tx, meta, viewLatestID)
+		if storedIDErr != nil {
+			return storedIDErr
+		}
+		if len(storedID) != 32 || len(data) != 8+2420 {
 			return ErrView
 		}
 		signature.Timestamp = binary.BigEndian.Uint64(data[:8])
@@ -222,17 +246,25 @@ func (v *View) signCheckpoint(ctx context.Context, id [32]byte,
 	}
 	var prior Signature
 	var alreadySigned bool
-	err = v.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
-		current, err := readViewState(meta)
+	err = v.write(func(tx database.WriteTransaction) error {
+		meta := viewMeta
+		current, err := readViewState(tx)
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(meta.Get(viewLatestID), id[:]) {
+		storedID, storedIDErr := viewRecord(tx, meta, viewLatestID)
+		if storedIDErr != nil {
+			return storedIDErr
+		}
+		if bytes.Equal(storedID, id[:]) {
 			if current != c.State {
 				return ErrView
 			}
-			data := meta.Get(viewSignature)
+			storedSignature, storedSignatureErr := viewRecord(tx, meta, viewSignature)
+			if storedSignatureErr != nil {
+				return storedSignatureErr
+			}
+			data := storedSignature
 			if len(data) != 8+2420 {
 				return ErrView
 			}
@@ -255,13 +287,17 @@ func (v *View) signCheckpoint(ctx context.Context, id [32]byte,
 			proof, current.Root, c.Root) {
 			return ErrView
 		}
-		if pending := meta.Get(viewPending); pending != nil {
+		storedPending, storedPendingErr := viewRecord(tx, meta, viewPending)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		if pending := storedPending; pending != nil {
 			if !matchesPending(pending, id, c) {
 				return ErrView
 			}
 			return nil
 		}
-		return meta.Put(viewPending, encodePending(id, c))
+		return tx.Set(meta, viewPending, encodePending(id, c))
 	})
 	if err != nil {
 		return Signature{}, err
@@ -273,27 +309,28 @@ func (v *View) signCheckpoint(ctx context.Context, id [32]byte,
 	if err != nil {
 		return Signature{}, err
 	}
-	err = v.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(viewMeta)
-		if meta == nil {
-			return ErrView
+	err = v.write(func(tx database.WriteTransaction) error {
+		meta := viewMeta
+		storedPending, storedPendingErr := viewRecord(tx, meta, viewPending)
+		if storedPendingErr != nil {
+			return storedPendingErr
 		}
-		if !matchesPending(meta.Get(viewPending), id, c) {
+		if !matchesPending(storedPending, id, c) {
 			return ErrView
 		}
 		var data [8 + 2420]byte
 		binary.BigEndian.PutUint64(data[:8], signature.Timestamp)
 		copy(data[8:], signature.Bytes)
-		if err := meta.Put(viewSignature, data[:]); err != nil {
+		if err := tx.Set(meta, viewSignature, data[:]); err != nil {
 			return err
 		}
-		if err := meta.Put(viewLatestID, id[:]); err != nil {
+		if err := tx.Set(meta, viewLatestID, id[:]); err != nil {
 			return err
 		}
-		if err := meta.Put(viewCurrent, encodeState(c.State)); err != nil {
+		if err := tx.Set(meta, viewCurrent, encodeState(c.State)); err != nil {
 			return err
 		}
-		return meta.Delete(viewPending)
+		return tx.Del(meta, viewPending)
 	})
 	if err != nil {
 		return Signature{}, err

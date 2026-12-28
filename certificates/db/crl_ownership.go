@@ -14,12 +14,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 
 	"github.com/google/uuid"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/mysql"
-	"github.com/smallstep/nosql/postgresql"
 )
 
 const classicCRLWriter = "classic"
@@ -212,10 +207,10 @@ func (db *DB) qualifiedCRLOwnership() bool {
 	if db == nil {
 		return false
 	}
-	switch db.DB.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
+	switch database.ScopeOf(db.DB) {
+	case database.ExclusiveFileTransactions:
 		return true
-	case *postgresql.DB, *mysql.DB:
+	case database.SharedTransactions:
 		return db.SQLSchemaValidationOnly() && db.authorityFence.Load() != nil
 	default:
 		return false

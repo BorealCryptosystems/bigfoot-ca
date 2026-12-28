@@ -17,8 +17,6 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
-	badgerV1 "github.com/dgraph-io/badger"
-	badgerV2 "github.com/dgraph-io/badger/v2"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 )
@@ -286,20 +284,13 @@ func TestReserveSLHFinalizationRealStore(t *testing.T) {
 				t.Fatalf("committed intent lost after reported error: %v", err)
 			}
 			conflict := makeIntent(newOrder(), serialAt(4))
-			var conflictErr error
-			switch driver {
-			case "badgerv1":
-				conflictErr = badgerV1.ErrConflict
-			case "badgerv2":
-				conflictErr = badgerV2.ErrConflict
+			// The adapter consumes the nosql contract; native conflict production
+			// and its absence of writes are tested with real driver transactions.
+			db.db = &slhUpdateFailure{DB: originalStore, err: database.ErrTransactionConflict}
+			if _, err := db.ReserveSLHFinalization(ctx, conflict); err == nil || errors.Is(err, acme.ErrSLHReservationUncertain) {
+				t.Fatalf("certain conflict was not rejected: %v", err)
 			}
-			if conflictErr != nil {
-				db.db = &slhUpdateFailure{DB: originalStore, err: conflictErr}
-				if _, err := db.ReserveSLHFinalization(ctx, conflict); err == nil || errors.Is(err, acme.ErrSLHReservationUncertain) {
-					t.Fatalf("certain conflict was not rejected: %v", err)
-				}
-				db.db = originalStore
-			}
+			db.db = originalStore
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
 			}

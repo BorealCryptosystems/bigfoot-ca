@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/smallstep/nosql"
+
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -87,9 +89,7 @@ func auditV3IndexOffline(ctx context.Context, cfg *config.Config,
 		if maintenance != nil {
 			return errors.New("SQL maintenance options require a SQL authority")
 		}
-		switch strings.ToLower(cfg.DB.Type) {
-		case "bbolt", "badger", "badgerv1", "badgerv2":
-		default:
+		if _, err := nosql.CanonicalLocalDriver(cfg.DB.Type); err != nil {
 			return errors.New("offline v3 index audit needs a supported persistent store")
 		}
 		before, err := checkLocalSLHIndexStorePath(cfg.DB.DataSource)

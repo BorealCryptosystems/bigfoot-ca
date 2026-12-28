@@ -10,7 +10,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 )
 
 // Only the latest public pair is cached. On restart the immutable original
@@ -43,17 +43,32 @@ func (r *Replica) RefreshLocalCheckpoint(ctx context.Context, state checkpoint.S
 	if now <= 0 || ca.Timestamp > uint64(now) {
 		return cosign.Signature{}, ErrReplica
 	}
-	err = r.state.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if !mirrorModeAllows(meta, false) || meta.Get(pendingKey) != nil {
+	err = r.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
+		if err := checkMirrorMode(tx, false); err != nil {
+			return err
+		}
+		storedPending, storedPendingErr := mirrorRecord(tx, meta, pendingKey)
+		if storedPendingErr != nil {
+			return storedPendingErr
+		}
+		if storedPending != nil {
 			return ErrReplica
 		}
-		original, err := decodeSignature(r.caName, meta.Get(caSignatureKey))
+		storedCASignature, storedCASignatureErr := mirrorRecord(tx, meta, caSignatureKey)
+		if storedCASignatureErr != nil {
+			return storedCASignatureErr
+		}
+		original, err := decodeSignature(r.caName, storedCASignature)
 		if err != nil || original.Timestamp > ca.Timestamp ||
 			cosign.Verify(r.caPublic, original, r.origin, 0, state.Size, state.Root) != nil {
 			return ErrReplica
 		}
-		prior, err := decodeSignature(r.signer.PublicName(), meta.Get(mirrorSignatureKey))
+		storedMirrorSignature, storedMirrorSignatureErr := mirrorRecord(tx, meta, mirrorSignatureKey)
+		if storedMirrorSignatureErr != nil {
+			return storedMirrorSignatureErr
+		}
+		prior, err := decodeSignature(r.signer.PublicName(), storedMirrorSignature)
 		if err != nil || prior.Timestamp > uint64(now) ||
 			cosign.Verify(r.signer.Public(), prior, r.origin, 0, state.Size, state.Root) != nil {
 			return ErrReplica

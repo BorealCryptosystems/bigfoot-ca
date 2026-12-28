@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
@@ -23,11 +23,11 @@ func publishUnitHead(t *testing.T, j *Journal) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = j.db.Update(func(tx *bbolt.Tx) error {
+	err = j.write(func(tx database.WriteTransaction) error {
 		var value [stateBytes]byte
 		binary.BigEndian.PutUint64(value[:8], state.Size)
 		copy(value[8:], state.Root[:])
-		return tx.Bucket(metaBucket).Put(publishedKey, value[:])
+		return tx.Set(metaBucket, publishedKey, value[:])
 	})
 	if err != nil {
 		t.Fatal(err)

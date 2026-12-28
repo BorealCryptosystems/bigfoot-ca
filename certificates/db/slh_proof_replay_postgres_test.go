@@ -29,7 +29,7 @@ func TestPostgreSQLSLHProofReplayRejectsUnavailableStore(t *testing.T) {
 		"postgresql", "postgres://localhost/example", ""); err == nil {
 		t.Fatal("nil PostgreSQL driver was accepted")
 	}
-	var absent postgreSQLSLHProofReplayStore
+	var absent sharedSLHProofStore
 	if reserved, err := absent.ReserveSLHProof("authority", "subject",
 		"jti", "proof", time.Now().Add(time.Minute)); err == nil || reserved {
 		t.Fatal("unavailable PostgreSQL store admitted a proof")
@@ -47,7 +47,7 @@ func TestPostgreSQLSLHProofReplayTwoInstances(t *testing.T) {
 	if dsn == "" {
 		t.Skip("BIGFOOT_TEST_SLH_POSTGRES_DSN is absent")
 	}
-	open := func() (*DB, *postgreSQLSLHProofReplayStore) {
+	open := func() (*DB, *sharedSLHProofStore) {
 		t.Helper()
 		value, err := New(&Config{Type: "postgresql", DataSource: dsn})
 		if err != nil {

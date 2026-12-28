@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -26,8 +27,13 @@ var (
 	ErrTimeConditionFailed = errors.New("transaction time condition failed")
 )
 
-// IsErrNotFound returns true if the cause of the given error is ErrNotFound.
+// IsErrNotFound recognizes an absent key only when the error does not also
+// report cancellation or timeout. The original causes remain inspectable with
+// errors.Is; an interrupted read is not authoritative evidence of absence.
 func IsErrNotFound(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
 	return errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows)
 }
 
@@ -41,9 +47,11 @@ const DefaultSQLOperationTimeout = 15 * time.Second
 
 // Options are configuration options for the database.
 type Options struct {
+	File                    *FileOptions
 	Database                string
 	ValueDir                string
 	BadgerFileLoadingMode   string
+	MaxOpenConns            int
 	SQLOperationTimeout     time.Duration
 	SQLSchemaValidationOnly bool
 }
@@ -63,6 +71,19 @@ func WithValueDir(path string) Option {
 func WithDatabase(db string) Option {
 	return func(o *Options) error {
 		o.Database = db
+		return nil
+	}
+}
+
+// WithMaxOpenConns bounds the connections owned by a shared-store driver.
+// Zero keeps its default unlimited pool. Negative values are invalid, and
+// local drivers reject a nonzero limit before opening a file or directory.
+func WithMaxOpenConns(limit int) Option {
+	return func(o *Options) error {
+		if limit < 0 {
+			return fmt.Errorf("maxOpenConns cannot be negative")
+		}
+		o.MaxOpenConns = limit
 		return nil
 	}
 }

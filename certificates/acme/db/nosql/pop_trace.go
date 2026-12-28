@@ -56,7 +56,11 @@ type popTrace struct {
 }
 
 func (db *DB) readPoPTrace(orderID string) (*popTrace, error) {
-	data, err := db.getPoPBounded(popTraceTable, []byte(orderID), maxPoPTraceBytes)
+	return db.readPoPTraceContext(context.Background(), orderID)
+}
+
+func (db *DB) readPoPTraceContext(ctx context.Context, orderID string) (*popTrace, error) {
+	data, err := db.getBoundedContext(ctx, popTraceTable, []byte(orderID), maxPoPTraceBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +238,11 @@ func (db *DB) scanPoPTraces(capacity int, visit func(*popTrace) error) error {
 }
 
 func (db *DB) ensurePoPTraceAbsent(orderID string) error {
-	_, err := db.getPoPBounded(popTraceTable, []byte(orderID), 1)
+	return db.ensurePoPTraceAbsentContext(context.Background(), orderID)
+}
+
+func (db *DB) ensurePoPTraceAbsentContext(ctx context.Context, orderID string) error {
+	_, err := db.getBoundedContext(ctx, popTraceTable, []byte(orderID), 1)
 	if nosql.IsErrNotFound(err) {
 		return nil
 	}

@@ -10,11 +10,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
-	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
@@ -47,12 +47,12 @@ var fencedCheckpointKey = []byte("fenced-checkpoints-v2")
 const frontierLevels = 48
 const frontierBytes = frontierLevels * 32
 
-// Journal is one bbolt file. bbolt's file lock excludes a second active
-// opener; callers must keep the journal open for the CA lifetime.
+// Journal owns one local store through nosql. Its configured file driver
+// excludes a second active opener; callers keep it open for the CA lifetime.
 type Journal struct {
 	// Serializes only the final snapshot swap with advances of the local tree.
 	publicationMu         sync.RWMutex
-	db                    *bbolt.DB
+	db                    database.AtomicStore
 	origin                string
 	maxEntries            uint64
 	workerBound           atomic.Bool
@@ -75,28 +75,36 @@ func (j *Journal) EnableFencedCheckpoints() error {
 		return ErrCorrupt
 	}
 	j.checkpointFenced.Store(true)
-	err := j.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrCorrupt
+	err := j.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		if tableErr := requireJournalTables(tx, meta); tableErr != nil {
+			return tableErr
 		}
-		if marker := meta.Get(fencedCheckpointKey); marker != nil {
+		fencedCheckpointRecord, fencedCheckpointRecordErr := journalRecord(tx, meta, fencedCheckpointKey)
+		if fencedCheckpointRecordErr != nil {
+			return fencedCheckpointRecordErr
+		}
+		if marker := fencedCheckpointRecord; marker != nil {
 			if !bytes.Equal(marker, []byte("v2")) {
 				return ErrCorrupt
 			}
 			return nil
 		}
-		published, err := decodePublished(meta)
-		if err != nil || published.Size != 0 || meta.Get(pendingKey) != nil {
-			return ErrConflict
+		published, err := decodePublished(tx)
+		pendingRecord, pendingRecordErr := journalRecord(tx, meta, pendingKey)
+		if pendingRecordErr != nil {
+			return pendingRecordErr
 		}
-		state, err := readState(meta)
+		if err != nil || published.Size != 0 || pendingRecord != nil {
+			return errors.Join(err, ErrConflict)
+		}
+		state, err := readState(tx)
 		if err != nil || state.Size != 0 ||
 			state.Root != merkle.EmptyHash() ||
 			published.Root != merkle.EmptyHash() {
-			return ErrConflict
+			return errors.Join(err, ErrConflict)
 		}
-		return meta.Put(fencedCheckpointKey, []byte("v2"))
+		return tx.Set(meta, fencedCheckpointKey, []byte("v2"))
 	})
 	if err == nil {
 		j.checkpointFencedReady.Store(true)
@@ -126,76 +134,87 @@ func Open(path, origin string, maxEntries uint64) (*Journal, error) {
 	if err := (checkpoint.State{Origin: origin, Root: merkle.EmptyHash()}).Validate(); err != nil || maxEntries == 0 || maxEntries > merkle.MaxTreeSize || path == "" {
 		return nil, checkpoint.ErrInvalid
 	}
-	db, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: time.Second})
+	db, err := openJournalStore(path)
 	if err != nil {
 		return nil, err
 	}
 	j := &Journal{db: db, origin: origin, maxEntries: maxEntries}
-	if err := db.Update(func(tx *bbolt.Tx) error {
-		meta, err := tx.CreateBucketIfNotExists(metaBucket)
+	if err := j.write(func(tx database.WriteTransaction) error {
+		meta, err := createJournalTable(tx, metaBucket)
 		if err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(entriesBucket); err != nil {
+		if _, err = createJournalTable(tx, entriesBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(intentsBucket); err != nil {
+		if _, err = createJournalTable(tx, intentsBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(nodesBucket); err != nil {
+		if _, err = createJournalTable(tx, nodesBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(publishedIntervalsBucket); err != nil {
+		if _, err = createJournalTable(tx, publishedIntervalsBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(issuancePayloadBucket); err != nil {
+		if _, err = createJournalTable(tx, issuancePayloadBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(completedCertificateBucket); err != nil {
+		if _, err = createJournalTable(tx, completedCertificateBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(completedSerialBucket); err != nil {
+		if _, err = createJournalTable(tx, completedSerialBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(acmeOrdersBucket); err != nil {
+		if _, err = createJournalTable(tx, acmeOrdersBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(landmarksBucket); err != nil {
+		if _, err = createJournalTable(tx, landmarksBucket); err != nil {
 			return err
 		}
-		if _, err = tx.CreateBucketIfNotExists(landmarkSizesBucket); err != nil {
+		if _, err = createJournalTable(tx, landmarkSizesBucket); err != nil {
 			return err
 		}
-		old := meta.Get(originKey)
+		old, oldErr := journalRecord(tx, meta, originKey)
+		if oldErr != nil {
+			return oldErr
+		}
 		if old != nil && !bytes.Equal(old, []byte(origin)) {
 			return ErrConflict
 		}
 		if old == nil {
-			if err = meta.Put(originKey, []byte(origin)); err != nil {
+			if err = tx.Set(meta, originKey, []byte(origin)); err != nil {
 				return err
 			}
-			if err = meta.Put(sizeKey, make([]byte, 8)); err != nil {
+			if err = tx.Set(meta, sizeKey, make([]byte, 8)); err != nil {
 				return err
 			}
-			if err = meta.Put(frontierKey, make([]byte, frontierBytes)); err != nil {
+			if err = tx.Set(meta, frontierKey, make([]byte, frontierBytes)); err != nil {
 				return err
 			}
 			root := merkle.EmptyHash()
-			if err := meta.Put(rootKey, root[:]); err != nil {
+			if err := tx.Set(meta, rootKey, root[:]); err != nil {
 				return err
 			}
 			var empty [8 + 32]byte
 			copy(empty[8:], root[:])
-			return meta.Put(publishedKey, empty[:])
+			return tx.Set(meta, publishedKey, empty[:])
 		}
-		_, err = readState(meta)
+		_, err = readState(tx)
 		if err != nil {
 			return err
 		}
-		if len(meta.Get(publishedKey)) != 8+32 {
+		publishedRecord, publishedRecordErr := journalRecord(tx, meta, publishedKey)
+		if publishedRecordErr != nil {
+			return publishedRecordErr
+		}
+		if len(publishedRecord) != 8+32 {
 			return ErrCorrupt
 		}
-		if marker := meta.Get(fencedCheckpointKey); marker != nil {
+		fencedCheckpointRecord, fencedCheckpointRecordErr := journalRecord(tx, meta, fencedCheckpointKey)
+		if fencedCheckpointRecordErr != nil {
+			return fencedCheckpointRecordErr
+		}
+		if marker := fencedCheckpointRecord; marker != nil {
 			if !bytes.Equal(marker, []byte("v2")) {
 				return ErrCorrupt
 			}
@@ -204,8 +223,7 @@ func Open(path, origin string, maxEntries uint64) (*Journal, error) {
 		}
 		return nil
 	}); err != nil {
-		_ = db.Close()
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
 	return j, nil
 }
@@ -223,12 +241,29 @@ func indexKey(index uint64) [8]byte {
 	return key
 }
 
-func readState(meta *bbolt.Bucket) (checkpoint.State, error) {
-	if meta == nil {
-		return checkpoint.State{}, ErrCorrupt
+func readState(tx database.ReadTransaction) (checkpoint.State, error) {
+	meta := metaBucket
+	if tableErr := requireJournalTables(tx, meta); tableErr != nil {
+		return checkpoint.State{}, tableErr
 	}
-	return decodeState(string(meta.Get(originKey)), meta.Get(sizeKey),
-		meta.Get(rootKey), meta.Get(frontierKey))
+	originRecord, originRecordErr := journalRecord(tx, meta, originKey)
+	if originRecordErr != nil {
+		return checkpoint.State{}, originRecordErr
+	}
+	sizeRecord, sizeRecordErr := journalRecord(tx, meta, sizeKey)
+	if sizeRecordErr != nil {
+		return checkpoint.State{}, sizeRecordErr
+	}
+	rootRecord, rootRecordErr := journalRecord(tx, meta, rootKey)
+	if rootRecordErr != nil {
+		return checkpoint.State{}, rootRecordErr
+	}
+	frontierRecord, frontierRecordErr := journalRecord(tx, meta, frontierKey)
+	if frontierRecordErr != nil {
+		return checkpoint.State{}, frontierRecordErr
+	}
+	return decodeState(string(originRecord), sizeRecord,
+		rootRecord, frontierRecord)
 }
 
 // decodeState validates the complete Merkle frontier independently of its
@@ -305,13 +340,18 @@ func nodeKey(level uint8, index uint64) [9]byte {
 	return key
 }
 
-func saveNodes(bucket *bbolt.Bucket, writes []nodeWrite) error {
+func saveNodes(tx database.WriteTransaction, writes []nodeWrite) error {
+	bucket := nodesBucket
 	for _, write := range writes {
 		key := nodeKey(write.level, write.index)
-		if bucket.Get(key[:]) != nil {
+		nodeRecord, nodeRecordErr := journalRecord(tx, bucket, key[:])
+		if nodeRecordErr != nil {
+			return nodeRecordErr
+		}
+		if nodeRecord != nil {
 			return ErrCorrupt
 		}
-		if err := bucket.Put(key[:], write.hash[:]); err != nil {
+		if err := tx.Set(bucket, key[:], write.hash[:]); err != nil {
 			return err
 		}
 	}
@@ -323,9 +363,9 @@ func (j *Journal) State() (checkpoint.State, error) {
 		return checkpoint.State{}, ErrCorrupt
 	}
 	var state checkpoint.State
-	err := j.db.View(func(tx *bbolt.Tx) error {
+	err := j.read(func(tx database.ReadTransaction) error {
 		var err error
-		state, err = readState(tx.Bucket(metaBucket))
+		state, err = readState(tx)
 		return err
 	})
 	return state, err
@@ -400,7 +440,7 @@ func (j *Journal) AppendFencedIssuance(effects effect.Claimer,
 	expected, err := AppendEffectClaim(effects.Generation(),
 		requestID, index, entry, payload)
 	if err != nil || claim != expected {
-		return 0, ErrConflict
+		return 0, errors.Join(err, ErrConflict)
 	}
 	_, complete, err := effects.Result(claim)
 	if err != nil {
@@ -434,12 +474,15 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 	j.publicationMu.RLock()
 	defer j.publicationMu.RUnlock()
 	var index uint64
-	err := j.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrCorrupt
+	err := j.writeLimit(math.MaxInt, func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		if tableErr := requireJournalTables(tx, meta); tableErr != nil {
+			return tableErr
 		}
-		marker := meta.Get(fencedCheckpointKey)
+		marker, markerErr := journalRecord(tx, meta, fencedCheckpointKey)
+		if markerErr != nil {
+			return markerErr
+		}
 		if allowFenced {
 			if !bytes.Equal(marker, []byte("v2")) {
 				return ErrConflict
@@ -447,27 +490,40 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 		} else if marker != nil {
 			return ErrConflict
 		}
-		entries := tx.Bucket(entriesBucket)
-		intents := tx.Bucket(intentsBucket)
-		payloads := tx.Bucket(issuancePayloadBucket)
-		nodes := tx.Bucket(nodesBucket)
-		state, err := readState(meta)
+		entries := entriesBucket
+		intents := intentsBucket
+		payloads := issuancePayloadBucket
+		if err := requireJournalTables(tx, entries, intents, payloads, nodesBucket); err != nil {
+			return err
+		}
+		state, err := readState(tx)
 		if err != nil {
 			return err
 		}
-		if prior := intents.Get(requestID[:]); prior != nil {
+		intentRecord, intentRecordErr := journalRecord(tx, intents, requestID[:])
+		if intentRecordErr != nil {
+			return intentRecordErr
+		}
+		if prior := intentRecord; prior != nil {
 			if len(prior) != 8+32 {
 				return ErrCorrupt
 			}
 			index = binary.BigEndian.Uint64(prior[:8])
 			key := indexKey(index)
-			stored := entries.Get(key[:])
+			stored, storedErr := journalRecord(tx, entries, key[:])
+			if storedErr != nil {
+				return storedErr
+			}
 			leaf := merkle.LeafHash(stored)
 			if stored == nil || !bytes.Equal(leaf[:], prior[8:]) {
 				return ErrCorrupt
 			}
+
+			priorPayload, priorPayloadErr := journalRecord(tx, payloads, requestID[:])
+			if priorPayloadErr != nil {
+				return priorPayloadErr
+			}
 			if validateRetry != nil {
-				priorPayload := payloads.Get(requestID[:])
 				if len(priorPayload) == 0 {
 					return ErrCorrupt
 				}
@@ -483,7 +539,7 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 			if !bytes.Equal(stored, entry) {
 				return ErrConflict
 			}
-			if !bytes.Equal(payloads.Get(requestID[:]), payload) {
+			if !bytes.Equal(priorPayload, payload) {
 				return ErrConflict
 			}
 			return nil
@@ -492,6 +548,19 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 			return ErrLimit
 		}
 		index = state.Size
+		key := indexKey(index)
+		entryRecord, entryRecordErr := journalRecord(tx, entries, key[:])
+		if entryRecordErr != nil {
+			return entryRecordErr
+		}
+		if entryRecord != nil {
+			return ErrCorrupt
+		}
+		frontierRecord, frontierRecordErr := journalRecord(tx, meta, frontierKey)
+		if frontierRecordErr != nil {
+			return frontierRecordErr
+		}
+		frontier := append([]byte(nil), frontierRecord...)
 		entry, payload, err := build(index)
 		if err != nil {
 			return err
@@ -499,11 +568,6 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 		if _, err := merkle.ParseLogEntry(entry); err != nil {
 			return err
 		}
-		key := indexKey(index)
-		if entries.Get(key[:]) != nil {
-			return ErrCorrupt
-		}
-		frontier := append([]byte(nil), meta.Get(frontierKey)...)
 		leaf := merkle.LeafHash(entry)
 		nextRoot, nodeWrites := addToFrontier(state.Size, frontier, entry)
 		nextSize := state.Size + 1
@@ -513,7 +577,7 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 		binary.BigEndian.PutUint64(intent[:8], index)
 		copy(intent[8:], leaf[:])
 		for _, write := range []struct {
-			bucket     *bbolt.Bucket
+			bucket     []byte
 			key, value []byte
 		}{
 			{entries, key[:], entry},
@@ -522,16 +586,16 @@ func (j *Journal) appendIssuance(requestID [32]byte,
 			{meta, sizeKey, sizeData[:]},
 			{meta, rootKey, nextRoot[:]},
 		} {
-			if err := write.bucket.Put(write.key, write.value); err != nil {
+			if err := tx.Set(write.bucket, write.key, write.value); err != nil {
 				return err
 			}
 		}
 		if len(payload) > 0 {
-			if err := payloads.Put(requestID[:], payload); err != nil {
+			if err := tx.Set(payloads, requestID[:], payload); err != nil {
 				return err
 			}
 		}
-		return saveNodes(nodes, nodeWrites)
+		return saveNodes(tx, nodeWrites)
 	})
 	return index, err
 }
@@ -561,18 +625,21 @@ func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) 
 	}
 	j.publicationMu.RLock()
 	defer j.publicationMu.RUnlock()
-	return j.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if meta == nil {
-			return ErrCorrupt
+	return j.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		if tableErr := requireJournalTables(tx, meta); tableErr != nil {
+			return tableErr
 		}
-		if meta.Get(fencedCheckpointKey) != nil {
+		fencedCheckpointRecord, fencedCheckpointRecordErr := journalRecord(tx, meta, fencedCheckpointKey)
+		if fencedCheckpointRecordErr != nil {
+			return fencedCheckpointRecordErr
+		}
+		if fencedCheckpointRecord != nil {
 			return ErrConflict
 		}
-		entries := tx.Bucket(entriesBucket)
-		intents := tx.Bucket(intentsBucket)
-		nodes := tx.Bucket(nodesBucket)
-		state, err := readState(meta)
+		entries := entriesBucket
+		intents := intentsBucket
+		state, err := readState(tx)
 		if err != nil {
 			return err
 		}
@@ -580,8 +647,15 @@ func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) 
 			for offset, record := range records {
 				index := candidate.PreviousSize + uint64(offset)
 				key := indexKey(index)
-				intent := intents.Get(record.RequestID[:])
-				if !bytes.Equal(entries.Get(key[:]), record.Wire) ||
+				intent, intentErr := journalRecord(tx, intents, record.RequestID[:])
+				if intentErr != nil {
+					return intentErr
+				}
+				entryRecord, entryRecordErr := journalRecord(tx, entries, key[:])
+				if entryRecordErr != nil {
+					return entryRecordErr
+				}
+				if !bytes.Equal(entryRecord, record.Wire) ||
 					len(intent) != 8+32 || binary.BigEndian.Uint64(intent[:8]) != index {
 					return ErrConflict
 				}
@@ -592,11 +666,19 @@ func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) 
 			candidate.Size > j.maxEntries {
 			return ErrConflict
 		}
-		frontier := append([]byte(nil), meta.Get(frontierKey)...)
+		frontierRecord, frontierRecordErr := journalRecord(tx, meta, frontierKey)
+		if frontierRecordErr != nil {
+			return frontierRecordErr
+		}
+		frontier := append([]byte(nil), frontierRecord...)
 		var root merkle.Hash
 		var nodeWrites []nodeWrite
 		for offset, record := range records {
-			if intents.Get(record.RequestID[:]) != nil {
+			intentRecord, intentRecordErr := journalRecord(tx, intents, record.RequestID[:])
+			if intentRecordErr != nil {
+				return intentRecordErr
+			}
+			if intentRecord != nil {
 				return ErrConflict
 			}
 			var writes []nodeWrite
@@ -613,10 +695,10 @@ func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) 
 			var intent [8 + 32]byte
 			binary.BigEndian.PutUint64(intent[:8], index)
 			copy(intent[8:], leaf[:])
-			if err := entries.Put(key[:], record.Wire); err != nil {
+			if err := tx.Set(entries, key[:], record.Wire); err != nil {
 				return err
 			}
-			if err := intents.Put(record.RequestID[:], intent[:]); err != nil {
+			if err := tx.Set(intents, record.RequestID[:], intent[:]); err != nil {
 				return err
 			}
 		}
@@ -627,11 +709,11 @@ func (j *Journal) AppendBatch(records []Record, candidate checkpoint.Candidate) 
 			{sizeKey, sizeData[:]},
 			{rootKey, candidate.Root[:]},
 		} {
-			if err := meta.Put(write.key, write.value); err != nil {
+			if err := tx.Set(meta, write.key, write.value); err != nil {
 				return err
 			}
 		}
-		return saveNodes(nodes, nodeWrites)
+		return saveNodes(tx, nodeWrites)
 	})
 }
 
@@ -641,9 +723,12 @@ func (j *Journal) Entry(index uint64) ([]byte, error) {
 		return nil, ErrCorrupt
 	}
 	var entry []byte
-	err := j.db.View(func(tx *bbolt.Tx) error {
+	err := j.read(func(tx database.ReadTransaction) error {
 		key := indexKey(index)
-		value := tx.Bucket(entriesBucket).Get(key[:])
+		value, valueErr := journalRecord(tx, entriesBucket, key[:])
+		if valueErr != nil {
+			return valueErr
+		}
 		if value == nil {
 			return fmt.Errorf("mtc ledger: entry %d missing", index)
 		}

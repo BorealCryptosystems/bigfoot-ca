@@ -6,32 +6,30 @@ package nosql
 import (
 	"context"
 
-	"github.com/smallstep/linkedca"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
-	"google.golang.org/protobuf/proto"
-
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/smallstep/linkedca"
+	"github.com/smallstep/nosql/database"
+	"google.golang.org/protobuf/proto"
 )
 
 // SupportsScopedPolicies requires exclusive ownership of cached provisioners.
 // A shared SQL pool cannot invalidate another instance’s local cache.
 func (db *DB) SupportsScopedPolicies() bool {
+	if db == nil {
+		return false
+	}
 	store := db.db
 	if wrapped, ok := store.(*authoritydb.DB); ok {
+		if wrapped == nil {
+			return false
+		}
 		if wrapped.SQLSchemaValidationOnly() {
 			return wrapped.ExclusiveSQLAdmin()
 		}
 		store = wrapped.DB
 	}
-	switch store.(type) {
-	case *bolt.DB, *badgerV1.DB, *badgerV2.DB:
-		return true
-	default:
-		return false
-	}
+	return database.ScopeOf(store) == database.ExclusiveFileTransactions
 }
 
 type policySnapshotKey struct{}

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 
@@ -104,14 +105,7 @@ func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.C
 			*o = *reserved
 			digest = ref
 			err = store.BeginClassicLocalSigning(ctx, intent, digest)
-			if errors.Is(err, ErrClassicLocalSigningDenied) {
-				aborted, abortErr := store.AbortClassicLocalBeforeSigning(ctx, o.ID)
-				if abortErr != nil {
-					return errors.Join(err, abortErr)
-				}
-				*o = *aborted
-			}
-			return err
+			return o.boundDepartureOutcome(ctx, database, store, err)
 		},
 		AfterSign: func(ctx context.Context, der [][]byte, metadata []byte) error {
 			observation, err := signer.ObserveACMEResult(ctx, authority.ACMEOrderBinding{
@@ -187,4 +181,35 @@ func (o *Order) checkBoundCompletedCSR(ctx context.Context, database DB, hash [3
 		return NewError(ErrorBadCSRType, "order was finalized with a different CSR")
 	}
 	return nil
+}
+
+// A refusal of this order does not by itself describe an issuance outcome.
+// The fixed public detail contains no storage cause, identity or request data.
+func abandonedBoundOrder() *Error {
+	return NewDetailedError(ErrorOrderNotReadyType, "bound order has been abandoned")
+}
+
+// Reconcile a failed departure only against the exact durable terminal order.
+// A read error or a missing intent alone cannot prove an abandonment.
+func (o *Order) boundDepartureOutcome(ctx context.Context, database DB, store ClassicLocalV3FinalizationStore, departureErr error) error {
+	if departureErr == nil {
+		return nil
+	}
+	if errors.Is(departureErr, ErrClassicLocalSigningDenied) {
+		aborted, abortErr := store.AbortClassicLocalBeforeSigning(ctx, o.ID)
+		if abortErr == nil {
+			*o = *aborted
+			return abandonedBoundOrder()
+		}
+		departureErr = errors.Join(departureErr, abortErr)
+	}
+	refreshed, readErr := o.refreshBoundRefusal(ctx, database)
+	if readErr != nil {
+		return newError(ErrorServerInternalType,
+			fmt.Errorf("bound departure and refusal lookup failed: %w", errors.Join(departureErr, readErr)))
+	}
+	if refreshed {
+		return abandonedBoundOrder()
+	}
+	return departureErr
 }

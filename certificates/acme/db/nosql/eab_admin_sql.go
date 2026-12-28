@@ -29,12 +29,12 @@ const maxEABAdminSQLRetries = 16
 func (db *DB) readEABReferenceIndex(ctx context.Context,
 	provisionerID, reference string,
 ) ([]byte, []byte, *dbExternalAccountKey, error) {
-	if ctx == nil || ctx.Err() != nil || provisionerID == "" ||
+	if ctx == nil || provisionerID == "" ||
 		len(provisionerID) > 255 || reference == "" || len(reference) > 256 {
 		return nil, nil, nil, errors.New("invalid EAB reference lookup")
 	}
 	indexKey := []byte(referenceKey(provisionerID, reference))
-	wire, err := db.getEABBounded(externalAccountKeyIDsByReferenceTable,
+	wire, err := db.getBoundedContext(ctx, externalAccountKeyIDsByReferenceTable,
 		indexKey, maxEABReferenceIndexBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, nil, nil, acme.ErrNotFound
@@ -63,12 +63,12 @@ func (db *DB) readEABReferenceIndex(ctx context.Context,
 func (db *DB) getPagedExternalAccountKeys(ctx context.Context,
 	provisionerID, cursor string, limit int,
 ) ([]*acme.ExternalAccountKey, string, error) {
-	if ctx == nil || ctx.Err() != nil || provisionerID == "" ||
+	if ctx == nil || provisionerID == "" ||
 		len(provisionerID) > 255 || len(cursor) > 255 ||
 		limit <= 0 || limit > 32 {
 		return nil, "", errors.New("invalid EAB list request")
 	}
-	indexWire, ids, err := db.readEABProvisionerIndex(provisionerID)
+	indexWire, ids, err := db.readEABProvisionerIndex(ctx, provisionerID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -84,7 +84,7 @@ func (db *DB) getPagedExternalAccountKeys(ctx context.Context,
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		rowWire, err := db.getEABBounded(externalAccountKeyTable,
+		rowWire, err := db.getBoundedContext(ctx, externalAccountKeyTable,
 			[]byte(id), maxEABRecordBytes)
 		if err != nil {
 			return nil, "", fmt.Errorf("read EAB list row: %w", err)
@@ -114,10 +114,10 @@ func (db *DB) getPagedExternalAccountKeys(ctx context.Context,
 	return keys, "", nil
 }
 
-func (db *DB) readEABProvisionerIndex(provisionerID string) (
+func (db *DB) readEABProvisionerIndex(ctx context.Context, provisionerID string) (
 	[]byte, []string, error,
 ) {
-	wire, err := db.getEABBounded(externalAccountKeyIDsByProvisionerIDTable,
+	wire, err := db.getBoundedContext(ctx, externalAccountKeyIDsByProvisionerIDTable,
 		[]byte(provisionerID), maxEABProvisionerIndexBytes)
 	if nosql.IsErrNotFound(err) {
 		return nil, nil, nil
@@ -148,7 +148,7 @@ func (db *DB) readEABProvisionerIndex(provisionerID string) (
 func (db *DB) createSQLExternalAccountKey(ctx context.Context,
 	key *dbExternalAccountKey,
 ) error {
-	if ctx == nil || ctx.Err() != nil || key == nil || key.ID == "" ||
+	if ctx == nil || key == nil || key.ID == "" ||
 		len(key.ID) > 255 || key.ProvisionerID == "" ||
 		len(key.ProvisionerID) > 255 ||
 		key.Reference != "" &&
@@ -159,8 +159,14 @@ func (db *DB) createSQLExternalAccountKey(ctx context.Context,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := db.createSQLExternalAccountKeyOnce(key)
-		if err == nil || !errors.Is(err, database.ErrCompareFailed) {
+		err := db.createSQLExternalAccountKeyOnce(ctx, key)
+		if err == nil {
+			return nil
+		}
+		if canceled := ctx.Err(); canceled != nil {
+			return errors.Join(err, canceled)
+		}
+		if !errors.Is(err, database.ErrCompareFailed) {
 			return err
 		}
 		if key.Reference != "" {
@@ -173,7 +179,7 @@ func (db *DB) createSQLExternalAccountKey(ctx context.Context,
 				return fmt.Errorf("check EAB reference conflict: %w", lookupErr)
 			}
 		}
-		if _, lookupErr := db.getEABBounded(externalAccountKeyTable,
+		if _, lookupErr := db.getBoundedContext(ctx, externalAccountKeyTable,
 			[]byte(key.ID), 1); lookupErr == nil {
 			return errors.New("EAB identifier already exists")
 		} else if !nosql.IsErrNotFound(lookupErr) {
@@ -183,11 +189,11 @@ func (db *DB) createSQLExternalAccountKey(ctx context.Context,
 	return errors.New("EAB provisioner index remained contended")
 }
 
-func (db *DB) createSQLExternalAccountKeyOnce(
+func (db *DB) createSQLExternalAccountKeyOnce(ctx context.Context,
 	key *dbExternalAccountKey,
 ) error {
 	if key.Reference != "" {
-		_, _, _, err := db.readEABReferenceIndex(context.Background(),
+		_, _, _, err := db.readEABReferenceIndex(ctx,
 			key.ProvisionerID, key.Reference)
 		if err == nil {
 			return acme.ErrEABReferenceExists
@@ -196,7 +202,7 @@ func (db *DB) createSQLExternalAccountKeyOnce(
 			return err
 		}
 	}
-	previous, ids, err := db.readEABProvisionerIndex(key.ProvisionerID)
+	previous, ids, err := db.readEABProvisionerIndex(ctx, key.ProvisionerID)
 	if err != nil {
 		return err
 	}
@@ -233,7 +239,7 @@ func (db *DB) createSQLExternalAccountKeyOnce(
 		tx.Cmp(externalAccountKeyIDsByReferenceTable, refKey, nil)
 		tx.Set(externalAccountKeyIDsByReferenceTable, refKey, refWire)
 	}
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateContext(ctx, tx); err != nil {
 		if errors.Is(err, database.ErrCompareFailed) {
 			return err
 		}
@@ -245,25 +251,31 @@ func (db *DB) createSQLExternalAccountKeyOnce(
 func (db *DB) deleteSQLExternalAccountKey(ctx context.Context,
 	key *dbExternalAccountKey,
 ) error {
-	if ctx == nil || ctx.Err() != nil || key == nil {
+	if ctx == nil || key == nil {
 		return errors.New("invalid EAB deletion")
 	}
 	for attempt := 0; attempt < maxEABAdminSQLRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := db.deleteSQLExternalAccountKeyOnce(key)
-		if err == nil || !errors.Is(err, database.ErrCompareFailed) {
+		err := db.deleteSQLExternalAccountKeyOnce(ctx, key)
+		if err == nil {
+			return nil
+		}
+		if canceled := ctx.Err(); canceled != nil {
+			return errors.Join(err, canceled)
+		}
+		if !errors.Is(err, database.ErrCompareFailed) {
 			return err
 		}
 	}
 	return errors.New("EAB deletion index remained contended")
 }
 
-func (db *DB) deleteSQLExternalAccountKeyOnce(
+func (db *DB) deleteSQLExternalAccountKeyOnce(ctx context.Context,
 	key *dbExternalAccountKey,
 ) error {
-	keyWire, err := db.getEABBounded(externalAccountKeyTable,
+	keyWire, err := db.getBoundedContext(ctx, externalAccountKeyTable,
 		[]byte(key.ID), maxEABRecordBytes)
 	if err != nil {
 		return fmt.Errorf("read EAB before deletion: %w", err)
@@ -274,7 +286,7 @@ func (db *DB) deleteSQLExternalAccountKeyOnce(
 		current.AccountID != key.AccountID || current.Reference != key.Reference {
 		return errors.New("EAB changed before deletion")
 	}
-	previous, ids, err := db.readEABProvisionerIndex(key.ProvisionerID)
+	previous, ids, err := db.readEABProvisionerIndex(ctx, key.ProvisionerID)
 	if err != nil {
 		return err
 	}
@@ -295,25 +307,31 @@ func (db *DB) deleteSQLExternalAccountKeyOnce(
 		[]byte(key.ProvisionerID), indexWire)
 	if key.Reference != "" {
 		refKey, refWire, row, err := db.readEABReferenceIndex(
-			context.Background(), key.ProvisionerID, key.Reference)
-		if err != nil || row.ID != key.ID {
-			return errors.New("EAB reference index is missing")
+			ctx, key.ProvisionerID, key.Reference)
+		if err != nil {
+			return fmt.Errorf("read EAB reference before deletion: %w", err)
+		}
+		if row.ID != key.ID {
+			return errors.New("EAB reference index differs from key")
 		}
 		tx.Cmp(externalAccountKeyIDsByReferenceTable, refKey, refWire)
 		tx.Del(externalAccountKeyIDsByReferenceTable, refKey)
 	}
 	if key.AccountID != "" {
 		accountKey := []byte(key.AccountID)
-		indexedKey, err := db.getEABBounded(externalAccountKeyByAccountIDTable,
+		indexedKey, err := db.getBoundedContext(ctx, externalAccountKeyByAccountIDTable,
 			accountKey, maxEABIndexIDBytes)
-		if err != nil || !bytes.Equal(indexedKey, []byte(key.ID)) {
+		if err != nil {
+			return fmt.Errorf("read EAB account index before deletion: %w", err)
+		}
+		if !bytes.Equal(indexedKey, []byte(key.ID)) {
 			return errors.New("EAB account index is invalid")
 		}
 		tx.Cmp(externalAccountKeyByAccountIDTable,
 			accountKey, indexedKey)
 		tx.Del(externalAccountKeyByAccountIDTable, accountKey)
 	}
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateContext(ctx, tx); err != nil {
 		if errors.Is(err, database.ErrCompareFailed) {
 			return err
 		}

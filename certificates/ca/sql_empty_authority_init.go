@@ -330,7 +330,7 @@ func emptySQLValueRequirements(role authorityRoleRecord) []db.SQLValueRequiremen
 		requirements = append(requirements, db.ClassicSQLCAValueRequirements()...)
 		requirements = append(requirements, db.ClassicExternalCAValueRequirements()...)
 	}
-	requirements = append(requirements, db.MySQLSLHProofValueRequirements()...)
+	requirements = append(requirements, db.SharedSLHProofValueRequirements()...)
 	maximum := make(map[string]int, len(requirements))
 	result := make([]db.SQLValueRequirement, 0, len(requirements))
 	for _, requirement := range requirements {

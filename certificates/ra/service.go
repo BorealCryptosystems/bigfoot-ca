@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/smallstep/nosql/database"
-	bolt "go.etcd.io/bbolt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -42,12 +41,20 @@ func New(auth *authority.Authority, cfg *config.Config) (*Service, error) {
 	if !ok || store == nil {
 		return nil, errUnavailable
 	}
+	if err := checkJournalStore(store, cfg); err != nil {
+		return nil, err
+	}
 	role, e := store.GetBounded(table, roleKey, 4096)
 	if e != nil {
 		return nil, errUnavailable
 	}
-	j := journal{store: store, cfg: cfg.RAOperations, identity: cfg.AuthorityConfig.AuthorityID, role: role, local: cfg.DB.Type == "bbolt"}
-	if !j.local {
+	j := journal{
+		store:    store,
+		cfg:      cfg.RAOperations,
+		identity: cfg.AuthorityConfig.AuthorityID,
+		role:     role,
+	}
+	if database.ScopeOf(store.DB) == database.SharedTransactions {
 		for _, bucket := range [][]byte{table, certificates, attribution, revoked} {
 			if store.EnsureClassicSQLValueCapacity(bucket, MaxReceipt, false) != nil {
 				return nil, errUnavailable
@@ -76,38 +83,37 @@ func New(auth *authority.Authority, cfg *config.Config) (*Service, error) {
 
 // Check the complete independent index at startup, never on a GET.
 func (j *journal) audit() error {
-	return j.withWitness(true, func(w *bolt.DB) error {
-		return w.Update(func(tx *bolt.Tx) error {
-			b := tx.Bucket(table)
-			h, p, e := j.check(b)
+	return j.withWitness(true, func(w database.TransactionalDB) error {
+		return w.Modify(context.Background(), witnessLimits(), func(tx database.WriteTransaction) error {
+			h, p, e := j.check(tx)
 			if e != nil {
 				return e
 			}
-			if e = finish(b, p); e != nil {
+			if e = finish(tx, p); e != nil {
 				return e
 			}
 			count := 0
-			e = b.ForEach(func(k, v []byte) error {
+			e = tx.Scan(table, database.ScanOptions{Limit: h.Count + 2}, func(k, v []byte) (bool, error) {
 				if bytes.Equal(k, headKey) {
-					return nil
+					return true, nil
 				}
 				if !bytes.HasPrefix(k, []byte("ra1:o:")) || count >= h.Count {
-					return errUnavailable
+					return false, errUnavailable
 				}
 				data, e := j.store.GetBounded(table, k, MaxReceipt)
 				var r record
 				if e != nil || Fingerprint(data) != string(v) || decodeRecord(data, &r) != nil || !bytes.Equal(operation(r.Receipt.ID), k) || r.Receipt.Authority != j.identity {
-					return errUnavailable
+					return false, errUnavailable
 				}
 				marker, e := j.store.GetBounded(table, used(r.TokenHash), 128)
 				if e != nil || string(marker) != r.Receipt.ID {
-					return errUnavailable
+					return false, errUnavailable
 				}
 				if e = j.verifyEvidence(r); e != nil {
-					return e
+					return false, e
 				}
 				count++
-				return nil
+				return true, nil
 			})
 			if e != nil || count != h.Count {
 				return errUnavailable

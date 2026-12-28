@@ -11,7 +11,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sync"
 
 	"github.com/smallstep/nosql"
@@ -105,15 +104,12 @@ func Open(configPath, anchorPath, identity string, maxBytes int) (*Store, error)
 	}
 	anchor, err := nosql.New(nosql.BBoltDriver, anchorAbs)
 	if err != nil {
-		_ = config.Close()
-		return nil, err
+		return nil, errors.Join(err, config.Close())
 	}
 	store, err := openDatabases(config, anchor, identity, maxBytes,
 		true, &configExists)
 	if err != nil {
-		_ = anchor.Close()
-		_ = config.Close()
-		return nil, err
+		return nil, errors.Join(err, anchor.Close(), config.Close())
 	}
 	return store, nil
 }
@@ -122,6 +118,8 @@ func Open(configPath, anchorPath, identity string, maxBytes int) (*Store, error)
 // configured driver type. The trust table must already exist in both stores;
 // this call performs no schema migration. Their owner closes them after
 // Store.Close and configures independent backup and restoration domains.
+// Owners wrapping a nosql handle must expose NoSQLDB() database.DB so that
+// the storage boundary can check the actual driver and handle identity.
 func OpenWithDatabases(config, anchor database.DB, identity string,
 	maxBytes int,
 ) (*Store, error) {
@@ -148,14 +146,8 @@ func openDatabases(config, anchor database.DB, identity string,
 		maxBytes > database.MaxBoundedGetValueBytes-40 {
 		return nil, ErrState
 	}
-	configValue := reflect.ValueOf(config)
-	anchorValue := reflect.ValueOf(anchor)
-	if configValue.Kind() != reflect.Pointer ||
-		anchorValue.Kind() != reflect.Pointer ||
-		configValue.IsNil() || anchorValue.IsNil() ||
-		configValue.Type() != anchorValue.Type() ||
-		configValue.Pointer() == anchorValue.Pointer() {
-		return nil, ErrState
+	if err := nosql.ValidateDistinctSameDriverHandles(config, anchor); err != nil {
+		return nil, errors.Join(ErrState, err)
 	}
 	createTable := expectedExisting != nil && !*expectedExisting
 	configDomain, err := newNoSQLDomain(config, maxBytes,
@@ -211,18 +203,16 @@ func (s *Store) Close() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var first error
+	var closeErr error
 	if s.config != nil {
-		first = s.config.Close()
+		closeErr = s.config.Close()
 		s.config = nil
 	}
 	if s.anchor != nil {
-		if err := s.anchor.Close(); first == nil {
-			first = err
-		}
+		closeErr = errors.Join(closeErr, s.anchor.Close())
 		s.anchor = nil
 	}
-	return first
+	return closeErr
 }
 
 func (s *Store) consistentCheckpoint() (Checkpoint, bool, error) {

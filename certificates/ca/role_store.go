@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/smallstep/nosql"
@@ -182,8 +181,11 @@ func configuredAuthorityRole(cfg *config.Config,
 }
 
 func isSQLAuthorityStore(cfg *db.Config) bool {
-	return cfg != nil && (strings.EqualFold(cfg.Type, nosql.MySQLDriver) ||
-		strings.EqualFold(cfg.Type, nosql.PostgreSQLDriver))
+	if cfg == nil {
+		return false
+	}
+	scope, err := nosql.DriverScope(cfg.Type)
+	return err == nil && scope == database.SharedTransactions
 }
 
 func ensureAuthorityRole(store *db.DB, cfg *config.Config,

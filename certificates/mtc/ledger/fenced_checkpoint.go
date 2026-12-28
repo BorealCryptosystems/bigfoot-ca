@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -147,29 +147,33 @@ func (j *Journal) previewPrepare(maxBatch uint64) (
 	}
 	var prepared Prepared
 	var found, pending bool
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		nodes := tx.Bucket(nodesBucket)
-		if meta == nil || nodes == nil {
-			return ErrCorrupt
+	err := j.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
+		nodes := nodesBucket
+		if tableErr := requireJournalTables(tx, meta, nodes); tableErr != nil {
+			return tableErr
 		}
-		if data := meta.Get(pendingKey); data != nil {
+		pendingRecord, pendingRecordErr := journalRecord(tx, meta, pendingKey)
+		if pendingRecordErr != nil {
+			return pendingRecordErr
+		}
+		if data := pendingRecord; data != nil {
 			var err error
 			prepared, err = decodePrepared(j.origin, data)
 			found, pending = err == nil, err == nil
 			return err
 		}
-		published, err := decodePublished(meta)
+		published, err := decodePublished(tx)
 		if err != nil {
 			return err
 		}
-		state, err := readState(meta)
+		state, err := readState(tx)
 		if err != nil || published.Size > state.Size {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
-		priorRoot, err := hashRange(boltNodeReader(nodes), 0, published.Size)
+		priorRoot, err := hashRange(journalNodeReader(tx), 0, published.Size)
 		if err != nil || priorRoot != published.Root {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
 		if state.Size == published.Size {
 			return nil
@@ -178,7 +182,7 @@ func (j *Journal) previewPrepare(maxBatch uint64) (
 		if end < published.Size || end > state.Size {
 			end = state.Size
 		}
-		root, err := hashRange(boltNodeReader(nodes), 0, end)
+		root, err := hashRange(journalNodeReader(tx), 0, end)
 		if err != nil {
 			return err
 		}
@@ -201,40 +205,47 @@ func (j *Journal) previewPrepare(maxBatch uint64) (
 }
 
 func (j *Journal) prepareExact(prepared Prepared) error {
-	return j.db.Update(func(tx *bbolt.Tx) error {
+	return j.write(func(tx database.WriteTransaction) error {
 		if err := requireCheckpointMode(tx, true); err != nil {
 			return err
 		}
-		meta := tx.Bucket(metaBucket)
-		nodes := tx.Bucket(nodesBucket)
-		if meta == nil || nodes == nil || meta.Get(pendingKey) != nil {
+		meta := metaBucket
+		nodes := nodesBucket
+		if tableErr := requireJournalTables(tx, meta, nodes); tableErr != nil {
+			return tableErr
+		}
+		pendingRecord, pendingRecordErr := journalRecord(tx, meta, pendingKey)
+		if pendingRecordErr != nil {
+			return pendingRecordErr
+		}
+		if pendingRecord != nil {
 			return ErrConflict
 		}
-		published, err := decodePublished(meta)
+		published, err := decodePublished(tx)
 		if err != nil || published != (checkpoint.State{
 			Origin: prepared.Candidate.Origin,
 			Size:   prepared.Candidate.PreviousSize,
 			Root:   prepared.Candidate.PreviousRoot,
 		}) {
-			return ErrConflict
+			return errors.Join(err, ErrConflict)
 		}
-		state, err := readState(meta)
+		state, err := readState(tx)
 		if err != nil || state.Size < prepared.Candidate.Size {
-			return ErrConflict
+			return errors.Join(err, ErrConflict)
 		}
-		priorRoot, err := hashRange(boltNodeReader(nodes), 0, published.Size)
+		priorRoot, err := hashRange(journalNodeReader(tx), 0, published.Size)
 		if err != nil || priorRoot != published.Root {
-			return ErrCorrupt
+			return errors.Join(err, ErrCorrupt)
 		}
-		root, err := hashRange(boltNodeReader(nodes), 0, prepared.Candidate.Size)
+		root, err := hashRange(journalNodeReader(tx), 0, prepared.Candidate.Size)
 		if err != nil || root != prepared.Candidate.Root {
-			return ErrConflict
+			return errors.Join(err, ErrConflict)
 		}
-		return meta.Put(pendingKey, encodePrepared(prepared))
+		return tx.Set(meta, pendingKey, encodePrepared(prepared))
 	})
 }
 
-// PrepareFenced claims the exact candidate before its bbolt mutation. A
+// PrepareFenced claims the exact candidate before its local transaction. A
 // concurrent append may extend the log, but the already previewed prefix and
 // its Merkle root remain immutable.
 func (j *Journal) PrepareFenced(effects effect.Claimer,
@@ -250,11 +261,11 @@ func (j *Journal) PrepareFenced(effects effect.Claimer,
 	published, err := j.Published()
 	if err != nil || published.Size != prepared.Candidate.PreviousSize ||
 		published.Root != prepared.Candidate.PreviousRoot {
-		return Prepared{}, false, effect.Claim{}, ErrConflict
+		return Prepared{}, false, effect.Claim{}, errors.Join(err, ErrConflict)
 	}
 	root, err := j.RootAt(prepared.Candidate.Size)
 	if err != nil || root != prepared.Candidate.Root {
-		return Prepared{}, false, effect.Claim{}, ErrConflict
+		return Prepared{}, false, effect.Claim{}, errors.Join(err, ErrConflict)
 	}
 	claim, err := PrepareClaim(effects.Generation(), prepared)
 	if err != nil {
@@ -271,7 +282,7 @@ func (j *Journal) PrepareFenced(effects effect.Claimer,
 		}
 		current, exists, err := j.Pending()
 		if err != nil || !exists || current != prepared {
-			return Prepared{}, false, claim, ErrConflict
+			return Prepared{}, false, claim, errors.Join(err, ErrConflict)
 		}
 		return prepared, true, claim, nil
 	}
@@ -284,7 +295,7 @@ func (j *Journal) PrepareFenced(effects effect.Claimer,
 		}
 		current, exists, err := j.Pending()
 		if err != nil || !exists || current != prepared {
-			return Prepared{}, false, claim, ErrConflict
+			return Prepared{}, false, claim, errors.Join(err, ErrConflict)
 		}
 		return prepared, true, claim, nil
 	}

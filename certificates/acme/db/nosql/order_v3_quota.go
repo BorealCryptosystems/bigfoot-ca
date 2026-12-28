@@ -98,12 +98,16 @@ func (db *DB) SetOrderV3Limits(limits OrderV3Limits) error {
 }
 
 func (db *DB) readOrderV3Limits() (OrderV3Limits, []byte, error) {
+	return db.readOrderV3LimitsContext(context.Background())
+}
+
+func (db *DB) readOrderV3LimitsContext(ctx context.Context) (OrderV3Limits, []byte, error) {
 	if db == nil || db.db == nil {
 		return OrderV3Limits{}, nil, errors.New("ACME order policy store is unavailable")
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return OrderV3Limits{}, nil, errors.New("bounded ACME order policy reads are unavailable")
+	getter := contextBoundedPointView{
+		ctx:   ctx,
+		store: db,
 	}
 	wire, err := getter.GetBounded(orderV3MetaTable,
 		orderV3QuotaPolicyKey, maxOrderV3QuotaRecordBytes)
@@ -219,10 +223,17 @@ func (db *DB) updateOrderV3QuotaTx(tx *database.Tx,
 	order *dbOrder, activeDelta, bytesDelta int64,
 	created, enforceCapacity bool,
 ) error {
+	return db.updateOrderV3QuotaTxContext(context.Background(), tx, order, activeDelta, bytesDelta, created, enforceCapacity)
+}
+
+func (db *DB) updateOrderV3QuotaTxContext(ctx context.Context, tx *database.Tx,
+	order *dbOrder, activeDelta, bytesDelta int64,
+	created, enforceCapacity bool,
+) error {
 	if db == nil || tx == nil || order == nil {
 		return errors.New("invalid ACME order quota transaction")
 	}
-	limits, policyRaw, err := db.readOrderV3Limits()
+	limits, policyRaw, err := db.readOrderV3LimitsContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -233,11 +244,11 @@ func (db *DB) updateOrderV3QuotaTx(tx *database.Tx,
 	if created && (limits.MaxNewPerAccountWindow != 0 ||
 		limits.MaxNewPerProvisionerWindow != 0) {
 		// SQL decisions use the database clock. ServerNow applies the SQL
-		// driver's configured operation timeout to this background context.
+		// driver's configured operation timeout in addition to the caller context.
 		// The transaction asserts that its locked decision remains in the
 		// same window before the first data Set. Absent-row comparisons may
 		// reserve transactional placeholders, rolled back on failed assertions.
-		rateNow, err = db.orderNow(context.Background())
+		rateNow, err = db.orderNow(ctx)
 		if err != nil {
 			return err
 		}
@@ -248,9 +259,9 @@ func (db *DB) updateOrderV3QuotaTx(tx *database.Tx,
 	if err != nil {
 		return err
 	}
-	getter, ok := db.db.(boundedPointGetter)
-	if !ok {
-		return errors.New("bounded ACME order quota reads are unavailable")
+	getter := contextBoundedPointView{
+		ctx:   ctx,
+		store: db,
 	}
 	prior, err := getter.GetBounded(orderV3AccountQuotaTable,
 		key, maxOrderV3QuotaRecordBytes)

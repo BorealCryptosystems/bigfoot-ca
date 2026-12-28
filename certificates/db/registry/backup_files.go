@@ -9,13 +9,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/google/uuid"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 // The auxiliary store is not a registry and may contain sensitive ACME
@@ -23,116 +24,39 @@ import (
 // during backup or restore. Its writers must be stopped externally.
 func copyAncillary(ctx context.Context, src, dst string, engine Engine, l RecoveryLimits) (Digest, error) {
 	root := filepath.Join(src, backupAux)
-	info, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
 		return Digest{}, nil
-	}
-	if err != nil || engine == Bolt && !info.Mode().IsRegular() || engine != Bolt && !info.IsDir() {
-		return Digest{}, ErrStore
+	} else if err != nil {
+		return Digest{}, errors.Join(ErrStore, err)
 	}
 	var target string
 	if dst != "" {
 		target = filepath.Join(dst, backupAux)
 	}
-	names := []string{backupAux}
-	if engine != Bolt {
-		dir, err := os.Open(root)
-		if err != nil {
-			return Digest{}, ErrStore
-		}
-		names = nil
-		for {
-			page, err := dir.Readdirnames(64)
-			if err == io.EOF {
-				break
-			}
-			if err != nil || len(page) > l.MaxFiles-len(names) {
-				dir.Close()
-				return Digest{}, ErrStore
-			}
-			names = append(names, page...)
-		}
-		if dir.Close() != nil || !slices.Contains(names, "MANIFEST") ||
-			target != "" && makeSite(target) != nil {
-			return Digest{}, ErrStore
-		}
-		slices.Sort(names)
-	}
 	h := sha256.New()
-	remaining := l.MaxBytes
-	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			return Digest{}, err
+	if err := nosql.CopyClosedFiles(ctx, string(engine), root, target, database.ClosedFileLimits{
+		MaxFiles:       l.MaxFiles,
+		MaxBytes:       l.MaxBytes,
+		SingleFileName: backupAux,
+		Encoding:       database.ClosedFileSchemaV1,
+	}, h); err != nil {
+		return Digest{}, errors.Join(ErrStore, err)
+	}
+	if target != "" {
+		info, err := os.Lstat(target)
+		if err != nil {
+			return Digest{}, errors.Join(ErrStore, err)
 		}
-		from, to := root, target
-		if engine != Bolt {
-			if name != "MANIFEST" && !(engine == BadgerV2 && name == "KEYREGISTRY") &&
-				!strings.HasSuffix(name, ".vlog") && !strings.HasSuffix(name, ".sst") {
+		if info.IsDir() {
+			if !privateDir(target) {
 				return Digest{}, ErrStore
 			}
-			from = filepath.Join(root, name)
-			if target != "" {
-				to = filepath.Join(target, name)
+			if err := syncDirectory(target); err != nil {
+				return Digest{}, errors.Join(ErrStore, err)
 			}
 		}
-		st, err := os.Lstat(from)
-		if err != nil || !st.Mode().IsRegular() || st.Size() < 0 || st.Size() > remaining {
-			return Digest{}, ErrStore
-		}
-		remaining -= st.Size()
-		h.Write(encode([]byte(name), number(uint64(st.Size()))))
-		if err = backupCopyFile(ctx, from, to, st, h); err != nil {
-			return Digest{}, err
-		}
-	}
-	if target != "" && engine != Bolt && syncDirectory(target) != nil {
-		return Digest{}, ErrStore
 	}
 	return Digest(h.Sum(nil)), nil
-}
-
-func backupCopyFile(ctx context.Context, from, to string, expected os.FileInfo, h io.Writer) (out error) {
-	input, err := os.Open(from)
-	if err != nil {
-		return ErrStore
-	}
-	defer func() {
-		if input.Close() != nil {
-			out = ErrStore
-		}
-	}()
-	st, err := input.Stat()
-	if err != nil || !os.SameFile(st, expected) || st.Size() != expected.Size() {
-		return ErrStore
-	}
-	if to != "" {
-		file, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return ErrStore
-		}
-		defer func() {
-			syncErr := file.Sync()
-			if file.Close() != nil || syncErr != nil {
-				out = ErrStore
-			}
-		}()
-		h = io.MultiWriter(h, file)
-	}
-	for left := expected.Size(); left > 0; {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		size := min(left, int64(maxDER))
-		if _, err = io.CopyN(h, input, size); err != nil {
-			return ErrStore
-		}
-		left -= size
-	}
-	after, err := os.Lstat(from)
-	if err != nil || !os.SameFile(st, after) || after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) {
-		return ErrStore
-	}
-	return nil
 }
 
 // BeginRestore installs an authenticated archive onto an unused, isolated
@@ -159,8 +83,13 @@ func BeginRestore(ctx context.Context, archiveDir, targetDir string, frozen Froz
 		if err != nil || current != i {
 			return ErrConflict
 		}
-	} else if syncDirectory(filepath.Dir(targetDir)) != nil || publish(targetDir, restoreIntentFile, i) != nil {
-		return ErrUncertain
+	} else {
+		if err := syncDirectory(filepath.Dir(targetDir)); err != nil {
+			return uncertainSite("restore target directory sync", err)
+		}
+		if err := publish(targetDir, restoreIntentFile, i); err != nil {
+			return fmt.Errorf("%w: restore intent publication: %w", ErrUncertain, err)
+		}
 	}
 	if sameOrPublish(targetDir, intentFile, i.Config.Site) != nil {
 		return ErrConflict
@@ -171,7 +100,7 @@ func BeginRestore(ctx context.Context, archiveDir, targetDir string, frozen Froz
 	}
 	defer func() {
 		if owner.Close() != nil {
-			out = ErrStore
+			out = errors.Join(out, fmt.Errorf("%w: restore owner close", ErrStore))
 		}
 	}()
 	if err = matches(targetDir, restoreInstalledFile, i.Config); err == nil {
@@ -196,7 +125,7 @@ func BeginRestore(ctx context.Context, archiveDir, targetDir string, frozen Froz
 	}
 	defer func() {
 		if os.RemoveAll(staging) != nil {
-			out = ErrStore
+			out = errors.Join(out, fmt.Errorf("%w: restore staging cleanup", ErrStore))
 		}
 	}()
 	dbPath := filepath.Join(staging, dataDir)
@@ -236,8 +165,22 @@ func installPart(staging, target, name string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ErrStore
 	}
-	if os.Rename(filepath.Join(staging, name), dst) != nil || syncDirectory(target) != nil {
-		return ErrUncertain
+	source := filepath.Join(staging, name)
+	info, err := os.Lstat(source)
+	if err != nil {
+		return uncertainSite("restore source inspection", err)
+	}
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return uncertainSite("restore source type", ErrStore)
+	}
+	// Protect both directory and single-file stores with the same bounded
+	// Windows move. Only an explicitly refused rename may be retried; no
+	// transaction, archive reconstruction or PKI operation is repeated.
+	if err := installSite(source, dst); err != nil {
+		return err
+	}
+	if err := syncDirectory(target); err != nil {
+		return uncertainSite("restore installation directory sync", err)
 	}
 	return nil
 }
@@ -254,7 +197,7 @@ func loadBackup(ctx context.Context, dir, path string, f FrozenInventory, l Reco
 	}
 	defer func() {
 		if file.Close() != nil {
-			out = ErrStore
+			out = errors.Join(out, fmt.Errorf("%w: restore archive close", ErrStore))
 		}
 	}()
 	opened, err := file.Stat()
@@ -266,8 +209,11 @@ func loadBackup(ctx context.Context, dir, path string, f FrozenInventory, l Reco
 		return err
 	}
 	defer func() {
-		if db.close() != nil || syncDirectory(path) != nil {
-			out = ErrStore
+		if db.close() != nil {
+			out = errors.Join(out, fmt.Errorf("%w: restore database close", ErrStore))
+		}
+		if syncDirectory(path) != nil {
+			out = errors.Join(out, fmt.Errorf("%w: restore staging sync", ErrStore))
 		}
 	}()
 	h := sha256.New()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 type orderSnapshotTransitionDB struct {
@@ -20,7 +21,11 @@ type orderSnapshotTransitionDB struct {
 	transition func() error
 }
 
-func (store *orderSnapshotTransitionDB) GetBounded(bucket, key []byte,
+func (store *orderSnapshotTransitionDB) GetBounded(bucket, key []byte, limit int) ([]byte, error) {
+	return store.GetBoundedContext(context.Background(), bucket, key, limit)
+}
+
+func (store *orderSnapshotTransitionDB) GetBoundedContext(ctx context.Context, bucket, key []byte,
 	limit int,
 ) ([]byte, error) {
 	if bytes.Equal(bucket, orderStateV3Table) {
@@ -36,7 +41,7 @@ func (store *orderSnapshotTransitionDB) GetBounded(bucket, key []byte,
 	if bytes.Equal(bucket, accountOrderPageV3Table) {
 		store.indexReads++
 	}
-	return store.DB.(boundedPointGetter).GetBounded(bucket, key, limit)
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
 }
 
 func TestOrderV3ReadRetriesOneCommittedTransition(t *testing.T) {

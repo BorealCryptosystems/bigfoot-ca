@@ -299,6 +299,5 @@ func TestRASerialCollision(t *testing.T) {
 		cfg:      cfg.RAOperations,
 		identity: proof.Identity,
 		role:     []byte("active"),
-		local:    cfg.DB.Type == "bbolt",
 	})
 }

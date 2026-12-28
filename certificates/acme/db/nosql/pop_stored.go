@@ -37,7 +37,12 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 	provisionerID, orderID, token string, chain []*x509.Certificate,
 	recovery bool,
 ) error {
-	if db == nil || ctx == nil || ctx.Err() != nil || accountID == "" ||
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if db == nil || ctx == nil || accountID == "" ||
 		provisionerID == "" || orderID == "" ||
 		(!recovery && token == "") || len(chain) < 2 ||
 		chain[0] == nil || chain[0].SerialNumber == nil {
@@ -48,12 +53,12 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 	defer db.accountMu.Unlock()
 	db.popMu.Lock()
 	defer db.popMu.Unlock()
-	quarantined, err := db.poPTracePreservationQuarantined()
+	quarantined, err := db.poPTracePreservationQuarantinedContext(ctx)
 	if err != nil {
 		return err
 	}
 	if !quarantined {
-		if err := db.capturePoPSQLGeneration(); err != nil {
+		if err := db.capturePoPSQLGenerationContext(ctx); err != nil {
 			return err
 		}
 		defer db.clearPoPSQLGeneration()
@@ -66,10 +71,13 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 	}
 	account, accountRaw, err := db.readPoPAccountForMutation(ctx, accountID)
 	if err != nil {
-		return acme.NewErrorISE("PoP account is unavailable after storage")
+		return acme.WrapErrorISE(err, "PoP account is unavailable after storage")
 	}
 	order, err := db.getPoPDBOrder(ctx, orderID)
-	if err != nil || order.PoP == nil || !order.PoP.Valid() ||
+	if err != nil {
+		return err
+	}
+	if order.PoP == nil || !order.PoP.Valid() ||
 		order.AccountID != accountID ||
 		order.ProvisionerID != provisionerID ||
 		(account.Status != acme.StatusValid &&
@@ -80,9 +88,9 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 		return acme.NewError(acme.ErrorUnauthorizedType,
 			"PoP order is no longer eligible for publication")
 	}
-	traceRaw, err := db.getPoPBounded(popTraceTable, []byte(orderID), maxPoPTraceBytes)
+	traceRaw, err := db.getBoundedContext(ctx, popTraceTable, []byte(orderID), maxPoPTraceBytes)
 	if err != nil {
-		return acme.NewErrorISE("PoP signed trace is unavailable")
+		return acme.WrapErrorISE(err, "PoP signed trace is unavailable")
 	}
 	trace, err := decodePoPTrace(orderID, traceRaw)
 	if err != nil || order.Status == acme.StatusInvalid && trace.Phase != popTraceIncident || trace.AccountID != accountID ||
@@ -95,8 +103,11 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 			!(recovery && trace.Phase == popTraceStored)) {
 		return acme.NewErrorISE("PoP signed trace is inconsistent")
 	}
-	stored, err := db.readPoPSignedChain(orderID, trace, order)
-	if err != nil || len(stored) != len(chain) {
+	stored, err := db.readPoPSignedChainContext(ctx, orderID, trace, order)
+	if err != nil {
+		return err
+	}
+	if len(stored) != len(chain) {
 		return acme.NewErrorISE("PoP signed chain is unavailable")
 	}
 	for index, certificate := range stored {
@@ -118,8 +129,11 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 	}
 	if trace.Phase == popTraceSigned {
 		if !quarantined {
-			ref, err := db.readPoPSlot(trace.Slot)
-			if err != nil || ref.OrderID != orderID {
+			ref, err := db.readPoPSlotContext(ctx, trace.Slot)
+			if err != nil {
+				return err
+			}
+			if ref.OrderID != orderID {
 				return acme.NewErrorISE("PoP signed slot is inconsistent")
 			}
 		}
@@ -141,11 +155,11 @@ func (db *DB) stageStoredPoPOrderOnce(ctx context.Context, accountID,
 	}
 	tx.Cmp(popTraceTable, []byte(orderID), traceRaw)
 	tx.Set(popTraceTable, []byte(orderID), encoded)
-	update := db.updatePoPAtomic
+	update := db.updatePoPAtomicContext
 	if quarantined {
-		update = db.updatePoPAtomicNoGeneration
+		update = db.updatePoPAtomicNoGenerationContext
 	}
-	if err := update(tx); err != nil {
+	if err := update(ctx, tx); err != nil {
 		return err
 	}
 	if quarantined || account.Status != acme.StatusValid ||

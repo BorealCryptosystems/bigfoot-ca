@@ -4,6 +4,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 
 	"github.com/smallstep/nosql/database"
@@ -25,4 +26,22 @@ func (db *DB) ListPage(bucket, after []byte,
 		return nil, errors.New("bounded list is unavailable for this backend")
 	}
 	return pager.ListPage(bucket, after, limit, maxValueBytes)
+}
+
+// ListPageContext forwards bounded paging through the owning nosql capability.
+// It refuses a missing capability instead of dropping the caller's context.
+func (db *DB) ListPageContext(ctx context.Context, bucket, after []byte,
+	limit, maxValueBytes int,
+) ([]*database.Entry, error) {
+	if err := database.ValidateContextListPage(ctx, after, limit, maxValueBytes); err != nil {
+		return nil, err
+	}
+	if db == nil || db.DB == nil {
+		return nil, errors.New("bounded list store is unavailable")
+	}
+	pager, ok := db.DB.(database.ContextPager)
+	if !ok {
+		return nil, database.ErrOpNotSupported
+	}
+	return pager.ListPageContext(ctx, bucket, after, limit, maxValueBytes)
 }

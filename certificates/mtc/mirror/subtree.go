@@ -6,7 +6,7 @@ package mirror
 import (
 	"bytes"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -44,12 +44,16 @@ func (r *Replica) signSubtree(reference checkpoint.State,
 	if err != nil || reference.Size > current.Size {
 		return cosign.Signature{}, ErrReplica
 	}
-	err = r.state.View(func(tx *bbolt.Tx) error {
-		if !mirrorModeAllows(tx.Bucket(metaBucket), fenced) {
-			return ErrReplica
+	err = r.read(func(tx database.ReadTransaction) error {
+		if err := checkMirrorMode(tx, fenced); err != nil {
+			return err
 		}
 		key := sizeKey(reference.Size)
-		if !bytes.Equal(tx.Bucket(checkpointsBucket).Get(key[:]), reference.Root[:]) {
+		storedRoot, storedRootErr := mirrorRecord(tx, checkpointsBucket, key[:])
+		if storedRootErr != nil {
+			return storedRootErr
+		}
+		if !bytes.Equal(storedRoot, reference.Root[:]) {
 			return ErrReplica
 		}
 		return nil

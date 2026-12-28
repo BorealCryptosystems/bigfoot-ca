@@ -3,10 +3,10 @@ package nssdb
 import (
 	"context"
 	"crypto/x509"
-	"database/sql"
 	"os/exec"
 	"testing"
 
+	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -137,11 +137,11 @@ func TestNSSDB_AddCertificate(t *testing.T) {
 			assert.NotEqual(t, v.certID, certID)
 			assert.NotEqual(t, v.pubKeyID, pubKeyID)
 			_, err = db.GetObjectPublic(ctx, v.certID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 			_, err = db.GetObjectPublic(ctx, v.pubKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 			_, err = db.GetObjectPrivate(ctx, v.privateKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 	}
 }
@@ -221,11 +221,11 @@ func TestNSSDB_DeleteCertificatesByName(t *testing.T) {
 			err := db.DeleteCertificatesByName(ctx, "leaf")
 			require.NoError(t, err)
 			_, err = db.GetObjectPublic(ctx, v.certID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 			_, err = db.GetObjectPublic(ctx, v.pubKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 			_, err = db.GetObjectPrivate(ctx, v.privateKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 
 		t.Run(v.name("ok nothing to do"), func(t *testing.T) {
@@ -253,18 +253,18 @@ func TestNSSDB_DeleteCertificate(t *testing.T) {
 			err := db.DeleteCertificate(ctx, v.certID)
 			require.NoError(t, err)
 			_, err = db.GetObjectPublic(ctx, v.certID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 			_, err = db.GetObjectPublic(ctx, v.pubKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 			_, err = db.GetObjectPrivate(ctx, v.privateKeyID)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 
 		t.Run(v.name("ok nothing to do"), func(t *testing.T) {
 			db := v.connect(t)
 
 			err := db.DeleteCertificate(ctx, 7)
-			assert.ErrorIs(t, err, sql.ErrNoRows)
+			assert.ErrorIs(t, err, database.ErrNotFound)
 		})
 
 		t.Run(v.name("fail not a cert"), func(t *testing.T) {

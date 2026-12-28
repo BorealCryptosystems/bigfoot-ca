@@ -25,10 +25,14 @@ type Compactor interface {
 }
 
 var (
+	// WithFileOptions configures supported file-backed drivers.
+	WithFileOptions = database.WithFileOptions
 	// WithValueDir is a wrapper over database.WithValueDir.
 	WithValueDir = database.WithValueDir
 	// WithDatabase is a wrapper over database.WithDatabase.
 	WithDatabase = database.WithDatabase
+	// WithMaxOpenConns configures the connection limit inside a shared driver.
+	WithMaxOpenConns = database.WithMaxOpenConns
 	// WithSQLOperationTimeout bounds each SQL operation and pool wait.
 	WithSQLOperationTimeout = database.WithSQLOperationTimeout
 	// WithSQLSchemaValidationOnly keeps SQL service connections DML-only.
@@ -63,8 +67,46 @@ var (
 	BadgerFileIO = database.BadgerFileIO
 )
 
+// CanonicalDriver resolves a configured driver name and its aliases without
+// opening a store. Unknown or omitted drivers fail. The name may bind a stored
+// configuration to its owner; it does not establish identity of on-disk data.
+func CanonicalDriver(driver string) (string, error) {
+	if _, err := DriverScope(driver); err != nil {
+		return "", err
+	}
+	name := strings.ToLower(driver)
+	if name == BadgerDriver {
+		return BadgerV1Driver, nil
+	}
+	return name, nil
+}
+
+// DriverScope reports the transaction ownership boundary declared by a compiled
+// driver without opening a store or contacting a service. It is not a health
+// check, authorization, or acquired lock. Unknown and omitted drivers fail.
+func DriverScope(driver string) (database.TransactionScope, error) {
+	db, err := newDriver(driver)
+	if err != nil {
+		return database.UnavailableTransactions, err
+	}
+	scope := database.ScopeOf(db)
+	if scope == database.UnavailableTransactions {
+		return scope, errors.Wrapf(database.ErrOpNotSupported, "transaction capabilities unavailable for database %s", driver)
+	}
+	return scope, nil
+}
+
 // New returns a database with the given driver.
 func New(driver, dataSourceName string, opt ...Option) (db database.DB, err error) {
+	db, err = newDriver(driver)
+	if err != nil {
+		return nil, err
+	}
+	err = db.Open(dataSourceName, opt...)
+	return
+}
+
+func newDriver(driver string) (db database.DB, err error) {
 	switch strings.ToLower(driver) {
 	case BadgerDriver, BadgerV1Driver:
 		db = &badgerV1.DB{}
@@ -79,6 +121,5 @@ func New(driver, dataSourceName string, opt ...Option) (db database.DB, err erro
 	default:
 		return nil, errors.Errorf("%s database not supported", driver)
 	}
-	err = db.Open(dataSourceName, opt...)
-	return
+	return db, nil
 }

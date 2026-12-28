@@ -6,7 +6,7 @@ package mirror
 import (
 	"bytes"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -69,15 +69,23 @@ func (r *Replica) checkpointNote(refreshed *bool) ([]byte, error) {
 	if err != nil || state.Size == 0 {
 		return nil, ErrReplica
 	}
-	err = r.state.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
+	err = r.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
 		var decodeErr error
-		caSignature, decodeErr = decodeSignature(r.caName, meta.Get(caSignatureKey))
+		storedCASignature, storedCASignatureErr := mirrorRecord(tx, meta, caSignatureKey)
+		if storedCASignatureErr != nil {
+			return storedCASignatureErr
+		}
+		caSignature, decodeErr = decodeSignature(r.caName, storedCASignature)
 		if decodeErr != nil {
 			return decodeErr
 		}
+		storedMirrorSignature, storedMirrorSignatureErr := mirrorRecord(tx, meta, mirrorSignatureKey)
+		if storedMirrorSignatureErr != nil {
+			return storedMirrorSignatureErr
+		}
 		mirrorSignature, decodeErr = decodeSignature(r.signer.PublicName(),
-			meta.Get(mirrorSignatureKey))
+			storedMirrorSignature)
 		return decodeErr
 	})
 	if err != nil || cosign.Verify(r.caPublic, caSignature, r.origin,

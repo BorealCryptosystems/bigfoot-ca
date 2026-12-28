@@ -21,8 +21,8 @@ type dbDpopToken struct {
 }
 
 // getDBDpopToken retrieves and unmarshals an DPoP type from the database.
-func (db *DB) getDBDpopToken(_ context.Context, orderID string) (*dbDpopToken, error) {
-	b, err := db.getPoPBounded(wireDpopTokenTable, []byte(orderID),
+func (db *DB) getDBDpopToken(ctx context.Context, orderID string) (*dbDpopToken, error) {
+	b, err := db.getBoundedContext(ctx, wireDpopTokenTable, []byte(orderID),
 		maxWireTokenRecordBytes)
 	if err != nil {
 		if nosql.IsErrNotFound(err) {
@@ -80,8 +80,8 @@ type dbOidcToken struct {
 }
 
 // getDBOidcToken retrieves and unmarshals an OIDC id token type from the database.
-func (db *DB) getDBOidcToken(_ context.Context, orderID string) (*dbOidcToken, error) {
-	b, err := db.getPoPBounded(wireOidcTokenTable, []byte(orderID),
+func (db *DB) getDBOidcToken(ctx context.Context, orderID string) (*dbOidcToken, error) {
+	b, err := db.getBoundedContext(ctx, wireOidcTokenTable, []byte(orderID),
 		maxWireTokenRecordBytes)
 	if err != nil {
 		if nosql.IsErrNotFound(err) {

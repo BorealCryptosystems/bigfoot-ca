@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 
 	acmedb "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	admindb "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
@@ -92,8 +94,14 @@ func (s *sourceSnapshot) legacyIdentity(src Source) bool {
 		}
 		s.Authority = id
 	}
-	if (r.RAIdentity == "") != (src.WitnessPath == "") || r.RAIdentity != "" && string(src.Engine) != "bbolt" {
+	if (r.RAIdentity == "") != (src.WitnessPath == "") {
 		return false
+	}
+	if r.RAIdentity != "" {
+		scope, err := nosql.ClockedDriverScope(string(src.Engine))
+		if err != nil || scope != database.ExclusiveFileTransactions {
+			return false
+		}
 	}
 	if r.RAIdentity == "" && len(s.Rows[legacyRoles]) != 1 {
 		return false

@@ -193,7 +193,8 @@ func testSLHProofV1HTTPRenewPresented(t *testing.T, client *http.Client,
 		t.Fatalf("fingerprint-only envelope did not remove certificate: %d >= %d",
 			len(referencedBody), len(body))
 	}
-	if t.Name() == "TestSLHProofV1HTTPRenewPresented" {
+	if t.Name() == "TestSLHProofV1HTTPRenewPresented" ||
+		strings.HasPrefix(t.Name(), "TestSLHProofV1HTTPRenewPresented/") {
 		limitedResolution := int64(1)
 		originalResolution := configuration.AuthorityConfig.SLHProof.MaxResolutionBytes
 		configuration.AuthorityConfig.SLHProof.MaxResolutionBytes = &limitedResolution

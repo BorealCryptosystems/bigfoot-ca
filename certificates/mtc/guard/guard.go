@@ -10,9 +10,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"time"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
@@ -40,7 +39,7 @@ type Reservation struct {
 // Store owns a single origin. Its file must be protected and restored
 // independently of the CA journal and CA cosigner view.
 type Store struct {
-	db              *bbolt.DB
+	db              database.AtomicStore
 	origin          string
 	maxReservations uint64
 }
@@ -50,35 +49,42 @@ func Open(path, origin string, maxReservations uint64) (*Store, error) {
 		(checkpoint.State{Origin: origin, Root: merkle.EmptyHash()}).Validate() != nil {
 		return nil, checkpoint.ErrInvalid
 	}
-	db, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: time.Second})
+	db, err := openStore(path)
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{db: db, origin: origin, maxReservations: maxReservations}
-	if err := db.Update(func(tx *bbolt.Tx) error {
-		meta, err := tx.CreateBucketIfNotExists(metaBucket)
+	if err := s.write(func(tx database.WriteTransaction) error {
+		meta, err := createGuardTable(tx, metaBucket)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.CreateBucketIfNotExists(reservationsBucket); err != nil {
+		if _, err := createGuardTable(tx, reservationsBucket); err != nil {
 			return err
 		}
-		if err := effect.Init(tx); err != nil {
+		if err := effect.InitTransaction(tx); err != nil {
 			return err
 		}
-		if old := meta.Get(originKey); old != nil {
-			if !bytes.Equal(old, []byte(origin)) || len(meta.Get(countKey)) != 8 {
+		old, err := guardRecord(tx, meta, originKey)
+		if err != nil {
+			return err
+		}
+		if old != nil {
+			count, err := guardRecord(tx, meta, countKey)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(old, []byte(origin)) || len(count) != 8 {
 				return ErrCorrupt
 			}
 			return nil
 		}
-		if err := meta.Put(originKey, []byte(origin)); err != nil {
+		if err := tx.Set(meta, originKey, []byte(origin)); err != nil {
 			return err
 		}
-		return meta.Put(countKey, make([]byte, 8))
+		return tx.Set(meta, countKey, make([]byte, 8))
 	}); err != nil {
-		_ = db.Close()
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
 	return s, nil
 }
@@ -140,13 +146,17 @@ func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
 		return Reservation{}, checkpoint.ErrInvalid
 	}
 	var result Reservation
-	err = s.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if !guardModeAllows(meta, fenced) {
-			return ErrConflict
+	err = s.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		if err := checkGuardMode(tx, fenced); err != nil {
+			return err
 		}
-		reservations := tx.Bucket(reservationsBucket)
-		if old := reservations.Get(id[:]); old != nil {
+		reservations := reservationsBucket
+		old, err := guardRecord(tx, reservations, id[:])
+		if err != nil {
+			return err
+		}
+		if old != nil {
 			stored, confirmed, err := decode(s.origin, old)
 			if err != nil {
 				return err
@@ -157,7 +167,10 @@ func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
 			result = Reservation{ID: id, Candidate: stored, Confirmed: confirmed}
 			return nil
 		}
-		countData := meta.Get(countKey)
+		countData, err := guardRecord(tx, meta, countKey)
+		if err != nil {
+			return err
+		}
 		if len(countData) != 8 {
 			return ErrCorrupt
 		}
@@ -168,11 +181,18 @@ func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
 		var previous checkpoint.State
 		previous.Origin = s.origin
 		previous.Root = merkle.EmptyHash()
-		if latestID := meta.Get(latestKey); latestID != nil {
+		latestID, err := guardRecord(tx, meta, latestKey)
+		if err != nil {
+			return err
+		}
+		if latestID != nil {
 			if len(latestID) != 32 {
 				return ErrCorrupt
 			}
-			latestData := reservations.Get(latestID)
+			latestData, err := guardRecord(tx, reservations, latestID)
+			if err != nil {
+				return err
+			}
 			latest, confirmed, err := decode(s.origin, latestData)
 			if err != nil {
 				return err
@@ -194,15 +214,15 @@ func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
 			return ErrConflict
 		}
 		data := encode(candidate, false)
-		if err := reservations.Put(id[:], data[:]); err != nil {
+		if err := tx.Set(reservations, id[:], data[:]); err != nil {
 			return err
 		}
-		if err := meta.Put(latestKey, id[:]); err != nil {
+		if err := tx.Set(meta, latestKey, id[:]); err != nil {
 			return err
 		}
 		var next [8]byte
 		binary.BigEndian.PutUint64(next[:], count+1)
-		if err := meta.Put(countKey, next[:]); err != nil {
+		if err := tx.Set(meta, countKey, next[:]); err != nil {
 			return err
 		}
 		result = Reservation{ID: id, Candidate: candidate}
@@ -217,8 +237,11 @@ func (s *Store) Lookup(id [32]byte) (Reservation, bool, error) {
 	}
 	var result Reservation
 	var found bool
-	err := s.db.View(func(tx *bbolt.Tx) error {
-		data := tx.Bucket(reservationsBucket).Get(id[:])
+	err := s.read(func(tx database.ReadTransaction) error {
+		data, err := guardRecord(tx, reservationsBucket, id[:])
+		if err != nil {
+			return err
+		}
 		if data == nil {
 			return nil
 		}
@@ -243,16 +266,24 @@ func (s *Store) confirm(id [32]byte, fenced bool) error {
 	if s == nil || s.db == nil || id == [32]byte{} {
 		return checkpoint.ErrInvalid
 	}
-	return s.db.Update(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		if !guardModeAllows(meta, fenced) {
+	return s.write(func(tx database.WriteTransaction) error {
+		meta := metaBucket
+		if err := checkGuardMode(tx, fenced); err != nil {
+			return err
+		}
+		latest, err := guardRecord(tx, meta, latestKey)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(latest, id[:]) {
 			return ErrConflict
 		}
-		if !bytes.Equal(meta.Get(latestKey), id[:]) {
-			return ErrConflict
+		reservations := reservationsBucket
+		stored, err := guardRecord(tx, reservations, id[:])
+		if err != nil {
+			return err
 		}
-		reservations := tx.Bucket(reservationsBucket)
-		candidate, confirmed, err := decode(s.origin, reservations.Get(id[:]))
+		candidate, confirmed, err := decode(s.origin, stored)
 		if err != nil {
 			return err
 		}
@@ -260,7 +291,7 @@ func (s *Store) confirm(id [32]byte, fenced bool) error {
 			return nil
 		}
 		data := encode(candidate, true)
-		return reservations.Put(id[:], data[:])
+		return tx.Set(reservations, id[:], data[:])
 	})
 }
 
@@ -270,8 +301,11 @@ func (s *Store) Latest() (Reservation, bool, error) {
 	}
 	var id [32]byte
 	var found bool
-	err := s.db.View(func(tx *bbolt.Tx) error {
-		latest := tx.Bucket(metaBucket).Get(latestKey)
+	err := s.read(func(tx database.ReadTransaction) error {
+		latest, err := guardRecord(tx, metaBucket, latestKey)
+		if err != nil {
+			return err
+		}
 		if latest == nil {
 			return nil
 		}

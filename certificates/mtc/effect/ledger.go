@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 )
 
 var ErrInvalid = errors.New("mtc effect: invalid identity")
@@ -78,32 +78,59 @@ func PayloadDigest(kind byte, input any) ([32]byte, error) {
 	return digest, nil
 }
 
-func Init(tx *bbolt.Tx) error {
-	bucket, err := tx.CreateBucketIfNotExists(bucketName)
+// InitTransaction initializes the effect records within the caller's transaction.
+func InitTransaction(tx database.WriteTransaction) error {
+	if err := tx.CreateTable(bucketName); err != nil {
+		return err
+	}
+	present, err := tx.TableExists([]byte("meta"))
 	if err != nil {
 		return err
 	}
-	meta := tx.Bucket([]byte("meta"))
-	if meta == nil {
+	if !present {
 		return ErrCorrupt
 	}
-	if meta.Get(pendingKey) == nil {
-		key, _ := bucket.Cursor().First()
-		if key != nil || meta.Get(generationKey) != nil {
+	pending, err := effectRecord(tx, []byte("meta"), pendingKey)
+	if err != nil {
+		return err
+	}
+	generation, err := effectRecord(tx, []byte("meta"), generationKey)
+	if err != nil {
+		return err
+	}
+	nonempty := false
+	if pending == nil || generation == nil {
+		if err := tx.Scan(bucketName, database.ScanOptions{Limit: 1}, func([]byte, []byte) (bool, error) {
+			nonempty = true
+			return false, nil
+		}); err != nil {
+			return err
+		}
+	}
+	if pending == nil {
+		if nonempty || generation != nil {
 			return ErrCorrupt
 		}
-		return meta.Put(pendingKey, make([]byte, 8))
+		return tx.Set([]byte("meta"), pendingKey, make([]byte, 8))
 	}
-	if len(meta.Get(pendingKey)) != 8 {
+	if len(pending) != 8 {
 		return ErrCorrupt
 	}
-	if meta.Get(generationKey) == nil {
-		key, _ := bucket.Cursor().First()
-		if key != nil || binary.BigEndian.Uint64(meta.Get(pendingKey)) != 0 {
-			return ErrCorrupt
-		}
+	if generation == nil && (nonempty || binary.BigEndian.Uint64(pending) != 0) {
+		return ErrCorrupt
 	}
 	return nil
+}
+
+func effectRecord(tx database.ReadTransaction, table, key []byte) ([]byte, error) {
+	value, err := tx.Get(table, key)
+	if database.IsErrNotFound(err) && !errors.Is(err, database.ErrTableNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.Join(ErrCorrupt, err)
+	}
+	return value, nil
 }
 
 func encode(claim Claim, complete bool, result []byte) []byte {
@@ -141,15 +168,15 @@ func decode(id [32]byte, data []byte) (Result, error) {
 	return result, nil
 }
 
-func Lookup(tx *bbolt.Tx, id [32]byte) (Result, bool, error) {
+// LookupTransaction observes one exact stored effect without changing it.
+func LookupTransaction(tx database.ReadTransaction, id [32]byte) (Result, bool, error) {
 	if id == [32]byte{} {
 		return Result{}, false, ErrInvalid
 	}
-	bucket := tx.Bucket(bucketName)
-	if bucket == nil {
-		return Result{}, false, ErrCorrupt
+	data, err := effectRecord(tx, bucketName, id[:])
+	if err != nil {
+		return Result{}, false, err
 	}
-	data := bucket.Get(id[:])
 	if data == nil {
 		return Result{}, false, nil
 	}
@@ -157,27 +184,25 @@ func Lookup(tx *bbolt.Tx, id [32]byte) (Result, bool, error) {
 	return result, err == nil, err
 }
 
-// Begin persists a one-shot effect intent. A higher generation cannot be
-// accepted while an earlier result is pending. Old generations may only read.
-func Begin(tx *bbolt.Tx, claim Claim) (Result, bool, error) {
+// BeginTransaction persists a one-shot intent. A newer generation cannot
+// proceed while any prior effect remains unresolved.
+func BeginTransaction(tx database.WriteTransaction, claim Claim) (Result, bool, error) {
 	if !claim.Valid() {
 		return Result{}, false, ErrInvalid
 	}
-	meta := tx.Bucket([]byte("meta"))
-	bucket := tx.Bucket(bucketName)
-	if meta == nil || bucket == nil {
-		return Result{}, false, ErrCorrupt
+	current, err := effectRecord(tx, []byte("meta"), generationKey)
+	if err != nil {
+		return Result{}, false, err
 	}
-	current := meta.Get(generationKey)
-	pending := meta.Get(pendingKey)
-	if current != nil && len(current) != 8 {
-		return Result{}, false, ErrCorrupt
+	pending, err := effectRecord(tx, []byte("meta"), pendingKey)
+	if err != nil {
+		return Result{}, false, err
 	}
-	if len(pending) != 8 {
+	if current != nil && len(current) != 8 || len(pending) != 8 {
 		return Result{}, false, ErrCorrupt
 	}
 	pendingCount := binary.BigEndian.Uint64(pending)
-	if prior, found, err := Lookup(tx, claim.ID); err != nil {
+	if prior, found, err := LookupTransaction(tx, claim.ID); err != nil {
 		return Result{}, false, err
 	} else if found {
 		if prior.Claim != claim {
@@ -194,7 +219,7 @@ func Begin(tx *bbolt.Tx, claim Claim) (Result, bool, error) {
 			return Result{}, false, ErrConflict
 		}
 	}
-	if err := bucket.Put(claim.ID[:], encode(claim, false, nil)); err != nil {
+	if err := tx.Set(bucketName, claim.ID[:], encode(claim, false, nil)); err != nil {
 		return Result{}, false, err
 	}
 	if pendingCount == ^uint64(0) {
@@ -202,24 +227,24 @@ func Begin(tx *bbolt.Tx, claim Claim) (Result, bool, error) {
 	}
 	var nextPending [8]byte
 	binary.BigEndian.PutUint64(nextPending[:], pendingCount+1)
-	if err := meta.Put(pendingKey, nextPending[:]); err != nil {
+	if err := tx.Set([]byte("meta"), pendingKey, nextPending[:]); err != nil {
 		return Result{}, false, err
 	}
 	var next [8]byte
 	binary.BigEndian.PutUint64(next[:], claim.Generation)
-	if err := meta.Put(generationKey, next[:]); err != nil {
+	if err := tx.Set([]byte("meta"), generationKey, next[:]); err != nil {
 		return Result{}, false, err
 	}
 	return Result{Claim: claim}, true, nil
 }
 
-// Complete persists the exact reply before the service acknowledges success.
-// It never replaces an existing reply with different bytes.
-func Complete(tx *bbolt.Tx, claim Claim, result []byte) error {
+// CompleteTransaction retains the exact reply before acknowledgement. It
+// never replaces a completed reply with different bytes.
+func CompleteTransaction(tx database.WriteTransaction, claim Claim, result []byte) error {
 	if !claim.Valid() || len(result) == 0 || len(result) > maxResultBytes {
 		return ErrInvalid
 	}
-	prior, found, err := Lookup(tx, claim.ID)
+	prior, found, err := LookupTransaction(tx, claim.ID)
 	if err != nil {
 		return err
 	}
@@ -232,18 +257,21 @@ func Complete(tx *bbolt.Tx, claim Claim, result []byte) error {
 		}
 		return ErrConflict
 	}
-	meta := tx.Bucket([]byte("meta"))
-	if meta == nil || len(meta.Get(pendingKey)) != 8 {
+	pending, err := effectRecord(tx, []byte("meta"), pendingKey)
+	if err != nil {
+		return err
+	}
+	if len(pending) != 8 {
 		return ErrCorrupt
 	}
-	count := binary.BigEndian.Uint64(meta.Get(pendingKey))
+	count := binary.BigEndian.Uint64(pending)
 	if count == 0 {
 		return ErrCorrupt
 	}
-	if err := tx.Bucket(bucketName).Put(claim.ID[:], encode(claim, true, result)); err != nil {
+	if err := tx.Set(bucketName, claim.ID[:], encode(claim, true, result)); err != nil {
 		return err
 	}
-	var nextPending [8]byte
-	binary.BigEndian.PutUint64(nextPending[:], count-1)
-	return meta.Put(pendingKey, nextPending[:])
+	var next [8]byte
+	binary.BigEndian.PutUint64(next[:], count-1)
+	return tx.Set([]byte("meta"), pendingKey, next[:])
 }

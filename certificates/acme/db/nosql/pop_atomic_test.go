@@ -5,6 +5,7 @@ package nosql
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -25,14 +26,22 @@ func (f *popFaultDB) GetBounded(bucket, key []byte,
 		maxValueBytes)
 }
 
+func (f *popFaultDB) GetBoundedContext(ctx context.Context, bucket, key []byte, limit int) ([]byte, error) {
+	return f.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, limit)
+}
+
 func (f *popFaultDB) Update(tx *database.Tx) error {
+	return f.UpdateContext(context.Background(), tx)
+}
+
+func (f *popFaultDB) UpdateContext(ctx context.Context, tx *database.Tx) error {
 	switch f.mode {
 	case "before":
 		return errors.New("injected pre-commit failure")
 	case "too-big":
 		return errors.New("injected ErrTxnTooBig before commit")
 	case "after":
-		if err := f.DB.Update(tx); err != nil {
+		if err := f.DB.(database.ContextUpdater).UpdateContext(ctx, tx); err != nil {
 			return err
 		}
 		return errors.New("injected post-commit failure")
@@ -43,7 +52,7 @@ func (f *popFaultDB) Update(tx *database.Tx) error {
 		}
 		return errors.New("injected inconsistent failure")
 	default:
-		return f.DB.Update(tx)
+		return f.DB.(database.ContextUpdater).UpdateContext(ctx, tx)
 	}
 }
 

@@ -33,7 +33,7 @@ func TestSLHProofPostgreSQLIndexCannotReplaceActiveStore(t *testing.T) {
 		!strings.Contains(err.Error(), "already enabled") {
 		t.Fatalf("second index activation returned %v", err)
 	}
-	if store.slhProofPostgreSQL != nil {
+	if store.slhProofShared != nil {
 		t.Fatal("second activation replaced the local index")
 	}
 }

@@ -4,7 +4,7 @@
 package ledger
 
 import (
-	"go.etcd.io/bbolt"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -18,16 +18,20 @@ func (j *Journal) AppendAuthenticatedPackage(records []Record) error {
 		return checkpoint.ErrInvalid
 	}
 	var candidate checkpoint.Candidate
-	err := j.db.View(func(tx *bbolt.Tx) error {
-		meta := tx.Bucket(metaBucket)
-		previous, err := readState(meta)
+	err := j.read(func(tx database.ReadTransaction) error {
+		meta := metaBucket
+		previous, err := readState(tx)
 		if err != nil {
 			return err
 		}
 		if previous.Size > j.maxEntries || uint64(len(records)) > j.maxEntries-previous.Size {
 			return ErrLimit
 		}
-		frontier := append([]byte(nil), meta.Get(frontierKey)...)
+		frontierRecord, frontierRecordErr := journalRecord(tx, meta, frontierKey)
+		if frontierRecordErr != nil {
+			return frontierRecordErr
+		}
+		frontier := append([]byte(nil), frontierRecord...)
 		var root merkle.Hash
 		for i, record := range records {
 			root, _ = addToFrontier(previous.Size+uint64(i), frontier, record.Wire)

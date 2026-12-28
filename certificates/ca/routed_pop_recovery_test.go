@@ -29,7 +29,8 @@ import (
 // do not replace the registry, journal, signer, authority store or HTTP server.
 func (f *boundPoPFixture) cut(t *testing.T, at string) ([][]byte, casapi.KEMIssuanceDecision) {
 	t.Helper()
-	ctx := t.Context()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	p, err := f.instance.auth.LoadProvisionerByID(f.order.ProvisionerID)
 	require.NoError(t, err)
 	prov := p.(*provisioner.ACME)
@@ -72,6 +73,9 @@ func (f *boundPoPFixture) cut(t *testing.T, at string) ([][]byte, casapi.KEMIssu
 			if at == "after-claim" {
 				return interruption
 			}
+			if at == "cancel-after-claim" {
+				cancel()
+			}
 			return nil
 		},
 		AfterSign: func(ctx context.Context, chain []*x509.Certificate) error {
@@ -103,6 +107,8 @@ func (f *boundPoPFixture) cut(t *testing.T, at string) ([][]byte, casapi.KEMIssu
 	_, err = prepared.SignKEM(ctx, f.spki, leaf, opts, cb, check, options...)
 	if at == "after-ca-store" {
 		require.NoError(t, err)
+	} else if at == "cancel-after-claim" {
+		require.ErrorIs(t, err, context.Canceled)
 	} else {
 		require.ErrorIs(t, err, interruption)
 	}
