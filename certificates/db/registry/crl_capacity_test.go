@@ -229,8 +229,8 @@ func TestContinuityCapacityOne(t *testing.T) {
 			calls++
 			return guardSign(x.c.target, x.tbs)
 		})
-		if err == nil || calls != 0 {
-			t.Fatal("continuity number replayed", err, calls)
+		if !errors.Is(err, ErrConflict) || calls != 0 {
+			t.Fatal("continuity number replayed or wrong refusal cause", err, calls)
 		}
 	})
 }

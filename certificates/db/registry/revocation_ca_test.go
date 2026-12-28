@@ -44,11 +44,29 @@ func TestCARevocationBoundary(t *testing.T) {
 				t.Fatal("refusal changed key state")
 			}
 		}
+		ref := crlRegister(t, s, e, crlFirstURL)
+		leafRequest, _ := crlIssue(t, s, e, ref, 89)
+		// All ordinary certificate fields are valid. Only the extra local CA
+		// target makes this request inadmissible to the protocol guard.
+		if !leafRequest.valid() {
+			t.Fatal("invalid positive control")
+		}
+		mixed := leafRequest
+		mixed.CAKey = request.CAKey
 		g := guardOpen(t, s)
 		if _, err := g.Revoke(t.Context(), s, RevocationAuthorization{
 			Request: request, Facts: decision.Request{Intent: decision.Revoke, Authorized: true},
 		}); err != ErrInvalid {
 			t.Fatal("protocol adapter acquired local CA power", err)
+		}
+		if _, err := g.Revoke(t.Context(), s, crlRevokeGrant(t, s, mixed)); err != ErrInvalid {
+			t.Fatal("protocol guard accepted mixed certificate and local CA targets", err)
+		}
+		if _, err := s.Revocation(leafRequest.Issuance); err != ErrMissing {
+			t.Fatal("refused mixed target created a revocation", err)
+		}
+		if current, err := s.CAKeyStatus(key); err != nil || current != before {
+			t.Fatal("refused mixed target changed the CA key", err)
 		}
 		must(t, s.RecordRevocation(request))
 		must(t, s.Close())

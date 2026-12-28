@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,10 +68,17 @@ func TestLocalCARevocationCommand(t *testing.T) {
 		text, err := runLocalKeys(t, nil, append([]string{"ca-revocation", id, "--json"}, f.flags()...)...)
 		require.NoError(t, err)
 		require.Contains(t, text, id)
-		require.NotContains(t, text, "Actor")
-		require.NotContains(t, text, "Proof")
+		require.NotContains(t, strings.ToLower(text), "actor")
+		require.NotContains(t, strings.ToLower(text), "proof")
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--actor-digest=") || strings.HasPrefix(arg, "--proof-digest=") {
+				_, digest, _ := strings.Cut(arg, "=")
+				require.NotContains(t, text, digest)
+			}
+		}
 		_, err = runLocalCARevocation(nil, args...)
 		require.ErrorIs(t, err, registry.ErrConflict)
+		require.Contains(t, err.Error(), "ca keys ca-revocation "+id)
 	}
 }
 

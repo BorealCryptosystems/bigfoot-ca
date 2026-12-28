@@ -89,7 +89,7 @@ func revokeLocalCAKey(ctx *cli.Context) error {
 	}
 	err = store.RecordRevocation(request)
 	if err = errors.Join(err, store.Close()); err != nil {
-		return err
+		return fmt.Errorf("local CA-key revocation not confirmed; read ca keys ca-revocation %s before any further action: %w", id, err)
 	}
 	result := struct {
 		Operation        string `json:"operation"`
