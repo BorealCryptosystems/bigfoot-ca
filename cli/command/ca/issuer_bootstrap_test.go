@@ -103,7 +103,7 @@ func TestIssuerParentCommand(t *testing.T) {
 }
 
 func TestIssuerBootstrapCommandRefusals(t *testing.T) {
-	for _, operation := range []string{"prepare-first", "publish-first-crl", "activate-first"} {
+	for _, operation := range []string{"prepare-first", "publish-first-crl", "activate-first", "prepare-next", "publish-next-crl"} {
 		for _, args := range [][]string{
 			{operation},
 			{operation, "missing.json", "--ca-config", "missing-ca.json"},

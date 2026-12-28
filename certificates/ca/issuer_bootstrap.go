@@ -19,12 +19,14 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
-// IssuerBootstrapFile is an operator-controlled first-activation request.
-// Service.Revision is the independently retained initial head, with no active
-// candidate. Approval identifies the operator's approval record; it is not an
+// IssuerBootstrapFile is an operator-controlled revision preparation request.
+// Service.Revision is the independently retained base. The initial-activation
+// functions require it to have no active candidate. Approval identifies the
+// operator's approval record; it is not an
 // authentication credential. Policies explicitly grant each allowed operation.
 // Preparation, first CRL publication and activation are separate local actions.
-// Subsequent changes use the running IssuerService runtime, not this adapter.
+// Subsequent changes use PrepareNextIssuerRevision and the authenticated
+// administrative routes; the initial-activation adapter cannot activate them.
 type IssuerBootstrapFile struct {
 	Service  IssuerServiceFile        `json:"service"`
 	Approval registry.Digest          `json:"approval"`
@@ -138,6 +140,7 @@ func openIssuerBootstrap(ctx context.Context, cfg *config.Config, filename strin
 	}
 	doc := b.document.Service
 	if !issuerFilePath(doc.RegistryDirectory) || doc.Revision.Number == 0 ||
+		doc.PendingRevision != nil ||
 		doc.Revision.Candidate != (registry.Digest{}) || b.document.Approval == (registry.Digest{}) ||
 		doc.AdmissionWaitSeconds == 0 || doc.AdmissionCapacity == 0 || doc.AdmissionCapacity > registry.MaxPlanBindings ||
 		len(doc.Sources) > registry.MaxPlanIssuers || len(doc.TokenManagers) > registry.MaxPlanIssuers ||

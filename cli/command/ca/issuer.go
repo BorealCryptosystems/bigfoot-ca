@@ -31,6 +31,8 @@ func issuerCommand() cli.Command {
 			issuerBootstrapCommand("prepare-first"),
 			issuerBootstrapCommand("publish-first-crl"),
 			issuerBootstrapCommand("activate-first"),
+			issuerBootstrapCommand("prepare-next"),
+			issuerBootstrapCommand("publish-next-crl"),
 			issuerLocalCommand("crl-scope", "register a CRL population without publishing or activating it", "<scope.json>", issuerScopeAction),
 			issuerParentCommand(),
 			issuerLocalCommand("trust", "archive an explicitly approved trust anchor", "<anchor.pem>", issuerTrustAction,

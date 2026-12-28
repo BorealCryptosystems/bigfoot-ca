@@ -181,7 +181,7 @@ func TestIssuerBootstrapRefusals(t *testing.T) {
 	f := bootstrapSetup(t, registry.Bolt, "local")
 	candidate, err := PrepareInitialIssuerRevision(t.Context(), f.cfg, f.file)
 	require.NoError(t, err)
-	for _, name := range []string{"approval", "policy", "base", "roles", "key", "directory", "unknown", "duplicate", "canceled", "nil", "candidate", "scope", "listener"} {
+	for _, name := range []string{"approval", "policy", "base", "roles", "key", "directory", "unknown", "duplicate", "canceled", "nil", "candidate", "scope", "listener", "pending"} {
 		t.Run(name, func(t *testing.T) {
 			var doc IssuerBootstrapFile
 			raw, err := json.Marshal(f.doc)
@@ -215,6 +215,8 @@ func TestIssuerBootstrapRefusals(t *testing.T) {
 				scope[0] ^= 1
 			case "listener":
 				cfg.InsecureAddress = ""
+			case "pending":
+				doc.Service.PendingRevision = &IssuerPendingRevisionFile{}
 			}
 			file := filepath.Join(t.TempDir(), "changed.json")
 			writeBootstrap(t, file, doc)

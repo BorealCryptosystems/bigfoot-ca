@@ -47,6 +47,7 @@ approved revision independently of the registry. It can encode
 | `sources` | One source for each distinct key reference needed by the non-retired issuers. |
 | `tokenManagers` | Named PKCS#11 manager configurations, when used. Unused or duplicate managers are refused. |
 | `administration` | Optional local grants for existing authenticated administrators. Omitted or empty grants enable no issuer administration rights. |
+| `pendingRevision` | Optional exact prepared candidate for the administrative routes; requires nonempty local administration grants. Loading never activates or publishes it. |
 | `otherRoles` | Complete inventory of DER SPKIs for other service roles, represented as JSON base64 strings. Use `[]` only for an explicitly empty inventory. |
 
 Choose admission bounds for the deployment. They are resource controls, not
@@ -452,7 +453,7 @@ supervision deadline checked between stages; a synchronous provider call may
 finish after that deadline. This is not a signing latency promise.
 
 These commands refuse a registry that already has an active revision. Use the
-running `IssuerService.Runtime()` API for later revision changes; the first
+next-revision workflow below for later changes; the first
 activation adapter does not hot-reload a running service. A scope with any prior
 CRL reservation is refused by `publish-first-crl`, including a completed one.
 Output or cleanup failure can follow a durable effect. Inspect the existing
@@ -468,6 +469,125 @@ activation result with an error means the revision committed but cleanup failed.
 An uncertain signer retirement keeps its resources intact and reports failure.
 These local adapters do not generate keys, approve roots, repair incomplete
 operations or provide an administrative HTTP route to local files.
+
+## Preparing a later revision
+
+Use the existing enrollment, trust, chain-import and parent-status operations
+to register the proposed issuers before preparing their selection. New trust
+anchors require the same independent approval as the first issuer. Register a
+new CRL scope for each new issuer population; an existing scope's binding is
+immutable. Keep the previous issuers and CRL scopes needed to validate and
+revoke existing certificates in the approved selection.
+
+Stop the service and all other writers for the local preparation and publication
+steps. Retain the current `ca.json` and runtime document independently. The
+runtime document supplied to these commands must not have `pendingRevision`.
+Prepare a separate `next-ca.json`: only `root`, `issuers` and `issuerBindings`
+may differ. Listener identity, database, provisioner authentication and other
+service settings are checked for equality. Changing these settings is a
+separate configuration operation, not part of a revision activation.
+
+The next-revision manifest uses the same `ca.IssuerBootstrapFile` format as
+above, with these differences:
+
+- `service.revision` pins the exact **current active** revision, not its successor.
+- Registry configuration, directory and admission bounds match the current
+  runtime document. `service.sources`, `service.tokenManagers` and
+  `service.otherRoles` cover the complete proposed selection.
+- Omit `service.administration` and `service.pendingRevision` in this manifest;
+  it cannot introduce access rights or recursively load another candidate.
+- `approval` identifies the independently approved change. `policies` contains
+  the complete proposed policy set. `LifetimeSeconds` must match the active
+  service lifetime; it cannot silently change the running service's bound.
+
+```sh
+bigfoot ca issuer prepare-next /etc/bigfoot-ca/next-revision.json \
+  --offline --active-config /etc/bigfoot-ca/ca.json \
+  --issuer-runtime /etc/bigfoot-ca/issuer-runtime.json \
+  --ca-config /etc/bigfoot-ca/next-ca.json --json
+```
+
+Retain the returned `candidate` digest. Preparation stores an inactive proposal
+and opens the proposed keys to verify possession and separation. It does not
+activate, publish a CRL, start a listener or contact a remote service.
+
+For each **new, never-reserved** scope requiring publication:
+
+```sh
+bigfoot ca issuer publish-next-crl /etc/bigfoot-ca/next-revision.json \
+  --offline --active-config /etc/bigfoot-ca/ca.json \
+  --issuer-runtime /etc/bigfoot-ca/issuer-runtime.json \
+  --ca-config /etc/bigfoot-ca/next-ca.json \
+  --candidate "$CANDIDATE" --scope "$NEW_SCOPE" --json
+```
+
+Use the existing scope returned by `crl-scope`. Publication validates the exact
+proposal, local distribution binding and policy. It does not activate the
+revision. A previously reserved scope is refused even if its publication
+completed; an error or lost output requires observation of durable state, not
+an automatic repeated signature. The commands default to a 300 s supervision
+deadline and do not interrupt a synchronous provider call.
+
+### Loading and activating the prepared candidate
+
+Add `pendingRevision` to the **current** runtime document. This template uses
+absolute operator-controlled files and a lowercase SHA-256 string copied from
+`prepare-next`:
+
+```json
+{
+  "pendingRevision": {
+    "configuration": "/etc/bigfoot-ca/next-ca.json",
+    "manifest": "/etc/bigfoot-ca/next-revision.json",
+    "candidate": "<64 lowercase hexadecimal characters from prepare-next>"
+  }
+}
+```
+
+This is an additional field, not a replacement for the rest of the runtime
+document. Keep its existing current revision, sources and local administration
+grants. Start the server with the current `ca.json` and this runtime file.
+Startup verifies the candidate against the stored proposal and exact base,
+loads its independent signer catalog and makes it available to administration.
+It does not activate it, publish missing CRLs or alter the current selection.
+Missing files, changed approval, changed policies, stale base, changed service
+settings or unavailable keys refuse startup.
+
+The existing authenticated commands validate and activate that exact candidate:
+
+```sh
+bigfoot ca admin issuer validate \
+  --authority "$AUTHORITY" --epoch "$EPOCH" \
+  --expected-revision "$CURRENT_REVISION" --candidate "$CANDIDATE" \
+  --ca-url "$CA_URL" --root /etc/bigfoot-ca/service-root.pem \
+  --admin-cert /operator/admin.crt --admin-key /operator/admin.key \
+  --admin-password-file /operator/admin-password
+```
+
+After inspecting validation, use the same explicit parameters with
+`bigfoot ca admin issuer activate`. The server requires the existing
+administrator role and the distinct local grants for validation, activation,
+restriction, retirement or exceptions as applicable. Validation does not
+activate. Each command makes one target request; after an unknown mutation
+outcome, read `bigfoot ca admin issuer current` instead of replaying activation.
+The HTTP routes are `POST /admin/issuer-revisions/validate` and
+`POST /admin/issuer-revisions/activate`; SDK callers use the corresponding
+`AdminClient` methods with a context.
+
+After confirmed activation, retain the returned exact revision and candidate
+independently. Prepare the next cold-start documents explicitly: use the approved
+`next-ca.json`, update the runtime revision and its sources, managers and role
+inventory from the approved manifest, preserve the local administration grants,
+and remove `pendingRevision`. The running service does not rewrite configuration
+files. An old runtime pin refuses restart rather than adopting an unexpected
+database head. Shutting down before activation closes the pending catalog and
+leaves the current revision unchanged.
+
+Local SDK callers use `ca.PrepareNextIssuerRevision` and
+`ca.PublishNextIssuerCRL` with the current and proposed configurations, current
+runtime filename and preparation manifest. Both own and close the resources
+they open. Preparation and publication remain local operations; no new HTTP
+route accepts key references, configuration files or an arbitrary candidate.
 
 ## Files, errors and shutdown
 

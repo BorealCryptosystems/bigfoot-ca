@@ -40,6 +40,7 @@ type IssuerServiceFile struct {
 	TokenManagers         []IssuerTokenManager         `json:"tokenManagers,omitempty"`
 	OtherRoles            [][]byte                     `json:"otherRoles"`
 	Administration        []authority.IssuerAdminGrant `json:"administration,omitempty"`
+	PendingRevision       *IssuerPendingRevisionFile   `json:"pendingRevision,omitempty"`
 }
 
 // LocalIssuerService owns the catalog, registry and provider managers opened
@@ -47,6 +48,7 @@ type IssuerServiceFile struct {
 // an incomplete catalog close retains providers and the registry rather than
 // invalidating resources that may still be used by an operation.
 type LocalIssuerService struct {
+	document IssuerServiceFile
 	service  *IssuerService
 	store    *registry.Store
 	managers []apiv1.KeyManager
@@ -116,6 +118,7 @@ func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string)
 		doc.AdmissionCapacity == 0 || doc.AdmissionCapacity > registry.MaxPlanBindings ||
 		len(doc.Sources) > registry.MaxPlanIssuers || len(doc.TokenManagers) > registry.MaxPlanIssuers ||
 		len(doc.Administration) > registry.MaxPlanBindings || len(doc.Administration) > 0 && !cfg.AuthorityConfig.EnableAdmin ||
+		doc.PendingRevision != nil && (len(doc.Administration) == 0 || !doc.PendingRevision.valid()) ||
 		doc.OtherRoles == nil || len(doc.OtherRoles) > registry.MaxPlanBindings {
 		return nil, ErrIssuerServiceFile
 	}
@@ -127,8 +130,11 @@ func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string)
 		}
 		roles = append(roles, key)
 	}
-	owned := &LocalIssuerService{}
+	owned := &LocalIssuerService{document: doc}
 	fail := func(err error) (*LocalIssuerService, error) {
+		if errors.Is(err, issuers.ErrClose) {
+			return nil, err
+		}
 		return nil, errors.Join(err, owned.Close())
 	}
 	owned.store, err = registry.Open(doc.RegistryDirectory, doc.RegistryConfiguration)
@@ -160,8 +166,14 @@ func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string)
 		return fail(err)
 	}
 	if len(doc.Administration) > 0 {
-		if _, err := owned.service.Runtime().EnableAdministration(doc.Administration); err != nil {
+		management, err := owned.service.Runtime().EnableAdministration(doc.Administration)
+		if err != nil {
 			return fail(err)
+		}
+		if doc.PendingRevision != nil {
+			if err := owned.stagePendingRevision(ctx, cfg, management, *doc.PendingRevision); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	return owned, nil
