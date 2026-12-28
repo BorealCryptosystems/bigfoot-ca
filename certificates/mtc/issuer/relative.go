@@ -51,8 +51,11 @@ func (issuer *Issuer) AllocateLandmarkFenced(now time.Time,
 func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 	requestID [32]byte, now time.Time,
 ) ([]byte, error) {
-	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
+	if issuer == nil || ctx == nil || now.IsZero() {
 		return nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	index, tbs, err := issuer.journal.IssuancePayload(requestID)
 	if err != nil {
