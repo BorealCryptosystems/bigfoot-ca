@@ -16,7 +16,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
 
-// The JWK authorizer verifies the compact token first. Read only that same
+// The provisioner authorizer verifies the compact token first. Read only that same
 // authenticated payload, without accepting a second spelling of a claim.
 func signedObject(data []byte) (map[string]json.RawMessage, error) {
 	if !utf8.Valid(data) {
@@ -62,6 +62,29 @@ func nativeDigest(domain string, values ...any) (registry.Digest, error) {
 		return registry.Digest{}, registry.ErrInvalid
 	}
 	return sha256.Sum256(append([]byte("bigfoot/native/"+domain+"\x00"), encoded...)), nil
+}
+
+// X5C authorizes only the locally fixed issuer. Reject even a null selector
+// or a noncanonical claim name instead of silently ignoring signed intent.
+// The caller has already authenticated this bounded compact token.
+func validateFixedX5CClaims(token string) error {
+	_, rest, ok := strings.Cut(token, ".")
+	payload, sig, last := strings.Cut(rest, ".")
+	if !ok || !last || sig == "" || strings.Contains(sig, ".") {
+		return registry.ErrInvalid
+	}
+	data, err := base64.RawURLEncoding.Strict().DecodeString(payload)
+	if err != nil || base64.RawURLEncoding.EncodeToString(data) != payload {
+		return registry.ErrInvalid
+	}
+	fields, err := signedObject(data)
+	if err != nil {
+		return err
+	}
+	if _, selected := fields["issuerGeneration"]; selected {
+		return registry.ErrInvalid
+	}
+	return nil
 }
 
 func nativeSelection(p *provisioner.JWK, token string, selector []string, csr []byte, opts provisioner.SignOptions) (registry.Selection, string, error) {

@@ -253,6 +253,14 @@ key and the path to the local signing root. The separate
 signing CSR. A failed command can leave the encrypted local key on disk.
 Preserve it and investigate the order before making another request.
 
+X5C can also authorize issuance by a composite signing CA. Configure an
+explicit subject profile list on the X5C provisioner. Classical and ML-DSA
+subjects use its ordinary token path; SLH subjects use the
+[versioned X5C application proof](../cli/docs/slh-dsa.md). The authentication
+chain has its own configured trust roots. Managed X5C issuance requires a
+fixed issuer binding and does not accept a client-selected generation.
+This does not enable composite subject proofs for the X5C adapter.
+
 The native JWK path uses `POST /sign` with a signed CSR and a provisioner
 token. The CLI commands `ca certificate` and `ca sign` take `--ca-url`
 instead of `--acme` for that path. Keep the one-time credential private.

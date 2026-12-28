@@ -44,12 +44,17 @@ func TestRoutedSLHCLISignReferences(t *testing.T) {
 }
 
 func TestRoutedSLHSignRefusals(t *testing.T) {
+	exerciseSLHSignRefusals(t, 0)
+}
+
+func exerciseSLHSignRefusals(t *testing.T, issuer composite.Profile) {
+	t.Helper()
 	for _, mode := range []slhdsa.Mode{slhdsa.Pure, slhdsa.Hash} {
 		profile, err := slhdsa.ProfileFor(slhdsa.SHA2_128f, mode)
 		require.NoError(t, err)
 		t.Run(profile.String(), func(t *testing.T) {
 			f := newRevocationProfileFixture(t, profile.String(), false, revocationFixtureOptions{
-				X5C: true, SubjectTemplate: &config.ASN1DN{},
+				X5C: true, SubjectTemplate: &config.ASN1DN{}, CompositeIssuer: issuer,
 			})
 			leaf, key, input := newSLHRevocationInput(t, f, profile)
 			input.Issuer, input.Operation, input.Route = "routed-x5c", "sign", "x509.sign"
@@ -122,14 +127,21 @@ func TestRoutedSLHSignRefusals(t *testing.T) {
 	}
 }
 
-func exerciseSLHSignReferences(t *testing.T, binary string) {
+func exerciseSLHSignReferences(t *testing.T, binary string, compositeIssuer ...composite.Profile) {
 	t.Helper()
+	var issuer composite.Profile
+	if len(compositeIssuer) == 1 {
+		issuer = compositeIssuer[0]
+	}
 	for _, mode := range []slhdsa.Mode{slhdsa.Pure, slhdsa.Hash} {
 		profile, err := slhdsa.ProfileFor(slhdsa.SHA2_128f, mode)
 		require.NoError(t, err)
 		t.Run(profile.String(), func(t *testing.T) {
-			f := newRevocationProfileFixture(t, profile.String(), false, revocationFixtureOptions{
+			f := newRevocationProfileFixture(t, profile.String(), issuer != 0, revocationFixtureOptions{
 				X5C:             true,
+				CompositeIssuer: issuer,
+				AllowRekey:      issuer != 0,
+				Publish:         issuer != 0,
 				SubjectTemplate: &config.ASN1DN{},
 			})
 			leaf, authKey, input := newSLHRevocationInput(t, f, profile)
@@ -232,6 +244,9 @@ func exerciseSLHSignReferences(t *testing.T, binary string) {
 					require.NoError(t, err)
 					require.Equal(t, spki, issued.RawSubjectPublicKeyInfo)
 					require.NoError(t, composite.CheckMixedIssuer(issued.Raw, leaf.issuer.Raw, input.DERLimits))
+					if issuer != 0 && presentation == "presented" {
+						exerciseCompositeX5CLifecycle(t, f, client, binary, issued, leaf.issuer, key)
+					}
 				})
 			}
 		})

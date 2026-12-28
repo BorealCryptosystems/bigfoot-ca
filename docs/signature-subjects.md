@@ -191,13 +191,19 @@ authorization or issuer. An ACME provisioner must finalize an authorized
 order, even for a subject on its allowlist. Use a new ACME order for
 replacement. A direct renewal proof cannot substitute for an order.
 
-X5C uses a separate grant. A classical or SLH-DSA issuer can accept an
+X5C uses a separate grant. A classical, ML-DSA, SLH-DSA or composite issuer can accept an
 SLH-DSA subject through the [signed X5C v1 request](../cli/docs/slh-dsa.md)
 with a current X5C provisioner, trusted authentication chain and valid
-proof of the requested operation. Configure the v1 service on a classical
-issuer before use. The X5C name, validity and request checks still apply.
-X5C has no `signaturePolicy` field. The v1 proof cannot select an alternate
-issuer or override the issuer's provisioner restrictions.
+proof of the requested operation. Configure `authority.slhProof.enabled`
+and a stable `authority.authorityId` before using v1 with a classical,
+ML-DSA or composite issuer. X5C supports `signaturePolicy`, including subject
+and operation restrictions. ML-DSA and composite issuers require an explicit
+SLH subject list for this path. The X5C name, validity and request checks
+still apply. In a managed issuer registry, X5C requires a fixed issuer
+binding; neither a v1 proof nor an ordinary X5C token can select an alternate
+generation. An ordinary X5C token can authorize a classical or ML-DSA CSR,
+but cannot replace the dedicated proof for an SLH subject. Composite subject
+proofs are not supported by the X5C adapter.
 
 OIDC, AWS, GCP, Azure, Kubernetes service account, Nebula, SCEP and SSHPOP
 provisioners do not authorize an SLH-DSA subject on this signing path.

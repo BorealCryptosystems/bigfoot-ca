@@ -106,6 +106,11 @@ func (a *Authority) SignWithSLHProofV1Result(ctx context.Context,
 		projected, err := projectRoutedProofChain(chain)
 		return projected, id, err
 	}
+	if _, compositeIssuer := a.CompositeX509Profile(); compositeIssuer {
+		options = append(options, verifiedSLHSignProvider{provider: verified.provisioner})
+		chain, err := a.SignCompositeWithContext(ctx, request, signOptions, options...)
+		return chain, uuid.Nil, err
+	}
 	if _, err := request.SLH(); err == nil {
 		options = append(options, verifiedSLHSignProvider{provider: verified.provisioner})
 		chain, err := a.SignSLHWithContext(ctx, request, signOptions, options...)

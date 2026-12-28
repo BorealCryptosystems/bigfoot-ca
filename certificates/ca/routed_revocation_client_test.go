@@ -27,6 +27,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -55,7 +56,9 @@ type revocationFixtureOptions struct {
 	DenySelf          bool
 	AllowRekey        bool
 	X5C               bool
+	X5CRoots          []byte
 	UnboundX5C        bool
+	CompositeIssuer   composite.Profile
 	SigningContext    func(context.Context) (context.Context, context.CancelFunc)
 	SubjectTemplate   *config.ASN1DN
 	Publish           bool
@@ -94,6 +97,9 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	}
 	password := prepareSelectionProvisioner(t, prov, private)
 	e := makeTransitionIssuer(t, "revocation-client", cfg.InsecureAddress, false)
+	if option.CompositeIssuer != 0 {
+		e = makeCompositeTransitionIssuer(t, "revocation-client", cfg.InsecureAddress, option.CompositeIssuer)
+	}
 	if option.PublicationTLS {
 		e.url = "https://" + cfg.Address + "/crl/revocation-client"
 	}
@@ -105,11 +111,15 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	cfg.Root = append(cfg.Root, root)
 	const proofProvisioner = "routed-x5c"
 	if option.X5C {
+		proofRoots := option.X5CRoots
+		if len(proofRoots) == 0 {
+			proofRoots = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.parent.Raw})
+		}
 		cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, &provisioner.X5C{
 			ID:              proofProvisioner,
 			Name:            "proof-witness",
 			Type:            "X5C",
-			Roots:           pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.parent.Raw}),
+			Roots:           proofRoots,
 			SignaturePolicy: &provisioner.SignaturePolicy{AllowedProfiles: []string{subjectProfile}},
 		})
 	}
@@ -149,15 +159,18 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 		})
 		proofScope := scope
 		proofScope.Provisioner = proofProvisioner
-		rules.Certificates = append(rules.Certificates, decision.Policy{
-			Scope:              proofScope,
-			Global:             decision.Rights{Issue: decision.Allow},
-			CertificateSigning: decision.Permitted,
-		})
+		proofPolicy := rules.Certificates[0]
+		proofPolicy.Scope = proofScope
+		rules.Certificates = append(rules.Certificates, proofPolicy)
 	}
 	rules.Revocation = []authority.RevocationGrant{{Self: !option.DenySelf, Token: true,
 		Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny}},
 	}}
+	if option.X5C && !option.UnboundX5C {
+		proofGrant := rules.Revocation[0]
+		proofGrant.Policy.Scope.Provisioner = proofProvisioner
+		rules.Revocation = append(rules.Revocation, proofGrant)
+	}
 	f.changeListener(t, spec, rules, []issuers.Source{e.source}, e.spec.CRLScope)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)

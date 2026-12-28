@@ -51,7 +51,7 @@ func TestX509Decision(t *testing.T) {
 			t.Errorf("got %q, want %s", reason, tc.reason)
 		}
 	}
-	for _, adapter := range []Interface{&X5C{}, &OIDC{}, &K8sSA{}, &AWS{}, &Azure{}, &GCP{}, &Nebula{}} {
+	for _, adapter := range []Interface{&OIDC{}, &K8sSA{}, &AWS{}, &Azure{}, &GCP{}, &Nebula{}} {
 		if AdapterRestriction(adapter, "ML-DSA-44", IssueX509) != "" || AdapterRestriction(adapter, "id-MLDSA44-Ed25519-SHA512", IssueX509) == "" {
 			t.Fatalf("native and envelope proof paths confused for %T", adapter)
 		}

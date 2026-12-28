@@ -39,6 +39,14 @@ reference. Embedders calling the authority directly can use
 `SignWithSLHProofV1Result` to retain the same reference on success or error;
 the original `SignWithSLHProofV1` signature remains available.
 
+X5C also supports composite signing issuers. An ordinary X5C token on
+`POST /sign` authenticates a classical or ML-DSA subject request; SLH subject
+requests require the signed v1 application proof. The active X5C provisioner
+must explicitly permit the subject profile. Both paths require a fixed issuer
+binding in the managed registry and reject `issuerGeneration` selection.
+The signing CA does not replace the provisioner's authentication trust roots.
+Composite subject proofs remain outside the X5C adapter's capabilities.
+
 A missing authorized issuer binding is a structured HTTP 403 refusal before
 reservation, with no issuance reference. When an error response has an empty
 message or a status inconsistent with HTTP, the SDK retains the actual HTTP

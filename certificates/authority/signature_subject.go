@@ -51,7 +51,8 @@ func (a *Authority) authorizeSignatureSubject(issuer string, pub crypto.PublicKe
 
 // activeSLHHolder checks the concrete holder for a direct SLH operation.
 // ACME authorizes issuance through an order, never a holder renewal.
-// ML-DSA issuers require explicit X5C selection of the SLH subject.
+// ML-DSA and composite issuers require explicit X5C selection of the SLH
+// subject and activation of the versioned proof protocol.
 func (a *Authority) activeSLHHolder(issuer string, prov provisioner.Interface) bool {
 	if a == nil {
 		return false
@@ -65,8 +66,8 @@ func (a *Authority) activeSLHHolder(issuer string, prov provisioner.Interface) b
 		if p == nil {
 			return false
 		}
-		if capability.IsMLDSA(issuer) {
-			if p.SignaturePolicy == nil || !a.config.SLHProofActive() {
+		if capability.IsMLDSA(issuer) || capability.IsComposite(issuer) {
+			if p.SignaturePolicy == nil || a.config == nil || !a.config.SLHProofActive() {
 				return false
 			}
 		} else if issuer != "" && issuer != "classic" && !capability.IsSLH(issuer) {

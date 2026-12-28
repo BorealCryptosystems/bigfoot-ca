@@ -51,8 +51,12 @@ func TestRoutedSLHCLISignInterruption(t *testing.T) {
 
 // Only cancellation is injected: the authority, proof, signer and store are real.
 // Each invocation makes one POST, then observes the durable state without replay.
-func exerciseSLHSignInterruption(t *testing.T, binary string) {
+func exerciseSLHSignInterruption(t *testing.T, binary string, issuer ...composite.Profile) {
 	t.Helper()
+	var issuerProfile composite.Profile
+	if len(issuer) == 1 {
+		issuerProfile = issuer[0]
+	}
 	for _, mode := range []slhdsa.Mode{slhdsa.Pure, slhdsa.Hash} {
 		profile, err := slhdsa.ProfileFor(slhdsa.SHA2_128f, mode)
 		require.NoError(t, err)
@@ -62,6 +66,7 @@ func exerciseSLHSignInterruption(t *testing.T, binary string) {
 			var cuts atomic.Int64
 			f := newRevocationProfileFixture(t, profile.String(), false, revocationFixtureOptions{
 				X5C:             true,
+				CompositeIssuer: issuerProfile,
 				SubjectTemplate: &config.ASN1DN{},
 				SigningContext: func(ctx context.Context) (context.Context, context.CancelFunc) {
 					ctx, cancel := context.WithCancel(ctx)

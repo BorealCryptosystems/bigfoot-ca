@@ -291,6 +291,18 @@ the certificate and chain. Later, `--slh-proof-reference-only` omits
 their DER and requires the CA to resolve the exact thumbprint; it does
 not silently retry with a full presentation.
 
+The X5C v1 signing path accepts a composite issuing CA as well as classical,
+ML-DSA and SLH issuers. With a composite issuer, explicitly enable
+`authority.slhProof.enabled`, retain the logical `authority.authorityId`,
+and list the permitted SLH subject profiles in the X5C provisioner's
+`signaturePolicy.allowedProfiles`. The provisioner's roots authenticate the
+X5C credential; `--ca-root` validates the resulting issued chain. A managed
+issuer registry requires a fixed binding for this provisioner. The proof
+cannot choose another issuer. Renewal, rekey and revocation of the issued
+SLH leaf use the same versioned holder proof and their separate operation
+permissions. Each command makes one mutation request and does not replay
+it after an uncertain response.
+
 The CA admits at most `GOMAXPROCS` concurrent SLH proof and chain
 validations per active authority. This capacity is captured when the
 authority first validates a proof. A saturated authority returns HTTP 503
