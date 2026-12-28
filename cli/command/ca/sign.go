@@ -332,7 +332,8 @@ func signCertificateAction(ctx *cli.Context) error {
 	}
 
 	// Sign
-	if err := signNativeWithAnchor(ctx, flow, tok, api.NewCertificateRequest(csr), crtFile); err != nil {
+	response, err := signNativeWithAnchor(ctx, flow, tok, api.NewCertificateRequest(csr), crtFile)
+	if err := cautils.ReportIssuanceResult(ctx.App.Writer, response, err); err != nil {
 		return err
 	}
 

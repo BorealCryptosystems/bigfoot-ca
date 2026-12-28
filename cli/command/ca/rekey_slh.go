@@ -232,6 +232,7 @@ func slhRekeyOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64,
 	if err != nil {
 		return err
 	}
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
 	var newSPKI []byte
 	if isNewSLH {
 		newSPKI, err = slhdsa.MarshalSPKI(newPublic)

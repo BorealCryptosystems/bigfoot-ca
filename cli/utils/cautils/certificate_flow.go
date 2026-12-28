@@ -302,26 +302,36 @@ func (f *CertificateFlow) GenerateIdentityToken(ctx *cli.Context) (string, error
 }
 
 // Sign signs the CSR using the online or the offline certificate authority.
+// It stores the certificate and reports the received issuance reference.
 func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.CertificateRequest, crtFile string) error {
+	response, err := f.SignWithResult(ctx, tok, csr, crtFile)
+	return ReportIssuanceResult(ctx.App.Writer, response, err)
+}
+
+// SignWithResult signs and stores the certificate without reporting its result.
+// Callers that also own a new private key must persist that key before reporting.
+// Once received, the response accompanies local validation or storage errors;
+// its reference grants no authority to resubmit. Earlier errors have no response.
+func (f *CertificateFlow) SignWithResult(ctx *cli.Context, tok string, csr api.CertificateRequest, crtFile string) (*api.SignResponse, error) {
 	selected, err := flags.ParseIssuerGeneration(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := f.GetClient(ctx, tok)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// parse times or durations
 	notBefore, notAfter, err := flags.ParseTimeDuration(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// parse template data
 	templateData, err := flags.ParseTemplateData(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	req := &api.SignRequest{
@@ -337,51 +347,51 @@ func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.Certificate
 	if offline, ok := client.(*OfflineCA); ok {
 		roots, err = x509util.ReadCertPool(offline.Root())
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if roots == nil {
-		return errors.New("signing root unavailable, provide --ca-root")
+		return nil, errors.New("signing root unavailable, provide --ca-root")
 	}
 	if csr.CertificateRequest == nil || csr.CheckSignature() != nil {
-		return errors.New("invalid CSR signature")
+		return nil, errors.New("invalid CSR signature")
 	}
 	if err := utils.CheckCSRUsages(ctx, csr.CertificateRequest); err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := client.Sign(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if resp == nil {
-		return errors.New("missing certificate response")
+		return resp, errors.New("missing certificate response")
 	}
 	if len(resp.CertChainPEM) == 0 {
 		resp.CertChainPEM = []api.Certificate{resp.ServerPEM, resp.CaPEM}
 	}
 	if len(resp.CertChainPEM) > composite.MaxTransportCertificates {
-		return errors.New("issued certificate chain exceeds limit")
+		return resp, errors.New("issued certificate chain exceeds limit")
 	}
 	chain := make([]*x509.Certificate, len(resp.CertChainPEM))
 	for i, item := range resp.CertChainPEM {
 		chain[i] = item.Certificate
 	}
 	if err := verifyClassicIssuance(ctx, csr.CertificateRequest, chain, roots); err != nil {
-		return err
+		return resp, err
 	}
 	var data []byte
 	for _, certPEM := range resp.CertChainPEM {
 		if err := checkNativeTransportCertificate(certPEM.Certificate); err != nil {
-			return err
+			return resp, err
 		}
 		pemblk, err := pemutil.Serialize(certPEM.Certificate)
 		if err != nil {
-			return errors.Wrap(err, "error serializing from bigfoot-ca API response")
+			return resp, errors.Wrap(err, "error serializing from bigfoot-ca API response")
 		}
 		data = append(data, pem.EncodeToMemory(pemblk)...)
 	}
-	return fileutil.WriteFile(crtFile, data, 0o600)
+	return resp, fileutil.WriteFile(crtFile, data, 0o600)
 }
 
 // The unpinned native flow cannot authenticate mixed certificate paths.

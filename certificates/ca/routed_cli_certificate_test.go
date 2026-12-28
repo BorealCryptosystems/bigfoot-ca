@@ -94,6 +94,7 @@ func exerciseSelectedCertificateCLI(t *testing.T, binary string, cfg *config.Con
 			stored, err := f.store.ByLeaf(leaf.Bytes)
 			require.NoError(t, err)
 			require.Equal(t, tc.issuer.spec.Path, stored.Request.Path)
+			require.Contains(t, string(output), "Issuance "+stored.ID.String()+".", "CLI discarded the issued reference")
 			certificate, err := x509.ParseCertificate(leaf.Bytes)
 			require.NoError(t, err)
 			encodedKey, err := os.ReadFile(keyPath)

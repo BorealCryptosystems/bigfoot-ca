@@ -37,6 +37,7 @@ type revocationClientFixture struct {
 	store          *registry.Store
 	posts          *atomic.Int64
 	renewPosts     *atomic.Int64
+	issuancePosts  *atomic.Int64
 	root           string
 	holderRoot     string
 	password       string
@@ -52,6 +53,8 @@ func newRevocationClientFixture(t *testing.T, allowRenewal ...bool) revocationCl
 
 type revocationFixtureOptions struct {
 	DenySelf          bool
+	AllowRekey        bool
+	SubjectTemplate   *config.ASN1DN
 	Publish           bool
 	LoseResponse      bool
 	TruncateResponse  bool
@@ -68,6 +71,9 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 		option = options[0]
 	}
 	cfg := budgetAuthorityConfig(t)
+	if option.SubjectTemplate != nil {
+		cfg.AuthorityConfig.Template = option.SubjectTemplate
+	}
 	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
 	cfg.Address = native.Addr().String()
 	cfg.InsecureAddress = public.Addr().String()
@@ -119,6 +125,9 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	if allowRenewal {
 		rules.Certificates[0].Global.Renew = decision.Allow
 	}
+	if option.AllowRekey {
+		rules.Certificates[0].Global.Rekey = decision.Allow
+	}
 	rules.Revocation = []authority.RevocationGrant{{Self: !option.DenySelf, Token: true,
 		Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny}},
 	}}
@@ -127,6 +136,7 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	require.NoError(t, err)
 	posts := new(atomic.Int64)
 	renewPosts := new(atomic.Int64)
+	issuancePosts := new(atomic.Int64)
 	replyStatus := new(atomic.Int64)
 	crlGets := new(atomic.Int64)
 	crlCredentials := new(atomic.Bool)
@@ -140,6 +150,9 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	}
 	handler := instance.srv.Handler
 	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/sign") || strings.HasSuffix(r.URL.Path, "/renew") || strings.HasSuffix(r.URL.Path, "/rekey")) {
+			issuancePosts.Add(1)
+		}
 		observeCRL(r)
 		if option.RedirectCRL && strings.HasPrefix(r.URL.Path, "/crl/") {
 			w = redirectCRLResponse{ResponseWriter: w, location: e.url + "/redirected"}
@@ -204,7 +217,7 @@ func newRevocationProfileFixture(t *testing.T, subjectProfile string, allowRenew
 	require.NoError(t, os.WriteFile(serviceRoot, trust, 0600))
 	return revocationClientFixture{
 		client: newTransitionClient(t, cfg, roots, signer), store: f.store,
-		posts: posts, renewPosts: renewPosts, root: serviceRoot, holderRoot: root, password: password,
+		posts: posts, renewPosts: renewPosts, issuancePosts: issuancePosts, root: serviceRoot, holderRoot: root, password: password,
 		config:         cfg,
 		replyStatus:    replyStatus,
 		crlGets:        crlGets,

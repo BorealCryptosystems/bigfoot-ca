@@ -132,6 +132,7 @@ func exerciseSelectedCLI(t *testing.T, binary string, cfg *config.Config, instan
 			stored, err := f.store.ByLeaf(leaf.Bytes)
 			require.NoError(t, err)
 			require.Equal(t, tc.issuer.spec.Path, stored.Request.Path)
+			require.Contains(t, string(output), "Issuance "+stored.ID.String()+".", "CLI discarded the issued reference")
 		})
 	}
 }

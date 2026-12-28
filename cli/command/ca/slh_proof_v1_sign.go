@@ -20,6 +20,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/flags"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/internal/cryptoutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils"
+	"github.com/BorealCryptosystems/bigfoot-ca/cli/utils/cautils"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 )
@@ -69,7 +70,7 @@ func slhProofV1SignCSR(path string, policyMax, bodyMax int64,
 
 func slhSignV1(ctx *cli.Context, csrFile, certFile string,
 	chain [][]byte, signer crypto.Signer, maxBytes int64,
-) error {
+) (result error) {
 	if ctx.Bool("offline") || ctx.String("token") != "" || len(chain) == 0 {
 		return errors.New("online SLH X5C proof cannot be combined with offline mode or an OTT")
 	}
@@ -147,6 +148,7 @@ func slhSignV1(ctx *cli.Context, csrFile, certFile string,
 	if err != nil {
 		return err
 	}
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
 	if err := validateSLHResponseSPKI(ctx,
 		metadata.RawSubjectPublicKeyInfo, response); err != nil {
 		return err

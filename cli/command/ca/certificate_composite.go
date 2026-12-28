@@ -118,7 +118,7 @@ func issueCompositeCertificate(ctx *cli.Context, flow *cautils.CertificateFlow,
 	return nil
 }
 
-func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr *composite.CertificateRequest, certPath string) error {
+func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr *composite.CertificateRequest, certPath string) (result error) {
 	selected, err := flags.ParseIssuerGeneration(ctx)
 	if err != nil {
 		return err
@@ -184,6 +184,7 @@ func submitCompositeCSR(ctx *cli.Context, flow *cautils.CertificateFlow, ott str
 	if err != nil {
 		return err
 	}
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
 	if err := validateCompositeSignResponse(ctx, csr.Profile(), csr.SubjectPublicKey(), response); err != nil {
 		return err
 	}

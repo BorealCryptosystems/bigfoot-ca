@@ -351,7 +351,7 @@ func compositeRenew(ctx *cli.Context, certPath, keyPath string) error {
 	return compositeRenewOnce(ctx, certPath, keyPath, maxBytes, after)
 }
 
-func compositeRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64, after func() error) error {
+func compositeRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int64, after func() error) (result error) {
 	output := ctx.String("out")
 	if output == "" {
 		output = certPath
@@ -438,6 +438,7 @@ func compositeRenewOnce(ctx *cli.Context, certPath, keyPath string, maxBytes int
 	if err != nil {
 		return err
 	}
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
 	if err := validateCompositeSignResponse(ctx, profile, signer.PublicKey(), response); err != nil {
 		return err
 	}

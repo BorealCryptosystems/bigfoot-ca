@@ -215,6 +215,7 @@ func issueSLHCertificate(ctx *cli.Context, authorization cautils.CertificateAuth
 	if err != nil {
 		return err
 	}
+	defer func() { retErr = cautils.ReportIssuanceResult(ctx.App.Writer, response, retErr) }()
 	if err := validateSLHSignResponse(ctx, public, response); err != nil {
 		return err
 	}

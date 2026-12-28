@@ -18,6 +18,31 @@ credentials and proofs for the current operation and audience. Never repeat a
 signing request merely because its response was lost. The MTC role continues
 to exclude these classic operations.
 
+## Native issuance references
+
+For managed issuers, successful native signing, renewal and rekey return
+`issuanceId` with the exact certificate chain in `api.SignResponse`. The SDK
+retains that reference. The CLI commands `ca certificate`, `ca sign`,
+`ca renew` and `ca rekey` display `Issuance <UUID>.` after successful local
+processing, including scheduled renewals and classical, ML-DSA, composite
+and SLH subject paths. The certificate files keep their existing PEM format.
+
+If verification, installation or a local lifecycle action fails after a
+response has been received, the command still fails. The received reference
+is preserved in its diagnostic or in the preceding result line. Inspect the
+recorded result and the local files; do not submit another signing request.
+On success, the certificate and any new private key owned by the command are
+stored before reporting the reference. A failed output write retains its cause and reference
+in the returned error, when the operating system lets the process return that
+error. A closed output pipe may terminate the process without a diagnostic;
+the already stored files remain available.
+Invalid reference strings are refused without being echoed. A response that
+does not supply a reference does not acquire a fabricated one.
+
+An issuance reference is neither a read credential nor a replay token. Use the
+existing authorized status interface for observation. Losing the entire
+response does not provide a reference and never authorizes a second POST.
+
 ## Native scoped revocation
 
 For a configured issuer registry, `POST /revoke` accepts a canonical nonzero

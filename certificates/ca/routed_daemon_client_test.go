@@ -78,6 +78,7 @@ func TestRoutedCLIDaemonStops(t *testing.T) {
 			receipt, err := f.store.ByLeaf(updated.Raw)
 			require.NoError(t, err)
 			require.Equal(t, leaf.id, receipt.Request.Previous)
+			require.Contains(t, string(output), "Issuance "+receipt.ID.String()+".")
 		})
 	}
 }

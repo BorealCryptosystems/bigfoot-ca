@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"io"
 	"log"
 	"math/rand"
 	"net/http"
@@ -500,6 +501,7 @@ func runExecCmd(execCmd string) error {
 }
 
 type renewer struct {
+	resultWriter   io.Writer
 	signingContext *cli.Context
 	expectedUsages []x509.ExtKeyUsage
 	client         cautils.CaClient
@@ -593,6 +595,7 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 	}
 
 	return &renewer{
+		resultWriter:   ctx.App.Writer,
 		signingContext: signingContext,
 		expectedUsages: expectedUsages,
 		client:         client,
@@ -617,6 +620,9 @@ func (r *renewer) Renew(outFile string) (resp *api.SignResponse, err error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "error renewing certificate")
 	}
+	defer func(received *api.SignResponse) {
+		err = cautils.ReportIssuanceResult(r.resultWriter, received, err)
+	}(resp)
 	if resp == nil {
 		return nil, errors.New("renew response is missing")
 	}
@@ -654,7 +660,7 @@ func (r *renewer) Renew(outFile string) (resp *api.SignResponse, err error) {
 	return resp, nil
 }
 
-func (r *renewer) Rekey(priv any, outCert, outKey string, writePrivateKey bool) (*api.SignResponse, error) {
+func (r *renewer) Rekey(priv any, outCert, outKey string, writePrivateKey bool) (result *api.SignResponse, resultErr error) {
 	csrBytes, err := x509.CreateCertificateRequest(cryptoRand.Reader, &x509.CertificateRequest{}, priv)
 	if err != nil {
 		return nil, err
@@ -667,6 +673,7 @@ func (r *renewer) Rekey(priv any, outCert, outKey string, writePrivateKey bool) 
 	if err != nil {
 		return nil, errors.Wrap(err, "error rekeying certificate")
 	}
+	defer func() { resultErr = cautils.ReportIssuanceResult(r.resultWriter, resp, resultErr) }()
 	if resp == nil {
 		return nil, errors.New("rekey response is missing")
 	}

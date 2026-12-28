@@ -24,7 +24,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite/localkey"
 )
 
-func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
+func compositeRekey(ctx *cli.Context, certPath, keyPath string) (result error) {
 	maxBytes, err := utils.CompositeMaxBytes(ctx)
 	if err != nil {
 		return err
@@ -156,6 +156,7 @@ func compositeRekey(ctx *cli.Context, certPath, keyPath string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
 	if err := validateCompositeSignResponse(ctx, profile, newPublic, response); err != nil {
 		return err
 	}

@@ -257,7 +257,7 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 	}
 }
 
-func certificateAction(ctx *cli.Context) error {
+func certificateAction(ctx *cli.Context) (result error) {
 	selected, err := flags.ParseIssuerGeneration(ctx)
 	if err != nil {
 		return err
@@ -425,13 +425,17 @@ func certificateAction(ctx *cli.Context) error {
 		if err := protectNativeSubjectKey(ctx, keyFile, pk); err != nil {
 			return err
 		}
-		if err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile); err != nil {
+		response, err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile)
+		defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
+		if err != nil {
 			return err
 		}
 		ui.PrintSelected("Certificate", crtFile)
 		return nil
 	}
-	if err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile); err != nil {
+	response, err := signNativeWithAnchor(ctx, flow, tok, req.CsrPEM, crtFile)
+	defer func() { result = cautils.ReportIssuanceResult(ctx.App.Writer, response, result) }()
+	if err != nil {
 		return err
 	}
 
