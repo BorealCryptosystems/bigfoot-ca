@@ -207,15 +207,14 @@ func TestSDKRevocationBindingControl(t *testing.T) {
 // Administrative reads, mutations and pagination must stay interruptible.
 // Pair each concrete request with the handler rather than treating all
 // uses of one HTTP method or decoder as interchangeable.
-func checkAdminClients(t *testing.T, methods map[string]string, routes []string) {
+func checkAdminClients(t *testing.T, methods map[string]string, functions map[string]*ast.FuncDecl, routes []string) {
 	t.Helper()
 	evidence := adminEvidence()
 	for _, line := range routes {
 		if !strings.HasPrefix(line, "authority/admin/api/") {
 			continue
 		}
-		tail := strings.TrimRight(line, ")")
-		handler := tail[strings.LastIndexAny(tail, ".( ")+1:]
+		handler := operationHandler(line)
 		if handler == "issueSLHProofAdminHandle" || handler == "getRevocationStatus" {
 			continue
 		}
@@ -227,6 +226,12 @@ func checkAdminClients(t *testing.T, methods map[string]string, routes []string)
 			continue
 		}
 		verb, resource := parts[1], parts[3]
+		if binding, ok := issuerClientBindings[handler]; ok {
+			if err := checkIssuerClientMethod(functions[binding.sdk], binding, verb, resource); err != nil {
+				t.Errorf("%s: %v", binding.sdk, err)
+			}
+			continue
+		}
 		operation := methods[method+"WithContext"]
 		if !strings.Contains(methods[method], "return c."+method+"WithContext(context.Background()") {
 			t.Errorf("%s wrapper no longer delegates", method)
@@ -263,5 +268,8 @@ func checkAdminClients(t *testing.T, methods map[string]string, routes []string)
 	}
 	if !strings.Contains(methods["IsEnabledWithContext"], "http.NewRequestWithContext(ctx, http.MethodGet,") {
 		t.Error("administrative discovery must use the caller context")
+	}
+	if err := checkIssuerAdminTransport(methods["issuerAdminCall"]); err != nil {
+		t.Error(err)
 	}
 }

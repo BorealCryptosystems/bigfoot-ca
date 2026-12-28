@@ -44,6 +44,12 @@ func commandPath(key string) string {
 	pkg, fn, _ := strings.Cut(key, ".")
 	fn, name, _ := strings.Cut(fn, "/")
 	switch {
+	case pkg == "ca/admin" && fn == "issuerAction":
+		pkg += "/issuer"
+	case pkg == "ca" && strings.HasPrefix(fn, "issuer"):
+		pkg += "/issuer"
+	case pkg == "ca" && (fn == "keysInspectCA" || fn == "keysCAIncident"):
+		pkg += "/keys"
 	case pkg == "ca/acme" && fn != "renewalInfo":
 		pkg += "/" + fn
 	case key == "ca.retrieveOrderAction/retrieve":
@@ -60,7 +66,8 @@ func (m *operationMatrix) record(t *testing.T, binding, listener, auth, business
 	t.Helper()
 	for _, field := range []string{binding, listener, auth, business, goClient, commands, effect, scenario} {
 		if field == "" || strings.ContainsAny(field, "\t\r\n") {
-			t.Fatalf("invalid operation for %s", binding)
+			t.Errorf("invalid operation for %s", binding)
+			return
 		}
 	}
 	for _, name := range strings.Fields(scenario) {
@@ -94,8 +101,9 @@ func (m *operationMatrix) reverse(t *testing.T) {
 }
 
 var nativeActions = map[string]string{
-	"Version": "exception: SDK negotiation before selecting a credential",
-	"Health":  "ca/health", "Root": "ca/root", "Roots": "ca/roots", "RootsPEM": "ca/roots",
+	"ScopedCRL": "crl/inspect ca/revoke",
+	"Version":   "exception: SDK negotiation before selecting a credential",
+	"Health":    "ca/health", "Root": "ca/root", "Roots": "ca/roots", "RootsPEM": "ca/roots",
 	"Intermediates": "ca/intermediates", "IntermediatesPEM": "ca/intermediates", "Federation": "ca/federation",
 	"Provisioners": "ca/provisioner/list ca/token", "ProvisionerKey": "ca/provisioner/jwe-key ca/token",
 	"CRL": "crl/inspect", "Sign": "ca/certificate ca/sign", "Renew": "ca/renew", "Rekey": "ca/rekey", "Revoke": "ca/revoke",
@@ -119,6 +127,18 @@ var accountActions = map[string]string{
 
 func adminAction(name string) string {
 	switch name {
+	case "issuerCurrent":
+		return "ca/admin/issuer/current"
+	case "issuerChange(false)":
+		return "ca/admin/issuer/validate"
+	case "issuerChange(true)":
+		return "ca/admin/issuer/activate"
+	case "declareSubject":
+		return "ca/admin/issuer/compromise"
+	case "keyImpact":
+		return "ca/admin/issuer/impacts"
+	case "issuanceStatus":
+		return "ca/admin/issuer/status"
 	case "issueSLHProofAdminHandle":
 		return "exception: request-bound SDK proof before an administrative request"
 	case "getRevocationStatus":

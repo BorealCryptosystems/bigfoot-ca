@@ -38,6 +38,7 @@ func wireInventory(t *testing.T) []string {
 	// Require the return consumers as well as the dispatch call. A handler
 	// returning HTTP 200 alone cannot establish a usable client result.
 	decoders := map[string]string{
+		"issuerAdminCall":                              "NewRequestWithContext generateAdminToken Do readLimitedClientBody Close decodeIssuerAdminError decodeIssuerAdminSuccess",
 		"GetAdminWithContext":                          "readProtoJSON",
 		"RevokeWithContext":                            "readRevocationResponse",
 		"RekeyWithContext":                             "readJSON",
@@ -79,6 +80,7 @@ func wireInventory(t *testing.T) []string {
 	sdk := make(map[string]*ast.FuncDecl)
 	clients := make(map[string]bool)
 	admin := make(map[string]string)
+	adminFunctions := make(map[string]*ast.FuncDecl)
 	manual := make(map[string]string)
 	constants := make(map[string]string)
 	rpc := rpcInventory{handlers: make(map[string]string), clients: make(map[string]string)}
@@ -145,8 +147,9 @@ func wireInventory(t *testing.T) []string {
 							if slices.Contains([]string{"*Client", "*ACMEClient", "*ACMERevocationClient", "*AdminClient", "*slhAdminProofTransport"}, receiver) {
 								clients[name] = true
 							}
-							if receiver == "*AdminClient" && fn.Name.IsExported() {
+							if receiver == "*AdminClient" {
 								admin[name] = wireText(files, fn)
+								adminFunctions[name] = fn
 							}
 							if rel == "ca/client.go" && receiver == "*Client" {
 								sdk[name] = fn
@@ -198,7 +201,7 @@ func wireInventory(t *testing.T) []string {
 	checkSDKTargets(t, sdk, routes)
 	checkACMEConsumerPaths(t, inputs)
 	checkOperations(t, routes, clients)
-	checkAdminClients(t, admin, routes)
+	checkAdminClients(t, admin, adminFunctions, routes)
 	inputs.check(t)
 	slices.Sort(routes)
 	return routes

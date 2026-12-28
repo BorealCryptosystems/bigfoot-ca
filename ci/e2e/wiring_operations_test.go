@@ -26,6 +26,7 @@ type operationEvidence struct {
 // further. SSH and issuance require the classic role. See TestRetiredRoutes,
 // TestRouteMTCExcludesClassicAndSSHOperations and TestStrictClientAuthOnBothListeners.
 var apiEvidence = map[string]operationEvidence{
+	"ScopedCRL":        {"CheckCRLPublicationWithContext", "exact registered distribution point, signed DER and publication evidence", "TestScopedHTTPDistribution"},
 	"Version":          {"VersionWithContext", "SDK discovery, version and client identity requirement", "TestCAHTTPSRouteSurfaces"},
 	"Health":           {"HealthWithContext", "ca health, JSON readiness", "TestListenerContracts"},
 	"Root":             {"RootWithContext", "ca root, match trust bootstrap digest", "TestListenerContracts"},
@@ -78,6 +79,12 @@ var acmeEvidence = map[string]operationEvidence{
 // database. Inventory bindings include each writer, scope and EAB guard.
 func adminEvidence() map[string]operationEvidence {
 	m := map[string]operationEvidence{
+		"issuerCurrent":            {"GetIssuerRevisionWithContext", "exact revision, public issuer paths and enrollment directions", "TestIssuerAdminSDK"},
+		"issuerChange(false)":      {"ValidateIssuerRevisionWithContext", "validate the exact staged candidate without activation", "TestIssuerPendingRevisionSDK"},
+		"issuerChange(true)":       {"ActivateIssuerRevisionWithContext", "activate the exact staged candidate and retain uncertain outcomes", "TestIssuerPendingRevisionCLI"},
+		"declareSubject":           {"DeclareKeyCompromiseWithContext", "record a scoped subject-key declaration without revocation", "TestIssuerAdminCLI"},
+		"keyImpact":                {"GetKeyImpactsWithContext", "one authorized impact page and explicit cursor", "TestIssuerAdminSDK"},
+		"issuanceStatus":           {"GetIssuanceStatusWithContext", "bound issuance state, revocation and CRL coverage", "TestIssuerAdminCLI"},
 		"issueSLHProofAdminHandle": {"exchangeHandleAndSend", "SLH admin transport, request-bound proof handle", "TestSLHAdminProofRouteInventory"},
 		"getRevocationStatus":      {"RevocationStatus", "ca revocation status, authority, issuer, serial and CRL state", "TestRevocationStatusRejectsContradictoryResponse"},
 		"GetAdmins":                {"GetAdminsPaginate", "ca admin list, paginated administrators", "TestHandler_GetAdmins"},
@@ -165,8 +172,7 @@ func checkOperations(t *testing.T, routes []string, sdk map[string]bool) {
 			continue
 		}
 		if group != "acme" {
-			tail := strings.TrimRight(route, ")")
-			name = tail[strings.LastIndexAny(tail, ".( ")+1:]
+			name = operationHandler(route)
 		}
 		if _, ok := groups[group][name]; !ok {
 			t.Errorf("missing reviewed consumer for %s", route)

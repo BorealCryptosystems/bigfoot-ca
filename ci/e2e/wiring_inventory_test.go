@@ -300,6 +300,7 @@ func (r *functionReview) reviewCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	commandDecisions := make(map[string]functionClass)
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		key, options, _ := strings.Cut(strings.TrimSpace(line), " ")
 		pkg, cmd, _ := strings.Cut(key, ".")
@@ -317,7 +318,15 @@ func (r *functionReview) reviewCommands(t *testing.T) {
 			t.Logf("callback\t%s\t%s\t%s", key, class, reason)
 			continue
 		}
-		r.add(t, "cli/command/"+pkg, class, reason, action)
+		actionKey := pkg + "." + action
+		if previous, exists := commandDecisions[actionKey]; exists {
+			if previous != class {
+				t.Errorf("conflicting exposure for command factory %s", actionKey)
+			}
+			continue
+		}
+		commandDecisions[actionKey] = class
+		r.add(t, "cli/command/"+pkg, class, reason+"; shared action variants are listed in the CLI manifest", action)
 	}
 	r.add(t, "cli/command/ca", fullAccess, "registered intermediate bundle retrieval", "intermediatesCommand")
 	r.add(t, "cli/command/ca/acme", fullAccess, "registered account, order and authorization actions", "managed")

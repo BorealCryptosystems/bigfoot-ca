@@ -27,7 +27,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		`
 		GetIssuerRevisionWithContext ValidateIssuerRevisionWithContext ActivateIssuerRevisionWithContext
 		DeclareKeyCompromiseWithContext GetKeyImpactsWithContext GetIssuanceStatusWithContext`)
-	r.add(t, ca+".Client", fullAccess, "exact CRL distribution URL readback through crl publication and ca revoke",
+	r.add(t, ca+".Client", fullAccess, "exact CRL distribution URL readback through crl inspect and ca revoke",
 		"CheckCRLPublicationWithContext")
 	r.add(t, ca, sdkOnly, "typed error diagnostics consumed by HTTP and CLI renderers; no independent effect",
 		`
@@ -69,18 +69,11 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, "certificates/api", localOnly, "server binds bounded readback to its own distribution handler without a network connection",
 		"LocalCRLReader")
 	r.add(t, "certificates/api", fullAccess, "native HTTP dispatch and registered CRL distribution; existing client and CLI flows",
-		"ScopedCRL signRouted successorRouted revokeScoped serveList")
+		"signRouted successorRouted revokeScoped serveList")
 	r.add(t, "certificates/api", internalOnly, "validated result encoding is part of its owning HTTP operation",
 		"writeRoutedError writeRoutedResponse writeScopedRevocation writeSLHSignResponseWithReference")
-	r.add(t, "certificates/authority/admin/api", fullAccess, "issuer administration endpoints use the matching AdminClient and ca admin operations",
-		"issuerCurrent issuerChange declareSubject keyImpact issuanceStatus")
 	r.add(t, "certificates/authority/admin/api", internalOnly, "shared authorized handler dispatch and bounded failure encoding",
 		"issuerHandler issuerFailure")
-	r.add(t, "cli/command/ca", localOnly, "registered ca inventory, issuer and keys commands own protected files and local store access",
-		`
-		inventoryAction issuerImportAction issuerInitialCSRAction issuerTrustAction issuerBootstrapAction
-		issuerScopeAction issuerCSRAction issuerEnrollAction issuerInitAction issuerParentAction`)
-	r.add(t, "cli/command/ca/admin", fullAccess, "registered ca admin issuer/keys/issuance commands call the authenticated SDK", "issuerAction")
 }
 
 func TestIssuerInventoryRejectsUnreviewedOperation(t *testing.T) {

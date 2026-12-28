@@ -63,6 +63,62 @@ func wireImport(file *ast.File, e ast.Expr) string {
 const serverModule = "github.com/BorealCryptosystems/bigfoot-ca/certificates"
 const chiModule = "github.com/go-chi/chi/v5"
 
+// Retain literal factory arguments: issuerChange(false) validates whereas
+// issuerChange(true) activates. Middleware wrappers are not the operation.
+func operationHandler(route string) string {
+	parts := strings.SplitN(route, " ", 3)
+	if len(parts) != 3 {
+		return ""
+	}
+	expr, err := parser.ParseExpr(parts[2])
+	if err != nil {
+		return ""
+	}
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return ""
+	}
+	expr = call.Args[len(call.Args)-1]
+	for {
+		switch node := expr.(type) {
+		case *ast.Ident:
+			return node.Name
+		case *ast.SelectorExpr:
+			return node.Sel.Name
+		case *ast.CallExpr:
+			if len(node.Args) != 1 {
+				return wireText(token.NewFileSet(), node)
+			}
+			if arg, ok := node.Args[0].(*ast.Ident); ok && (arg.Name == "true" || arg.Name == "false") {
+				return wireText(token.NewFileSet(), node)
+			}
+			expr = node.Args[0]
+		default:
+			return ""
+		}
+	}
+}
+
+func TestOperationHandlerKeepsFactoryArgument(t *testing.T) {
+	for suffix, want := range map[string]string{
+		`authnz(issuerHandler(issuerCurrent))`:       "issuerCurrent",
+		`authnz(issuerHandler(issuerChange(false)))`: "issuerChange(false)",
+		`authnz(issuerHandler(issuerChange(true)))`:  "issuerChange(true)",
+		`other(unknownFactory(true))`:                "unknownFactory(true)",
+		`api.ScopedCRL`:                              "ScopedCRL",
+	} {
+		line := `source.go Route r.MethodFunc("POST", "/resource", ` + suffix + `)`
+		if got := operationHandler(line); got != want {
+			t.Errorf("%s: got %q, want %q", suffix, got, want)
+		}
+	}
+	for _, invalid := range []string{"", "file function", "file function broken(", "file function r.Get()"} {
+		if got := operationHandler(invalid); got != "" {
+			t.Errorf("invalid mount %q produced %q", invalid, got)
+		}
+	}
+}
+
 // Follow the concrete router parameter or local constructor, including import
 // aliases. A type conversion, filesystem handle or map method is not a mount.
 func routerExpr(file *ast.File, expr ast.Expr) bool {
