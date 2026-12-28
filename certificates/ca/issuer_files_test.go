@@ -44,7 +44,7 @@ func issuerFileSetup(t *testing.T, software bool) issuerFileFixture {
 	return issuerFileSetupMode(t, mode)
 }
 
-func issuerFileSetupMode(t *testing.T, mode string) issuerFileFixture {
+func issuerFileSetupMode(t *testing.T, mode string, administration ...bool) issuerFileFixture {
 	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	native, public := budgetListener(t), budgetListener(t)
@@ -53,6 +53,10 @@ func issuerFileSetupMode(t *testing.T, mode string) issuerFileFixture {
 	prov := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.JWK)
 	prov.ID = ""
 	f := activateIssuerListenerProvider(t, cfg, "", "ECDSA", mode)
+	var grants []authority.IssuerAdminGrant
+	if len(administration) == 1 && administration[0] {
+		prov, grants = initializeIssuerFileAdministration(t, cfg, f.store)
+	}
 	proposal, err := f.store.LoadProposal(f.assignment.Revision.Candidate)
 	require.NoError(t, err)
 	spec := proposal.Spec
@@ -84,6 +88,7 @@ func issuerFileSetupMode(t *testing.T, mode string) issuerFileFixture {
 	doc := IssuerServiceFile{
 		RegistryDirectory: f.home, RegistryConfiguration: f.config, Revision: head,
 		AdmissionWaitSeconds: 300, AdmissionCapacity: 32, Sources: []IssuerSourceFile{entry}, OtherRoles: [][]byte{},
+		Administration: grants,
 	}
 	if f.tokenManager != nil {
 		doc.TokenManagers = []IssuerTokenManager{*f.tokenManager}

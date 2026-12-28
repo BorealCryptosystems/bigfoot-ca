@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -30,14 +31,15 @@ import (
 // OtherRoles contains the complete DER SPKI inventory for other service roles;
 // an explicitly empty list is different from an omitted inventory.
 type IssuerServiceFile struct {
-	RegistryDirectory     string               `json:"registryDirectory"`
-	RegistryConfiguration registry.Config      `json:"registryConfiguration"`
-	Revision              registry.Revision    `json:"revision"`
-	AdmissionWaitSeconds  uint32               `json:"admissionWaitSeconds"`
-	AdmissionCapacity     uint32               `json:"admissionCapacity"`
-	Sources               []IssuerSourceFile   `json:"sources"`
-	TokenManagers         []IssuerTokenManager `json:"tokenManagers,omitempty"`
-	OtherRoles            [][]byte             `json:"otherRoles"`
+	RegistryDirectory     string                       `json:"registryDirectory"`
+	RegistryConfiguration registry.Config              `json:"registryConfiguration"`
+	Revision              registry.Revision            `json:"revision"`
+	AdmissionWaitSeconds  uint32                       `json:"admissionWaitSeconds"`
+	AdmissionCapacity     uint32                       `json:"admissionCapacity"`
+	Sources               []IssuerSourceFile           `json:"sources"`
+	TokenManagers         []IssuerTokenManager         `json:"tokenManagers,omitempty"`
+	OtherRoles            [][]byte                     `json:"otherRoles"`
+	Administration        []authority.IssuerAdminGrant `json:"administration,omitempty"`
 }
 
 // LocalIssuerService owns the catalog, registry and provider managers opened
@@ -113,6 +115,7 @@ func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string)
 		doc.Revision.Candidate == (registry.Digest{}) || doc.AdmissionWaitSeconds == 0 ||
 		doc.AdmissionCapacity == 0 || doc.AdmissionCapacity > registry.MaxPlanBindings ||
 		len(doc.Sources) > registry.MaxPlanIssuers || len(doc.TokenManagers) > registry.MaxPlanIssuers ||
+		len(doc.Administration) > registry.MaxPlanBindings || len(doc.Administration) > 0 && !cfg.AuthorityConfig.EnableAdmin ||
 		doc.OtherRoles == nil || len(doc.OtherRoles) > registry.MaxPlanBindings {
 		return nil, ErrIssuerServiceFile
 	}
@@ -155,6 +158,11 @@ func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string)
 			return nil, err
 		}
 		return fail(err)
+	}
+	if len(doc.Administration) > 0 {
+		if _, err := owned.service.Runtime().EnableAdministration(doc.Administration); err != nil {
+			return fail(err)
+		}
 	}
 	return owned, nil
 }

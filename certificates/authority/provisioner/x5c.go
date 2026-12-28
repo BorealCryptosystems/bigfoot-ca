@@ -35,7 +35,7 @@ type X5C struct {
 	SignaturePolicy *SignaturePolicy `json:"signaturePolicy,omitempty"`
 	PolicyRevision  string           `json:"policyRevision,omitempty"`
 	*base
-	ID            string   `json:"-"`
+	ID            string   `json:"id,omitempty"`
 	Type          string   `json:"type"`
 	Name          string   `json:"name"`
 	Roots         []byte   `json:"roots"`

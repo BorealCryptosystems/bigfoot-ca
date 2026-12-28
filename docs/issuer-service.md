@@ -46,6 +46,7 @@ approved revision independently of the registry. It can encode
 | `admissionCapacity` | Bound on admitted and queued operations together, from 1 through `registry.MaxPlanBindings`. There is no implicit default. |
 | `sources` | One source for each distinct key reference needed by the non-retired issuers. |
 | `tokenManagers` | Named PKCS#11 manager configurations, when used. Unused or duplicate managers are refused. |
+| `administration` | Optional local grants for existing authenticated administrators. Omitted or empty grants enable no issuer administration rights. |
 | `otherRoles` | Complete inventory of DER SPKIs for other service roles, represented as JSON base64 strings. Use `[]` only for an explicitly empty inventory. |
 
 Choose admission bounds for the deployment. They are resource controls, not
@@ -89,6 +90,60 @@ public URI when constructing the token source. Changing that URI changes its
 reference and requires an approved change, not an automatic remapping.
 Software availability of an algorithm does not imply that a PKCS#11 provider
 supports it.
+
+## Local administration rights
+
+Set `authority.enableAdmin` in `ca.json` and initialize the authority's
+administrative database before enabling local `administration` grants. This
+list does not create administrators or credentials. It assigns issuer-service
+permissions to existing administrative identities and is loaded once at
+startup. Stop the service before replacing the local policy.
+
+Each grant contains the following identity fields, copied from the approved
+registry and the existing administrative records, not inferred from names:
+
+| Field | Binding |
+| --- | --- |
+| `authority` | Canonical UUID of this issuer registry. |
+| `adminAuthority` | Authority identifier in the administrative record; its namespace is checked separately from the registry UUID. |
+| `adminId` | Exact administrator record ID. One grant per administrator. |
+| `loginProvisioner` | Stored ID of the administrator's authentication provisioner. |
+| `targetProvisioner` | Exact provisioner ID required for key, impact, issuance-status, JWK-rotation and ACME-replacement permissions. |
+
+Permission flags default to false. `read`, `validate` and `activate` control
+revision operations. `restrict`, `retire` and `allowException` require
+`activate` as well. `declareSubject`, `readImpact` and `readStatus` govern
+subject-key compromise, its impact inventory and issuance status.
+`rotateJWK` and `updateACMEReplacement` govern their respective provisioner
+operations. These flags do not bypass the server's administrator role checks;
+global operations still require a super administrator. A grant does not load
+or approve a candidate revision.
+
+The list is bounded by `registry.MaxPlanBindings`. A disabled administrative
+service with nonempty grants, foreign registry, duplicate administrator,
+missing identity, missing required target or inconsistent activation flags
+refuses startup. Credentials for an administrator absent from this list acquire
+no issuer-service permission. Protect this file and its parent directories
+against unauthorized modification; it is a local access policy, not a remote
+API request.
+
+### Persisted provisioner identities
+
+Every provisioner declaration accepts an optional `id`. An explicit ID is a
+public, opaque storage identity, not an authentication credential. It must be
+nonempty, at most 256 UTF-8 bytes, have no leading or trailing whitespace or
+control characters, and use the exact lowercase field name without duplicates.
+An omitted ID keeps the adapter's derived identity. Saved declarations retain
+an explicit ID so issuer bindings and administrative grants survive a
+save/load cycle. The identity used to find and verify an incoming token is
+unchanged.
+
+When administration manages provisioners in the authority database, use their
+stored IDs in the public declarations needed by the issuer plan, its bindings
+and the local grants. Runtime authentication still uses the administrative
+database. Editing a declaration does not create an administrative record or
+grant a role. Duplicate storage identities, provisioner names and token lookup
+identities are rejected in their respective namespaces.
 
 ## Initialize a registry with an existing key
 
