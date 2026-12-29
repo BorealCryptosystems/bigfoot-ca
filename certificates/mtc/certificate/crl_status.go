@@ -39,7 +39,7 @@ func InspectCurrentCRL(trust Trust) (CRLStatus, error) {
 	if len(trust.CACertificateDER) != 0 {
 		ca, err := ValidateRevocationIssuer(trust.CACertificateDER, trust.CAID, trust.CAPublic)
 		if err != nil || trust.Now.Before(ca.NotBefore) || !trust.Now.Before(ca.NotAfter) ||
-			!bytes.Equal(list.RawIssuer, ca.RawSubject) ||
+			!bytes.Equal(list.RawIssuer, ca.RawSubject) || len(list.AuthorityKeyId) == 0 ||
 			!bytes.Equal(list.AuthorityKeyId, ca.SubjectKeyId) || list.NextUpdate.After(ca.NotAfter) {
 			return CRLStatus{}, ErrCertificate
 		}

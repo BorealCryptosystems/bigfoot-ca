@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"math/big"
 	"testing"
 	"time"
@@ -135,6 +136,16 @@ func TestGenerationCRLConfiguredIssuer(t *testing.T) {
 	trust.CRLDER = makeCRL(trust.Now.Add(3*time.Hour), issuer)
 	if _, err := InspectCurrentCRL(trust); err == nil {
 		t.Fatal("CRL outlived issuing CA")
+	}
+	trust.CRLDER, err = x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number: big.NewInt(2), ThisUpdate: trust.Now.Add(-time.Minute), NextUpdate: trust.Now.Add(time.Hour),
+		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 35}, Value: []byte{0x30, 0x00}}},
+	}, issuer, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectCurrentCRL(trust); err == nil {
+		t.Fatal("CRL without authority key identifier accepted")
 	}
 	wrong := *issuer
 	wrong.SubjectKeyId = []byte{4, 5, 6}

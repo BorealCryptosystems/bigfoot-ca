@@ -655,6 +655,11 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := pkixSubtree.Verify(secondDER); err != nil {
 		t.Fatalf("valid PKIX-distributed certificate: %v", err)
 	}
+	checkGenerationPublicDistribution(t, PrivateDistribution{
+		Journal: journal, View: view, Mirror: mirrorClient, CAID: caID, MirrorID: trust.MirrorID,
+		LogNumber: 1, CAPublic: caSigner.Public(), MirrorPublic: mirrorSigner.Public(),
+		Limits: DistributionLimits{MaxResponseBytes: 1 << 20, MaxConcurrent: 2, MaxActiveLandmarks: 8},
+	}, replica, caKey, secondDER)
 	wrongRootDER, wrongRoot, _ := PKIXRootFixture(t, now)
 	wrongRootPolicy := pkixPolicy
 	wrongRootPolicy.Roots = x509.NewCertPool()
