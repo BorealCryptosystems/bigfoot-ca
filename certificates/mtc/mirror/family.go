@@ -43,6 +43,10 @@ type Family struct {
 	activeLog   uint16
 }
 
+// Version two binds each initialized origin to its public address index.
+// Earlier development layouts are refused rather than modified on open.
+const mirrorFamilyFormat = 2
+
 // OpenFamily opens a local mirror family starting at log one. Existing
 // single-log files are refused, including empty files with a legacy schema.
 // Changing the configured mirror key is not an implicit key rotation.
@@ -70,11 +74,18 @@ func OpenFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.
 		maxBatch:    maxBatch,
 	}
 	encoded, err := json.Marshal(struct {
+		Format uint8
 		Origin string
 		CA     string
 		Public []byte
 		Batch  int
-	}{firstOrigin, caName, caPublic.Bytes(), maxBatch})
+	}{
+		Format: mirrorFamilyFormat,
+		Origin: firstOrigin,
+		CA:     caName,
+		Public: caPublic.Bytes(),
+		Batch:  maxBatch,
+	})
 	if err != nil {
 		return nil, err
 	}

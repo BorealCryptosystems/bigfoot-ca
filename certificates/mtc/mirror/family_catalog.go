@@ -6,6 +6,7 @@ package mirror
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -159,6 +160,11 @@ func (f *Family) current() (uint16, error) {
 		if number < f.layout.First || number > f.layout.Last {
 			return ErrReplica
 		}
+		hash := sha256.Sum256([]byte(f.origin(number)))
+		indexed, err := tx.Get(mirrorFamilyTable, hash[:])
+		if err != nil || !bytes.Equal(indexed, current) {
+			return errors.Join(ErrReplica, err)
+		}
 		return nil
 	})
 	return number, err
@@ -201,6 +207,13 @@ func (f *Family) initializeState(tx database.WriteTransaction, number uint16) er
 	}
 	var current [2]byte
 	binary.BigEndian.PutUint16(current[:], number)
+	hash := sha256.Sum256([]byte(f.origin(number)))
+	if _, err := tx.Get(mirrorFamilyTable, hash[:]); !database.IsErrNotFound(err) {
+		return errors.Join(ErrReplica, err)
+	}
+	if err := tx.Set(mirrorFamilyTable, hash[:], current[:]); err != nil {
+		return err
+	}
 	return tx.Set(mirrorFamilyTable, familyCurrentKey, current[:])
 }
 
