@@ -62,6 +62,7 @@ func (o *Order) mtcBindingForHash(origin string, csrHash [32]byte) (MTCOrderBind
 		return MTCOrderBinding{}, err
 	}
 	return MTCOrderBinding{
+		Origin:    origin,
 		RequestID: sha256.Sum256(encoded),
 		CSRHash:   csrHash,
 	}, nil

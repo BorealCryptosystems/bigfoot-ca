@@ -75,7 +75,7 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 		NotAfter:      time.Unix(5000, 0),
 	}
 	first, err := order.mtcBinding("origin", []byte("CSR"))
-	if err != nil || !first.Valid() {
+	if err != nil || !first.Valid() || first.Origin != "origin" {
 		t.Fatalf("valid binding rejected: %v", err)
 	}
 	retry, err := order.mtcBinding("origin", []byte("CSR"))
@@ -117,6 +117,7 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 		"issued interval": func(o *Order) { o.NotAfter = o.NotAfter.Add(time.Second) },
 		"CSR":             func(o *Order) { o.MTC.CSRHash[0] ^= 1 },
 		"request":         func(o *Order) { o.MTC.RequestID[0] ^= 1 },
+		"origin":          func(o *Order) { o.MTC.Origin = "another origin" },
 	} {
 		modified := *order
 		binding := first

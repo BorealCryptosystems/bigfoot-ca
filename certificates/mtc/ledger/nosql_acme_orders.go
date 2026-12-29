@@ -72,7 +72,8 @@ func (j *NoSQLJournal) acmeCount() (uint64, []byte, error) {
 func (j *NoSQLJournal) BindACMEOrder(ref ACMEOrderRef,
 	maxOutstanding int,
 ) error {
-	if j == nil || j.db == nil || maxOutstanding <= 0 {
+	if j == nil || j.db == nil || maxOutstanding <= 0 ||
+		ref.Origin != "" && ref.Origin != j.origin || j.family != nil && ref.Origin == "" {
 		return ErrCorrupt
 	}
 	wire, err := encodeNoSQLACMERef(ref)
@@ -149,6 +150,9 @@ func (j *NoSQLJournal) ACMEOrderByRequestID(requestID [32]byte) (
 		return ACMEOrderRef{}, false, err
 	}
 	ref, err := decodeNoSQLACMERef(requestID, wire)
+	if err == nil && (ref.Origin != "" && ref.Origin != j.origin || j.family != nil && ref.Origin == "") {
+		return ACMEOrderRef{}, false, ErrCorrupt
+	}
 	return ref, err == nil, err
 }
 
@@ -189,6 +193,9 @@ func (j *NoSQLJournal) ACMEOrdersAfter(after [32]byte,
 		ref, err := decodeNoSQLACMERef(requestID, row.Value)
 		if err != nil {
 			return nil, err
+		}
+		if ref.Origin != "" && ref.Origin != j.origin || j.family != nil && ref.Origin == "" {
+			return nil, ErrCorrupt
 		}
 		refs = append(refs, ref)
 	}

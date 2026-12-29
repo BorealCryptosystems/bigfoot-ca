@@ -17,6 +17,8 @@ const maxACMEOrderRefBytes = 4096
 // no authorization credential. The ACME database remains the source of truth
 // for account ownership, order status and certificate delivery.
 type ACMEOrderRef struct {
+	// Origin fixes routing; it is required for a family journal.
+	Origin        string   `json:"origin,omitempty"`
 	RequestID     [32]byte `json:"requestID"`
 	CSRHash       [32]byte `json:"csrHash"`
 	OrderID       string   `json:"orderID"`
@@ -34,7 +36,8 @@ func (ref ACMEOrderRef) valid() bool {
 // the supervised completion loop can find it without client polling.
 // maxOutstanding is a configured cap, not a preallocation.
 func (j *Journal) BindACMEOrder(ref ACMEOrderRef, maxOutstanding int) error {
-	if j == nil || j.db == nil || !ref.valid() || maxOutstanding <= 0 {
+	if j == nil || j.db == nil || !ref.valid() || maxOutstanding <= 0 ||
+		ref.Origin != "" && ref.Origin != j.origin {
 		return ErrCorrupt
 	}
 	encoded, err := json.Marshal(ref)

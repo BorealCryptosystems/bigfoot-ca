@@ -108,6 +108,8 @@ func ValidOrderProfile(profile string) bool {
 // MTCOrderBinding identifies one authorized, deferred issuance. Neither value
 // is an authorization credential; the account and provisioner still own the order.
 type MTCOrderBinding struct {
+	// Origin is immutable. Empty is supported only by a single-log store.
+	Origin    string   `json:"origin,omitempty"`
 	RequestID [32]byte `json:"requestID"`
 	CSRHash   [32]byte `json:"csrHash"`
 }
@@ -404,6 +406,9 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	mtcIssuer MTCOrderIssuer, lifecycle *mtcLifecycleIntent,
 	request casapi.X509Request, p Provisioner,
 ) error {
+	if mtcIssuer != nil && o.MTC != nil && o.MTC.Origin != "" && o.MTC.Origin != mtcIssuer.Origin() {
+		return NewError(ErrorOrderNotReadyType, "MTC order belongs to another journal")
+	}
 	if err := o.checkFinalizationAuthority(auth); err != nil {
 		return err
 	}

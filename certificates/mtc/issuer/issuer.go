@@ -103,7 +103,7 @@ func (issuer *Issuer) LogNumber() uint16 {
 // BindACMEOrder makes an authorized ACME reservation discoverable by the
 // supervised completion loop before its entry is appended to the journal.
 func (issuer *Issuer) BindACMEOrder(ref ledger.ACMEOrderRef, maxOutstanding int) error {
-	if issuer == nil {
+	if issuer == nil || ref.Origin != "" && ref.Origin != issuer.Origin() {
 		return ErrInvalid
 	}
 	return issuer.journal.BindACMEOrder(ref, maxOutstanding)

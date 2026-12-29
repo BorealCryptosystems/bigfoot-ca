@@ -79,6 +79,7 @@ func (db *DB) MarkMTCOrderReconciled(ctx context.Context,
 	if order.AccountID != ref.AccountID ||
 		order.ProvisionerID != ref.ProvisionerID ||
 		order.MTC == nil || !order.MTC.Valid() ||
+		order.MTC.Origin != ref.Origin ||
 		order.MTC.RequestID != ref.RequestID ||
 		order.MTC.CSRHash != ref.CSRHash ||
 		len(order.coreRaw) == 0 || len(order.stateRaw) == 0 ||

@@ -16,6 +16,7 @@ import (
 
 func familyRequestRef() ledger.ACMEOrderRef {
 	return ledger.ACMEOrderRef{
+		Origin:        "oid/1.3.6.1.4.1.1.2.3.0.1",
 		RequestID:     [32]byte{11},
 		CSRHash:       [32]byte{12},
 		OrderID:       "order",
@@ -47,7 +48,9 @@ func TestNoSQLFamilyRequestOrigin(t *testing.T) {
 			require.Equal(t, uint16(1), number)
 			two, err := x.family.Journal(t.Context(), 2, 65535, 65535)
 			require.NoError(t, err)
-			require.ErrorIs(t, two.BindACMEOrder(ref, 1), ledger.ErrConflict)
+			moved := ref
+			moved.Origin = "oid/1.3.6.1.4.1.1.2.3.0.2"
+			require.ErrorIs(t, two.BindACMEOrder(moved, 1), ledger.ErrConflict)
 			_, found, err = two.ACMEOrderByRequestID(ref.RequestID)
 			require.NoError(t, err)
 			require.False(t, found)
@@ -55,6 +58,7 @@ func TestNoSQLFamilyRequestOrigin(t *testing.T) {
 			require.NoError(t, err)
 			ref.RequestID[0]++
 			require.ErrorIs(t, old.BindACMEOrder(ref, 1), ledger.ErrClosedJournal)
+			ref.Origin = "oid/1.3.6.1.4.1.1.2.3.0.2"
 			require.NoError(t, two.BindACMEOrder(ref, 1))
 			number, found, err = x.family.RequestLog(t.Context(), ref.RequestID)
 			require.NoError(t, err)
@@ -225,6 +229,7 @@ func TestNoSQLFamilyRequestSingleJournalContract(t *testing.T) {
 			j, err := ledger.OpenLocalNoSQLJournal(owner, "example.test", 16, 65535, 65535)
 			require.NoError(t, err)
 			ref := familyRequestRef()
+			ref.Origin = ""
 			require.NoError(t, j.BindACMEOrder(ref, 1))
 			require.NoError(t, j.BindACMEOrder(ref, 1))
 			other := ref
