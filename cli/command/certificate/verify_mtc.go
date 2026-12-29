@@ -28,14 +28,14 @@ func verifyMTCCommand() cli.Command {
 		Usage:     "verify a standalone or landmark-relative MTC locally, without network access",
 		UsageText: "bigfoot certificate verify-mtc <certificate-file> --trust-policy <file> [--representation standalone|landmark-relative] [--max-policy-bytes <bytes>] [--max-input-bytes <bytes>]",
 		Action:    verifyMTCAction,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			cli.StringFlag{Name: "representation", Value: "standalone", Usage: "standalone or landmark-relative; the latter requires local subtrees pinned with bootstrap-mtc-trust --local-landmarks"},
 			cli.StringFlag{Name: "trust-state-config", Usage: "Pinned local landmark policy state"},
 			cli.StringFlag{Name: "trust-state-anchor", Usage: "Independent local rollback-control state"},
 			cli.StringFlag{Name: "trust-policy", Usage: "Versioned MTC trust policy JSON, including CA and mirror identities, keys and revocation policy"},
 			cli.Int64Flag{Name: "max-policy-bytes", Value: mtcDefaultPolicyMaxBytes, Usage: "Maximum trust policy file size in bytes"},
 			cli.Int64Flag{Name: "max-input-bytes", Usage: "Maximum encoded certificate file size in bytes; zero derives a bound from the trust policy"},
-		},
+		}, mtcGenerationVerifyFlags()...),
 	}
 }
 
@@ -43,16 +43,27 @@ func verifyMTCAction(ctx *cli.Context) error {
 	if ctx.NArg() != 1 || ctx.String("trust-policy") == "" {
 		return errors.New("verify-mtc requires a certificate file and --trust-policy")
 	}
-	if err := validateMTCDistributionOptions(ctx); err != nil {
-		return err
+	if !ctx.Bool("generation") {
+		if err := rejectMTCGenerationOptions(ctx); err != nil {
+			return err
+		}
+		if err := validateMTCDistributionOptions(ctx); err != nil {
+			return err
+		}
 	}
 	policyLimit := ctx.Int64("max-policy-bytes")
 	if policyLimit <= 0 || policyLimit >= math.MaxInt {
 		return errors.New("invalid MTC trust policy limit")
 	}
+	if ctx.Bool("generation") && !validMTCGenerationLimit(policyLimit) {
+		return errors.New("generation policy exceeds the supported storage bound")
+	}
 	policyBytes, err := readBoundedMTCFile(ctx.String("trust-policy"), policyLimit)
 	if err != nil {
 		return fmt.Errorf("read MTC trust policy: %w", err)
+	}
+	if ctx.Bool("generation") {
+		return verifyMTCGeneration(ctx, policyBytes, int(policyLimit))
 	}
 	if ctx.String("representation") == "landmark-relative" {
 		return verifyOfflineRelativeMTC(ctx, policyBytes, int(policyLimit))

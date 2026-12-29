@@ -27,6 +27,7 @@ const (
 	generationInspect generationAccess = iota + 1
 	generationUse
 	generationAdmin
+	generationInspectHeads
 )
 
 // OpenGenerationForInspection validates an existing coherent pair without any

@@ -77,6 +77,13 @@ func TestGenerationFilesInspectionAndExplicitCompletion(t *testing.T) {
 	if _, err := OpenGenerationFilesForInspection(t.Context(), configPath, anchorPath, document.Instance, 1<<20, time.Second); !errors.Is(err, ErrGenerationIncomplete) {
 		t.Fatal("inspection completed interrupted generation", err)
 	}
+	heads, err := ReadGenerationFileHeads(t.Context(), configPath, anchorPath, document.Instance, 1<<20, time.Second)
+	if err != nil || heads.PolicyVersion != document.PolicyVersion || heads.Digest != approval.Digest {
+		t.Fatal("dominant interrupted heads not exported", heads, err)
+	}
+	if _, err := OpenGenerationFilesForUse(t.Context(), configPath, anchorPath, document.Instance, 1<<20, time.Second); !errors.Is(err, ErrGenerationIncomplete) {
+		t.Fatal("ordinary file use repaired incomplete metadata", err)
+	}
 	if generationFileHash(t, configPath) != beforeConfig || generationFileHash(t, anchorPath) != beforeAnchor {
 		t.Fatal("interrupted inspection changed bytes")
 	}
@@ -120,6 +127,20 @@ func TestGenerationFilesInspectionAndExplicitCompletion(t *testing.T) {
 	if generationFileHash(t, configPath) != beforeConfig || generationFileHash(t, anchorPath) != beforeAnchor {
 		t.Fatal("read-only handle changed files")
 	}
+	user, err := OpenGenerationFilesForUse(t.Context(), configPath, anchorPath, document.Instance, 1<<20, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.PrepareLocalGeneration(t.Context(), payload, approval, nil, now); err == nil {
+		t.Fatal("ordinary file user obtained administrative permission")
+	}
+	if _, err := user.ReadGeneration(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := user.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 func TestGenerationFilesRefuseMissingHistoricalAndAliases(t *testing.T) {
@@ -127,7 +148,7 @@ func TestGenerationFilesRefuseMissingHistoricalAndAliases(t *testing.T) {
 	configPath, anchorPath := generationEmptyFiles(t)
 	missing := filepath.Join(t.TempDir(), "absent.db")
 	for _, open := range []func(context.Context, string, string, TrustInstancePin, int, time.Duration) (*GenerationFiles, error){
-		OpenGenerationFilesForInspection, OpenGenerationFilesForUpdate,
+		OpenGenerationFilesForInspection, OpenGenerationFilesForUse, OpenGenerationFilesForUpdate,
 	} {
 		if _, err := open(t.Context(), missing, anchorPath, document.Instance, 1<<20, time.Second); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("missing file created", err)

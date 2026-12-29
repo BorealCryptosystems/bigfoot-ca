@@ -62,7 +62,30 @@ func (files *GenerationFiles) Close() error {
 func OpenGenerationFilesForInspection(ctx context.Context, configurationPath, anchorPath string,
 	pin TrustInstancePin, maxPolicyBytes int, lockTimeout time.Duration,
 ) (*GenerationFiles, error) {
-	return openGenerationFiles(ctx, configurationPath, anchorPath, pin, maxPolicyBytes, lockTimeout, true)
+	return openGenerationFiles(ctx, configurationPath, anchorPath, pin, maxPolicyBytes, lockTimeout, generationInspect)
+}
+
+// OpenGenerationFilesForUse opens a coherent existing pair for explicitly
+// requested acquisition. It permits verified head/CRL advances but cannot
+// prepare or install a policy, create a file, or repair an interrupted pair.
+func OpenGenerationFilesForUse(ctx context.Context, configurationPath, anchorPath string,
+	pin TrustInstancePin, maxPolicyBytes int, lockTimeout time.Duration,
+) (*GenerationFiles, error) {
+	return openGenerationFiles(ctx, configurationPath, anchorPath, pin, maxPolicyBytes, lockTimeout, generationUse)
+}
+
+// ReadGenerationFileHeads exports the dominant durable heads from existing
+// files without writing or granting trust. An interrupted installation remains
+// interrupted. The operator must use the exact anchored document to complete it.
+func ReadGenerationFileHeads(ctx context.Context, configurationPath, anchorPath string,
+	pin TrustInstancePin, maxPolicyBytes int, lockTimeout time.Duration,
+) (heads GenerationHeadsV1, resultErr error) {
+	files, err := openGenerationFiles(ctx, configurationPath, anchorPath, pin, maxPolicyBytes, lockTimeout, generationInspectHeads)
+	if err != nil {
+		return heads, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, files.Close()) }()
+	return files.ExportGenerationHeads(ctx)
 }
 
 // OpenGenerationFilesForUpdate opens existing files for an explicit operator
@@ -72,7 +95,7 @@ func OpenGenerationFilesForInspection(ctx context.Context, configurationPath, an
 func OpenGenerationFilesForUpdate(ctx context.Context, configurationPath, anchorPath string,
 	pin TrustInstancePin, maxPolicyBytes int, lockTimeout time.Duration,
 ) (*GenerationFiles, error) {
-	return openGenerationFiles(ctx, configurationPath, anchorPath, pin, maxPolicyBytes, lockTimeout, false)
+	return openGenerationFiles(ctx, configurationPath, anchorPath, pin, maxPolicyBytes, lockTimeout, generationAdmin)
 }
 
 type generationFileIdentity struct {
@@ -122,7 +145,7 @@ func (identity generationFileIdentity) open(readOnly bool, lockTimeout time.Dura
 }
 
 func openGenerationFiles(ctx context.Context, configurationPath, anchorPath string, pin TrustInstancePin,
-	maxPolicyBytes int, lockTimeout time.Duration, readOnly bool,
+	maxPolicyBytes int, lockTimeout time.Duration, access generationAccess,
 ) (*GenerationFiles, error) {
 	if ctx == nil || lockTimeout <= 0 || maxPolicyBytes <= 0 || maxPolicyBytes > database.MaxBoundedGetValueBytes-40 {
 		return nil, ErrState
@@ -133,6 +156,10 @@ func openGenerationFiles(ctx context.Context, configurationPath, anchorPath stri
 	if _, err := pin.Identity(); err != nil {
 		return nil, err
 	}
+	if access != generationInspect && access != generationUse && access != generationAdmin && access != generationInspectHeads {
+		return nil, ErrState
+	}
+	readOnly := access == generationInspect || access == generationInspectHeads
 	configuration, err := inspectGenerationFile(configurationPath)
 	if err != nil {
 		return nil, err
@@ -153,10 +180,16 @@ func openGenerationFiles(ctx context.Context, configurationPath, anchorPath stri
 		return nil, errors.Join(err, configDB.Close())
 	}
 	files := &GenerationFiles{configuration: configDB, anchor: anchorDB}
-	if readOnly {
+	switch access {
+	case generationInspect:
 		files.GenerationStore, err = OpenGenerationForInspection(ctx, configDB, anchorDB, pin, maxPolicyBytes)
-	} else {
+	case generationUse:
+		files.GenerationStore, err = OpenGenerationForUse(ctx, configDB, anchorDB, pin, maxPolicyBytes)
+	case generationAdmin, generationInspectHeads:
 		files.GenerationStore, err = OpenGenerationForUpdate(ctx, configDB, anchorDB, pin, maxPolicyBytes)
+		if err == nil {
+			files.GenerationStore.access = access
+		}
 	}
 	if err != nil {
 		return nil, errors.Join(err, files.Close())

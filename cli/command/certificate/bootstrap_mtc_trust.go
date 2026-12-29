@@ -26,15 +26,17 @@ func bootstrapMTCTrustCommand() cli.Command {
 		UsageText: "bigfoot certificate bootstrap-mtc-trust <policy-file> <config-state-file> <anchor-state-file> --policy-version <number> --policy-sha256 <digest>",
 		Description: `Use a policy version and SHA-256 digest obtained from an independent
 trusted source. The two state files must be kept in separate restoration
-domains. This command cannot replace or reinitialize existing trust state.`,
+domains. Historical modes cannot replace existing state. With --generation,
+only new-format instances are supported: a separately approved replacement or
+completion of already anchored metadata is explicit. No migration occurs.`,
 		Action: bootstrapMTCTrustAction,
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			cli.BoolFlag{Name: "local-landmarks", Usage: "Pin an independently authenticated generic v1 policy containing trusted landmark subtrees for offline verification"},
 			cli.BoolFlag{Name: "public", Usage: "Bootstrap a version-2 public MTC trust policy without an embedded CRL"},
 			cli.StringFlag{Name: "policy-version", Usage: "Positive version from the trust authority"},
 			cli.StringFlag{Name: "policy-sha256", Usage: "Hex SHA-256 of the exact policy file from an independent trusted source"},
 			cli.Int64Flag{Name: "max-policy-bytes", Value: mtcDefaultPolicyMaxBytes, Usage: "Maximum policy file size in bytes"},
-		},
+		}, mtcGenerationBootstrapFlags()...),
 	}
 }
 
@@ -46,9 +48,17 @@ func bootstrapMTCTrustAction(ctx *cli.Context) (result error) {
 	if ctx.Bool("local-landmarks") && ctx.Bool("public") {
 		return errors.New("a local landmark policy cannot be a public distribution policy")
 	}
+	if !ctx.Bool("generation") {
+		if err := rejectMTCGenerationOptions(ctx); err != nil {
+			return err
+		}
+	}
 	limit := ctx.Int64("max-policy-bytes")
 	if limit <= 0 || limit >= math.MaxInt {
 		return errors.New("invalid MTC trust policy limit")
+	}
+	if ctx.Bool("generation") && !validMTCGenerationLimit(limit) {
+		return errors.New("generation policy exceeds the supported storage bound")
 	}
 	version, err := strconv.ParseUint(ctx.String("policy-version"), 10, 64)
 	if err != nil || version == 0 {
@@ -66,6 +76,9 @@ func bootstrapMTCTrustAction(ctx *cli.Context) (result error) {
 	}
 	if sha256.Sum256(policy) != expected {
 		return errors.New("MTC trust policy digest does not match the independent value")
+	}
+	if ctx.Bool("generation") {
+		return bootstrapMTCGeneration(ctx, policy, version, expected, int(limit))
 	}
 	if ctx.Bool("local-landmarks") {
 		document, trust, err := transport.DecodeGenericTrustPolicyV1(policy, time.Now().UTC(), int(limit))

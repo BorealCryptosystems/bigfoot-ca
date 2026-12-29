@@ -31,6 +31,14 @@ type Client struct {
 	public  bool
 }
 
+// CloseIdleConnections releases idle TLS connections owned by this client.
+// It does not interrupt active requests; callers cancel their contexts first.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
+
 // NewClient pins one HTTPS destination and never follows redirects or uses a
 // proxy. The configured TLS identity and trust roots are supplied by the CA.
 func NewClient(baseURL string, tlsConfig *tls.Config, options ClientOptions) (*Client, error) {
