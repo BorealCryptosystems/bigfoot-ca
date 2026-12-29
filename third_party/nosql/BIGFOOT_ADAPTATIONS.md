@@ -4,8 +4,8 @@
 
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 [`PROVENANCE.tsv`](PROVENANCE.tsv) records upstream revision
-`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 207 Go files.
-8 files match the published module, 8 are adapted and 191 are local additions.
+`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 208 Go files.
+8 files match the published module, 8 are adapted and 192 are local additions.
 Added files have no upstream hash. The global Apache-2.0 licence matches the
 published module; local files retain their own notices where present.
 The automated manifest check verifies local integrity, not SQL semantics.
@@ -69,3 +69,5 @@ permission to repeat a signing operation. Other storage failures remain unchange
 Locked comparison reads for both MTC trust formats enforce fixed field bounds before allocating the returned SQL value. Unknown trust keys are errors, never unbounded reads. Absent-row reservations and compare-and-swap inserts enforce the same key and value bounds. These are storage-format bounds; the application also validates its policy-specific limits.
 
 MySQL transport capacity includes two copies of a value and 4096 bytes of bounded key, identifier, statement and protocol framing. Runtime and offline initialization check the same bound against client, current-session and global packet ceilings. ACME callers of the existing capacity interface inherit this requirement.
+
+PostgreSQL value-capacity validation never creates a table when `migrate=false`, including on an administrative handle. Only explicit preparation may execute DDL; validation-only handles refuse migration.

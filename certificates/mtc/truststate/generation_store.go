@@ -58,10 +58,31 @@ func OpenGenerationForUse(ctx context.Context, configuration, anchor database.DB
 		return nil, err
 	}
 	store.access = generationUse
-	if _, err := store.ReadGeneration(ctx, time.Now().UTC()); err != nil {
+	if err := store.checkCurrentCapacity(ctx, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 	return store, nil
+}
+
+// Admit the configured policy's budget on both existing domains before a
+// service can advance heads or CRLs. This checks schema and transport through
+// nosql; it never widens a column or initializes a table. Historical heads
+// outside the active log range remain part of the security-record budget.
+func (store *GenerationStore) checkCurrentCapacity(ctx context.Context, now time.Time) error {
+	before, current, document, err := store.currentDocument(ctx, now)
+	if err != nil {
+		return err
+	}
+	prepared := PreparedGeneration{
+		pair: store.pair, before: before, security: current.security,
+	}
+	if err := prepared.configureLimits(document); err != nil {
+		return err
+	}
+	if err := prepared.checkCapacity(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // OpenGenerationForUpdate inspects domains for explicit administrative use.

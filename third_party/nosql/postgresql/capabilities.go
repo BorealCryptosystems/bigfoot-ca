@@ -7,6 +7,7 @@ package postgresql
 
 import (
 	"errors"
+
 	"github.com/smallstep/nosql/database"
 )
 
@@ -20,14 +21,22 @@ func (db *DB) TransactionScope() database.TransactionScope {
 
 var _ database.DurableStore = (*DB)(nil)
 
-// EnsureValueCapacity validates BYTEA tables using the configured schema mode.
+// EnsureValueCapacity validates BYTEA tables without DDL when migrate is false.
 // PostgreSQL's admitted BYTEA representation supports these bounded records.
 func (db *DB) EnsureValueCapacity(bucket []byte, requiredBytes int, migrate bool) error {
 	if db == nil || db.db == nil || requiredBytes <= 0 || requiredBytes > database.MaxBoundedGetValueBytes ||
 		migrate && db.schemaValidationOnly {
 		return errors.New("invalid value capacity request")
 	}
-	return db.CreateTable(bucket)
+	if err := database.ValidateBoundedGet(bucket, requiredBytes); err != nil {
+		return err
+	}
+	if migrate {
+		return db.CreateTable(bucket)
+	}
+	ctx, cancel := db.operationContext()
+	defer cancel()
+	return db.verifyTable(ctx, bucket)
 }
 
 // VerifyValueTransportCapacity validates the requested record limit.
