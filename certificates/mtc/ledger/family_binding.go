@@ -11,6 +11,24 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
+// ResolveOrigin reads the catalog and resolves one canonical, existing origin.
+// It never falls back to the current log, creates a future journal or grants
+// access to an order. Callers must authenticate and authorize that order first.
+func (f *NoSQLFamily) ResolveOrigin(ctx context.Context, origin string) (uint16, error) {
+	state, _, err := f.read(ctx)
+	if err != nil {
+		return 0, err
+	}
+	number, err := f.numberForOrigin(origin)
+	if err != nil {
+		return 0, err
+	}
+	if number > state.current {
+		return 0, ErrCorrupt
+	}
+	return number, nil
+}
+
 // FamilyBinding verifies the journal's membership and exact borrowed owner.
 // Equal UUIDs in separate stores are insufficient. It rechecks the catalog and
 // journal identity without modifying either, and grants no append permission.

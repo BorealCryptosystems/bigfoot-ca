@@ -103,6 +103,7 @@ func newMTCStoreParticipant(store *authoritydb.DB, cfg *config.Config, opened *m
 	caHash := sha256.Sum256(trust.CAPublic.Bytes())
 	mirrorHash := sha256.Sum256(trust.MirrorPublic.Bytes())
 	if role.AuthorityID != cfg.AuthorityConfig.AuthorityID ||
+		role.ProvisionerID != cfg.MTC.ProvisionerID ||
 		!bytes.Equal(role.CAID, trust.CAID) || !bytes.Equal(role.MirrorID, trust.MirrorID) ||
 		!bytes.Equal(role.CAPublicHash, caHash[:]) || !bytes.Equal(role.MirrorPublicHash, mirrorHash[:]) ||
 		role.LastLogNumber != cfg.MTC.LastLogNumber {
