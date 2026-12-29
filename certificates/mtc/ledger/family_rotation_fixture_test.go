@@ -5,6 +5,7 @@ package ledger_test
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"path/filepath"
 	"testing"
@@ -31,6 +32,7 @@ type rotationFixture struct {
 	guard                   *guard.Family
 	mirror                  *mirror.Family
 	ca, mirrorSigner        *cosign.Signer
+	caPrivate               crypto.Signer
 	mirrorID                []byte
 }
 
@@ -63,6 +65,9 @@ func newRotationFixtureCapacity(t *testing.T, driver string, capacity uint64) *r
 		require.NoError(t, err)
 		key, err := mldsa.GenerateKey(mldsa.MLDSA44())
 		require.NoError(t, err)
+		if item.to == &x.ca {
+			x.caPrivate = key
+		}
 		*item.to, err = cosign.NewSigner(name, key)
 		require.NoError(t, err)
 	}

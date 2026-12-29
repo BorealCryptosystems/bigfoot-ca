@@ -165,6 +165,24 @@ func openLocalComponents(ctx context.Context, options Options,
 }
 
 func prepareLocalComponents(options Options, journal Journal, view View) (*Runtime, error) {
+	components, err := prepareJournalComponents(options, journal, view)
+	if err != nil {
+		return nil, err
+	}
+	manager, err := landmark.New(journal, options.LandmarkCadence, options.MaxLifetime)
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{
+		Journal:  components.Journal,
+		View:     components.View,
+		Issuer:   components.Issuer,
+		Worker:   components.Worker,
+		Landmark: manager,
+	}, nil
+}
+
+func prepareJournalComponents(options Options, journal Journal, view View) (*JournalRuntime, error) {
 	var engine *issuer.Issuer
 	var err error
 	if options.LDP == nil {
@@ -185,13 +203,12 @@ func prepareLocalComponents(options Options, journal Journal, view View) (*Runti
 	if err != nil {
 		return nil, err
 	}
-	manager, err := landmark.New(journal, options.LandmarkCadence,
-		options.MaxLifetime)
-	if err != nil {
-		return nil, err
-	}
-	return &Runtime{Journal: journal, View: view, Issuer: engine,
-		Worker: coordinator, Landmark: manager}, nil
+	return &JournalRuntime{
+		Journal: journal,
+		View:    view,
+		Issuer:  engine,
+		Worker:  coordinator,
+	}, nil
 }
 
 // Close releases resources owned by the journal and view wrappers after the

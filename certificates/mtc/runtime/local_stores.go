@@ -38,7 +38,25 @@ func PrepareLocalStores(ctx context.Context, options Options,
 func localStores(ctx context.Context, options Options,
 	journal *ledger.NoSQLJournal, view *cosign.NoSQLView, admitCheckpoint bool,
 ) (*Runtime, error) {
-	if ctx == nil || ctx.Err() != nil || isNilService(options.Signer) ||
+	if err := validateLocalStores(ctx, options, journal, view); err != nil {
+		return nil, err
+	}
+	if admitCheckpoint {
+		return openLocalComponents(ctx, options, journal, view)
+	}
+	return prepareLocalComponents(options, journal, view)
+}
+
+func validateLocalStores(ctx context.Context, options Options,
+	journal *ledger.NoSQLJournal, view *cosign.NoSQLView,
+) error {
+	if ctx == nil {
+		return ErrConfiguration
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if isNilService(options.Signer) ||
 		isNilService(options.Guard) || isNilService(options.Mirror) ||
 		isNilService(journal) || isNilService(view) ||
 		options.JournalPath != "" || options.ViewPath != "" ||
@@ -51,32 +69,29 @@ func localStores(ctx context.Context, options Options,
 		!journal.LocalModeReady() || !view.LocalModeReady() ||
 		!bytes.Equal(view.FencedPublicKeyBytes(),
 			options.Trust.CAPublic.Bytes()) {
-		return nil, ErrConfiguration
+		return ErrConfiguration
 	}
 	caName, err := certificate.Name(options.Trust.CAID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	signer, err := cosign.NewSigner(caName, options.Signer)
 	if err != nil || !bytes.Equal(signer.Public().Bytes(),
 		options.Trust.CAPublic.Bytes()) {
-		return nil, ErrConfiguration
+		return ErrConfiguration
 	}
 	origin, err := certificate.LogOrigin(options.Trust.CAID,
 		options.Trust.LogNumber)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	state, err := journal.State()
 	if err != nil || state.Origin != origin {
-		return nil, errors.Join(err, ErrConfiguration)
+		return errors.Join(err, ErrConfiguration)
 	}
 	viewState, _, err := view.State()
 	if err != nil || viewState.Origin != origin {
-		return nil, errors.Join(err, ErrConfiguration)
+		return errors.Join(err, ErrConfiguration)
 	}
-	if admitCheckpoint {
-		return openLocalComponents(ctx, options, journal, view)
-	}
-	return prepareLocalComponents(options, journal, view)
+	return ctx.Err()
 }
