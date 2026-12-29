@@ -144,6 +144,21 @@ protect their exposure according to the issuance policy.
 
 ## Trust generations for new CA instances
 
+The read-only `GenerationVerifier` SDK validates against the caller's trusted
+`now` instant, held constant for that operation. Its final check confirms the
+current policy and revocation bindings; it does not advance that logical clock.
+Live acquisition and `GenerationLiveSubtree` additionally require current host
+and native transaction time at acceptance. Supplying a historical `now` cannot
+bypass this live check. Clock sampling follows the transaction comparisons and
+precedes commit/fsync; neither API guarantees continued validity on receipt.
+
+A change after the acceptance snapshot is a conservative refusal, including
+an independent log advance or an optimistic conflict on identical values.
+`HEAD_CONFLICT`, `GENERATION_CHANGED` and `REVOCATION_CHANGED` distinguish these
+cases. The failed call is not retried automatically and does not block unrelated
+operations. An earlier monotonic advance already present in the snapshot remains
+usable. An incomplete pair is a separate state requiring explicit administration.
+
 For lifecycle validation under a replaceable cosigner policy, set
 `mtc.lifecycle.trustMode` to `generation`, `instancePinFile` to a public
 `TrustInstancePin` file, and `instancePinDigest` to its independently approved
@@ -531,7 +546,7 @@ the response body to 4096 bytes. DNS challenges use absolute TXT lookups.
 Private deployments retain their existing behavior by default. Configure
 `caaIdentities` and a resolver separately for CAA enforcement.
 
-The optional `mtc.certificateValidityMonths` (1â€“12, zero disables) uses
+The optional `mtc.certificateValidityMonths` (1Ã¢â‚¬â€œ12, zero disables) uses
 calendar months from the effective UTC start, including backdating. If the
 target month is shorter the last day is used. Requests for a different end
 date or a term exceeding the MTC issuer lifetime fail. The ACME provisioner

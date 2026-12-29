@@ -206,7 +206,7 @@ func retrieveMTCGeneration(operation context.Context, ctx *cli.Context, payload 
 		if _, err := reader.view.VerifyStandalone(operation, primaryDER, time.Now().UTC()); err != nil {
 			return err
 		}
-		return writeExclusiveMTCFile(ctx.Args().Get(4), primary.PEM)
+		return reader.writeValidatedCertificate(primaryDER, ctx.Args().Get(4))
 	}
 	alternateURL, err := soleMTCAlternateURL(primary)
 	if err != nil {
@@ -279,9 +279,13 @@ func (reader *generationMTCReader) writeRelative(operation context.Context, prim
 	if err := reader.view.Current(operation, time.Now().UTC()); err != nil {
 		return err
 	}
+	return reader.writeValidatedCertificate(relativeDER, path)
+}
+
+func (reader *generationMTCReader) writeValidatedCertificate(der []byte, path string) error {
 	// A distribution list is not a trust-anchor announcement. Emit only the
 	// validated certificate and configured chain, never copy observed properties.
-	output := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relativeDER})
+	output := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	if reader.trust.Mode == mtccert.TrustPKIX {
 		for _, der := range append([][]byte{reader.trust.CACertificateDER}, reader.trust.IntermediateDER...) {
 			output = append(output, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)

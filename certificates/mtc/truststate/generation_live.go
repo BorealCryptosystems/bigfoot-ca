@@ -16,7 +16,9 @@ import (
 // implicit trusted landmark announcement. Use the transport observation for UI.
 var ErrUnattestedLandmark = errors.New("mtc trust: landmark metadata is a distribution observation")
 
-// ErrHeadConflict reports a changed predecessor since a network request began.
+// ErrHeadConflict reports a changed captured head state or a native optimistic
+// transaction conflict, including independent log advances or identical writes.
+// It does not imply an inconsistent durable pair and never triggers a retry.
 var ErrHeadConflict = errors.New("HEAD_CONFLICT")
 
 // GenerationLiveSubtree is an ephemeral validated landmark. Its roots never
@@ -75,7 +77,10 @@ func (live *GenerationLiveSubtree) policy(ctx context.Context, now time.Time) (c
 
 // VerifyStandalone checks the complete certificate under the captured policy,
 // using the acquired roots when the interval matches. Status is rechecked
-// before returning, with no acquisition or replay on an error.
+// before returning, with no acquisition or replay on an error. The supplied
+// now is a preliminary validation instant. Final live acceptance additionally
+// samples the current local/native store clocks, so a historical now cannot
+// authorize an expired live result.
 func (live *GenerationLiveSubtree) VerifyStandalone(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
 	policy, err := live.policy(ctx, now)
 	if err != nil {

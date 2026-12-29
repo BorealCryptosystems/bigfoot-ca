@@ -14,14 +14,15 @@ import (
 )
 
 var (
-	ErrGenerationChanged    = errors.New("mtc trust: generation changed; obtain a current verifier")
-	ErrGenerationCRLChanged = errors.New("mtc trust: CRL status changed; obtain the current CRL")
+	ErrGenerationChanged    = errors.New("GENERATION_CHANGED: mtc trust generation changed; obtain a current verifier")
+	ErrGenerationCRLChanged = errors.New("REVOCATION_CHANGED: mtc trust CRL or revoked ranges changed; obtain current status")
 )
 
 // GenerationVerifier owns one policy and CRL snapshot, bound to its live
 // store. Its zero value is unusable. Every operation checks that binding before
 // and after verification. It performs no acquisition, writes or repair.
-// Successful checks are current at their final store observation; they do not
+// Successful checks retain their supplied validation instant and require the
+// captured security bindings at the final store observation; they do not
 // close already established connections after a later policy transition.
 type GenerationVerifier struct {
 	store      *GenerationStore
@@ -90,7 +91,10 @@ func (store *GenerationStore) currentDocument(ctx context.Context, now time.Time
 // OpenVerifier validates a coherent, current generation and a separately
 // acquired CRL. In CRL mode the exact number/hash must already be anchored by
 // RefreshGenerationCRL; inspection never advances or completes that record.
-// now is the caller's trusted clock, never a field supplied by a peer.
+// now is the caller's trusted validation instant, never a field supplied by a
+// peer. Read-only verification uses that same instant throughout the operation;
+// its final check rereads policy/status bindings, not a wall clock. Callers
+// requiring acceptance at the current native clock use a live acquisition.
 func (store *GenerationStore) OpenVerifier(ctx context.Context, logNumber uint16, crlDER []byte, now time.Time) (*GenerationVerifier, error) {
 	_, current, document, err := store.currentDocument(ctx, now)
 	if err != nil {

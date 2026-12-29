@@ -231,7 +231,7 @@ func TestGenerationLiveConcurrentConflictingHeads(t *testing.T) {
 	for _, result := range results {
 		if result == nil {
 			successes++
-		} else if !errors.Is(result, ErrPreparationStale) && !errors.Is(result, ErrRollback) && !errors.Is(result, ErrGenerationIncomplete) {
+		} else if !errors.Is(result, ErrHeadConflict) && !errors.Is(result, ErrRollback) && !errors.Is(result, ErrGenerationIncomplete) {
 			t.Fatal("lost conflict diagnostic", result)
 		}
 	}
@@ -240,5 +240,35 @@ func TestGenerationLiveConcurrentConflictingHeads(t *testing.T) {
 	}
 	if _, err := store.ReadGeneration(t.Context(), f.now); err != nil {
 		t.Fatal("winner did not leave a coherent generation", err)
+	}
+}
+
+// A historical preliminary validation instant cannot bypass live wall-clock
+// acceptance. The proof and policy are real; only their age is selected here.
+func TestGenerationLiveRejectsHistoricalInstant(t *testing.T) {
+	f := newGenerationUsageFixtureAt(t, time.Now().UTC().Add(-2*time.Hour).Truncate(time.Second))
+	landmark := f.document.Logs[0].Retained[0]
+	f.document.Logs, f.document.Distribution = nil, "c2sp-private"
+	pair := openGenerationTestPair(t, "bbolt")
+	store, err := OpenGenerationForUpdate(t.Context(), pair.configuration.db, pair.anchor.db, f.document.Instance, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := installUsageGeneration(t, store, f.document, nil, f.now)
+	view, err := store.OpenVerifier(t.Context(), 1, nil, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.pair.capture(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := view.AcquireSubtree(t.Context(), liveGenerationBytes(t, f, approval, landmark, f.evidence), time.Minute, 0, f.now)
+	if !errors.Is(err, ErrValidationExpired) || live != nil {
+		t.Fatal("historical instant admitted live result", err)
+	}
+	after, err := store.pair.capture(t.Context())
+	if err != nil || !equalGenerationRaw(before.anchor, after.anchor) || !equalGenerationRaw(before.configuration, after.configuration) {
+		t.Fatal("expired acquisition wrote", err)
 	}
 }

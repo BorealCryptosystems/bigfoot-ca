@@ -10,6 +10,11 @@ import "context"
 // locks. Exclusive local stores use their writer's clock inside the transaction;
 // choosing this capability explicitly accepts that local clock. No clock is
 // supplied by the caller or substituted for an unavailable server clock.
+// Existing shared UpdateContext implementations also support server-time
+// predicates; local UpdateContext requires this explicit clock capability.
+// Predicates are evaluated in the transaction before commit/fsync, not after
+// commit acknowledgement. Successful commit validates the comparison read set;
+// elapsed commit or delivery time is not a guarantee of validity at receipt.
 //
 // The caller exclusively owns a valid, non-nil batch until return. The existing
 // Update contract, native transaction bounds and errors remain applicable.

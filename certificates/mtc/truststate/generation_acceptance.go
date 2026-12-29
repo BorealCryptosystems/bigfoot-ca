@@ -59,7 +59,7 @@ func (domain generationDomain) accept(ctx context.Context, expected generationRa
 		return errors.Join(ErrValidationExpired, err)
 	}
 	if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
-		return errors.Join(ErrPreparationStale, err)
+		return domain.classifyConflict(ctx, expected, err)
 	}
 	return err
 }

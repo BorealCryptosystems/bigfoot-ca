@@ -222,7 +222,14 @@ func (pair generationPair) publishWithWindow(ctx context.Context, before capture
 		}
 	}
 	if err := pair.anchor.publishWithWindow(ctx, before.anchor, anchor, window); err != nil {
+		var preflight generationBeforeWriteError
+		if errors.As(err, &preflight) {
+			return err
+		}
 		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
+			if window != nil {
+				return pair.anchor.classifyConflict(ctx, before.anchor, err)
+			}
 			return errors.Join(ErrPreparationStale, err)
 		}
 		if errors.Is(err, database.ErrTimeConditionFailed) {
@@ -240,10 +247,13 @@ func (pair generationPair) publishWithWindow(ctx context.Context, before capture
 	}
 	observed, err := pair.capture(ctx)
 	if err != nil {
-		return errors.Join(ErrGenerationIncomplete, err)
+		return err
+	}
+	if _, err := observed.current(); err != nil {
+		return err
 	}
 	if !equalGenerationRaw(observed.anchor, anchor) || !equalGenerationRaw(observed.configuration, config) {
-		return ErrGenerationIncomplete
+		return pair.anchor.classifyGenerationChange(anchor, observed.anchor)
 	}
 	if window != nil {
 		return pair.anchor.accept(ctx, anchor, *window)

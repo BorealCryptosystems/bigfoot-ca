@@ -94,7 +94,7 @@ func ldpCheckpointFromNote(note []byte, state checkpoint.State,
 // signs or contacts the mirror; the note was verified at promotion and is
 // checked again here with each signature's own production timestamp.
 func (public *PublicDistribution) ldpResponseBase(ctx context.Context,
-	snapshot *publicSnapshot, interval merkle.Interval,
+	snapshot *publicSnapshot, interval merkle.Interval, now time.Time,
 ) (ldp.Response, []ledger.Landmark, error) {
 	if public == nil || ctx == nil || ctx.Err() != nil || snapshot == nil ||
 		interval.Start == interval.End ||
@@ -103,7 +103,6 @@ func (public *PublicDistribution) ldpResponseBase(ctx context.Context,
 		len(snapshot.note) > public.Source.Limits.MaxResponseBytes {
 		return ldp.Response{}, nil, errInput
 	}
-	now := time.Now().UTC()
 	checkpoint, err := ldpCheckpointFromNote(snapshot.note, snapshot.state,
 		public.Source, now, public.MaxCheckpointAge)
 	if err != nil {
@@ -161,7 +160,7 @@ func (public *PublicDistribution) ldpLimits() ldp.Limits {
 }
 
 func (public *PublicDistribution) ldpResponse(ctx context.Context, snapshot *publicSnapshot, interval merkle.Interval) ([]byte, error) {
-	response, _, err := public.ldpResponseBase(ctx, snapshot, interval)
+	response, _, err := public.ldpResponseBase(ctx, snapshot, interval, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +176,8 @@ func (public *PublicDistribution) ldpResponseV2(ctx context.Context, snapshot *p
 	if snapshot.state.Size < request.HeadSize {
 		return nil, ldp.ErrServerBehind
 	}
-	base, active, err := public.ldpResponseBase(ctx, snapshot, request.Subtree)
+	now := time.Now().UTC()
+	base, active, err := public.ldpResponseBase(ctx, snapshot, request.Subtree, now)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func (public *PublicDistribution) ldpResponseV2(ctx context.Context, snapshot *p
 		}
 		result.Head = &ldp.HeadConsistencyProof{Hashes: path}
 	}
-	other, err := ldpCompanionInterval(active, time.Now(), request.Subtree)
+	other, err := ldpCompanionInterval(active, now, request.Subtree)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ func (public *PublicDistribution) ldpResponseV2(ctx context.Context, snapshot *p
 
 func ldpCompanionInterval(active []ledger.Landmark, now time.Time, source merkle.Interval) (merkle.Interval, error) {
 	for i := len(active) - 2; i >= 0; i-- {
-		if !active[i].ActiveAt(now) {
+		if !active[i].ActiveAt(now) || active[i].Size <= active[i+1].Size {
 			continue
 		}
 		left, right, err := merkle.Cover(active[i+1].Size, active[i].Size)

@@ -149,49 +149,69 @@ func (d generationDomain) publish(ctx context.Context, previous, next generation
 }
 
 func (d generationDomain) publishWithWindow(ctx context.Context, previous, next generationRaw, window *generationTimeWindow) error {
+	tx, update, err := d.preparePublication(ctx, previous, next, window)
+	if err != nil {
+		return generationBeforeWriteError{err}
+	}
+	// Cancellation observed here precedes invocation of the native operation.
+	// Cancellation returned by the driver may instead have an unknown outcome.
 	if err := database.ValidateContextGet(ctx); err != nil {
-		return err
+		return generationBeforeWriteError{err}
+	}
+	return update(ctx, tx)
+}
+
+// generationBeforeWriteError identifies local validation/capability failures,
+// rather than guessing whether a driver's commit succeeded from its error.
+type generationBeforeWriteError struct{ cause error }
+
+func (e generationBeforeWriteError) Error() string { return e.cause.Error() }
+func (e generationBeforeWriteError) Unwrap() error { return e.cause }
+
+func (d generationDomain) preparePublication(ctx context.Context, previous, next generationRaw, window *generationTimeWindow) (*database.Tx, func(context.Context, *database.Tx) error, error) {
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return nil, nil, err
 	}
 	limits, err := d.valueLimits()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	for i := range generationKeys {
 		if len(next[i]) == 0 || len(next[i]) > limits[i] || len(previous[i]) > limits[i] {
-			return ErrState
+			return nil, nil, ErrState
 		}
 	}
 	security, _, err := d.decodeComplete(next)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := security.validate(d.limits); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if previous[generationPolicyField] != nil || previous[generationSecurityField] != nil {
 		old, _, err := d.decodeComplete(previous)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if err := generationPreservesFloor(old, security, d.limits); err != nil {
-			return err
+			return nil, nil, err
 		}
 	} else if err := d.validateMarkers(previous, true); err != nil {
-		return err
+		return nil, nil, err
 	}
 	legacy, err := nosql.TableExists(d.db, trustTable)
 	if err != nil || legacy {
-		return errors.Join(ErrState, err)
+		return nil, nil, errors.Join(ErrState, err)
 	}
 	present, err := nosql.TableExists(d.db, generationTable)
 	if err != nil {
-		return errors.Join(ErrState, err)
+		return nil, nil, errors.Join(ErrState, err)
 	}
 	tx := new(database.Tx)
 	if !present {
 		scope, err := nosql.HandleTransactionScope(d.db)
 		if err != nil || !d.createMissingTable || scope != database.ExclusiveFileTransactions {
-			return errors.Join(ErrState, err)
+			return nil, nil, errors.Join(ErrState, err)
 		}
 		// Creation and all record comparisons/writes belong to one local
 		// transaction. A failed comparison cannot leave an initialized table.
@@ -202,10 +222,10 @@ func (d generationDomain) publishWithWindow(ctx context.Context, previous, next 
 	}
 	if window != nil {
 		if !present {
-			return ErrState
+			return nil, nil, ErrState
 		}
 		if err := window.appendTo(tx); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	for i, key := range generationKeys {
@@ -214,16 +234,16 @@ func (d generationDomain) publishWithWindow(ctx context.Context, previous, next 
 	if !present {
 		initializer, ok := d.db.(database.ContextInitializer)
 		if !ok {
-			return database.ErrOpNotSupported
+			return nil, nil, database.ErrOpNotSupported
 		}
-		return initializer.InitializeContext(ctx, tx)
+		return tx, initializer.InitializeContext, nil
 	}
 	if window != nil {
 		updater, ok := d.db.(database.ContextClockedUpdater)
 		if !ok {
-			return database.ErrOpNotSupported
+			return nil, nil, database.ErrOpNotSupported
 		}
-		return updater.UpdateWithClockContext(ctx, tx)
+		return tx, updater.UpdateWithClockContext, nil
 	}
-	return d.db.UpdateContext(ctx, tx)
+	return tx, d.db.UpdateContext, nil
 }

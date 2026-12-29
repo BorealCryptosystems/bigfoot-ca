@@ -46,6 +46,18 @@ func TestGenerationRetrieveLocalAndRefusals(t *testing.T) {
 	require.Equal(t, der, block.Bytes)
 	require.Empty(t, rest)
 	require.Error(t, reader.writeRelative(t.Context(), der, bundle, path), "must not overwrite")
+	// Standalone and relative output share the canonical writer. Untrusted
+	// properties are never copied; foreign blocks are rejected before output.
+	canonical := filepath.Join(t.TempDir(), "standalone.pem")
+	require.NoError(t, reader.writeValidatedCertificate(der, canonical))
+	written, err := os.ReadFile(canonical)
+	require.NoError(t, err)
+	require.Equal(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), written)
+	require.Error(t, reader.writeValidatedCertificate(der, canonical))
+	extra := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "UNTRUSTED METADATA", Bytes: []byte("ignored")})...)
+	_, err = decodeMTCBundle(extra, reader.trust)
+	require.Error(t, err)
+
 	bad := bytes.Clone(der)
 	bad[0] ^= 1
 	rejected := filepath.Join(t.TempDir(), "bad.pem")
