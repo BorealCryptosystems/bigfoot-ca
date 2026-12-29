@@ -11,16 +11,14 @@ import (
 )
 
 // VerifyACMETransportCapacity checks the current and next-connection server
-// policy plus the configured Go driver packet ceiling. Each ACME SQL write
-// carries one bounded value, its key and statement framing in one packet.
+// policy plus the configured Go driver packet ceiling. An upsert carries two
+// copies of its bounded value, its key and statement framing in one packet.
 func (db *DB) VerifyACMETransportCapacity(maxValueBytes int) error {
 	if db == nil || db.db == nil || maxValueBytes <= 0 ||
 		maxValueBytes > maxF4ValueBytes {
 		return errors.New("invalid ACME SQL transport capacity request")
 	}
-	// The second value-sized margin covers the key, SQL statement and binary
-	// protocol framing without relying on a server's minimum packet setting.
-	required := int64(maxValueBytes) * 2
+	required := valuePacketRequirement(maxValueBytes)
 	if db.clientMaxPacket != 0 && int64(db.clientMaxPacket) < required {
 		return fmt.Errorf("MySQL client packet ceiling is below %d bytes",
 			required)
@@ -43,6 +41,15 @@ func (db *DB) VerifyACMETransportCapacity(maxValueBytes int) error {
 		return errors.New("MySQL strict SQL mode is required for ACME values")
 	}
 	return nil
+}
+
+// The SQL identifiers and keys are bounded to 255 bytes. This additional
+// budget covers their quoted encoding, statement text and binary framing;
+// neither of the two value-sized regions is available for that overhead.
+// Callers first enforce 0 < valueBytes <= maxF4ValueBytes.
+func valuePacketRequirement(valueBytes int) int64 {
+	const framingBytes = 4096
+	return 2*int64(valueBytes) + framingBytes
 }
 
 func mysqlStrictMode(value string) bool {
