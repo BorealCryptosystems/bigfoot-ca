@@ -19,11 +19,13 @@ import (
 // Notes are public bytes, not credentials. The caller authenticates both
 // identities and notes, stops all writers and finishes closed-log completions.
 type CurrentMirrorReplacement struct {
-	Number       uint16
-	Head         checkpoint.State
-	PreviousNote []byte
-	PublicToken  []byte
-	Note         []byte
+	PreviousMirrorID     []byte
+	PreviousMirrorPublic []byte
+	Number               uint16
+	Head                 checkpoint.State
+	PreviousNote         []byte
+	PublicToken          []byte
+	Note                 []byte
 }
 
 // ReplaceCurrentMirror commits a same-head note replacement and invalidates
@@ -77,6 +79,10 @@ func (f *NoSQLFamily) ReplaceCurrentMirror(ctx context.Context, owner database.D
 		journal.origin, f.config.Capacity, limit, limit)
 	if err != nil || identity.Domain != catalog.identity.Domain || head != replacement.Head {
 		return JournalIdentity{}, errors.Join(ErrConflict, err)
+	}
+	if err := AddNoSQLHistoricalMirror(ctx, journalTx, scope, identity, head,
+		replacement.PreviousMirrorID, replacement.PreviousMirrorPublic); err != nil {
+		return JournalIdentity{}, err
 	}
 	observed, note, found, err := journal.PublishedCheckpoint()
 	if err != nil || observed != head || found != (head.Size != 0) ||

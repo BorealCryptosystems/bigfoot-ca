@@ -451,7 +451,7 @@ func (issuer *Issuer) complete(ctx context.Context, requestID [32]byte,
 	}
 	if found {
 		if completionEffects != nil {
-			if err := issuer.validateHistoricalCompleted(completed,
+			if err := issuer.validateHistoricalCompleted(ctx, completed,
 				tbs, index, now); err != nil {
 				return nil, err
 			}
@@ -464,7 +464,7 @@ func (issuer *Issuer) complete(ctx context.Context, requestID [32]byte,
 			}
 			return completed, nil
 		}
-		return issuer.validateCompleted(completed, tbs, index, now)
+		return issuer.validateStoredCompleted(ctx, completed, tbs, index, now)
 	}
 	start, end, err := issuer.journal.PublicationInterval(index)
 	if err == ledger.ErrPublicationPending {

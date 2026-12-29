@@ -43,9 +43,9 @@ func (issuer *Issuer) VerifiedStoredACMECertificate(ctx context.Context,
 	if err != nil || !found {
 		return nil, found, err
 	}
-	if err := issuer.validateHistoricalCompleted(der, tbs, index,
+	if err := issuer.validateHistoricalCompleted(ctx, der, tbs, index,
 		now); err != nil {
-		return nil, false, ErrInvalid
+		return nil, false, err
 	}
 	return der, true, nil
 }

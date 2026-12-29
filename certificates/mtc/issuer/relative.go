@@ -74,7 +74,7 @@ func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 		if !found {
 			return nil, ErrPending
 		}
-		if _, err := issuer.validateCompleted(completed, tbs, index,
+		if _, err := issuer.validateStoredCompleted(ctx, completed, tbs, index,
 			now); err != nil {
 			return nil, err
 		}
@@ -114,7 +114,7 @@ func (issuer *Issuer) StoredLandmarkRelative(ctx context.Context,
 		return nil, ErrInvalid
 	}
 	index := leaf.SerialNumber.Uint64() & merkle.MaxTreeSize
-	if _, err := issuer.validateCompleted(standalone, leaf.RawTBSCertificate, index, now); err != nil {
+	if _, err := issuer.validateStoredCompleted(ctx, standalone, leaf.RawTBSCertificate, index, now); err != nil {
 		return nil, err
 	}
 	result, err := issuer.assembleLandmarkRelative(index, leaf.RawTBSCertificate, now)

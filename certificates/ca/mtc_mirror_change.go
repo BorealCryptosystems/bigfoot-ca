@@ -120,6 +120,10 @@ func ChangeMTCMirror(ctx context.Context, previous, next *config.Config, note []
 	if err := verifyMTCMirrorChangeNote(next.MTC, head, note); err != nil {
 		return result, err
 	}
+	if err := ledger.AddNoSQLHistoricalMirror(ctx, tx, store, identity, head,
+		previous.MTC.MirrorID, previous.MTC.MirrorPublic); err != nil {
+		return result, err
+	}
 	if head.Size != 0 {
 		if err := ledger.AddNoSQLPublishedNoteReplacement(ctx, tx, store, head, note); err != nil {
 			return result, err

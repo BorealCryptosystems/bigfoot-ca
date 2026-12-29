@@ -74,11 +74,13 @@ func changeMTCFamilyMirror(ctx context.Context, store *db.DB, previous, next *co
 	metadata.Cmp(authorityRoleTable, authorityRoleKey, rawRole)
 	metadata.Set(authorityRoleTable, authorityRoleKey, encoded)
 	identity, err := family.ReplaceCurrentMirror(ctx, store, ledger.CurrentMirrorReplacement{
-		Number:       number,
-		Head:         head,
-		PreviousNote: oldNote,
-		PublicToken:  token,
-		Note:         note,
+		PreviousMirrorID:     previous.MTC.MirrorID,
+		PreviousMirrorPublic: previous.MTC.MirrorPublic,
+		Number:               number,
+		Head:                 head,
+		PreviousNote:         oldNote,
+		PublicToken:          token,
+		Note:                 note,
 	}, [][]byte{authorityRoleTable}, metadata)
 	if err != nil {
 		return MTCMirrorChange{}, errors.Join(errors.New("MTC family mirror change was not confirmed; inspect the durable role"), err)

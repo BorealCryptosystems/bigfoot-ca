@@ -32,7 +32,7 @@ func mirrorReplacement(t *testing.T, x *rotationFixture, number uint16) ledger.C
 	require.NoError(t, j.StoreLocalPublicRecord(t.Context(), nil, record))
 	_, token, err := j.LocalPublicRecord(t.Context())
 	require.NoError(t, err)
-	replacement := ledger.CurrentMirrorReplacement{Number: number, Head: head, PreviousNote: note, PublicToken: token}
+	replacement := ledger.CurrentMirrorReplacement{PreviousMirrorID: x.mirrorID, PreviousMirrorPublic: x.mirrorSigner.Public().Bytes(), Number: number, Head: head, PreviousNote: note, PublicToken: token}
 	if head.Size != 0 {
 		text, err := cosign.NoteText(head.Origin, head.Size, head.Root)
 		require.NoError(t, err)
@@ -61,6 +61,15 @@ func assertMirrorReplacement(t *testing.T, family *ledger.NoSQLFamily, owner dat
 	require.NoError(t, err)
 	require.Equal(t, head.Size, record.CheckedSize)
 	require.Equal(t, head.Root, record.CheckedRoot)
+	historical, present, err := j.HistoricalMirror(t.Context(), replacement.PreviousMirrorID)
+	require.NoError(t, err)
+	require.Equal(t, committed && head.Size > 0, present)
+	if present {
+		require.Equal(t, replacement.PreviousMirrorID, historical.ID)
+		require.Equal(t, replacement.PreviousMirrorPublic, historical.Public)
+		require.Equal(t, head.Size, historical.Through)
+	}
+
 	role, err := owner.Get(familyRoleTable, []byte("role"))
 	require.NoError(t, err)
 	if committed {

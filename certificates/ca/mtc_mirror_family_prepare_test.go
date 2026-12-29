@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,7 +59,7 @@ func TestMTCFamilyMirrorPreparation(t *testing.T) {
 			require.NoError(t, err)
 			_, err = current.Worker.Step(t.Context())
 			require.NoError(t, err)
-			_, err = current.Issuer.Complete(t.Context(), [32]byte{2}, now)
+			originalDER, err := current.Issuer.Complete(t.Context(), [32]byte{2}, now)
 			require.NoError(t, err)
 			journal, err := x.selector.family.Journal(t.Context(), 2, 65535, 65535)
 			require.NoError(t, err)
@@ -67,6 +68,13 @@ func TestMTCFamilyMirrorPreparation(t *testing.T) {
 			require.True(t, found)
 			promoted := ledger.LocalPublicRecord{CheckedSize: head.Size, CheckedRoot: head.Root, Note: oldNote}
 			require.NoError(t, journal.StoreLocalPublicRecord(t.Context(), nil, promoted))
+			landmarkOptions := ledger.FamilyLandmarkOptions{Cadence: time.Second, MaxLifetime: time.Hour, MaxScanEntries: 1, MaxActive: 4}
+			_, err = x.selector.family.AllocateLandmark(t.Context(), now, landmarkOptions, certificate.EntryExpiry)
+			require.NoError(t, err)
+			_, err = x.selector.family.AllocateLandmark(t.Context(), now.Add(time.Second), landmarkOptions, certificate.EntryExpiry)
+			require.NoError(t, err)
+			originalRelative, err := current.Issuer.StoredLandmarkRelative(t.Context(), [32]byte{2}, now.Add(time.Second))
+			require.NoError(t, err)
 			require.NoError(t, current.Close())
 			closeCA := func() {
 				require.NoError(t, x.viewOwner.Shutdown())
@@ -189,6 +197,60 @@ func TestMTCFamilyMirrorPreparation(t *testing.T) {
 			require.NoError(t, owner.Shutdown())
 			_, err = ChangeMTCMirror(t.Context(), x.cfg, next, note)
 			require.ErrorContains(t, err, "previous configuration differs")
+			x.cfg = next
+			x.options.Runtime.Trust.MirrorID = next.MTC.MirrorID
+			x.options.Runtime.Trust.MirrorPublic = key.Public().(*mldsa.PublicKey)
+			x.reopen(t)
+			reader, options, err := x.selector.current(t.Context())
+			require.NoError(t, err)
+			recovered, err := reader.Issuer.Complete(t.Context(), [32]byte{2}, now.Add(time.Second))
+			require.NoError(t, err)
+			require.Equal(t, originalDER, recovered)
+			recovered, found, err = reader.Issuer.VerifiedStoredACMECertificate(t.Context(), [32]byte{2}, now)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, originalDER, recovered)
+			relative, err := reader.Issuer.StoredLandmarkRelative(t.Context(), [32]byte{2}, now.Add(time.Second))
+			require.NoError(t, err)
+			require.Equal(t, originalRelative, relative)
+			currentTrust := options.Runtime.Trust
+			currentTrust.Now = now
+			_, err = certificate.VerifyStandalone(originalDER, currentTrust)
+			require.Error(t, err, "historical server reads cannot restore client trust in the retired mirror")
+			_, err = reader.Issuer.Complete(t.Context(), [32]byte{2}, template.NotAfter.Add(time.Second))
+			require.Error(t, err, "normal delivery still enforces expiry")
+			_, found, err = reader.Issuer.VerifiedStoredACMECertificate(t.Context(), [32]byte{2}, template.NotAfter.Add(time.Second))
+			require.NoError(t, err)
+			require.True(t, found, "issuance-fact observation retains its explicit historical contract")
+			require.NoError(t, reader.Close())
+			rotated, err := x.selector.family.Rotate(t.Context(), 2, x.views,
+				options.Runtime.Trust.CAPublic, options.Runtime.Trust.MirrorID, options.Runtime.Trust.MirrorPublic)
+			require.NoError(t, err)
+			require.Equal(t, uint16(3), rotated)
+			x.reopen(t)
+			historicalReader, _, err := x.selector.forNumber(t.Context(), 2)
+			require.NoError(t, err)
+			recovered, found, err = historicalReader.Issuer.VerifiedStoredACMECertificate(t.Context(), [32]byte{2}, now)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, originalDER, recovered, "retired key remains available after journal closure")
+			relative, err = historicalReader.Issuer.StoredLandmarkRelative(t.Context(), [32]byte{2}, now.Add(time.Second))
+			require.NoError(t, err)
+			require.Equal(t, originalRelative, relative)
+			require.NoError(t, historicalReader.Close())
+			leaf, err := x509.ParseCertificate(originalDER)
+			require.NoError(t, err)
+			x.options.Runtime.Trust.MaxRevokedRanges = 1
+			x.options.Runtime.Trust.RevokedRanges = []certificate.SerialRange{{Start: new(big.Int).Set(leaf.SerialNumber), End: new(big.Int).Add(leaf.SerialNumber, big.NewInt(1))}}
+			x.reopen(t)
+			reader, _, err = x.selector.forNumber(t.Context(), 2)
+			require.NoError(t, err)
+			_, err = reader.Issuer.Complete(t.Context(), [32]byte{2}, now)
+			require.Error(t, err, "normal delivery still enforces revoked ranges")
+			_, err = reader.Issuer.StoredLandmarkRelative(t.Context(), [32]byte{2}, now.Add(time.Second))
+			require.Error(t, err)
+			require.NoError(t, reader.Close())
+
 			require.Equal(t, guardCalls, x.guardCalls.Load())
 			require.Equal(t, mirrorCalls, x.mirrorCalls.Load())
 		})
