@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -197,6 +198,39 @@ func TestMTCFamilyMirrorPreparation(t *testing.T) {
 			require.NoError(t, owner.Shutdown())
 			_, err = ChangeMTCMirror(t.Context(), x.cfg, next, note)
 			require.ErrorContains(t, err, "previous configuration differs")
+			// Perform a second real offline key replacement before closing
+			// this journal. Both outgoing public identities must survive.
+			key2, err := mldsa.GenerateKey(mldsa.MLDSA44())
+			require.NoError(t, err)
+			service.MirrorID = []byte{10}
+			service.MirrorPublic = key2.Public().(*mldsa.PublicKey).Bytes()
+			encoded2, err := pemutil.Serialize(key2, pemutil.WithPassword([]byte("password")))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(service.MirrorSigningKey, pem.EncodeToMemory(encoded2), 0600))
+			wire2, err := json.Marshal(service)
+			require.NoError(t, err)
+			note2, err := PrepareMTCMirrorChange(t.Context(), next, wire2, []byte("password"))
+			require.NoError(t, err)
+			again := copyMTCMirrorConfig(next)
+			again.MTC.MirrorID, again.MTC.MirrorPublic = service.MirrorID, service.MirrorPublic
+			_, err = ChangeMTCMirror(t.Context(), next, again, note2)
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(service.MirrorSigningKey))
+			owner, err = openRoleStore(again.DB, false)
+			require.NoError(t, err)
+			family, err = openConfiguredMTCFamily(t.Context(), owner, again.MTC)
+			require.NoError(t, err)
+			journal, err = family.Journal(t.Context(), 2, 65535, 65535)
+			require.NoError(t, err)
+			for _, outgoing := range []*config.MTCConfig{x.cfg.MTC, next.MTC} {
+				historical, found, err := journal.HistoricalMirror(t.Context(), outgoing.MirrorID)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.Equal(t, outgoing.MirrorPublic, historical.Public)
+				require.Equal(t, head.Size, historical.Through)
+			}
+			require.NoError(t, owner.Shutdown())
+			next, key = again, key2
 			x.cfg = next
 			x.options.Runtime.Trust.MirrorID = next.MTC.MirrorID
 			x.options.Runtime.Trust.MirrorPublic = key.Public().(*mldsa.PublicKey)
