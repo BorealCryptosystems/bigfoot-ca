@@ -16,6 +16,11 @@ var (
 	// ErrPreparationStale reports an anchor transaction conflict before any
 	// writes from that transaction committed. There is no automatic retry.
 	ErrPreparationStale = errors.New("mtc trust: prepared generation is stale")
+	// ErrGenerationObservationFailed means both writes returned success, but
+	// the final observation failed. Inspect current state; do not replay or infer
+	// that an administrative completion is required from this marker alone.
+	ErrGenerationObservationFailed = errors.New("GENERATION_OBSERVATION_FAILED: writes completed; current state unavailable")
+
 	// ErrGenerationIncomplete requires explicit administrative application of
 	// the exact anchored generation; ordinary readers never finish it.
 	ErrGenerationIncomplete     = errors.New("mtc trust: generation installation incomplete")
@@ -226,6 +231,12 @@ func (pair generationPair) publishWithWindow(ctx context.Context, before capture
 		if errors.As(err, &preflight) {
 			return err
 		}
+		// These nosql refusals are produced before commit (validation, unavailable
+		// handle, or rolled-back unsupported operation), not lost acknowledgements.
+		if errors.Is(err, database.ErrTransactionNotStarted) || errors.Is(err, database.ErrInvalidTransaction) || errors.Is(err, database.ErrTransactionClosed) || errors.Is(err, database.ErrOpNotSupported) {
+			return err
+		}
+
 		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
 			if window != nil {
 				return pair.anchor.classifyConflict(ctx, before.anchor, err)
@@ -247,13 +258,18 @@ func (pair generationPair) publishWithWindow(ctx context.Context, before capture
 	}
 	observed, err := pair.capture(ctx)
 	if err != nil {
-		return err
+		return errors.Join(ErrGenerationObservationFailed, err)
+	}
+	// Another publisher may have committed only its anchor so far. Our own two
+	// writes succeeded; classify the changed base before evaluating its pair.
+	if !equalGenerationRaw(observed.anchor, anchor) {
+		return pair.anchor.classifyGenerationChange(anchor, observed.anchor)
 	}
 	if _, err := observed.current(); err != nil {
 		return err
 	}
-	if !equalGenerationRaw(observed.anchor, anchor) || !equalGenerationRaw(observed.configuration, config) {
-		return pair.anchor.classifyGenerationChange(anchor, observed.anchor)
+	if !equalGenerationRaw(observed.configuration, config) {
+		return ErrGenerationIncomplete
 	}
 	if window != nil {
 		return pair.anchor.accept(ctx, anchor, *window)

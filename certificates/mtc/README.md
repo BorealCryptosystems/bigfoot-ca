@@ -158,6 +158,10 @@ an independent log advance or an optimistic conflict on identical values.
 cases. The failed call is not retried automatically and does not block unrelated
 operations. An earlier monotonic advance already present in the snapshot remains
 usable. An incomplete pair is a separate state requiring explicit administration.
+`GENERATION_OBSERVATION_FAILED` preserves a final read error after both writes
+returned success. Inspect current state; this marker alone neither requests
+completion nor permits replay. Definitive native transaction refusals preserve
+their cause without claiming an incomplete installation.
 
 For lifecycle validation under a replaceable cosigner policy, set
 `mtc.lifecycle.trustMode` to `generation`, `instancePinFile` to a public

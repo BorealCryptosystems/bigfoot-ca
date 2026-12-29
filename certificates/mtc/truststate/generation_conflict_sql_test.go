@@ -6,6 +6,7 @@
 package truststate
 
 import (
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -19,45 +20,7 @@ func TestGenerationSharedConflictDiagnostics(t *testing.T) {
 	testutil.ConfigureSQLTLS(t)
 	for _, engine := range []struct{ name, prefix string }{{"postgresql", "BIGFOOT_GENERATION_PG_"}, {"mysql", "BIGFOOT_GENERATION_MY_"}} {
 		t.Run(engine.name, func(t *testing.T) {
-			pair := generationPair{}
-			for i, role := range []string{"STATE", "ANCHOR"} {
-				dsn := os.Getenv(engine.prefix + role + "_ADMIN")
-				if dsn == "" {
-					t.Skip("isolated shared generation databases required")
-				}
-				name := "mtc_state"
-				if i == 1 {
-					name = "mtc_anchor"
-				}
-				if err := testutil.CheckFixtureDatabase(t.Context(), engine.name, dsn, name); err != nil {
-					t.Fatal("unexpected isolated database")
-				}
-				owner, err := nosql.New(engine.name, dsn, database.WithSQLOperationTimeout(300*time.Second))
-				if err != nil {
-					t.Fatal("fixture open unavailable")
-				}
-				t.Cleanup(func() {
-					if err := owner.Close(); err != nil {
-						t.Error(err)
-					}
-				})
-				if exists, err := nosql.TableExists(owner, generationTable); err != nil || exists {
-					t.Fatal("fixture not empty")
-				}
-				if err := owner.CreateTable(generationTable); err != nil {
-					t.Fatal(err)
-				}
-				if err := owner.(database.ValueCapacity).EnsureValueCapacity(generationTable, (1<<20)+40, true); err != nil {
-					t.Fatal(err)
-				}
-				d := generationDomain{db: owner.(generationDatabase), identity: generationRecordFixture().Identity, role: generationConfiguration, maxPolicy: 1 << 20, limits: generationRecordLimits{MaxHeads: 16, MaxRanges: 16}}
-				if i == 0 {
-					pair.configuration = d
-				} else {
-					d.role = generationAnchor
-					pair.anchor = d
-				}
-			}
+			pair := openSharedGenerationDiagnosticPair(t, engine.name, engine.prefix)
 			exerciseGenerationConflictDiagnostics(t, pair)
 			// A separate fresh fixture exercises the signed SDK acquisition after the
 			// lower-level diagnostics. Only these isolated test tables are reset.
@@ -74,6 +37,75 @@ func TestGenerationSharedConflictDiagnostics(t *testing.T) {
 			}
 			exerciseGenerationConcurrentAcquisition(t, pair)
 
+		})
+	}
+}
+
+func openSharedGenerationDiagnosticPair(t *testing.T, engine, prefix string) generationPair {
+	t.Helper()
+	pair := generationPair{}
+	for i, role := range []string{"STATE", "ANCHOR"} {
+		dsn := os.Getenv(prefix + role + "_ADMIN")
+		if dsn == "" {
+			t.Skip("isolated shared generation databases required")
+		}
+		name := "mtc_state"
+		if i == 1 {
+			name = "mtc_anchor"
+		}
+		if err := testutil.CheckFixtureDatabase(t.Context(), engine, dsn, name); err != nil {
+			t.Fatal("unexpected isolated database")
+		}
+		owner, err := nosql.New(engine, dsn, database.WithSQLOperationTimeout(300*time.Second))
+		if err != nil {
+			t.Fatal("fixture open unavailable")
+		}
+		t.Cleanup(func() {
+			if err := owner.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		if exists, err := nosql.TableExists(owner, generationTable); err != nil || exists {
+			t.Fatal("fixture not empty")
+		}
+		if err := owner.CreateTable(generationTable); err != nil {
+			t.Fatal(err)
+		}
+		if err := owner.(database.ValueCapacity).EnsureValueCapacity(generationTable, (1<<20)+40, true); err != nil {
+			t.Fatal(err)
+		}
+		d := generationDomain{db: owner.(generationDatabase), identity: generationRecordFixture().Identity, role: generationConfiguration, maxPolicy: 1 << 20, limits: generationRecordLimits{MaxHeads: 16, MaxRanges: 16}}
+		if i == 0 {
+			pair.configuration = d
+		} else {
+			d.role = generationAnchor
+			pair.anchor = d
+		}
+	}
+	return pair
+}
+
+func TestGenerationSharedNativeNoWriteRefusal(t *testing.T) {
+	testutil.ConfigureSQLTLS(t)
+	for _, engine := range []struct{ name, prefix string }{{"postgresql", "BIGFOOT_GENERATION_PG_"}, {"mysql", "BIGFOOT_GENERATION_MY_"}} {
+		t.Run(engine.name, func(t *testing.T) {
+			pair := openSharedGenerationDiagnosticPair(t, engine.name, engine.prefix)
+			before, security, payload := initialGenerationPair(t, pair)
+			native := pair.anchor.db
+			pair.anchor.db = &observedGenerationDatabase{generationDatabase: native, beforeUpdate: func() {
+				if err := native.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			window := generationTimeWindow{start: time.Now().Add(-time.Minute), end: time.Now().Add(time.Minute)}
+			err := pair.publishWithWindow(t.Context(), before, security, payload, &window)
+			if !errors.Is(err, database.ErrTransactionNotStarted) || errors.Is(err, ErrGenerationIncomplete) {
+				t.Fatal("native BEGIN refusal mislabeled", err)
+			}
+			config, _, err := pair.configuration.capture(t.Context())
+			if err != nil || !equalGenerationRaw(config, before.configuration) {
+				t.Fatal("configuration changed after BEGIN refusal", err)
+			}
 		})
 	}
 }

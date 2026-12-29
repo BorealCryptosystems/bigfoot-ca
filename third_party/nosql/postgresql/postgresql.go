@@ -560,7 +560,7 @@ func retrySerialization(operation func() (error, bool)) error {
 func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) (error, bool) {
 	sqlTx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
-		return errors.WithStack(err), false
+		return stderrors.Join(database.ErrTransactionNotStarted, errors.WithStack(err)), false
 	}
 	return db.updateOnSQLTx(ctx, tx, sqlTx)
 }

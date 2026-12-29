@@ -6,6 +6,7 @@ package ca
 import (
 	"bytes"
 	"context"
+	"errors"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
@@ -43,7 +44,7 @@ func newMTCFamilyOrderGate(ctx context.Context, a *authority.Authority,
 	return gate, nil
 }
 
-func (f *mtcFamilyOrderSource) selectIssuer(ctx context.Context, origin string) (*mtcIssuerGate, error) {
+func (f *mtcFamilyOrderSource) selectIssuer(ctx context.Context, origin string) (result *mtcIssuerGate, resultErr error) {
 	var opened *mtcruntime.JournalRuntime
 	var options mtcOptions
 	var err error
@@ -55,6 +56,15 @@ func (f *mtcFamilyOrderSource) selectIssuer(ctx context.Context, origin string) 
 	if err != nil {
 		return nil, err
 	}
+	// An unsuccessful selection releases its borrowed wrappers. On success,
+	// the issuer keeps those references until the parent gate drains. The local
+	// family wrappers own no handles: their Close methods are intentionally empty;
+	// the family owner alone closes both stores when the service stops.
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, opened.Close())
+		}
+	}()
 	adapter, err := authority.NewACMEMTCIssuerWithCRL(f.authority, opened.Issuer,
 		options.ProvisionerID, options.MaxOutstanding, options.GroupPatterns,
 		options.LandmarkRetry, options.CACertificateDER)

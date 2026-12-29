@@ -9,6 +9,10 @@ import (
 )
 
 var (
+	// ErrTransactionNotStarted means no batch operation was executed because
+	// opening its native transaction failed. The underlying cause is retained.
+	// This classification is not permission to retry an external effect.
+	ErrTransactionNotStarted = errors.New("transaction did not start")
 	// ErrNotFound is the type returned on DB implementations if an item does not
 	// exist.
 	ErrNotFound = errors.New("not found")

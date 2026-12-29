@@ -172,6 +172,15 @@ func TestMTCFamilyOrderSelectionRefusals(t *testing.T) {
 		_, err := bound.SelectMTCIssuer(t.Context(), x.gate)
 		require.Error(t, err)
 	}
+	// An unsupported lifecycle binding fails after wrapper acquisition. Its
+	// cleanup must leave the real owner handles available for later selection.
+	prior := x.runtime.selector.lifecycle
+	x.runtime.selector.lifecycle = &mtcLegacyLifecycleValidator{}
+	_, err = x.gate.family.selectIssuer(t.Context(), "")
+	require.ErrorIs(t, err, errMTCServices)
+	x.runtime.selector.lifecycle = prior
+	_, err = x.gate.family.selectIssuer(t.Context(), "")
+	require.NoError(t, err)
 	x.gate.active.Store(false)
 	require.False(t, selected.(*mtcIssuerGate).available())
 	require.True(t, selected.(*mtcIssuerGate).readable())

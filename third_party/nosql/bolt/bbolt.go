@@ -301,7 +301,14 @@ func (db *DB) UpdateWithClock(tx *database.Tx) error {
 	return db.update(context.Background(), tx, true)
 }
 
-func (db *DB) update(ctx context.Context, tx *database.Tx, localClock bool) error {
+func (db *DB) update(ctx context.Context, tx *database.Tx, localClock bool) (err error) {
+	// A closed native handle cannot begin or commit this transaction. Preserve
+	// its native cause while exposing the common nosql no-write refusal.
+	defer func() {
+		if stderrors.Is(err, berrors.ErrDatabaseNotOpen) {
+			err = stderrors.Join(database.ErrTransactionClosed, err)
+		}
+	}()
 	return db.db.Update(func(boltTx *bolt.Tx) (err error) {
 		var b *bolt.Bucket
 		for _, q := range tx.Operations {

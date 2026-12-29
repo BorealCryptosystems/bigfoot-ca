@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	stderrors "errors"
 	"strings"
 	"time"
 
@@ -491,6 +492,11 @@ func (db *DB) updateContextClock(ctx context.Context, txn *database.Tx, localClo
 		}
 		return ctx.Err()
 	})
+	// A closed native database cannot commit the batch. Keep the provider
+	// error inspectable and expose the common no-write transaction refusal.
+	if stderrors.Is(err, badger.ErrDBClosed) {
+		return stderrors.Join(database.ErrTransactionClosed, err)
+	}
 	return classifyTransactionConflict(err)
 }
 

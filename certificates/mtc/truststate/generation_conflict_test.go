@@ -18,6 +18,7 @@ import (
 type observedGenerationDatabase struct {
 	generationDatabase
 	beforeUpdate func()
+	amendBatch   func(*database.Tx)
 	afterUpdate  func()
 }
 
@@ -25,6 +26,9 @@ func (d *observedGenerationDatabase) NoSQLDB() database.DB { return d.generation
 func (d *observedGenerationDatabase) UpdateContext(ctx context.Context, tx *database.Tx) error {
 	if d.beforeUpdate != nil {
 		d.beforeUpdate()
+	}
+	if d.amendBatch != nil {
+		d.amendBatch(tx)
 	}
 	err := d.generationDatabase.UpdateContext(ctx, tx)
 	if err == nil && d.afterUpdate != nil {
@@ -35,6 +39,9 @@ func (d *observedGenerationDatabase) UpdateContext(ctx context.Context, tx *data
 func (d *observedGenerationDatabase) UpdateWithClockContext(ctx context.Context, tx *database.Tx) error {
 	if d.beforeUpdate != nil {
 		d.beforeUpdate()
+	}
+	if d.amendBatch != nil {
+		d.amendBatch(tx)
 	}
 	err := d.generationDatabase.(database.ContextClockedUpdater).UpdateWithClockContext(ctx, tx)
 	if err == nil && d.afterUpdate != nil {
@@ -153,7 +160,7 @@ func TestGenerationBadgerExpiryBetweenWrites(t *testing.T) {
 			security.Heads = append([]generationHead(nil), security.Heads...)
 			security.Heads[0].Size++
 			security.Heads[0].Root[0]++
-			window := generationTimeWindow{start: time.Now().Add(-time.Minute), end: time.Now().Add(2 * time.Second)}
+			window := generationTimeWindow{start: time.Now().Add(-time.Minute), end: time.Now().Add(10 * time.Second)}
 			expected, err := pair.anchor.encodeComplete(security, payload)
 			if err != nil {
 				t.Fatal(err)

@@ -504,7 +504,7 @@ func (db *DB) Update(tx *database.Tx) error {
 func (db *DB) updateOnce(ctx context.Context, tx *database.Tx) error {
 	sqlTx, err := db.db.BeginTx(ctx, nil)
 	if err != nil {
-		return errors.WithStack(err)
+		return stderrors.Join(database.ErrTransactionNotStarted, errors.WithStack(err))
 	}
 	return db.updateOnSQLTx(ctx, tx, sqlTx)
 }
