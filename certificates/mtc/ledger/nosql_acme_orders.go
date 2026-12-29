@@ -5,6 +5,7 @@ package ledger
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -64,7 +65,10 @@ func (j *NoSQLJournal) acmeCount() (uint64, []byte, error) {
 }
 
 // BindACMEOrder stores a bounded locator. The ACME database alone decides
-// whether its account and order remain authorized.
+// whether its account and order remain authorized. A family journal binds a
+// new locator only while current, committing its immutable family index in
+// the same transaction. Existing identical bindings remain readable after
+// rotation; no uncertain family write is retried or converted to success.
 func (j *NoSQLJournal) BindACMEOrder(ref ACMEOrderRef,
 	maxOutstanding int,
 ) error {
@@ -81,6 +85,9 @@ func (j *NoSQLJournal) BindACMEOrder(ref ACMEOrderRef,
 	}
 	if found {
 		if prior == ref {
+			if j.family != nil {
+				return j.checkFamilyACMERef(ref, wire)
+			}
 			return nil
 		}
 		return ErrConflict
@@ -99,6 +106,22 @@ func (j *NoSQLJournal) BindACMEOrder(ref ACMEOrderRef,
 	tx.Cmp(noSQLACMEOrderTable, noSQLKey('a', ref.RequestID[:]), nil)
 	tx.Set(noSQLACMEOrderTable, noSQLACMECountKey, next[:])
 	tx.Set(noSQLACMEOrderTable, noSQLKey('a', ref.RequestID[:]), wire)
+	if j.family != nil {
+		if err := j.addFamilyACMEBinding(tx, ref, wire); err != nil {
+			return err
+		}
+		updater, ok := j.db.(database.ContextUpdater)
+		if !ok {
+			return database.ErrOpNotSupported
+		}
+		if err := updater.UpdateContext(context.Background(), tx); err != nil {
+			if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
+				return err
+			}
+			return errors.Join(ErrUncertain, err)
+		}
+		return nil
+	}
 	if err := j.db.Update(tx); err != nil {
 		prior, found, readErr := j.ACMEOrderByRequestID(ref.RequestID)
 		if readErr == nil && found && prior == ref {

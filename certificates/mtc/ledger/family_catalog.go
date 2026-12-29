@@ -24,7 +24,7 @@ var noSQLFamilyTable = []byte("mtc_family_catalog")
 var noSQLFamilyKey = []byte("catalog")
 
 const familyCatalogBytes = 71
-const familyCatalogVersion = 3 // Includes the shared landmark indexes.
+const familyCatalogVersion = 4 // Includes immutable request-to-journal bindings.
 
 // ErrClosedJournal requires a new operation bound to the current journal.
 // It never authorizes moving an existing request to another origin.
@@ -145,7 +145,7 @@ func (c NoSQLFamilyConfig) decode(raw []byte) (familyCatalog, error) {
 // creation is separate from publication and does not initialize a family.
 func NoSQLFamilyTables() [][]byte {
 	return [][]byte{NoSQLJournalTable(), NoSQLACMEOrderTable(),
-		logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs), bytes.Clone(noSQLFamilyLandmarks)}
+		logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs), bytes.Clone(noSQLFamilyLandmarks), bytes.Clone(noSQLFamilyRequests)}
 }
 
 // OpenLocalNoSQLFamily reads an existing catalog and its exact key layout.
@@ -196,7 +196,7 @@ func (f *NoSQLFamily) read(ctx context.Context) (familyCatalog, []byte, error) {
 
 func (f *NoSQLFamily) scope(ctx context.Context, number uint16) (*logstore.DB, error) {
 	return logstore.Open(ctx, f.store, f.config.layout(), number,
-		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}, [][]byte{noSQLFamilyTable, noSQLFamilyLogs, noSQLFamilyLandmarks})
+		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}, [][]byte{noSQLFamilyTable, noSQLFamilyLogs, noSQLFamilyLandmarks, noSQLFamilyRequests})
 }
 
 // Current returns one bounded snapshot. It does not bind a request, select a
