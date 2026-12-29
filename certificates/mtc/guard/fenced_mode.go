@@ -26,7 +26,7 @@ func checkGuardMode(tx database.ReadTransaction, fenced bool) error {
 // Conversion of a nonempty v1 history is refused so effect identities cannot
 // be mixed across protocols.
 func (s *Store) EnableFencedProtocol() error {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.family != nil {
 		return ErrCorrupt
 	}
 	return s.write(func(tx database.WriteTransaction) error {

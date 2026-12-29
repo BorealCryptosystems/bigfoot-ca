@@ -203,6 +203,15 @@ func openMTCLabService(cfg mtcLabConfig,
 	var publicDistribution *transport.PublicMirrorDistribution
 	switch cfg.Role {
 	case "guard":
+		if cfg.LastLogNumber != 0 {
+			family, openErr := guard.OpenFamily(cfg.GuardPath, valid.origin, cfg.LastLogNumber, cfg.MaxEntries, cfg.MaxReservations)
+			if openErr != nil {
+				return nil, openErr
+			}
+			closeStore = family.Close
+			handler, err = transport.NewGuardFamilyHandler(family, roles, valid.limits)
+			break
+		}
 		store, openErr := guard.Open(cfg.GuardPath, valid.origin,
 			cfg.MaxReservations)
 		if openErr != nil {

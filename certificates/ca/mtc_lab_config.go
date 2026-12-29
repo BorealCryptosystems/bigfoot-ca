@@ -34,6 +34,7 @@ type mtcLabConfig struct {
 	CAID             []byte                 `json:"caId"`
 	MirrorID         []byte                 `json:"mirrorId"`
 	LogNumber        uint16                 `json:"logNumber"`
+	LastLogNumber    uint16                 `json:"lastLogNumber,omitempty"`
 	CAPublic         []byte                 `json:"caPublic"`
 	MirrorPublic     []byte                 `json:"mirrorPublic"`
 	ServerCert       string                 `json:"serverCert"`
@@ -166,6 +167,14 @@ func (cfg mtcLabConfig) validate() (mtcLabValidated, error) {
 		cfg.MirrorClientCert == "" || cfg.MaxBodyBytes <= 0 ||
 		cfg.MaxConcurrent <= 0 {
 		return valid, errors.New("incomplete or invalid MTC service")
+	}
+	if cfg.LastLogNumber != 0 {
+		if cfg.LogNumber != 1 || cfg.LastLogNumber <= 1 || cfg.FencedProtocol || cfg.Role != "guard" {
+			return valid, errors.New("unsupported multi-log MTC service configuration")
+		}
+		if cfg.MaxEntries == 0 || cfg.MaxEntries > 1<<48-1 || cfg.MaxReservations < cfg.MaxEntries {
+			return valid, errors.New("MTC guard family requires an entry capacity covered by its reservation limit")
+		}
 	}
 	if cfg.Role == "guard" && (cfg.GuardPath == "" || cfg.MaxReservations == 0) {
 		return valid, errors.New("MTC guard store and capacity are required")
