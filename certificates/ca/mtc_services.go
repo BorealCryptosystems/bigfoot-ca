@@ -30,7 +30,7 @@ import (
 var errMTCServices = errors.New("mtc services: invalid configuration or state")
 var errMTCUnavailable = errors.New("mtc services: issuance is unavailable")
 
-// mtcOptions attaches one MTC log to an explicitly selected ACME provisioner.
+// mtcOptions attaches an MTC authority to an explicitly selected ACME provisioner.
 // The caller supplies the already configured signer and authenticated guard
 // and mirror clients; no key or external service is created implicitly.
 type mtcOptions struct {
@@ -61,6 +61,7 @@ func withMTC(configuration mtcOptions) Option {
 
 type mtcServices struct {
 	family             *mtcFamilyRuntime
+	familyLoops        *mtcFamilyServices
 	runtime            *mtcruntime.Runtime
 	participant        *mtcRegistryParticipant
 	viewStore          *authoritydb.DB
@@ -126,6 +127,9 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	if err != nil || selected == nil ||
 		selected.GetType() != provisioner.TypeACME {
 		return nil, errMTCServices
+	}
+	if ca.config.MTC != nil && ca.config.MTC.LastLogNumber != 0 {
+		return ca.attachMTCFamily(ctx, database, options, localStore)
 	}
 	var opened *mtcruntime.Runtime
 	var viewStore *authoritydb.DB
@@ -531,7 +535,7 @@ func (s *mtcServices) run(parent context.Context) error {
 	s.gate.maintenance.Store(s.checkpointVerified)
 	issuanceReady := true
 	if !s.sqlFenced {
-		if _, err := s.runtime.Worker.Step(ctx); err != nil {
+		if _, err := s.checkpointStep(ctx); err != nil {
 			issuanceReady = false
 			if failure := s.serviceResult("checkpoint startup", ctx, err); failure != nil {
 				log.Printf("MTC issuance did not start; historical reads remain available: %v", failure)
@@ -577,18 +581,15 @@ func (s *mtcServices) run(parent context.Context) error {
 		}
 		writers.Go(func() error {
 			return s.serviceResult("checkpoint worker", writerContext,
-				s.runtime.Worker.Run(writerContext, s.options.WorkerInterval,
-					s.options.MaxRetries))
+				s.runCheckpoints(writerContext))
 		})
 		writers.Go(func() error {
 			return s.serviceResult("landmark manager", writerContext,
-				s.runtime.Landmark.Run(writerContext, s.options.LandmarkInterval,
-					s.options.MaxRetries))
+				s.runLandmarks(writerContext))
 		})
 		writers.Go(func() error {
 			return s.serviceResult("ACME completion", writerContext,
-				s.completion.Run(writerContext, s.options.CompletionInterval,
-					s.options.MaxRetries))
+				s.runCompletions(writerContext))
 		})
 	}
 	group.Go(func() error {
@@ -623,19 +624,19 @@ func (s *mtcServices) run(parent context.Context) error {
 			}
 		})
 	}
-	if s.publicDistribution != nil {
+	if s.publicDistribution != nil || s.publicPromote != nil {
 		group.Go(func() error {
 			interval := s.publicInterval
-			if !s.sqlFenced && s.publicDistribution.LDPEnabled {
+			if !s.sqlFenced && s.publicDistribution != nil && s.publicDistribution.LDPEnabled {
 				// Do not wait a full freshness window when an operator configured a slow poll.
 				interval = min(interval, max(time.Second, s.publicDistribution.MaxCheckpointAge/2))
 			}
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
-				promote := s.publicDistribution.Promote
-				if s.publicPromote != nil {
-					promote = s.publicPromote
+				promote := s.publicPromote
+				if promote == nil {
+					promote = s.publicDistribution.Promote
 				}
 				if err := promote(groupContext); err != nil &&
 					groupContext.Err() == nil {
@@ -718,7 +719,7 @@ func (s *mtcServices) stop() error {
 	if s.validationState != nil {
 		validationError = s.validationState.Close()
 	}
-	runtimeError := s.runtime.Close()
+	runtimeError := errors.Join(s.runtime.Close(), s.familyLoops.close())
 	if s.viewStore != nil {
 		viewError = s.viewStore.Shutdown()
 	}

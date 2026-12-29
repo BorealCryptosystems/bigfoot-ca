@@ -68,6 +68,13 @@ func newMTCFamilyACMEFixtureCapacity(t *testing.T, driver string, crl bool, capa
 	gate.active.Store(true)
 	gate.maintenance.Store(true)
 	t.Cleanup(func() { gate.service.Store(nil) })
+	return serveMTCFamilyACMEFixture(t, x, store, a, gate)
+}
+
+func serveMTCFamilyACMEFixture(t *testing.T, x *mtcFamilyRuntimeFixture,
+	store *acmeNoSQL.DB, a *authority.Authority, gate *mtcIssuerGate,
+) *mtcFamilyACMEFixture {
+	t.Helper()
 	ctx := authority.NewContext(t.Context(), a)
 	ctx = acme.NewContext(ctx, store, acme.NewClient(), acme.NewLinker("", "acme"), nil)
 	ctx = acme.NewMTCOrderIssuerContext(ctx, gate)
