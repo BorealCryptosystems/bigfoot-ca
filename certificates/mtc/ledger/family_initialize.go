@@ -20,13 +20,15 @@ import (
 // its role/ACME tables empty and prepare the independent view before this call.
 // sharedTables allow only those caller publication tables. The supplied Tx is
 // not modified. No failed or uncertain publication is retried here.
+// domain is the UUID already used to bind the prepared independent view.
 func InitializeLocalNoSQLFamily(ctx context.Context, store database.DB,
-	config NoSQLFamilyConfig, sharedTables [][]byte, publication *database.Tx,
+	config NoSQLFamilyConfig, domain uuid.UUID, sharedTables [][]byte, publication *database.Tx,
 ) (*NoSQLFamily, error) {
 	if ctx == nil || nilNoSQLDependency(store) || publication == nil {
 		return nil, ErrCorrupt
 	}
-	if err := config.validate(); err != nil {
+	identity, err := config.Identity(domain)
+	if err != nil {
 		return nil, err
 	}
 	prepared := new(database.Tx)
@@ -49,7 +51,7 @@ func InitializeLocalNoSQLFamily(ctx context.Context, store database.DB,
 			return nil, ErrCorrupt
 		}
 	}
-	shared := [][]byte{logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable)}
+	shared := [][]byte{logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs)}
 	shared = append(shared, sharedTables...)
 	scope, err := logstore.New(store, 1, [][]byte{noSQLJournalTable, noSQLACMEOrderTable}, shared)
 	if err != nil {
@@ -59,21 +61,15 @@ func InitializeLocalNoSQLFamily(ctx context.Context, store database.DB,
 	if !ok {
 		return nil, database.ErrOpNotSupported
 	}
-	occupied, err := inspector.HasAny(noSQLFamilyTable)
-	if err != nil || occupied {
-		return nil, errors.Join(ErrCorrupt, err)
+	for _, table := range [][]byte{noSQLFamilyTable, noSQLFamilyLogs} {
+		occupied, err := inspector.HasAny(table)
+		if err != nil || occupied {
+			return nil, errors.Join(ErrCorrupt, err)
+		}
 	}
 	tx := new(database.Tx)
 	if err := logstore.AddLayoutInitialization(ctx, tx, store, config.layout(),
 		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}); err != nil {
-		return nil, err
-	}
-	domain, err := uuid.NewRandom()
-	if err != nil {
-		return nil, err
-	}
-	identity, err := config.identity(domain)
-	if err != nil {
 		return nil, err
 	}
 	origin, err := certificate.LogOrigin(config.CAID, 1)

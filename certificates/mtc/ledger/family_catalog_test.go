@@ -16,6 +16,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+	"github.com/google/uuid"
 	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
 )
@@ -47,7 +48,7 @@ func familyRolePublication() *database.Tx {
 
 func initializeFamily(t *testing.T, owner database.DB, config ledger.NoSQLFamilyConfig) *ledger.NoSQLFamily {
 	t.Helper()
-	family, err := ledger.InitializeLocalNoSQLFamily(context.Background(), owner, config,
+	family, err := ledger.InitializeLocalNoSQLFamily(context.Background(), owner, config, uuid.New(),
 		[][]byte{familyRoleTable}, familyRolePublication())
 	require.NoError(t, err)
 	return family
@@ -63,7 +64,7 @@ func TestNoSQLFamilyPublication(t *testing.T) {
 			publication := familyRolePublication()
 			publication.Cmp(familyRoleTable, []byte("refuse"), []byte{1})
 			publication.Operations[0].Result = []byte("caller-owned")
-			_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, [][]byte{familyRoleTable}, publication)
+			_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, uuid.New(), [][]byte{familyRoleTable}, publication)
 			require.ErrorIs(t, err, database.ErrCompareFailed)
 			require.Equal(t, []byte("caller-owned"), publication.Operations[0].Result)
 			for _, table := range append(ledger.NoSQLFamilyTables(), familyRoleTable) {
@@ -87,7 +88,7 @@ func TestNoSQLFamilyPublication(t *testing.T) {
 				_, err := family.Journal(ctx, number, 65535, 65535)
 				require.Error(t, err)
 			}
-			_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, [][]byte{familyRoleTable}, familyRolePublication())
+			_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, uuid.New(), [][]byte{familyRoleTable}, familyRolePublication())
 			require.Error(t, err)
 			require.NoError(t, owner.Shutdown())
 			reopened, err := authoritydb.OpenForRole(ownerConfig)
@@ -115,16 +116,16 @@ func TestNoSQLFamilyRefusals(t *testing.T) {
 	invalid[3].Capacity = 0
 	invalid[4].Capacity = 1 << 48
 	for _, cfg := range invalid {
-		_, err := ledger.InitializeLocalNoSQLFamily(ctx, owner, cfg, [][]byte{familyRoleTable}, familyRolePublication())
+		_, err := ledger.InitializeLocalNoSQLFamily(ctx, owner, cfg, uuid.New(), [][]byte{familyRoleTable}, familyRolePublication())
 		require.Error(t, err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err := ledger.InitializeLocalNoSQLFamily(canceled, owner, config, [][]byte{familyRoleTable}, familyRolePublication())
+	_, err := ledger.InitializeLocalNoSQLFamily(canceled, owner, config, uuid.New(), [][]byte{familyRoleTable}, familyRolePublication())
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, nil, familyRolePublication())
+	_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, uuid.New(), nil, familyRolePublication())
 	require.Error(t, err)
-	_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, [][]byte{familyTestTable}, familyRolePublication())
+	_, err = ledger.InitializeLocalNoSQLFamily(ctx, owner, config, uuid.New(), [][]byte{familyTestTable}, familyRolePublication())
 	require.Error(t, err)
 	family := initializeFamily(t, owner, config)
 	for _, change := range []func(*ledger.NoSQLFamilyConfig){

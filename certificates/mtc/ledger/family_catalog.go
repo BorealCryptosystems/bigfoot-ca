@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"sync"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/internal/logstore"
@@ -21,6 +22,7 @@ var noSQLFamilyTable = []byte("mtc_family_catalog")
 var noSQLFamilyKey = []byte("catalog")
 
 const familyCatalogBytes = 71
+const familyCatalogVersion = 2 // Includes the immutable closed-log table.
 
 // ErrClosedJournal requires a new operation bound to the current journal.
 // It never authorizes moving an existing request to another origin.
@@ -48,6 +50,7 @@ type NoSQLFamilyIdentity struct {
 // NoSQLFamily borrows the authority's existing nosql owner. It has no file,
 // connection, background worker, per-log cache or process coordination.
 type NoSQLFamily struct {
+	rotation sync.Mutex
 	store    database.DB
 	reader   database.ContextBoundedReader
 	config   NoSQLFamilyConfig
@@ -73,7 +76,10 @@ func (c NoSQLFamilyConfig) validate() error {
 	return err
 }
 
-func (c NoSQLFamilyConfig) identity(domain uuid.UUID) (NoSQLFamilyIdentity, error) {
+// Identity binds a freshly generated domain to this configuration before
+// either store is initialized. This permits preparing the independent view
+// before publishing the authority catalog. It performs no persistent write.
+func (c NoSQLFamilyConfig) Identity(domain uuid.UUID) (NoSQLFamilyIdentity, error) {
 	if err := c.validate(); err != nil {
 		return NoSQLFamilyIdentity{}, err
 	}
@@ -81,7 +87,7 @@ func (c NoSQLFamilyConfig) identity(domain uuid.UUID) (NoSQLFamilyIdentity, erro
 		return NoSQLFamilyIdentity{}, ErrCorrupt
 	}
 	h := sha256.New()
-	h.Write([]byte("bigfoot-mtc-family-v1\x00"))
+	h.Write([]byte("bigfoot-mtc-family-v2\x00"))
 	var fields [12]byte
 	binary.BigEndian.PutUint16(fields[:2], 1)
 	binary.BigEndian.PutUint16(fields[2:4], c.Last)
@@ -98,7 +104,7 @@ func (c NoSQLFamilyConfig) identity(domain uuid.UUID) (NoSQLFamilyIdentity, erro
 
 func (c NoSQLFamilyConfig) encode(state familyCatalog) []byte {
 	raw := make([]byte, familyCatalogBytes)
-	raw[0] = 1
+	raw[0] = familyCatalogVersion
 	copy(raw[1:17], state.identity.Domain[:])
 	copy(raw[17:49], state.identity.Hash[:])
 	binary.BigEndian.PutUint16(raw[49:51], 1)
@@ -110,7 +116,7 @@ func (c NoSQLFamilyConfig) encode(state familyCatalog) []byte {
 }
 
 func (c NoSQLFamilyConfig) decode(raw []byte) (familyCatalog, error) {
-	if len(raw) != familyCatalogBytes || raw[0] != 1 ||
+	if len(raw) != familyCatalogBytes || raw[0] != familyCatalogVersion ||
 		binary.BigEndian.Uint16(raw[49:51]) != 1 ||
 		binary.BigEndian.Uint16(raw[51:53]) != c.Last ||
 		binary.BigEndian.Uint64(raw[53:61]) != c.Capacity {
@@ -118,7 +124,7 @@ func (c NoSQLFamilyConfig) decode(raw []byte) (familyCatalog, error) {
 	}
 	var domain uuid.UUID
 	copy(domain[:], raw[1:17])
-	identity, err := c.identity(domain)
+	identity, err := c.Identity(domain)
 	if err != nil || !bytes.Equal(raw[17:49], identity.Hash[:]) {
 		return familyCatalog{}, errors.Join(ErrCorrupt, err)
 	}
@@ -136,7 +142,7 @@ func (c NoSQLFamilyConfig) decode(raw []byte) (familyCatalog, error) {
 // creation is separate from publication and does not initialize a family.
 func NoSQLFamilyTables() [][]byte {
 	return [][]byte{NoSQLJournalTable(), NoSQLACMEOrderTable(),
-		logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable)}
+		logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs)}
 }
 
 // OpenLocalNoSQLFamily reads an existing catalog and its exact key layout.
@@ -187,7 +193,7 @@ func (f *NoSQLFamily) read(ctx context.Context) (familyCatalog, []byte, error) {
 
 func (f *NoSQLFamily) scope(ctx context.Context, number uint16) (*logstore.DB, error) {
 	return logstore.Open(ctx, f.store, f.config.layout(), number,
-		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}, [][]byte{noSQLFamilyTable})
+		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}, [][]byte{noSQLFamilyTable, noSQLFamilyLogs})
 }
 
 // Current returns one bounded snapshot. It does not bind a request, select a
