@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -129,5 +131,20 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 	}
 	if _, err := order.mtcBinding("origin", nil); err == nil {
 		t.Fatal("empty CSR received a binding")
+	}
+}
+
+func TestMTCSubmissionFailurePreservesDiagnostic(t *testing.T) {
+	cause := errors.New("private backend diagnostic")
+	for _, action := range []string{"recording", "submitting"} {
+		order := &Order{ID: "order"}
+		err := order.mtcSubmissionError(context.Background(), nil, cause, action)
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), action) {
+			t.Fatalf("lost failure stage or cause: %v", err)
+		}
+		var problem *Error
+		if !errors.As(err, &problem) || strings.Contains(problem.Detail, cause.Error()) {
+			t.Fatal("internal diagnostic exposed in the public problem")
+		}
 	}
 }

@@ -192,6 +192,19 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 		if !o.MTC.Valid() || o.CertificateID != "" {
 			return NewErrorISE("invalid processing order %s", o.ID)
 		}
+		if store, ok := db.(MTCFamilyOrderStore); ok {
+			updated, err := store.RefreshMTCFamilyOrder(ctx, o.ID, o.AccountID, o.ProvisionerID)
+			if err != nil {
+				return err
+			}
+			if updated == nil {
+				return NewErrorISE("MTC order refresh is unavailable")
+			}
+			*o = *updated
+			if o.Status == StatusInvalid {
+				return releaseInvalidReplacement(ctx, db, o)
+			}
+		}
 		// The reserved request may already have reached the journal. Expiry
 		// stops new issuance but cannot erase an uncertain external effect.
 		return nil
@@ -672,14 +685,15 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 				*reserved.MTCLifecycle != lifecycle.binding) {
 			return NewErrorISE("MTC order reservation changed")
 		}
+		*o = *reserved
 		if err := mtcIssuer.BindMTCOrder(ctx, o.ID, o.AccountID,
 			binding.RequestID, binding.CSRHash); err != nil {
-			return WrapErrorISE(err, "error recording MTC order %s", o.ID)
+			return o.mtcSubmissionError(ctx, db, err, "recording")
 		}
 		if _, err := mtcIssuer.SubmitACMEMTCWithContext(ctx,
 			binding.RequestID, o.ProvisionerID, csr, signOptions,
 			signOps...); err != nil {
-			return WrapErrorISE(err, "error submitting MTC order %s", o.ID)
+			return o.mtcSubmissionError(ctx, db, err, "submitting")
 		}
 		processing, err := store.MarkMTCOrderProcessing(ctx, o.ID,
 			o.AccountID, o.ProvisionerID, binding)
