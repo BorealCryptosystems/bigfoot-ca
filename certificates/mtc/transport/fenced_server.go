@@ -301,8 +301,12 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		len(public) == 1 && (public[0] == nil || public[0].Replica != replica) {
 		return nil, errInput
 	}
+	var publication func(*http.Request) (fencedMirrorPublication, error)
+	if len(public) == 1 {
+		publication = func(*http.Request) (fencedMirrorPublication, error) { return public[0], nil }
+	}
 	handler, err := newFencedMirrorHandler(func(*http.Request) (fencedMirrorService, error) { return replica, nil },
-		roles, limits, "/internal/mtc/v2/mirror", public...)
+		roles, limits, "/internal/mtc/v2/mirror", publication)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +317,7 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 }
 
 func newFencedMirrorHandler(resolve func(*http.Request) (fencedMirrorService, error), roles RoleFingerprints,
-	limits Limits, prefix string, public ...*PublicMirrorDistribution,
+	limits Limits, prefix string, publication func(*http.Request) (fencedMirrorPublication, error),
 ) (http.Handler, error) {
 	a, err := newAdmission(roles.Mirror, limits)
 	if err != nil {
@@ -465,7 +469,7 @@ func newFencedMirrorHandler(resolve func(*http.Request) (fencedMirrorService, er
 			Version: fencedRPCVersion, Found: found, Result: result,
 		})
 	})
-	if len(public) == 1 {
+	if publication != nil {
 		mux.HandleFunc("POST "+prefix+"/public/refresh", func(w http.ResponseWriter, r *http.Request) {
 			if !a.enter(w, r) {
 				return
@@ -523,7 +527,7 @@ func newFencedMirrorHandler(resolve func(*http.Request) (fencedMirrorService, er
 				return
 			}
 			defer a.leave()
-			_, err := resolve(r)
+			public, err := publication(r)
 			if err != nil {
 				writeFencedError(w, err)
 				return
@@ -536,7 +540,7 @@ func newFencedMirrorHandler(resolve func(*http.Request) (fencedMirrorService, er
 				http.Error(w, "unsupported version", http.StatusBadRequest)
 				return
 			}
-			stored, result, err := public[0].PromoteFenced(r.Context(),
+			stored, result, err := public.PromoteFenced(r.Context(),
 				request.Claim, request.Proof, request.Note)
 			if err != nil {
 				writeFencedError(w, err)
@@ -560,7 +564,7 @@ func newFencedMirrorHandler(resolve func(*http.Request) (fencedMirrorService, er
 				return
 			}
 			defer a.leave()
-			_, err := resolve(r)
+			public, err := publication(r)
 			if err != nil {
 				writeFencedError(w, err)
 				return
@@ -573,7 +577,7 @@ func newFencedMirrorHandler(resolve func(*http.Request) (fencedMirrorService, er
 				http.Error(w, "unsupported version", http.StatusBadRequest)
 				return
 			}
-			if err := public[0].restoreFenced(r.Context(),
+			if err := public.restoreFenced(r.Context(),
 				request.Proof, request.Result, request.Refresh); err != nil {
 				writeFencedError(w, err)
 				return

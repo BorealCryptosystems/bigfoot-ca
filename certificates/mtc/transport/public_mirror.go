@@ -18,13 +18,31 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
+
+// PublicMirrorReplica is the existing replica surface needed by distribution.
+// A family implementation borrows one exact journal without a private signer.
+type PublicMirrorReplica interface {
+	Identity() (string, string, *mldsa.PublicKey)
+	MirrorIdentity() (string, *mldsa.PublicKey)
+	State() (checkpoint.State, error)
+	FencedProtocol() (bool, error)
+	CheckpointNote() ([]byte, error)
+	PublicCheckpointNote() ([]byte, bool, error)
+	HasEntry(uint64) bool
+	VerifyPublicCandidate(checkpoint.Candidate) error
+	PublicSnapshot() (effect.PublicSnapshot, bool, error)
+	StorePublicSnapshotFenced(effect.PublicSnapshot) (effect.PublicSnapshot, []byte, error)
+	LookupEffect([32]byte) (effect.Result, bool, error)
+	publicMirrorTiles
+}
 
 // PublicMirrorDistribution serves a locally promoted prefix of the mirror's
 // durable replica. It has no access to the private submission handler.
 type PublicMirrorDistribution struct {
-	Replica          *mirror.Replica
+	Replica          PublicMirrorReplica
 	MaxResponseBytes int
 	MaxConcurrent    int
 	MaxCheckpointAge time.Duration
@@ -34,7 +52,7 @@ type PublicMirrorDistribution struct {
 	prefix           string
 }
 
-func NewPublicMirrorDistribution(replica *mirror.Replica, maxResponseBytes,
+func NewPublicMirrorDistribution(replica PublicMirrorReplica, maxResponseBytes,
 	maxConcurrent int, maxCheckpointAge time.Duration, prefixPath string,
 ) (*PublicMirrorDistribution, error) {
 	if replica == nil || maxResponseBytes <= 0 || maxConcurrent <= 0 ||

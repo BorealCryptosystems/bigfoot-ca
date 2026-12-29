@@ -29,7 +29,7 @@ func restoreBase(slot *atomic.Pointer[publicSnapshot], stored effect.PublicSnaps
 		if previous.state.Size > state.Size || previous.state.Size == state.Size && previous.state != state {
 			return effect.ErrConflict
 		}
-		if previous.state == state && previous.refresh != nil {
+		if previous.state == state && (previous.refresh != nil || previous.local != nil) {
 			return nil
 		}
 	}
@@ -246,6 +246,11 @@ func validateRefreshProgress(previous, next *publicSnapshot) error {
 	}
 	if previous.state.Size > next.state.Size ||
 		previous.state.Size == next.state.Size && previous.state != next.state {
+		return effect.ErrConflict
+	}
+	if previous.state == next.state && previous.local != nil && next.refresh != nil &&
+		(next.refresh.CA.Timestamp < uint64(previous.local.ca.Unix()) ||
+			next.refresh.Mirror.Timestamp < uint64(previous.local.mirror.Unix())) {
 		return effect.ErrConflict
 	}
 	if previous.state == next.state && previous.refresh != nil {

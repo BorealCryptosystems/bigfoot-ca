@@ -77,13 +77,23 @@ type fencedMirrorService interface {
 // NewFencedMirrorFamilyHandler exposes the existing private checkpoint
 // operations for exact family journals. All logs share the same mTLS role,
 // request bounds and admission limit; selecting one creates no process/store.
-func NewFencedMirrorFamilyHandler(family *mirror.Family, roles RoleFingerprints, limits Limits) (http.Handler, error) {
+func NewFencedMirrorFamilyHandler(family *mirror.Family, roles RoleFingerprints, limits Limits, public ...*PublicMirrorFamilyDistribution) (http.Handler, error) {
 	fenced, err := family.FencedProtocol()
 	if err != nil {
 		return nil, err
 	}
-	if !fenced || !roles.valid() {
+	if !fenced || !roles.valid() || len(public) > 1 || len(public) == 1 && (public[0] == nil || public[0].family != family) {
 		return nil, errInput
+	}
+	var publication func(*http.Request) (fencedMirrorPublication, error)
+	if len(public) == 1 {
+		publication = func(r *http.Request) (fencedMirrorPublication, error) {
+			number, err := familyLogNumber(r)
+			if err != nil {
+				return nil, err
+			}
+			return public[0].publication(number)
+		}
 	}
 	return newFencedMirrorHandler(func(r *http.Request) (fencedMirrorService, error) {
 		number, err := familyLogNumber(r)
@@ -91,5 +101,5 @@ func NewFencedMirrorFamilyHandler(family *mirror.Family, roles RoleFingerprints,
 			return nil, err
 		}
 		return family.Log(number)
-	}, roles, limits, "/internal/mtc/v2/mirror/{logNumber}")
+	}, roles, limits, "/internal/mtc/v2/mirror/{logNumber}", publication)
 }
