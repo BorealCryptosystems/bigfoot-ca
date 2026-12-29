@@ -37,7 +37,7 @@ func (d generationDomain) decodeComplete(raw generationRaw) (generationSecurity,
 	if err := d.validateMarkers(raw, false); err != nil {
 		return generationSecurity{}, Snapshot{}, err
 	}
-	security, err := decodeGenerationSecurity(raw[generationSecurityField], d.limits)
+	security, err := decodeGenerationSecurityShape(raw[generationSecurityField])
 	if err != nil || security.Identity != d.identity {
 		return generationSecurity{}, Snapshot{}, errors.Join(ErrState, err)
 	}

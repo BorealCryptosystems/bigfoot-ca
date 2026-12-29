@@ -53,14 +53,19 @@ type generationDomain struct {
 	role      generationDomainRole
 	maxPolicy int
 	limits    generationRecordLimits
+	// A transition can replace a larger old representation with a smaller
+	// coalesced one. Read bounds cover both; write limits remain those above.
+	readSecurityBytes int
 }
 
 func (d generationDomain) valueLimits() ([generationFieldCount]int, error) {
 	security, err := d.limits.maxBytes()
 	if err != nil || d.db == nil || d.maxPolicy <= 0 || d.maxPolicy > database.MaxBoundedGetValueBytes-40 ||
+		d.readSecurityBytes < 0 || d.readSecurityBytes > database.MaxBoundedGetValueBytes ||
 		d.role != generationConfiguration && d.role != generationAnchor {
 		return [generationFieldCount]int{}, errors.Join(ErrState, err)
 	}
+	security = max(security, d.readSecurityBytes)
 	policy := 40
 	if d.role == generationConfiguration {
 		policy += d.maxPolicy
@@ -147,6 +152,9 @@ func (d generationDomain) publish(ctx context.Context, previous, next generation
 	}
 	security, _, err := d.decodeComplete(next)
 	if err != nil {
+		return err
+	}
+	if err := security.validate(d.limits); err != nil {
 		return err
 	}
 	if previous[generationPolicyField] != nil || previous[generationSecurityField] != nil {

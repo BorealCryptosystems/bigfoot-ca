@@ -108,7 +108,8 @@ func (pair generationPair) capture(ctx context.Context) (capturedGenerationPair,
 	if err != nil {
 		return capturedGenerationPair{}, err
 	}
-	if err := generationPreservesFloor(configSecurity, anchorSecurity, pair.anchor.limits); err != nil {
+	anchorLimits := generationRecordLimits{MaxHeads: max(1, len(anchorSecurity.Heads)), MaxRanges: len(anchorSecurity.Ranges)}
+	if err := generationPreservesFloor(configSecurity, anchorSecurity, anchorLimits); err != nil {
 		return capturedGenerationPair{}, err
 	}
 	if bytes.Equal(config[generationSecurityField], anchor[generationSecurityField]) {
