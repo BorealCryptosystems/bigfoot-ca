@@ -10,6 +10,7 @@ import (
 	"errors"
 	"math"
 
+	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -51,6 +52,10 @@ func newNoSQLDomain(db database.DB, maxBytes int,
 	table, requiredBytes, sizeErr := ValueRequirement(maxBytes)
 	if !ok || bounded == nil || sizeErr != nil {
 		return nosqlDomain{}, ErrState
+	}
+	generationPresent, err := nosql.TableExists(db, generationTable)
+	if err != nil || generationPresent {
+		return nosqlDomain{}, errors.Join(ErrState, err)
 	}
 	if createTable {
 		if err := bounded.CreateTable(trustTable); err != nil {

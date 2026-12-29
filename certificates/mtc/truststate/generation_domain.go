@@ -1,0 +1,179 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package truststate
+
+import (
+	"bytes"
+	"context"
+	"errors"
+
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
+)
+
+var generationTable = []byte("bigfoot_mtc_generation_v1")
+
+const (
+	generationIdentityField = iota
+	generationRoleField
+	generationFormatField
+	generationPolicyField
+	generationSecurityField
+	generationFieldCount
+)
+
+var generationKeys = [generationFieldCount][]byte{
+	[]byte("identity"), []byte("role"), []byte("format"),
+	[]byte("policy"), []byte("security"),
+}
+
+type generationDomainRole byte
+
+const (
+	generationConfiguration generationDomainRole = 1
+	generationAnchor        generationDomainRole = 2
+)
+
+type generationDatabase interface {
+	boundedDatabase
+	database.ContextBoundedReader
+	database.ContextPager
+	database.ContextUpdater
+	ListPage(bucket, after []byte, limit, maxValueBytes int) ([]*database.Entry, error)
+}
+
+// A raw capture owns its values. Nil means absent, not an empty stored value.
+// It is used for transaction preconditions, never as a validation attestation.
+type generationRaw [generationFieldCount][]byte
+
+type generationDomain struct {
+	db        generationDatabase
+	identity  [32]byte
+	role      generationDomainRole
+	maxPolicy int
+	limits    generationRecordLimits
+}
+
+func (d generationDomain) valueLimits() ([generationFieldCount]int, error) {
+	security, err := d.limits.maxBytes()
+	if err != nil || d.db == nil || d.maxPolicy <= 0 || d.maxPolicy > database.MaxBoundedGetValueBytes-40 ||
+		d.role != generationConfiguration && d.role != generationAnchor {
+		return [generationFieldCount]int{}, errors.Join(ErrState, err)
+	}
+	policy := 40
+	if d.role == generationConfiguration {
+		policy += d.maxPolicy
+	}
+	return [generationFieldCount]int{32, 1, 1, policy, security}, nil
+}
+
+// capture never creates schema or records. Its reads are deliberately not
+// claimed to form a transaction: publication compares every captured value.
+// The reader also checks semantic record bindings before exposing a snapshot.
+func (d generationDomain) capture(ctx context.Context) (generationRaw, bool, error) {
+	var raw generationRaw
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return raw, false, err
+	}
+	limits, err := d.valueLimits()
+	if err != nil {
+		return raw, false, err
+	}
+	legacy, err := nosql.TableExists(d.db, trustTable)
+	if err != nil || legacy {
+		return raw, false, errors.Join(ErrState, err)
+	}
+	present, err := nosql.TableExists(d.db, generationTable)
+	if err != nil || !present {
+		return raw, present, err
+	}
+	for i, key := range generationKeys {
+		value, err := d.db.GetBoundedContext(ctx, generationTable, key, limits[i])
+		if database.IsErrNotFound(err) {
+			continue
+		}
+		if err != nil || len(value) == 0 {
+			return generationRaw{}, true, errors.Join(ErrState, err)
+		}
+		raw[i] = value
+	}
+	// Detect foreign keys with one bounded row per read. The table has exactly
+	// five permitted keys; a sixth row is always invalid. Page values are
+	// globally bounded, while the point reads above enforce each field limit.
+	maxValue := max(limits[generationPolicyField], limits[generationSecurityField])
+	var after []byte
+	for count := 0; count <= generationFieldCount; count++ {
+		rows, err := d.db.ListPageContext(ctx, generationTable, after, 1, maxValue)
+		if err != nil {
+			return generationRaw{}, true, errors.Join(ErrState, err)
+		}
+		if len(rows) == 0 {
+			return raw, true, nil
+		}
+		if len(rows) != 1 || rows[0] == nil || count == generationFieldCount {
+			return generationRaw{}, true, ErrState
+		}
+		found := false
+		for i, key := range generationKeys {
+			if bytes.Equal(key, rows[0].Key) {
+				found = raw[i] != nil && bytes.Equal(raw[i], rows[0].Value)
+				break
+			}
+		}
+		if !found || len(after) != 0 && bytes.Compare(after, rows[0].Key) >= 0 {
+			return generationRaw{}, true, ErrState
+		}
+		after = rows[0].Key
+	}
+	return generationRaw{}, true, ErrState
+}
+
+// publish changes one existing domain atomically through nosql. Bootstrap
+// schema creation is a separate explicit administrative operation. In
+// particular this helper cannot perform DDL on a shared service handle.
+func (d generationDomain) publish(ctx context.Context, previous, next generationRaw) error {
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return err
+	}
+	limits, err := d.valueLimits()
+	if err != nil {
+		return err
+	}
+	for i := range generationKeys {
+		if len(next[i]) == 0 || len(next[i]) > limits[i] || len(previous[i]) > limits[i] {
+			return ErrState
+		}
+	}
+	security, _, err := d.decodeComplete(next)
+	if err != nil {
+		return err
+	}
+	if previous[generationPolicyField] != nil || previous[generationSecurityField] != nil {
+		old, _, err := d.decodeComplete(previous)
+		if err != nil {
+			return err
+		}
+		if err := generationPreservesFloor(old, security, d.limits); err != nil {
+			return err
+		}
+	} else if err := d.validateMarkers(previous, true); err != nil {
+		return err
+	}
+	legacy, err := nosql.TableExists(d.db, trustTable)
+	if err != nil || legacy {
+		return errors.Join(ErrState, err)
+	}
+	present, err := nosql.TableExists(d.db, generationTable)
+	if err != nil || !present {
+		return errors.Join(ErrState, err)
+	}
+	tx := new(database.Tx)
+	for i, key := range generationKeys {
+		tx.Cmp(generationTable, key, previous[i])
+	}
+	for i, key := range generationKeys {
+		tx.Set(generationTable, key, next[i])
+	}
+	return d.db.UpdateContext(ctx, tx)
+}
