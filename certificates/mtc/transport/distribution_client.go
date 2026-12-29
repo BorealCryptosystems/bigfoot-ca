@@ -204,7 +204,7 @@ func (verified VerifiedSubtree) verify(der []byte,
 
 func (client DistributionClient) read(ctx context.Context, resource string,
 	maxBytes int64, contentType string,
-) ([]byte, error) {
+) (data []byte, resultErr error) {
 	if client.RPC == nil || ctx == nil || maxBytes <= 0 ||
 		maxBytes >= 1<<63-1 || !strings.HasPrefix(resource, "/") {
 		return nil, errInput
@@ -231,7 +231,11 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 	if client.RPC.public &&
 		(response.StatusCode == http.StatusNotFound ||
 			response.StatusCode == http.StatusGone) {
@@ -252,15 +256,22 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 		compressed = &io.LimitedReader{R: response.Body, N: maxCompressed + 1}
 		decompressor, err := gzip.NewReader(compressed)
 		if err != nil {
-			return nil, ErrRemote
+			return nil, errors.Join(ErrRemote, err, ctx.Err())
 		}
-		defer decompressor.Close()
+		defer func() {
+			if err := decompressor.Close(); err != nil {
+				resultErr = errors.Join(resultErr, err)
+			}
+		}()
 		body = decompressor
 	default:
 		return nil, ErrRemote
 	}
-	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
-	if err != nil || int64(len(data)) > maxBytes ||
+	data, err = io.ReadAll(io.LimitReader(body, maxBytes+1))
+	if err != nil {
+		return nil, errors.Join(ErrRemote, err, ctx.Err())
+	}
+	if int64(len(data)) > maxBytes ||
 		compressed != nil && compressed.N == 0 {
 		return nil, ErrRemote
 	}
@@ -325,7 +336,10 @@ func (reader *verifiedTileReader) ReadTiles(tiles []tlog.Tile) ([][]byte, error)
 			data, err = reader.client.read(reader.ctx,
 				"/"+strconv.FormatUint(uint64(reader.client.LogNumber), 10)+
 					"/tile/"+fullResource, 8192, "application/octet-stream")
-			if err != nil || len(data) != 8192 {
+			if err != nil {
+				return nil, err
+			}
+			if len(data) != 8192 {
 				return nil, ErrRemote
 			}
 			fallback = true
@@ -333,7 +347,10 @@ func (reader *verifiedTileReader) ReadTiles(tiles []tlog.Tile) ([][]byte, error)
 		if fallback {
 			data = data[:tile.W*32]
 		}
-		if err != nil || len(data) != tile.W*32 {
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != tile.W*32 {
 			return nil, ErrRemote
 		}
 		if reader.client.MirrorRPC != nil {
@@ -351,7 +368,10 @@ func (reader *verifiedTileReader) ReadTiles(tiles []tlog.Tile) ([][]byte, error)
 			if fallback && len(mirrored) == 8192 {
 				mirrored = mirrored[:tile.W*32]
 			}
-			if err != nil || !bytes.Equal(data, mirrored) {
+			if err != nil {
+				return nil, err
+			}
+			if !bytes.Equal(data, mirrored) {
 				return nil, ErrRemote
 			}
 		}

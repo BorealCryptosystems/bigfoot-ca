@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -131,7 +132,7 @@ func TestDistributionReadSeparateGzipAndDecodedLimits(t *testing.T) {
 			got, err := client.read(context.Background(), "/1/tile/0/000",
 				test.limit, "application/octet-stream")
 			if test.want == nil {
-				if err != ErrRemote {
+				if !errors.Is(err, ErrRemote) {
 					t.Fatalf("read error = %v, want ErrRemote", err)
 				}
 				return
@@ -236,7 +237,7 @@ func TestDistributionReadPrivateIdentityOnly(t *testing.T) {
 	}
 	encoded.Store(true)
 	if _, err := client.read(context.Background(), "/private", 7,
-		"application/octet-stream"); err != ErrRemote {
+		"application/octet-stream"); !errors.Is(err, ErrRemote) {
 		t.Fatalf("private gzip response: %v", err)
 	}
 }

@@ -15,7 +15,8 @@ import (
 )
 
 // MTCIdentity describes public identities read from an already opened journal
-// and its durable authority role. Domain identifies the journal, not the CA.
+// and its durable authority role. Domain identifies the journal or family,
+// not the CA. A family uses its first origin, never its mutable current log.
 // Keys include their algorithm parameters; no private material is accepted.
 type MTCIdentity struct {
 	Domain    uuid.UUID
@@ -23,9 +24,13 @@ type MTCIdentity struct {
 	CAID      []byte
 	MirrorID  []byte
 	LogNumber uint16
-	Origin    string
-	CA        identity.PublicKey
-	Mirror    identity.PublicKey
+	// LastLogNumber and FamilyHash are both zero for a single journal. A
+	// family starts at one and binds the catalog's immutable identity hash.
+	LastLogNumber uint16
+	FamilyHash    Digest
+	Origin        string
+	CA            identity.PublicKey
+	Mirror        identity.PublicKey
 }
 
 // MTCParticipant borrows the real journal and authority store. The trusted
@@ -59,6 +64,10 @@ func readMTCParticipant(source MTCParticipant) (mtcParticipant, error) {
 		return mtcParticipant{}, errors.Join(ErrStore, err)
 	}
 	if id.Domain == uuid.Nil || id.Authority == uuid.Nil || id.LogNumber == 0 {
+		return mtcParticipant{}, ErrInvalid
+	}
+	if id.LastLogNumber == 0 && present(id.FamilyHash) ||
+		id.LastLogNumber != 0 && (id.LogNumber != 1 || id.LastLogNumber <= 1 || !present(id.FamilyHash)) {
 		return mtcParticipant{}, ErrInvalid
 	}
 	origin, err := certificate.LogOrigin(id.CAID, id.LogNumber)
@@ -97,6 +106,19 @@ func readMTCParticipant(source MTCParticipant) (mtcParticipant, error) {
 		Origin:    id.Origin,
 		CA:        ca.Canonical(),
 	})
+	if id.LastLogNumber != 0 {
+		// Preserve the single-journal digest exactly. Only families add their
+		// configured range and durable binding; the current log is excluded.
+		immutable = publicHash(struct {
+			Journal       Digest
+			LastLogNumber uint16
+			FamilyHash    Digest
+		}{
+			Journal:       immutable,
+			LastLogNumber: id.LastLogNumber,
+			FamilyHash:    id.FamilyHash,
+		})
+	}
 	snapshot := publicHash(struct {
 		Immutable Digest
 		MirrorID  []byte
@@ -157,6 +179,18 @@ func distinctMTCIdentities(a, b MTCIdentity) bool {
 	}
 	if bytes.Equal(a.CAID, b.CAID) && !bytes.Equal(a.CA.Canonical(), b.CA.Canonical()) {
 		return false
+	}
+	if bytes.Equal(a.CAID, b.CAID) {
+		lastA, lastB := a.LastLogNumber, b.LastLogNumber
+		if lastA == 0 {
+			lastA = a.LogNumber
+		}
+		if lastB == 0 {
+			lastB = b.LogNumber
+		}
+		if a.LogNumber <= lastB && b.LogNumber <= lastA {
+			return false
+		}
 	}
 	return !bytes.Equal(a.MirrorID, b.MirrorID) || bytes.Equal(a.Mirror.Canonical(), b.Mirror.Canonical())
 }

@@ -6,7 +6,6 @@ package ca
 import (
 	"context"
 	"errors"
-	"os"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
@@ -50,16 +49,7 @@ func (ca *CA) openMTCLocalRuntime(ctx context.Context,
 	if err != nil {
 		return nil, nil, err
 	}
-	viewConfig := ca.config.MTC.ViewStore
-	for _, path := range []string{viewConfig.DataSource, viewConfig.ValueDir} {
-		if path == "" {
-			continue
-		}
-		if _, err := os.Lstat(path); err != nil {
-			return nil, nil, errors.New("MTC local signing view is unavailable")
-		}
-	}
-	viewStore, err = authoritydb.OpenForRole(viewConfig)
+	viewStore, err = openMTCLocalViewStore(ca.config.MTC.ViewStore, cosign.NoSQLViewTable())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -69,16 +59,6 @@ func (ca *CA) openMTCLocalRuntime(ctx context.Context,
 			viewStore = nil
 		}
 	}()
-	inspector, ok := viewStore.DB.(interface {
-		HasOnlyTable([]byte) (bool, error)
-	})
-	if !ok {
-		return nil, viewStore, errMTCServices
-	}
-	onlyView, err := inspector.HasOnlyTable(cosign.NoSQLViewTable())
-	if err != nil || !onlyView {
-		return nil, viewStore, errors.Join(err, errMTCServices)
-	}
 	caName, err := certificate.Name(options.Runtime.Trust.CAID)
 	if err != nil {
 		return nil, viewStore, err
@@ -92,7 +72,7 @@ func (ca *CA) openMTCLocalRuntime(ctx context.Context,
 	if err != nil {
 		return nil, viewStore, err
 	}
-	opened, err = mtcruntime.OpenLocalStores(ctx, options.Runtime,
+	opened, err = mtcruntime.PrepareLocalStores(ctx, options.Runtime,
 		journal, view)
 	if err != nil {
 		return nil, viewStore, err

@@ -35,6 +35,10 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 	}
 	a.crlMutex.Lock()
 	defer a.crlMutex.Unlock()
+	origin, err := engine.CRLOrigin(ctx)
+	if err != nil || origin == "" {
+		return errors.Join(errors.New("MTC CRL population is unavailable"), err)
+	}
 	if store.SQLSchemaValidationOnly() {
 		var err error
 		now, err = store.ServerNow(ctx)
@@ -88,7 +92,7 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 		if !ok || serial.Sign() <= 0 || serial.BitLen() > 64 {
 			return errors.New("invalid revoked certificate serial")
 		}
-		belongs, err := engine.ContainsCompletedSerial(serial.Uint64())
+		belongs, err := engine.ContainsCRLSerial(ctx, serial.Uint64())
 		if err != nil {
 			return err
 		}
@@ -129,8 +133,8 @@ func (a *Authority) GenerateMTCCRL(ctx context.Context, engine *issuer.Issuer,
 		Duration: duration, DER: der,
 	}
 	if sqlFenced {
-		return store.StoreMTCCRLWithSnapshot(ctx, info, engine.Origin(),
+		return store.StoreMTCCRLWithSnapshot(ctx, info, origin,
 			revocationSnapshot)
 	}
-	return store.StoreMTCCRL(info, engine.Origin())
+	return store.StoreMTCCRL(info, origin)
 }

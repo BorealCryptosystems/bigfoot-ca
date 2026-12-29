@@ -4,8 +4,10 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -57,16 +59,51 @@ func NewMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 	} else if fenced {
 		return nil, errInput
 	}
+	return newMirrorHandler(func(*http.Request) (mirrorOperations, error) { return replica, nil }, roles, limits, "/internal/mtc/mirror")
+}
+
+type mirrorOperations interface {
+	State() (checkpoint.State, error)
+	LatestSignature() (checkpoint.State, cosign.Signature, bool, error)
+	Apply(checkpoint.Candidate, []ledger.Record, []merkle.Hash, cosign.Signature) (cosign.Signature, error)
+	SignSubtree(checkpoint.State, cosign.Signature, uint64, uint64, merkle.Hash, []merkle.Hash) (cosign.Signature, error)
+	RefreshLocalCheckpoint(context.Context, checkpoint.State, cosign.Signature) (cosign.Signature, error)
+}
+
+// NewMirrorFamilyHandler selects a configured log after the same shared
+// mTLS admission as a single-log mirror. Reads never create a future log.
+func NewMirrorFamilyHandler(family *mirror.Family, roles RoleFingerprints, limits Limits) (http.Handler, error) {
+	if family == nil || !roles.valid() {
+		return nil, errInput
+	}
+	return newMirrorHandler(func(r *http.Request) (mirrorOperations, error) {
+		raw := r.PathValue("logNumber")
+		number, err := strconv.ParseUint(raw, 10, 16)
+		if err != nil || number == 0 || strconv.FormatUint(number, 10) != raw {
+			return nil, checkpoint.ErrInvalid
+		}
+		return family.Log(uint16(number))
+	}, roles, limits, "/internal/mtc/mirror/{logNumber}")
+}
+
+func newMirrorHandler(resolve func(*http.Request) (mirrorOperations, error), roles RoleFingerprints,
+	limits Limits, prefix string,
+) (http.Handler, error) {
 	a, err := newAdmission(roles.Mirror, limits)
 	if err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+localRefreshPath, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/public/refresh", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeMirrorError(w, err)
+			return
+		}
 		var request localRefreshRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -82,11 +119,16 @@ func NewMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		}
 		writeJSON(w, signatureResponse{Version: rpcVersion, State: request.State, Signature: signature, Found: true})
 	})
-	mux.HandleFunc("GET /internal/mtc/mirror/state", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+prefix+"/state", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeMirrorError(w, err)
+			return
+		}
 		state, err := replica.State()
 		if err != nil {
 			http.Error(w, "mirror unavailable", http.StatusInternalServerError)
@@ -94,11 +136,16 @@ func NewMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		}
 		writeJSON(w, stateResponse{Version: rpcVersion, State: state})
 	})
-	mux.HandleFunc("GET /internal/mtc/mirror/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+prefix+"/latest", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeMirrorError(w, err)
+			return
+		}
 		state, signature, found, err := replica.LatestSignature()
 		if err != nil {
 			http.Error(w, "mirror unavailable", http.StatusInternalServerError)
@@ -109,11 +156,16 @@ func NewMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 			Signature: signature, Found: found,
 		})
 	})
-	mux.HandleFunc("POST /internal/mtc/mirror/apply", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/apply", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeMirrorError(w, err)
+			return
+		}
 		var request applyRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -133,11 +185,16 @@ func NewMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 			Signature: signature, Found: true,
 		})
 	})
-	mux.HandleFunc("POST /internal/mtc/mirror/subtree", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/subtree", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeMirrorError(w, err)
+			return
+		}
 		var request subtreeRequest
 		if !a.decode(w, r, &request) {
 			return

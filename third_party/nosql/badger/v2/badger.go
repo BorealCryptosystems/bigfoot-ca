@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	stderrors "errors"
 	"strings"
+	"time"
 
 	"github.com/dgraph-io/badger/v2"
 	"github.com/dgraph-io/badger/v2/options"
 	"github.com/pkg/errors"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/internal/badgerlayout"
 )
 
 // DB is a wrapper over *badger/v2.DB,
@@ -30,13 +33,23 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 	if opts.MaxOpenConns != 0 {
 		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
 	}
-	if opts.File != nil {
+	if opts.File != nil && opts.File.OpenFile != nil {
 		return database.ErrOpNotSupported
 	}
 
 	bo := badger.DefaultOptions(dir)
 	if opts.ValueDir != "" {
 		bo.ValueDir = opts.ValueDir
+	}
+	if opts.File != nil {
+		// Native lock acquisition fails immediately, within LockTimeout.
+		bo.ReadOnly = opts.File.ReadOnly
+		bo.Truncate = false
+		if opts.File.ExistingOnly {
+			if err := badgerlayout.CheckExisting(dir, bo.ValueDir); err != nil {
+				return err
+			}
+		}
 	}
 
 	// Set the ValueLogLoadingMode - default is MemoryMap. Low memory/RAM
@@ -408,19 +421,34 @@ func (db *DB) Update(txn *database.Tx) error {
 }
 
 func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
+	return db.updateContextClock(ctx, txn, false)
+}
+
+func (db *DB) updateContextClock(ctx context.Context, txn *database.Tx, localClock bool) error {
 	err := db.db.Update(func(badgerTxn *badger.Txn) (err error) {
 		for _, q := range txn.Operations {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime || q.Cmd == database.ServerTimeWindow) {
+				now := time.Now()
+				if !q.TimeCondition(now, now, now) {
+					return database.ErrTimeConditionFailed
+				}
+				continue
+			}
 			switch q.Cmd {
 			case database.CreateTable:
-				if err := db.CreateTable(q.Bucket); err != nil {
+				key, err := badgerEncode(q.Bucket)
+				if err != nil {
+					return err
+				}
+				if err := badgerTxn.Set(key, []byte{}); err != nil {
 					return err
 				}
 				continue
 			case database.DeleteTable:
-				if err := db.DeleteTable(q.Bucket); err != nil {
+				if err := deleteTableInTransaction(ctx, badgerTxn, q.Bucket); err != nil {
 					return err
 				}
 				continue
@@ -464,6 +492,11 @@ func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
 		}
 		return ctx.Err()
 	})
+	// A closed native database cannot commit the batch. Keep the provider
+	// error inspectable and expose the common no-write transaction refusal.
+	if stderrors.Is(err, badger.ErrDBClosed) {
+		return stderrors.Join(database.ErrTransactionClosed, err)
+	}
 	return classifyTransactionConflict(err)
 }
 

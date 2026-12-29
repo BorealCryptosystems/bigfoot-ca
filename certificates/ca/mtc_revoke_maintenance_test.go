@@ -29,10 +29,11 @@ import (
 )
 
 type mtcRevocationPair struct {
-	standalone, relative *x509.Certificate
-	key                  ed25519.PrivateKey
-	requestID            [32]byte
-	subtree              certificate.TrustedSubtree
+	standalone, relative       *x509.Certificate
+	standaloneURL, relativeURL string
+	key                        ed25519.PrivateKey
+	requestID                  [32]byte
+	subtree                    certificate.TrustedSubtree
 }
 
 // Use a preauthorized order to isolate revocation from ACME challenges,
@@ -122,6 +123,8 @@ func issueRevocationPair(t *testing.T, ca *CA, client *ACMEClient, baseURL strin
 		return leaf
 	}
 	pair := mtcRevocationPair{standalone: read(bundle), key: key, requestID: order.MTC.RequestID}
+	pair.standaloneURL = public.CertificateURL
+	pair.relativeURL = bundle.AlternateURLs[0]
 	for {
 		alternate, err := client.FetchMTCBundle(bundle.AlternateURLs[0], 64<<10)
 		if err != nil {

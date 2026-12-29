@@ -10,8 +10,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
-// BindMTCAppendGuard connects an MTC issuer to the process-local guard containing
-// its real participant and the associated X.509 registries. Call after New,
+// BindMTCAppendGuard connects append and first certificate completion to
+// the process-local guard containing the real participant and X.509 registries. Call after New,
 // MTCParticipant and NewGuardWithMTC, before Run or any submission. Installation
 // is single-use. The caller owns the guard and stores until after CA.Stop.
 // Standalone authorities without a shared local participant set do not require
@@ -33,11 +33,25 @@ func (ca *CA) BindMTCAppendGuard(ctx context.Context, guard *registry.Guard) err
 	if err := guard.CheckMTCJournal(ctx, participant.Domain); err != nil {
 		return err
 	}
-	return ca.mtc.runtime.Issuer.BindLocalAppendAdmission(func(ctx context.Context, spki []byte, appendEntry func() error) error {
+	appendCheck := func(ctx context.Context, spki []byte, appendEntry func() error) error {
 		key, err := identity.ParseSPKI(spki)
 		if err != nil {
 			return errMTCServices
 		}
 		return guard.WithMTCAppend(ctx, participant.Domain, key, appendEntry)
-	})
+	}
+	completionCheck := func(ctx context.Context, spki []byte, complete func() error) error {
+		key, err := identity.ParseSPKI(spki)
+		if err != nil {
+			return errMTCServices
+		}
+		return guard.WithMTCCompletion(ctx, participant.Domain, key, complete)
+	}
+	if ca.mtc.family != nil {
+		return ca.mtc.family.admission.bind(appendCheck, completionCheck)
+	}
+	if ca.mtc.runtime == nil || ca.mtc.runtime.Issuer == nil {
+		return errMTCServices
+	}
+	return ca.mtc.runtime.Issuer.BindLocalKeyAdmission(appendCheck, completionCheck)
 }

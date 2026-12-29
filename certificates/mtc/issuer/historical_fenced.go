@@ -51,9 +51,9 @@ func (issuer *Issuer) VerifiedHistoricalACMECertificate(ctx context.Context,
 	if err != nil || !found {
 		return nil, effect.Claim{}, found, err
 	}
-	if err := issuer.validateHistoricalCompleted(der, tbs, index,
+	if err := issuer.validateHistoricalCompleted(ctx, der, tbs, index,
 		now); err != nil {
-		return nil, effect.Claim{}, false, ErrInvalid
+		return nil, effect.Claim{}, false, err
 	}
 	return der, claim, true, nil
 }
@@ -61,14 +61,17 @@ func (issuer *Issuer) VerifiedHistoricalACMECertificate(ctx context.Context,
 // validateHistoricalCompleted establishes the cryptographic and structural
 // issuance fact without applying the certificate's current revocation or leaf
 // expiration status. It does not attest when the HSM physically signed.
-func (issuer *Issuer) validateHistoricalCompleted(der, tbs []byte,
+func (issuer *Issuer) validateHistoricalCompleted(ctx context.Context, der, tbs []byte,
 	index uint64, now time.Time,
 ) error {
 	if issuer == nil || now.IsZero() ||
 		issuer.trust.Mode != certificate.TrustDirectKey {
 		return ErrInvalid
 	}
-	trust := issuer.trust
+	trust, err := issuer.storedMirrorTrust(ctx, der, index)
+	if err != nil {
+		return err
+	}
 	trust.Now = now
 	trust.Revocation = certificate.RevocationByPolicyNotRequired
 	trust.RevokedRanges = nil

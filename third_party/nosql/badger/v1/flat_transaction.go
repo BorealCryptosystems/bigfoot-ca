@@ -258,20 +258,36 @@ func (tx *flatTransaction) Scan(table []byte, options database.ScanOptions, visi
 	if visit == nil || options.Validate(tx.limits.MaxKeyBytes) != nil {
 		return tx.failed(database.ErrInvalidTransaction)
 	}
+	first, last := bytes.Clone(options.First), bytes.Clone(options.Last)
+	start := options.Start
+	if options.Order == database.ScanAscending {
+		if bytes.Compare(start, first) < 0 {
+			start = first
+		}
+	} else if len(last) != 0 && (len(start) == 0 || bytes.Compare(start, last) >= 0) {
+		start = last
+	}
 	iteratorOptions := native.DefaultIteratorOptions
 	iteratorOptions.PrefetchValues = false
 	iteratorOptions.Reverse = options.Order == database.ScanDescending
 	iterator := tx.native.NewIterator(iteratorOptions)
 	defer iterator.Close()
 	iterator.Rewind()
-	if len(options.Start) != 0 {
-		iterator.Seek(options.Start)
+	if len(start) != 0 {
+		iterator.Seek(start)
+	}
+	if options.Order == database.ScanDescending && len(last) != 0 &&
+		iterator.Valid() && bytes.Equal(iterator.Item().Key(), last) {
+		iterator.Next()
 	}
 	for count := 0; iterator.Valid() && count < options.Limit; count++ {
 		if err := tx.check(); err != nil {
 			return err
 		}
 		item := iterator.Item()
+		if bytes.Compare(item.Key(), first) < 0 || len(last) != 0 && bytes.Compare(item.Key(), last) >= 0 {
+			break
+		}
 		if len(item.Key()) > tx.limits.MaxKeyBytes || item.ValueSize() > int64(tx.limits.MaxValueBytes) {
 			return tx.failed(database.ErrRecordTooLarge)
 		}

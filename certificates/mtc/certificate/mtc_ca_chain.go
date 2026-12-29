@@ -66,11 +66,20 @@ func ValidateRevocationIssuer(der, caID []byte,
 // EncodeMTCACapability encodes the draft-09 id-pe 38 extension for exactly
 // one log's configured serial capacity. The caller marks it critical.
 func EncodeMTCACapability(logNumber uint16, maxEntries uint64) ([]byte, error) {
-	if logNumber == 0 || maxEntries == 0 || maxEntries > merkle.MaxTreeSize {
+	return EncodeMTCACapabilityRange(logNumber, logNumber, maxEntries)
+}
+
+// EncodeMTCACapabilityRange delegates consecutive logs in the draft-09
+// id-pe 38 extension. maxEntries bounds the final log's inclusive serial
+// range; an operational per-log capacity must also be enforced by the issuer.
+// The extension describes one contiguous serial interval, not separate quotas
+// for the intervening logs. The caller must mark this extension critical.
+func EncodeMTCACapabilityRange(firstLog, lastLog uint16, maxEntries uint64) ([]byte, error) {
+	if firstLog == 0 || lastLog < firstLog || maxEntries == 0 || maxEntries > merkle.MaxTreeSize {
 		return nil, ErrCertificate
 	}
-	minimum := new(big.Int).Lsh(new(big.Int).SetUint64(uint64(logNumber)), 48)
-	maximum := new(big.Int).Add(new(big.Int).Set(minimum),
+	minimum := new(big.Int).Lsh(new(big.Int).SetUint64(uint64(firstLog)), 48)
+	maximum := new(big.Int).Add(new(big.Int).Lsh(new(big.Int).SetUint64(uint64(lastLog)), 48),
 		new(big.Int).SetUint64(maxEntries-1))
 	value, err := asn1.Marshal(struct {
 		Algorithm struct{ OID asn1.ObjectIdentifier }
@@ -94,10 +103,22 @@ func ValidateConfiguredMTCIssuer(der, caID []byte, public *mldsa.PublicKey,
 	logNumber uint16, maxEntries uint64, roots *x509.CertPool,
 	now time.Time,
 ) (*x509.Certificate, error) {
+	return ValidateConfiguredMTCIssuerRange(der, caID, public, logNumber,
+		logNumber, maxEntries, roots, now)
+}
+
+// ValidateConfiguredMTCIssuerRange verifies the exact configured delegation,
+// CA identity, cosigner key and PKIX path. It never expands an existing
+// certificate's authority to cover another log. Successful validation does not
+// select a current log or authorize appending to an old or future log.
+func ValidateConfiguredMTCIssuerRange(der, caID []byte, public *mldsa.PublicKey,
+	firstLog, lastLog uint16, maxEntries uint64, roots *x509.CertPool,
+	now time.Time,
+) (*x509.Certificate, error) {
 	if roots == nil || now.IsZero() {
 		return nil, ErrCertificate
 	}
-	expected, err := EncodeMTCACapability(logNumber, maxEntries)
+	expected, err := EncodeMTCACapabilityRange(firstLog, lastLog, maxEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -161,26 +182,30 @@ func mtcPathSignerKeysDistinct(chain []*x509.Certificate, public *mldsa.PublicKe
 	return true
 }
 
-func validCAChain(leaf *x509.Certificate, trust Trust,
+func validCAChain(leaf *x509.Certificate, trust Trust, allowExpiredLeaf bool) bool {
+	return len(validatedCAPath(leaf, trust, allowExpiredLeaf)) != 0
+}
+
+func validatedCAPath(leaf *x509.Certificate, trust Trust,
 	allowExpiredLeaf bool,
-) bool {
+) []*x509.Certificate {
 	ca, err := x509.ParseCertificate(trust.CACertificateDER)
 	if err != nil || !ca.IsCA || !ca.BasicConstraintsValid ||
 		ca.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return false
+		return nil
 	}
 	if trust.Revocation == RevocationCRLRequired &&
 		ca.KeyUsage&x509.KeyUsageCRLSign == 0 {
-		return false
+		return nil
 	}
 	name, err := IssuerName(trust.CAID)
 	if err != nil || !bytes.Equal(ca.RawSubject, name) ||
 		!bytes.Equal(leaf.RawIssuer, ca.RawSubject) {
-		return false
+		return nil
 	}
 	actualSPKI, err := x509.MarshalPKIXPublicKey(trust.CAPublic)
 	if err != nil || !bytes.Equal(actualSPKI, ca.RawSubjectPublicKeyInfo) {
-		return false
+		return nil
 	}
 	extensionCount := 0
 	for _, extension := range ca.Extensions {
@@ -190,11 +215,11 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 		extensionCount++
 		if !extension.Critical || !validMTCACapability(extension.Value,
 			leaf.SerialNumber) {
-			return false
+			return nil
 		}
 	}
 	if extensionCount != 1 {
-		return false
+		return nil
 	}
 	// Go does not know the draft MTC CA extension. Remove only this already
 	// validated critical extension from the parsed copy used for CA path
@@ -211,7 +236,7 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 	for _, encoded := range trust.IntermediateDER {
 		certificate, err := x509.ParseCertificate(encoded)
 		if err != nil {
-			return false
+			return nil
 		}
 		intermediates.AddCert(certificate)
 	}
@@ -221,7 +246,7 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
 	if err != nil {
-		return false
+		return nil
 	}
 	policy := composite.ChainOptions{
 		Time: trust.Now, Purpose: trust.Purpose,
@@ -251,9 +276,9 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 		if pathErr != nil {
 			continue
 		}
-		return true
+		return chain
 	}
-	return false
+	return nil
 }
 
 func validMTCACapability(encoded []byte, serial *big.Int) bool {

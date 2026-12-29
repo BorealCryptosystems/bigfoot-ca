@@ -122,6 +122,42 @@ func TestInitMTCCACertificate(t *testing.T) {
 		!bytes.Equal(issuer.AuthorityKeyId, root.SubjectKeyId) {
 		t.Fatalf("generated intermediate refused: %v", err)
 	}
+	t.Run("explicit delegated range", func(t *testing.T) {
+		rangeArgs := append([]string(nil), args...)
+		rangeArgs[1] = filepath.Join(directory, "mtc-range.pem")
+		if err := run(append(rangeArgs, "--mtc-last-log-number", "3")); err != nil {
+			t.Fatal(err)
+		}
+		encodedRange, err := os.ReadFile(rangeArgs[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, rest := pem.Decode(encodedRange)
+		if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
+			t.Fatal("range artifact is not one public certificate")
+		}
+		if _, err := certificate.ValidateConfiguredMTCIssuerRange(block.Bytes,
+			caID, public, 1, 3, 8, roots, start); err != nil {
+			t.Fatalf("range certificate refused: %v", err)
+		}
+		if _, err := certificate.ValidateConfiguredMTCIssuerRange(block.Bytes,
+			caID, public, 1, 4, 8, roots, start); err == nil {
+			t.Fatal("certificate allowed an extra log")
+		}
+		for _, last := range []string{"", "0", "65536", "-1", "x", "000003"} {
+			invalid := append([]string(nil), args...)
+			invalid[1] = filepath.Join(directory, "invalid-range.pem")
+			if err := run(append(invalid, "--mtc-last-log-number", last)); err == nil {
+				t.Fatalf("invalid last log %q accepted", last)
+			}
+			if _, err := os.Stat(invalid[1]); !os.IsNotExist(err) {
+				t.Fatal("invalid range produced an output file")
+			}
+		}
+		if err := run([]string{"--mtc-last-log-number", "3"}); err == nil {
+			t.Fatal("range flag without explicit certificate creation accepted")
+		}
+	})
 	sameKeyRootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate,
 		rootTemplate, public, caKey)
 	if err != nil {
@@ -140,7 +176,7 @@ func TestInitMTCCACertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := createMTCIntermediate(root, wrongRootPrivate, public,
-		caID, 1, 8, encodedPrefix, []string{prefix}, start,
+		caID, 1, 1, 8, encodedPrefix, []string{prefix}, start,
 		start.Add(24*time.Hour)); err == nil {
 		t.Fatal("unmatched root signing key accepted")
 	}
@@ -166,14 +202,14 @@ func TestInitMTCCACertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := createMTCIntermediate(nonSelfSignedRoot, rootPrivate,
-		public, caID, 1, 8, encodedPrefix, []string{prefix}, start,
+		public, caID, 1, 1, 8, encodedPrefix, []string{prefix}, start,
 		start.Add(24*time.Hour)); err == nil {
 		t.Fatal("root not signed by its own key accepted")
 	}
 	rootWithoutSKI := *root
 	rootWithoutSKI.SubjectKeyId = nil
 	if _, err := createMTCIntermediate(&rootWithoutSKI, rootPrivate,
-		public, caID, 1, 8, encodedPrefix, []string{prefix}, start,
+		public, caID, 1, 1, 8, encodedPrefix, []string{prefix}, start,
 		start.Add(24*time.Hour)); err == nil {
 		t.Fatal("root without subject key identifier accepted")
 	}
@@ -190,12 +226,12 @@ func TestInitMTCCACertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := createMTCIntermediate(rootWithoutSubCA, rootPrivate,
-		public, caID, 1, 8, encodedPrefix, []string{prefix}, start,
+		public, caID, 1, 1, 8, encodedPrefix, []string{prefix}, start,
 		start.Add(24*time.Hour)); err == nil {
 		t.Fatal("root with path length zero accepted")
 	}
 	if _, err := createMTCIntermediate(sameKeyRoot, caKey, public,
-		caID, 1, 8, encodedPrefix, []string{prefix}, start,
+		caID, 1, 1, 8, encodedPrefix, []string{prefix}, start,
 		start.Add(24*time.Hour)); err == nil {
 		t.Fatal("MTC cosigner key was allowed to sign the CA certificate")
 	}

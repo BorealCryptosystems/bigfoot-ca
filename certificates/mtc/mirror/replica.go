@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/internal/logstore"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -47,15 +48,18 @@ func sizeKey(size uint64) [8]byte {
 // Replica uses two files in one mirror restoration domain. Neither may share
 // a path with the CA journal, CA view, or continuity guard.
 type Replica struct {
-	mu       sync.Mutex
-	refresh  *localAttestation
-	log      *ledger.Journal
-	state    database.AtomicStore
-	origin   string
-	caName   string
-	caPublic *mldsa.PublicKey
-	signer   *cosign.Signer
-	maxBatch int
+	mu         sync.Mutex
+	refresh    *localAttestation
+	log        *ledger.Journal
+	state      database.AtomicStore
+	origin     string
+	caName     string
+	caPublic   *mldsa.PublicKey
+	signer     *cosign.Signer
+	publicName string
+	publicKey  *mldsa.PublicKey
+	readOnly   bool
+	maxBatch   int
 }
 
 func Open(logPath, statePath, origin, caName string, caPublic *mldsa.PublicKey,
@@ -92,6 +96,10 @@ func openReplica(logPath, statePath, origin, caName string, caPublic *mldsa.Publ
 		caPublic: caPublic, signer: signer, maxBatch: maxBatch,
 	}
 	if err := r.write(func(tx database.WriteTransaction) error {
+		present, err := tx.TableExists(logstore.LayoutTable())
+		if err != nil || present {
+			return errors.Join(ErrReplica, err)
+		}
 		meta, err := createMirrorTable(tx, metaBucket)
 		if err != nil {
 			return err
@@ -240,7 +248,7 @@ func (r *Replica) State() (checkpoint.State, error) {
 }
 
 func (r *Replica) LatestSignature() (checkpoint.State, cosign.Signature, bool, error) {
-	if r == nil || r.state == nil || r.log == nil || r.signer == nil {
+	if r == nil || r.state == nil || r.log == nil || r.mirrorPublic() == nil {
 		return checkpoint.State{}, cosign.Signature{}, false, ErrReplica
 	}
 	r.mu.Lock()
@@ -263,7 +271,7 @@ func (r *Replica) LatestSignature() (checkpoint.State, cosign.Signature, bool, e
 		if storedMirrorSignatureErr != nil {
 			return storedMirrorSignatureErr
 		}
-		signature, err = decodeSignature(r.signer.PublicName(), storedMirrorSignature)
+		signature, err = decodeSignature(r.mirrorName(), storedMirrorSignature)
 		found = err == nil
 		return err
 	})
@@ -271,7 +279,7 @@ func (r *Replica) LatestSignature() (checkpoint.State, cosign.Signature, bool, e
 		return checkpoint.State{}, cosign.Signature{}, false, ErrReplica
 	}
 	if err == nil && found {
-		err = cosign.Verify(r.signer.Public(), signature, r.origin, 0, state.Size, state.Root)
+		err = cosign.Verify(r.mirrorPublic(), signature, r.origin, 0, state.Size, state.Root)
 	}
 	return state, signature, found, err
 }
@@ -294,7 +302,7 @@ func (r *Replica) apply(c checkpoint.Candidate, records []ledger.Record,
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r == nil || r.state == nil || r.log == nil || c.Origin != r.origin ||
+	if r == nil || r.state == nil || r.log == nil || r.signer == nil || r.readOnly || c.Origin != r.origin ||
 		c.Validate() != nil || len(records) == 0 || len(records) > r.maxBatch ||
 		caSignature.Name != r.caName ||
 		cosign.Verify(r.caPublic, caSignature, r.origin, 0, c.Size, c.Root) != nil {

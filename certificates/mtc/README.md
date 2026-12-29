@@ -142,6 +142,77 @@ requests. Select values that cover the configured maximum log entry and
 checkpoint batch. Monitoring endpoints can reveal certificate contents;
 protect their exposure according to the issuance policy.
 
+## Trust generations for new CA instances
+
+The read-only `GenerationVerifier` SDK validates against the caller's trusted
+`now` instant, held constant for that operation. Its final check confirms the
+current policy and revocation bindings; it does not advance that logical clock.
+Live acquisition and `GenerationLiveSubtree` additionally require current host
+and native transaction time at acceptance. Supplying a historical `now` cannot
+bypass this live check. Clock sampling follows the transaction comparisons and
+precedes commit/fsync; neither API guarantees continued validity on receipt.
+
+A change after the acceptance snapshot is a conservative refusal, including
+an independent log advance or an optimistic conflict on identical values.
+`HEAD_CONFLICT`, `GENERATION_CHANGED` and `REVOCATION_CHANGED` distinguish these
+cases. The failed call is not retried automatically and does not block unrelated
+operations. An earlier monotonic advance already present in the snapshot remains
+usable. An incomplete pair is a separate state requiring explicit administration.
+`GENERATION_OBSERVATION_FAILED` preserves a final read error after both writes
+returned success. Inspect current state; this marker alone neither requests
+completion nor permits replay. Definitive native transaction refusals preserve
+their cause without claiming an incomplete installation.
+
+For lifecycle validation under a replaceable cosigner policy, set
+`mtc.lifecycle.trustMode` to `generation`, `instancePinFile` to a public
+`TrustInstancePin` file, and `instancePinDigest` to its independently approved
+SHA-256 (JSON base64). Omit the historical `policyFile` and `policyDigest`
+fields in this mode. Retain the existing explicit client identity, resource
+limits, and independent `stateStore`/`anchorStore` settings. The pin binds the
+CA instance and public key; it does not attest any subtree or policy.
+
+`crlSource` is mandatory in this mode: `published` reads the authority's current
+published CRL; `file` requires `crlFile`, a local DER path read afresh within the
+active generation's size limit on every validation. File mode never falls back
+to the published CRL. A missing, oversized, malformed, expired or improperly
+bound CRL refuses the affected validation. Modification times do not establish
+freshness. The generation's revocation policy controls whether a CRL is
+required; selecting a source does not disable signature, issuer, scope, date
+or rollback checks.
+
+Install the approved generation explicitly before starting the CA. The CA
+opens existing domains only: it never bootstraps, migrates, or silently
+completes an interrupted generation. The lifecycle consumer requires
+`c2sp-private`; the independent SDK and client retrieval command support the
+other documented generation distribution modes. Administrative preparation of
+PostgreSQL/MySQL lifecycle stores through `bigfoot-sql-init` selects the
+new generation table from `trustMode`; preparing the schema does not install
+a policy. Runtime accounts only require data access to that prepared schema.
+See the [client generation commands](../../cli/docs/mtc.md) for file-based
+bootstrap and retrieval, and `truststate.OpenGenerationForUpdate` for an
+application that already owns admitted nosql handles.
+
+An expired or incompatible reader policy disables the affected lifecycle
+validation, while historical certificate and proof services remain available.
+Foreign stores, keys, or instance pins are startup errors. An interrupted
+pair is not accepted for validation and is not repaired on restart. Close or
+cancellation failures are not downgraded to a policy-unavailable diagnostic.
+
+For an explicit operational mirror change, stop the relevant writers as
+required by the mirror-change command. Prepare the new mirror and checkpoint,
+install the generation authorizing that mirror, then change the operational
+mirror and restart. The mirror preflight reads the active generation without
+writing it. An old standalone certificate whose signatures no longer satisfy
+the policy is not promised continued acceptance.
+
+Live retrieval first authenticates the checkpoint and complete subtree proof,
+then conditionally commits the head under the captured security state. If an
+application validity bound expires after the anchor commit, configuration
+completion still writes the exact anchored state; final acceptance refuses the
+expired result. Policy, CRL, leaf and selected PKIX-path validity bounds are
+checked at final acceptance. I/O errors, cancellation, and concurrent changes
+remain distinct failures; they do not trigger automatic policy repair.
+
 ## Standalone issuance and validation
 
 `authority.SubmitMTCWithContext` checks the CSR signature, OTT, provisioner,
@@ -479,7 +550,7 @@ the response body to 4096 bytes. DNS challenges use absolute TXT lookups.
 Private deployments retain their existing behavior by default. Configure
 `caaIdentities` and a resolver separately for CAA enforcement.
 
-The optional `mtc.certificateValidityMonths` (1–12, zero disables) uses
+The optional `mtc.certificateValidityMonths` (1â€“12, zero disables) uses
 calendar months from the effective UTC start, including backdating. If the
 target month is shorter the last day is used. Requests for a different end
 date or a term exceeding the MTC issuer lifetime fail. The ACME provisioner

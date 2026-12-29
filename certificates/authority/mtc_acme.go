@@ -82,7 +82,7 @@ func (a *ACMEMTCIssuer) CompleteLandmarkRelative(ctx context.Context,
 	if a == nil || ctx == nil || ctx.Err() != nil {
 		return nil, nil, errors.New("ACME MTC landmark issuer is unavailable")
 	}
-	der, err := a.engine.CompleteLandmarkRelative(ctx, requestID, time.Now())
+	der, err := a.engine.StoredLandmarkRelative(ctx, requestID, time.Now())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -122,6 +122,7 @@ func (a *ACMEMTCIssuer) BindMTCOrder(ctx context.Context, orderID,
 		return errors.New("ACME MTC order binding is unavailable")
 	}
 	return a.engine.BindACMEOrder(ledger.ACMEOrderRef{
+		Origin:    a.Origin(),
 		RequestID: requestID, CSRHash: csrHash,
 		OrderID: orderID, AccountID: accountID,
 		ProvisionerID: a.provisionerID,

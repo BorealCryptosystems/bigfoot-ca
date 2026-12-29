@@ -4,10 +4,13 @@
 package acme
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 )
 
 type mtcOrderIdentity struct {
@@ -62,7 +65,22 @@ func (o *Order) mtcBindingForHash(origin string, csrHash [32]byte) (MTCOrderBind
 		return MTCOrderBinding{}, err
 	}
 	return MTCOrderBinding{
+		Origin:    origin,
 		RequestID: sha256.Sum256(encoded),
 		CSRHash:   csrHash,
 	}, nil
+}
+
+// A known closed-journal refusal is still checked against the durable order
+// and absence of append. Other failures retain their uncertain outcome.
+func (o *Order) mtcSubmissionError(ctx context.Context, db DB, cause error, action string) error {
+	if errors.Is(cause, ledger.ErrClosedJournal) {
+		if err := o.UpdateStatus(ctx, db); err != nil {
+			return WrapErrorISE(errors.Join(cause, err), "MTC order closure could not be recorded")
+		}
+		if o.Status == StatusInvalid && o.Error != nil {
+			return o.Error
+		}
+	}
+	return WrapErrorISE(cause, "error %s MTC order %s", action, o.ID)
 }

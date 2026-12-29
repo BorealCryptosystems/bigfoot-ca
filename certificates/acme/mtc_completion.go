@@ -101,12 +101,15 @@ func (s *MTCCompletionService) Step(ctx context.Context) (int, error) {
 func (s *MTCCompletionService) reconcile(ctx context.Context,
 	ref ledger.ACMEOrderRef,
 ) error {
+	if ref.Origin != "" && ref.Origin != s.issuer.Origin() {
+		return ErrMTCOrderState
+	}
 	order, err := s.db.GetOrder(ctx, ref.OrderID)
 	if err != nil {
 		return err
 	}
 	binding := MTCOrderBinding{
-		RequestID: ref.RequestID, CSRHash: ref.CSRHash,
+		Origin: ref.Origin, RequestID: ref.RequestID, CSRHash: ref.CSRHash,
 	}
 	if order.AccountID != ref.AccountID ||
 		order.ProvisionerID != ref.ProvisionerID ||
@@ -269,7 +272,7 @@ func (s *MTCCompletionService) reconcileInvalid(ctx context.Context,
 		}
 		engaged, err := reader.MTCInvalidOrderHasEngagement(ctx,
 			ref.OrderID, ref.AccountID, MTCOrderBinding{
-				RequestID: ref.RequestID, CSRHash: ref.CSRHash,
+				Origin: ref.Origin, RequestID: ref.RequestID, CSRHash: ref.CSRHash,
 			})
 		if err != nil {
 			return err
@@ -328,7 +331,7 @@ func (s *MTCCompletionService) reconcileHistorical(ctx context.Context,
 	}
 	_, err = store.RecoverIssuedMTCOrder(ctx, ref.OrderID,
 		ref.AccountID, ref.ProvisionerID,
-		MTCOrderBinding{RequestID: ref.RequestID, CSRHash: ref.CSRHash},
+		MTCOrderBinding{Origin: ref.Origin, RequestID: ref.RequestID, CSRHash: ref.CSRHash},
 		&Certificate{
 			AccountID: ref.AccountID, OrderID: ref.OrderID,
 			Leaf: leaf, Intermediates: chain,
@@ -346,12 +349,15 @@ func (s *MTCCompletionService) forgetReconciled(ctx context.Context,
 	if !ok {
 		return ErrMTCOrderState
 	}
+	if ref.Origin != "" && ref.Origin != s.issuer.Origin() {
+		return ErrMTCOrderState
+	}
 	order, err := s.db.GetOrder(ctx, ref.OrderID)
 	if err != nil || order == nil || order.AccountID != ref.AccountID ||
 		order.ProvisionerID != ref.ProvisionerID ||
 		order.MTC == nil ||
 		*order.MTC != (MTCOrderBinding{
-			RequestID: ref.RequestID, CSRHash: ref.CSRHash,
+			Origin: ref.Origin, RequestID: ref.RequestID, CSRHash: ref.CSRHash,
 		}) {
 		return ErrMTCOrderState
 	}

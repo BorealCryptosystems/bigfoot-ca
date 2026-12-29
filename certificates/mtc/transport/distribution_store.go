@@ -21,6 +21,7 @@ type DistributionLog interface {
 	AuthorizePublicCheckpoint(effect.Claimer, checkpoint.State) error
 	State() (checkpoint.State, error)
 	Published() (checkpoint.State, error)
+	PublishedCheckpoint() (checkpoint.State, []byte, bool, error)
 	RootAt(uint64) (merkle.Hash, error)
 	RangeHash(uint64, uint64) (merkle.Hash, error)
 	SubtreeConsistencyProof(uint64, uint64, uint64) ([]merkle.Hash, error)

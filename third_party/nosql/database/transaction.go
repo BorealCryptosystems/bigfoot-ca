@@ -4,6 +4,7 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"errors"
 )
@@ -42,8 +43,14 @@ const (
 // >= Start in ascending order, or <= Start in descending order. Empty Start
 // selects the first or last key respectively. Zero Order preserves ascending
 // behavior. No driver may silently substitute another order.
+// First (inclusive) and Last (exclusive) restrict the interval independently
+// of Order and Start. An empty bound is unbounded. Drivers exclude foreign
+// rows before copying values or applying record size limits. Scans capture
+// the bounds before invoking the visitor; changing its input cannot widen them.
 type ScanOptions struct {
 	Start []byte
+	First []byte
+	Last  []byte
 	Limit int
 	Order ScanOrder
 }
@@ -51,6 +58,8 @@ type ScanOptions struct {
 // Validate checks the direction and bounds before opening a native iterator.
 func (options ScanOptions) Validate(maxKeyBytes int) error {
 	if maxKeyBytes <= 0 || options.Limit <= 0 || len(options.Start) > maxKeyBytes ||
+		len(options.First) > maxKeyBytes || len(options.Last) > maxKeyBytes ||
+		len(options.First) != 0 && len(options.Last) != 0 && bytes.Compare(options.First, options.Last) >= 0 ||
 		options.Order != ScanAscending && options.Order != ScanDescending {
 		return ErrInvalidTransaction
 	}

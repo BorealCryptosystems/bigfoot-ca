@@ -89,14 +89,14 @@ func (p *PublicDistribution) promoteLocal(ctx context.Context, state checkpoint.
 		if now.Before(times.ca) || now.Before(times.mirror) {
 			return errors.New("MTC signature is in the future")
 		}
-	} else if times.fresh(now, p.MaxCheckpointAge) {
+	} else {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		p.snapshot.Store(&publicSnapshot{
 			state:      state,
 			note:       note,
-			promotedAt: now,
+			promotedAt: times.oldest(),
 			local:      &times,
 		})
 	}
@@ -106,9 +106,9 @@ func (p *PublicDistribution) promoteLocal(ctx context.Context, state checkpoint.
 	if p.lastAttempt.Unix() == now.Unix() {
 		return errors.New("MTC checkpoint refresh already attempted this second")
 	}
-	current, err := p.Source.Journal.State()
+	current, err := p.Source.Journal.Published()
 	if err != nil || current != state {
-		return errors.New("MTC journal advanced before refresh")
+		return errors.New("MTC publication advanced before refresh")
 	}
 	view, ok := p.Source.View.(localRefresher)
 	installer, canInstall := p.Source.Journal.(localInstaller)
@@ -124,7 +124,7 @@ func (p *PublicDistribution) promoteLocal(ctx context.Context, state checkpoint.
 		return err
 	}
 	var reply signatureResponse
-	status, err := p.Source.Mirror.RPC.call(ctx, http.MethodPost, localRefreshPath,
+	status, err := p.Source.Mirror.RPC.call(ctx, http.MethodPost, p.Source.Mirror.path("public/refresh"),
 		localRefreshRequest{Version: rpcVersion, State: state, CA: ca}, &reply)
 	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
 		return errors.New("private MTC mirror does not support local checkpoint refresh")

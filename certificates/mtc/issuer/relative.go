@@ -51,8 +51,11 @@ func (issuer *Issuer) AllocateLandmarkFenced(now time.Time,
 func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 	requestID [32]byte, now time.Time,
 ) ([]byte, error) {
-	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
+	if issuer == nil || ctx == nil || now.IsZero() {
 		return nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	index, tbs, err := issuer.journal.IssuancePayload(requestID)
 	if err != nil {
@@ -71,12 +74,57 @@ func (issuer *Issuer) CompleteLandmarkRelative(ctx context.Context,
 		if !found {
 			return nil, ErrPending
 		}
-		if _, err := issuer.validateCompleted(completed, tbs, index,
+		if _, err := issuer.validateStoredCompleted(ctx, completed, tbs, index,
 			now); err != nil {
 			return nil, err
 		}
 	}
 	return issuer.assembleLandmarkRelative(index, tbs, now)
+}
+
+// StoredLandmarkRelative reconstructs the compact form of an already completed
+// certificate without signing, acquiring an effect claim or persisting data.
+// Missing completion or landmark returns ErrPending. The stored standalone
+// certificate and immutable entry are verified before assembling the proof.
+func (issuer *Issuer) StoredLandmarkRelative(ctx context.Context,
+	requestID [32]byte, now time.Time,
+) ([]byte, error) {
+	if issuer == nil || ctx == nil || requestID == [32]byte{} || now.IsZero() {
+		return nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var standalone []byte
+	var found bool
+	var err error
+	if issuer.effects == nil {
+		standalone, found, err = issuer.VerifiedStoredACMECertificate(ctx, requestID, now)
+	} else {
+		standalone, _, found, err = issuer.VerifiedHistoricalACMECertificate(ctx, requestID, now)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrPending
+	}
+	leaf, err := x509.ParseCertificate(standalone)
+	if err != nil || leaf.SerialNumber == nil {
+		return nil, ErrInvalid
+	}
+	index := leaf.SerialNumber.Uint64() & merkle.MaxTreeSize
+	if _, err := issuer.validateStoredCompleted(ctx, standalone, leaf.RawTBSCertificate, index, now); err != nil {
+		return nil, err
+	}
+	result, err := issuer.assembleLandmarkRelative(index, leaf.RawTBSCertificate, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // MatchesCompletedRelative reconstructs a previously issued alternate without

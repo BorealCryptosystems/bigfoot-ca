@@ -8,11 +8,13 @@ import (
 	"encoding/binary"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dgraph-io/badger"
 	"github.com/dgraph-io/badger/options"
 	"github.com/pkg/errors"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/internal/badgerlayout"
 )
 
 // DB is a wrapper over *badger.DB,
@@ -40,7 +42,7 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 	if opts.MaxOpenConns != 0 {
 		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
 	}
-	if opts.File != nil {
+	if opts.File != nil && opts.File.OpenFile != nil {
 		return database.ErrOpNotSupported
 	}
 
@@ -63,6 +65,17 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 		bo.ValueDir = opts.ValueDir
 	} else {
 		bo.ValueDir = dir
+	}
+	if opts.File != nil {
+		// Badger's native lock fails immediately rather than waiting; this
+		// remains within LockTimeout and requires no retry process.
+		bo.ReadOnly = opts.File.ReadOnly
+		bo.Truncate = false
+		if opts.File.ExistingOnly {
+			if err := badgerlayout.CheckExisting(dir, bo.ValueDir); err != nil {
+				return err
+			}
+		}
 	}
 
 	db.db, err = badger.Open(bo)
@@ -488,6 +501,10 @@ func (db *DB) Update(txn *database.Tx) error {
 }
 
 func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
+	return db.updateContextClock(ctx, txn, false)
+}
+
+func (db *DB) updateContextClock(ctx context.Context, txn *database.Tx, localClock bool) error {
 	if err := db.beginOperation(); err != nil {
 		return err
 	}
@@ -497,14 +514,25 @@ func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime || q.Cmd == database.ServerTimeWindow) {
+				now := time.Now()
+				if !q.TimeCondition(now, now, now) {
+					return database.ErrTimeConditionFailed
+				}
+				continue
+			}
 			switch q.Cmd {
 			case database.CreateTable:
-				if err := db.createTable(q.Bucket); err != nil {
+				key, err := badgerEncode(q.Bucket)
+				if err != nil {
+					return err
+				}
+				if err := badgerTxn.Set(key, []byte{}); err != nil {
 					return err
 				}
 				continue
 			case database.DeleteTable:
-				if err := db.deleteTable(q.Bucket); err != nil {
+				if err := deleteTableInTransaction(ctx, badgerTxn, q.Bucket); err != nil {
 					return err
 				}
 				continue

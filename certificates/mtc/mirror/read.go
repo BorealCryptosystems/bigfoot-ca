@@ -31,17 +31,20 @@ func (r *Replica) HasEntry(index uint64) bool {
 }
 
 func (r *Replica) MirrorIdentity() (string, *mldsa.PublicKey) {
-	if r == nil || r.signer == nil {
+	if r == nil || r.mirrorPublic() == nil {
 		return "", nil
 	}
-	return r.signer.PublicName(), r.signer.Public()
+	return r.mirrorName(), r.mirrorPublic()
 }
 
 func (r *Replica) NoteLine(signature cosign.Signature) ([]byte, error) {
-	if r == nil || r.signer == nil {
+	if r == nil || r.mirrorPublic() == nil {
 		return nil, ErrReplica
 	}
-	return r.signer.NoteLine(signature)
+	if signature.Name != r.mirrorName() {
+		return nil, ErrReplica
+	}
+	return cosign.NoteLine(r.mirrorName(), r.mirrorPublic().Bytes(), signature.Timestamp, signature.Bytes)
 }
 
 // CheckpointNote returns only the fully mirrored checkpoint. A pending
@@ -59,7 +62,7 @@ func (r *Replica) PublicCheckpointNote() ([]byte, bool, error) {
 }
 
 func (r *Replica) checkpointNote(refreshed *bool) ([]byte, error) {
-	if r == nil || r.state == nil || r.log == nil || r.signer == nil {
+	if r == nil || r.state == nil || r.log == nil || r.mirrorPublic() == nil {
 		return nil, ErrReplica
 	}
 	r.mu.Lock()
@@ -84,13 +87,13 @@ func (r *Replica) checkpointNote(refreshed *bool) ([]byte, error) {
 		if storedMirrorSignatureErr != nil {
 			return storedMirrorSignatureErr
 		}
-		mirrorSignature, decodeErr = decodeSignature(r.signer.PublicName(),
+		mirrorSignature, decodeErr = decodeSignature(r.mirrorName(),
 			storedMirrorSignature)
 		return decodeErr
 	})
 	if err != nil || cosign.Verify(r.caPublic, caSignature, r.origin,
 		0, state.Size, state.Root) != nil ||
-		cosign.Verify(r.signer.Public(), mirrorSignature, r.origin,
+		cosign.Verify(r.mirrorPublic(), mirrorSignature, r.origin,
 			0, state.Size, state.Root) != nil {
 		return nil, ErrReplica
 	}
@@ -112,7 +115,7 @@ func (r *Replica) checkpointNote(refreshed *bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	mirrorLine, err := r.signer.NoteLine(mirrorSignature)
+	mirrorLine, err := r.NoteLine(mirrorSignature)
 	if err != nil {
 		return nil, err
 	}
@@ -123,4 +126,26 @@ func (r *Replica) checkpointNote(refreshed *bool) ([]byte, error) {
 	output.Write(caLine)
 	output.Write(mirrorLine)
 	return output.Bytes(), nil
+}
+
+// A borrowed historical reader retains only the public cosigner identity.
+// Legacy replicas continue to obtain that identity from their active signer.
+func (r *Replica) mirrorName() string {
+	if r == nil {
+		return ""
+	}
+	if r.publicKey != nil {
+		return r.publicName
+	}
+	return r.signer.PublicName()
+}
+
+func (r *Replica) mirrorPublic() *mldsa.PublicKey {
+	if r == nil {
+		return nil
+	}
+	if r.publicKey != nil {
+		return r.publicKey
+	}
+	return r.signer.Public()
 }

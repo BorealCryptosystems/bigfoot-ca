@@ -477,7 +477,7 @@ func (init *emptyAuthorityInit) verifyTransportCapacity(ctx context.Context,
 	if requiredBytes <= 0 || requiredBytes > maxF4ValueBytes {
 		return errors.New("invalid MySQL initialization transport request")
 	}
-	requiredPacket := int64(requiredBytes) * 2
+	requiredPacket := valuePacketRequirement(requiredBytes)
 	if init.db.clientMaxPacket != 0 &&
 		int64(init.db.clientMaxPacket) < requiredPacket {
 		return errors.New("MySQL initialization client packet ceiling is too low")

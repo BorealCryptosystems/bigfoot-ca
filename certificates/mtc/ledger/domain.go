@@ -31,6 +31,13 @@ func newJournalDomain(origin string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return journalDomainRecord(origin, id)
+}
+
+func journalDomainRecord(origin string, id uuid.UUID) ([]byte, error) {
+	if id.Version() != 4 || id.Variant() != uuid.RFC4122 {
+		return nil, ErrCorrupt
+	}
 	raw := make([]byte, domainRecordBytes)
 	raw[0] = 1
 	copy(raw[1:17], id[:])

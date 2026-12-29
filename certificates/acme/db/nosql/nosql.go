@@ -8,6 +8,7 @@ import (
 	"time"
 
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 	"github.com/pkg/errors"
 	nosqlDB "github.com/smallstep/nosql"
@@ -60,6 +61,7 @@ var (
 
 // DB is a struct that implements the AcmeDB interface.
 type DB struct {
+	mtcFamily                *ledger.NoSQLFamily // Bound once before serving, protected by orderMu.
 	db                       nosqlDB.DB
 	accountKeyRollover       bool
 	sqlShared                bool

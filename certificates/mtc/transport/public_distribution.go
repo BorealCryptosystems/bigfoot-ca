@@ -28,7 +28,7 @@ type publicSnapshot struct {
 }
 
 // PublicDistribution serves an explicitly promoted local checkpoint and its
-// immutable journal prefix. Promotion performs the mirror RPC; anonymous GET
+// immutable journal prefix. Refresh may perform the mirror RPC; anonymous GET
 // requests never invoke a signer, remote service, or journal mutation.
 type PublicDistribution struct {
 	Source           PrivateDistribution
@@ -65,18 +65,21 @@ func NewPublicDistribution(source PrivateDistribution,
 }
 
 // Promote verifies both checkpoint signatures, the local root and every new
-// entry before exposing a larger generation. A failed promotion retains only
-// the previous still-fresh generation.
+// entry before exposing a larger generation. A failed promotion retains the
+// previous immutable prefix; fresh resources independently enforce their age.
 func (public *PublicDistribution) Promote(ctx context.Context) error {
-	if public == nil || ctx == nil || ctx.Err() != nil {
+	if public == nil || ctx == nil {
 		return errors.New("public MTC promotion is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	public.promoteMu.Lock()
 	defer public.promoteMu.Unlock()
 	if public.Source.Journal.FencedCheckpointsReady() {
 		return errors.New("public MTC promotion requires an effect claim")
 	}
-	state, note, err := public.Source.signedCheckpoint(ctx)
+	state, note, err := public.Source.publishedCheckpoint()
 	if err != nil {
 		return err
 	}
@@ -101,9 +104,16 @@ func (public *PublicDistribution) Promote(ctx context.Context) error {
 	if public.LDPEnabled {
 		return public.promoteLocal(ctx, state, note, previous)
 	}
+	times, err := public.Source.localTimes(note, state, time.Now())
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	public.snapshot.Store(&publicSnapshot{
 		state: state, note: append([]byte(nil), note...),
-		promotedAt: time.Now(),
+		promotedAt: times.oldest(), local: &times,
 	})
 	return nil
 }
@@ -126,15 +136,18 @@ func (public *PublicDistribution) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
 		snapshot := public.snapshot.Load()
-		if snapshot == nil || time.Now().Before(snapshot.promotedAt) ||
+		// Immutable tiles are bounded by an authenticated published root.
+		// They do not assert that this root is the latest observed tree.
+		immutable := strings.HasPrefix(resource, "tile/")
+		if snapshot == nil || !immutable && (time.Now().Before(snapshot.promotedAt) ||
 			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge ||
-			snapshot.local != nil && !snapshot.local.fresh(time.Now(), public.MaxCheckpointAge) {
+			snapshot.local != nil && !snapshot.local.fresh(time.Now(), public.MaxCheckpointAge)) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
 		if resource != "ldp" && r.URL.RawQuery != "" {
 			http.NotFound(w, r)
 			return
@@ -148,12 +161,27 @@ func (public *PublicDistribution) Handler() http.Handler {
 			contentType = "text/plain; charset=utf-8"
 			cacheControl = "no-cache"
 		case resource == "ldp" && public.LDPEnabled:
-			interval, parseErr := ldp.ParseRequestRange(r.URL.RawQuery)
-			if parseErr != nil {
-				http.Error(w, "invalid LDP range", http.StatusBadRequest)
-				return
+			raw := r.URL.RawQuery
+			if strings.HasPrefix(raw, "v=") || strings.Contains(raw, "&v=") {
+				request, parseErr := ldp.ParseRequestV2(raw)
+				if parseErr != nil {
+					http.Error(w, "invalid LDP v2 request", http.StatusBadRequest)
+					return
+				}
+				data, err = public.ldpResponseV2(r.Context(), snapshot, request)
+				if errors.Is(err, ldp.ErrServerBehind) {
+					w.Header().Set("Cache-Control", "no-store")
+					http.Error(w, ldp.ErrServerBehind.Error(), http.StatusServiceUnavailable)
+					return
+				}
+			} else {
+				interval, parseErr := ldp.ParseRequestRange(raw)
+				if parseErr != nil {
+					http.Error(w, "invalid LDP range", http.StatusBadRequest)
+					return
+				}
+				data, err = public.ldpResponse(r.Context(), snapshot, interval)
 			}
-			data, err = public.ldpResponse(r.Context(), snapshot, interval)
 			contentType = "application/octet-stream"
 			cacheControl = "no-store"
 		case resource == "landmarks":

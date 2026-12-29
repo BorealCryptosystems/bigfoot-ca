@@ -56,7 +56,20 @@ func (g *Guard) CheckMTCJournal(ctx context.Context, domain uuid.UUID) error {
 // An error from appendEntry is returned unchanged, including an uncertain
 // commit. This method never repeats the callback or authorizes a replay.
 func (g *Guard) WithMTCAppend(ctx context.Context, domain uuid.UUID, subject identity.PublicKey, appendEntry func() error) error {
-	if g == nil || ctx == nil || domain == uuid.Nil || appendEntry == nil {
+	return g.withMTCPublication(ctx, domain, subject, appendEntry)
+}
+
+// WithMTCCompletion rechecks the subject and cosigner roles before recording
+// the first completed certificate. The callback may only persist that local
+// public result; it must not sign, call a service or acquire another guard.
+// The existing key exclusion orders this write with a local compromise block.
+// Historical reads do not use this method and never create another result.
+func (g *Guard) WithMTCCompletion(ctx context.Context, domain uuid.UUID, subject identity.PublicKey, complete func() error) error {
+	return g.withMTCPublication(ctx, domain, subject, complete)
+}
+
+func (g *Guard) withMTCPublication(ctx context.Context, domain uuid.UUID, subject identity.PublicKey, publish func() error) error {
+	if g == nil || ctx == nil || domain == uuid.Nil || publish == nil {
 		return ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
@@ -122,5 +135,5 @@ func (g *Guard) WithMTCAppend(ctx context.Context, domain uuid.UUID, subject ide
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return appendEntry()
+	return publish()
 }

@@ -38,11 +38,13 @@ type mtcLabService struct {
 	listener           net.Listener
 	publicServer       *http.Server
 	publicListener     net.Listener
-	publicDistribution *transport.PublicMirrorDistribution
-	fencedPublic       bool
-	promotionInterval  time.Duration
-	closeStore         func() error
-	shutdown           time.Duration
+	publicDistribution interface {
+		Promote(context.Context) error
+	}
+	fencedPublic      bool
+	promotionInterval time.Duration
+	closeStore        func() error
+	shutdown          time.Duration
 }
 
 // RunMTCService runs one private MTC guard or mirror process. Laboratory mode
@@ -201,8 +203,18 @@ func openMTCLabService(cfg mtcLabConfig,
 	var publicServer *http.Server
 	var publicListener net.Listener
 	var publicDistribution *transport.PublicMirrorDistribution
+	var familyPublic *transport.PublicMirrorFamilyDistribution
 	switch cfg.Role {
 	case "guard":
+		if cfg.LastLogNumber != 0 {
+			family, openErr := guard.OpenFamily(cfg.GuardPath, valid.origin, cfg.LastLogNumber, cfg.MaxEntries, cfg.MaxReservations)
+			if openErr != nil {
+				return nil, openErr
+			}
+			closeStore = family.Close
+			handler, err = transport.NewGuardFamilyHandler(family, roles, valid.limits)
+			break
+		}
 		store, openErr := guard.Open(cfg.GuardPath, valid.origin,
 			cfg.MaxReservations)
 		if openErr != nil {
@@ -223,6 +235,30 @@ func openMTCLabService(cfg mtcLabConfig,
 			password, valid.mirrorName, valid.mirrorPublic)
 		if err != nil {
 			return nil, err
+		}
+		if cfg.LastLogNumber != 0 {
+			family, openErr := mirror.OpenFamily(cfg.MirrorLogPath, cfg.MirrorStatePath,
+				valid.origin, valid.caName, valid.caPublic, signer,
+				cfg.LastLogNumber, cfg.MaxEntries, cfg.MaxBatch)
+			if openErr != nil {
+				if closeSigner != nil {
+					openErr = errors.Join(openErr, closeSigner())
+				}
+				return nil, openErr
+			}
+			closeStore = func() error {
+				storeErr := family.Close()
+				if closeSigner != nil {
+					return errors.Join(storeErr, closeSigner())
+				}
+				return storeErr
+			}
+			handler, err = transport.NewMirrorFamilyHandler(family, roles, valid.limits)
+			if err == nil && cfg.Public != nil {
+				publicServer, publicListener, familyPublic, err = openPublicMirrorFamilyService(
+					cfg.Public, valid.public, family, password)
+			}
+			break
 		}
 		var replica *mirror.Replica
 		replica, err = mirror.Open(cfg.MirrorLogPath,
@@ -295,7 +331,7 @@ func openMTCLabService(cfg mtcLabConfig,
 		fencedPublic: cfg.FencedProtocol && cfg.Public != nil,
 	}
 	if cfg.Public != nil {
-		if publicDistribution == nil {
+		if publicDistribution == nil && familyPublic == nil {
 			var publicErr error
 			publicServer, publicListener, publicDistribution, publicErr =
 				openPublicMirrorService(cfg.Public, valid.public,
@@ -306,7 +342,11 @@ func openMTCLabService(cfg mtcLabConfig,
 		}
 		service.publicServer = publicServer
 		service.publicListener = publicListener
-		service.publicDistribution = publicDistribution
+		if familyPublic != nil {
+			service.publicDistribution = familyPublic
+		} else {
+			service.publicDistribution = publicDistribution
+		}
 		service.promotionInterval = valid.public.interval
 	}
 	return service, nil
@@ -322,10 +362,42 @@ func openPublicMirrorService(source *mtcMirrorPublicConfig,
 	if err != nil || prefix.Scheme != "https" || prefix.Host == "" {
 		return nil, nil, nil, errors.New("public MTC mirror prefix URL is invalid")
 	}
+	distribution, err := transport.NewPublicMirrorDistribution(replica,
+		source.MaxResponseBytes, source.MaxConcurrent, valid.checkpointAge,
+		prefix.Path)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	server, listener, err := openPublicMirrorHTTP(source, valid, distribution.Handler(), password)
+	return server, listener, distribution, err
+}
+
+func openPublicMirrorFamilyService(source *mtcMirrorPublicConfig,
+	valid *mtcPublicValidated, family *mirror.Family, password []byte,
+) (*http.Server, net.Listener, *transport.PublicMirrorFamilyDistribution, error) {
+	if source == nil || valid == nil || family == nil {
+		return nil, nil, nil, errors.New("public MTC mirror family configuration is unavailable")
+	}
+	prefix, err := url.Parse(source.PrefixURL)
+	if err != nil || prefix.Scheme != "https" || prefix.Host == "" {
+		return nil, nil, nil, errors.New("public MTC mirror prefix URL is invalid")
+	}
+	distribution, err := transport.NewPublicMirrorFamilyDistribution(family,
+		source.MaxResponseBytes, source.MaxConcurrent, valid.checkpointAge, prefix.Path)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	server, listener, err := openPublicMirrorHTTP(source, valid, distribution.Handler(), password)
+	return server, listener, distribution, err
+}
+
+func openPublicMirrorHTTP(source *mtcMirrorPublicConfig, valid *mtcPublicValidated,
+	handler http.Handler, password []byte,
+) (*http.Server, net.Listener, error) {
 	identity, err := loadMTCClientIdentity(source.ServerCert,
 		source.ServerKey, password)
 	if err != nil || !mtcLabServerUsage(identity.Leaf) {
-		return nil, nil, nil, errors.New("public MTC mirror server identity is invalid")
+		return nil, nil, errors.New("public MTC mirror server identity is invalid")
 	}
 	host, _, err := net.SplitHostPort(source.Address)
 	serverName := source.ServerName
@@ -335,20 +407,14 @@ func openPublicMirrorService(source *mtcMirrorPublicConfig,
 	if err != nil || identity.Leaf.VerifyHostname(serverName) != nil ||
 		time.Now().Before(identity.Leaf.NotBefore) ||
 		time.Now().After(identity.Leaf.NotAfter) {
-		return nil, nil, nil, errors.New("public MTC mirror certificate does not cover the listener")
-	}
-	distribution, err := transport.NewPublicMirrorDistribution(replica,
-		source.MaxResponseBytes, source.MaxConcurrent, valid.checkpointAge,
-		prefix.Path)
-	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, errors.New("public MTC mirror certificate does not cover the listener")
 	}
 	listener, err := net.Listen("tcp", source.Address)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	return &http.Server{
-		Handler:           distribution.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: valid.readHeader,
 		ReadTimeout:       valid.read,
 		WriteTimeout:      valid.write,
@@ -358,7 +424,7 @@ func openPublicMirrorService(source *mtcMirrorPublicConfig,
 			Certificates: []tls.Certificate{identity},
 			ClientAuth:   tls.NoClientCert,
 		},
-	}, listener, distribution, nil
+	}, listener, nil
 }
 
 func mtcLabServerUsage(cert *x509.Certificate) bool {

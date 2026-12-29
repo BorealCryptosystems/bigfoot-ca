@@ -148,6 +148,39 @@ func TestValidateConfiguredMTCIssuer(t *testing.T) {
 		roots, now); err != nil {
 		t.Fatalf("valid issuer refused: %v", err)
 	}
+	rangeCapability, err := EncodeMTCACapabilityRange(1, 3, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rangeDER := makeIssuer(rangeCapability, name, nil)
+	if _, err := ValidateConfiguredMTCIssuerRange(rangeDER, caID, public,
+		1, 3, 8, roots, now); err != nil {
+		t.Fatalf("valid multiple-log delegation refused: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		der   []byte
+		first uint16
+		last  uint16
+	}{
+		{"existing certificate cannot expand", der, 1, 3},
+		{"wrong first log", rangeDER, 2, 3},
+		{"wrong last log", rangeDER, 1, 2},
+		{"extra log", rangeDER, 1, 4},
+		{"zero first log", rangeDER, 0, 3},
+		{"reversed range", rangeDER, 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ValidateConfiguredMTCIssuerRange(tc.der, caID, public,
+				tc.first, tc.last, 8, roots, now); !errors.Is(err, ErrCertificate) {
+				t.Fatalf("mismatched delegation did not retain certificate error: %v", err)
+			}
+		})
+	}
+	if _, err := ValidateConfiguredMTCIssuer(rangeDER, caID, public, 1, 8,
+		roots, now); !errors.Is(err, ErrCertificate) {
+		t.Fatal("single-log validator silently accepted a wider delegation")
+	}
 	sameKeyRootDER, err := x509.CreateCertificate(rand.Reader,
 		rootTemplate, rootTemplate, public, caKey)
 	if err != nil {

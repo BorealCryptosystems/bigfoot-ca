@@ -93,6 +93,8 @@ $ bigfoot certificate uninstall root-ca.crt
 			verifyCommand(),
 			verifyMTCCommand(),
 			bootstrapMTCTrustCommand(),
+			mtcTrustHeadsCommand(),
+			mtcTrustContinuityCommand(),
 			issueMTCCommand(),
 			retrieveMTCCommand(),
 			revokeMTCCommand(),

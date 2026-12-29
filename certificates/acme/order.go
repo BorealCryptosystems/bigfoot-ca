@@ -108,6 +108,8 @@ func ValidOrderProfile(profile string) bool {
 // MTCOrderBinding identifies one authorized, deferred issuance. Neither value
 // is an authorization credential; the account and provisioner still own the order.
 type MTCOrderBinding struct {
+	// Origin is immutable. Empty is supported only by a single-log store.
+	Origin    string   `json:"origin,omitempty"`
 	RequestID [32]byte `json:"requestID"`
 	CSRHash   [32]byte `json:"csrHash"`
 }
@@ -189,6 +191,19 @@ func (o *Order) UpdateStatus(ctx context.Context, db DB) error {
 		}
 		if !o.MTC.Valid() || o.CertificateID != "" {
 			return NewErrorISE("invalid processing order %s", o.ID)
+		}
+		if store, ok := db.(MTCFamilyOrderStore); ok {
+			updated, err := store.RefreshMTCFamilyOrder(ctx, o.ID, o.AccountID, o.ProvisionerID)
+			if err != nil {
+				return err
+			}
+			if updated == nil {
+				return NewErrorISE("MTC order refresh is unavailable")
+			}
+			*o = *updated
+			if o.Status == StatusInvalid {
+				return releaseInvalidReplacement(ctx, db, o)
+			}
 		}
 		// The reserved request may already have reached the journal. Expiry
 		// stops new issuance but cannot erase an uncertain external effect.
@@ -346,9 +361,14 @@ func (o *Order) FinalizeMTC(ctx context.Context, db DB,
 	csr *x509.CertificateRequest, auth CertificateAuthority,
 	issuer MTCOrderIssuer, p Provisioner,
 ) error {
-	if csr == nil || issuer == nil || issuer.Origin() == "" ||
+	if o == nil || csr == nil || issuer == nil || issuer.Origin() == "" ||
 		issuer.ProvisionerID() != o.ProvisionerID {
 		return NewErrorISE("MTC issuer or CSR is unavailable")
+	}
+	var err error
+	issuer, err = o.SelectMTCIssuer(ctx, issuer)
+	if err != nil {
+		return err
 	}
 	if o.MTCLifecycle != nil {
 		return NewError(ErrorOrderNotReadyType,
@@ -393,6 +413,11 @@ func (o *Order) FinalizeMTCLifecycle(ctx context.Context, db DB,
 		jti == "" || expiresAt.IsZero() {
 		return NewError(ErrorMalformedType, "invalid MTC lifecycle proof context")
 	}
+	var err error
+	issuer, err = o.SelectMTCIssuer(ctx, issuer)
+	if err != nil {
+		return err
+	}
 	return o.finalize(ctx, db, csr, auth, nil, nil, issuer,
 		&mtcLifecycleIntent{binding, jti, expiresAt},
 		casapi.X509Request{}, p)
@@ -404,6 +429,9 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 	mtcIssuer MTCOrderIssuer, lifecycle *mtcLifecycleIntent,
 	request casapi.X509Request, p Provisioner,
 ) error {
+	if mtcIssuer != nil && o.MTC != nil && o.MTC.Origin != "" && o.MTC.Origin != mtcIssuer.Origin() {
+		return NewError(ErrorOrderNotReadyType, "MTC order belongs to another journal")
+	}
 	if err := o.checkFinalizationAuthority(auth); err != nil {
 		return err
 	}
@@ -667,14 +695,15 @@ func (o *Order) finalize(ctx context.Context, db DB, csr *x509.CertificateReques
 				*reserved.MTCLifecycle != lifecycle.binding) {
 			return NewErrorISE("MTC order reservation changed")
 		}
+		*o = *reserved
 		if err := mtcIssuer.BindMTCOrder(ctx, o.ID, o.AccountID,
 			binding.RequestID, binding.CSRHash); err != nil {
-			return WrapErrorISE(err, "error recording MTC order %s", o.ID)
+			return o.mtcSubmissionError(ctx, db, err, "recording")
 		}
 		if _, err := mtcIssuer.SubmitACMEMTCWithContext(ctx,
 			binding.RequestID, o.ProvisionerID, csr, signOptions,
 			signOps...); err != nil {
-			return WrapErrorISE(err, "error submitting MTC order %s", o.ID)
+			return o.mtcSubmissionError(ctx, db, err, "submitting")
 		}
 		processing, err := store.MarkMTCOrderProcessing(ctx, o.ID,
 			o.AccountID, o.ProvisionerID, binding)

@@ -127,6 +127,20 @@ func (policy GenericTrust) SelectLandmark(index uint64) (
 func VerifyLandmarkRelativeWithPolicy(der []byte, policy GenericTrust) (
 	*x509.Certificate, GenericLandmarkSelection, error,
 ) {
+	return verifyLandmarkRelativeWithPolicy(der, policy, false)
+}
+
+// VerifyLandmarkRelativeForLifecycleWithPolicy defers only leaf expiry for
+// renewal/rekey. The retained landmark, policy and revocation remain current.
+func VerifyLandmarkRelativeForLifecycleWithPolicy(der []byte, policy GenericTrust) (
+	*x509.Certificate, GenericLandmarkSelection, error,
+) {
+	return verifyLandmarkRelativeWithPolicy(der, policy, true)
+}
+
+func verifyLandmarkRelativeWithPolicy(der []byte, policy GenericTrust, allowExpiredLeaf bool) (
+	*x509.Certificate, GenericLandmarkSelection, error,
+) {
 	if err := policy.Validate(); err != nil {
 		return nil, GenericLandmarkSelection{}, err
 	}
@@ -139,7 +153,7 @@ func VerifyLandmarkRelativeWithPolicy(der []byte, policy GenericTrust) (
 		selected.ExpiresAt.Before(parsed.Certificate.NotAfter) {
 		return nil, GenericLandmarkSelection{}, ErrCertificate
 	}
-	if err := verifyCertificateBasics(parsed, policy.Certificate, false); err != nil {
+	if err := verifyCertificateBasics(parsed, policy.Certificate, allowExpiredLeaf); err != nil {
 		return nil, GenericLandmarkSelection{}, err
 	}
 	root, err := merkle.EvaluateInclusion(parsed.Proof.Subtree.Start,

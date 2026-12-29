@@ -167,7 +167,16 @@ func TestMTCMirrorChangeLifecycleCLI(t *testing.T) {
 		var result MTCMirrorChange
 		require.NoError(t, json.Unmarshal(output, &result))
 		require.Equal(t, cfg.AuthorityConfig.AuthorityID, result.Authority.String())
-		require.Equal(t, before, snapshotMTCJournal(t, cfg), "the CA change must not append, reset or rewrite a proof")
+		after := snapshotMTCJournal(t, cfg)
+		oldNote, hadNote := before["published-checkpoint"]
+		require.True(t, hadNote)
+		newNote, hasNote := after["published-checkpoint"]
+		require.True(t, hasNote)
+		require.Greater(t, len(newNote), 40)
+		require.Equal(t, oldNote[:40], newNote[:40], "mirror change retains the exact published head")
+		require.Equal(t, note, newNote[40:], "only the explicitly authenticated replacement note is installed")
+		after["published-checkpoint"] = oldNote
+		require.Equal(t, before, after, "mirror change must preserve all entries, certificates and historical proofs")
 		_, err = ChangeMTCMirror(t.Context(), cfg, next, note)
 		require.Error(t, err, "obsolete configuration must not replay a completed change")
 		proveMTCMirrorChangeRestart(t, next, server, leaf, result)

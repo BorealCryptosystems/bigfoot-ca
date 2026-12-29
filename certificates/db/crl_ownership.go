@@ -127,9 +127,10 @@ func normalizedCRLWriter(writer string) string {
 	return writer
 }
 
-// StoreMTCCRL atomically stores a CRL for one MTC log origin. It refuses
-// legacy/classic CRLs and CRLs belonging to any other MTC issuer. The origin
-// is the exact, trusted log origin supplied by the issuer, not client input.
+// StoreMTCCRL atomically stores a CRL under its stable MTC owner origin:
+// the single log's origin, or the first origin of an explicitly bound family.
+// It refuses classic CRLs and other owner origins. The caller supplies this
+// trusted population binding, never an origin from a revocation request.
 func (db *DB) StoreMTCCRL(info *CertificateRevocationListInfo,
 	origin string,
 ) error {

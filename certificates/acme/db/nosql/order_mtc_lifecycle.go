@@ -163,6 +163,9 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 	next.MTCLifecycle = &lifecycle
 	next.Status = acme.StatusProcessing
 	tx := new(database.Tx)
+	if err := db.compareMTCFamilyReservation(ctx, tx, binding); err != nil {
+		return nil, err
+	}
 	authorizationExpiry, err := db.compareOrderAuthorizationAtTx(tx,
 		old, now)
 	if err != nil {
@@ -190,6 +193,9 @@ func (db *DB) ReserveMTCLifecycleOrder(ctx context.Context, orderID,
 		if errors.Is(err, database.ErrTimeConditionFailed) {
 			return nil, acme.NewError(acme.ErrorOrderNotReadyType,
 				"MTC lifecycle reservation expired")
+		}
+		if db.mtcFamily != nil {
+			return nil, err
 		}
 		// The backend can report an error after a durable commit. Do not
 		// retry the writes or issue a second intent until both records agree.

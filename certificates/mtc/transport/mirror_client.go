@@ -6,6 +6,7 @@ package transport
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
@@ -16,6 +17,9 @@ import (
 )
 
 type MirrorClient struct {
+	// Zero selects the single-log protocol; a nonzero number selects the
+	// exact configured family log, never an implicit current-log fallback.
+	LogNumber uint16
 	RPC       *Client
 	Origin    string
 	PublicKey *mldsa.PublicKey
@@ -40,7 +44,7 @@ func mirrorStatus(status int, err error) error {
 func (c MirrorClient) State(ctx context.Context) (checkpoint.State, error) {
 	var response stateResponse
 	status, err := c.RPC.call(ctx, http.MethodGet,
-		"/internal/mtc/mirror/state", nil, &response)
+		c.path("state"), nil, &response)
 	if err != nil {
 		return checkpoint.State{}, mirrorStatus(status, err)
 	}
@@ -56,7 +60,7 @@ func (c MirrorClient) LatestSignature(ctx context.Context) (
 ) {
 	var response signatureResponse
 	status, err := c.RPC.call(ctx, http.MethodGet,
-		"/internal/mtc/mirror/latest", nil, &response)
+		c.path("latest"), nil, &response)
 	if err != nil {
 		return checkpoint.State{}, cosign.Signature{}, false, mirrorStatus(status, err)
 	}
@@ -76,7 +80,7 @@ func (c MirrorClient) Apply(ctx context.Context, candidate checkpoint.Candidate,
 ) (cosign.Signature, error) {
 	var response signatureResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/mirror/apply",
+		c.path("apply"),
 		applyRequest{
 			Version: rpcVersion, Candidate: candidate,
 			Records: records, Proof: proof, CASignature: caSignature,
@@ -108,7 +112,7 @@ func (c MirrorClient) SignSubtree(ctx context.Context, reference checkpoint.Stat
 	}
 	var response signatureResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/mirror/subtree", subtreeRequest{
+		c.path("subtree"), subtreeRequest{
 			Version: rpcVersion, Reference: reference,
 			ReferenceSignature: referenceSignature,
 			Start:              start, End: end, Hash: hash, Proof: proof,
@@ -123,4 +127,12 @@ func (c MirrorClient) SignSubtree(ctx context.Context, reference checkpoint.Stat
 		return cosign.Signature{}, ErrRemote
 	}
 	return response.Signature, nil
+}
+
+func (c MirrorClient) path(operation string) string {
+	prefix := "/internal/mtc/mirror/"
+	if c.LogNumber != 0 {
+		prefix += strconv.FormatUint(uint64(c.LogNumber), 10) + "/"
+	}
+	return prefix + operation
 }

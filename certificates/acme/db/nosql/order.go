@@ -442,6 +442,9 @@ func (db *DB) ReserveMTCOrder(ctx context.Context, orderID, accountID,
 	nu.MTC = &binding
 	nu.Status = acme.StatusProcessing
 	tx := new(database.Tx)
+	if err := db.compareMTCFamilyReservation(ctx, tx, binding); err != nil {
+		return nil, err
+	}
 	authorizationDeadline, err := db.compareOrderAuthorizationAtTx(tx,
 		old, now)
 	if err != nil {

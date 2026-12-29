@@ -172,6 +172,14 @@ type MTCOrderStore interface {
 		binding MTCOrderBinding, certificate *Certificate) (*Order, error)
 }
 
+// MTCFamilyOrderStore refreshes an owned family reservation. A closed journal
+// with proven absence of append permits a terminal invalid order; an uncertain
+// or submitted operation is preserved. This capability never submits an effect.
+type MTCFamilyOrderStore interface {
+	RefreshMTCFamilyOrder(ctx context.Context, orderID, accountID,
+		provisionerID string) (*Order, error)
+}
+
 // MTCLifecycleOrderStore atomically consumes a proof identifier and records
 // its exact order intent before the CA can append a new MTC log entry.
 type MTCLifecycleOrderStore interface {

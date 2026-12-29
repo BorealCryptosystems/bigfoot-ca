@@ -30,6 +30,9 @@ func (s *Store) read(action func(database.ReadTransaction) error) error {
 	if s == nil || s.db == nil {
 		return ErrCorrupt
 	}
+	if s.family != nil {
+		return s.family.view(s.number, action)
+	}
 	return s.db.View(context.Background(), database.TransactionLimits{
 		MaxKeyBytes:   32,
 		MaxValueBytes: effect.MaxPublicSnapshotBytes,
@@ -38,6 +41,9 @@ func (s *Store) read(action func(database.ReadTransaction) error) error {
 func (s *Store) write(action func(database.WriteTransaction) error) error {
 	if s == nil || s.db == nil {
 		return ErrCorrupt
+	}
+	if s.family != nil {
+		return s.family.modify(s.number, false, action)
 	}
 	return s.db.Modify(context.Background(), database.TransactionLimits{
 		MaxKeyBytes:   32,
@@ -59,4 +65,11 @@ func guardRecord(tx database.ReadTransaction, table, key []byte) ([]byte, error)
 		return nil, errors.Join(ErrCorrupt, err)
 	}
 	return value, nil
+}
+
+func (s *Store) writeReservation(action func(database.WriteTransaction) error) error {
+	if s != nil && s.family != nil {
+		return s.family.modify(s.number, true, action)
+	}
+	return s.write(action)
 }

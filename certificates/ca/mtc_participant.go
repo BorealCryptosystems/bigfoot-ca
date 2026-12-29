@@ -5,11 +5,13 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
@@ -25,6 +27,7 @@ type mtcJournalIdentity interface {
 type mtcRegistryParticipant struct {
 	store    *authoritydb.DB
 	journal  mtcJournalIdentity
+	family   *ledger.NoSQLFamily
 	role     []byte
 	identity registry.MTCIdentity
 }
@@ -61,6 +64,13 @@ func (ca *CA) newMTCRegistryParticipant(opened *mtcruntime.Runtime, options mtcO
 	if !ok {
 		return nil, errMTCServices
 	}
+	return newMTCStoreParticipant(store, ca.config, opened, options)
+}
+
+func newMTCStoreParticipant(store *authoritydb.DB, cfg *config.Config, opened *mtcruntime.Runtime, options mtcOptions) (*mtcRegistryParticipant, error) {
+	if store == nil || cfg == nil || cfg.MTC == nil || cfg.AuthorityConfig == nil || opened == nil {
+		return nil, errMTCServices
+	}
 	journal, ok := opened.Journal.(mtcJournalIdentity)
 	if !ok {
 		return nil, errMTCServices
@@ -92,25 +102,45 @@ func (ca *CA) newMTCRegistryParticipant(opened *mtcruntime.Runtime, options mtcO
 	}
 	caHash := sha256.Sum256(trust.CAPublic.Bytes())
 	mirrorHash := sha256.Sum256(trust.MirrorPublic.Bytes())
-	if role.AuthorityID != ca.config.AuthorityConfig.AuthorityID ||
+	if role.AuthorityID != cfg.AuthorityConfig.AuthorityID ||
+		role.ProvisionerID != cfg.MTC.ProvisionerID ||
 		!bytes.Equal(role.CAID, trust.CAID) || !bytes.Equal(role.MirrorID, trust.MirrorID) ||
 		!bytes.Equal(role.CAPublicHash, caHash[:]) || !bytes.Equal(role.MirrorPublicHash, mirrorHash[:]) ||
-		role.LogNumber != trust.LogNumber || role.Origin != observed.Origin {
+		role.LastLogNumber != cfg.MTC.LastLogNumber {
 		return nil, errMTCServices
+	}
+	var family *ledger.NoSQLFamily
+	var binding ledger.NoSQLFamilyIdentity
+	if role.LastLogNumber == 0 {
+		if role.LogNumber != trust.LogNumber || role.Origin != observed.Origin {
+			return nil, errMTCServices
+		}
+	} else {
+		family, binding, journal, err = bindMTCFamilyParticipant(store, cfg.MTC, opened, role, trust.LogNumber)
+		if err != nil {
+			return nil, err
+		}
+		observed, err = journal.Identity()
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &mtcRegistryParticipant{
 		store:   store,
 		journal: journal,
+		family:  family,
 		role:    slices.Clone(raw),
 		identity: registry.MTCIdentity{
-			Domain:    observed.Domain,
-			Authority: authority,
-			CAID:      slices.Clone(role.CAID),
-			MirrorID:  slices.Clone(role.MirrorID),
-			LogNumber: role.LogNumber,
-			Origin:    observed.Origin,
-			CA:        caKey,
-			Mirror:    mirrorKey,
+			Domain:        observed.Domain,
+			Authority:     authority,
+			CAID:          slices.Clone(role.CAID),
+			MirrorID:      slices.Clone(role.MirrorID),
+			LogNumber:     role.LogNumber,
+			LastLogNumber: role.LastLogNumber,
+			FamilyHash:    binding.Hash,
+			Origin:        observed.Origin,
+			CA:            caKey,
+			Mirror:        mirrorKey,
 		},
 	}, nil
 }
@@ -125,6 +155,12 @@ func (p *mtcRegistryParticipant) MTCIdentity() (registry.MTCIdentity, error) {
 	}
 	if !bytes.Equal(raw, p.role) {
 		return registry.MTCIdentity{}, fmt.Errorf("MTC participant authority role changed: %w", errMTCServices)
+	}
+	if p.family != nil {
+		binding, _, err := p.family.Current(context.Background())
+		if err != nil || binding.Domain != p.identity.Domain || binding.Hash != p.identity.FamilyHash {
+			return registry.MTCIdentity{}, fmt.Errorf("MTC participant family changed or is unavailable: %w", errMTCServices)
+		}
 	}
 	observed, err := p.journal.Identity()
 	if err != nil || observed.Domain != p.identity.Domain || observed.Origin != p.identity.Origin {

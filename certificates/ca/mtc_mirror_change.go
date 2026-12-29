@@ -107,6 +107,9 @@ func ChangeMTCMirror(ctx context.Context, previous, next *config.Config, note []
 	if err != nil || !bytes.Equal(raw, expected) {
 		return result, errors.New("MTC mirror change previous configuration differs from the durable role")
 	}
+	if previous.MTC.LastLogNumber != 0 {
+		return changeMTCFamilyMirror(ctx, store, previous, next, before, after, raw, note)
+	}
 	tx := new(database.Tx)
 	limit := certificate.DefaultLimits().MaxCertificateBytes
 	identity, head, err := ledger.AddNoSQLJournalHeadCheck(ctx, tx, store, before.Origin,
@@ -117,7 +120,16 @@ func ChangeMTCMirror(ctx context.Context, previous, next *config.Config, note []
 	if err := verifyMTCMirrorChangeNote(next.MTC, head, note); err != nil {
 		return result, err
 	}
-	if err := checkMTCMirrorLifecycle(previous, next, before); err != nil {
+	if err := ledger.AddNoSQLHistoricalMirror(ctx, tx, store, identity, head,
+		previous.MTC.MirrorID, previous.MTC.MirrorPublic); err != nil {
+		return result, err
+	}
+	if head.Size != 0 {
+		if err := ledger.AddNoSQLPublishedNoteReplacement(ctx, tx, store, head, note); err != nil {
+			return result, err
+		}
+	}
+	if err := checkMTCMirrorLifecycle(ctx, previous, next, before); err != nil {
 		return result, err
 	}
 	for _, binding := range []authorityRoleRecord{before, after} {

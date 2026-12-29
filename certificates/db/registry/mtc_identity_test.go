@@ -70,3 +70,69 @@ func TestMTCParticipantIdentityRelationships(t *testing.T) {
 		})
 	}
 }
+
+func TestMTCFamilyIdentityOverlap(t *testing.T) {
+	p, _ := realAppendParticipant(t)
+	family := p.public
+	family.LastLogNumber = 3
+	family.FamilyHash = digest("family identity unit input")
+	for _, tc := range []struct {
+		log   uint16
+		valid bool
+	}{
+		{1, false},
+		{2, false},
+		{3, false},
+		{4, true},
+	} {
+		other := p.public
+		other.Domain = uuid.New()
+		other.LogNumber = tc.log
+		var err error
+		other.Origin, err = certificate.LogOrigin(other.CAID, tc.log)
+		require.NoError(t, err)
+		require.Equal(t, tc.valid, distinctMTCIdentities(family, other))
+		require.Equal(t, tc.valid, distinctMTCIdentities(other, family))
+	}
+}
+
+func TestMTCSingleParticipantDigestUnchanged(t *testing.T) {
+	p, _ := realAppendParticipant(t)
+	observed, err := readMTCParticipant(p)
+	require.NoError(t, err)
+	id := p.public
+	// This is the original single-journal wire contract. New family fields
+	// must not enter its serialized digest even when their value is zero.
+	legacy := publicHash(struct {
+		Domain, Authority uuid.UUID
+		CAID              []byte
+		LogNumber         uint16
+		Origin            string
+		CA                []byte
+	}{
+		Domain:    id.Domain,
+		Authority: id.Authority,
+		CAID:      id.CAID,
+		LogNumber: id.LogNumber,
+		Origin:    id.Origin,
+		CA:        id.CA.Canonical(),
+	})
+	require.Equal(t, legacy, observed.immutable)
+}
+
+func TestMTCParticipantFamilyFieldRefusals(t *testing.T) {
+	p, _ := realAppendParticipant(t)
+	for _, change := range []func(*MTCIdentity){
+		func(id *MTCIdentity) { id.FamilyHash = digest("binding without range") },
+		func(id *MTCIdentity) { id.LastLogNumber = 3 },
+		func(id *MTCIdentity) {
+			id.LastLogNumber = 1
+			id.FamilyHash = digest("single log labeled as family")
+		},
+	} {
+		candidate := p
+		change(&candidate.public)
+		_, err := readMTCParticipant(candidate)
+		require.ErrorIs(t, err, ErrInvalid)
+	}
+}

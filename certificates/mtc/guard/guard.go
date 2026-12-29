@@ -15,6 +15,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/internal/logstore"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -42,6 +43,8 @@ type Store struct {
 	db              database.AtomicStore
 	origin          string
 	maxReservations uint64
+	family          *Family
+	number          uint16
 }
 
 func Open(path, origin string, maxReservations uint64) (*Store, error) {
@@ -55,6 +58,11 @@ func Open(path, origin string, maxReservations uint64) (*Store, error) {
 	}
 	s := &Store{db: db, origin: origin, maxReservations: maxReservations}
 	if err := s.write(func(tx database.WriteTransaction) error {
+		if present, err := tx.TableExists(logstore.LayoutTable()); err != nil {
+			return err
+		} else if present {
+			return ErrCorrupt
+		}
 		meta, err := createGuardTable(tx, metaBucket)
 		if err != nil {
 			return err
@@ -138,7 +146,7 @@ func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
 	proof []merkle.Hash, fenced bool,
 ) (Reservation, error) {
 	if s == nil || s.db == nil || id == [32]byte{} || candidate.Origin != s.origin ||
-		candidate.Validate() != nil {
+		candidate.Validate() != nil || s.family != nil && candidate.Size > s.family.layout.Capacity {
 		return Reservation{}, checkpoint.ErrInvalid
 	}
 	expectedID, err := candidate.ID()
@@ -146,7 +154,7 @@ func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
 		return Reservation{}, checkpoint.ErrInvalid
 	}
 	var result Reservation
-	err = s.write(func(tx database.WriteTransaction) error {
+	err = s.writeReservation(func(tx database.WriteTransaction) error {
 		meta := metaBucket
 		if err := checkGuardMode(tx, fenced); err != nil {
 			return err
@@ -166,6 +174,15 @@ func (s *Store) reserve(id [32]byte, candidate checkpoint.Candidate,
 			}
 			result = Reservation{ID: id, Candidate: stored, Confirmed: confirmed}
 			return nil
+		}
+		if s.family != nil {
+			current, err := s.family.current(tx)
+			if err != nil {
+				return err
+			}
+			if current != s.number {
+				return ErrConflict
+			}
 		}
 		countData, err := guardRecord(tx, meta, countKey)
 		if err != nil {

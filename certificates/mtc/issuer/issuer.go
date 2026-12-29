@@ -103,7 +103,7 @@ func (issuer *Issuer) LogNumber() uint16 {
 // BindACMEOrder makes an authorized ACME reservation discoverable by the
 // supervised completion loop before its entry is appended to the journal.
 func (issuer *Issuer) BindACMEOrder(ref ledger.ACMEOrderRef, maxOutstanding int) error {
-	if issuer == nil {
+	if issuer == nil || ref.Origin != "" && ref.Origin != issuer.Origin() {
 		return ErrInvalid
 	}
 	return issuer.journal.BindACMEOrder(ref, maxOutstanding)
@@ -399,8 +399,11 @@ func (issuer *Issuer) appendLocal(requestID [32]byte, template *x509.Certificate
 func (issuer *Issuer) Complete(ctx context.Context, requestID [32]byte,
 	now time.Time,
 ) ([]byte, error) {
-	if issuer == nil || ctx == nil || ctx.Err() != nil || now.IsZero() {
+	if issuer == nil || ctx == nil || now.IsZero() {
 		return nil, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if issuer.coordinator == nil {
 		return issuer.complete(ctx, requestID, now)
@@ -456,7 +459,7 @@ func (issuer *Issuer) complete(ctx context.Context, requestID [32]byte,
 	}
 	if found {
 		if completionEffects != nil {
-			if err := issuer.validateHistoricalCompleted(completed,
+			if err := issuer.validateHistoricalCompleted(ctx, completed,
 				tbs, index, now); err != nil {
 				return nil, err
 			}
@@ -469,7 +472,7 @@ func (issuer *Issuer) complete(ctx context.Context, requestID [32]byte,
 			}
 			return completed, nil
 		}
-		return issuer.validateCompleted(completed, tbs, index, now)
+		return issuer.validateStoredCompleted(ctx, completed, tbs, index, now)
 	}
 	start, end, err := issuer.journal.PublicationInterval(index)
 	if err == ledger.ErrPublicationPending {
@@ -612,9 +615,26 @@ func (issuer *Issuer) complete(ctx context.Context, requestID [32]byte,
 			completionEffects, requestID, serial, der,
 			issuer.trust.Limits.MaxCertificateBytes)
 	} else {
-		completed, err = issuer.journal.SaveCompletedCertificate(
-			requestID, serial, der,
-			issuer.trust.Limits.MaxCertificateBytes)
+		// A subtree may cover several already appended entries. Do not
+		// hold a local key exclusion across those signing calls. The first
+		// durable certificate result is the guarded publication boundary;
+		// a block that wins before it prevents returning a new certificate.
+		save := func() error {
+			var saveErr error
+			completed, saveErr = issuer.journal.SaveCompletedCertificate(
+				requestID, serial, der,
+				issuer.trust.Limits.MaxCertificateBytes)
+			return saveErr
+		}
+		if admission := issuer.localCompletionAdmission(); admission != nil {
+			leaf, parseErr := x509.ParseCertificate(der)
+			if parseErr != nil {
+				return nil, ErrInvalid
+			}
+			err = admission(ctx, bytes.Clone(leaf.RawSubjectPublicKeyInfo), save)
+		} else {
+			err = save()
+		}
 	}
 	if err != nil {
 		return nil, err

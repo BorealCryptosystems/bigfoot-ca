@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/guard"
@@ -45,16 +46,44 @@ func NewGuardHandler(store *guard.Store, roles RoleFingerprints,
 	} else if fenced {
 		return nil, errInput
 	}
+	return newGuardHandler(func(*http.Request) (*guard.Store, error) { return store, nil }, roles, limits, "/internal/mtc/guard")
+}
+
+// NewGuardFamilyHandler selects an exact configured log after shared mTLS
+// admission. The request cannot choose a path, origin, capacity or new owner.
+// Lookup and Latest remain read-only, including for not-yet-created logs.
+func NewGuardFamilyHandler(family *guard.Family, roles RoleFingerprints, limits Limits) (http.Handler, error) {
+	if family == nil || !roles.valid() {
+		return nil, errInput
+	}
+	return newGuardHandler(func(r *http.Request) (*guard.Store, error) {
+		raw := r.PathValue("logNumber")
+		number, err := strconv.ParseUint(raw, 10, 16)
+		if err != nil || number == 0 || strconv.FormatUint(number, 10) != raw {
+			return nil, checkpoint.ErrInvalid
+		}
+		return family.Log(uint16(number))
+	}, roles, limits, "/internal/mtc/guard/{logNumber}")
+}
+
+func newGuardHandler(resolve func(*http.Request) (*guard.Store, error), roles RoleFingerprints,
+	limits Limits, prefix string,
+) (http.Handler, error) {
 	a, err := newAdmission(roles.Guard, limits)
 	if err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /internal/mtc/guard/reserve", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/reserve", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeGuardError(w, err)
+			return
+		}
 		var request reserveRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -73,11 +102,16 @@ func NewGuardHandler(store *guard.Store, roles RoleFingerprints,
 		}
 		writeJSON(w, reservationResponse{Version: rpcVersion, Found: true, Reservation: reservation})
 	})
-	mux.HandleFunc("POST /internal/mtc/guard/lookup", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/lookup", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeGuardError(w, err)
+			return
+		}
 		var request idRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -93,11 +127,16 @@ func NewGuardHandler(store *guard.Store, roles RoleFingerprints,
 		}
 		writeJSON(w, reservationResponse{Version: rpcVersion, Found: found, Reservation: reservation})
 	})
-	mux.HandleFunc("GET /internal/mtc/guard/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+prefix+"/latest", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeGuardError(w, err)
+			return
+		}
 		reservation, found, err := store.Latest()
 		if err != nil {
 			writeGuardError(w, err)
@@ -105,11 +144,16 @@ func NewGuardHandler(store *guard.Store, roles RoleFingerprints,
 		}
 		writeJSON(w, reservationResponse{Version: rpcVersion, Found: found, Reservation: reservation})
 	})
-	mux.HandleFunc("POST /internal/mtc/guard/confirm", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/confirm", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeGuardError(w, err)
+			return
+		}
 		var request idRequest
 		if !a.decode(w, r, &request) {
 			return

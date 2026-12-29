@@ -647,6 +647,10 @@ func ownedMTCOrder(ctx context.Context, db acme.DB, acc *acme.Account,
 		mtcIssuer.ProvisionerID() != order.ProvisionerID {
 		return nil, nil, acme.NewErrorISE("MTC issuer is unavailable for certificate")
 	}
+	mtcIssuer, err = order.SelectMTCIssuer(ctx, mtcIssuer)
+	if err != nil {
+		return nil, nil, err
+	}
 	return order, mtcIssuer, nil
 }
 

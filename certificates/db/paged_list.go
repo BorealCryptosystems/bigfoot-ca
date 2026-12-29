@@ -45,3 +45,31 @@ func (db *DB) ListPageContext(ctx context.Context, bucket, after []byte,
 	}
 	return pager.ListPageContext(ctx, bucket, after, limit, maxValueBytes)
 }
+
+// ScanRangeContext forwards a bounded key interval to the owned nosql store.
+// Filtering happens before values leave the driver; callers must not replace
+// it with a page read followed by filtering potentially unrelated records.
+func (db *DB) ScanRangeContext(ctx context.Context, bucket []byte,
+	options database.RangeOptions, visit func(*database.Entry) error,
+) error {
+	if ctx == nil || visit == nil {
+		return database.ErrInvalidTransaction
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := database.ValidateRange(bucket, options); err != nil {
+		return err
+	}
+	if db == nil || db.DB == nil {
+		return errors.New("bounded range store is unavailable")
+	}
+	reader, ok := db.DB.(interface {
+		ScanRangeContext(context.Context, []byte, database.RangeOptions,
+			func(*database.Entry) error) error
+	})
+	if !ok {
+		return database.ErrOpNotSupported
+	}
+	return reader.ScanRangeContext(ctx, bucket, options, visit)
+}

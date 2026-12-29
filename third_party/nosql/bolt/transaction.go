@@ -242,6 +242,15 @@ func (tx *transaction) Scan(table []byte, options database.ScanOptions, visit fu
 	if visit == nil || options.Validate(tx.limits.MaxKeyBytes) != nil {
 		return tx.failed(database.ErrInvalidTransaction)
 	}
+	first, last := bytes.Clone(options.First), bytes.Clone(options.Last)
+	start := options.Start
+	if options.Order == database.ScanAscending {
+		if bytes.Compare(start, first) < 0 {
+			start = first
+		}
+	} else if len(last) != 0 && (len(start) == 0 || bytes.Compare(start, last) >= 0) {
+		start = last
+	}
 	bucket, err := tx.table(table)
 	if err != nil {
 		return err
@@ -253,12 +262,12 @@ func (tx *transaction) Scan(table []byte, options database.ScanOptions, visit fu
 		next = cursor.Prev
 		key, value = cursor.Last()
 	}
-	if len(options.Start) != 0 {
-		key, value = cursor.Seek(options.Start)
+	if len(start) != 0 {
+		key, value = cursor.Seek(start)
 		if options.Order == database.ScanDescending {
 			if key == nil {
 				key, value = cursor.Last()
-			} else if bytes.Compare(key, options.Start) > 0 {
+			} else if bytes.Compare(key, start) > 0 || len(last) != 0 && bytes.Equal(key, last) {
 				key, value = cursor.Prev()
 			}
 		}
@@ -266,6 +275,9 @@ func (tx *transaction) Scan(table []byte, options database.ScanOptions, visit fu
 	for count := 0; key != nil && count < options.Limit; count++ {
 		if err := tx.check(); err != nil {
 			return err
+		}
+		if bytes.Compare(key, first) < 0 || len(last) != 0 && bytes.Compare(key, last) >= 0 {
+			break
 		}
 		if len(key) > tx.limits.MaxKeyBytes || len(value) > tx.limits.MaxValueBytes {
 			return tx.failed(database.ErrRecordTooLarge)

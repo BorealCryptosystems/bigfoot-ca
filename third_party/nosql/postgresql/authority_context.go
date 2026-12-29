@@ -54,3 +54,11 @@ func (lease *authorityLease) UpdateContext(ctx context.Context, tx *database.Tx)
 	}
 	return err
 }
+
+// UpdateWithClockContext uses the native server clock and preserves the
+// existing transaction, cancellation and session ownership checks.
+func (lease *authorityLease) UpdateWithClockContext(ctx context.Context, tx *database.Tx) error {
+	return lease.UpdateContext(ctx, tx)
+}
+
+var _ database.ContextClockedUpdater = (*authorityLease)(nil)

@@ -42,7 +42,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	origin := "oid/1.3.6.1.4.1.32473.1.0.1"
 	caName := "oid/1.3.6.1.4.1.32473.1"
 	pool, serverCert, guardCert, mirrorCert := TLSFixture(t)
-	guardStore, err := guard.Open(filepath.Join(dir, "guard.db"), origin, 4)
+	guardStore, err := guard.Open(filepath.Join(dir, "guard.db"), origin, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	}
 	replica, err := mirror.Open(filepath.Join(dir, "mirror-log.db"),
 		filepath.Join(dir, "mirror-state.db"), origin, caName,
-		caSigner.Public(), mirrorSigner, 4, 2)
+		caSigner.Public(), mirrorSigner, 8, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, _, err := (GuardClient{RPC: newRPC(mirrorCert)}).Latest(context.Background()); err == nil {
 		t.Fatal("mirror role accessed guard")
 	}
-	journal, err := ledger.Open(filepath.Join(dir, "ca-log.db"), origin, 4)
+	journal, err := ledger.Open(filepath.Join(dir, "ca-log.db"), origin, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,6 +312,11 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	}
 	badMirror := mirrorClient
 	badMirror.RPC = newRPC(guardCert)
+	if _, _, _, err := badMirror.LatestSignature(context.Background()); err == nil {
+		t.Fatal("mirror RPC accepted an unauthorized reader")
+	}
+	// Failure to read the live mirror must not hide an already authenticated,
+	// durably published local note. This read performs no remote operation.
 	if err := SignedCheckpointFixture(context.Background(), PrivateDistribution{
 		Journal: journal, View: view, Mirror: badMirror,
 		CAID: caID, MirrorID: []byte{0x81, 0xfd, 0x59, 2},
@@ -321,8 +326,8 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 			MaxResponseBytes: 64 << 10, MaxConcurrent: 2,
 			MaxActiveLandmarks: 8,
 		},
-	}); err == nil {
-		t.Fatal("CA-owned distribution accepted an unauthorized mirror response")
+	}); err != nil {
+		t.Fatal("CA-owned distribution lost its durable published note", err)
 	}
 	rpc, err := NewClient(readServer.URL, &tls.Config{
 		RootCAs: pool, Certificates: []tls.Certificate{guardCert},
@@ -457,6 +462,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := trusted.VerifyForLifecycle(relativeDER); err != nil {
 		t.Fatalf("distributed lifecycle validation: %v", err)
 	}
+	checkGenerationAdvance := checkGenerationPrivateDistribution(t, distributed, trust, relativeDER)
 	if checkpoint, found, err := state.Checkpoint(); err != nil ||
 		!found || checkpoint.Size != 1 {
 		t.Fatalf("trusted checkpoint: %+v, %v, %v", checkpoint, found, err)
@@ -511,6 +517,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second distributed relative certificate: %v", err)
 	}
+	checkGenerationAdvance(secondDER)
 	if checkpoint, found, err := state.Checkpoint(); err != nil ||
 		!found || checkpoint.Size != 3 {
 		t.Fatalf("advanced trusted checkpoint: %+v, %v, %v", checkpoint, found, err)
@@ -648,6 +655,11 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := pkixSubtree.Verify(secondDER); err != nil {
 		t.Fatalf("valid PKIX-distributed certificate: %v", err)
 	}
+	checkGenerationPublicDistribution(t, PrivateDistribution{
+		Journal: journal, View: view, Mirror: mirrorClient, CAID: caID, MirrorID: trust.MirrorID,
+		LogNumber: 1, CAPublic: caSigner.Public(), MirrorPublic: mirrorSigner.Public(),
+		Limits: DistributionLimits{MaxResponseBytes: 1 << 20, MaxConcurrent: 2, MaxActiveLandmarks: 8},
+	}, replica, caKey, secondDER)
 	wrongRootDER, wrongRoot, _ := PKIXRootFixture(t, now)
 	wrongRootPolicy := pkixPolicy
 	wrongRootPolicy.Roots = x509.NewCertPool()
@@ -668,4 +680,9 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := wrongRootSubtree.Verify(secondDER); err == nil {
 		t.Fatal("certificate accepted through unrelated PKIX root")
 	}
+	t.Run("generation LDP v2", func(t *testing.T) {
+		checkGenerationLDP(t, PrivateDistribution{Journal: journal, View: view, Mirror: mirrorClient, CAID: caID, MirrorID: trust.MirrorID,
+			LogNumber: 1, CAPublic: caSigner.Public(), MirrorPublic: mirrorSigner.Public(), Limits: DistributionLimits{MaxResponseBytes: 1 << 20, MaxConcurrent: 2, MaxActiveLandmarks: 16}}, journal, w, trust, spki)
+	})
+
 }

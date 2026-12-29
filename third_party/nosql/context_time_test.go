@@ -51,6 +51,10 @@ func TestContextTimeShared(t *testing.T) {
 }
 
 func exerciseContextTime(t *testing.T, store nosql.DB, serverClock bool) {
+	exerciseContextTimeWith(t, store, serverClock, store.(database.ContextUpdater).UpdateContext)
+}
+
+func exerciseContextTimeWith(t *testing.T, store nosql.DB, serverClock bool, update func(context.Context, *database.Tx) error) {
 	t.Helper()
 	table, key := []byte("context_clock_contract"), []byte("result")
 	if err := store.CreateTable(table); err != nil {
@@ -61,7 +65,6 @@ func exerciseContextTime(t *testing.T, store nosql.DB, serverClock bool) {
 			t.Error(err)
 		}
 	})
-	updater := store.(database.ContextUpdater)
 	// The wide window isolates transaction semantics from scheduling jitter.
 	// It is fixture data, not a clock-skew policy for a deployed CA.
 	now := time.Now()
@@ -127,7 +130,7 @@ func exerciseContextTime(t *testing.T, store nosql.DB, serverClock bool) {
 					}
 					tx.Operations = append(tx.Operations, op)
 					tx.Set(table, key, []byte("committed"))
-					err := updater.UpdateContext(ctx, tx)
+					err := update(ctx, tx)
 					if !errors.Is(err, expected) {
 						t.Fatalf("predicate outcome: got %v, want %v", err, expected)
 					}
@@ -169,7 +172,7 @@ func exerciseContextTime(t *testing.T, store nosql.DB, serverClock bool) {
 			case "not-yet-valid":
 				op.TimeStart = now.Add(time.Minute)
 			}
-			if err := updater.UpdateContext(t.Context(), tx); !errors.Is(err, database.ErrTimeConditionFailed) {
+			if err := update(t.Context(), tx); !errors.Is(err, database.ErrTimeConditionFailed) {
 				t.Fatalf("invalid window: %v", err)
 			}
 			requireNoUpdateOutputs(t, tx)

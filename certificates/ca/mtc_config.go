@@ -131,8 +131,12 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 		for _, root := range ca.auth.GetRootCertificates() {
 			issuers.AddCert(root)
 		}
-		issuerCert, err := certificate.ValidateConfiguredMTCIssuer(caDER,
-			source.CAID, caPublic, source.LogNumber, source.MaxEntries,
+		lastLog := source.LogNumber
+		if source.LastLogNumber != 0 {
+			lastLog = source.LastLogNumber
+		}
+		issuerCert, err := certificate.ValidateConfiguredMTCIssuerRange(caDER,
+			source.CAID, caPublic, source.LogNumber, lastLog, source.MaxEntries,
 			issuers, time.Now())
 		if err != nil {
 			return mtcOptions{}, fmt.Errorf("MTC CA certificate does not match its configured root and log: %w", err)
@@ -176,9 +180,13 @@ func (ca *CA) mtcOptionsFromConfig(source *config.MTCConfig,
 	}
 	var ldpOptions *mtcruntime.LDPIssuanceOptions
 	if source.LDP != nil {
+		baseURI, err := source.LDPBaseURIForLog(source.LogNumber)
+		if err != nil {
+			return mtcOptions{}, err
+		}
 		ldpOptions = &mtcruntime.LDPIssuanceOptions{
 			ExperimentalOID:   source.LDP.ExperimentalOID,
-			BaseURI:           source.LDPBaseURI(),
+			BaseURI:           baseURI,
 			MaxExtensionBytes: source.LDP.MaxExtensionBytes,
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"time"
 
@@ -27,8 +28,9 @@ type mtcLifecycleOptions struct {
 	anchorStore      *authoritydb.Config
 	stateDomainID    [32]byte
 	anchorDomainID   [32]byte
-	policyDigest     [32]byte
-	policy           []byte
+	trustSource      mtcLifecycleTrustSource
+	readCRL          func(int) ([]byte, error)
+	lockTimeout      time.Duration
 	authorityID      string
 	client           transport.DistributionClient
 	maxProofBytes    int64
@@ -38,7 +40,7 @@ type mtcLifecycleOptions struct {
 	maxReplayRecords int
 }
 
-type mtcLifecycleValidator struct {
+type mtcLegacyLifecycleValidator struct {
 	trust        certificate.Trust
 	policy       *certificate.GenericTrust
 	distribution transport.DistributionClient
@@ -89,14 +91,15 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 	if err != nil {
 		return nil, err
 	}
-	var expected [32]byte
-	copy(expected[:], selected.PolicyDigest)
-	var policy []byte
-	if selected.PolicyFile != "" {
-		policy, err = readMTCFile(selected.PolicyFile, selected.MaxPolicyBytes)
-		if err != nil || sha256.Sum256(policy) != expected {
-			return nil, errors.New("MTC lifecycle policy file is unavailable or differs from its pinned digest")
-		}
+	trustSource, err := loadMTCLifecycleTrustSource(selected)
+	if err != nil {
+		rpc.CloseIdleConnections()
+		return nil, err
+	}
+	readCRL, err := loadMTCLifecycleCRLSource(selected)
+	if err != nil {
+		rpc.CloseIdleConnections()
+		return nil, err
 	}
 	var stateStore, anchorStore *authoritydb.Config
 	if selected.StateStore != nil {
@@ -108,8 +111,9 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 	return &mtcLifecycleOptions{
 		statePath: selected.StatePath, anchorPath: selected.AnchorPath,
 		stateStore: stateStore, anchorStore: anchorStore,
-		policyDigest: expected,
-		policy:       policy,
+		trustSource: trustSource,
+		readCRL:     readCRL,
+		lockTimeout: source.TransportTimeout.Duration,
 		client: transport.DistributionClient{
 			RPC: rpc, LogNumber: source.LogNumber,
 			MaxCheckpointBytes: selected.MaxCheckpointBytes,
@@ -253,19 +257,26 @@ func openMTCLifecycleState(options mtcLifecycleOptions,
 	return state, nil
 }
 
-func openMTCLifecycleValidator(trust certificate.Trust,
+func openMTCLifecycleValidator(ctx context.Context, trust certificate.Trust,
 	options mtcLifecycleOptions, excludedTargets ...[]byte,
-) (*mtcLifecycleValidator, *truststate.Store, error) {
-	if len(options.policy) != 0 {
+) (mtcLifecycleValidator, io.Closer, error) {
+	switch selected := options.trustSource.(type) {
+	case mtcLifecycleGeneration:
+		return openMTCGenerationLifecycleValidator(ctx, trust, options, selected.pin, excludedTargets...)
+	case mtcLifecycleFilePolicy:
 		return openMTCGenericLifecycleValidator(trust, options, excludedTargets...)
+	case mtcLifecycleDerivedPolicy:
+	default:
+		return nil, nil, errMTCServices
 	}
+	expected := options.trustSource.(mtcLifecycleDerivedPolicy).digest
 	trust.Now = time.Now().UTC()
 	identity, err := certificate.TrustStateIdentity(trust)
 	if err != nil {
 		return nil, nil, err
 	}
 	policy, err := transport.EncodeTrustPolicy(trust, nil)
-	if err != nil || sha256.Sum256(policy) != options.policyDigest {
+	if err != nil || sha256.Sum256(policy) != expected {
 		return nil, nil, errors.New("MTC lifecycle trust policy differs from pinned digest")
 	}
 	state, err := openMTCLifecycleState(options, identity,
@@ -277,18 +288,18 @@ func openMTCLifecycleValidator(trust certificate.Trust,
 		options.client.MaxPolicyBytes)
 	snapshot, err := state.Snapshot()
 	if err != nil {
-		if err = state.Bootstrap(1, options.policyDigest, policy,
+		if err = state.Bootstrap(1, expected, policy,
 			validator); err != nil {
 			_ = state.Close()
 			return nil, nil, err
 		}
-	} else if snapshot.Version != 1 || snapshot.Digest != options.policyDigest ||
+	} else if snapshot.Version != 1 || snapshot.Digest != expected ||
 		!bytes.Equal(snapshot.Payload, policy) {
 		_ = state.Close()
 		return nil, nil, errors.New("MTC lifecycle trust state differs from CA configuration")
 	}
 	options.client.State = state
-	return &mtcLifecycleValidator{
+	return &mtcLegacyLifecycleValidator{
 		trust: trust, distribution: options.client, options: options,
 	}, state, nil
 }
@@ -296,7 +307,7 @@ func openMTCLifecycleValidator(trust certificate.Trust,
 // VerifyPrevious validates the exact presented MTC representation. Expiry of
 // the old leaf alone is left to the ACME provisioner; all Merkle and chain
 // checks remain mandatory. The caller also checks revocation and possession.
-func (v *mtcLifecycleValidator) VerifyPrevious(ctx context.Context,
+func (v *mtcLegacyLifecycleValidator) VerifyPrevious(ctx context.Context,
 	der []byte,
 ) (*x509.Certificate, error) {
 	if v == nil || ctx == nil || ctx.Err() != nil || len(der) == 0 {

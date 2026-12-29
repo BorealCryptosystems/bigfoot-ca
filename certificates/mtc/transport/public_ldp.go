@@ -93,48 +93,47 @@ func ldpCheckpointFromNote(note []byte, state checkpoint.State,
 // ldpResponse reads only the published immutable prefix. A request never
 // signs or contacts the mirror; the note was verified at promotion and is
 // checked again here with each signature's own production timestamp.
-func (public *PublicDistribution) ldpResponse(ctx context.Context,
-	snapshot *publicSnapshot, interval merkle.Interval,
-) ([]byte, error) {
+func (public *PublicDistribution) ldpResponseBase(ctx context.Context,
+	snapshot *publicSnapshot, interval merkle.Interval, now time.Time,
+) (ldp.Response, []ledger.Landmark, error) {
 	if public == nil || ctx == nil || ctx.Err() != nil || snapshot == nil ||
 		interval.Start == interval.End ||
 		!merkle.ValidSubtree(interval.Start, interval.End) ||
 		interval.End > snapshot.state.Size ||
 		len(snapshot.note) > public.Source.Limits.MaxResponseBytes {
-		return nil, errInput
+		return ldp.Response{}, nil, errInput
 	}
-	now := time.Now().UTC()
 	checkpoint, err := ldpCheckpointFromNote(snapshot.note, snapshot.state,
 		public.Source, now, public.MaxCheckpointAge)
 	if err != nil {
-		return nil, err
+		return ldp.Response{}, nil, err
 	}
 	latest, active, err := public.Source.Journal.ActiveLandmarks(now,
 		public.Source.Limits.MaxActiveLandmarks)
 	if err != nil {
-		return nil, err
+		return ldp.Response{}, nil, err
 	}
 	for _, landmark := range active {
 		if landmark.Size > snapshot.state.Size {
-			return nil, errors.New("LDP landmark is not published")
+			return ldp.Response{}, nil, errors.New("LDP landmark is not published")
 		}
 	}
 	landmarks, err := ledger.MarshalActiveLandmarks(latest, active, now)
 	if err != nil || !activeLDPSubtree(active, now, interval) {
-		return nil, errInput
+		return ldp.Response{}, nil, errInput
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return ldp.Response{}, nil, err
 	}
 	sourceRoot, err := public.Source.Journal.RangeHash(interval.Start,
 		interval.End)
 	if err != nil {
-		return nil, err
+		return ldp.Response{}, nil, err
 	}
 	proof, err := public.Source.Journal.SubtreeConsistencyProof(
 		interval.Start, interval.End, snapshot.state.Size)
 	if err != nil {
-		return nil, err
+		return ldp.Response{}, nil, err
 	}
 	response := ldp.Response{
 		Landmarks:  landmarks,
@@ -146,14 +145,89 @@ func (public *PublicDistribution) ldpResponse(ctx context.Context,
 		}},
 	}
 	if err := ldp.VerifyChain(response, interval, sourceRoot); err != nil {
+		return ldp.Response{}, nil, err
+	}
+	return response, active, nil
+}
+
+func (public *PublicDistribution) ldpLimits() ldp.Limits {
+	return ldp.Limits{
+		MaxResponseBytes:   public.Source.Limits.MaxResponseBytes,
+		MaxLandmarkBytes:   min(public.Source.Limits.MaxResponseBytes, (1<<24)-1),
+		MaxCheckpointBytes: min(public.Source.Limits.MaxResponseBytes, (1<<24)-1),
+		MaxProofs:          3, MaxHashesPerProof: 96, MaxSignatures: 2,
+	}
+}
+
+func (public *PublicDistribution) ldpResponse(ctx context.Context, snapshot *publicSnapshot, interval merkle.Interval) ([]byte, error) {
+	response, _, err := public.ldpResponseBase(ctx, snapshot, interval, time.Now().UTC())
+	if err != nil {
 		return nil, err
 	}
-	return ldp.MarshalResponse(response, ldp.Limits{
-		MaxResponseBytes: public.Source.Limits.MaxResponseBytes,
-		MaxLandmarkBytes: min(public.Source.Limits.MaxResponseBytes,
-			(1<<24)-1),
-		MaxCheckpointBytes: min(public.Source.Limits.MaxResponseBytes,
-			(1<<24)-1),
-		MaxProofs: 1, MaxHashesPerProof: 96, MaxSignatures: 2,
-	})
+	return ldp.MarshalResponse(response, public.ldpLimits())
+}
+
+// ldpResponseV2 reads three distinct proof roles at most. Every role terminates
+// at the same already published checkpoint; this GET never creates a signature.
+func (public *PublicDistribution) ldpResponseV2(ctx context.Context, snapshot *publicSnapshot, request ldp.RequestV2) ([]byte, error) {
+	if snapshot == nil {
+		return nil, errInput
+	}
+	if snapshot.state.Size < request.HeadSize {
+		return nil, ldp.ErrServerBehind
+	}
+	now := time.Now().UTC()
+	base, active, err := public.ldpResponseBase(ctx, snapshot, request.Subtree, now)
+	if err != nil {
+		return nil, err
+	}
+	result := ldp.ResponseV2{Landmarks: base.Landmarks, Checkpoint: base.Checkpoint, Certificate: base.Proofs[0]}
+	if request.HeadSize != 0 {
+		path, err := public.Source.Journal.SubtreeConsistencyProof(0, request.HeadSize, snapshot.state.Size)
+		if err != nil {
+			return nil, err
+		}
+		result.Head = &ldp.HeadConsistencyProof{Hashes: path}
+	}
+	other, err := ldpCompanionInterval(active, now, request.Subtree)
+	if err != nil {
+		return nil, err
+	}
+	if other.Start != other.End {
+		root, err := public.Source.Journal.RangeHash(other.Start, other.End)
+		if err != nil {
+			return nil, err
+		}
+		path, err := public.Source.Journal.SubtreeConsistencyProof(other.Start, other.End, snapshot.state.Size)
+		if err != nil {
+			return nil, err
+		}
+		if !merkle.VerifyConsistency(snapshot.state.Size, other.Start, other.End, path, root, snapshot.state.Root) {
+			return nil, errInput
+		}
+		result.Companion = &ldp.SubtreeProof{Source: other, SourceRoot: root, TargetSize: snapshot.state.Size, TargetRoot: snapshot.state.Root, Consistency: path}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return ldp.MarshalResponseV2(result, public.ldpLimits())
+}
+
+func ldpCompanionInterval(active []ledger.Landmark, now time.Time, source merkle.Interval) (merkle.Interval, error) {
+	for i := len(active) - 2; i >= 0; i-- {
+		if !active[i].ActiveAt(now) || active[i].Size <= active[i+1].Size {
+			continue
+		}
+		left, right, err := merkle.Cover(active[i+1].Size, active[i].Size)
+		if err != nil {
+			return merkle.Interval{}, err
+		}
+		if source == left {
+			return right, nil
+		}
+		if source == right {
+			return left, nil
+		}
+	}
+	return merkle.Interval{}, errInput
 }

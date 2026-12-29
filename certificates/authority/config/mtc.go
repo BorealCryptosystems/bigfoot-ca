@@ -25,7 +25,7 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-// MTCConfig selects one MTC log. Binary IDs and public keys are
+// MTCConfig selects one MTC log or an explicitly initialized log family. Binary IDs and public keys are
 // base64 in JSON. The CA signer is a reference to an existing KMS key; the
 // MTC configuration stores no private key or credential.
 type MTCConfig struct {
@@ -34,12 +34,18 @@ type MTCConfig struct {
 	ServiceTLSUntilIssuerExpiry bool `json:"serviceTLSUntilIssuerExpiry,omitempty"`
 	// CertificateValidityMonths sets a calendar term for ACME orders.
 	// Zero preserves the provisioner's duration-based defaults.
-	CertificateValidityMonths int                          `json:"certificateValidityMonths,omitempty"`
-	Laboratory                bool                         `json:"laboratory"`
-	ProvisionerID             string                       `json:"provisionerId"`
-	CAID                      []byte                       `json:"caId"`
-	MirrorID                  []byte                       `json:"mirrorId"`
-	LogNumber                 uint16                       `json:"logNumber"`
+	CertificateValidityMonths int    `json:"certificateValidityMonths,omitempty"`
+	Laboratory                bool   `json:"laboratory"`
+	ProvisionerID             string `json:"provisionerId"`
+	CAID                      []byte `json:"caId"`
+	MirrorID                  []byte `json:"mirrorId"`
+	LogNumber                 uint16 `json:"logNumber"`
+	// LastLogNumber enables automatic rotation over 1..LastLogNumber.
+	// Zero selects one log. The range and capacity are immutable store identity.
+	LastLogNumber uint16 `json:"lastLogNumber,omitempty"`
+	// MaxActiveLandmarks bounds unexpired landmarks across the entire family,
+	// including closed logs. It is required only for a multi-log family.
+	MaxActiveLandmarks        int                          `json:"maxActiveLandmarks,omitempty"`
 	CAPublic                  []byte                       `json:"caPublic"`
 	MirrorPublic              []byte                       `json:"mirrorPublic"`
 	SigningKey                string                       `json:"signingKey"`
@@ -126,6 +132,16 @@ type MTCPublicDistributionConfig struct {
 // MTC renew/rekey extension. The two trust-state paths need separate backup
 // domains. The digest pins the operator-approved initial trust policy.
 type MTCLifecycleConfig struct {
+	// TrustMode "generation" uses an already installed trust generation for a
+	// new CA instance. The stable instance pin replaces PolicyFile/PolicyDigest;
+	// startup never installs a policy or converts a historical trust store.
+	TrustMode         string `json:"trustMode,omitempty"`
+	InstancePinFile   string `json:"instancePinFile,omitempty"`
+	InstancePinDigest []byte `json:"instancePinDigest,omitempty"`
+	// CRLSource selects published or file for generation validation. CRLFile
+	// is read afresh, with the active policy byte limit, only in file mode.
+	CRLSource string `json:"crlSource,omitempty"`
+	CRLFile   string `json:"crlFile,omitempty"`
 	// PolicyFile selects an independently approved GenericTrustPolicyV1 in
 	// c2sp-private mode. PolicyDigest pins its exact bytes. An omitted file
 	// retains the strict two-cosigner policy derived from this CA configuration.
@@ -185,6 +201,9 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 		return nil
 	}
 	if err := m.validateStoreTopology(authorityDB); err != nil {
+		return err
+	}
+	if err := m.ValidateLogFamily(authorityDB); err != nil {
 		return err
 	}
 	host, port, err := net.SplitHostPort(address)
@@ -330,8 +349,10 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 	}
 	if m.Lifecycle != nil {
 		l := m.Lifecycle
+		if err := l.validateTrustSource(); err != nil {
+			return err
+		}
 		if m.Distribution == nil || l.ClientCert == "" || l.ClientKey == "" ||
-			len(l.PolicyDigest) != 32 ||
 			l.MaxPolicyBytes <= 0 ||
 			l.MaxPolicyBytes > database.MaxBoundedGetValueBytes-40 ||
 			l.MaxCheckpointBytes <= 0 ||
@@ -349,6 +370,29 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 			!mtcDurationAtLeast(l.ProofClockSkew, 0) {
 			return errors.New("mtc: invalid lifecycle validation configuration")
 		}
+	}
+	return nil
+}
+
+func (l *MTCLifecycleConfig) validateTrustSource() error {
+	if l.TrustMode == "generation" {
+		if l.CRLSource != "published" && l.CRLSource != "file" ||
+			(l.CRLSource == "file") != (l.CRLFile != "") {
+			return errors.New("mtc: generation lifecycle requires crlSource published or file; only file requires crlFile")
+		}
+	} else if l.CRLSource != "" || l.CRLFile != "" {
+		return errors.New("mtc: explicit CRL source requires generation lifecycle")
+	}
+
+	if l.TrustMode == "generation" {
+		if l.InstancePinFile == "" || len(l.InstancePinDigest) != 32 ||
+			l.PolicyFile != "" || len(l.PolicyDigest) != 0 || l.MaxActiveLandmarks > 256 {
+			return errors.New("mtc: generation lifecycle requires instancePinFile/instancePinDigest and refuses historical policyFile/policyDigest")
+		}
+		return nil
+	}
+	if l.TrustMode != "" || l.InstancePinFile != "" || len(l.InstancePinDigest) != 0 || len(l.PolicyDigest) != 32 {
+		return errors.New("mtc: invalid lifecycle trust mode or independent pin")
 	}
 	return nil
 }

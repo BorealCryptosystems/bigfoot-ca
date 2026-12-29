@@ -23,6 +23,16 @@ var ErrInvalidHandlePair = errors.New("nosql: distinct handles of one driver req
 // traversal. Ordinary configured owners add one layer, well below this limit.
 const maxHandleWrappers = 8
 
+// HandleTransactionScope resolves a known driver's ownership capability through
+// existing NoSQLDB owners. It performs no I/O and exposes no native handle.
+func HandleTransactionScope(store database.DB) (database.TransactionScope, error) {
+	handle, err := driverHandle(store)
+	if err != nil {
+		return database.UnavailableTransactions, err
+	}
+	return database.ScopeOf(handle.Interface().(database.DB)), nil
+}
+
 // ValidateDistinctSameDriverHandles checks handle identity without I/O. An
 // owner may expose its borrowed nosql handle through NoSQLDB() database.DB;
 // at most eight such wrappers are accepted. A missing, typed-nil, unknown or

@@ -221,6 +221,22 @@ func OpenForRole(c *Config) (*DB, error) {
 }
 
 func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
+	return openConfiguredDBFiles(c, prepareTables, nil)
+}
+
+// OpenExistingForRole opens only an existing local store, with no application
+// table preparation. Shared stores keep their schema-validation-only mode;
+// file options apply only to local drivers. The caller must still validate the
+// durable role and physical target before using the store. Native driver
+// recovery may update local transaction files unless ReadOnly is selected.
+func OpenExistingForRole(c *Config, file database.FileOptions) (*DB, error) {
+	if c == nil || !file.ExistingOnly || file.LockTimeout <= 0 {
+		return nil, errors.New("existing role store requires bounded existing-only file options")
+	}
+	return openConfiguredDBFiles(c, false, &file)
+}
+
+func openConfiguredDBFiles(c *Config, prepareTables bool, file *database.FileOptions) (*DB, error) {
 	if c.MaxOpenConns < 0 {
 		return nil, errors.New("maxOpenConns cannot be negative")
 	}
@@ -246,6 +262,8 @@ func openConfiguredDB(c *Config, prepareTables bool) (*DB, error) {
 	}
 	if sharedStore {
 		opts = append(opts, nosql.WithSQLSchemaValidationOnly())
+	} else if file != nil {
+		opts = append(opts, database.WithFileOptions(*file))
 	}
 	if c.SQLOperationTimeout != "" {
 		timeout, err := time.ParseDuration(c.SQLOperationTimeout)

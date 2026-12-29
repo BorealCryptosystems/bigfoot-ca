@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,7 +77,7 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 		NotAfter:      time.Unix(5000, 0),
 	}
 	first, err := order.mtcBinding("origin", []byte("CSR"))
-	if err != nil || !first.Valid() {
+	if err != nil || !first.Valid() || first.Origin != "origin" {
 		t.Fatalf("valid binding rejected: %v", err)
 	}
 	retry, err := order.mtcBinding("origin", []byte("CSR"))
@@ -117,6 +119,7 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 		"issued interval": func(o *Order) { o.NotAfter = o.NotAfter.Add(time.Second) },
 		"CSR":             func(o *Order) { o.MTC.CSRHash[0] ^= 1 },
 		"request":         func(o *Order) { o.MTC.RequestID[0] ^= 1 },
+		"origin":          func(o *Order) { o.MTC.Origin = "another origin" },
 	} {
 		modified := *order
 		binding := first
@@ -128,5 +131,20 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 	}
 	if _, err := order.mtcBinding("origin", nil); err == nil {
 		t.Fatal("empty CSR received a binding")
+	}
+}
+
+func TestMTCSubmissionFailurePreservesDiagnostic(t *testing.T) {
+	cause := errors.New("private backend diagnostic")
+	for _, action := range []string{"recording", "submitting"} {
+		order := &Order{ID: "order"}
+		err := order.mtcSubmissionError(context.Background(), nil, cause, action)
+		if !errors.Is(err, cause) || !strings.Contains(err.Error(), action) {
+			t.Fatalf("lost failure stage or cause: %v", err)
+		}
+		var problem *Error
+		if !errors.As(err, &problem) || strings.Contains(problem.Detail, cause.Error()) {
+			t.Fatal("internal diagnostic exposed in the public problem")
+		}
 	}
 }
