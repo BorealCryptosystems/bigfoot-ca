@@ -36,11 +36,19 @@ type mtcFamilyACMEFixture struct {
 
 func newMTCFamilyACMEFixture(t *testing.T, driver string) *mtcFamilyACMEFixture {
 	t.Helper()
+	return newMTCFamilyACMEFixtureConfigured(t, driver, false)
+}
+
+func newMTCFamilyACMEFixtureConfigured(t *testing.T, driver string, crl bool) *mtcFamilyACMEFixture {
+	t.Helper()
 	x := newMTCFamilyRuntimeFixture(t, driver)
 	cfg := mtcCATestConfig(t, t.TempDir())
 	cfg.MTC, cfg.DB, cfg.AuthorityConfig = x.cfg.MTC, x.cfg.DB, x.cfg.AuthorityConfig
 	cfg.MTC.Public, cfg.MTC.LDP = nil, nil
 	cfg.CRL = nil
+	if crl {
+		configureMTCFamilyTestCRL(t, x, cfg)
+	}
 	a, err := authority.New(cfg, authority.WithDatabase(x.owner), authority.WithMTCRole())
 	require.NoError(t, err)
 	t.Cleanup(a.CloseForReload)
