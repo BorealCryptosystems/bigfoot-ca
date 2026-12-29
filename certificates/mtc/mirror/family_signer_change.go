@@ -13,6 +13,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/smallstep/nosql"
 	"github.com/smallstep/nosql/database"
@@ -238,4 +239,21 @@ func readPreparedFamilyCheckpoint(ctx context.Context, logPath, statePath, first
 		note, err = r.CheckpointNote()
 	}
 	return note, errors.Join(err, ctx.Err())
+}
+
+// Keep scoped key updates and physical publication-view invalidation in the
+// same existing nosql transaction. Receipt keys are never removed.
+func (b *familySignerReplacement) modify(ctx context.Context, commit func(database.WriteTransaction) error) error {
+	f := b.family
+	return f.state.Modify(ctx, mirrorFamilyLimits(), func(physical database.WriteTransaction) error {
+		return f.scope(f.state, physical, physical, b.number, mirrorFamilyTables(), func(_ database.ReadTransaction, scoped database.WriteTransaction) error {
+			if err := commit(scoped); err != nil {
+				return err
+			}
+			if f.fenced {
+				return effect.InvalidateFamilyPublicSnapshot(physical, b.number)
+			}
+			return nil
+		})
+	})
 }

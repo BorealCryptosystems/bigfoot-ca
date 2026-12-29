@@ -40,7 +40,7 @@ explicit nonlocal `address`.
 | Field | Meaning |
 | --- | --- |
 | `caId`, `mirrorId`, `logNumber` | Exact CA and mirror identities and log number |
-| `lastLogNumber` | Optional last log number of a new local family, from 2 through 65535; requires `logNumber: 1` and `fencedProtocol: false` |
+| `lastLogNumber` | Optional last log number of a new family, from 2 through 65535; requires `logNumber: 1`; select the same protocol mode as the CA |
 | `serverName` | TLS identity to verify against `serverCert`; required for a wildcard listener |
 | `caPublic`, `mirrorPublic` | Distinct ML-DSA-44 public keys |
 | `serverCert`, `serverKey` | PEM TLS server chain and encrypted PKCS#8 private key |
@@ -100,7 +100,7 @@ time; a snapshot older than `maxCheckpointAge` is unavailable until a new
 claimed promotion succeeds. A lost CA claim or result never authorizes the
 mirror to create another promotion by itself.
 
-## Local log families
+## Log families
 
 Setting `lastLogNumber` selects a family in new files. Existing single-log files
 and incompatible family layouts are refused without conversion. The guard
@@ -108,8 +108,12 @@ requires `maxEntries` and `maxReservations >= maxEntries`; the mirror requires
 `maxBatch <= maxEntries`. These limits apply per log. One owner holds each
 physical file, and request limits remain shared across the service.
 
-Private family RPCs use `/internal/mtc/guard/{logNumber}/...` or
-`/internal/mtc/mirror/{logNumber}/...` with the same mTLS role requirements.
+Private local-family RPCs use `/internal/mtc/guard/{logNumber}/...` or
+`/internal/mtc/mirror/{logNumber}/...`. With `fencedProtocol: true`, they use
+`/internal/mtc/v2/guard/{logNumber}/...` and
+`/internal/mtc/v2/mirror/{logNumber}/...`, with the same mTLS role requirements.
+The mode is fixed at initialization; there is no fallback or conversion.
+Receipts are separated by log, while owner generations remain service-wide.
 Reading a future log does not initialize it. A mutating request may initialize
 only the next consecutive log, after its predecessor has a complete checkpoint
 at the configured capacity. Closed logs cannot accept further entries.
@@ -129,11 +133,15 @@ exact published note. Each GET uses a read-only view and cannot create a log,
 advance the publication cursor or invoke the signing key. A blocked current
 signer does not lock historical public reads.
 
-Family guard and mirror interfaces do not by themselves enable automatic
-rotation in the CA. The CA-side integration remains incomplete. Mirror-key
-replacement for a family is not yet connected; do not apply single-log
-replacement commands to family files. Family mode does not support
-`fencedProtocol: true`.
+Configure the same family range and capacity in the CA. Shared CA stores
+use `fencedProtocol: true`; local CA stores use `false`. A shared family
+publishes only after the CA has confirmed the exact checkpoint and completed
+its publication effect. The mirror independently verifies that receipt before
+exposing its own prefix. Anonymous reads do not invoke either signing key.
+
+The existing [mirror replacement commands](MIRROR_CHANGE.md) select the current
+family log, keep closed logs and their original signatures, and retain the CA
+identity and log numbering. Stop the CA and mirror writers before using them.
 
 Laboratory identifiers remain confined to development and are not migrable.
 Allowing a nonlocal listener does not by itself qualify a deployment for

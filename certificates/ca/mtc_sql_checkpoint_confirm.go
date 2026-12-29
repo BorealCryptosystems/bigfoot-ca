@@ -323,9 +323,19 @@ func confirmMTCSQLCheckpoint(ctx context.Context, store *db.DB,
 	if err != nil {
 		return db.MTCSQLConfirmedCheckpoint{}, err
 	}
+	// Rebuild the original publication claim from its original mirror receipt,
+	// even when an authorized offline replacement changed the current note.
+	_, mirrorReceipt, err := store.ReadMTCSQLCompletedEffect(authorityRoleTable, prototypes[3].ID)
+	if err != nil {
+		return db.MTCSQLConfirmedCheckpoint{}, err
+	}
+	receiptName, receiptPublic, receiptSignature, err := mtcOriginalMirrorReceipt(ctx, journal, candidate.State, mirrorReceipt, mirrorName, mirrorPublic, mirrorSignature)
+	if err != nil {
+		return db.MTCSQLConfirmedCheckpoint{}, err
+	}
 	prototypes[5], err = ledger.PublishClaim(1, prepared,
-		reservation, caSignature, mirrorSignature,
-		caPublic, mirrorPublic)
+		reservation, caSignature, receiptSignature,
+		caPublic, receiptPublic)
 	if err != nil {
 		return db.MTCSQLConfirmedCheckpoint{}, err
 	}
@@ -361,8 +371,8 @@ func confirmMTCSQLCheckpoint(ctx context.Context, store *db.DB,
 		return db.MTCSQLConfirmedCheckpoint{}, err
 	}
 	if err := verifyMTCSQLMirrorReceipt(ctx, mirrorClient,
-		prepared, claims[3], results[3], mirrorName,
-		mirrorPublic, mirrorSignature); err != nil {
+		prepared, claims[3], results[3], receiptName,
+		receiptPublic, receiptSignature); err != nil {
 		return db.MTCSQLConfirmedCheckpoint{}, err
 	}
 	if err := verifyMTCSQLGuardReceipt(ctx, guardClient,

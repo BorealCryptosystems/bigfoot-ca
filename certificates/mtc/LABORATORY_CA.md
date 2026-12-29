@@ -34,6 +34,8 @@ remains with the independent mirror service.
 | --- | --- |
 | `provisionerId` | Exact ID of the ACME provisioner assigned to this log |
 | `logNumber` | Positive log number within the CA ID |
+| `lastLogNumber` | Optional inclusive family limit from 2 through 65535; requires `logNumber: 1` and a newly initialized family |
+| `maxActiveLandmarks` | Positive family-wide budget when `lastLogNumber` is set |
 | `viewStore` | Independent `nosql` target using the authority database driver; the journal is in the authority database |
 | `journalPath`, `viewPath` | Must be empty; these fields cannot select a second CA storage driver |
 | `guardUrl`, `mirrorUrl` | Explicit HTTPS destinations for the private coordination RPC |
@@ -224,3 +226,34 @@ subject key. A conventional ACME order without the extension remains a
 separate issuance. The nonlocal listener capability is distinct from a
 production qualification of the MTC system, which requires its own deployment
 and security evidence.
+
+## Automatic log families
+
+A new family uses the selected nosql driver for its catalog, journal entries
+and ACME records. It supports the same local and shared drivers listed above.
+The CA certificate must authorize the configured log range and per-log
+`maxEntries`. Initialize the independent signing view before the authority;
+shared stores use the existing offline schema and principal initialization
+commands. No existing single-log store or incompatible family is migrated.
+PostgreSQL and MySQL remain optional nosql providers, not mandatory services.
+
+Configure the guard and mirror with the same range and capacity. Shared CA
+stores require their existing v2 protocol (`fencedProtocol: true`). A family
+retains one authority owner and one independent view; selecting a log does
+not create another database connection, process or ownership protocol.
+
+Once a full checkpoint is confirmed, the CA advances to the next configured
+log without waiting for the final landmark. Completion and landmark services
+finish the closed log independently. At the last configured log's capacity,
+new appends fail; existing certificates and proofs remain readable. An old
+operation never moves silently to another log. A failed current writer closes
+new issuance while the family's historical read services remain available;
+ordinary proof freshness and certificate validation rules still apply.
+
+Public and private distribution paths select the exact log number. A read
+never initializes a future log, appends, signs or retries a PKI operation.
+For shared stores, checkpoint and publication confirmations are bound to that
+origin. The existing CLI issuance, renewal, rekey and revocation operations
+use the same API and SDK paths. Renewing or rekeying an old certificate can
+create a new order in the current log; fetching its old result returns the
+original leaf.

@@ -92,3 +92,19 @@ func CompleteFamilyTransaction(tx database.WriteTransaction, number uint16, clai
 	}
 	return completeTransaction(tx, claim, result, key)
 }
+
+// InvalidateFamilyPublicSnapshot removes only a derived publication view in
+// the same transaction as an authenticated offline signer replacement. The
+// caller must stop writers, validate the family/current head and install the
+// new identity in this transaction. Original effect receipts remain immutable;
+// this neither grants an effect nor permits replay of an old promotion.
+func InvalidateFamilyPublicSnapshot(tx database.WriteTransaction, number uint16) error {
+	if tx == nil || number == 0 {
+		return ErrInvalid
+	}
+	_, found, err := ReadFamilyPublicSnapshotTransaction(tx, number)
+	if err != nil || !found {
+		return err
+	}
+	return tx.Del(publicSnapshotBucket, snapshotKey(number))
+}

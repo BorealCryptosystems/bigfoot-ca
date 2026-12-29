@@ -21,7 +21,8 @@ const historicalMirrorMaxBytes = 4096
 
 // HistoricalMirror is public issuance metadata, not a current trust policy.
 // Through is the exclusive end of the published prefix at key retirement.
-// Readers may use it only to authenticate exact, already durable certificates.
+// Readers may use it only to authenticate exact, already durable certificates
+// or checkpoint effect receipts bounded by Through.
 // It never authorizes signing or acceptance by a relying party.
 type HistoricalMirror struct {
 	ID      []byte `json:"id"`

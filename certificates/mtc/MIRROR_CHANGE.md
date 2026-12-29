@@ -31,14 +31,17 @@ be synchronized with the CA's fully published checkpoint; an incomplete
 checkpoint or inconsistent signatures is refused. No key is generated,
 exported or copied by these commands.
 
-If `mtc.lifecycle` is enabled, it must already use an explicitly pinned
-generic `policyFile`, described in [the CA configuration guide](LABORATORY_CA.md).
-Prepare a higher-version policy authorizing the replacement mirror under
-the same authority, CA and log. Update its independent `policyDigest` in
-the new CA configuration and retain the existing state and anchor stores.
-Do not reset or translate a strict-policy store to bypass an identity
-mismatch. Retaining trust in an old mirror is an explicit policy decision;
-it must never follow automatically from keeping its old certificates.
+If `mtc.lifecycle` is enabled, retain its trust mode, independently pinned
+CA instance and existing state and anchor stores. With `trustMode: generation`,
+install the approved generation authorizing the replacement mirror before
+changing the operational role. The change command inspects that generation;
+it cannot install or repair it. With an explicitly pinned generic `policyFile`,
+prepare a higher-version policy for the same authority, CA and log and update
+its independent `policyDigest` in the new configuration. See
+[the CA configuration guide](LABORATORY_CA.md). Do not reset or translate a
+trust store to bypass an identity mismatch. Retaining trust in an old mirror
+is an explicit policy decision; it never follows automatically from keeping
+its old certificates.
 
 On a POSIX shell, create owner-only output files before restarting writers:
 
@@ -87,3 +90,20 @@ SDK equivalents are `ca.PrepareMTCMirrorChange`, `ca.ChangeMTCMirror` and
 `ca.ReadPreparedMTCMirrorCheckpoint`. The lower-level public observation is
 `mirror.ReadPreparedCheckpoint`. They require the same authenticated inputs
 and stopped-writer conditions; no remote administrative route is implied.
+
+## Shared log families
+
+For a family on a shared nosql store, the same offline transaction updates
+the role, current checkpoint note and confirmed signature binding. The tree,
+original checkpoint effect receipts and previously issued certificates do not
+change. On restart, the original receipt is verified under the retired public
+key only for its recorded prefix; the current note still requires the new key.
+This historical verification does not authorize new signatures or update a
+relying party's cosigner policy.
+
+Derived publication views for the current log are invalidated by the signer
+change. The existing authenticated promotion path republishes the new note;
+it uses a distinct effect identity and cannot replay the old promotion.
+Closed journals retain their own identities, original notes and readable
+proofs. An unresolved effect or a changed durable role refuses the metadata
+transaction. A failed command never authorizes replay or automatic repair.

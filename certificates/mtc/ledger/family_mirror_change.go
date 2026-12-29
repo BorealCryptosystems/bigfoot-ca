@@ -111,6 +111,16 @@ func (f *NoSQLFamily) ReplaceCurrentMirror(ctx context.Context, owner database.D
 		}
 		journalTx.Set(noSQLJournalTable, localPublicRecordKey, wire)
 	}
+	// Invalidate only the derived publication pair. Completed effect receipts
+	// remain in the authority store; a new note requires a distinct promotion.
+	_, snapshot, receipt, _, err := journal.readNoSQLPublicSnapshot()
+	if err != nil {
+		return JournalIdentity{}, err
+	}
+	journalTx.Cmp(noSQLJournalTable, noSQLPublicSnapshotKey, snapshot)
+	journalTx.Cmp(noSQLJournalTable, noSQLPublicReceiptKey, receipt)
+	journalTx.Del(noSQLJournalTable, noSQLPublicSnapshotKey)
+	journalTx.Del(noSQLJournalTable, noSQLPublicReceiptKey)
 	metadataScope, err := logstore.New(owner, replacement.Number,
 		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}, sharedTables)
 	if err != nil {

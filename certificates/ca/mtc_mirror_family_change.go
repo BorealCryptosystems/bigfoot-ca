@@ -62,6 +62,11 @@ func changeMTCFamilyMirror(ctx context.Context, store *db.DB, previous, next *co
 		return MTCMirrorChange{}, err
 	}
 	metadata := new(database.Tx)
+	if isSQLAuthorityStore(previous.DB) {
+		if err := addMTCSharedMirrorReplacement(store, metadata, rawRole, previous.MTC, next.MTC, head, oldNote, note); err != nil {
+			return MTCMirrorChange{}, err
+		}
+	}
 	for _, binding := range []authorityRoleRecord{before, after} {
 		if err := addMTCMirrorBinding(ctx, store, metadata, binding.MirrorID, binding.MirrorPublicHash); err != nil {
 			return MTCMirrorChange{}, err

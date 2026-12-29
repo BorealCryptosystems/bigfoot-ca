@@ -160,7 +160,7 @@ func (r *Replica) adoptSignerBound(ctx context.Context, previousName string, pre
 			return checkpoint.State{}, cosign.Signature{}, err
 		}
 	}
-	err = r.state.Modify(ctx, limits, func(tx database.WriteTransaction) error {
+	commit := func(tx database.WriteTransaction) error {
 		// Compare the inputs observed before signing. No database transaction
 		// is held while invoking the configured signer.
 		ca, mirror, active := oldCA, oldMirror, oldActive
@@ -197,7 +197,12 @@ func (r *Replica) adoptSignerBound(ctx context.Context, previousName string, pre
 			return nil
 		}
 		return tx.Set(metaBucket, mirrorSignatureKey, encodeSignature(signature))
-	})
+	}
+	if family != nil {
+		err = family.modify(ctx, commit)
+	} else {
+		err = r.state.Modify(ctx, limits, commit)
+	}
 	if err != nil {
 		return checkpoint.State{}, cosign.Signature{}, err
 	}
