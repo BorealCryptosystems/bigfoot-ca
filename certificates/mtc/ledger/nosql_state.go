@@ -72,6 +72,30 @@ func AddInitialNoSQLJournalState(tx *database.Tx, origin string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	return addInitialNoSQLJournalState(tx, initial, domain), nil
+}
+
+// AddInitialNoSQLFamilyJournalState prepares a new journal with its family's
+// existing domain UUID. The origin remains separately bound in each record.
+// It performs no writes and does not establish family membership: the owner
+// must publish the family catalog and this genesis in the same transaction.
+// Invalid input leaves the supplied transaction unchanged.
+func AddInitialNoSQLFamilyJournalState(tx *database.Tx, origin string, family uuid.UUID) ([]byte, error) {
+	if tx == nil {
+		return nil, checkpoint.ErrInvalid
+	}
+	initial, err := InitialNoSQLJournalState(origin)
+	if err != nil {
+		return nil, err
+	}
+	domain, err := journalDomainRecord(origin, family)
+	if err != nil {
+		return nil, err
+	}
+	return addInitialNoSQLJournalState(tx, initial, domain), nil
+}
+
+func addInitialNoSQLJournalState(tx *database.Tx, initial, domain []byte) []byte {
 	tx.Cmp(noSQLJournalTable, domainKey, nil)
 	tx.Set(noSQLJournalTable, domainKey, domain)
 	tx.Cmp(noSQLJournalTable, noSQLStateKey, nil)
@@ -88,7 +112,7 @@ func AddInitialNoSQLJournalState(tx *database.Tx, origin string) ([]byte, error)
 	tx.Cmp(noSQLJournalTable, noSQLIndexKey('l', 0), nil)
 	tx.Set(noSQLJournalTable, noSQLLandmarkLatestKey, make([]byte, 8))
 	tx.Set(noSQLJournalTable, noSQLIndexKey('l', 0), zero[:])
-	return initial, nil
+	return initial
 }
 
 type boundedJournalDB interface {
