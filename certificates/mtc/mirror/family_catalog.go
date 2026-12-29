@@ -114,6 +114,9 @@ func (f *Family) initialize() error {
 			if err := tx.Set(mirrorFamilyTable, familyIdentityKey, f.stateIdentity()); err != nil {
 				return err
 			}
+			if err := tx.Set(mirrorFamilyTable, familyPublishedThroughKey, []byte{0, 0}); err != nil {
+				return err
+			}
 			return f.initializeState(tx, 1)
 		})
 		if err != nil {

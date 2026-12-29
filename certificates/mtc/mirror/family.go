@@ -29,6 +29,7 @@ import (
 // It neither manages other processes nor enables fenced RPC effects.
 type Family struct {
 	mu          sync.Mutex
+	publicMu    sync.Mutex
 	logs        database.AtomicStore
 	state       database.AtomicStore
 	layout      logstore.Layout
@@ -43,9 +44,9 @@ type Family struct {
 	activeLog   uint16
 }
 
-// Version two binds each initialized origin to its public address index.
+// Version three includes the public address index and publication cursor.
 // Earlier development layouts are refused rather than modified on open.
-const mirrorFamilyFormat = 2
+const mirrorFamilyFormat = 3
 
 // OpenFamily opens a local mirror family starting at log one. Existing
 // single-log files are refused, including empty files with a legacy schema.

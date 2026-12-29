@@ -143,8 +143,13 @@ func (public *PublicMirrorDistribution) Promote(ctx context.Context) error {
 	return nil
 }
 
+type publicMirrorTiles interface {
+	Tile(uint8, uint64, uint16) ([]byte, error)
+	EntryBundleLimited(uint64, uint16, int) ([]byte, error)
+}
+
 type publicMirrorTileSource struct {
-	replica *mirror.Replica
+	replica publicMirrorTiles
 	state   checkpoint.State
 }
 
@@ -198,43 +203,51 @@ func (public *PublicMirrorDistribution) Handler() http.Handler {
 			return
 		}
 		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
-		snapshot := public.snapshot.Load()
-		// Tiles describe an already authenticated immutable prefix. Their
-		// availability does not assert freshness of the current checkpoint.
-		immutable := strings.HasPrefix(resource, "tile/")
-		if snapshot == nil || !immutable && (time.Now().Before(snapshot.promotedAt) ||
-			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge ||
-			snapshot.local != nil && !snapshot.local.fresh(time.Now(), public.MaxCheckpointAge)) {
-			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		var data []byte
-		var err error
-		var contentType, cacheControl string
-		switch {
-		case resource == "checkpoint":
-			data = snapshot.note
-			contentType = "text/plain; charset=utf-8"
-			cacheControl = "no-cache"
-		case strings.HasPrefix(resource, "tile/"):
-			data, err = distributionTile(publicMirrorTileSource{
-				replica: public.Replica,
-				state:   snapshot.state,
-			}, strings.TrimPrefix(resource, "tile/"), public.MaxResponseBytes)
-			contentType = "application/octet-stream"
-			cacheControl = "public, max-age=31536000, immutable"
-		default:
-			http.NotFound(w, r)
-			return
-		}
-		if err != nil || len(data) > public.MaxResponseBytes {
-			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "resource unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Cache-Control", cacheControl)
-		_, _ = w.Write(data)
+		servePublicMirrorSnapshot(w, r, resource, public.Replica, public.snapshot.Load(),
+			public.MaxResponseBytes, public.MaxCheckpointAge)
 	})
+}
+
+// Both single-log and family routes use the same freshness, size and prefix
+// checks. A family request supplies a read-only view and its durable snapshot.
+func servePublicMirrorSnapshot(w http.ResponseWriter, r *http.Request, resource string,
+	replica publicMirrorTiles, snapshot *publicSnapshot, maxBytes int, maxAge time.Duration,
+) {
+	// Tiles describe an already authenticated immutable prefix. Their
+	// availability does not assert freshness of the current checkpoint.
+	immutable := strings.HasPrefix(resource, "tile/")
+	if snapshot == nil || !immutable && (time.Now().Before(snapshot.promotedAt) ||
+		time.Since(snapshot.promotedAt) > maxAge ||
+		snapshot.local != nil && !snapshot.local.fresh(time.Now(), maxAge)) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var data []byte
+	var err error
+	var contentType, cacheControl string
+	switch {
+	case resource == "checkpoint":
+		data = snapshot.note
+		contentType = "text/plain; charset=utf-8"
+		cacheControl = "no-cache"
+	case strings.HasPrefix(resource, "tile/"):
+		data, err = distributionTile(publicMirrorTileSource{
+			replica: replica,
+			state:   snapshot.state,
+		}, strings.TrimPrefix(resource, "tile/"), maxBytes)
+		contentType = "application/octet-stream"
+		cacheControl = "public, max-age=31536000, immutable"
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil || len(data) > maxBytes {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "resource unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", cacheControl)
+	_, _ = w.Write(data)
 }

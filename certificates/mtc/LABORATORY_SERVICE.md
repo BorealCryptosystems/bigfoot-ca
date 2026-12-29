@@ -3,7 +3,7 @@
 
 # Private MTC guard and mirror services
 
-For an existing mirror whose signing key changes, follow the
+For an existing single-log mirror whose signing key changes, follow the
 [local mirror replacement procedure](MIRROR_CHANGE.md). A new key requires
 a new cosigner ID; changing configuration alone does not update its durable
 binding. The procedure preserves the existing journal and provides a
@@ -40,6 +40,7 @@ explicit nonlocal `address`.
 | Field | Meaning |
 | --- | --- |
 | `caId`, `mirrorId`, `logNumber` | Exact CA and mirror identities and log number |
+| `lastLogNumber` | Optional last log number of a new local family, from 2 through 65535; requires `logNumber: 1` and `fencedProtocol: false` |
 | `serverName` | TLS identity to verify against `serverCert`; required for a wildcard listener |
 | `caPublic`, `mirrorPublic` | Distinct ML-DSA-44 public keys |
 | `serverCert`, `serverKey` | PEM TLS server chain and encrypted PKCS#8 private key |
@@ -86,8 +87,10 @@ view. Its fields are `address`, optional `serverName`, `serverCert`, encrypted
 `writeTimeout` and `idleTimeout` duration strings. The promotion interval must
 be shorter than checkpoint age. The public address must differ from the
 private address; laboratory mode still confines it to loopback. Failed
-promotion retains only a still-fresh view; anonymous GET never invokes the
-private submission RPC. The public source is not qualified for activation
+promotion preserves the previous published prefix. Checkpoint responses require
+a fresh publication; immutable tiles within that prefix remain readable after
+its checkpoint age expires. Anonymous GET never invokes the private submission
+RPC. The public source is not qualified for activation
 until its deployment and security tests are complete.
 
 For `fencedProtocol: true`, `promotionInterval` may be omitted and does not
@@ -96,6 +99,41 @@ promotion and restoration. A restored snapshot keeps its original promotion
 time; a snapshot older than `maxCheckpointAge` is unavailable until a new
 claimed promotion succeeds. A lost CA claim or result never authorizes the
 mirror to create another promotion by itself.
+
+## Local log families
+
+Setting `lastLogNumber` selects a family in new files. Existing single-log files
+and incompatible family layouts are refused without conversion. The guard
+requires `maxEntries` and `maxReservations >= maxEntries`; the mirror requires
+`maxBatch <= maxEntries`. These limits apply per log. One owner holds each
+physical file, and request limits remain shared across the service.
+
+Private family RPCs use `/internal/mtc/guard/{logNumber}/...` or
+`/internal/mtc/mirror/{logNumber}/...` with the same mTLS role requirements.
+Reading a future log does not initialize it. A mutating request may initialize
+only the next consecutive log, after its predecessor has a complete checkpoint
+at the configured capacity. Closed logs cannot accept further entries.
+
+A family mirror can use the same `public` configuration. Public paths are
+`{prefixUrl}/{lowercase SHA-256 of log origin}/checkpoint` and the corresponding
+`tile/...` paths. The existing promotion timer verifies local entries, both
+cosignatures and the root before persisting the served prefix. It processes
+the current log first and then outstanding closed logs, without signing.
+A local cursor avoids rescanning completed closed publications after restart;
+it is not a cross-process coordination mechanism.
+
+Persisted prefixes are immediately readable after restart without another
+promotion. Their original publication times and any refreshed signature pair
+remain in effect: restarting does not renew freshness. A closed log retains its
+exact published note. Each GET uses a read-only view and cannot create a log,
+advance the publication cursor or invoke the signing key. A blocked current
+signer does not lock historical public reads.
+
+Family guard and mirror interfaces do not by themselves enable automatic
+rotation in the CA. The CA-side integration remains incomplete. Mirror-key
+replacement for a family is not yet connected; do not apply single-log
+replacement commands to family files. Family mode does not support
+`fencedProtocol: true`.
 
 Laboratory identifiers remain confined to development and are not migrable.
 Allowing a nonlocal listener does not by itself qualify a deployment for
