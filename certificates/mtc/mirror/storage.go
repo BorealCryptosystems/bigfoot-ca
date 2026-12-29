@@ -36,7 +36,7 @@ func (r *Replica) read(action func(database.ReadTransaction) error) error {
 	}, action)
 }
 func (r *Replica) write(action func(database.WriteTransaction) error) error {
-	if r == nil || r.state == nil {
+	if r == nil || r.state == nil || r.readOnly {
 		return ErrReplica
 	}
 	return r.state.Modify(context.Background(), database.TransactionLimits{

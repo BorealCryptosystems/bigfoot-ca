@@ -233,6 +233,26 @@ func openMTCLabService(cfg mtcLabConfig,
 		if err != nil {
 			return nil, err
 		}
+		if cfg.LastLogNumber != 0 {
+			family, openErr := mirror.OpenFamily(cfg.MirrorLogPath, cfg.MirrorStatePath,
+				valid.origin, valid.caName, valid.caPublic, signer,
+				cfg.LastLogNumber, cfg.MaxEntries, cfg.MaxBatch)
+			if openErr != nil {
+				if closeSigner != nil {
+					openErr = errors.Join(openErr, closeSigner())
+				}
+				return nil, openErr
+			}
+			closeStore = func() error {
+				storeErr := family.Close()
+				if closeSigner != nil {
+					return errors.Join(storeErr, closeSigner())
+				}
+				return storeErr
+			}
+			handler, err = transport.NewMirrorFamilyHandler(family, roles, valid.limits)
+			break
+		}
 		var replica *mirror.Replica
 		replica, err = mirror.Open(cfg.MirrorLogPath,
 			cfg.MirrorStatePath, valid.origin, valid.caName,

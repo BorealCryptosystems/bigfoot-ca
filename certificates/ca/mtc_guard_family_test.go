@@ -28,7 +28,7 @@ func TestMTCGuardFamilyService(t *testing.T) {
 		func(c *mtcLabConfig) { c.MaxEntries = 0 },
 		func(c *mtcLabConfig) { c.MaxReservations = c.MaxEntries - 1 },
 		func(c *mtcLabConfig) { c.FencedProtocol = true },
-		func(c *mtcLabConfig) { c.Role = "mirror" },
+		func(c *mtcLabConfig) { c.Role = "unknown" },
 	} {
 		invalid := cfg
 		change(&invalid)

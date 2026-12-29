@@ -124,7 +124,7 @@ func (p *PublicDistribution) promoteLocal(ctx context.Context, state checkpoint.
 		return err
 	}
 	var reply signatureResponse
-	status, err := p.Source.Mirror.RPC.call(ctx, http.MethodPost, localRefreshPath,
+	status, err := p.Source.Mirror.RPC.call(ctx, http.MethodPost, p.Source.Mirror.path("public/refresh"),
 		localRefreshRequest{Version: rpcVersion, State: state, CA: ca}, &reply)
 	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
 		return errors.New("private MTC mirror does not support local checkpoint refresh")

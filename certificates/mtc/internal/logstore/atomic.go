@@ -38,7 +38,7 @@ func newAtomic(owner database.AtomicStore, number uint16, perLog, shared [][]byt
 	binary.BigEndian.PutUint16(s.prefix[1:], number)
 	for index, group := range [][][]byte{perLog, shared} {
 		for _, table := range group {
-			if database.ValidateRecord(table, []byte{1}, []byte{}) != nil || bytes.Equal(table, layoutTable) {
+			if !validAtomicTable(table) || bytes.Equal(table, layoutTable) {
 				return nil, ErrScope
 			}
 			if _, found := s.tables[string(table)]; found {
@@ -102,7 +102,7 @@ func InitializeAtomicLayout(tx database.WriteTransaction, layout Layout,
 	tables := [][]byte{layoutTable}
 	for _, group := range [][][]byte{perLog, shared} {
 		for _, table := range group {
-			if database.ValidateRecord(table, []byte{1}, []byte{}) != nil || seen[string(table)] {
+			if !validAtomicTable(table) || seen[string(table)] {
 				return ErrScope
 			}
 			seen[string(table)] = true
@@ -128,6 +128,14 @@ func InitializeAtomicLayout(tx database.WriteTransaction, layout Layout,
 }
 
 func (*Atomic) Close() error { return nil }
+
+// AtomicStore table names are bounded byte strings. In particular, existing
+// local journal tables contain hyphens. Conditional DB operations use a
+// different SQL-compatible identifier contract; it must not be imposed here.
+// Names are still explicitly selected by the owner and checked on every call.
+func validAtomicTable(table []byte) bool {
+	return len(table) > 0 && len(table) <= 255
+}
 
 func (s *Atomic) transaction(ctx context.Context, limits database.TransactionLimits,
 	action func(*atomicTransaction) error, writable bool,
