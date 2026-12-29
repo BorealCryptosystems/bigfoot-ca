@@ -62,8 +62,8 @@ func NewPublicMirrorDistribution(replica *mirror.Replica, maxResponseBytes,
 }
 
 // Promote verifies both signatures and the exact local mirrored root before
-// making a generation visible. A failed promotion retains the previous view
-// only while it remains fresh.
+// making a generation visible. A failed promotion retains the previous
+// immutable prefix. Freshness still limits announcements of the checkpoint.
 func (public *PublicMirrorDistribution) Promote(ctx context.Context) error {
 	if public == nil || ctx == nil || ctx.Err() != nil {
 		return errors.New("public MTC mirror promotion is unavailable")
@@ -197,15 +197,18 @@ func (public *PublicMirrorDistribution) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
 		snapshot := public.snapshot.Load()
-		if snapshot == nil || time.Now().Before(snapshot.promotedAt) ||
+		// Tiles describe an already authenticated immutable prefix. Their
+		// availability does not assert freshness of the current checkpoint.
+		immutable := strings.HasPrefix(resource, "tile/")
+		if snapshot == nil || !immutable && (time.Now().Before(snapshot.promotedAt) ||
 			time.Since(snapshot.promotedAt) > public.MaxCheckpointAge ||
-			snapshot.local != nil && !snapshot.local.fresh(time.Now(), public.MaxCheckpointAge) {
+			snapshot.local != nil && !snapshot.local.fresh(time.Now(), public.MaxCheckpointAge)) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "distribution unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
 		var data []byte
 		var err error
 		var contentType, cacheControl string
