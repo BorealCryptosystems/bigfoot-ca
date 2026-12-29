@@ -137,6 +137,8 @@ type NoSQLJournal struct {
 	fenced          bool
 	workerBound     atomic.Bool
 	landmarkBound   atomic.Bool
+	family          *NoSQLFamily
+	familyNumber    uint16
 }
 
 // OpenNoSQLJournal requires a previously initialized log bound to origin.

@@ -174,6 +174,9 @@ func (j *NoSQLJournal) appendExactIssuance(requestID [32]byte,
 	leaf := merkle.LeafHash(entry)
 	copy(intent[8:], leaf[:])
 	tx := new(database.Tx)
+	if err := j.compareFamilyCurrent(tx); err != nil {
+		return 0, err
+	}
 	tx.Cmp(noSQLJournalTable, noSQLStateKey, previous)
 	for _, key := range [][]byte{entryKey, intentKey, payloadKey} {
 		tx.Cmp(noSQLJournalTable, key, nil)
@@ -200,6 +203,11 @@ func (j *NoSQLJournal) appendExactIssuance(requestID [32]byte,
 		if readErr == nil && found && priorIndex == index &&
 			bytes.Equal(priorEntry, entry) && bytes.Equal(priorPayload, payload) {
 			return index, nil
+		}
+		if errors.Is(err, database.ErrTransactionConflict) {
+			// nosql guarantees this snapshot committed no writes. Preserve
+			// its diagnostic without granting an automatic append retry.
+			return 0, errors.Join(err, readErr)
 		}
 		if errors.Is(err, database.ErrCompareFailed) && readErr == nil {
 			return 0, ErrConflict
@@ -232,6 +240,9 @@ func (j *NoSQLJournal) AppendAuthorizedIssuance(requestID [32]byte,
 				return 0, err
 			}
 			return priorIndex, nil
+		}
+		if err := j.compareFamilyCurrent(nil); err != nil {
+			return 0, err
 		}
 		state, _, err := j.readState()
 		if err != nil {
