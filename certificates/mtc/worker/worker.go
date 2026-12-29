@@ -230,6 +230,13 @@ func errOrDivergent(err error) error {
 
 var errIdleMirror = errors.New("MTC mirror unavailable at idle checkpoint")
 
+// IsIdleMirrorUnavailable reports an unavailable mirror read on an otherwise
+// confirmed, idle head. A supervisor may keep waiting in this state without
+// authorizing a mutation or treating the failed read as a publication.
+func IsIdleMirrorUnavailable(err error) bool {
+	return errors.Is(err, errIdleMirror)
+}
+
 // Run owns its timer and performs no detached work. The caller supervises
 // this blocking method and cancels its context at CA shutdown. A persistent
 // failure returns after maxRetries, except for idle mirror reads which
