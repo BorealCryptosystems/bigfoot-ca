@@ -34,6 +34,7 @@ type mtcFamilyRuntime struct {
 	ldp         *config.MTCLDPConfig
 	ldpPrefix   string
 	admission   mtcFamilyAdmission
+	lifecycle   mtcLifecycleValidator
 }
 
 func prepareMTCFamilyRuntime(ctx context.Context, owner *authoritydb.DB,

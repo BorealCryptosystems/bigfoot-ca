@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"time"
 
@@ -32,7 +33,9 @@ func (ca *CA) attachMTCFamily(ctx context.Context, database acme.DB,
 		return nil, errors.New("MTC family requires an admitted local authority store")
 	}
 	if options.Lifecycle != nil {
-		return nil, errors.New("MTC family lifecycle validation is not available")
+		if _, ok := options.Lifecycle.trustSource.(mtcLifecycleGeneration); !ok {
+			return nil, errors.New("MTC family lifecycle requires an explicit trust generation")
+		}
 	}
 	family, views, err := openMTCLocalFamilyRuntime(ctx, ca.config, database, options, owner)
 	if err != nil {
@@ -41,8 +44,28 @@ func (ca *CA) attachMTCFamily(ctx context.Context, database acme.DB,
 	loops := &mtcFamilyServices{
 		checkpoint: &mtcFamilyCheckpoint{family: family},
 	}
+	var validationState io.Closer
 	closeOnError := func(cause error) (acme.MTCOrderIssuer, error) {
-		return nil, errors.Join(cause, loops.close(), views.Shutdown())
+		var validationError error
+		if validationState != nil {
+			validationError = validationState.Close()
+		}
+		return nil, errors.Join(cause, validationError, loops.close(), views.Shutdown())
+	}
+	if options.Lifecycle != nil {
+		limiter, ok := database.(interface{ SetMTCLifecycleReplayLimit(int) error })
+		if !ok {
+			return closeOnError(errors.New("ACME database cannot bound MTC lifecycle replay state"))
+		}
+		if err := limiter.SetMTCLifecycleReplayLimit(options.Lifecycle.maxReplayRecords); err != nil {
+			return closeOnError(err)
+		}
+		lifecycle := *options.Lifecycle
+		lifecycle.readCRL = ca.readMTCLifecycleCRL
+		family.lifecycle, validationState, err = openMTCLifecycleValidator(ctx, options.Runtime.Trust, lifecycle)
+		if err != nil {
+			return closeOnError(err)
+		}
 	}
 	gate, err := newMTCFamilyOrderGate(ctx, ca.auth, family)
 	if err != nil {
@@ -79,6 +102,7 @@ func (ca *CA) attachMTCFamily(ctx context.Context, database acme.DB,
 	}
 	services := &mtcServices{
 		family:             family,
+		validationState:    validationState,
 		familyLoops:        loops,
 		participant:        family.participant,
 		viewStore:          views,

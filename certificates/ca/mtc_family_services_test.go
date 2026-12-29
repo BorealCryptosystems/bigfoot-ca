@@ -194,5 +194,5 @@ func TestCAMTCFamilyAttachmentRefusals(t *testing.T) {
 	_, err := ca.attachMTCFamily(context.Background(), nil, mtcOptions{}, nil)
 	require.Error(t, err)
 	_, err = ca.attachMTCFamily(context.Background(), nil, mtcOptions{Lifecycle: &mtcLifecycleOptions{}}, new(authoritydb.DB))
-	require.ErrorContains(t, err, "lifecycle validation is not available")
+	require.ErrorContains(t, err, "requires an explicit trust generation")
 }

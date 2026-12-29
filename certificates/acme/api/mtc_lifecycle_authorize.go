@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 )
 
 func prepareMTCLifecycle(ctx context.Context, raw json.RawMessage,
@@ -41,17 +42,24 @@ func prepareMTCLifecycle(ctx context.Context, raw json.RawMessage,
 		return empty, "", time.Time{}, acme.NewError(
 			acme.ErrorMalformedType, "invalid MTC lifecycle extension")
 	}
-	previous, err := issuer.VerifyMTCLifecyclePrevious(ctx,
+	// An untrusted serial selects only a candidate verifier, never authority.
+	// The exact old certificate is verified below under its own journal. The
+	// new order remains bound to the independently selected current issuer.
+	previousIssuer, err := selectMTCLifecyclePreviousIssuer(ctx, issuer, request.PreviousCertificate)
+	if err != nil {
+		return empty, "", time.Time{}, acme.NewError(acme.ErrorUnauthorizedType, "previous MTC journal is unavailable")
+	}
+	previous, err := previousIssuer.VerifyMTCLifecyclePrevious(ctx,
 		request.PreviousCertificate)
 	if err != nil || previous == nil ||
 		!bytes.Equal(previous.Raw, request.PreviousCertificate) {
 		return empty, "", time.Time{}, acme.NewError(
 			acme.ErrorUnauthorizedType, "previous MTC certificate is not trusted")
 	}
-	caID, logNumber := issuer.MTCLifecycleIdentity()
+	caID, logNumber := previousIssuer.MTCLifecycleIdentity()
 	caIdentity, origin, index, err := canonicalMTCPrevious(previous,
 		caID, logNumber)
-	if err != nil || origin != issuer.Origin() {
+	if err != nil || origin != previousIssuer.Origin() {
 		return empty, "", time.Time{}, acme.NewError(
 			acme.ErrorUnauthorizedType, "previous MTC issuance differs from the selected log")
 	}
@@ -134,4 +142,25 @@ func sameStrings(left, right []string) bool {
 	slices.Sort(first)
 	slices.Sort(second)
 	return slices.Equal(first, second)
+}
+
+func selectMTCLifecyclePreviousIssuer(ctx context.Context, issuer acme.MTCLifecycleIssuer, der []byte) (acme.MTCLifecycleIssuer, error) {
+	previous, err := x509.ParseCertificate(der)
+	if err != nil || previous.SerialNumber == nil || previous.SerialNumber.Sign() <= 0 || previous.SerialNumber.BitLen() > 64 {
+		return nil, acme.NewError(acme.ErrorMalformedType, "invalid previous MTC certificate")
+	}
+	caID, _ := issuer.MTCLifecycleIdentity()
+	origin, err := certificate.LogOrigin(caID, uint16(previous.SerialNumber.Uint64()>>48))
+	if err != nil {
+		return nil, err
+	}
+	selected, err := acme.SelectMTCOrderIssuer(ctx, issuer, &origin)
+	if err != nil {
+		return nil, err
+	}
+	previousIssuer, ok := selected.(acme.MTCLifecycleIssuer)
+	if !ok {
+		return nil, acme.NewError(acme.ErrorNotImplementedType, "previous MTC lifecycle verifier is unavailable")
+	}
+	return previousIssuer, nil
 }

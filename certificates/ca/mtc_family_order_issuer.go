@@ -25,7 +25,7 @@ type mtcFamilyOrderSource struct {
 func newMTCFamilyOrderGate(ctx context.Context, a *authority.Authority,
 	family *mtcFamilyRuntime,
 ) (*mtcIssuerGate, error) {
-	if a == nil || family == nil || family.base.Lifecycle != nil {
+	if a == nil || family == nil || family.base.Lifecycle != nil && family.lifecycle == nil {
 		return nil, errMTCServices
 	}
 	gate := &mtcIssuerGate{}
@@ -35,6 +35,7 @@ func newMTCFamilyOrderGate(ctx context.Context, a *authority.Authority,
 		return nil, err
 	}
 	gate.issuer = first.issuer
+	gate.validator = first.validator
 	gate.issuerDER = first.issuerDER
 	gate.validityMonths = first.validityMonths
 	gate.issuerExpiry = first.issuerExpiry
@@ -60,8 +61,12 @@ func (f *mtcFamilyOrderSource) selectIssuer(ctx context.Context, origin string) 
 	if err != nil {
 		return nil, err
 	}
+	validator, err := f.runtime.lifecycleForLog(options.Runtime.Trust.LogNumber)
+	if err != nil {
+		return nil, err
+	}
 	return &mtcIssuerGate{
-		issuer: adapter, parent: f.parent,
+		issuer: adapter, parent: f.parent, validator: validator,
 		issuerDER:      bytes.Clone(options.CACertificateDER),
 		validityMonths: options.CertificateValidityMonths,
 		issuerExpiry:   options.IssuerExpiry,
@@ -94,4 +99,26 @@ func (g *mtcIssuerGate) SelectMTCIssuer(ctx context.Context, origin *string) (ac
 		return g, nil
 	}
 	return nil, errMTCServices
+}
+
+// Each selected log borrows the same trust store. The current operational
+// mirror is checked against the active policy; historical mirror signatures
+// never silently restore trust after a policy change.
+func (f *mtcFamilyRuntime) lifecycleForLog(number uint16) (mtcLifecycleValidator, error) {
+	switch validator := f.lifecycle.(type) {
+	case nil:
+		return nil, nil
+	case *mtcGenerationLifecycleValidator:
+		bound := *validator
+		bound.trust = f.base.Runtime.Trust
+		bound.trust.LogNumber = number
+		return &bound, nil
+	case *mtcUnavailableLifecycleValidator:
+		bound := *validator
+		bound.trust = f.base.Runtime.Trust
+		bound.trust.LogNumber = number
+		return &bound, nil
+	default:
+		return nil, errMTCServices
+	}
 }

@@ -20,6 +20,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
@@ -39,7 +40,7 @@ func configureGenerationLifecycle(t *testing.T, cfg *config.Config) truststate.T
 		},
 		PolicyVersion: 7, ExpiresAt: now.Add(time.Hour).Unix(), Distribution: "c2sp-private",
 		Validation: truststate.GenerationValidation{Mode: "local"},
-		LogRange:   truststate.GenerationLogRange{First: 1, Last: 1},
+		LogRange:   truststate.GenerationLogRange{First: 1, Last: max(1, cfg.MTC.LastLogNumber)},
 		Cosigners: []truststate.GenerationCosigner{
 			{ID: cfg.MTC.CAID, Role: "issuer", Algorithm: "ML-DSA-44", Public: cfg.MTC.CAPublic, Required: true},
 			{ID: cfg.MTC.MirrorID, Role: "mirror", Algorithm: "ML-DSA-44", Public: cfg.MTC.MirrorPublic, Required: true},
@@ -57,15 +58,19 @@ func configureGenerationLifecycle(t *testing.T, cfg *config.Config) truststate.T
 	lifecycle.PolicyFile, lifecycle.PolicyDigest = "", nil
 	payload, err := truststate.EncodeTrustGenerationV1(document, now, lifecycle.MaxPolicyBytes)
 	require.NoError(t, err)
-	files, err := truststate.OpenGenerationFilesForBootstrap(t.Context(), lifecycle.StateStore.DataSource,
-		lifecycle.AnchorStore.DataSource, document.Instance, lifecycle.MaxPolicyBytes, time.Second)
+	stateOwner, err := db.OpenForRole(lifecycle.StateStore)
+	require.NoError(t, err)
+	anchorOwner, err := db.OpenForRole(lifecycle.AnchorStore)
+	require.NoError(t, err)
+	files, err := truststate.OpenGenerationForUpdate(t.Context(), stateOwner, anchorOwner, document.Instance, lifecycle.MaxPolicyBytes)
 	require.NoError(t, err)
 	prepared, err := files.PrepareLocalGeneration(t.Context(), payload,
 		truststate.TrustTransitionApproval{PolicyVersion: 7, Digest: sha256.Sum256(payload), Validation: document.Validation}, nil, now)
 	require.NoError(t, err)
 	_, err = files.ApplyGeneration(t.Context(), prepared, now)
 	require.NoError(t, err)
-	require.NoError(t, files.Close())
+	require.NoError(t, anchorOwner.Shutdown())
+	require.NoError(t, stateOwner.Shutdown())
 	cfg.MTC.TransportTimeout = &provisioner.Duration{Duration: 300 * time.Second}
 	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: 10 * time.Minute}}
 	return document

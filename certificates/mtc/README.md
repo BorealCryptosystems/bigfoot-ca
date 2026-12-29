@@ -142,6 +142,49 @@ requests. Select values that cover the configured maximum log entry and
 checkpoint batch. Monitoring endpoints can reveal certificate contents;
 protect their exposure according to the issuance policy.
 
+## Trust generations for new CA instances
+
+For lifecycle validation under a replaceable cosigner policy, set
+`mtc.lifecycle.trustMode` to `generation`, `instancePinFile` to a public
+`TrustInstancePin` file, and `instancePinDigest` to its independently approved
+SHA-256 (JSON base64). Omit the historical `policyFile` and `policyDigest`
+fields in this mode. Retain the existing explicit client identity, resource
+limits, and independent `stateStore`/`anchorStore` settings. The pin binds the
+CA instance and public key; it does not attest any subtree or policy.
+
+Install the approved generation explicitly before starting the CA. The CA
+opens existing domains only: it never bootstraps, migrates, or silently
+completes an interrupted generation. The lifecycle consumer requires
+`c2sp-private`; the independent SDK and client retrieval command support the
+other documented generation distribution modes. Administrative preparation of
+PostgreSQL/MySQL lifecycle stores through `bigfoot-sql-init` selects the
+new generation table from `trustMode`; preparing the schema does not install
+a policy. Runtime accounts only require data access to that prepared schema.
+See the [client generation commands](../../cli/docs/mtc.md) for file-based
+bootstrap and retrieval, and `truststate.OpenGenerationForUpdate` for an
+application that already owns admitted nosql handles.
+
+An expired or incompatible reader policy disables the affected lifecycle
+validation, while historical certificate and proof services remain available.
+Foreign stores, keys, or instance pins are startup errors. An interrupted
+pair is not accepted for validation and is not repaired on restart. Close or
+cancellation failures are not downgraded to a policy-unavailable diagnostic.
+
+For an explicit operational mirror change, stop the relevant writers as
+required by the mirror-change command. Prepare the new mirror and checkpoint,
+install the generation authorizing that mirror, then change the operational
+mirror and restart. The mirror preflight reads the active generation without
+writing it. An old standalone certificate whose signatures no longer satisfy
+the policy is not promised continued acceptance.
+
+Live retrieval first authenticates the checkpoint and complete subtree proof,
+then conditionally commits the head under the captured security state. If an
+application validity bound expires after the anchor commit, configuration
+completion still writes the exact anchored state; final acceptance refuses the
+expired result. Policy, CRL, leaf and selected PKIX-path validity bounds are
+checked at final acceptance. I/O errors, cancellation, and concurrent changes
+remain distinct failures; they do not trigger automatic policy repair.
+
 ## Standalone issuance and validation
 
 `authority.SubmitMTCWithContext` checks the CSR signature, OTT, provisioner,
