@@ -12,7 +12,11 @@ import (
 // not a consistency-proof verifier and cannot authorize new checkpoint roots.
 // Preparation must verify those proofs before publishing either record.
 func generationPreservesFloor(previous, next generationSecurity, limits generationRecordLimits) error {
-	if err := previous.validate(limits); err != nil {
+	// A new policy can coalesce old ranges and lower its range count limit.
+	// Validate the old record under its own bounded shape, then require the
+	// new record to fit its new limits and contain every old protected range.
+	oldLimits := generationRecordLimits{MaxHeads: max(1, len(previous.Heads)), MaxRanges: len(previous.Ranges)}
+	if err := previous.validate(oldLimits); err != nil {
 		return err
 	}
 	if err := next.validate(limits); err != nil {

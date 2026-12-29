@@ -96,4 +96,10 @@ func TestGenerationFloorRangeContainment(t *testing.T) {
 			}
 		})
 	}
+	next := generationRecordFixture()
+	next.Version++
+	next.Ranges = []generationRange{rangeOf(1, 13)}
+	if err := generationPreservesFloor(previous, next, generationRecordLimits{MaxHeads: 1, MaxRanges: 1}); err != nil {
+		t.Fatal("smaller approved range budget rejected a covering coalesced range", err)
+	}
 }
