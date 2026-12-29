@@ -90,6 +90,12 @@ func (trust Trust) validate() error {
 // any particular cosigner topology. The public Trust API remains the strict
 // Bigfoot CA-and-mirror profile through validate above.
 func (trust Trust) validateBase() error {
+	return trust.validateInputs(true)
+}
+
+// validateInputs separates policy structure from the presence of an actual
+// CRL. Certificate verification always calls it with requireCRL=true.
+func (trust Trust) validateInputs(requireCRL bool) error {
 	if !standaloneAvailable {
 		return ErrToolchainUnavailable
 	}
@@ -104,7 +110,7 @@ func (trust Trust) validateBase() error {
 	if _, err := Name(trust.CAID); err != nil {
 		return err
 	}
-	if trust.Revocation == RevocationCRLRequired && len(trust.CRLDER) == 0 ||
+	if requireCRL && trust.Revocation == RevocationCRLRequired && len(trust.CRLDER) == 0 ||
 		trust.Revocation == RevocationByPolicyNotRequired && len(trust.CRLDER) != 0 {
 		return ErrCertificate
 	}

@@ -43,10 +43,23 @@ type GenericTrust struct {
 
 // Validate rejects incomplete or ambiguous policies before proof parsing.
 func (policy GenericTrust) Validate() error {
+	return policy.validate(true)
+}
+
+// ValidateStructure checks policy parameters without requiring a current CRL
+// or an unexpired policy. It supports configuration preparation and inspection
+// of durable security floors, including urgent removal of trusted subtrees.
+// It does not validate a certificate, authenticate subtree roots, or approve a
+// policy transition. Verification methods still require Validate to succeed.
+func (policy GenericTrust) ValidateStructure() error {
+	return policy.validate(false)
+}
+
+func (policy GenericTrust) validate(requireCurrentStatus bool) error {
 	base := policy.Certificate
 	if !validGenericAuthorityID(policy.AuthorityID) ||
 		policy.PolicyVersion == 0 || policy.ExpiresAt.IsZero() ||
-		!base.Now.Before(policy.ExpiresAt) ||
+		requireCurrentStatus && !base.Now.Before(policy.ExpiresAt) ||
 		base.MirrorPublic != nil || len(base.MirrorID) != 0 ||
 		(base.Revocation != RevocationCRLRequired &&
 			base.Revocation != RevocationByPolicyNotRequired) ||
@@ -56,13 +69,15 @@ func (policy GenericTrust) Validate() error {
 		policy.MinimumValid > len(policy.Cosigners) {
 		return ErrCertificate
 	}
-	if err := base.validateBase(); err != nil {
+	if err := base.validateInputs(requireCurrentStatus); err != nil {
 		return err
 	}
 	if base.Revocation == RevocationCRLRequired {
-		issuer, err := IssuerName(base.CAID)
-		if err != nil || validDirectCRLPolicy(issuer, base) == nil {
-			return ErrCertificate
+		if requireCurrentStatus {
+			issuer, err := IssuerName(base.CAID)
+			if err != nil || validDirectCRLPolicy(issuer, base) == nil {
+				return ErrCertificate
+			}
 		}
 	} else if len(base.CRLDER) != 0 || base.MaxCRLBytes != 0 ||
 		base.MaxCRLEntries != 0 {
