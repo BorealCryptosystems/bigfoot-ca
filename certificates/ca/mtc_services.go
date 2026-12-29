@@ -325,6 +325,8 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 // checkpoint, landmark or completion service has stopped. It is opened only
 // while the CA supervises all three services.
 type mtcIssuerGate struct {
+	parent         *mtcIssuerGate
+	family         *mtcFamilyOrderSource
 	issuer         *authority.ACMEMTCIssuer
 	issuerDER      []byte
 	validityMonths int
@@ -341,17 +343,26 @@ type mtcGateContext struct {
 }
 
 func (g *mtcIssuerGate) available() bool {
+	if g != nil && g.parent != nil {
+		return g.parent.available()
+	}
 	return g != nil && g.active.Load() && g.readable()
 }
 
 // Mutation of revocation state needs a checked checkpoint in this process.
 // A cold start without that check can expose only historical public results.
 func (g *mtcIssuerGate) maintenanceAvailable() bool {
+	if g != nil && g.parent != nil {
+		return g.parent.maintenanceAvailable()
+	}
 	return g != nil && g.maintenance.Load() && g.readable()
 }
 
 // Read access follows the lifetime of the stores, independently of issuance.
 func (g *mtcIssuerGate) readable() bool {
+	if g != nil && g.parent != nil {
+		return g.parent.readable()
+	}
 	if g == nil {
 		return false
 	}

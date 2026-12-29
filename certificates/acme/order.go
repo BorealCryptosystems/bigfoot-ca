@@ -361,9 +361,14 @@ func (o *Order) FinalizeMTC(ctx context.Context, db DB,
 	csr *x509.CertificateRequest, auth CertificateAuthority,
 	issuer MTCOrderIssuer, p Provisioner,
 ) error {
-	if csr == nil || issuer == nil || issuer.Origin() == "" ||
+	if o == nil || csr == nil || issuer == nil || issuer.Origin() == "" ||
 		issuer.ProvisionerID() != o.ProvisionerID {
 		return NewErrorISE("MTC issuer or CSR is unavailable")
+	}
+	var err error
+	issuer, err = o.SelectMTCIssuer(ctx, issuer)
+	if err != nil {
+		return err
 	}
 	if o.MTCLifecycle != nil {
 		return NewError(ErrorOrderNotReadyType,
@@ -407,6 +412,11 @@ func (o *Order) FinalizeMTCLifecycle(ctx context.Context, db DB,
 		!binding.Valid() || binding.CSRHash != sha256.Sum256(csr.Raw) ||
 		jti == "" || expiresAt.IsZero() {
 		return NewError(ErrorMalformedType, "invalid MTC lifecycle proof context")
+	}
+	var err error
+	issuer, err = o.SelectMTCIssuer(ctx, issuer)
+	if err != nil {
+		return err
 	}
 	return o.finalize(ctx, db, csr, auth, nil, nil, issuer,
 		&mtcLifecycleIntent{binding, jti, expiresAt},

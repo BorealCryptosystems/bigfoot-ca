@@ -912,6 +912,14 @@ func FinalizeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if mtcSelected {
+		mtcIssuer, err = o.SelectMTCIssuer(ctx, mtcIssuer)
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
+	}
+
 	if mtcSelected && fr.MTCLifecycle != nil {
 		lifecycleIssuer, ok := mtcIssuer.(acme.MTCLifecycleIssuer)
 		if !ok {

@@ -93,18 +93,17 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		render.Error(w, r, acme.NewErrorISE("stored certificate is unavailable"))
 		return
 	}
-	if !bytes.Equal(dbCert.Leaf.Raw, certToBeRevoked.Raw) {
+	relativeMTC := !bytes.Equal(dbCert.Leaf.Raw, certToBeRevoked.Raw)
+	if relativeMTC {
 		if !strings.HasPrefix(dbCert.ID, "mtc-") && !mtccert.HasMTCProofAlgorithm(certBytes) {
 			render.Error(w, r, acme.NewErrorISE("certificate raw bytes are not equal"))
 			return
 		}
-		if problem := verifyRelativeRevocation(ctx, db, dbCert, certToBeRevoked, prov.GetID()); problem != nil {
-			render.Error(w, r, problem)
+		if !sameMTCRevocationTBS(dbCert, certToBeRevoked) {
+			render.Error(w, r, acme.NewError(acme.ErrorMalformedType,
+				"certificate does not match a completed MTC issuance"))
 			return
 		}
-		// The JWS still covers the original payload. The authenticated alternate
-		// uses exactly the same subject key as the canonical standalone.
-		certToBeRevoked = dbCert.Leaf
 	}
 
 	if shouldCheckAccountFrom(jws) {
@@ -148,6 +147,15 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Resolve the journal only after account/name or certificate-key
+	// authorization. The JWS still covers the original supplied alternate.
+	if relativeMTC {
+		if problem := verifyRelativeRevocation(ctx, db, dbCert, certToBeRevoked, prov.GetID()); problem != nil {
+			render.Error(w, r, problem)
+			return
+		}
+		certToBeRevoked = dbCert.Leaf
+	}
 	ca := mustAuthority(ctx)
 	hasBeenRevokedBefore, err := ca.IsRevoked(serial)
 	if err != nil {
@@ -185,6 +193,11 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 
 	options := revokeOptions(serial, certToBeRevoked, reasonCode)
 	if mtcCertificate {
+		mtcOrderIssuer, _, err = selectMTCRevocationIssuer(ctx, db, dbCert, prov.GetID())
+		if err != nil {
+			render.Error(w, r, err)
+			return
+		}
 		mtcIssuer, qualified := mtcOrderIssuer.(acme.MTCRevocationIssuer)
 		if !qualified ||
 			mtcIssuer.ProvisionerID() != prov.GetID() {
