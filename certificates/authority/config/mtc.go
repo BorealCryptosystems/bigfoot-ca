@@ -138,6 +138,10 @@ type MTCLifecycleConfig struct {
 	TrustMode         string `json:"trustMode,omitempty"`
 	InstancePinFile   string `json:"instancePinFile,omitempty"`
 	InstancePinDigest []byte `json:"instancePinDigest,omitempty"`
+	// CRLSource selects published or file for generation validation. CRLFile
+	// is read afresh, with the active policy byte limit, only in file mode.
+	CRLSource string `json:"crlSource,omitempty"`
+	CRLFile   string `json:"crlFile,omitempty"`
 	// PolicyFile selects an independently approved GenericTrustPolicyV1 in
 	// c2sp-private mode. PolicyDigest pins its exact bytes. An omitted file
 	// retains the strict two-cosigner policy derived from this CA configuration.
@@ -371,6 +375,15 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 }
 
 func (l *MTCLifecycleConfig) validateTrustSource() error {
+	if l.TrustMode == "generation" {
+		if l.CRLSource != "published" && l.CRLSource != "file" ||
+			(l.CRLSource == "file") != (l.CRLFile != "") {
+			return errors.New("mtc: generation lifecycle requires crlSource published or file; only file requires crlFile")
+		}
+	} else if l.CRLSource != "" || l.CRLFile != "" {
+		return errors.New("mtc: explicit CRL source requires generation lifecycle")
+	}
+
 	if l.TrustMode == "generation" {
 		if l.InstancePinFile == "" || len(l.InstancePinDigest) != 32 ||
 			l.PolicyFile != "" || len(l.PolicyDigest) != 0 || l.MaxActiveLandmarks > 256 {

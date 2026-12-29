@@ -274,7 +274,9 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 			excludedTargets = [][]byte{authorityTarget, viewTarget}
 		}
 		lifecycleOptions := *options.Lifecycle
-		lifecycleOptions.readCRL = ca.readMTCLifecycleCRL
+		if lifecycleOptions.readCRL == nil {
+			lifecycleOptions.readCRL = ca.readMTCLifecycleCRL
+		}
 		if sqlStore != nil {
 			lifecycleOptions.stateDomainID = domains.State
 			lifecycleOptions.anchorDomainID = domains.Anchor

@@ -96,6 +96,11 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 		rpc.CloseIdleConnections()
 		return nil, err
 	}
+	readCRL, err := loadMTCLifecycleCRLSource(selected)
+	if err != nil {
+		rpc.CloseIdleConnections()
+		return nil, err
+	}
 	var stateStore, anchorStore *authoritydb.Config
 	if selected.StateStore != nil {
 		stateCopy := *selected.StateStore
@@ -107,6 +112,7 @@ func loadMTCLifecycleOptions(source *config.MTCConfig,
 		statePath: selected.StatePath, anchorPath: selected.AnchorPath,
 		stateStore: stateStore, anchorStore: anchorStore,
 		trustSource: trustSource,
+		readCRL:     readCRL,
 		lockTimeout: source.TransportTimeout.Duration,
 		client: transport.DistributionClient{
 			RPC: rpc, LogNumber: source.LogNumber,

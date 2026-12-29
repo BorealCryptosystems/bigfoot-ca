@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func configureGenerationLifecycle(t *testing.T, cfg *config.Config) truststate.TrustGenerationV1 {
+func configureGenerationLifecycle(t *testing.T, cfg *config.Config, changes ...func(*truststate.TrustGenerationV1)) truststate.TrustGenerationV1 {
 	t.Helper()
 	lifecycle := cfg.MTC.Lifecycle
 	now := time.Now().UTC()
@@ -51,11 +51,15 @@ func configureGenerationLifecycle(t *testing.T, cfg *config.Config) truststate.T
 	pin, err := truststate.EncodeTrustInstancePin(document.Instance)
 	require.NoError(t, err)
 	lifecycle.TrustMode = "generation"
+	lifecycle.CRLSource = "published"
 	lifecycle.InstancePinFile = filepath.Join(t.TempDir(), "instance.json")
 	require.NoError(t, os.WriteFile(lifecycle.InstancePinFile, pin, 0600))
 	digest := sha256.Sum256(pin)
 	lifecycle.InstancePinDigest = digest[:]
 	lifecycle.PolicyFile, lifecycle.PolicyDigest = "", nil
+	for _, change := range changes {
+		change(&document)
+	}
 	payload, err := truststate.EncodeTrustGenerationV1(document, now, lifecycle.MaxPolicyBytes)
 	require.NoError(t, err)
 	stateOwner, err := db.OpenForRole(lifecycle.StateStore)

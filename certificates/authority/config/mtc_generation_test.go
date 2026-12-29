@@ -9,11 +9,15 @@ import (
 )
 
 func TestMTCLifecycleGenerationTrustSource(t *testing.T) {
-	valid := MTCLifecycleConfig{TrustMode: "generation", InstancePinFile: "instance.json", InstancePinDigest: make([]byte, 32), MaxActiveLandmarks: 256}
+	valid := MTCLifecycleConfig{TrustMode: "generation", CRLSource: "published", InstancePinFile: "instance.json", InstancePinDigest: make([]byte, 32), MaxActiveLandmarks: 256}
 	if err := valid.validateTrustSource(); err != nil {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(*MTCLifecycleConfig){
+		"implicit CRL":        func(c *MTCLifecycleConfig) { c.CRLSource = "" },
+		"unknown CRL":         func(c *MTCLifecycleConfig) { c.CRLSource = "network" },
+		"missing CRL file":    func(c *MTCLifecycleConfig) { c.CRLSource = "file" },
+		"unexpected CRL file": func(c *MTCLifecycleConfig) { c.CRLFile = "crl.der" },
 		"missing file":        func(c *MTCLifecycleConfig) { c.InstancePinFile = "" },
 		"missing digest":      func(c *MTCLifecycleConfig) { c.InstancePinDigest = nil },
 		"short digest":        func(c *MTCLifecycleConfig) { c.InstancePinDigest = make([]byte, 31) },
@@ -31,14 +35,20 @@ func TestMTCLifecycleGenerationTrustSource(t *testing.T) {
 			}
 		})
 	}
+	file := valid
+	file.CRLSource, file.CRLFile = "file", "current.crl"
+	if err := file.validateTrustSource(); err != nil {
+		t.Fatal(err)
+	}
 	for _, raw := range []string{
-		`{"mtc":{"lifecycle":{"trustMode":"generation","instancePinFile":"pin.json","instancePinDigest":"AA=="}}}`,
+		`{"mtc":{"lifecycle":{"trustMode":"generation","instancePinFile":"pin.json","instancePinDigest":"AA==","crlSource":"file","crlFile":"crl.der"}}}`,
 	} {
 		if err := checkProfileJSON(bytes.NewBufferString(raw)); err != nil {
 			t.Fatal("new configuration fields not wired into strict JSON parser", err)
 		}
 	}
 	for _, raw := range []string{
+		`{"mtc":{"lifecycle":{"crlSource":"file","CRLSource":"published"}}}`,
 		`{"mtc":{"lifecycle":{"trustMode":"generation","trustMode":""}}}`,
 		`{"mtc":{"lifecycle":{"trustMode":"generation","TrustMode":""}}}`,
 		`{"mtc":{"lifecycle":{"stateStore":{"type":"bbolt","type":"badgerv1"}}}}`,

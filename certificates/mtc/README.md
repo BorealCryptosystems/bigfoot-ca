@@ -152,6 +152,15 @@ fields in this mode. Retain the existing explicit client identity, resource
 limits, and independent `stateStore`/`anchorStore` settings. The pin binds the
 CA instance and public key; it does not attest any subtree or policy.
 
+`crlSource` is mandatory in this mode: `published` reads the authority's current
+published CRL; `file` requires `crlFile`, a local DER path read afresh within the
+active generation's size limit on every validation. File mode never falls back
+to the published CRL. A missing, oversized, malformed, expired or improperly
+bound CRL refuses the affected validation. Modification times do not establish
+freshness. The generation's revocation policy controls whether a CRL is
+required; selecting a source does not disable signature, issuer, scope, date
+or rollback checks.
+
 Install the approved generation explicitly before starting the CA. The CA
 opens existing domains only: it never bootstraps, migrates, or silently
 completes an interrupted generation. The lifecycle consumer requires
@@ -522,7 +531,7 @@ the response body to 4096 bytes. DNS challenges use absolute TXT lookups.
 Private deployments retain their existing behavior by default. Configure
 `caaIdentities` and a resolver separately for CAA enforcement.
 
-The optional `mtc.certificateValidityMonths` (1–12, zero disables) uses
+The optional `mtc.certificateValidityMonths` (1â€“12, zero disables) uses
 calendar months from the effective UTC start, including backdating. If the
 target month is shorter the last day is used. Requests for a different end
 date or a term exceeding the MTC issuer lifetime fail. The ACME provisioner

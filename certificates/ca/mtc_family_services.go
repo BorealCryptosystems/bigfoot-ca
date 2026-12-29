@@ -61,7 +61,9 @@ func (ca *CA) attachMTCFamily(ctx context.Context, database acme.DB,
 			return closeOnError(err)
 		}
 		lifecycle := *options.Lifecycle
-		lifecycle.readCRL = ca.readMTCLifecycleCRL
+		if lifecycle.readCRL == nil {
+			lifecycle.readCRL = ca.readMTCLifecycleCRL
+		}
 		family.lifecycle, validationState, err = openMTCLifecycleValidator(ctx, options.Runtime.Trust, lifecycle)
 		if err != nil {
 			return closeOnError(err)

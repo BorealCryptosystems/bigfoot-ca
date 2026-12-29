@@ -68,7 +68,7 @@ func TestMTCGenerationSQLInitialization(t *testing.T) {
 				ReadHeaderTimeout: duration, ReadTimeout: duration, WriteTimeout: duration, IdleTimeout: duration,
 			}
 			cfg.MTC.Lifecycle = &config.MTCLifecycleConfig{
-				TrustMode: "generation", InstancePinFile: "unused-pin", InstancePinDigest: make([]byte, 32),
+				TrustMode: "generation", CRLSource: "published", InstancePinFile: "unused-pin", InstancePinDigest: make([]byte, 32),
 				StateStore: services[0], AnchorStore: services[1], ClientCert: "unused-cert", ClientKey: "unused-key",
 				MaxPolicyBytes: 1 << 20, MaxCheckpointBytes: 64 << 10, MaxLandmarkBytes: 64 << 10, MaxActiveLandmarks: 8,
 				MaxTileRequests: 32, MaxProofBytes: 64 << 10, MaxProofHeaderBytes: 16 << 10, MaxReplayRecords: 8,
