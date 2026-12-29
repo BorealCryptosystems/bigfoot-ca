@@ -125,14 +125,14 @@ func TestGenerationDocumentCanonicalAndIdentity(t *testing.T) {
 
 func TestGenerationDocumentModesAndRevocation(t *testing.T) {
 	document, now := generationDocumentFixture(t)
-	for _, mode := range []string{"files", "none", "c2sp-private", "trusted-update", "ldp-amendment-v1"} {
+	for _, mode := range []string{"files", "none", "c2sp-private", "trusted-update", "ldp-amendment-v2"} {
 		t.Run(mode, func(t *testing.T) {
 			d := cloneGenerationDocument(t, document)
 			d.Distribution = mode
 			if mode == "trusted-update" {
 				d.Validation = GenerationValidation{Mode: "delegated", Origin: "https://update.example.test", Role: "subtree-validation-authority"}
 			}
-			if mode == "ldp-amendment-v1" {
+			if mode == "ldp-amendment-v2" {
 				d.LDP = &ldp.RetrievalPolicy{
 					ExperimentalOID: "1.3.6.1.4.1.64829.2.99", AllowedBaseURIs: []string{"https://ldp.example.test/log/"},
 					AllowedCIDRs: []string{"192.0.2.0/24"}, MaxURIBytes: 2048, MaxResponseBytes: 1 << 20,

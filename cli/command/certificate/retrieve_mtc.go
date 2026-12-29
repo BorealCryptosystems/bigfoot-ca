@@ -4,6 +4,7 @@
 package certificate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -75,7 +76,7 @@ then verifies the selected MTC proof against an independently supplied
 trust policy before creating the output file. A processing order can be retried
 later with the same account key and order URL. The output file must not exist.`,
 		Action: retrieveMTCAction,
-		Flags: append(mtcDistributionFlags(), []cli.Flag{
+		Flags: append(append(mtcDistributionFlags(), mtcGenerationRetrieveFlags()...), []cli.Flag{
 			cli.StringFlag{Name: "password-file", Usage: "Password file for an encrypted account key"},
 			cli.Int64Flag{Name: "max-policy-bytes", Value: mtcDefaultPolicyMaxBytes, Usage: "Maximum trust policy file size in bytes"},
 			cli.Int64Flag{Name: "max-account-key-bytes", Value: mtcDefaultAccountKeyMaxBytes, Usage: "Maximum encoded account key file size in bytes"},
@@ -90,8 +91,13 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 		ctx.String("trust-policy") == "" {
 		return errors.New("retrieve-mtc requires five arguments, --root and --trust-policy")
 	}
-	if err := validateMTCDistributionOptions(ctx); err != nil {
-		return err
+	if !ctx.Bool("generation") {
+		if err := rejectMTCOptions(ctx, "requires --generation", "instance-pin", "instance-pin-sha256", "trust-lock-timeout", "crl-file", "log-number"); err != nil {
+			return err
+		}
+		if err := validateMTCDistributionOptions(ctx); err != nil {
+			return err
+		}
 	}
 	policyLimit := ctx.Int64("max-policy-bytes")
 	operation, cancel := cautils.CommandContext()
@@ -106,6 +112,9 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 	policyBytes, err := readBoundedMTCFile(ctx.String("trust-policy"), policyLimit)
 	if err != nil {
 		return fmt.Errorf("read MTC trust policy: %w", err)
+	}
+	if ctx.Bool("generation") {
+		return retrieveMTCGeneration(operation, ctx, policyBytes, int(policyLimit))
 	}
 	var trust mtccert.Trust
 	if ctx.Bool("public") {
@@ -149,36 +158,9 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 	if bundleLimit <= 0 || bundleLimit >= math.MaxInt {
 		return errors.New("invalid MTC certificate response limit")
 	}
-	accountKey, err := readMTCAccountKey(ctx.Args().Get(2),
-		ctx.String("password-file"), keyLimit)
+	client, bundle, err := fetchMTCOrderBundle(operation, ctx, bundleLimit)
 	if err != nil {
 		return err
-	}
-	options, err := cautils.TransportOptions(ctx, ctx.Args().First(), ca.WithRootFile(ctx.String("root")))
-	if err != nil {
-		return err
-	}
-	client, err := ca.OpenACMEClientWithAccountKeyContext(operation, ctx.Args().First(),
-		ctx.Args().Get(1), accountKey, options...)
-	if err != nil {
-		return fmt.Errorf("open ACME account: %w", err)
-	}
-	order, err := client.FetchMTCOrderContext(operation, ctx.Args().Get(3), orderLimit)
-	if err != nil {
-		return fmt.Errorf("retrieve MTC order: %w", err)
-	}
-	if order.Status == acme.StatusProcessing {
-		return errors.New("MTC order is still processing; retry with the same account and order URL")
-	}
-	if order.Status != acme.StatusValid || order.CertificateURL == "" {
-		return fmt.Errorf("MTC order is not available: %s", order.Status)
-	}
-	bundle, err := client.FetchMTCBundleContext(operation, order.CertificateURL, bundleLimit)
-	if err != nil {
-		return fmt.Errorf("retrieve MTC certificate: %w", err)
-	}
-	if bundle.Pending {
-		return errors.New("MTC certificate representation is still pending")
 	}
 	if ctx.Bool("public") {
 		return retrievePublicMTCBundle(operation, publicReader, client, bundle,
@@ -190,6 +172,43 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 			relative, ctx.Args().Get(4))
 	}
 	return writeVerifiedMTCBundle(bundle.PEM, trust, ctx.Args().Get(4))
+}
+
+// Fetch only the existing order with its original account. This helper creates
+// no order and never repeats an issuance effect.
+func fetchMTCOrderBundle(operation context.Context, ctx *cli.Context, bundleLimit int64) (*ca.ACMEClient, ca.MTCBundle, error) {
+	accountKey, err := readMTCAccountKey(ctx.Args().Get(2),
+		ctx.String("password-file"), ctx.Int64("max-account-key-bytes"))
+	if err != nil {
+		return nil, ca.MTCBundle{}, err
+	}
+	options, err := cautils.TransportOptions(ctx, ctx.Args().First(), ca.WithRootFile(ctx.String("root")))
+	if err != nil {
+		return nil, ca.MTCBundle{}, err
+	}
+	client, err := ca.OpenACMEClientWithAccountKeyContext(operation, ctx.Args().First(),
+		ctx.Args().Get(1), accountKey, options...)
+	if err != nil {
+		return nil, ca.MTCBundle{}, fmt.Errorf("open ACME account: %w", err)
+	}
+	order, err := client.FetchMTCOrderContext(operation, ctx.Args().Get(3), ctx.Int64("max-order-bytes"))
+	if err != nil {
+		return nil, ca.MTCBundle{}, fmt.Errorf("retrieve MTC order: %w", err)
+	}
+	if order.Status == acme.StatusProcessing {
+		return nil, ca.MTCBundle{}, errors.New("MTC order is still processing; retry with the same account and order URL")
+	}
+	if order.Status != acme.StatusValid || order.CertificateURL == "" {
+		return nil, ca.MTCBundle{}, fmt.Errorf("MTC order is not available: %s", order.Status)
+	}
+	bundle, err := client.FetchMTCBundleContext(operation, order.CertificateURL, bundleLimit)
+	if err != nil {
+		return nil, ca.MTCBundle{}, fmt.Errorf("retrieve MTC certificate: %w", err)
+	}
+	if bundle.Pending {
+		return nil, ca.MTCBundle{}, errors.New("MTC certificate representation is still pending")
+	}
+	return client, bundle, nil
 }
 
 func readMTCAccountKey(path, passwordFile string, maxBytes int64) (*jose.JSONWebKey, error) {

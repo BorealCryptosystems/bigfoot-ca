@@ -9,6 +9,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 )
 
@@ -29,6 +31,7 @@ type generationCheckpointFreshness struct {
 	maxAge     time.Duration
 	futureSkew time.Duration
 	expires    time.Time
+	starts     time.Time
 }
 
 func (fresh *generationCheckpointFreshness) include(timestamp uint64, now time.Time) error {
@@ -38,6 +41,10 @@ func (fresh *generationCheckpointFreshness) include(timestamp uint64, now time.T
 	signed := time.Unix(int64(timestamp), 0)
 	if signed.Before(now.Add(-fresh.maxAge)) || signed.After(now.Add(fresh.futureSkew)) {
 		return ErrState
+	}
+	starts := signed.Add(-fresh.futureSkew)
+	if fresh.starts.IsZero() || starts.After(fresh.starts) {
+		fresh.starts = starts
 	}
 	expires := signed.Add(fresh.maxAge)
 	if fresh.expires.IsZero() || expires.Before(fresh.expires) {
@@ -52,8 +59,28 @@ func (fresh *generationCheckpointFreshness) include(timestamp uint64, now time.T
 // A normal usage handle is required; inspection cannot acquire. On an
 // interrupted pair it refuses without completing or retrying publication.
 // maxAge and futureSkew are the explicitly selected transport's bounds.
+// now is the initial validation time. Durable engagement and final acceptance
+// use the native transaction clock; an earlier caller time cannot extend them.
 func (view *GenerationVerifier) AcquireSubtree(ctx context.Context, evidenceBytes []byte,
 	maxAge, futureSkew time.Duration, now time.Time,
+) (*GenerationLiveSubtree, error) {
+	return view.acquireSubtree(ctx, evidenceBytes, nil, maxAge, futureSkew, now)
+}
+
+// AcquireSubtreeAtHead binds network acquisition to the exact head captured
+// before the request. An absent head is represented by the requested log,
+// size zero and merkle.EmptyHash(). A concurrent advance is never retried.
+func (view *GenerationVerifier) AcquireSubtreeAtHead(ctx context.Context, evidenceBytes []byte,
+	expected GenerationHead, maxAge, futureSkew time.Duration, now time.Time,
+) (*GenerationLiveSubtree, error) {
+	if expected.Log == 0 || expected.Size > merkle.MaxTreeSize || expected.Size == 0 && expected.Root != merkle.EmptyHash() {
+		return nil, ErrState
+	}
+	return view.acquireSubtree(ctx, evidenceBytes, &expected, maxAge, futureSkew, now)
+}
+
+func (view *GenerationVerifier) acquireSubtree(ctx context.Context, evidenceBytes []byte,
+	expected *GenerationHead, maxAge, futureSkew time.Duration, now time.Time,
 ) (*GenerationLiveSubtree, error) {
 	if view == nil || view.store == nil || maxAge <= 0 || futureSkew < 0 ||
 		view.store.access != generationUse && view.store.access != generationAdmin {
@@ -70,8 +97,11 @@ func (view *GenerationVerifier) AcquireSubtree(ctx context.Context, evidenceByte
 		return nil, ErrGenerationChanged
 	}
 	switch document.Distribution {
-	case "c2sp-private", "c2sp-public", "ldp-amendment-v1":
+	case "c2sp-private", "c2sp-public", "ldp-amendment-v2":
 	default:
+		return nil, ErrState
+	}
+	if document.Distribution == "ldp-amendment-v2" && expected == nil {
 		return nil, ErrState
 	}
 	var proof GenerationLiveEvidenceV1
@@ -98,6 +128,12 @@ func (view *GenerationVerifier) AcquireSubtree(ctx context.Context, evidenceByte
 	if index < len(next.Heads) && next.Heads[index].Log == view.log {
 		previous = &next.Heads[index]
 	}
+	if expected != nil {
+		if expected.Log != view.log || previous == nil && expected.Size != 0 ||
+			previous != nil && (previous.Size != expected.Size || previous.Root != expected.Root) {
+			return nil, ErrHeadConflict
+		}
+	}
 	freshness := generationCheckpointFreshness{maxAge: maxAge, futureSkew: futureSkew}
 	head, err := verifyGenerationLogEvidenceAt(ctx, document,
 		GenerationLog{Number: view.log, Retained: []certificate.GenericLandmark{proof.Landmark}},
@@ -119,16 +155,23 @@ func (view *GenerationVerifier) AcquireSubtree(ctx context.Context, evidenceByte
 	if err := prepared.configureLimits(document); err != nil {
 		return nil, err
 	}
+	window := generationTimeWindow{start: freshness.starts, end: freshness.expires}
+	window.limitEnd(view.expires)
+	window.limitEnd(time.Unix(proof.Landmark.ExpiresAt, 0))
+	window.limitStart(view.crlStarts)
+	window.limitEnd(view.crlExpires)
 	if !equalGenerationHeads(current.security.Heads, next.Heads) {
 		if err := prepared.checkCapacity(); err != nil {
 			return nil, err
 		}
-		if err := prepared.pair.publish(ctx, before, next, current.policy.Payload); err != nil {
+		if err := prepared.pair.publishWithWindow(ctx, before, next, current.policy.Payload, &window); err != nil {
 			return nil, err
 		}
+	} else if err := prepared.pair.anchor.accept(ctx, before.anchor, window); err != nil {
+		return nil, err
 	}
-	result := &GenerationLiveSubtree{verifier: view, landmark: proof.Landmark, expires: freshness.expires}
-	if err := result.Current(ctx, now); err != nil {
+	result := &GenerationLiveSubtree{verifier: view, landmark: proof.Landmark, expires: freshness.expires, starts: freshness.starts, observedMetadata: document.Distribution == "ldp-amendment-v2"}
+	if err := result.Current(ctx, time.Now()); err != nil {
 		return nil, err
 	}
 	return result, nil

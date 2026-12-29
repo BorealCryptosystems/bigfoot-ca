@@ -42,7 +42,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	origin := "oid/1.3.6.1.4.1.32473.1.0.1"
 	caName := "oid/1.3.6.1.4.1.32473.1"
 	pool, serverCert, guardCert, mirrorCert := TLSFixture(t)
-	guardStore, err := guard.Open(filepath.Join(dir, "guard.db"), origin, 4)
+	guardStore, err := guard.Open(filepath.Join(dir, "guard.db"), origin, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	}
 	replica, err := mirror.Open(filepath.Join(dir, "mirror-log.db"),
 		filepath.Join(dir, "mirror-state.db"), origin, caName,
-		caSigner.Public(), mirrorSigner, 4, 2)
+		caSigner.Public(), mirrorSigner, 8, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, _, err := (GuardClient{RPC: newRPC(mirrorCert)}).Latest(context.Background()); err == nil {
 		t.Fatal("mirror role accessed guard")
 	}
-	journal, err := ledger.Open(filepath.Join(dir, "ca-log.db"), origin, 4)
+	journal, err := ledger.Open(filepath.Join(dir, "ca-log.db"), origin, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -680,4 +680,9 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := wrongRootSubtree.Verify(secondDER); err == nil {
 		t.Fatal("certificate accepted through unrelated PKIX root")
 	}
+	t.Run("generation LDP v2", func(t *testing.T) {
+		checkGenerationLDP(t, PrivateDistribution{Journal: journal, View: view, Mirror: mirrorClient, CAID: caID, MirrorID: trust.MirrorID,
+			LogNumber: 1, CAPublic: caSigner.Public(), MirrorPublic: mirrorSigner.Public(), Limits: DistributionLimits{MaxResponseBytes: 1 << 20, MaxConcurrent: 2, MaxActiveLandmarks: 16}}, journal, w, trust, spki)
+	})
+
 }

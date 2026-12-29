@@ -108,39 +108,9 @@ func prepareRelativeMTCReader(ctx *cli.Context, state *truststate.Store,
 	if err != nil || actual != identity {
 		return nil, errors.New("durable MTC trust identity differs from configured CA")
 	}
-	rootPEM, err := readBoundedMTCFile(ctx.String("distribution-root"), int64(policyLimit))
+	rpc, err := openMTCDistributionRPC(ctx, policyLimit, timeout, max(checkpointLimit, landmarkLimit))
 	if err != nil {
-		return nil, fmt.Errorf("read MTC distribution root: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(rootPEM) {
-		return nil, errors.New("invalid MTC distribution TLS root")
-	}
-	certPEM, err := readBoundedMTCFile(ctx.String("distribution-client-cert"), int64(policyLimit))
-	if err != nil {
-		return nil, fmt.Errorf("read MTC distribution client certificate: %w", err)
-	}
-	keyPEM, err := readBoundedMTCFile(ctx.String("distribution-client-key"), int64(policyLimit))
-	if err != nil {
-		return nil, fmt.Errorf("read MTC distribution client key: %w", err)
-	}
-	defer clear(keyPEM[:cap(keyPEM)])
-	clientCert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("invalid MTC distribution client identity: %w", err)
-	}
-	responseLimit := checkpointLimit
-	if landmarkLimit > responseLimit {
-		responseLimit = landmarkLimit
-	}
-	rpc, err := transport.NewClient(ctx.String("distribution-url"), &tls.Config{
-		RootCAs: roots, Certificates: []tls.Certificate{clientCert},
-		MinVersion: tls.VersionTLS13,
-	}, transport.ClientOptions{
-		Timeout: timeout, MaxRequestBytes: 1, MaxResponseBytes: responseLimit,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("open MTC distribution client: %w", err)
+		return nil, err
 	}
 	return &relativeMTCReader{
 		trust: trust, state: state, timeout: timeout,
@@ -210,4 +180,38 @@ func retrieveRelativeMTCBundle(operation context.Context, client *ca.ACMEClient,
 		return fmt.Errorf("landmark-relative MTC properties failed: %w", err)
 	}
 	return writeExclusiveMTCFile(outputPath, alternative.PEM)
+}
+
+func openMTCDistributionRPC(ctx *cli.Context, policyLimit int, timeout time.Duration, responseLimit int64) (*transport.Client, error) {
+	rootPEM, err := readBoundedMTCFile(ctx.String("distribution-root"), int64(policyLimit))
+	if err != nil {
+		return nil, fmt.Errorf("read MTC distribution root: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(rootPEM) {
+		return nil, errors.New("invalid MTC distribution TLS root")
+	}
+	certPEM, err := readBoundedMTCFile(ctx.String("distribution-client-cert"), int64(policyLimit))
+	if err != nil {
+		return nil, fmt.Errorf("read MTC distribution client certificate: %w", err)
+	}
+	keyPEM, err := readBoundedMTCFile(ctx.String("distribution-client-key"), int64(policyLimit))
+	if err != nil {
+		return nil, fmt.Errorf("read MTC distribution client key: %w", err)
+	}
+	defer clear(keyPEM[:cap(keyPEM)])
+	clientCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("invalid MTC distribution client identity: %w", err)
+	}
+	rpc, err := transport.NewClient(ctx.String("distribution-url"), &tls.Config{
+		RootCAs: roots, Certificates: []tls.Certificate{clientCert},
+		MinVersion: tls.VersionTLS13,
+	}, transport.ClientOptions{
+		Timeout: timeout, MaxRequestBytes: 1, MaxResponseBytes: responseLimit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open MTC distribution client: %w", err)
+	}
+	return rpc, nil
 }

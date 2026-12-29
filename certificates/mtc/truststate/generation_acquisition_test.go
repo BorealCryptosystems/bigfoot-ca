@@ -32,7 +32,7 @@ func liveGenerationBytes(t *testing.T, f generationUsageFixture, approval TrustT
 }
 
 func TestGenerationLiveAcquisitionFullQuorumAndHeads(t *testing.T) {
-	f := newGenerationUsageFixture(t)
+	f := newGenerationUsageFixtureAt(t, time.Now().UTC().Truncate(time.Second))
 	landmark := f.document.Logs[0].Retained[0]
 	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	if err != nil {
@@ -81,6 +81,9 @@ func TestGenerationLiveAcquisitionFullQuorumAndHeads(t *testing.T) {
 	if number, _, err := live.Landmark(t.Context(), f.now); err != nil || number != 1 {
 		t.Fatal("live descriptor", err)
 	}
+	if err := live.Current(t.Context(), live.starts.Add(-time.Nanosecond)); !errors.Is(err, ErrValidationExpired) {
+		t.Fatal("clock rollback kept a future live checkpoint", err)
+	}
 	if err := live.Current(t.Context(), f.now.Add(time.Minute)); err == nil {
 		t.Fatal("live checkpoint freshness expired but handle survived")
 	}
@@ -128,7 +131,7 @@ func TestGenerationLiveAcquisitionFullQuorumAndHeads(t *testing.T) {
 }
 
 func TestGenerationLiveAcquisitionRefusals(t *testing.T) {
-	f := newGenerationUsageFixture(t)
+	f := newGenerationUsageFixtureAt(t, time.Now().UTC().Truncate(time.Second))
 	landmark := f.document.Logs[0].Retained[0]
 	f.document.Logs, f.document.Distribution = nil, "c2sp-private"
 	pair := openGenerationTestPair(t, "bbolt")
@@ -196,7 +199,7 @@ func TestGenerationLiveAcquisitionRefusals(t *testing.T) {
 }
 
 func TestGenerationLiveConcurrentConflictingHeads(t *testing.T) {
-	f := newGenerationUsageFixture(t)
+	f := newGenerationUsageFixtureAt(t, time.Now().UTC().Truncate(time.Second))
 	landmark := f.document.Logs[0].Retained[0]
 	f.document.Logs, f.document.Distribution = nil, "c2sp-private"
 	pair := openGenerationTestPair(t, "bbolt")

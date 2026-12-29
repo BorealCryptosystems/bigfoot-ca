@@ -127,7 +127,7 @@ func (document TrustGenerationV1) validate(now time.Time) error {
 	}
 	switch document.Distribution {
 	case "files", "trusted-update":
-	case "none", "c2sp-private", "c2sp-public", "ldp-amendment-v1":
+	case "none", "c2sp-private", "c2sp-public", "ldp-amendment-v2":
 		if len(document.Logs) != 0 {
 			return ErrState
 		}
@@ -152,7 +152,7 @@ func (document TrustGenerationV1) validate(now time.Time) error {
 			return ErrState
 		}
 	}
-	if document.Distribution == "ldp-amendment-v1" {
+	if document.Distribution == "ldp-amendment-v2" {
 		if document.LDP == nil || document.LDP.Validate() != nil {
 			return ErrState
 		}

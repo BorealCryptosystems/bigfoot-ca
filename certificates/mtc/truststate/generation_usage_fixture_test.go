@@ -30,8 +30,12 @@ type generationUsageFixture struct {
 
 func newGenerationUsageFixture(t *testing.T) generationUsageFixture {
 	t.Helper()
+	return newGenerationUsageFixtureAt(t, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+}
+
+func newGenerationUsageFixtureAt(t *testing.T, now time.Time) generationUsageFixture {
+	t.Helper()
 	document, _ := generationDocumentFixture(t)
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	document.ExpiresAt = now.Add(time.Hour).Unix()
 	document.Cosigners = nil
 	document.MinimumValid = 2

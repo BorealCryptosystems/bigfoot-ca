@@ -161,12 +161,27 @@ func (public *PublicDistribution) Handler() http.Handler {
 			contentType = "text/plain; charset=utf-8"
 			cacheControl = "no-cache"
 		case resource == "ldp" && public.LDPEnabled:
-			interval, parseErr := ldp.ParseRequestRange(r.URL.RawQuery)
-			if parseErr != nil {
-				http.Error(w, "invalid LDP range", http.StatusBadRequest)
-				return
+			raw := r.URL.RawQuery
+			if strings.HasPrefix(raw, "v=") || strings.Contains(raw, "&v=") {
+				request, parseErr := ldp.ParseRequestV2(raw)
+				if parseErr != nil {
+					http.Error(w, "invalid LDP v2 request", http.StatusBadRequest)
+					return
+				}
+				data, err = public.ldpResponseV2(r.Context(), snapshot, request)
+				if errors.Is(err, ldp.ErrServerBehind) {
+					w.Header().Set("Cache-Control", "no-store")
+					http.Error(w, ldp.ErrServerBehind.Error(), http.StatusServiceUnavailable)
+					return
+				}
+			} else {
+				interval, parseErr := ldp.ParseRequestRange(raw)
+				if parseErr != nil {
+					http.Error(w, "invalid LDP range", http.StatusBadRequest)
+					return
+				}
+				data, err = public.ldpResponse(r.Context(), snapshot, interval)
 			}
-			data, err = public.ldpResponse(r.Context(), snapshot, interval)
 			contentType = "application/octet-stream"
 			cacheControl = "no-store"
 		case resource == "landmarks":

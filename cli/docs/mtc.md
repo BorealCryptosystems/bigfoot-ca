@@ -207,6 +207,57 @@ operator's file and used in memory; the CLI creates no persistent copy.
 For public retrieval, use the reader settings below with `--public`.
 The ACME directory and account still identify the original order.
 
+
+### Retrieve with a complete trust generation
+
+For a new-format instance, `retrieve-mtc --generation` opens an existing
+coherent generation pair. Supply the independently approved instance pin and
+its SHA-256, the exact active canonical generation document, the two existing
+state paths and a log number. It never migrates or bootstraps a store, installs
+a policy, or repairs an interrupted pair. Initialize separately with
+`bootstrap-mtc-trust --generation` and its approved policy version/digest.
+
+```sh
+bigfoot certificate retrieve-mtc "${DIRECTORY_URL:?}" "${ACCOUNT_URL:?}" \
+  "${ACCOUNT_KEY_FILE:?}" "${ORDER_URL:?}" "${OUTPUT_FILE:?}" \
+  --generation --instance-pin "${INSTANCE_PIN_FILE:?}" \
+  --instance-pin-sha256 "${APPROVED_PIN_SHA256:?}" --log-number 1 \
+  --root "${ACME_TLS_ROOT:?}" --trust-policy "${GENERATION_FILE:?}" \
+  --trust-state-config "${CONFIG_STATE_FILE:?}" \
+  --trust-state-anchor "${ANCHOR_STATE_FILE:?}" \
+  --representation landmark-relative --crl-file "${CURRENT_CRL_DER:?}"
+```
+
+The generation's `Distribution` selects the mode:
+
+| Mode | Relative verification and additional settings |
+|---|---|
+| `files`, `trusted-update` | Use the already validated retained roots; no distribution request. |
+| `none` | No retained or acquired roots; standalone verification only. |
+| `c2sp-private` | Use the private mTLS and explicit C2SP limits shown above. |
+| `c2sp-public` | Use endpoints/TLS roots in the generation and explicit C2SP limits; the CRL is fetched from its exact URL, so omit `--crl-file`. |
+| `ldp-amendment-v2` | Use the generation's approved LDP URIs, CIDRs, TLS roots, timeout and bounds; no CLI C2SP overrides. |
+
+Do not combine `--generation` with `--public`. In CRL mode, all modes other
+than public C2SP require `--crl-file`; its signature, identity, validity and
+monotonic status are checked before use. Omit that option only for an explicitly
+approved `Revocation: not-required` policy. The default file-lock wait is
+300 seconds and can be selected with `--trust-lock-timeout`; it is a maximum
+wait, not a performance commitment. The usual byte limits still apply.
+
+Retrieval reads the existing ACME order with its original account key. The
+relative representation must have the exact TBS and serial of the primary
+issuance. Generation-relative output contains only the verified certificate
+and configured chain; it does not copy `CERTIFICATE PROPERTIES` from the
+unattested distribution metadata into a trust-anchor announcement. A later
+process must validate that relative proof under its own active generation;
+the file alone does not install trust. Standalone retrieval does not require
+a landmark acquisition. Failures retain their SDK diagnostic and leave no
+new certificate output; an existing output is never overwritten.
+
+The compact v2 LDP profile is experimental and has no automatic protocol
+fallback. See the [wire, continuity and failure contract](../../certificates/mtc/ldp/README.md).
+
 ## Revoke an MTC
 
 Choose one command for the certificate being revoked. Both representations

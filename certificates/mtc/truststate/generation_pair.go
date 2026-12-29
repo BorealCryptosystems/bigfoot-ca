@@ -179,6 +179,10 @@ func equalGenerationRaw(first, second generationRaw) bool {
 // this method neither validates roots nor retries a transaction.
 // Both target records are checked before writing either restoration domain.
 func (pair generationPair) publish(ctx context.Context, before capturedGenerationPair, security generationSecurity, payload []byte) error {
+	return pair.publishWithWindow(ctx, before, security, payload, nil)
+}
+
+func (pair generationPair) publishWithWindow(ctx context.Context, before capturedGenerationPair, security generationSecurity, payload []byte, window *generationTimeWindow) error {
 	if err := database.ValidateContextGet(ctx); err != nil {
 		return err
 	}
@@ -217,12 +221,18 @@ func (pair generationPair) publish(ctx context.Context, before capturedGeneratio
 			return err
 		}
 	}
-	if err := pair.anchor.publish(ctx, before.anchor, anchor); err != nil {
+	if err := pair.anchor.publishWithWindow(ctx, before.anchor, anchor, window); err != nil {
 		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
 			return errors.Join(ErrPreparationStale, err)
 		}
+		if errors.Is(err, database.ErrTimeConditionFailed) {
+			return errors.Join(ErrValidationExpired, err)
+		}
 		return pair.uncertain(ctx, pair.anchor, anchor, err)
 	}
+	// Completion reproduces exactly the state whose anchor already committed.
+	// Application expiry is not a new veto between the two writes. Ordinary
+	// cancellation, comparison and I/O errors still propagate without replay.
 	if err := pair.configuration.publish(ctx, before.configuration, config); err != nil {
 		// The anchor already advanced, so even a known configuration conflict
 		// is incomplete publication, never a stale preparation with no writes.
@@ -234,6 +244,9 @@ func (pair generationPair) publish(ctx context.Context, before capturedGeneratio
 	}
 	if !equalGenerationRaw(observed.anchor, anchor) || !equalGenerationRaw(observed.configuration, config) {
 		return ErrGenerationIncomplete
+	}
+	if window != nil {
+		return pair.anchor.accept(ctx, anchor, *window)
 	}
 	return nil
 }

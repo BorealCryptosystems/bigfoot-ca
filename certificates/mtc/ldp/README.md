@@ -9,13 +9,14 @@ configured `mtc.public.prefixUrl` followed by `/<logNumber>/ldp`. The issuer
 places this noncritical extension in the certificate body before appending it
 to the MTC log. No OID is assumed or substituted automatically.
 
-The response starts with `LDPA0001`. This marks a proposed amendment to
+The explicit legacy amendment response starts with `LDPA0001`. This marks a proposed amendment to
 LDP -00: each CA or mirror cosignature carries its own nonzero production
 timestamp. All signatures authenticate the same log size and root, and each
 is checked separately against the configured freshness limits. An unmarked
 LDP -00 response is not interchangeable with this format. The `landmarks`
-vector uses the C2SP MTC-TLOG active-landmark text profile. Neither MTC -09
-nor LDP -00 assigns a universal encoding to that list.
+vector uses the C2SP MTC-TLOG active-landmark text profile. LDP -00 refers to the text format in MTC -08 §6.4.3; MTC -09 instead
+refers to external distribution formats, including C2SP. This reference
+change alone does not imply a different list encoding.
 
 The server returns a direct subtree consistency proof from the certificate's
 `st`/`ed` interval to an already published, cosigned checkpoint. A request
@@ -83,3 +84,58 @@ endpoint. The limits in `RetrievalPolicy` are mandatory and have no implicit
 fallback. This implementation does not claim wire interoperability with
 unmodified LDP -00 implementations until its OID and timestamp format are
 resolved in the draft.
+
+## Generation-bound compact continuity (experimental v2)
+
+A new-format trust generation selects `Distribution: ldp-amendment-v2`.
+This mode sends `GET /<log>/ldp?v=2&st=<start>&ed=<end>` and adds
+`&hs=<size>` when the reader already retains a nonempty checkpoint. The
+previous root stays local. The query uses unique, shortest decimal uint48
+values and is bounded to 60 bytes. No implicit negotiation or v1 fallback
+occurs. A GET reads a published checkpoint; it cannot cause signing.
+
+The `LDPA0002` response contains the active list, a common authenticated
+checkpoint with individually timestamped signatures, the certificate subtree
+proof, an explicitly present or absent compact head consistency proof, and
+an explicitly present or absent companion subtree proof. The head proof is
+only a two-byte-length vector of SHA-256 hashes: its source size/root come
+from the captured local head and its target comes from the checkpoint. A
+present empty proof is distinct from an absent proof. The companion is
+mandatory when the other canonical subtree is nonempty, and absent when it
+is empty. At most three proof roles and 96 hashes per proof are accepted,
+subject to smaller configured bounds.
+
+If the published size is below `hs`, the server returns HTTP 503 with
+`LDP_SERVER_BEHIND`. This is an unauthenticated availability statement, not
+an observation of a signed older head. The client may try the next approved
+endpoint under the same deadline and captured generation/head. An actually
+authenticated older checkpoint produces `LDP_CHECKPOINT_OLDER`; equal size
+with a different authenticated root produces `LDP_CHECKPOINT_DIVERGENCE`
+and stops acquisition. Missing and invalid continuity proofs remain distinct
+as `LDP_CONTINUITY_MISSING` and `LDP_CONTINUITY_INVALID`; invalid continuity
+stops acquisition. An unauthenticated signature cannot produce an
+authenticated-divergence verdict.
+
+`transport.GenerationLDPClient.Retrieve` accepts a relative certificate and
+an independently obtained current CRL when required. It returns the verified
+certificate and an ephemeral `GenerationLiveSubtree` separately from
+`LandmarkObservation`. Observed numbering and expiry are not independently
+attested; the live handle's `Landmark` method refuses their use as a trusted
+announcement. Neither the endpoint nor the list installs retained roots or
+changes policy. The client owns no persistent per-subtree signer history.
+
+The store conditionally compares all generation/security fields and the
+applicable time window at durable head engagement. Configuration completion
+reproduces the exact anchored record without an application-expiry veto.
+The final decision checks current validity again and cannot return an expired
+handle. Real I/O, cancellation and comparison failures still propagate; an
+interrupted pair is never automatically repaired on restart. All physical
+storage access uses nosql, including native-clock conditions.
+
+These are separate extensions: local continuity is a Bigfoot guarantee beyond
+MTC -09's explicit subtree-installation requirements; the companion proof
+supports Bigfoot's complete-landmark acquisition; the marker and `hs` are an
+experimental LDP extension. Local continuity proves consistency with this
+reader's accepted history, not receipt of the globally newest checkpoint or
+detection of every split view among independent readers. No interoperability
+with an unmodified LDP -00 peer is claimed.

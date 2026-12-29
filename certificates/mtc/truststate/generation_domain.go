@@ -12,7 +12,11 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-var generationTable = []byte("bigfoot_mtc_generation_v1")
+// GenerationTableName identifies the new-instance trust schema. It is not
+// compatible with the historical trust table; no automatic adoption exists.
+const GenerationTableName = "bigfoot_mtc_generation_v1"
+
+var generationTable = []byte(GenerationTableName)
 
 const (
 	generationIdentityField = iota
@@ -141,6 +145,10 @@ func (d generationDomain) capture(ctx context.Context) (generationRaw, bool, err
 // application alone can enable creation of a missing local table in the same
 // transaction. This helper cannot perform DDL on a shared service handle.
 func (d generationDomain) publish(ctx context.Context, previous, next generationRaw) error {
+	return d.publishWithWindow(ctx, previous, next, nil)
+}
+
+func (d generationDomain) publishWithWindow(ctx context.Context, previous, next generationRaw, window *generationTimeWindow) error {
 	if err := database.ValidateContextGet(ctx); err != nil {
 		return err
 	}
@@ -192,6 +200,14 @@ func (d generationDomain) publish(ctx context.Context, previous, next generation
 	for i, key := range generationKeys {
 		tx.Cmp(generationTable, key, previous[i])
 	}
+	if window != nil {
+		if !present {
+			return ErrState
+		}
+		if err := window.appendTo(tx); err != nil {
+			return err
+		}
+	}
 	for i, key := range generationKeys {
 		tx.Set(generationTable, key, next[i])
 	}
@@ -201,6 +217,13 @@ func (d generationDomain) publish(ctx context.Context, previous, next generation
 			return database.ErrOpNotSupported
 		}
 		return initializer.InitializeContext(ctx, tx)
+	}
+	if window != nil {
+		updater, ok := d.db.(database.ContextClockedUpdater)
+		if !ok {
+			return database.ErrOpNotSupported
+		}
+		return updater.UpdateWithClockContext(ctx, tx)
 	}
 	return d.db.UpdateContext(ctx, tx)
 }

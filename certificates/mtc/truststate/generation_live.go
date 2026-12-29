@@ -6,27 +6,39 @@ package truststate
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 )
+
+// ErrUnattestedLandmark prevents distribution observations from becoming an
+// implicit trusted landmark announcement. Use the transport observation for UI.
+var ErrUnattestedLandmark = errors.New("mtc trust: landmark metadata is a distribution observation")
+
+// ErrHeadConflict reports a changed predecessor since a network request began.
+var ErrHeadConflict = errors.New("HEAD_CONFLICT")
 
 // GenerationLiveSubtree is an ephemeral validated landmark. Its roots never
 // become part of the retained policy or durable announcements. It expires
 // with the checkpoint freshness, landmark, policy and CRL used to acquire it.
 // Its zero value is unusable and its data cannot be replaced by the caller.
 type GenerationLiveSubtree struct {
-	verifier *GenerationVerifier
-	landmark certificate.GenericLandmark
-	expires  time.Time
+	verifier         *GenerationVerifier
+	landmark         certificate.GenericLandmark
+	expires          time.Time
+	starts           time.Time
+	observedMetadata bool
 }
 
 // Current checks the live proof's deadlines and its generation/CRL binding.
 // It performs no I/O other than bounded reads of the two nosql domains.
 func (live *GenerationLiveSubtree) Current(ctx context.Context, now time.Time) error {
-	if live == nil || live.verifier == nil || now.IsZero() || !now.Before(live.expires) ||
-		!now.Before(time.Unix(live.landmark.ExpiresAt, 0)) {
+	if live == nil || live.verifier == nil || now.IsZero() {
 		return ErrState
+	}
+	if now.Before(live.starts) || !now.Before(live.expires) || !now.Before(time.Unix(live.landmark.ExpiresAt, 0)) {
+		return ErrValidationExpired
 	}
 	return live.verifier.Current(ctx, now)
 }
@@ -34,6 +46,9 @@ func (live *GenerationLiveSubtree) Current(ctx context.Context, now time.Time) e
 // Landmark returns the selected number and effective expiry for this live
 // use, not a declaration that the landmark is retained in durable trust.
 func (live *GenerationLiveSubtree) Landmark(ctx context.Context, now time.Time) (uint64, time.Time, error) {
+	if live != nil && live.observedMetadata {
+		return 0, time.Time{}, ErrUnattestedLandmark
+	}
 	if err := live.Current(ctx, now); err != nil {
 		return 0, time.Time{}, err
 	}
@@ -70,7 +85,7 @@ func (live *GenerationLiveSubtree) VerifyStandalone(ctx context.Context, der []b
 	if err != nil {
 		return nil, err
 	}
-	if err := live.Current(ctx, now); err != nil {
+	if err := live.accept(ctx, result.NotBefore, result.NotAfter); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -102,7 +117,11 @@ func (live *GenerationLiveSubtree) verifyRelative(ctx context.Context, der []byt
 	if err != nil {
 		return nil, err
 	}
-	if err := live.Current(ctx, now); err != nil {
+	expiry := result.NotAfter
+	if allowExpired {
+		expiry = time.Time{}
+	}
+	if err := live.accept(ctx, result.NotBefore, expiry); err != nil {
 		return nil, err
 	}
 	return result, nil

@@ -162,7 +162,11 @@ func (view *GenerationVerifier) Current(ctx context.Context, now time.Time) erro
 	if err != nil {
 		return err
 	}
-	old, next := view.security, current.security
+	return view.checkSecurity(current.security)
+}
+
+func (view *GenerationVerifier) checkSecurity(next generationSecurity) error {
+	old := view.security
 	if old.Identity != next.Identity || old.Version != next.Version || old.Digest != next.Digest ||
 		old.Assurance != next.Assurance || old.Revocation != next.Revocation || !equalGenerationRanges(old.Ranges, next.Ranges) {
 		return ErrGenerationChanged

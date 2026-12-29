@@ -75,7 +75,7 @@ func TestGenerationSharedDomains(t *testing.T) {
 					}
 				})
 			}
-			fixture := newGenerationUsageFixture(t)
+			fixture := newGenerationUsageFixtureAt(t, time.Now().UTC().Truncate(time.Second))
 			payload, approval, evidence := localGenerationInput(t, fixture.document, []GenerationLogEvidence{fixture.evidence}, fixture.now)
 			initial, err := OpenGenerationForUpdate(t.Context(), admin[0], admin[1], fixture.document.Instance, limit)
 			if err != nil {
@@ -196,6 +196,64 @@ func TestGenerationSharedDomains(t *testing.T) {
 			if _, _, err := view.VerifyLandmarkRelative(t.Context(), fixture.relative, fixture.now); err != nil {
 				t.Fatal("real relative proof", err)
 			}
+			t.Run("live acceptance clock", func(t *testing.T) {
+				captured, err := reader.pair.capture(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now()
+				valid := generationTimeWindow{start: now.Add(-time.Minute), end: now.Add(time.Minute)}
+				if err := reader.pair.anchor.accept(t.Context(), captured.anchor, valid); err != nil {
+					t.Fatal(err)
+				}
+				expired := generationTimeWindow{start: now.Add(-time.Minute), end: now.Add(-time.Second)}
+				if err := reader.pair.anchor.accept(t.Context(), captured.anchor, expired); !errors.Is(err, ErrValidationExpired) {
+					t.Fatal("expired guard", err)
+				}
+				cancelled, cancel := context.WithCancel(t.Context())
+				cancel()
+				if err := reader.pair.anchor.accept(cancelled, captured.anchor, valid); !errors.Is(err, context.Canceled) {
+					t.Fatal("cancelled guard", err)
+				}
+				after, err := reader.pair.capture(t.Context())
+				if err != nil || !equalGenerationRaw(after.anchor, captured.anchor) || !equalGenerationRaw(after.configuration, captured.configuration) {
+					t.Fatal("guard altered state", err)
+				}
+			})
+			t.Run("expiry between domain writes", func(t *testing.T) {
+				captured, err := reader.pair.capture(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				current, err := captured.current()
+				if err != nil {
+					t.Fatal(err)
+				}
+				exerciseGenerationExpiryBetweenWrites(t, reader.pair, captured, current.security, current.policy.Payload, func() func() {
+					lock, err := testutil.HoldFixtureRecord(t.Context(), engine.name, os.Getenv(engine.prefix+"STATE_ADMIN"),
+						string(generationTable), generationKeys[generationIdentityField], captured.configuration[generationIdentityField])
+					if err != nil {
+						t.Fatal("cannot hold isolated generation record")
+					}
+					var released bool
+					return func() {
+						if !released {
+							released = true
+							if err := lock.Close(); err != nil {
+								t.Error(err)
+							}
+						}
+					}
+				})
+				// This low-level transaction recipe changes the head only. Restore
+				// the fixture's expected continuity input for the remaining cases.
+				after, err := reader.ExportGenerationHeads(t.Context())
+				if err != nil || len(after.Heads) != 1 {
+					t.Fatal("coherent post-expiry head", err)
+				}
+				fixture.evidence.Size = after.Heads[0].Size
+				fixture.evidence.Root = after.Heads[0].Root
+			})
 			if engine.name == "mysql" {
 				lowDSN := os.Getenv(engine.prefix + "STATE_LOW_PACKET")
 				if lowDSN == "" {
