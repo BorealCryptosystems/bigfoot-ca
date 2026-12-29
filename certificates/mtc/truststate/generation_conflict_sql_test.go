@@ -91,6 +91,32 @@ func TestGenerationSharedNativeNoWriteRefusal(t *testing.T) {
 		t.Run(engine.name, func(t *testing.T) {
 			pair := openSharedGenerationDiagnosticPair(t, engine.name, engine.prefix)
 			before, security, payload := initialGenerationPair(t, pair)
+			for _, kind := range []string{"invalid", "unsupported"} {
+				t.Run(kind, func(t *testing.T) {
+					// The actual SQL handle rejects the amended batch through the
+					// nosql context contract, before executing any native statements.
+					candidate := pair
+					observer := &observedGenerationDatabase{generationDatabase: pair.anchor.db}
+					candidate.anchor.db = observer
+					want := database.ErrInvalidTransaction
+					if kind == "invalid" {
+						observer.amendBatch = func(tx *database.Tx) { tx.Operations = append(tx.Operations, nil) }
+					} else {
+						want = database.ErrOpNotSupported
+						observer.amendBatch = func(tx *database.Tx) { tx.CreateTable([]byte("forbidden_schema")) }
+					}
+					window := generationTimeWindow{start: time.Now().Add(-time.Minute), end: time.Now().Add(time.Minute)}
+					err := candidate.publishWithWindow(t.Context(), before, security, payload, &window)
+					if !errors.Is(err, want) || errors.Is(err, ErrGenerationIncomplete) {
+						t.Fatal("SQL handle input refusal mislabeled", err)
+					}
+					after, err := pair.capture(t.Context())
+					if err != nil || !equalGenerationRaw(after.configuration, before.configuration) || !equalGenerationRaw(after.anchor, before.anchor) {
+						t.Fatal("pair changed after SQL input refusal", err)
+					}
+				})
+			}
+
 			native := pair.anchor.db
 			pair.anchor.db = &observedGenerationDatabase{generationDatabase: native, beforeUpdate: func() {
 				if err := native.Close(); err != nil {
