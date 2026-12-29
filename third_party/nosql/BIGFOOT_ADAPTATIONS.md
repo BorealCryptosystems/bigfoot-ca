@@ -71,3 +71,5 @@ Locked comparison reads for both MTC trust formats enforce fixed field bounds be
 MySQL transport capacity includes two copies of a value and 4096 bytes of bounded key, identifier, statement and protocol framing. Runtime and offline initialization check the same bound against client, current-session and global packet ceilings. ACME callers of the existing capacity interface inherit this requirement.
 
 PostgreSQL value-capacity validation never creates a table when `migrate=false`, including on an administrative handle. Only explicit preparation may execute DDL; validation-only handles refuse migration.
+
+Badger v1/v2 support existing-only and read-only table-store opens through FileOptions. Existing directory, manifest and value logs are required before native open; native transaction recovery is allowed, truncation is disabled. Native locks fail immediately within the configured lock timeout. Custom OpenFile hooks remain unsupported and are rejected before opening. Separate existing value directories are supported. Identity and role checks remain the caller's responsibility after open and before use.

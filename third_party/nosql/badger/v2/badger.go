@@ -12,6 +12,7 @@ import (
 	"github.com/dgraph-io/badger/v2/options"
 	"github.com/pkg/errors"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/internal/badgerlayout"
 )
 
 // DB is a wrapper over *badger/v2.DB,
@@ -30,13 +31,23 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 	if opts.MaxOpenConns != 0 {
 		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
 	}
-	if opts.File != nil {
+	if opts.File != nil && opts.File.OpenFile != nil {
 		return database.ErrOpNotSupported
 	}
 
 	bo := badger.DefaultOptions(dir)
 	if opts.ValueDir != "" {
 		bo.ValueDir = opts.ValueDir
+	}
+	if opts.File != nil {
+		// Native lock acquisition fails immediately, within LockTimeout.
+		bo.ReadOnly = opts.File.ReadOnly
+		bo.Truncate = false
+		if opts.File.ExistingOnly {
+			if err := badgerlayout.CheckExisting(dir, bo.ValueDir); err != nil {
+				return err
+			}
+		}
 	}
 
 	// Set the ValueLogLoadingMode - default is MemoryMap. Low memory/RAM

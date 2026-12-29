@@ -13,6 +13,7 @@ import (
 	"github.com/dgraph-io/badger/options"
 	"github.com/pkg/errors"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/internal/badgerlayout"
 )
 
 // DB is a wrapper over *badger.DB,
@@ -40,7 +41,7 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 	if opts.MaxOpenConns != 0 {
 		return errors.Wrap(database.ErrOpNotSupported, "connection pool limits require a shared store")
 	}
-	if opts.File != nil {
+	if opts.File != nil && opts.File.OpenFile != nil {
 		return database.ErrOpNotSupported
 	}
 
@@ -63,6 +64,17 @@ func (db *DB) Open(dir string, opt ...database.Option) (err error) {
 		bo.ValueDir = opts.ValueDir
 	} else {
 		bo.ValueDir = dir
+	}
+	if opts.File != nil {
+		// Badger's native lock fails immediately rather than waiting; this
+		// remains within LockTimeout and requires no retry process.
+		bo.ReadOnly = opts.File.ReadOnly
+		bo.Truncate = false
+		if opts.File.ExistingOnly {
+			if err := badgerlayout.CheckExisting(dir, bo.ValueDir); err != nil {
+				return err
+			}
+		}
 	}
 
 	db.db, err = badger.Open(bo)
