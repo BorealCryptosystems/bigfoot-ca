@@ -4,13 +4,13 @@
 package ca
 
 import (
-	"github.com/go-chi/chi/v5"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"

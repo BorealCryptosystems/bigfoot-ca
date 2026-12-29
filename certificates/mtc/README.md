@@ -4,6 +4,9 @@ MTC is experimental and must run in a separate, non-production instance.
 An authority instance selects either X.509 issuance or MTC issuance. Mixed
 instances and a shared X.509/MTC key guard are not supported, including through
 the SDK. TLS certificates used by MTC services do not enable X.509 issuance.
+Stores previously bound to a mixed X.509/MTC guard cannot be reused as a
+standalone X.509 registry. Their durable domain and key bindings remain in
+place; no migration or automatic removal of those bindings is provided.
 
 The `mtc` packages provide an append-only log, checkpoint services,
 standalone certificate assembly, and independent validation. They do not

@@ -5,12 +5,12 @@ package ca
 
 import (
 	"fmt"
-	"github.com/go-chi/chi/v5"
 	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/go-chi/chi/v5"
 )
 
 type authorityRole string
