@@ -89,14 +89,14 @@ func (p *PublicDistribution) promoteLocal(ctx context.Context, state checkpoint.
 		if now.Before(times.ca) || now.Before(times.mirror) {
 			return errors.New("MTC signature is in the future")
 		}
-	} else if times.fresh(now, p.MaxCheckpointAge) {
+	} else {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		p.snapshot.Store(&publicSnapshot{
 			state:      state,
 			note:       note,
-			promotedAt: now,
+			promotedAt: times.oldest(),
 			local:      &times,
 		})
 	}

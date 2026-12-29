@@ -66,6 +66,12 @@ func TestIssuerCompleteRejectsNilContext(t *testing.T) {
 	if _, err := engine.CompleteLandmarkRelative(ctx, [32]byte{1}, time.Now()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("relative completion lost cancellation: %v", err)
 	}
+	if _, err := engine.StoredLandmarkRelative(nil, [32]byte{1}, time.Now()); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("stored relative accepted nil context: %v", err)
+	}
+	if _, err := engine.StoredLandmarkRelative(ctx, [32]byte{1}, time.Now()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stored relative lost cancellation: %v", err)
+	}
 }
 
 func (m testMirror) State(context.Context) (checkpoint.State, error) {
