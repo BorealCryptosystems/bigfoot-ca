@@ -44,6 +44,13 @@ func initMTCCACertificate(ctx *cli.Context) error {
 	if err != nil || logNumber == 0 {
 		return errors.New("invalid MTC log number")
 	}
+	lastLog := logNumber
+	if ctx.IsSet("mtc-last-log-number") {
+		lastLog, err = strconv.ParseUint(ctx.String("mtc-last-log-number"), 10, 16)
+		if err != nil || lastLog < logNumber {
+			return errors.New("invalid MTC last log number")
+		}
+	}
 	maxEntries, err := strconv.ParseUint(ctx.String("mtc-max-entries"), 10, 64)
 	if err != nil || maxEntries == 0 || maxEntries > merkle.MaxTreeSize {
 		return errors.New("invalid MTC maximum entry count")
@@ -91,7 +98,7 @@ func initMTCCACertificate(ctx *cli.Context) error {
 		return err
 	}
 	der, err := createMTCIntermediate(root, rootSigner, public, caID,
-		uint16(logNumber), maxEntries, encodedPrefixes, prefixes,
+		uint16(logNumber), uint16(lastLog), maxEntries, encodedPrefixes, prefixes,
 		notBefore, notAfter)
 	if err != nil {
 		return err
@@ -101,17 +108,18 @@ func initMTCCACertificate(ctx *cli.Context) error {
 
 func validateMTCInitFlags(ctx *cli.Context) error {
 	allowed := map[string]bool{
-		"mtc-ca-certificate": true,
-		"mtc-ca-public":      true,
-		"mtc-ca-id":          true,
-		"mtc-log-number":     true,
-		"mtc-max-entries":    true,
-		"mtc-prefix-url":     true,
-		"mtc-not-before":     true,
-		"mtc-not-after":      true,
-		"root":               true,
-		"key":                true,
-		"key-password-file":  true,
+		"mtc-ca-certificate":  true,
+		"mtc-ca-public":       true,
+		"mtc-ca-id":           true,
+		"mtc-log-number":      true,
+		"mtc-last-log-number": true,
+		"mtc-max-entries":     true,
+		"mtc-prefix-url":      true,
+		"mtc-not-before":      true,
+		"mtc-not-after":       true,
+		"root":                true,
+		"key":                 true,
+		"key-password-file":   true,
 	}
 	for _, flag := range initCommand().Flags {
 		name := strings.Split(flag.GetName(), ",")[0]
@@ -130,6 +138,7 @@ func validateMTCInitFlags(ctx *cli.Context) error {
 		}
 	}
 	if len(ctx.String("mtc-log-number")) > 5 ||
+		len(ctx.String("mtc-last-log-number")) > 5 ||
 		len(ctx.String("mtc-max-entries")) > 15 ||
 		len(ctx.String("mtc-ca-id")) > 44 ||
 		len(ctx.String("mtc-not-before")) > 64 ||
@@ -243,7 +252,7 @@ func readMTCInitFile(path string) ([]byte, error) {
 }
 
 func createMTCIntermediate(root *x509.Certificate, rootSigner crypto.Signer,
-	public *mldsa.PublicKey, caID []byte, logNumber uint16,
+	public *mldsa.PublicKey, caID []byte, firstLog, lastLog uint16,
 	maxEntries uint64, encodedPrefixes []byte, prefixes []string,
 	notBefore, notAfter time.Time,
 ) ([]byte, error) {
@@ -263,7 +272,7 @@ func createMTCIntermediate(root *x509.Certificate, rootSigner crypto.Signer,
 	if err != nil {
 		return nil, err
 	}
-	capability, err := certificate.EncodeMTCACapability(logNumber, maxEntries)
+	capability, err := certificate.EncodeMTCACapabilityRange(firstLog, lastLog, maxEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -306,8 +315,8 @@ func createMTCIntermediate(root *x509.Certificate, rootSigner crypto.Signer,
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
-	issuer, err := certificate.ValidateConfiguredMTCIssuer(der, caID,
-		public, logNumber, maxEntries, roots, notBefore)
+	issuer, err := certificate.ValidateConfiguredMTCIssuerRange(der, caID,
+		public, firstLog, lastLog, maxEntries, roots, notBefore)
 	if err != nil {
 		return nil, err
 	}

@@ -58,6 +58,7 @@ func initCommand() cli.Command {
 **--key**=<file> [**--key-password-file**=<file>]
 **--mtc-ca-public**=<file> **--mtc-ca-id**=<base64>
 **--mtc-log-number**=<N> **--mtc-max-entries**=<count>
+[**--mtc-last-log-number**=<N>]
 **--mtc-prefix-url**=<url> **--mtc-not-before**=<RFC3339>
 **--mtc-not-after**=<RFC3339>`,
 		Description: `**bigfoot ca init** command initializes a public key infrastructure (PKI) to be
@@ -78,6 +79,10 @@ func initCommand() cli.Command {
 			cli.StringFlag{
 				Name:  "mtc-log-number",
 				Usage: "Configured MTC log number (1 through 65535).",
+			},
+			cli.StringFlag{
+				Name:  "mtc-last-log-number",
+				Usage: "Last delegated MTC log (first log through 65535); defaults to --mtc-log-number. Creates a serial delegation, not a running journal.",
 			},
 			cli.StringFlag{
 				Name:  "mtc-max-entries",
@@ -324,7 +329,7 @@ func initAction(ctx *cli.Context) (err error) {
 		return initMTCCACertificate(ctx)
 	}
 	for _, name := range []string{"mtc-ca-public", "mtc-ca-id",
-		"mtc-log-number", "mtc-max-entries", "mtc-prefix-url",
+		"mtc-log-number", "mtc-last-log-number", "mtc-max-entries", "mtc-prefix-url",
 		"mtc-not-before", "mtc-not-after"} {
 		if ctx.IsSet(name) {
 			return fmt.Errorf("--%s requires --mtc-ca-certificate", name)
