@@ -129,7 +129,11 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 		return nil, errMTCServices
 	}
 	if ca.config.MTC != nil && ca.config.MTC.LastLogNumber != 0 {
-		return ca.attachMTCFamily(ctx, database, options, localStore)
+		owner := localStore
+		if sqlStore != nil {
+			owner = sqlStore
+		}
+		return ca.attachMTCFamily(ctx, database, options, owner)
 	}
 	var opened *mtcruntime.Runtime
 	var viewStore *authoritydb.DB
@@ -489,7 +493,7 @@ func (s *mtcServices) run(parent context.Context) error {
 			return fmt.Errorf("MTC SQL continuity before service: %w", err)
 		}
 	}
-	if s.sqlFenced {
+	if s.sqlFenced && s.familyLoops == nil {
 		ready, err := s.runtime.Worker.ReconcileFenced(parent)
 		if err != nil {
 			return fmt.Errorf("MTC SQL startup reconciliation: %w", err)
@@ -537,7 +541,7 @@ func (s *mtcServices) run(parent context.Context) error {
 
 	s.gate.maintenance.Store(s.checkpointVerified)
 	issuanceReady := true
-	if !s.sqlFenced {
+	if !s.sqlFenced || s.familyLoops != nil {
 		if _, err := s.checkpointStep(ctx); err != nil {
 			issuanceReady = false
 			if failure := s.serviceResult("checkpoint startup", ctx, err); failure != nil {

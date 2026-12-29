@@ -52,11 +52,22 @@ func startMTCFamilyPeer(t *testing.T, cfg mtcLabConfig) (string, *atomic.Uint64,
 	go func() {
 		finished <- service.server.Serve(tls.NewListener(service.listener, service.server.TLSConfig))
 	}()
+	var publicDone chan error
+	if service.publicServer != nil {
+		publicDone = make(chan error, 1)
+		go func() {
+			publicDone <- service.publicServer.Serve(tls.NewListener(service.publicListener, service.publicServer.TLSConfig))
+		}()
+	}
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
 			require.NoError(t, service.server.Close())
 			require.True(t, errors.Is(<-finished, http.ErrServerClosed))
+			if publicDone != nil {
+				require.NoError(t, service.publicServer.Close())
+				require.ErrorIs(t, <-publicDone, http.ErrServerClosed)
+			}
 			require.NoError(t, service.closeStore())
 		})
 	}

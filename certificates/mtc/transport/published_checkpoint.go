@@ -17,7 +17,7 @@ import (
 // stored note is untrusted until both configured signers authenticate its exact
 // state. No remote request or signing operation is performed.
 func (config PrivateDistribution) publishedCheckpoint() (checkpoint.State, []byte, error) {
-	if nilDistributionStore(config.Journal) || config.Journal.FencedCheckpointsReady() ||
+	if nilDistributionStore(config.Journal) ||
 		config.CAPublic == nil || config.MirrorPublic == nil ||
 		bytes.Equal(config.CAPublic.Bytes(), config.MirrorPublic.Bytes()) {
 		return checkpoint.State{}, nil, ErrRemote
@@ -30,6 +30,15 @@ func (config PrivateDistribution) publishedCheckpoint() (checkpoint.State, []byt
 	if err != nil || !found || state.Size == 0 || state.Origin != origin ||
 		len(note) == 0 || len(note) > config.Limits.MaxResponseBytes {
 		return checkpoint.State{}, nil, errors.Join(err, ErrRemote)
+	}
+	if config.Journal.FencedCheckpointsReady() {
+		if config.ConfirmedCheckpoint == nil {
+			return checkpoint.State{}, nil, ErrRemote
+		}
+		confirmed, exists, err := config.ConfirmedCheckpoint()
+		if err != nil || !exists || confirmed != state {
+			return checkpoint.State{}, nil, errors.Join(ErrRemote, err)
+		}
 	}
 	caName, err := certificate.Name(config.CAID)
 	if err != nil {

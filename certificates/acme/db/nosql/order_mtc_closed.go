@@ -35,7 +35,7 @@ func (db *DB) RefreshMTCFamilyOrder(ctx context.Context, orderID, accountID,
 	if db.mtcFamily == nil || old.Status != acme.StatusProcessing {
 		return dbOrderToACME(old)
 	}
-	if db.sqlShared || old.MTC == nil || !old.MTC.Valid() || old.CertificateID != "" {
+	if db.sqlShared != db.mtcFamily.FencedCheckpointsReady() || old.MTC == nil || !old.MTC.Valid() || old.CertificateID != "" {
 		return nil, acme.NewErrorISE("invalid MTC family reservation")
 	}
 	tx := new(database.Tx)

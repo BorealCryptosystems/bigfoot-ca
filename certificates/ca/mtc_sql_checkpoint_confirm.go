@@ -99,7 +99,7 @@ func verifyMTCSQLMirrorReceipt(ctx context.Context,
 	return nil
 }
 
-func mtcSQLCheckpointTrust(store *db.DB, cfg *config.Config,
+func mtcSQLCheckpointTrust(ctx context.Context, store *db.DB, cfg *config.Config,
 	view worker.SigningView, mirrorClient transport.MirrorClient,
 	expectedRoleWire []byte,
 ) (authorityRoleRecord, []byte, *mldsa.PublicKey,
@@ -153,13 +153,37 @@ func mtcSQLCheckpointTrust(store *db.DB, cfg *config.Config,
 		return authorityRoleRecord{}, nil, nil, nil, "", "",
 			errMTCSQLCheckpointProof
 	}
-	mirrorPublic, err := mldsa.NewPublicKey(mldsa.MLDSA44(),
-		cfg.MTC.MirrorPublic)
-	mirrorHash := sha256.Sum256(cfg.MTC.MirrorPublic)
+	selectedMirror := cfg.MTC.MirrorPublic
+	if role.LastLogNumber != 0 {
+		family, familyErr := openConfiguredMTCFamily(ctx, store, cfg.MTC)
+		if familyErr != nil {
+			return authorityRoleRecord{}, nil, nil, nil, "", "", familyErr
+		}
+		number, familyErr := family.ResolveOrigin(ctx, mirrorClient.Origin)
+		if familyErr != nil || mirrorClient.LogNumber != number {
+			return authorityRoleRecord{}, nil, nil, nil, "", "", errMTCSQLCheckpointProof
+		}
+		_, current, familyErr := family.Current(ctx)
+		if familyErr != nil {
+			return authorityRoleRecord{}, nil, nil, nil, "", "", familyErr
+		}
+		role.LogNumber, role.Origin = number, mirrorClient.Origin
+		if number < current {
+			closed, familyErr := family.Closed(ctx, number, caPublic)
+			if familyErr != nil {
+				return authorityRoleRecord{}, nil, nil, nil, "", "", familyErr
+			}
+			selectedMirror = closed.MirrorPublic
+			role.MirrorID = closed.MirrorID
+			hash := sha256.Sum256(selectedMirror)
+			role.MirrorPublicHash = hash[:]
+		}
+	}
+	mirrorPublic, err := mldsa.NewPublicKey(mldsa.MLDSA44(), selectedMirror)
+	mirrorHash := sha256.Sum256(selectedMirror)
 	if err != nil || mirrorClient.PublicKey == nil ||
 		mirrorClient.Origin != role.Origin ||
-		!bytes.Equal(mirrorClient.PublicKey.Bytes(),
-			cfg.MTC.MirrorPublic) ||
+		!bytes.Equal(mirrorClient.PublicKey.Bytes(), selectedMirror) ||
 		!bytes.Equal(mirrorHash[:], role.MirrorPublicHash) {
 		return authorityRoleRecord{}, nil, nil, nil, "", "",
 			errMTCSQLCheckpointProof
@@ -195,10 +219,13 @@ func confirmMTCSQLCheckpoint(ctx context.Context, store *db.DB,
 		return db.MTCSQLConfirmedCheckpoint{}, errMTCSQLCheckpointProof
 	}
 	role, roleWire, caPublic, mirrorPublic,
-		caName, mirrorName, err := mtcSQLCheckpointTrust(store, cfg,
+		caName, mirrorName, err := mtcSQLCheckpointTrust(ctx, store, cfg,
 		view, mirrorClient, expectedRoleWire)
 	if err != nil {
 		return db.MTCSQLConfirmedCheckpoint{}, err
+	}
+	if role.LastLogNumber != 0 && guardClient.LogNumber != role.LogNumber {
+		return db.MTCSQLConfirmedCheckpoint{}, errMTCSQLCheckpointProof
 	}
 	candidate := prepared.Candidate
 	id, err := candidate.ID()

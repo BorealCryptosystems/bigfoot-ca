@@ -11,6 +11,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 )
 
@@ -147,4 +148,45 @@ func (p *PublicDistribution) promoteLocalBounded(ctx context.Context, maxEntries
 		}
 	}
 	return complete, refreshErr
+}
+
+// StoreFencedFamilyPublic preserves the authenticated note after the normal
+// v2 publication/refresh path has checked and completed its receipts. Reads
+// restore this durable record without signing, remote calls or a clock reset.
+func (p *PublicDistribution) StoreFencedFamilyPublic(ctx context.Context, effects effect.Claimer) (bool, error) {
+	if p == nil || ctx == nil || !p.Source.Journal.FencedCheckpointsReady() {
+		return false, errInput
+	}
+	journal, ok := p.Source.Journal.(*ledger.NoSQLJournal)
+	if !ok {
+		return false, errInput
+	}
+	prior, token, err := journal.LocalPublicRecord(ctx)
+	if err != nil {
+		return false, err
+	}
+	snapshot := p.snapshot.Load()
+	if snapshot == nil {
+		base, found, err := journal.PublicSnapshot()
+		if err != nil || !found {
+			return false, err
+		}
+		snapshot = &publicSnapshot{state: base.Proof.Candidate.State, note: base.Note, promotedAt: base.PromotedAt}
+	}
+	// Check signatures and their own timestamps even when restoring an expired
+	// original note for immutable tiles. The GET path separately enforces age.
+	if _, err := p.Source.localTimes(snapshot.note, snapshot.state, time.Now()); err != nil {
+		return false, err
+	}
+	if prior.CheckedSize > snapshot.state.Size {
+		return false, errInput
+	}
+	next := ledger.LocalPublicRecord{CheckedSize: snapshot.state.Size, CheckedRoot: snapshot.state.Root, Note: bytes.Clone(snapshot.note)}
+	if prior.CheckedSize == next.CheckedSize && prior.CheckedRoot == next.CheckedRoot && bytes.Equal(prior.Note, next.Note) {
+		return true, nil
+	}
+	if err := journal.StoreFencedFamilyPublicRecord(ctx, effects, token, next); err != nil {
+		return false, err
+	}
+	return true, nil
 }

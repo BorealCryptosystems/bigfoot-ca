@@ -52,6 +52,7 @@ type NoSQLFamilyIdentity struct {
 // NoSQLFamily borrows the authority's existing nosql owner. It has no file,
 // connection, background worker, per-log cache or process coordination.
 type NoSQLFamily struct {
+	fenced        bool
 	landmarkBound atomic.Bool
 	rotation      sync.Mutex
 	store         database.DB
@@ -153,6 +154,17 @@ func NoSQLFamilyTables() [][]byte {
 // after opening is refused on subsequent selections. Caller-owned role checks
 // and independent-domain checks are still required before admitting a runtime.
 func OpenLocalNoSQLFamily(ctx context.Context, store database.DB, config NoSQLFamilyConfig) (*NoSQLFamily, error) {
+	return openNoSQLFamily(ctx, store, config, false)
+}
+
+// OpenFencedNoSQLFamily selects the existing owner-checked checkpoint protocol.
+// It reads the same family catalog without migration or fallback. All selected
+// journals require the caller's existing nosql owner fence for mutations.
+func OpenFencedNoSQLFamily(ctx context.Context, store database.DB, config NoSQLFamilyConfig) (*NoSQLFamily, error) {
+	return openNoSQLFamily(ctx, store, config, true)
+}
+
+func openNoSQLFamily(ctx context.Context, store database.DB, config NoSQLFamilyConfig, fenced bool) (*NoSQLFamily, error) {
 	if ctx == nil || nilNoSQLDependency(store) {
 		return nil, ErrCorrupt
 	}
@@ -163,7 +175,7 @@ func OpenLocalNoSQLFamily(ctx context.Context, store database.DB, config NoSQLFa
 	if !ok {
 		return nil, database.ErrOpNotSupported
 	}
-	f := &NoSQLFamily{store: store, reader: reader, config: config}
+	f := &NoSQLFamily{store: store, reader: reader, config: config, fenced: fenced}
 	f.config.CAID = bytes.Clone(config.CAID)
 	state, _, err := f.read(ctx)
 	if err != nil {
@@ -226,7 +238,10 @@ func (f *NoSQLFamily) Journal(ctx context.Context, number uint16, maxEntryBytes,
 	if err != nil {
 		return nil, err
 	}
-	journal, err := OpenLocalNoSQLJournal(scope, origin, f.config.Capacity, maxEntryBytes, maxPayloadBytes)
+	// Selection only reads immutable state. A lost writer session must not
+	// hide previously issued certificates. Every mutation still uses the
+	// owner's nosql fence and the receipt-bound protocol selected below.
+	journal, err := openNoSQLJournal(scope, origin, f.config.Capacity, maxEntryBytes, maxPayloadBytes, false)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +251,7 @@ func (f *NoSQLFamily) Journal(ctx context.Context, number uint16, maxEntryBytes,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	journal.fenced = f.fenced
 	journal.family, journal.familyNumber = f, number
 	return journal, nil
 }
@@ -264,3 +280,7 @@ func (j *NoSQLJournal) compareFamilyCurrent(tx *database.Tx) error {
 	}
 	return nil
 }
+
+// FencedCheckpointsReady identifies the explicitly selected effect protocol.
+// It does not assert ownership health or authorize a mutation.
+func (f *NoSQLFamily) FencedCheckpointsReady() bool { return f != nil && f.fenced }

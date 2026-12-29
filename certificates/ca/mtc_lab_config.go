@@ -169,7 +169,7 @@ func (cfg mtcLabConfig) validate() (mtcLabValidated, error) {
 		return valid, errors.New("incomplete or invalid MTC service")
 	}
 	if cfg.LastLogNumber != 0 {
-		if cfg.LogNumber != 1 || cfg.LastLogNumber <= 1 || cfg.FencedProtocol {
+		if cfg.LogNumber != 1 || cfg.LastLogNumber <= 1 {
 			return valid, errors.New("unsupported multi-log MTC service configuration")
 		}
 		if cfg.MaxEntries == 0 || cfg.MaxEntries > 1<<48-1 || (cfg.Role == "guard" && cfg.MaxReservations < cfg.MaxEntries) {

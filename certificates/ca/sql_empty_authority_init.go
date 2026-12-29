@@ -132,12 +132,13 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 		if originErr != nil {
 			return originErr
 		}
-		initial, initialErr := ledger.AddInitialNoSQLJournalState(tx,
-			origin)
-		if initialErr != nil {
-			return initialErr
+		if cfg.MTC.LastLogNumber == 0 {
+			initial, initialErr := ledger.AddInitialNoSQLJournalState(tx, origin)
+			if initialErr != nil {
+				return initialErr
+			}
+			mtcGenesis = initial
 		}
-		mtcGenesis = initial
 		continuity, err := ledger.SQLContinuityWire(
 			ledger.InitialSQLContinuity())
 		if err != nil {
@@ -216,8 +217,25 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 	publication.Cmp(emptySQLInitTable, emptySQLInitKey, marker[:])
 	publication.Del(emptySQLInitTable, emptySQLInitKey)
 	publication.Operations = append(publication.Operations, tx.Operations...)
-	if err := session.Update(ctx, publication); err != nil {
-		return errors.New("SQL authority publication is uncertain; inspect durable state offline")
+	if role.LastLogNumber != 0 {
+		family, familyErr := configuredMTCFamily(cfg.MTC)
+		if familyErr != nil {
+			return familyErr
+		}
+		var viewID [32]byte
+		copy(viewID[:], role.ViewDomainID)
+		domain, domainErr := mtcFamilyDomain(viewID)
+		if domainErr != nil {
+			return domainErr
+		}
+		shared := append(append(acmeNoSQL.TableNames(), authorityRoleTable), emptySQLInitTable)
+		_, err = ledger.InitializeLocalNoSQLFamily(ctx, &mtcFamilyInitSession{DB: store, session: session, ctx: ctx, tables: tables, marker: marker[:]},
+			family, domain, shared, publication)
+	} else {
+		err = session.Update(ctx, publication)
+	}
+	if err != nil {
+		return fmt.Errorf("authority publication failed; inspect durable state offline: %w", err)
 	}
 	if err := acmeNoSQL.VerifyEmptyOrdersV3Publication(ctx, session,
 		authorityRoleTable, authorityRoleKey, roleWire, policy); err != nil {
@@ -239,11 +257,23 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 		return errors.New("SQL EAB publication differs from durable state")
 	}
 	if role.Role == string(mtcAuthorityRole) {
-		storedHead, readErr := session.GetBounded(ctx,
-			ledger.NoSQLJournalTable(), ledger.NoSQLJournalStateKey(),
-			len(mtcGenesis))
-		if readErr != nil || !bytes.Equal(storedHead, mtcGenesis) {
-			return errors.New("SQL MTC journal genesis differs from durable state")
+		if role.LastLogNumber != 0 {
+			family, familyErr := openConfiguredMTCFamily(ctx, store, cfg.MTC)
+			if familyErr != nil {
+				return familyErr
+			}
+			identity, number, familyErr := family.Current(ctx)
+			var viewID [32]byte
+			copy(viewID[:], role.ViewDomainID)
+			domain, domainErr := mtcFamilyDomain(viewID)
+			if familyErr != nil || domainErr != nil || identity.Domain != domain || number != 1 {
+				return errors.New("MTC family genesis differs from published identity")
+			}
+		} else {
+			storedHead, readErr := session.GetBounded(ctx, ledger.NoSQLJournalTable(), ledger.NoSQLJournalStateKey(), len(mtcGenesis))
+			if readErr != nil || !bytes.Equal(storedHead, mtcGenesis) {
+				return errors.New("SQL MTC journal genesis differs from durable state")
+			}
 		}
 		continuity, wireErr := ledger.SQLContinuityWire(
 			ledger.InitialSQLContinuity())
@@ -300,8 +330,11 @@ func emptySQLAuthorityTables(role authorityRoleRecord) [][]byte {
 	all = append(all, acmeNoSQL.TableNames()...)
 	all = append(all, adminNoSQL.TableNames()...)
 	if role.Role == string(mtcAuthorityRole) {
-		all = append(all, ledger.NoSQLJournalTable(),
-			ledger.NoSQLACMEOrderTable())
+		if role.LastLogNumber != 0 {
+			all = append(all, ledger.NoSQLFamilyTables()...)
+		} else {
+			all = append(all, ledger.NoSQLJournalTable(), ledger.NoSQLACMEOrderTable())
+		}
 	}
 	seen := make(map[string]struct{}, len(all))
 	result := make([][]byte, 0, len(all))
@@ -326,6 +359,11 @@ func emptySQLValueRequirements(role authorityRoleRecord) []db.SQLValueRequiremen
 				Table:         ledger.NoSQLACMEOrderTable(),
 				RequiredBytes: ledger.MaxNoSQLACMEOrderBytes,
 			})
+		if role.LastLogNumber != 0 {
+			for _, table := range ledger.NoSQLFamilyTables() {
+				requirements = append(requirements, db.SQLValueRequirement{Table: table, RequiredBytes: database.MaxBoundedGetValueBytes})
+			}
+		}
 	} else {
 		requirements = append(requirements, db.ClassicSQLCAValueRequirements()...)
 		requirements = append(requirements, db.ClassicExternalCAValueRequirements()...)

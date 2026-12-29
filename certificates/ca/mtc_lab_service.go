@@ -207,12 +207,20 @@ func openMTCLabService(cfg mtcLabConfig,
 	switch cfg.Role {
 	case "guard":
 		if cfg.LastLogNumber != 0 {
-			family, openErr := guard.OpenFamily(cfg.GuardPath, valid.origin, cfg.LastLogNumber, cfg.MaxEntries, cfg.MaxReservations)
+			openFamily := guard.OpenFamily
+			if cfg.FencedProtocol {
+				openFamily = guard.OpenFencedFamily
+			}
+			family, openErr := openFamily(cfg.GuardPath, valid.origin, cfg.LastLogNumber, cfg.MaxEntries, cfg.MaxReservations)
 			if openErr != nil {
 				return nil, openErr
 			}
 			closeStore = family.Close
-			handler, err = transport.NewGuardFamilyHandler(family, roles, valid.limits)
+			if cfg.FencedProtocol {
+				handler, err = transport.NewFencedGuardFamilyHandler(family, roles, valid.limits)
+			} else {
+				handler, err = transport.NewGuardFamilyHandler(family, roles, valid.limits)
+			}
 			break
 		}
 		store, openErr := guard.Open(cfg.GuardPath, valid.origin,
@@ -237,7 +245,11 @@ func openMTCLabService(cfg mtcLabConfig,
 			return nil, err
 		}
 		if cfg.LastLogNumber != 0 {
-			family, openErr := mirror.OpenFamily(cfg.MirrorLogPath, cfg.MirrorStatePath,
+			openFamily := mirror.OpenFamily
+			if cfg.FencedProtocol {
+				openFamily = mirror.OpenFencedFamily
+			}
+			family, openErr := openFamily(cfg.MirrorLogPath, cfg.MirrorStatePath,
 				valid.origin, valid.caName, valid.caPublic, signer,
 				cfg.LastLogNumber, cfg.MaxEntries, cfg.MaxBatch)
 			if openErr != nil {
@@ -253,10 +265,18 @@ func openMTCLabService(cfg mtcLabConfig,
 				}
 				return storeErr
 			}
-			handler, err = transport.NewMirrorFamilyHandler(family, roles, valid.limits)
-			if err == nil && cfg.Public != nil {
+			if cfg.Public != nil {
 				publicServer, publicListener, familyPublic, err = openPublicMirrorFamilyService(
 					cfg.Public, valid.public, family, password)
+			}
+			if err == nil {
+				if cfg.FencedProtocol && familyPublic != nil {
+					handler, err = transport.NewFencedMirrorFamilyHandler(family, roles, valid.limits, familyPublic)
+				} else if cfg.FencedProtocol {
+					handler, err = transport.NewFencedMirrorFamilyHandler(family, roles, valid.limits)
+				} else {
+					handler, err = transport.NewMirrorFamilyHandler(family, roles, valid.limits)
+				}
 			}
 			break
 		}

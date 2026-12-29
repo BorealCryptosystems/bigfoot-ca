@@ -35,27 +35,52 @@ type PublicFamilyOptions struct {
 // Historical reads reconstruct an authenticated snapshot from nosql without
 // any signing, RPC, mutation, per-log cache or background task.
 type PublicFamilyDistribution struct {
-	family       *ledger.NoSQLFamily
-	selectSource func(context.Context, uint16) (PrivateDistribution, error)
-	options      PublicFamilyOptions
-	semaphore    chan struct{}
-	promoteMu    sync.Mutex
-	current      *PublicDistribution
+	fencedPromote func(context.Context, *PublicDistribution, bool) (bool, error)
+	fencedRead    func(context.Context, *PublicDistribution) (bool, error)
+	family        *ledger.NoSQLFamily
+	selectSource  func(context.Context, uint16) (PrivateDistribution, error)
+	options       PublicFamilyOptions
+	semaphore     chan struct{}
+	promoteMu     sync.Mutex
+	current       *PublicDistribution
 }
 
 // NewPublicFamilyDistribution requires a read-only selector for existing
 // local journals in family. The selector must preserve historical mirror keys
 // and the owner's identity checks. Caller-owned stores must outlive this object.
-// Shared-store publication is refused until its separate confirmation is wired.
+// Shared-store callers use the explicit constructor with confirmation callbacks.
 func NewPublicFamilyDistribution(ctx context.Context, family *ledger.NoSQLFamily,
 	selectSource func(context.Context, uint16) (PrivateDistribution, error), options PublicFamilyOptions,
+) (*PublicFamilyDistribution, error) {
+	return newPublicFamilyDistribution(ctx, family, selectSource, options, nil, nil)
+}
+
+// NewFencedPublicFamilyDistribution requires owner-bound publication and a
+// read-only confirmation check. read must never call a peer, sign or mutate.
+// The existing supervisor serializes promote with checkpoint work.
+func NewFencedPublicFamilyDistribution(ctx context.Context, family *ledger.NoSQLFamily,
+	selectSource func(context.Context, uint16) (PrivateDistribution, error), options PublicFamilyOptions,
+	promote func(context.Context, *PublicDistribution, bool) (bool, error),
+	read func(context.Context, *PublicDistribution) (bool, error),
+) (*PublicFamilyDistribution, error) {
+	if promote == nil || read == nil {
+		return nil, errInput
+	}
+	return newPublicFamilyDistribution(ctx, family, selectSource, options, promote, read)
+}
+
+func newPublicFamilyDistribution(ctx context.Context, family *ledger.NoSQLFamily,
+	selectSource func(context.Context, uint16) (PrivateDistribution, error), options PublicFamilyOptions,
+	promote func(context.Context, *PublicDistribution, bool) (bool, error),
+	read func(context.Context, *PublicDistribution) (bool, error),
 ) (*PublicFamilyDistribution, error) {
 	if ctx == nil || family == nil || selectSource == nil || options.MaxEntriesPerLog <= 0 ||
 		options.PromotionInterval <= 0 {
 		return nil, errInput
 	}
 	p := &PublicFamilyDistribution{
-		family:       family,
+		family:        family,
+		fencedPromote: promote, fencedRead: read,
 		selectSource: selectSource,
 		options:      options,
 	}
@@ -78,7 +103,7 @@ func (p *PublicFamilyDistribution) selected(ctx context.Context, number uint16) 
 	if err != nil {
 		return nil, err
 	}
-	if source.LogNumber != number || nilDistributionStore(source.Journal) || source.Journal.FencedCheckpointsReady() {
+	if source.LogNumber != number || nilDistributionStore(source.Journal) || source.Journal.FencedCheckpointsReady() != (p.fencedPromote != nil) {
 		return nil, errInput
 	}
 	journal, ok := source.Journal.(*ledger.NoSQLJournal)
@@ -121,7 +146,7 @@ func (p *PublicFamilyDistribution) Promote(ctx context.Context) error {
 			return err
 		}
 	}
-	_, currentErr := p.current.promoteLocalBounded(ctx, p.options.MaxEntriesPerLog, true)
+	_, currentErr := p.promote(ctx, p.current, true)
 	if currentErr != nil {
 		currentErr = fmt.Errorf("publish current CA log %d: %w", number, currentErr)
 	}
@@ -136,7 +161,7 @@ func (p *PublicFamilyDistribution) Promote(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(currentErr, err)
 	}
-	done, err := closed.promoteLocalBounded(ctx, p.options.MaxEntriesPerLog, false)
+	done, err := p.promote(ctx, closed, false)
 	if err != nil {
 		return errors.Join(currentErr, fmt.Errorf("publish closed CA log %d: %w", through+1, err))
 	}
@@ -175,6 +200,13 @@ func (p *PublicFamilyDistribution) Handler() http.Handler {
 			return
 		}
 		selected, err := p.selected(r.Context(), uint16(number))
+		if err == nil && p.fencedRead != nil {
+			var found bool
+			found, err = p.fencedRead(r.Context(), selected)
+			if err == nil && !found {
+				err = errInput
+			}
+		}
 		if err == nil {
 			_, _, err = selected.restoreLocalPublic(r.Context())
 		}
@@ -185,4 +217,14 @@ func (p *PublicFamilyDistribution) Handler() http.Handler {
 		}
 		selected.Handler().ServeHTTP(w, r)
 	})
+}
+
+func (p *PublicFamilyDistribution) promote(ctx context.Context, selected *PublicDistribution, current bool) (bool, error) {
+	if p.fencedPromote != nil {
+		if _, _, err := selected.restoreLocalPublic(ctx); err != nil {
+			return false, err
+		}
+		return p.fencedPromote(ctx, selected, current)
+	}
+	return selected.promoteLocalBounded(ctx, p.options.MaxEntriesPerLog, current)
 }

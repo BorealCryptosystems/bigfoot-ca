@@ -9,6 +9,8 @@ import (
 	"encoding/binary"
 	"errors"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 	"github.com/smallstep/nosql/database"
 )
@@ -53,7 +55,7 @@ func decodeLocalPublicRecord(wire []byte) (LocalPublicRecord, error) {
 }
 
 func (j *NoSQLJournal) checkLocalPublicRecord(ctx context.Context, record LocalPublicRecord) error {
-	if j == nil || j.family == nil || j.fenced || ctx == nil {
+	if j == nil || j.family == nil || ctx == nil {
 		return ErrCorrupt
 	}
 	if _, err := j.FamilyBinding(ctx, j.family.store); err != nil {
@@ -72,9 +74,10 @@ func (j *NoSQLJournal) checkLocalPublicRecord(ctx context.Context, record LocalP
 
 // LocalPublicRecord reads the publication and its opaque CAS token. Absence
 // returns the empty prefix and a nil token. It neither creates nor promotes a
-// journal and rejects shared-store use, which requires its separate proof.
+// journal. Shared-store readers also require their separate confirmation at
+// the transport boundary; ordinary local mutation remains disabled there.
 func (j *NoSQLJournal) LocalPublicRecord(ctx context.Context) (LocalPublicRecord, []byte, error) {
-	if j == nil || j.family == nil || j.fenced || ctx == nil {
+	if j == nil || j.family == nil || ctx == nil {
 		return LocalPublicRecord{}, nil, ErrCorrupt
 	}
 	if err := ctx.Err(); err != nil {
@@ -102,6 +105,43 @@ func (j *NoSQLJournal) LocalPublicRecord(ctx context.Context) (LocalPublicRecord
 // never changes the immutable original checkpoint, signs, or repeats a write
 // after an uncertain result. A stale token returns ErrConflict.
 func (j *NoSQLJournal) StoreLocalPublicRecord(ctx context.Context, previous []byte, next LocalPublicRecord) error {
+	if j == nil || j.fenced {
+		return ErrConflict
+	}
+	return j.storeFamilyPublicRecord(ctx, previous, next)
+}
+
+// StoreFencedFamilyPublicRecord requires the exact same-owner confirmation
+// and original completed publication snapshot. The caller has verified the
+// public note and any refresh receipts; no new signature is produced here.
+func (j *NoSQLJournal) StoreFencedFamilyPublicRecord(ctx context.Context, effects effect.Claimer, previous []byte, next LocalPublicRecord) error {
+	if j == nil || !j.fenced || len(next.Note) == 0 {
+		return ErrConflict
+	}
+	state := checkpoint.State{Origin: j.origin, Size: next.CheckedSize, Root: next.CheckedRoot}
+	if err := j.AuthorizePublicCheckpoint(effects, state); err != nil {
+		return err
+	}
+	base, found, err := j.PublicSnapshot()
+	if err != nil || !found || base.Proof.Candidate.State != state {
+		return errors.Join(ErrConflict, err)
+	}
+	wire, err := base.Marshal()
+	if err != nil {
+		return err
+	}
+	expected, err := effect.PublicSnapshotResult(wire)
+	if err != nil {
+		return err
+	}
+	result, complete, err := effects.Result(base.Claim)
+	if err != nil || !complete || !bytes.Equal(result, expected) {
+		return errors.Join(ErrConflict, err)
+	}
+	return j.storeFamilyPublicRecord(ctx, previous, next)
+}
+
+func (j *NoSQLJournal) storeFamilyPublicRecord(ctx context.Context, previous []byte, next LocalPublicRecord) error {
 	wire, err := encodeLocalPublicRecord(next)
 	if err != nil {
 		return err

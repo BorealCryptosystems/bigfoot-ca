@@ -16,7 +16,6 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 )
@@ -174,77 +173,7 @@ func (config PrivateDistribution) signedCheckpoint(ctx context.Context) (
 	if err := ctx.Err(); err != nil {
 		return checkpoint.State{}, nil, err
 	}
-	if !nilDistributionStore(config.Journal) && !config.Journal.FencedCheckpointsReady() {
-		return config.publishedCheckpoint()
-	}
-	published, err := config.Journal.Published()
-	if err != nil || published.Size == 0 {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	if config.ConfirmedCheckpoint != nil {
-		confirmed, found, confirmErr := config.ConfirmedCheckpoint()
-		if confirmErr != nil || !found || confirmed != published {
-			return checkpoint.State{}, nil, ErrRemote
-		}
-	} else if config.Journal.FencedCheckpointsReady() {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	root, err := config.Journal.RootAt(published.Size)
-	if err != nil || root != published.Root {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	caState, caSignature, caFound, err := config.View.LatestSignature()
-	if err != nil || !caFound || caState != published {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	var remoteState checkpoint.State
-	var mirrorSignature cosign.Signature
-	var mirrorFound bool
-	if config.Journal.FencedCheckpointsReady() {
-		remoteState, mirrorSignature, mirrorFound, err =
-			config.Mirror.LatestSignatureFenced(ctx)
-	} else {
-		remoteState, mirrorSignature, mirrorFound, err =
-			config.Mirror.LatestSignature(ctx)
-	}
-	if err != nil || !mirrorFound || remoteState != published {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	caName, err := certificate.Name(config.CAID)
-	if err != nil {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	mirrorName, err := certificate.Name(config.MirrorID)
-	if err != nil {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	if caSignature.Name != caName || mirrorSignature.Name != mirrorName ||
-		cosign.Verify(config.CAPublic, caSignature, published.Origin,
-			0, published.Size, published.Root) != nil ||
-		cosign.Verify(config.MirrorPublic, mirrorSignature, published.Origin,
-			0, published.Size, published.Root) != nil {
-		return checkpoint.State{}, nil, ErrRemote
-	}
-	note, err := cosign.NoteText(published.Origin, published.Size, published.Root)
-	if err != nil {
-		return checkpoint.State{}, nil, err
-	}
-	caLine, err := cosign.NoteLine(caName, config.CAPublic.Bytes(),
-		caSignature.Timestamp, caSignature.Bytes)
-	if err != nil {
-		return checkpoint.State{}, nil, err
-	}
-	mirrorLine, err := cosign.NoteLine(mirrorName, config.MirrorPublic.Bytes(),
-		mirrorSignature.Timestamp, mirrorSignature.Bytes)
-	if err != nil {
-		return checkpoint.State{}, nil, err
-	}
-	output := make([]byte, 0, len(note)+1+len(caLine)+len(mirrorLine))
-	output = append(output, note...)
-	output = append(output, '\n')
-	output = append(output, caLine...)
-	output = append(output, mirrorLine...)
-	return published, output, nil
+	return config.publishedCheckpoint()
 }
 
 type liveTileSource struct {

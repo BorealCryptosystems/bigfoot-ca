@@ -57,6 +57,7 @@ func (c FamilyViewConfig) origin(number uint16) string {
 // NoSQLFamilyViews borrows the independent owner without retaining any
 // signer, per-log engine or background worker. Opening is read-only.
 type NoSQLFamilyViews struct {
+	fenced bool
 	store  database.DB
 	config FamilyViewConfig
 }
@@ -70,7 +71,17 @@ func NoSQLFamilyViewTables() [][]byte {
 // before authority publication. The caller exclusively owns this fresh store.
 // Existing layouts, including single-log data, are refused without migration.
 func InitializeLocalFamilyViews(ctx context.Context, store database.DB, config FamilyViewConfig) (*NoSQLFamilyViews, error) {
-	if ctx == nil || nilNoSQLViewStore(store) {
+	return InitializeFamilyViewsPublication(ctx, store, config, nil, new(database.Tx))
+}
+
+// InitializeFamilyViewsPublication includes the caller's initialization marker
+// and public domain identity in the same transaction as the first family view.
+// The caller exclusively owns a verified empty target and lists every shared
+// publication table. The transaction is neither modified nor retried.
+func InitializeFamilyViewsPublication(ctx context.Context, store database.DB, config FamilyViewConfig,
+	shared [][]byte, publication *database.Tx,
+) (*NoSQLFamilyViews, error) {
+	if ctx == nil || nilNoSQLViewStore(store) || publication == nil {
 		return nil, ErrView
 	}
 	identity, err := config.identity()
@@ -94,7 +105,21 @@ func InitializeLocalFamilyViews(ctx context.Context, store database.DB, config F
 	}
 	tx.Cmp(familyViewTable, familyViewIdentityKey, nil)
 	tx.Set(familyViewTable, familyViewIdentityKey, identity)
-	scope, err := logstore.New(store, 1, [][]byte{noSQLViewTable}, [][]byte{logstore.LayoutTable(), familyViewTable})
+	allowed := make(map[string]bool, len(shared))
+	for _, table := range shared {
+		allowed[string(table)] = true
+	}
+	caller := make([]*database.TxEntry, 0, len(publication.Operations))
+	for _, op := range publication.Operations {
+		if op == nil || !allowed[string(op.Bucket)] {
+			return nil, ErrView
+		}
+		copy := *op
+		caller = append(caller, &copy)
+	}
+	tx.Operations = append(caller, tx.Operations...)
+	sharedTables := append([][]byte{logstore.LayoutTable(), familyViewTable}, shared...)
+	scope, err := logstore.New(store, 1, [][]byte{noSQLViewTable}, sharedTables)
 	if err != nil {
 		return nil, err
 	}
@@ -107,13 +132,23 @@ func InitializeLocalFamilyViews(ctx context.Context, store database.DB, config F
 // OpenLocalFamilyViews checks the persisted family and layout. It never
 // repairs a missing genesis or marker, including after authority publication.
 func OpenLocalFamilyViews(ctx context.Context, store database.DB, config FamilyViewConfig) (*NoSQLFamilyViews, error) {
+	return openFamilyViews(ctx, store, config, false)
+}
+
+// OpenFencedFamilyViews selects receipt-bound signatures on the independent
+// nosql view. It does not initialize a journal or migrate an existing record.
+func OpenFencedFamilyViews(ctx context.Context, store database.DB, config FamilyViewConfig) (*NoSQLFamilyViews, error) {
+	return openFamilyViews(ctx, store, config, true)
+}
+
+func openFamilyViews(ctx context.Context, store database.DB, config FamilyViewConfig, fenced bool) (*NoSQLFamilyViews, error) {
 	if ctx == nil || nilNoSQLViewStore(store) {
 		return nil, ErrView
 	}
 	if _, err := config.identity(); err != nil {
 		return nil, err
 	}
-	f := &NoSQLFamilyViews{store: store, config: config}
+	f := &NoSQLFamilyViews{store: store, config: config, fenced: fenced}
 	if _, err := f.scope(ctx, 1); err != nil {
 		return nil, err
 	}
@@ -246,6 +281,21 @@ func (f *NoSQLFamilyViews) PrepareGenesis(ctx context.Context, number uint16) er
 // guard for this exact log. Selecting a view never initializes it. The caller
 // must keep one runtime view per active journal while checkpoint work runs.
 func (f *NoSQLFamilyViews) View(ctx context.Context, number uint16, signer *Signer, guard GuardReader) (*NoSQLView, error) {
+	if f == nil || f.fenced {
+		return nil, ErrView
+	}
+	return f.selectedView(ctx, number, signer, guard, nil)
+}
+
+// FencedView binds an existing journal to its exact private v2 guard.
+func (f *NoSQLFamilyViews) FencedView(ctx context.Context, number uint16, signer *Signer, guard FencedGuardReader) (*NoSQLView, error) {
+	if f == nil || !f.fenced {
+		return nil, ErrView
+	}
+	return f.selectedView(ctx, number, signer, nil, guard)
+}
+
+func (f *NoSQLFamilyViews) selectedView(ctx context.Context, number uint16, signer *Signer, local GuardReader, fenced FencedGuardReader) (*NoSQLView, error) {
 	scope, err := f.scope(ctx, number)
 	if err != nil {
 		return nil, err
@@ -254,5 +304,8 @@ func (f *NoSQLFamilyViews) View(ctx context.Context, number uint16, signer *Sign
 		signer.name != strings.TrimSuffix(f.config.FirstOrigin, ".0.1") {
 		return nil, ErrView
 	}
-	return OpenLocalNoSQLView(scope, f.config.origin(number), signer, guard)
+	if f.fenced {
+		return OpenNoSQLView(scope, f.config.origin(number), signer, fenced)
+	}
+	return OpenLocalNoSQLView(scope, f.config.origin(number), signer, local)
 }

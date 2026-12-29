@@ -412,7 +412,7 @@ func activateRealSQLService(t *testing.T, ctx context.Context,
 	backend string, authority *db.Config, targets []*db.Config,
 ) {
 	t.Helper()
-	if len(targets) != 4 || authority == nil {
+	if (len(targets) != 2 && len(targets) != 4) || authority == nil {
 		t.Fatal("MTC SQL service activation targets are incomplete")
 	}
 	if backend == "postgresql" &&
@@ -440,7 +440,7 @@ func activateRealSQLService(t *testing.T, ctx context.Context,
 	if backend == "mysql" {
 		principal += "@%"
 	}
-	// The account remains disabled until all four stores have data permissions.
+	// The account remains disabled until every selected store has data permissions.
 	for _, target := range targets {
 		if err := testutil.GrantFixtureServiceData(ctx, backend, target.DataSource, target.Database, principal); err != nil {
 			t.Fatalf("grant isolated service data access (%T)", err)

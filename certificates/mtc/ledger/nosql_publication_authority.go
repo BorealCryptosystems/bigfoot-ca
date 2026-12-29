@@ -20,7 +20,7 @@ func (j *NoSQLJournal) AuthorizePublicCheckpoint(effects effect.Claimer,
 		return ErrConflict
 	}
 	authority, ok := effects.(noSQLLandmarkAuthority)
-	if !ok || !authority.SharesJournalStore(j.db) {
+	if !ok || !j.sharesEffectOwner(authority) {
 		return ErrConflict
 	}
 	if err := j.db.AuthorityFenceHealth(); err != nil {

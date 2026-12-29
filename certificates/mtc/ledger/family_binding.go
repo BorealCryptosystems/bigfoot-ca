@@ -79,3 +79,19 @@ func (f *NoSQLFamily) CheckJournal(ctx context.Context, journal *NoSQLJournal) e
 	}
 	return nil
 }
+
+// The family wrapper owns no connection. Effect authorization remains bound
+// to its exact owner, never to an equal UUID in another physical store.
+func (j *NoSQLJournal) sharesEffectOwner(authority noSQLLandmarkAuthority) bool {
+	if j == nil || authority == nil {
+		return false
+	}
+	if j.family == nil {
+		return authority.SharesJournalStore(j.db)
+	}
+	if !authority.SharesJournalStore(j.family.store) {
+		return false
+	}
+	_, err := j.FamilyBinding(context.Background(), j.family.store)
+	return err == nil
+}

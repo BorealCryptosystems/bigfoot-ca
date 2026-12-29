@@ -14,14 +14,14 @@ import (
 
 // BindMTCFamily attaches the authority's validated family before serving ACME.
 // It borrows the same owner, opens nothing and may not replace an existing
-// binding. Missing, foreign and shared-store families are refused.
+// binding. Missing, foreign and mismatched transaction modes are refused.
 func (db *DB) BindMTCFamily(ctx context.Context, family *ledger.NoSQLFamily) error {
 	if db == nil || family == nil {
 		return errors.New("ACME MTC family is unavailable")
 	}
 	db.orderMu.Lock()
 	defer db.orderMu.Unlock()
-	if db.sqlShared || db.mtcFamily != nil {
+	if db.mtcFamily != nil || db.sqlShared != family.FencedCheckpointsReady() {
 		return errors.New("ACME MTC family cannot be bound")
 	}
 	if err := family.CheckOwner(ctx, db.db); err != nil {
@@ -40,8 +40,8 @@ func (db *DB) compareMTCFamilyReservation(ctx context.Context, tx *database.Tx,
 		return db.mtcFamily.CompareCurrent(ctx, db.db, tx, binding.Origin)
 	}
 	if db.sqlShared {
-		// Shared-store family activation is refused until its transaction
-		// capability is qualified. Existing single-log fencing still applies.
+		// An unbound shared authority retains the single-log owner protocol.
+		// A configured family must bind before serving orders.
 		return nil
 	}
 	return ledger.RequireNoLocalFamily(ctx, db.db)

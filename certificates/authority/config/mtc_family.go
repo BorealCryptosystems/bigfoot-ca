@@ -17,7 +17,7 @@ import (
 var (
 	ErrMTCLogRange     = errors.New("mtc: a new log family requires logNumber=1 and lastLogNumber>1")
 	ErrMTCFamilyBudget = errors.New("mtc: maxActiveLandmarks requires lastLogNumber and must be positive for a log family")
-	ErrMTCSharedFamily = errors.New("mtc: multi-log shared-store runtime is not available")
+	ErrMTCSharedFamily = errors.New("mtc: log families require a supported nosql transaction scope")
 )
 
 // ValidateLogRange checks an explicit family independently of store access.
@@ -55,7 +55,7 @@ func (m *MTCConfig) ValidateLogFamily(authorityDB *db.Config) error {
 		return ErrMTCSharedFamily
 	}
 	scope, err := nosql.DriverScope(authorityDB.Type)
-	if err != nil || scope != database.ExclusiveFileTransactions {
+	if err != nil || scope != database.ExclusiveFileTransactions && scope != database.SharedTransactions {
 		return ErrMTCSharedFamily
 	}
 	return nil

@@ -15,6 +15,7 @@ import (
 )
 
 type mtcSQLEffectClaimer struct {
+	origin     string
 	store      *DB
 	bucket     []byte
 	generation uint64
@@ -41,6 +42,24 @@ func (db *DB) NewMTCSQLEffectClaimer(bucket []byte) (effect.Claimer, error) {
 	}, nil
 }
 
+// NewMTCSQLJournalEffectClaimer keeps the common owner and receipts while
+// selecting checkpoint confirmation for one exact journal.
+func (db *DB) NewMTCSQLJournalEffectClaimer(bucket []byte, origin string) (effect.Claimer, error) {
+	if origin == "" {
+		return nil, effect.ErrInvalid
+	}
+	if _, err := db.mtcCheckpointKey(bucket, origin); err != nil {
+		return nil, err
+	}
+	base, err := db.NewMTCSQLEffectClaimer(bucket)
+	if err != nil {
+		return nil, err
+	}
+	selected := base.(*mtcSQLEffectClaimer)
+	selected.origin = origin
+	return selected, nil
+}
+
 func (c *mtcSQLEffectClaimer) Generation() uint64 {
 	if c == nil {
 		return 0
@@ -63,7 +82,14 @@ func (c *mtcSQLEffectClaimer) LatestConfirmedCheckpoint() (
 	if c == nil || c.store == nil || c.generation == 0 {
 		return checkpoint.State{}, false, effect.ErrInvalid
 	}
-	record, found, err := c.store.ReadMTCSQLConfirmedCheckpoint(c.bucket)
+	var record MTCSQLConfirmedCheckpoint
+	var found bool
+	var err error
+	if c.origin == "" {
+		record, found, err = c.store.ReadMTCSQLConfirmedCheckpoint(c.bucket)
+	} else {
+		record, found, err = c.store.ReadMTCSQLConfirmedCheckpointForOrigin(c.bucket, c.origin)
+	}
 	if err != nil || !found {
 		return checkpoint.State{}, found, err
 	}
@@ -102,7 +128,14 @@ func (c *mtcSQLEffectClaimer) ClaimRefresh(refresh effect.PublicRefresh, claim e
 	if err != nil || expected != claim {
 		return effect.ErrInvalid
 	}
-	record, wire, found, err := readMTCSQLConfirmedCheckpoint(c.store, c.bucket)
+	if c.origin != "" && c.origin != refresh.Proof.Candidate.Origin {
+		return effect.ErrConflict
+	}
+	key, err := c.store.mtcCheckpointKey(c.bucket, refresh.Proof.Candidate.Origin)
+	if err != nil {
+		return err
+	}
+	record, wire, found, err := readMTCSQLCheckpointAt(c.store, c.bucket, key)
 	if err != nil {
 		return err
 	}
@@ -114,7 +147,7 @@ func (c *mtcSQLEffectClaimer) ClaimRefresh(refresh effect.PublicRefresh, claim e
 		return ErrMTCSQLCheckpointConflict
 	}
 	check := new(database.Tx)
-	check.Cmp(c.bucket, []byte(MTCSQLConfirmedCheckpointKey), wire)
+	check.Cmp(c.bucket, key, wire)
 	if claim.Kind == effect.PublicMirrorRefreshKind {
 		ca := refresh
 		ca.CASignatureDigest = [32]byte{}

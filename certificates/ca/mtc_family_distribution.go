@@ -6,6 +6,8 @@ package ca
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"net/http"
 	"path"
 	"strconv"
@@ -29,9 +31,9 @@ func newMTCFamilyDistributionServer(ctx context.Context, family *mtcFamilyRuntim
 	// Reuse the single-journal listener's TLS, identity and resource checks.
 	// JournalRuntime only holds borrowed wrappers; this conversion neither
 	// transfers store ownership nor creates a background worker.
-	listener, err := newMTCDistributionServer(&runtime.Runtime{
+	listener, err := newMTCDistributionServerWithCheckpoint(&runtime.Runtime{
 		Journal: first.Journal, View: first.View,
-	}, configured.Runtime, options, health...)
+	}, configured.Runtime, options, family.confirmedCheckpoint(1), health...)
 	if err != nil {
 		return nil, err
 	}
@@ -78,8 +80,9 @@ func newMTCFamilyDistributionServer(ctx context.Context, family *mtcFamilyRuntim
 		trust := selected.Runtime.Trust
 		resources, err := (transport.PrivateDistribution{
 			Journal: opened.Journal, View: opened.View,
-			Mirror: selected.Runtime.Mirror.(transport.MirrorClient),
-			CAID:   trust.CAID, MirrorID: trust.MirrorID,
+			ConfirmedCheckpoint: family.confirmedCheckpoint(number),
+			Mirror:              selected.Runtime.Mirror.(transport.MirrorClient),
+			CAID:                trust.CAID, MirrorID: trust.MirrorID,
 			LogNumber: number, CAPublic: trust.CAPublic, MirrorPublic: trust.MirrorPublic,
 			Readers: readersCopy, Limits: options.limits,
 		}).Handler()
@@ -112,4 +115,20 @@ func mtcDistributionLogNumber(r *http.Request, last uint16) (uint16, bool) {
 		return 0, false
 	}
 	return uint16(number), true
+}
+
+// The caller has already checked catalog membership. This observation keeps
+// the journal origin fixed and grants neither publication nor signing rights.
+func (f *mtcFamilyRuntime) confirmedCheckpoint(number uint16) func() (checkpoint.State, bool, error) {
+	if f.fenced == nil {
+		return nil
+	}
+	return func() (checkpoint.State, bool, error) {
+		origin, err := certificate.LogOrigin(f.config.CAID, number)
+		if err != nil {
+			return checkpoint.State{}, false, err
+		}
+		record, found, err := f.owner.ReadMTCSQLConfirmedCheckpointForOrigin(authorityRoleTable, origin)
+		return checkpoint.State{Origin: record.Origin, Size: record.Size, Root: record.Root}, found, err
+	}
 }

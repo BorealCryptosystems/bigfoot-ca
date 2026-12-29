@@ -59,13 +59,20 @@ func promoteMTCSQLPublic(ctx context.Context, store *db.DB,
 func promoteMTCSQLPublicLocked(ctx context.Context, store *db.DB,
 	public *transport.PublicDistribution,
 ) error {
+	return promoteMTCSQLPublicSelected(ctx, store, public, true)
+}
+
+func promoteMTCSQLPublicSelected(ctx context.Context, store *db.DB, public *transport.PublicDistribution, refresh bool) error {
 	if ctx == nil || ctx.Err() != nil || store == nil || public == nil ||
 		public.Source.Journal == nil || public.Source.Mirror.RPC == nil ||
 		store.MTCSQLContinuityHealth() != nil {
 		return errMTCSQLPublic
 	}
-	record, found, err := store.ReadMTCSQLConfirmedCheckpoint(
-		authorityRoleTable)
+	origin, err := certificate.LogOrigin(public.Source.CAID, public.Source.LogNumber)
+	if err != nil {
+		return err
+	}
+	record, found, err := store.ReadMTCSQLConfirmedCheckpointForOrigin(authorityRoleTable, origin)
 	if err != nil {
 		return err
 	}
@@ -88,7 +95,7 @@ func promoteMTCSQLPublicLocked(ctx context.Context, store *db.DB,
 	if err != nil {
 		return err
 	}
-	effects, err := store.NewMTCSQLEffectClaimer(authorityRoleTable)
+	effects, err := store.NewMTCSQLJournalEffectClaimer(authorityRoleTable, origin)
 	if err != nil {
 		return err
 	}
@@ -124,6 +131,9 @@ func promoteMTCSQLPublicLocked(ctx context.Context, store *db.DB,
 				effect.PublicMirrorPromotionKind, proof, prior.Note)
 			if err != nil || status.Claim != expected {
 				return errMTCSQLPublic
+			}
+			if !refresh {
+				return store.MTCSQLContinuityHealth()
 			}
 			if err := public.RefreshFenced(ctx, effects, prior, status.Result); err != nil {
 				return err
@@ -173,6 +183,11 @@ func promoteMTCSQLPublicLocked(ctx context.Context, store *db.DB,
 func restoreMTCSQLPublic(ctx context.Context, store *db.DB,
 	public *transport.PublicDistribution,
 ) (bool, error) {
+	return restoreMTCSQLPublicSelected(ctx, store, public, true)
+}
+
+// mirrorRestore is false on anonymous reads: no RPC or durable mutation occurs.
+func restoreMTCSQLPublicSelected(ctx context.Context, store *db.DB, public *transport.PublicDistribution, mirrorRestore bool) (bool, error) {
 	if ctx == nil || ctx.Err() != nil || store == nil || public == nil ||
 		public.Source.Journal == nil {
 		return false, errMTCSQLPublic
@@ -185,8 +200,11 @@ func restoreMTCSQLPublic(ctx context.Context, store *db.DB,
 		!snapshot.Proof.Valid() {
 		return false, errMTCSQLPublic
 	}
-	confirmed, confirmedFound, err := store.ReadMTCSQLConfirmedCheckpoint(
-		authorityRoleTable)
+	origin, err := certificate.LogOrigin(public.Source.CAID, public.Source.LogNumber)
+	if err != nil {
+		return false, err
+	}
+	confirmed, confirmedFound, err := store.ReadMTCSQLConfirmedCheckpointForOrigin(authorityRoleTable, origin)
 	if err != nil || !confirmedFound ||
 		confirmed.Origin != snapshot.Proof.Candidate.Origin ||
 		confirmed.Size < snapshot.Proof.Candidate.Size {
@@ -206,6 +224,9 @@ func restoreMTCSQLPublic(ctx context.Context, store *db.DB,
 	}
 	if err := public.RestoreFenced(ctx, snapshot.Proof, result); err != nil {
 		return false, err
+	}
+	if !mirrorRestore {
+		return true, nil
 	}
 	// The mirror has an independent publication receipt. Its effect ID is
 	// stable across owner generations, but its original generation must be

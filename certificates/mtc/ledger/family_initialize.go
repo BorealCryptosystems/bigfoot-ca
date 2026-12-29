@@ -81,7 +81,7 @@ func InitializeLocalNoSQLFamily(ctx context.Context, store database.DB,
 	}
 	tx.Cmp(noSQLFamilyTable, noSQLFamilyKey, nil)
 	tx.Set(noSQLFamilyTable, noSQLFamilyKey, config.encode(familyCatalog{identity: identity, current: 1}))
-	tx.Operations = append(tx.Operations, prepared.Operations...)
+	tx.Operations = append(prepared.Operations, tx.Operations...)
 	if err := scope.UpdateContext(ctx, tx); err != nil {
 		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
 			return nil, err

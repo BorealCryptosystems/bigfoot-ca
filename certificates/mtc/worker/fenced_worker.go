@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
@@ -54,13 +55,24 @@ func nilFencedDependency(value any) bool {
 
 // NewFenced requires every mutating domain to expose its fenced protocol and
 // an authority SQL checkpoint store. It does not contact peers, claim an
-// effect or perform a checkpoint during construction.
+// effect or perform a checkpoint during construction. An optional owner mutex
+// shares the existing exclusion across borrowed workers of the same family;
+// callers must not hold it when invoking worker methods. With no mutex, the
+// worker owns its exclusion locally. More than one mutex is rejected.
 func NewFenced(journal Log, view SigningView,
 	guardClient transport.GuardClient, mirrorClient transport.MirrorClient,
 	caPublic, mirrorPublic *mldsa.PublicKey,
 	effects effect.Claimer, store FencedCheckpointStore,
 	caName, mirrorName string, maxBatch, maxPayload int,
+	serialization ...*sync.Mutex,
 ) (*Worker, error) {
+	if len(serialization) > 1 {
+		return nil, ErrDivergent
+	}
+	var ownerMu *sync.Mutex
+	if len(serialization) == 1 {
+		ownerMu = serialization[0]
+	}
 	if nilFencedDependency(journal) || !journal.FencedCheckpointsReady() ||
 		nilFencedDependency(view) || nilFencedDependency(effects) ||
 		nilFencedDependency(store) ||
@@ -82,6 +94,7 @@ func NewFenced(journal Log, view SigningView,
 		return nil, ErrDivergent
 	}
 	return &Worker{
+		ownerMu: ownerMu,
 		journal: journal, view: view, guard: guardClient,
 		mirror: mirrorClient, caPublic: caPublic,
 		mirrorPublic: mirrorPublic, maxBatch: maxBatch, now: time.Now,
@@ -110,8 +123,9 @@ func (w *Worker) WithFencedPublication(ctx context.Context, publish func() error
 	if w == nil || w.fenced == nil || ctx == nil || publish == nil {
 		return ErrDivergent
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	lock := w.checkpointMutex()
+	lock.Lock()
+	defer lock.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -126,8 +140,9 @@ func (w *Worker) ReconcileFenced(ctx context.Context) (bool, error) {
 	if w == nil || w.fenced == nil || ctx == nil || ctx.Err() != nil {
 		return false, ErrDivergent
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	lock := w.checkpointMutex()
+	lock.Lock()
+	defer lock.Unlock()
 	state, err := w.readFenced(ctx)
 	if err != nil {
 		return false, err
@@ -296,8 +311,9 @@ func (w *Worker) stepFenced(ctx context.Context) (bool, error) {
 	if w == nil || w.fenced == nil || ctx == nil || ctx.Err() != nil {
 		return false, ErrDivergent
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	lock := w.checkpointMutex()
+	lock.Lock()
+	defer lock.Unlock()
 	f := w.fenced
 	state, err := w.readFenced(ctx)
 	if err != nil {
@@ -386,4 +402,13 @@ func (w *Worker) stepFenced(ctx context.Context) (bool, error) {
 	}
 	f.verified = candidate.State
 	return true, nil
+}
+
+// Family wrappers share the existing owner's process-local exclusion. No
+// lease, database record, goroutine or cross-process coordination is added.
+func (w *Worker) checkpointMutex() *sync.Mutex {
+	if w.ownerMu != nil {
+		return w.ownerMu
+	}
+	return &w.mu
 }

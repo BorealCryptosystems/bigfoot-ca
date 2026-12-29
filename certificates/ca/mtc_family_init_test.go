@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -180,12 +179,16 @@ func TestMTCAuthorityFamilyMissingCatalog(t *testing.T) {
 	}
 }
 
-func TestMTCAuthorityFamilyCapabilityRefusal(t *testing.T) {
+func TestMTCAuthorityFamilyCapabilitySelection(t *testing.T) {
 	for _, driver := range []string{"mysql", "postgresql"} {
 		cfg := mtcFamilyInitConfig(t, driver)
-		if _, err := configuredAuthorityRole(cfg, &options{}); !errors.Is(err, config.ErrMTCSharedFamily) {
-			t.Fatalf("unsupported family role not rejected: %v", err)
+		if err := cfg.MTC.ValidateLogFamily(cfg.DB); err != nil {
+			t.Fatalf("shared nosql family capability refused: %v", err)
 		}
+	}
+	cfg := mtcFamilyInitConfig(t, "unknown")
+	if err := cfg.MTC.ValidateLogFamily(cfg.DB); err == nil {
+		t.Fatal("unknown nosql transaction scope accepted")
 	}
 }
 

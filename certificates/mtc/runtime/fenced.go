@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
@@ -22,6 +23,8 @@ import (
 // persistence and explicit resource bounds. An operator must not infer these
 // values from the journal when configuring a SQL MTC authority.
 type FencedOptions struct {
+	// OwnerMutex is shared by every borrowed journal of one family; nil keeps a single worker local.
+	OwnerMutex             *sync.Mutex
 	Effects                effect.Claimer
 	CompletionClaims       func(context.Context, [32]byte) (issuer.CompletionEffectClaimer, error)
 	CheckpointStoreFactory func(Journal, View,
@@ -121,6 +124,29 @@ func openFencedComponents(ctx context.Context, options Options,
 	fenced FencedOptions, journal Journal, view View,
 	identity fencedIdentity,
 ) (*Runtime, error) {
+	selected, err := prepareFencedJournalComponents(options, fenced, journal, view, identity)
+	if err != nil {
+		return nil, err
+	}
+
+	manager, err := landmark.NewFenced(journal, fenced.Effects,
+		options.LandmarkCadence, options.MaxLifetime,
+		fenced.MaxLandmarkScanEntries)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := selected.Worker.ReconcileFenced(ctx); err != nil {
+		return nil, err
+	}
+	return &Runtime{
+		Journal: journal, View: view, Issuer: selected.Issuer,
+		Worker: selected.Worker, Landmark: manager,
+	}, nil
+}
+
+// Prepare only borrowed components; the existing supervisor owns reconciliation.
+// Historical selection must not make a remote call or repeat a PKI effect.
+func prepareFencedJournalComponents(options Options, fenced FencedOptions, journal Journal, view View, identity fencedIdentity) (*JournalRuntime, error) {
 	checkpoints, err := fenced.CheckpointStoreFactory(journal, view,
 		identity.guard, identity.mirror)
 	if err != nil || isNilService(checkpoints) {
@@ -143,7 +169,7 @@ func openFencedComponents(ctx context.Context, options Options,
 		identity.mirror, options.Trust.CAPublic,
 		options.Trust.MirrorPublic, fenced.Effects,
 		checkpoints, identity.caName, identity.mirrorName, options.MaxBatch,
-		fenced.MaxPayloadBytes)
+		fenced.MaxPayloadBytes, fenced.OwnerMutex)
 	if err != nil {
 		return nil, err
 	}
@@ -151,17 +177,5 @@ func openFencedComponents(ctx context.Context, options Options,
 	if err != nil {
 		return nil, err
 	}
-	manager, err := landmark.NewFenced(journal, fenced.Effects,
-		options.LandmarkCadence, options.MaxLifetime,
-		fenced.MaxLandmarkScanEntries)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := coordinator.ReconcileFenced(ctx); err != nil {
-		return nil, err
-	}
-	return &Runtime{
-		Journal: journal, View: view, Issuer: engine,
-		Worker: coordinator, Landmark: manager,
-	}, nil
+	return &JournalRuntime{Journal: journal, View: view, Issuer: engine, Worker: coordinator}, nil
 }

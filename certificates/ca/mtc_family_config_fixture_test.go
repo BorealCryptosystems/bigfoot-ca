@@ -31,13 +31,15 @@ import (
 )
 
 type mtcFamilyConfigurationFixture struct {
-	configPath string
-	config     *config.Config
-	identity   tls.Certificate
-	public     *http.Client
-	reader     *http.Client
-	unlisted   *http.Client
-	reserved   []net.Listener
+	configPath          string
+	config              *config.Config
+	identity            tls.Certificate
+	public              *http.Client
+	reader              *http.Client
+	unlisted            *http.Client
+	reserved            []net.Listener
+	stopMirror          func()
+	mirrorConfiguration mtcLabConfig
 }
 
 // All stores are initially absent. New initializes them from the serialized
@@ -45,16 +47,37 @@ type mtcFamilyConfigurationFixture struct {
 // The peers are real family guard/mirror services, not replacement handlers.
 func newMTCFamilyConfigurationFixture(t *testing.T, driver string) *mtcFamilyConfigurationFixture {
 	t.Helper()
+	return newMTCFamilyConfigurationMode(t, driver, false)
+}
+
+func newMTCFamilyConfigurationMode(t *testing.T, driver string, fenced bool) *mtcFamilyConfigurationFixture {
+	t.Helper()
+	return newMTCFamilyConfigurationCapacity(t, driver, fenced, 1)
+}
+
+func newMTCFamilyConfigurationCapacity(t *testing.T, driver string, fenced bool, capacity uint64) *mtcFamilyConfigurationFixture {
+	t.Helper()
 	dir := t.TempDir()
 	lab, roots, guardIdentity, mirrorIdentity := mtcLabFixture(t)
+	lab.FencedProtocol = fenced
 	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	require.NoError(t, err)
 	lab.CAPublic = key.Public().(*mldsa.PublicKey).Bytes()
-	lab.LastLogNumber, lab.MaxEntries, lab.MaxBatch = 3, 1, 1
+	lab.LastLogNumber, lab.MaxEntries, lab.MaxBatch = 3, capacity, 1
 	lab.ReadHeaderTime, lab.ReadTime, lab.WriteTime = "300s", "300s", "300s"
 	guardURL, _, _ := startMTCFamilyPeer(t, lab)
 	lab.Role = "mirror"
-	mirrorURL, _, _ := startMTCFamilyPeer(t, lab)
+	if fenced {
+		lab.Address = "127.0.0.1:00"
+		lab.Public = &mtcMirrorPublicConfig{
+			PrefixURL: "https://mirror.example.test/c2sp", Address: "127.0.0.1:0",
+			ServerCert: lab.ServerCert, ServerKey: lab.ServerKey,
+			MaxResponseBytes: 256 << 10, MaxConcurrent: 8,
+			MaxCheckpointAge: "1h", PromotionInterval: "1s",
+			ReadHeaderTime: "300s", ReadTime: "300s", WriteTime: "300s", IdleTime: "300s",
+		}
+	}
+	mirrorURL, _, stopMirror := startMTCFamilyPeer(t, lab)
 	base := mtcFamilyInitConfig(t, driver)
 	cfg := mtcCATestConfig(t, dir)
 	cfg.DB, cfg.MTC = base.DB, base.MTC
@@ -66,7 +89,7 @@ func newMTCFamilyConfigurationFixture(t *testing.T, driver string) *mtcFamilyCon
 	m.GuardClientCert, m.MirrorClientCert = lab.GuardClientCert, lab.MirrorClientCert
 	m.GuardClientKey = strings.TrimSuffix(lab.GuardClientCert, ".crt") + ".key"
 	m.MirrorClientKey = strings.TrimSuffix(lab.MirrorClientCert, ".crt") + ".key"
-	m.MaxEntries, m.MaxBatch = 1, 1
+	m.MaxEntries, m.MaxBatch = capacity, 1
 	m.MaxOutstanding, m.CompletionPageSize = 8, 1
 	m.TransportMaxRequestBytes, m.TransportMaxResponseBytes = 256<<10, 256<<10
 	m.MaxLifetime = &provisioner.Duration{Duration: time.Hour}
@@ -76,7 +99,7 @@ func newMTCFamilyConfigurationFixture(t *testing.T, driver string) *mtcFamilyCon
 	encoded, err := pemutil.Serialize(key, pemutil.WithPassword([]byte("password")))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(m.SigningKey, pem.EncodeToMemory(encoded), 0600))
-	x := &mtcFamilyConfigurationFixture{config: cfg}
+	x := &mtcFamilyConfigurationFixture{config: cfg, stopMirror: stopMirror, mirrorConfiguration: lab}
 	for range 4 {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
@@ -177,7 +200,7 @@ func writeMTCFamilyConfigurationIssuer(t *testing.T, dir string, cfg *config.Con
 	require.NoError(t, err)
 	name, err := certificate.IssuerName(cfg.MTC.CAID)
 	require.NoError(t, err)
-	capability, err := certificate.EncodeMTCACapabilityRange(1, 3, 1)
+	capability, err := certificate.EncodeMTCACapabilityRange(1, cfg.MTC.LastLogNumber, cfg.MTC.MaxEntries)
 	require.NoError(t, err)
 	prefix, err := transport.EncodeC2SPPrefixURLs([]string{cfg.MTC.Public.PrefixURL})
 	require.NoError(t, err)

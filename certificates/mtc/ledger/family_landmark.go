@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -46,6 +47,26 @@ func (f *NoSQLFamily) BindLandmarkManager() bool {
 // The ordinary journal APIs refuse family allocation to prevent bypassing the
 // shared limit. Reads and completion of already allocated landmarks continue.
 func (f *NoSQLFamily) AllocateLandmark(ctx context.Context, now time.Time, options FamilyLandmarkOptions, expiry EntryExpiry) (FamilyLandmark, error) {
+	if f == nil || f.fenced {
+		return FamilyLandmark{}, ErrConflict
+	}
+	return f.allocateLandmark(ctx, now, options, expiry, nil)
+}
+
+// AllocateLandmarkFenced retains the global family budget and atomic allocation,
+// while checking the exact journal's confirmed checkpoint through its owner.
+func (f *NoSQLFamily) AllocateLandmarkFenced(ctx context.Context, now time.Time, options FamilyLandmarkOptions,
+	expiry EntryExpiry, selectEffects func(uint16) (effect.Claimer, error),
+) (FamilyLandmark, error) {
+	if f == nil || !f.fenced || selectEffects == nil {
+		return FamilyLandmark{}, ErrConflict
+	}
+	return f.allocateLandmark(ctx, now, options, expiry, selectEffects)
+}
+
+func (f *NoSQLFamily) allocateLandmark(ctx context.Context, now time.Time, options FamilyLandmarkOptions,
+	expiry EntryExpiry, selectEffects func(uint16) (effect.Claimer, error),
+) (FamilyLandmark, error) {
 	if now.IsZero() || now.Unix() <= 0 || expiry == nil || options.Validate() != nil {
 		return FamilyLandmark{}, ErrCorrupt
 	}
@@ -73,13 +94,20 @@ func (f *NoSQLFamily) AllocateLandmark(ctx context.Context, now time.Time, optio
 	if err != nil {
 		return FamilyLandmark{}, err
 	}
+	var effects effect.Claimer
+	if selectEffects != nil {
+		effects, err = selectEffects(number)
+		if err != nil {
+			return FamilyLandmark{}, err
+		}
+	}
 	proposal, err := journal.proposeNoSQLLandmark(now, options.Cadence, options.MaxLifetime,
 		options.MaxScanEntries, func(entry []byte) (int64, error) {
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}
 			return expiry(entry)
-		}, nil)
+		}, effects)
 	if err != nil {
 		if canceled := ctx.Err(); canceled != nil {
 			return FamilyLandmark{}, errors.Join(err, canceled)

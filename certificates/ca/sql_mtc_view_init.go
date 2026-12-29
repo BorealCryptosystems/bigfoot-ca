@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -109,6 +110,27 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 	if err != nil {
 		return err
 	}
+	var familyConfig *cosign.FamilyViewConfig
+	if cfg.MTC.LastLogNumber != 0 {
+		domain, err := uuid.NewRandom()
+		if err != nil {
+			return err
+		}
+		copy(domainID[:16], domain[:])
+		family, err := configuredMTCFamily(cfg.MTC)
+		if err != nil {
+			return err
+		}
+		identity, err := family.Identity(domain)
+		if err != nil {
+			return err
+		}
+		view, err := configuredMTCFamilyView(cfg.MTC, identity)
+		if err != nil {
+			return err
+		}
+		familyConfig = &view
+	}
 	store, err := db.OpenForRole(initDB)
 	if err != nil {
 		return err
@@ -144,11 +166,14 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 		initPrincipal, servicePrincipal); err != nil {
 		return err
 	}
-	if err := session.CreateTable(ctx, table); err != nil {
-		return fmt.Errorf("create MTC SQL signing view: %w", err)
+	tables := [][]byte{table, mtcSQLDomainIDTable}
+	if familyConfig != nil {
+		tables = append(cosign.NoSQLFamilyViewTables(), mtcSQLDomainIDTable)
 	}
-	if err := session.CreateTable(ctx, mtcSQLDomainIDTable); err != nil {
-		return fmt.Errorf("create MTC SQL signing view identity table: %w", err)
+	for _, table := range tables {
+		if err := session.CreateTable(ctx, table); err != nil {
+			return fmt.Errorf("create MTC signing view table: %w", err)
+		}
 	}
 	if err := checkEmptySQLSession(ctx, session, target,
 		initPrincipal, servicePrincipal); err != nil {
@@ -159,7 +184,7 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 		return fmt.Errorf("MTC SQL signing view capacity: %w", err)
 	}
 	if err := session.VerifyExpectedTables(ctx,
-		[][]byte{table, mtcSQLDomainIDTable},
+		tables,
 		emptySQLInitTable, emptySQLInitKey, marker[:]); err != nil {
 		return err
 	}
@@ -172,11 +197,17 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 	publication.Del(emptySQLInitTable, emptySQLInitKey)
 	publication.Cmp(mtcSQLDomainIDTable, mtcSQLDomainIDKey, nil)
 	publication.Set(mtcSQLDomainIDTable, mtcSQLDomainIDKey, domainID[:])
-	if err := cosign.AddInitialNoSQLViewState(publication, origin); err != nil {
-		return err
+	if familyConfig != nil {
+		_, err = cosign.InitializeFamilyViewsPublication(ctx, &mtcFamilyInitSession{DB: store, session: session, ctx: ctx, tables: tables, marker: marker[:]},
+			*familyConfig, [][]byte{emptySQLInitTable, mtcSQLDomainIDTable}, publication)
+	} else {
+		err = cosign.AddInitialNoSQLViewState(publication, origin)
+		if err == nil {
+			err = session.Update(ctx, publication)
+		}
 	}
-	if err := session.Update(ctx, publication); err != nil {
-		return errors.New("MTC SQL view publication is uncertain; inspect durable state offline")
+	if err != nil {
+		return fmt.Errorf("MTC view publication failed; inspect durable state offline: %w", err)
 	}
 	if _, err := session.GetBounded(ctx, emptySQLInitTable,
 		emptySQLInitKey, sha256.Size); !database.IsErrNotFound(err) {
@@ -187,16 +218,27 @@ func InitializeEmptyMTCSQLView(ctx context.Context, cfg *config.Config,
 	if err != nil || !bytes.Equal(storedDomainID, domainID[:]) {
 		return errors.New("MTC SQL view domain ID was not published")
 	}
-	storedOrigin, err := session.GetBounded(ctx, table,
-		[]byte("origin"), 255)
-	if err != nil || !bytes.Equal(storedOrigin, []byte(origin)) {
-		return errors.New("MTC SQL view origin was not published")
+	if familyConfig != nil {
+		views, err := cosign.OpenFencedFamilyViews(ctx, store, *familyConfig)
+		if err != nil {
+			return err
+		}
+		if err := views.Empty(ctx, 1); err != nil {
+			return err
+		}
+	} else {
+		storedOrigin, err := session.GetBounded(ctx, table,
+			[]byte("origin"), 255)
+		if err != nil || !bytes.Equal(storedOrigin, []byte(origin)) {
+			return errors.New("MTC SQL view origin was not published")
+		}
+		current, err := session.GetBounded(ctx, table,
+			[]byte("current"), 40)
+		if err != nil || !binaryEmptyViewHead(current) {
+			return errors.New("MTC SQL view genesis head was not published")
+		}
 	}
-	current, err := session.GetBounded(ctx, table,
-		[]byte("current"), 40)
-	if err != nil || !binaryEmptyViewHead(current) {
-		return errors.New("MTC SQL view genesis head was not published")
-	}
+
 	identity, err := session.TargetIdentity(ctx)
 	if err != nil || !bytes.Equal(identity, target) {
 		return errors.New("MTC SQL view target changed after publication")

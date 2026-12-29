@@ -51,8 +51,11 @@ func (s *mtcSQLCheckpointStore) LatestConfirmed(ctx context.Context) (
 	if s == nil || s.store == nil || ctx == nil || ctx.Err() != nil {
 		return checkpoint.State{}, false, errMTCSQLCheckpointProof
 	}
-	record, found, err := s.store.ReadMTCSQLConfirmedCheckpoint(
-		authorityRoleTable)
+	head, err := s.journal.Published()
+	if err != nil {
+		return checkpoint.State{}, false, err
+	}
+	record, found, err := s.store.ReadMTCSQLConfirmedCheckpointForOrigin(authorityRoleTable, head.Origin)
 	if err != nil || !found {
 		return checkpoint.State{}, false, err
 	}

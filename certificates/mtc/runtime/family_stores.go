@@ -39,6 +39,21 @@ func PrepareLocalFamilyStores(ctx context.Context, options Options,
 	family *ledger.NoSQLFamily, views *cosign.NoSQLFamilyViews,
 	config ledger.NoSQLFamilyConfig,
 ) (*JournalRuntime, error) {
+	return prepareFamilyStores(ctx, options, family, views, config, nil)
+}
+
+// PrepareFencedFamilyStores prepares an exact journal using the existing v2
+// effect protocol and borrowed nosql owners. It never reconciles on selection;
+// the checkpoint supervisor alone performs that work. No family store is made.
+func PrepareFencedFamilyStores(ctx context.Context, options Options, family *ledger.NoSQLFamily,
+	views *cosign.NoSQLFamilyViews, config ledger.NoSQLFamilyConfig, fenced FencedOptions,
+) (*JournalRuntime, error) {
+	return prepareFamilyStores(ctx, options, family, views, config, &fenced)
+}
+
+func prepareFamilyStores(ctx context.Context, options Options, family *ledger.NoSQLFamily,
+	views *cosign.NoSQLFamilyViews, config ledger.NoSQLFamilyConfig, fenced *FencedOptions,
+) (*JournalRuntime, error) {
 	if ctx == nil || family == nil || views == nil ||
 		options.Trust.CAPublic == nil || options.Trust.MirrorPublic == nil ||
 		isNilService(options.Signer) || isNilService(options.Guard) || isNilService(options.Mirror) {
@@ -84,11 +99,23 @@ func PrepareLocalFamilyStores(ctx context.Context, options Options,
 	if err != nil {
 		return nil, err
 	}
-	view, err := views.View(ctx, number, signer, options.Guard)
-	if err != nil {
-		return nil, err
+	var view *cosign.NoSQLView
+	var identityFenced fencedIdentity
+	if fenced == nil {
+		view, err = views.View(ctx, number, signer, options.Guard)
+		if err == nil {
+			err = validateLocalStores(ctx, options, journal, view)
+		}
+	} else {
+		identityFenced, err = validateFencedIdentity(ctx, options, *fenced)
+		if err == nil {
+			view, err = views.FencedView(ctx, number, signer, identityFenced.guard)
+		}
+		if err == nil && (!journal.FencedCheckpointsReady() || !bytes.Equal(view.FencedPublicKeyBytes(), options.Trust.CAPublic.Bytes())) {
+			err = ErrConfiguration
+		}
 	}
-	if err := validateLocalStores(ctx, options, journal, view); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	_, current, err := family.Current(ctx)
@@ -104,6 +131,9 @@ func PrepareLocalFamilyStores(ctx context.Context, options Options,
 			!bytes.Equal(closed.MirrorPublic, options.Trust.MirrorPublic.Bytes()) {
 			return nil, ErrConfiguration
 		}
+	}
+	if fenced != nil {
+		return prepareFencedJournalComponents(options, *fenced, journal, view, identityFenced)
 	}
 	return prepareJournalComponents(options, journal, view)
 }

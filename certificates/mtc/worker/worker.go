@@ -50,6 +50,7 @@ type Worker struct {
 	fenced       *fencedWorker
 	now          func() time.Time
 	mu           sync.Mutex
+	ownerMu      *sync.Mutex
 	running      atomic.Bool
 }
 
@@ -95,8 +96,9 @@ func (w *Worker) step(ctx context.Context) (bool, error) {
 	if w == nil || ctx.Err() != nil {
 		return false, context.Canceled
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	lock := w.checkpointMutex()
+	lock.Lock()
+	defer lock.Unlock()
 	published, err := w.journal.Published()
 	if err != nil {
 		return false, err

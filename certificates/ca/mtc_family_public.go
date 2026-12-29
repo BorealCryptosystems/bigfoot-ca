@@ -30,7 +30,7 @@ func newMTCFamilyPublicDistributionServer(ctx context.Context, family *mtcFamily
 			return transport.PrivateDistribution{}, err
 		}
 		trust := options.Runtime.Trust
-		return transport.PrivateDistribution{
+		result := transport.PrivateDistribution{
 			Journal:      opened.Journal,
 			View:         opened.View,
 			Mirror:       options.Runtime.Mirror.(transport.MirrorClient),
@@ -39,17 +39,31 @@ func newMTCFamilyPublicDistributionServer(ctx context.Context, family *mtcFamily
 			LogNumber:    number,
 			CAPublic:     trust.CAPublic,
 			MirrorPublic: trust.MirrorPublic,
-		}, nil
+		}
+		result.ConfirmedCheckpoint = family.confirmedCheckpoint(number)
+		return result, nil
 	}
-	distribution, err := transport.NewPublicFamilyDistribution(ctx, family.family, source,
-		transport.PublicFamilyOptions{
-			Limits:            public.limits,
-			MaxEntriesPerLog:  family.base.Runtime.MaxBatch,
-			MaxCheckpointAge:  public.checkpointAge,
-			PromotionInterval: public.promotionInterval,
-			PrefixPath:        public.prefixPath,
-			LDPEnabled:        family.ldp != nil,
-		})
+	publicOptions := transport.PublicFamilyOptions{
+		Limits:            public.limits,
+		MaxEntriesPerLog:  family.base.Runtime.MaxBatch,
+		MaxCheckpointAge:  public.checkpointAge,
+		PromotionInterval: public.promotionInterval,
+		PrefixPath:        public.prefixPath,
+		LDPEnabled:        family.ldp != nil,
+	}
+	var distribution *transport.PublicFamilyDistribution
+	var err error
+	if family.fenced == nil {
+		distribution, err = transport.NewPublicFamilyDistribution(ctx, family.family, source, publicOptions)
+	} else {
+		if family.publicFenced == nil {
+			return nil, nil, errMTCServices
+		}
+		distribution, err = transport.NewFencedPublicFamilyDistribution(ctx, family.family, source, publicOptions,
+			family.publicFenced, func(ctx context.Context, selected *transport.PublicDistribution) (bool, error) {
+				return restoreMTCSQLPublicSelected(ctx, family.owner, selected, false)
+			})
+	}
 	if err != nil {
 		return nil, nil, err
 	}

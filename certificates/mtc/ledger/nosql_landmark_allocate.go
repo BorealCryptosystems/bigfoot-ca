@@ -49,7 +49,7 @@ func (j *NoSQLJournal) proposeNoSQLLandmark(now time.Time,
 	}
 	if j.fenced {
 		authority, ok := effects.(noSQLLandmarkAuthority)
-		if !ok || !authority.SharesJournalStore(j.db) {
+		if !ok || !j.sharesEffectOwner(authority) {
 			return landmarkProposal{}, ErrConflict
 		}
 		confirmed, found, err := authority.LatestConfirmedCheckpoint()

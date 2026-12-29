@@ -56,8 +56,8 @@ func TestMTCFamilyConfiguration(t *testing.T) {
 			candidate := *base
 			candidate.ViewStore = &db.Config{Type: driver, DataSource: "view", Database: "view"}
 			authority := &db.Config{Type: driver, DataSource: "authority", Database: "authority"}
-			if err := candidate.ValidateForDatabase("127.0.0.1:9000", authority); !errors.Is(err, ErrMTCSharedFamily) {
-				t.Fatalf("unsupported family runtime accepted: %v", err)
+			if err := candidate.ValidateForDatabase("127.0.0.1:9000", authority); err != nil {
+				t.Fatalf("supported nosql family configuration refused: %v", err)
 			}
 		})
 	}

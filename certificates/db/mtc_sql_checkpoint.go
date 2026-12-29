@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
@@ -30,21 +32,34 @@ var ErrMTCSQLCheckpointUncertain = errors.New("MTC SQL checkpoint commit is unce
 var mtcSQLAuthorityRoleKey = []byte("authority")
 
 type mtcSQLCheckpointRole struct {
-	Version                 int    `json:"version"`
-	Role                    string `json:"role"`
-	CAID                    []byte `json:"caId,omitempty"`
-	MirrorID                []byte `json:"mirrorId,omitempty"`
-	CAPublicHash            []byte `json:"caPublicHash,omitempty"`
-	MirrorPublicHash        []byte `json:"mirrorPublicHash,omitempty"`
-	LogNumber               uint16 `json:"logNumber,omitempty"`
-	Origin                  string `json:"origin,omitempty"`
-	ProvisionerID           string `json:"provisionerId,omitempty"`
-	JournalPath             string `json:"journalPath,omitempty"`
-	ViewPath                string `json:"viewPath,omitempty"`
-	ViewDatabase            string `json:"viewDatabase,omitempty"`
-	ViewDomainID            []byte `json:"viewDomainId,omitempty"`
-	LifecycleStateDomainID  []byte `json:"lifecycleStateDomainId,omitempty"`
-	LifecycleAnchorDomainID []byte `json:"lifecycleAnchorDomainId,omitempty"`
+	AuthorityID                string `json:"authorityId,omitempty"`
+	LocalSchema                string `json:"localSchema,omitempty"`
+	LocalIssuerHash            []byte `json:"localIssuerSHA256,omitempty"`
+	KEMSchema                  string `json:"kemSchema,omitempty"`
+	Version                    int    `json:"version"`
+	RAIdentity                 string `json:"raIdentity,omitempty"`
+	ExclusiveSQLAdmin          bool   `json:"exclusiveSQLAdmin,omitempty"`
+	Role                       string `json:"role"`
+	CAID                       []byte `json:"caId,omitempty"`
+	MirrorID                   []byte `json:"mirrorId,omitempty"`
+	CAPublicHash               []byte `json:"caPublicHash,omitempty"`
+	MirrorPublicHash           []byte `json:"mirrorPublicHash,omitempty"`
+	LogNumber                  uint16 `json:"logNumber,omitempty"`
+	LastLogNumber              uint16 `json:"lastLogNumber,omitempty"`
+	Origin                     string `json:"origin,omitempty"`
+	ProvisionerID              string `json:"provisionerId,omitempty"`
+	JournalPath                string `json:"journalPath,omitempty"`
+	ViewPath                   string `json:"viewPath,omitempty"`
+	ViewDatabase               string `json:"viewDatabase,omitempty"`
+	ViewDomainID               []byte `json:"viewDomainId,omitempty"`
+	LifecycleStateDomainID     []byte `json:"lifecycleStateDomainId,omitempty"`
+	LifecycleAnchorDomainID    []byte `json:"lifecycleAnchorDomainId,omitempty"`
+	ViewTarget                 string `json:"viewTarget,omitempty"`
+	ViewValueTarget            string `json:"viewValueTarget,omitempty"`
+	LifecycleStateTarget       string `json:"lifecycleStateTarget,omitempty"`
+	LifecycleStateValueTarget  string `json:"lifecycleStateValueTarget,omitempty"`
+	LifecycleAnchorTarget      string `json:"lifecycleAnchorTarget,omitempty"`
+	LifecycleAnchorValueTarget string `json:"lifecycleAnchorValueTarget,omitempty"`
 }
 
 func validMTCSQLCheckpointRole(wire []byte, origin string) bool {
@@ -57,7 +72,7 @@ func validMTCSQLCheckpointRole(wire []byte, origin string) bool {
 		len(role.MirrorID) == 0 || bytes.Equal(role.CAID, role.MirrorID) ||
 		role.ViewDatabase == "" || len(role.ViewDomainID) != sha256.Size ||
 		role.JournalPath != "" || role.ViewPath != "" ||
-		role.LogNumber == 0 || role.Origin != origin ||
+		role.LogNumber == 0 ||
 		len(role.CAPublicHash) != sha256.Size ||
 		len(role.MirrorPublicHash) != sha256.Size ||
 		bytes.Equal(role.CAPublicHash, role.MirrorPublicHash) {
@@ -79,7 +94,19 @@ func validMTCSQLCheckpointRole(wire []byte, origin string) bool {
 		return false
 	}
 	configuredOrigin, err := certificate.LogOrigin(role.CAID, role.LogNumber)
-	return err == nil && configuredOrigin == origin
+	if err != nil || configuredOrigin != role.Origin {
+		return false
+	}
+	if role.LastLogNumber == 0 {
+		return origin == role.Origin
+	}
+	if role.LogNumber != 1 || role.LastLogNumber <= 1 {
+		return false
+	}
+	prefix := strings.TrimSuffix(role.Origin, ".1") + "."
+	numberText := strings.TrimPrefix(origin, prefix)
+	number, err := strconv.ParseUint(numberText, 10, 16)
+	return err == nil && number != 0 && number <= uint64(role.LastLogNumber) && prefix+strconv.FormatUint(number, 10) == origin
 }
 
 // MTCSQLConfirmedCheckpoint is a CAS-controlled fact about a cosigned tree.
@@ -135,8 +162,11 @@ func (record MTCSQLConfirmedCheckpoint) valid() bool {
 func readMTCSQLConfirmedCheckpoint(db *DB, bucket []byte) (
 	MTCSQLConfirmedCheckpoint, []byte, bool, error,
 ) {
-	wire, err := db.GetBounded(bucket,
-		[]byte(MTCSQLConfirmedCheckpointKey), MaxMTCSQLCheckpointRowBytes)
+	return readMTCSQLCheckpointAt(db, bucket, []byte(MTCSQLConfirmedCheckpointKey))
+}
+
+func readMTCSQLCheckpointAt(db *DB, bucket, key []byte) (MTCSQLConfirmedCheckpoint, []byte, bool, error) {
+	wire, err := db.GetBounded(bucket, key, MaxMTCSQLCheckpointRowBytes)
 	if database.IsErrNotFound(err) {
 		return MTCSQLConfirmedCheckpoint{}, nil, false, nil
 	}
@@ -165,7 +195,11 @@ func (db *DB) ReadMTCSQLConfirmedCheckpoint(bucket []byte) (
 	if db == nil || db.DB == nil || len(bucket) == 0 || len(bucket) > 255 {
 		return MTCSQLConfirmedCheckpoint{}, false, effect.ErrInvalid
 	}
-	record, _, found, err := readMTCSQLConfirmedCheckpoint(db, bucket)
+	key, err := db.mtcCheckpointKey(bucket, "")
+	if err != nil {
+		return MTCSQLConfirmedCheckpoint{}, false, err
+	}
+	record, _, found, err := readMTCSQLCheckpointAt(db, bucket, key)
 	return record, found, err
 }
 
@@ -226,7 +260,11 @@ func (db *DB) ConfirmMTCSQLCheckpointCAS(bucket, roleWire []byte,
 		}
 		effectWires[i] = wire
 	}
-	prior, priorWire, found, err := readMTCSQLConfirmedCheckpoint(db, bucket)
+	key, err := checkpointKeyForRole(roleWire, record.Origin)
+	if err != nil {
+		return err
+	}
+	prior, priorWire, found, err := readMTCSQLCheckpointAt(db, bucket, key)
 	if err != nil {
 		return err
 	}
@@ -248,14 +286,14 @@ func (db *DB) ConfirmMTCSQLCheckpointCAS(bucket, roleWire []byte,
 	tx := new(database.Tx)
 	tx.Cmp(bucket, mtcSQLAuthorityRoleKey, roleWire)
 	tx.Cmp(bucket, []byte(MTCSQLActiveEffectKey), nil)
-	tx.Cmp(bucket, []byte(MTCSQLConfirmedCheckpointKey), priorWire)
+	tx.Cmp(bucket, key, priorWire)
 	for i, claim := range claims {
 		tx.Cmp(bucket, mtcSQLEffectKey(claim.ID), effectWires[i])
 	}
-	tx.Set(bucket, []byte(MTCSQLConfirmedCheckpointKey), nextWire)
+	tx.Set(bucket, key, nextWire)
 	updateErr := db.Update(tx)
 	current, readErr := db.GetBounded(bucket,
-		[]byte(MTCSQLConfirmedCheckpointKey), MaxMTCSQLCheckpointRowBytes)
+		key, MaxMTCSQLCheckpointRowBytes)
 	if updateErr != nil || readErr != nil {
 		return errors.Join(updateErr, readErr, ErrMTCSQLCheckpointUncertain)
 	}
@@ -263,4 +301,53 @@ func (db *DB) ConfirmMTCSQLCheckpointCAS(bucket, roleWire []byte,
 		return ErrMTCSQLCheckpointConflict
 	}
 	return nil
+}
+
+// A family confirmation belongs to one canonical origin. Legacy single-log
+// authorities retain their exact key. There is no current-log fallback.
+func checkpointKeyForRole(roleWire []byte, origin string) ([]byte, error) {
+	var role mtcSQLCheckpointRole
+	if json.Unmarshal(roleWire, &role) != nil {
+		return nil, ErrMTCSQLCheckpointConflict
+	}
+	if origin == "" && role.LastLogNumber == 0 {
+		origin = role.Origin
+	}
+	if !validMTCSQLCheckpointRole(roleWire, origin) {
+		return nil, ErrMTCSQLCheckpointConflict
+	}
+	if role.LastLogNumber == 0 {
+		return []byte(MTCSQLConfirmedCheckpointKey), nil
+	}
+	digest := sha256.Sum256([]byte(origin))
+	return append([]byte("mtc-family-confirmed-v1:"), digest[:]...), nil
+}
+
+func (db *DB) mtcCheckpointKey(bucket []byte, origin string) ([]byte, error) {
+	if db == nil || db.DB == nil || len(bucket) == 0 || len(bucket) > 255 {
+		return nil, effect.ErrInvalid
+	}
+	role, err := db.GetBounded(bucket, mtcSQLAuthorityRoleKey, 4096)
+	if err != nil {
+		return nil, err
+	}
+	return checkpointKeyForRole(role, origin)
+}
+
+// ReadMTCSQLConfirmedCheckpointForOrigin reads a separately confirmed journal.
+// It checks canonical authority membership; callers still verify durable family
+// membership, signatures and local roots before admitting any result.
+func (db *DB) ReadMTCSQLConfirmedCheckpointForOrigin(bucket []byte, origin string) (MTCSQLConfirmedCheckpoint, bool, error) {
+	if origin == "" {
+		return MTCSQLConfirmedCheckpoint{}, false, effect.ErrInvalid
+	}
+	key, err := db.mtcCheckpointKey(bucket, origin)
+	if err != nil {
+		return MTCSQLConfirmedCheckpoint{}, false, err
+	}
+	record, _, found, err := readMTCSQLCheckpointAt(db, bucket, key)
+	if err == nil && found && record.Origin != origin {
+		return MTCSQLConfirmedCheckpoint{}, false, ErrMTCSQLCheckpointConflict
+	}
+	return record, found, err
 }

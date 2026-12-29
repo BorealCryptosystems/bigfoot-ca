@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -25,16 +26,19 @@ import (
 // The supervisor owns selected components. All issuers share one local key
 // admission binding, installed before exposing them for mutation.
 type mtcFamilyRuntime struct {
-	owner       *authoritydb.DB
-	family      *ledger.NoSQLFamily
-	views       *cosign.NoSQLFamilyViews
-	config      ledger.NoSQLFamilyConfig
-	base        mtcOptions
-	participant *mtcRegistryParticipant
-	ldp         *config.MTCLDPConfig
-	ldpPrefix   string
-	admission   mtcFamilyAdmission
-	lifecycle   mtcLifecycleValidator
+	effectsMu    sync.Mutex
+	publicFenced func(context.Context, *transport.PublicDistribution, bool) (bool, error)
+	owner        *authoritydb.DB
+	family       *ledger.NoSQLFamily
+	views        *cosign.NoSQLFamilyViews
+	config       ledger.NoSQLFamilyConfig
+	base         mtcOptions
+	participant  *mtcRegistryParticipant
+	ldp          *config.MTCLDPConfig
+	ldpPrefix    string
+	admission    mtcFamilyAdmission
+	lifecycle    mtcLifecycleValidator
+	fenced       func(context.Context, mtcOptions) (mtcruntime.FencedOptions, error)
 }
 
 func prepareMTCFamilyRuntime(ctx context.Context, owner *authoritydb.DB,
@@ -44,6 +48,19 @@ func prepareMTCFamilyRuntime(ctx context.Context, owner *authoritydb.DB,
 		options.Runtime.Trust.LogNumber != 1 {
 		return nil, errMTCServices
 	}
+	family, err := openConfiguredMTCFamily(ctx, owner, cfg.MTC)
+	if err != nil {
+		return nil, err
+	}
+	return prepareMTCFamilyCatalog(ctx, owner, views, cfg, options, family)
+}
+
+func prepareMTCFamilyCatalog(ctx context.Context, owner *authoritydb.DB, views *cosign.NoSQLFamilyViews,
+	cfg *config.Config, options mtcOptions, family *ledger.NoSQLFamily,
+) (*mtcFamilyRuntime, error) {
+	if family == nil || family.CheckOwner(ctx, owner) != nil {
+		return nil, errMTCServices
+	}
 	configuration, err := configuredMTCFamily(cfg.MTC)
 	if err != nil {
 		return nil, err
@@ -51,10 +68,6 @@ func prepareMTCFamilyRuntime(ctx context.Context, owner *authoritydb.DB,
 	if options.ProvisionerID == "" || options.ProvisionerID != cfg.MTC.ProvisionerID ||
 		options.Runtime.MaxEntries != configuration.Capacity {
 		return nil, errMTCServices
-	}
-	family, err := openConfiguredMTCFamily(ctx, owner, cfg.MTC)
-	if err != nil {
-		return nil, err
 	}
 	identity, _, err := family.Current(ctx)
 	if err != nil {
@@ -181,8 +194,16 @@ func (f *mtcFamilyRuntime) forNumber(ctx context.Context, number uint16) (*mtcru
 			MaxExtensionBytes: f.ldp.MaxExtensionBytes,
 		}
 	}
-	opened, err := mtcruntime.PrepareLocalFamilyStores(ctx, options.Runtime,
-		f.family, f.views, f.config)
+	var opened *mtcruntime.JournalRuntime
+	if f.fenced == nil {
+		opened, err = mtcruntime.PrepareLocalFamilyStores(ctx, options.Runtime, f.family, f.views, f.config)
+	} else {
+		var fenced mtcruntime.FencedOptions
+		fenced, err = f.fenced(ctx, options)
+		if err == nil {
+			opened, err = mtcruntime.PrepareFencedFamilyStores(ctx, options.Runtime, f.family, f.views, f.config, fenced)
+		}
+	}
 	if err != nil {
 		return nil, mtcOptions{}, fmt.Errorf("prepare MTC journal %d: %w", number, err)
 	}

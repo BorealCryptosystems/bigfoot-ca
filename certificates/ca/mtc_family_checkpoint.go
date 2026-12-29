@@ -99,6 +99,15 @@ func (s *mtcFamilyCheckpoint) rotate(ctx context.Context) (bool, error) {
 	if err != nil || pending {
 		return false, err
 	}
+	if s.family.fenced != nil {
+		effects, err := s.family.owner.NewMTCSQLJournalEffectClaimer(authorityRoleTable, head.Origin)
+		if err != nil {
+			return false, err
+		}
+		if err := s.selected.Journal.AuthorizePublicCheckpoint(effects, head); err != nil {
+			return false, err
+		}
+	}
 	trust := s.family.base.Runtime.Trust
 	_, err = s.family.family.Rotate(ctx, s.number, s.family.views,
 		trust.CAPublic, trust.MirrorID, trust.MirrorPublic)
