@@ -1,0 +1,251 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package truststate
+
+import (
+	"bytes"
+	"context"
+	"errors"
+
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
+)
+
+var (
+	// ErrPreparationStale reports an anchor transaction conflict before any
+	// writes from that transaction committed. There is no automatic retry.
+	ErrPreparationStale = errors.New("mtc trust: prepared generation is stale")
+	// ErrGenerationIncomplete requires explicit administrative application of
+	// the exact anchored generation; ordinary readers never finish it.
+	ErrGenerationIncomplete     = errors.New("mtc trust: generation installation incomplete")
+	ErrGenerationPolicyMismatch = errors.New("mtc trust: generation policy differs between domains")
+	ErrGenerationHeadMismatch   = errors.New("mtc trust: generation checkpoint differs between domains")
+	ErrGenerationCRLMismatch    = errors.New("mtc trust: generation CRL differs between domains")
+	ErrGenerationUninitialized  = errors.New("mtc trust: generation is not initialized")
+)
+
+type generationPair struct {
+	configuration generationDomain
+	anchor        generationDomain
+}
+
+// Captured states are owned observations. They are not proof that the policy
+// roots satisfy its cosigner requirements; only preparation establishes that.
+type generationPairStatus interface{ generationPairStatus() }
+type generationEmpty struct{}
+type generationCurrent struct {
+	security generationSecurity
+	policy   Snapshot
+}
+type generationInterrupted struct {
+	security generationSecurity
+	policy   Snapshot
+	cause    error
+}
+
+func (generationEmpty) generationPairStatus()       {}
+func (generationCurrent) generationPairStatus()     {}
+func (generationInterrupted) generationPairStatus() {}
+
+type capturedGenerationPair struct {
+	configuration generationRaw
+	anchor        generationRaw
+	status        generationPairStatus
+}
+
+func (pair generationPair) validate() error {
+	if pair.configuration.role != generationConfiguration || pair.anchor.role != generationAnchor ||
+		pair.configuration.identity != pair.anchor.identity || pair.configuration.maxPolicy != pair.anchor.maxPolicy ||
+		pair.configuration.limits != pair.anchor.limits {
+		return ErrState
+	}
+	if _, err := pair.configuration.valueLimits(); err != nil {
+		return err
+	}
+	if _, err := pair.anchor.valueLimits(); err != nil {
+		return err
+	}
+	return nosql.ValidateDistinctSameDriverHandles(pair.configuration.db, pair.anchor.db)
+}
+
+func (pair generationPair) capture(ctx context.Context) (capturedGenerationPair, error) {
+	var captured capturedGenerationPair
+	if err := pair.validate(); err != nil {
+		return captured, err
+	}
+	config, _, err := pair.configuration.capture(ctx)
+	if err != nil {
+		return captured, err
+	}
+	anchor, _, err := pair.anchor.capture(ctx)
+	if err != nil {
+		return captured, err
+	}
+	captured.configuration, captured.anchor = config, anchor
+	configEmpty := config[generationPolicyField] == nil && config[generationSecurityField] == nil
+	anchorEmpty := anchor[generationPolicyField] == nil && anchor[generationSecurityField] == nil
+	if configEmpty && pair.configuration.validateMarkers(config, true) != nil ||
+		anchorEmpty && pair.anchor.validateMarkers(anchor, true) != nil {
+		return capturedGenerationPair{}, ErrState
+	}
+	if anchorEmpty {
+		if !configEmpty {
+			return capturedGenerationPair{}, ErrState
+		}
+		captured.status = generationEmpty{}
+		return captured, nil
+	}
+	anchorSecurity, anchorPolicy, err := pair.anchor.decodeComplete(anchor)
+	if err != nil {
+		return capturedGenerationPair{}, err
+	}
+	if configEmpty {
+		captured.status = generationInterrupted{security: anchorSecurity, policy: anchorPolicy, cause: ErrGenerationPolicyMismatch}
+		return captured, nil
+	}
+	configSecurity, configPolicy, err := pair.configuration.decodeComplete(config)
+	if err != nil {
+		return capturedGenerationPair{}, err
+	}
+	if err := generationPreservesFloor(configSecurity, anchorSecurity, pair.anchor.limits); err != nil {
+		return capturedGenerationPair{}, err
+	}
+	if bytes.Equal(config[generationSecurityField], anchor[generationSecurityField]) {
+		captured.status = generationCurrent{security: configSecurity, policy: configPolicy}
+		return captured, nil
+	}
+	var cause error
+	if configSecurity.Version != anchorSecurity.Version || configSecurity.Digest != anchorSecurity.Digest {
+		cause = ErrGenerationPolicyMismatch
+	}
+	if !equalGenerationHeads(configSecurity.Heads, anchorSecurity.Heads) {
+		cause = errors.Join(cause, ErrGenerationHeadMismatch)
+	}
+	if !equalGenerationCRL(configSecurity.CRL, anchorSecurity.CRL) {
+		cause = errors.Join(cause, ErrGenerationCRLMismatch)
+	}
+	if cause == nil {
+		return capturedGenerationPair{}, ErrState
+	}
+	captured.status = generationInterrupted{security: anchorSecurity, policy: anchorPolicy, cause: cause}
+	return captured, nil
+}
+
+func (captured capturedGenerationPair) current() (generationCurrent, error) {
+	switch status := captured.status.(type) {
+	case generationCurrent:
+		return status, nil
+	case generationInterrupted:
+		return generationCurrent{}, errors.Join(ErrGenerationIncomplete, status.cause)
+	case generationEmpty:
+		return generationCurrent{}, ErrGenerationUninitialized
+	default:
+		return generationCurrent{}, ErrState
+	}
+}
+
+func equalGenerationHeads(first, second []generationHead) bool {
+	if len(first) != len(second) {
+		return false
+	}
+	for i := range first {
+		if first[i] != second[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func equalGenerationCRL(first, second *generationCRL) bool {
+	if first == nil || second == nil {
+		return first == nil && second == nil
+	}
+	return *first == *second
+}
+
+func equalGenerationRaw(first, second generationRaw) bool {
+	for i := range first {
+		if !bytes.Equal(first[i], second[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// publish is internal to administrative application and validated security
+// advances. It does not create schema, validate roots, or retry a transaction.
+// Both target records are checked before writing either restoration domain.
+func (pair generationPair) publish(ctx context.Context, before capturedGenerationPair, security generationSecurity, payload []byte) error {
+	if err := database.ValidateContextGet(ctx); err != nil {
+		return err
+	}
+	if err := pair.validate(); err != nil {
+		return err
+	}
+	anchor, err := pair.anchor.encodeComplete(security, payload)
+	if err != nil {
+		return err
+	}
+	config, err := pair.configuration.encodeComplete(security, payload)
+	if err != nil {
+		return err
+	}
+	if before.status == nil {
+		return ErrState
+	}
+	for _, item := range []struct {
+		domain generationDomain
+		raw    generationRaw
+	}{
+		{domain: pair.anchor, raw: before.anchor},
+		{domain: pair.configuration, raw: before.configuration},
+	} {
+		if item.raw[generationPolicyField] == nil && item.raw[generationSecurityField] == nil {
+			if err := item.domain.validateMarkers(item.raw, true); err != nil {
+				return err
+			}
+			continue
+		}
+		old, _, err := item.domain.decodeComplete(item.raw)
+		if err != nil {
+			return err
+		}
+		if err := generationPreservesFloor(old, security, item.domain.limits); err != nil {
+			return err
+		}
+	}
+	if err := pair.anchor.publish(ctx, before.anchor, anchor); err != nil {
+		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
+			return errors.Join(ErrPreparationStale, err)
+		}
+		return pair.uncertain(ctx, pair.anchor, anchor, err)
+	}
+	if err := pair.configuration.publish(ctx, before.configuration, config); err != nil {
+		// The anchor already advanced, so even a known configuration conflict
+		// is incomplete publication, never a stale preparation with no writes.
+		return pair.uncertain(ctx, pair.configuration, config, err)
+	}
+	observed, err := pair.capture(ctx)
+	if err != nil {
+		return errors.Join(ErrGenerationIncomplete, err)
+	}
+	if !equalGenerationRaw(observed.anchor, anchor) || !equalGenerationRaw(observed.configuration, config) {
+		return ErrGenerationIncomplete
+	}
+	return nil
+}
+
+// uncertain retains the original error even when a bounded read establishes
+// that the full target record committed. Cancellation is never cleared to
+// obtain a readback; a later explicit inspection can determine durable state.
+func (pair generationPair) uncertain(ctx context.Context, domain generationDomain, target generationRaw, original error) error {
+	observed, _, err := domain.capture(ctx)
+	if err != nil {
+		return errors.Join(ErrGenerationIncomplete, original, err)
+	}
+	if equalGenerationRaw(observed, target) {
+		return errors.Join(ErrGenerationIncomplete, original, errors.New("mtc trust: full domain write observed; inspect the pair before explicit completion"))
+	}
+	return errors.Join(ErrGenerationIncomplete, original)
+}
