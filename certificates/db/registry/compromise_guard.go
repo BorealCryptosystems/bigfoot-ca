@@ -212,10 +212,6 @@ func (s *Store) indexGuardUses(tx transaction, v Reservation, keys []identity.Pu
 	use := guardUse{ID: v.ID}
 	for _, key := range keys {
 		for _, part := range guardParts(key) {
-			role := roleDigest(part)
-			if err := requireAbsent(tx, s.config.index("mtc-role", role[:])); err != nil {
-				return err
-			}
 			g, err := s.guard(tx, part)
 			if err != nil {
 				return err
@@ -250,10 +246,6 @@ func (s *Store) indexGuardUses(tx transaction, v Reservation, keys []identity.Pu
 func (s *Store) CheckNonCAKey(key identity.PublicKey) error {
 	return s.run(false, func(tx transaction) error {
 		for _, part := range guardParts(key) {
-			role := roleDigest(part)
-			if err := requireAbsent(tx, s.config.index("mtc-role", role[:])); err != nil {
-				return err
-			}
 			g, err := s.guard(tx, part)
 			if err != nil {
 				return err

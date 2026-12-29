@@ -19,6 +19,9 @@ func (a *Authority) validateMTCRole() error {
 	if a.config == nil || a.config.AuthorityConfig == nil {
 		return errors.New("MTC role requires authority configuration")
 	}
+	if a.issuerRuntime != nil || a.config.HasIssuerPlan() {
+		return errors.New("MTC and X.509 authority roles are mutually exclusive")
+	}
 	configured := a.config.AuthorityConfig
 	if configured.EnableAdmin || len(configured.Admins) != 0 ||
 		a.adminDB != nil || a.linkedCAToken != "" ||

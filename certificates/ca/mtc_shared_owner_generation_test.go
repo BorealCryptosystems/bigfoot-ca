@@ -14,11 +14,9 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,11 +51,6 @@ func inspectMTCSharedOwnerGeneration(t *testing.T, instance *CA, startup error,
 	require.NoError(t, err)
 	id, err := participant.MTCIdentity()
 	require.NoError(t, err)
-	peer := newMTCPeerRegistry(t)
-	guard, err := registry.NewGuardWithMTC([]*registry.Store{peer.store},
-		[]registry.MTCParticipant{participant}, 300*time.Second, 16)
-	require.NoError(t, err)
-	require.NoError(t, instance.BindMTCAppendGuard(t.Context(), guard))
 	engine := instance.mtc.runtime.Issuer
 	template, spki := mtcAppendSubject(t)
 	first := sha256.Sum256([]byte("original owner append"))
@@ -112,18 +105,13 @@ func inspectMTCSharedOwnerGeneration(t *testing.T, instance *CA, startup error,
 	require.False(t, found)
 
 	// The same new operation succeeds with the actual new owner, a new claim
-	// and the unchanged local key guard. No old effect is resumed or replayed.
+	// through nosql. No old effect is resumed or replayed.
 	// This exercises the journal/effect SDK, not a replacement CA's Issuer.
 	claim, err := ledger.AppendEffectClaim(newEffects.Generation(), second, before.Size, entry, payload)
 	require.NoError(t, err)
 	require.NoError(t, newEffects.Claim(claim))
-	key, err := identity.ParseSPKI(spki)
+	index, err = journal.AppendFencedIssuance(newEffects, claim, second, before.Size, entry, payload)
 	require.NoError(t, err)
-	require.NoError(t, guard.WithMTCAppend(t.Context(), id.Domain, key, func() error {
-		var err error
-		index, err = journal.AppendFencedIssuance(newEffects, claim, second, before.Size, entry, payload)
-		return err
-	}))
 	require.Equal(t, before.Size, index)
 	result, err := json.Marshal(struct {
 		Version       int      `json:"version"`

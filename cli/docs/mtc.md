@@ -1,5 +1,8 @@
 # Merkle Tree Certificate verification
 
+MTC is experimental. Run its issuing authority in a separate, non-production
+instance; combining X.509 and MTC issuing roles in one instance is unsupported.
+
 The [MTC server guide](../../certificates/mtc/README.md) covers trust
 identities, independent stores and the Bigfoot CA 0.4.0 first start.
 MTC verification requires its own trust configuration. Set the shell

@@ -70,9 +70,6 @@ func exerciseMTCFamilyGenerationLifecycle(t *testing.T, binary, driver, prefix s
 	instance, err := New(x.config, WithPassword([]byte("password")), WithLocalStoreInitialization(!shared), WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{x.identity}}))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
-	if shared {
-		bindMTCSharedFamilyAdmission(t, instance)
-	}
 	challenge := prepareMTCChallengeListener(t, instance)
 	for _, listener := range x.reserved {
 		require.NoError(t, listener.Close())

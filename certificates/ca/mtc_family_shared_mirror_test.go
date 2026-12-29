@@ -43,7 +43,7 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 				WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{x.identity}}))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, instance.Stop()) })
-			bindMTCSharedFamilyAdmission(t, instance)
+
 			for _, listener := range x.reserved {
 				require.NoError(t, listener.Close())
 			}
@@ -81,7 +81,7 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 				WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{x.identity}}))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, reopened.Stop()) }()
-			bindMTCSharedFamilyAdmission(t, reopened)
+
 			current, _, err := reopened.mtc.family.current(t.Context())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, current.Close()) }()

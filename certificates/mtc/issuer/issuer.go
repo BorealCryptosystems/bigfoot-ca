@@ -49,7 +49,6 @@ type Issuer struct {
 	completionClaims func(context.Context, [32]byte) (CompletionEffectClaimer, error)
 	ldpExtension     *pkix.Extension
 	authorityKeyID   []byte
-	admission        *localAppendAdmission
 }
 
 // WithFencedWorker binds a SQL issuer to its runtime's checkpoint worker.
@@ -270,7 +269,6 @@ func newIssuer(journal Log, view SigningView, mirror Mirror,
 	return &Issuer{
 		journal: journal, view: view, mirror: mirror, trust: trust,
 		ldpExtension: ldpExtension, authorityKeyID: authorityKeyID,
-		admission: &localAppendAdmission{},
 	}, nil
 }
 
@@ -287,7 +285,7 @@ func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
 // SubmitContext checks cancellation before entering an append.
 // Authorization, including any webhooks, runs before this critical section.
 // With a shared-store issuer, a successful claim consumes requestID even if
-// key admission subsequently refuses or the context is canceled. A definitive
+// the context is subsequently canceled. A definitive
 // refusal records a not-appended result; an uncertain outcome is not such a
 // refusal. Repeating the request does not authorize another uncertain append.
 // An existing exact entry may still be observed without appending it again.
@@ -337,33 +335,17 @@ func (issuer *Issuer) SubmitContext(ctx context.Context, requestID [32]byte,
 			*issuer.ldpExtension)
 		template = &copyTemplate
 	}
-	var admission LocalAppendAdmission
-	if issuer.admission != nil {
-		admission = issuer.localAdmission()
-	}
 	if issuer.coordinator != nil {
 		var index uint64
 		err := issuer.coordinator.WithFencedPublication(ctx, func() error {
 			var appendErr error
-			index, appendErr = issuer.submitFenced(ctx, requestID, template, subjectSPKI, admission)
+			index, appendErr = issuer.submitFenced(ctx, requestID, template, subjectSPKI)
 			return appendErr
 		})
 		return index, err
 	}
 	if issuer.effects != nil {
-		return issuer.submitFenced(ctx, requestID, template, subjectSPKI, admission)
-	}
-	if issuer.admission == nil {
-		return 0, ErrInvalid
-	}
-	if admission != nil {
-		var index uint64
-		err := admission(ctx, bytes.Clone(subjectSPKI), func() error {
-			var err error
-			index, err = issuer.appendLocal(requestID, template, subjectSPKI)
-			return err
-		})
-		return index, err
+		return issuer.submitFenced(ctx, requestID, template, subjectSPKI)
 	}
 	return issuer.appendLocal(requestID, template, subjectSPKI)
 }
@@ -615,26 +597,8 @@ func (issuer *Issuer) complete(ctx context.Context, requestID [32]byte,
 			completionEffects, requestID, serial, der,
 			issuer.trust.Limits.MaxCertificateBytes)
 	} else {
-		// A subtree may cover several already appended entries. Do not
-		// hold a local key exclusion across those signing calls. The first
-		// durable certificate result is the guarded publication boundary;
-		// a block that wins before it prevents returning a new certificate.
-		save := func() error {
-			var saveErr error
-			completed, saveErr = issuer.journal.SaveCompletedCertificate(
-				requestID, serial, der,
-				issuer.trust.Limits.MaxCertificateBytes)
-			return saveErr
-		}
-		if admission := issuer.localCompletionAdmission(); admission != nil {
-			leaf, parseErr := x509.ParseCertificate(der)
-			if parseErr != nil {
-				return nil, ErrInvalid
-			}
-			err = admission(ctx, bytes.Clone(leaf.RawSubjectPublicKeyInfo), save)
-		} else {
-			err = save()
-		}
+		completed, err = issuer.journal.SaveCompletedCertificate(
+			requestID, serial, der, issuer.trust.Limits.MaxCertificateBytes)
 	}
 	if err != nil {
 		return nil, err

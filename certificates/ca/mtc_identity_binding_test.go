@@ -13,7 +13,6 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/ratest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/google/uuid"
@@ -60,7 +59,7 @@ func checkUnboundMTCRole(t *testing.T, cfg *config.Config, expected []byte) {
 func TestMTCIdentityBindingLocalStores(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badger", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
-			withRealMTCParticipantDriver(t, driver, func(t *testing.T, ca *CA, _ registry.MTCParticipant, identity registry.MTCIdentity) {
+			withRealMTCParticipantDriver(t, driver, func(t *testing.T, ca *CA, _ MTCParticipant, identity MTCIdentity) {
 				cfg := ca.config
 				require.NoError(t, ca.Stop())
 				previous := legacyMTCIdentityFixture(t, cfg)
@@ -112,7 +111,7 @@ func TestMTCIdentityBindingCLI(t *testing.T) {
 	if binary == "" {
 		t.Skip("BIGFOOT_CA_BIN is required for the server CLI integration test")
 	}
-	withRealMTCParticipant(t, func(t *testing.T, ca *CA, _ registry.MTCParticipant, identity registry.MTCIdentity) {
+	withRealMTCParticipant(t, func(t *testing.T, ca *CA, _ MTCParticipant, identity MTCIdentity) {
 		cfg := ca.config
 		require.NoError(t, ca.Stop())
 		previous := legacyMTCIdentityFixture(t, cfg)

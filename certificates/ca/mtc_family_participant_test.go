@@ -5,9 +5,7 @@ package ca
 
 import (
 	"testing"
-	"time"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	mtcruntime "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/runtime"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -43,10 +41,6 @@ func TestMTCFamilyStoreParticipant(t *testing.T) {
 			require.Equal(t, binding.Hash, id.FamilyHash)
 			require.Equal(t, uint16(1), id.LogNumber)
 			require.Equal(t, uint16(3), id.LastLogNumber)
-			peer := newMTCPeerRegistry(t)
-			guard, err := registry.NewGuardWithMTC([]*registry.Store{peer.store}, []registry.MTCParticipant{participant}, 300*time.Second, 16)
-			require.NoError(t, err)
-			require.NoError(t, guard.CheckMTCJournal(t.Context(), id.Domain))
 			id.CAID[0] ^= 1
 			again, err := participant.MTCIdentity()
 			require.NoError(t, err)
@@ -65,11 +59,9 @@ func TestMTCFamilyStoreParticipant(t *testing.T) {
 			_, err = participant.MTCIdentity()
 			require.Error(t, err)
 			require.NoError(t, store.Set(authorityRoleTable, authorityRoleKey, role))
-			require.NoError(t, guard.CheckMTCJournal(t.Context(), again.Domain))
 			require.NoError(t, store.Set([]byte("mtc_family_catalog"), []byte("catalog"), []byte("changed")))
 			_, err = participant.MTCIdentity()
 			require.Error(t, err)
-			require.Error(t, guard.CheckMTCJournal(t.Context(), again.Domain))
 		})
 	}
 }

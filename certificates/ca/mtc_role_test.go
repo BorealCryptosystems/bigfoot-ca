@@ -4,13 +4,13 @@
 package ca
 
 import (
+	"github.com/go-chi/chi/v5"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -38,6 +38,12 @@ func TestSelectAuthorityRoleConfig(t *testing.T) {
 	}
 
 	checks := map[string]func(*config.Config, *options){
+		"X.509 issuer service": func(_ *config.Config, o *options) {
+			o.issuerService = &IssuerService{}
+		},
+		"X.509 issuer plan": func(c *config.Config, _ *options) {
+			c.Issuers = []byte(`[]`)
+		},
 		"admin API": func(c *config.Config, _ *options) {
 			c.AuthorityConfig.EnableAdmin = true
 		},

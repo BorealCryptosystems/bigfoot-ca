@@ -23,8 +23,7 @@ import (
 
 // mtcFamilyRuntime borrows already opened, independently checked stores and
 // pinned clients. It holds no per-journal cache, connection or worker loop.
-// The supervisor owns selected components. All issuers share one local key
-// admission binding, installed before exposing them for mutation.
+// The supervisor owns selected components; no X.509 registry participates.
 type mtcFamilyRuntime struct {
 	effectsMu    sync.Mutex
 	publicFenced func(context.Context, *transport.PublicDistribution, bool) (bool, error)
@@ -36,7 +35,6 @@ type mtcFamilyRuntime struct {
 	participant  *mtcRegistryParticipant
 	ldp          *config.MTCLDPConfig
 	ldpPrefix    string
-	admission    mtcFamilyAdmission
 	lifecycle    mtcLifecycleValidator
 	fenced       func(context.Context, mtcOptions) (mtcruntime.FencedOptions, error)
 }
@@ -206,9 +204,6 @@ func (f *mtcFamilyRuntime) forNumber(ctx context.Context, number uint16) (*mtcru
 	}
 	if err != nil {
 		return nil, mtcOptions{}, fmt.Errorf("prepare MTC journal %d: %w", number, err)
-	}
-	if err := opened.Issuer.BindLocalKeyAdmission(f.admission.appendEntry, f.admission.complete); err != nil {
-		return nil, mtcOptions{}, errors.Join(err, opened.Close())
 	}
 	return opened, options, nil
 }

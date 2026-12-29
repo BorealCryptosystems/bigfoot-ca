@@ -5,9 +5,8 @@ package ca
 
 import (
 	"fmt"
-	"strings"
-
 	"github.com/go-chi/chi/v5"
+	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -55,6 +54,9 @@ func selectAuthorityRole(cfg *config.Config, options *options) (authorityRole, e
 	}
 	if cfg.MTC != nil && options.mtc != nil {
 		return "", fmt.Errorf("%w: role has two configurations", errMTCServices)
+	}
+	if options.issuerService != nil || options.x509CAService != nil || cfg.HasIssuerPlan() {
+		return "", fmt.Errorf("%w: MTC and X.509 authority roles are mutually exclusive", errMTCServices)
 	}
 	if cfg.DB != nil {
 		if err := config.ValidateMTCDatabaseType(cfg.DB.Type); err != nil {

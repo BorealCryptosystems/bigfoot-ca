@@ -1,5 +1,10 @@
 # MTC issuance, validation, and continuity
 
+MTC is experimental and must run in a separate, non-production instance.
+An authority instance selects either X.509 issuance or MTC issuance. Mixed
+instances and a shared X.509/MTC key guard are not supported, including through
+the SDK. TLS certificates used by MTC services do not enable X.509 issuance.
+
 The `mtc` packages provide an append-only log, checkpoint services,
 standalone certificate assembly, and independent validation. They do not
 start a public CA listener or configure a CA. The authority must authenticate
@@ -74,24 +79,11 @@ This command is not a missing-marker repair procedure. If an update reports an
 unconfirmed outcome, inspect the existing identities before further action;
 never remove a marker to retry. Normal startup still rejects a missing identity.
 
-For an embedded application sharing a local guard with X.509 registries,
-call `CA.MTCParticipant()` after `ca.New` and before `CA.Run`, then include
-the returned participant in `registry.NewGuardWithMTC`. The observer borrows
-the authority's existing nosql owner and rechecks the journal identity and
-the role captured during startup. It cannot be reconstructed from a remote
-request or a public identifier alone. No additional store is opened.
-
-The guard pins the complete domain set. Its public key reservations prevent
-MTC signing material, including a component of a composite key, from being
-registered as an X.509 CA, subject, listener or enrollment key. Reservations
-remain after restart; a failed installation can retain conservative public
-reservations and grants no permission. Each observed cosigner ID remains
-bound to its role, public key and signature parameters; reopening the guard
-cannot assign that ID to another key or role. These public bindings do not
-authorize changing the configured mirror. Omitting a previously registered
-participant is refused. This SDK registration does not attach an append
-adapter or start services, and must not be treated as authorization to append.
-The caller must stop services before closing their owned stores.
+`CA.MTCParticipant()` exposes a read-only observer of this MTC authority's
+identity through its existing nosql owner. It rechecks the journal and the role
+captured at startup, grants no signing or append permission, and opens no
+additional store. Stop the authority before closing its stores. It cannot be
+combined with an X.509 registry or used as a cross-authority admission guard.
 
 For an embedded MTC CA, use [explicit local initialization](../../docs/local-authority-store.md)
 with `--initialize-local-store` once on new, reserved stores. Remove the flag

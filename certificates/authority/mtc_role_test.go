@@ -34,6 +34,12 @@ func TestValidateMTCRoleAuthority(t *testing.T) {
 		t.Fatalf("valid MTC authority rejected: %v", err)
 	}
 	checks := map[string]func(*Authority){
+		"X.509 runtime": func(a *Authority) {
+			a.issuerRuntime = &IssuerRuntime{}
+		},
+		"X.509 issuer plan": func(a *Authority) {
+			a.config.Issuers = []byte(`[]`)
+		},
 		"admin API": func(a *Authority) {
 			a.config.AuthorityConfig.EnableAdmin = true
 		},

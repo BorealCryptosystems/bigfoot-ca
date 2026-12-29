@@ -15,15 +15,14 @@ import (
 	"testing"
 	"time"
 
+	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/issuer"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/stretchr/testify/require"
 )
 
@@ -75,14 +74,6 @@ func inspectMTCSharedPostClaim(t *testing.T, instance *CA, startup error,
 ) {
 	t.Helper()
 	require.NoError(t, startup)
-	participant, err := instance.MTCParticipant()
-	require.NoError(t, err)
-	id, err := participant.MTCIdentity()
-	require.NoError(t, err)
-	peer := newMTCPeerRegistry(t)
-	guard, err := registry.NewGuardWithMTC([]*registry.Store{peer.store},
-		[]registry.MTCParticipant{participant}, 300*time.Second, 16)
-	require.NoError(t, err)
 	store, ok := instance.auth.GetDatabase().(*authoritydb.DB)
 	require.True(t, ok)
 	effects, err := store.NewMTCSQLEffectClaimer(authorityRoleTable)
@@ -103,33 +94,36 @@ func inspectMTCSharedPostClaim(t *testing.T, instance *CA, startup error,
 	secondRequest := sha256.Sum256([]byte("lease lost after successful claim"))
 	secondClaim := expectedMTCSharedClaim(t, instance, effects, secondRequest, second, secondSPKI)
 	admitted, writes := 0, 0
-	require.NoError(t, engine.BindLocalAppendAdmission(func(ctx context.Context, spki []byte, appendEntry func() error) error {
+	faults := &mtcAfterClaimFault{Claimer: effects, after: func(claim effect.Claim) error {
 		admitted++
-		claim := secondClaim
-		if bytes.Equal(spki, firstSPKI) {
-			claim = firstClaim
-		}
 		wire, complete, err := effects.Result(claim)
-		require.NoError(t, err, "the real reservation exists before the admission fault")
+		require.NoError(t, err, "the real reservation exists before fault injection")
 		require.False(t, complete)
 		require.Empty(t, wire)
-		key, err := identity.ParseSPKI(spki)
-		if err != nil {
-			return err
-		}
-		if bytes.Equal(spki, firstSPKI) {
+		if claim == firstClaim {
 			cancel()
+			return nil
 		}
-		return guard.WithMTCAppend(ctx, id.Domain, key, func() error {
-			writes++
-			// Lose the actual pinned session after Claim and inside the real
-			// key guard, then execute the actual journal mutation once.
-			if err := store.ReleaseSQLAuthorityFence(); err != nil {
-				return err
+		require.Equal(t, secondClaim, claim)
+		writes++
+		return store.ReleaseSQLAuthorityFence()
+	}}
+	// Only the fault timing is injected. Claims, journal writes, sessions and
+	// the worker remain the real nosql-backed components.
+	acmeStore, ok := instance.acmeDB.(*acmeNoSQL.DB)
+	require.True(t, ok)
+	engine, err = issuer.NewFenced(instance.mtc.runtime.Journal, instance.mtc.runtime.View,
+		instance.mtc.options.Runtime.Mirror, instance.mtc.options.Runtime.Trust, faults,
+		func(ctx context.Context, request [32]byte) (issuer.CompletionEffectClaimer, error) {
+			ref, found, err := instance.mtc.runtime.Journal.ACMEOrderByRequestID(request)
+			if err != nil || !found {
+				return nil, errors.Join(err, errors.New("MTC ACME order reference is unavailable"))
 			}
-			return appendEntry()
+			return acmeStore.NewMTCCompletionEffectClaimer(ctx, ref, store, effects)
 		})
-	}))
+	require.NoError(t, err)
+	engine, err = engine.WithFencedWorker(instance.mtc.runtime.Worker)
+	require.NoError(t, err)
 	before, err := instance.mtc.runtime.Journal.State()
 	require.NoError(t, err)
 	require.Zero(t, before.Size)
@@ -168,4 +162,18 @@ func inspectMTCSharedPostClaim(t *testing.T, instance *CA, startup error,
 	after, err := instance.mtc.runtime.Journal.State()
 	require.NoError(t, err)
 	require.Equal(t, before, after)
+}
+
+// mtcAfterClaimFault delegates to the real durable claimer before injecting
+// cancellation or loss of the actual owner session. It never invents a result.
+type mtcAfterClaimFault struct {
+	effect.Claimer
+	after func(effect.Claim) error
+}
+
+func (f *mtcAfterClaimFault) Claim(claim effect.Claim) error {
+	if err := f.Claimer.Claim(claim); err != nil {
+		return err
+	}
+	return f.after(claim)
 }

@@ -45,9 +45,6 @@ func exerciseMTCFamilyConfiguredCA(t *testing.T, x *mtcFamilyConfigurationFixtur
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
 	require.NotNil(t, instance.mtc.familyLoops)
-	if shared {
-		bindMTCSharedFamilyAdmission(t, instance)
-	}
 	require.Nil(t, instance.mtc.runtime)
 	issuer, ok := acme.MTCOrderIssuerFromContext(instance.acmeSrv.BaseContext(nil))
 	require.True(t, ok)
@@ -163,9 +160,6 @@ func exerciseMTCFamilyConfiguredCA(t *testing.T, x *mtcFamilyConfigurationFixtur
 		Certificates: []tls.Certificate{x.identity},
 	}))
 	require.NoError(t, err)
-	if shared {
-		bindMTCSharedFamilyAdmission(t, reopened)
-	}
 	_, stopAgain := runMTCFamilyConfiguredCA(t, reopened)
 	again, number, err := reopened.mtc.family.family.Current(t.Context())
 	require.NoError(t, err)

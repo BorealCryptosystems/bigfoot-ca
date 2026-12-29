@@ -8,11 +8,9 @@ import (
 	"net/http"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,17 +72,6 @@ func prepareMTCSharedFamily(t *testing.T, x *mtcFamilyConfigurationFixture, driv
 	require.NoError(t, x.config.Save(x.configPath))
 }
 
-func bindMTCSharedFamilyAdmission(t *testing.T, instance *CA) {
-	t.Helper()
-	participant, err := instance.MTCParticipant()
-	require.NoError(t, err)
-	peer := newMTCPeerRegistry(t)
-	guard, err := registry.NewGuardWithMTC([]*registry.Store{peer.store}, []registry.MTCParticipant{participant}, 300*time.Second, 16)
-	require.NoError(t, err)
-	require.NoError(t, instance.BindMTCAppendGuard(t.Context(), guard))
-	require.Error(t, instance.BindMTCAppendGuard(t.Context(), guard))
-}
-
 func checkMTCSharedFamilyReadOnlyAfterLeaseLoss(t *testing.T, x *mtcFamilyConfigurationFixture,
 	previous, instance *CA, client *ACMEClient, base string, first *acme.Order, leaf, note []byte,
 ) {
@@ -98,11 +85,6 @@ func checkMTCSharedFamilyReadOnlyAfterLeaseLoss(t *testing.T, x *mtcFamilyConfig
 	before, err := current.Journal.State()
 	require.NoError(t, err)
 	template, _ := mtcAppendSubject(t)
-	participant := instance.mtc.participant
-	identity, err := participant.MTCIdentity()
-	require.NoError(t, err)
-	_, err = current.Issuer.SubmitContext(ctx, sha256.Sum256([]byte("family role-key refusal")), template, identity.CA.RawDER())
-	require.ErrorIs(t, err, registry.ErrConflict)
 	require.Equal(t, uint16(3), options.Runtime.Trust.LogNumber)
 	require.NoError(t, instance.mtc.family.owner.ReleaseSQLAuthorityFence())
 	require.Error(t, instance.mtc.family.owner.AuthorityFenceHealth())

@@ -22,7 +22,6 @@ type Guard struct {
 	mu        sync.Mutex
 	stores    []*Store
 	domains   []uuid.UUID
-	mtc       []mtcParticipant
 	wait      time.Duration
 	capacity  int
 	changed   chan struct{}
@@ -90,10 +89,6 @@ func conflicts(a, b []access) bool {
 // wait bounds acquisition, not signature duration. capacity bounds admitted
 // work and queued requests. Security declarations take priority.
 func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error) {
-	return newGuard(stores, nil, wait, capacity)
-}
-
-func newGuard(stores []*Store, participants []MTCParticipant, wait time.Duration, capacity int) (*Guard, error) {
 	if len(stores) == 0 || len(stores) > MaxPlanIssuers || wait <= 0 || capacity < 1 || capacity > MaxPlanBindings {
 		return nil, ErrInvalid
 	}
@@ -117,21 +112,18 @@ func newGuard(stores []*Store, participants []MTCParticipant, wait time.Duration
 		}
 		g.domains = append(g.domains, s.config.Site.Domain)
 	}
-	if err := g.collectMTC(participants); err != nil {
-		return nil, err
-	}
 	var missing []*Store
 	for _, s := range g.stores {
 		err := s.run(false, func(tx transaction) error {
 			err := g.checkDomains(s, tx)
 			if err == ErrMissing {
 				missing = append(missing, s)
-				return g.bindMTC(s, tx, true, false)
+				return nil
 			}
 			if err != nil {
 				return err
 			}
-			return g.bindMTC(s, tx, false, false)
+			return nil
 		})
 		if err != nil {
 			return nil, err
@@ -142,22 +134,9 @@ func newGuard(stores []*Store, participants []MTCParticipant, wait time.Duration
 			if err := g.checkDomains(s, tx); err != ErrMissing {
 				return err
 			}
-			if err := g.bindMTC(s, tx, true, true); err != nil {
-				return err
-			}
 			return insert(tx, s.config.index("effect-domains"), g.domains)
 		})
 		if err != nil {
-			return nil, err
-		}
-	}
-	for _, s := range g.stores {
-		if len(g.mtc) == 0 || slices.Contains(missing, s) {
-			continue
-		}
-		if err := s.runPublication(func(tx transaction) error {
-			return g.bindMTC(s, tx, false, true)
-		}); err != nil {
 			return nil, err
 		}
 	}
@@ -190,7 +169,7 @@ func (g *Guard) checkDomains(s *Store, tx transaction) error {
 	if !slices.Equal(ids, g.domains) {
 		return ErrConflict
 	}
-	return g.checkMTCParticipants()
+	return nil
 }
 
 type ticket struct {

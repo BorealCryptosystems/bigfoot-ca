@@ -13,12 +13,41 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	mtcruntime "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/runtime"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/google/uuid"
 )
+
+// MTCIdentity describes public identities read from an already opened journal
+// and its durable authority role. Domain identifies the journal or family,
+// not the CA. A family uses its first origin, never its mutable current log.
+// Keys include their algorithm parameters; no private material is accepted.
+type MTCIdentity struct {
+	Domain    uuid.UUID
+	Authority uuid.UUID
+	CAID      []byte
+	MirrorID  []byte
+	LogNumber uint16
+	// LastLogNumber and FamilyHash are both zero for a single journal. A
+	// family starts at one and binds the catalog's immutable identity hash.
+	LastLogNumber uint16
+	FamilyHash    [32]byte
+	Origin        string
+	CA            identity.PublicKey
+	Mirror        identity.PublicKey
+}
+
+// MTCParticipant observes only its MTC journal and authority store. The trusted
+// adapter must recheck their durable identity on every call and report closure
+// or substitution. It must not open another handle, initialize state or make
+// network calls. Returning an identity does not grant permission to append.
+// The adapter must validate the protocol's allowed key profiles and parameters.
+// Errors are propagated to the operator and must not contain secrets.
+type MTCParticipant interface {
+	MTCIdentity() (MTCIdentity, error)
+}
 
 type mtcJournalIdentity interface {
 	Identity() (ledger.JournalIdentity, error)
@@ -29,16 +58,15 @@ type mtcRegistryParticipant struct {
 	journal  mtcJournalIdentity
 	family   *ledger.NoSQLFamily
 	role     []byte
-	identity registry.MTCIdentity
+	identity MTCIdentity
 }
 
 // MTCParticipant observes the already initialized MTC authority before Run.
-// Supply it to registry.NewGuardWithMTC when installing the local participant
-// set. It borrows the authority's nosql owner and journal; it never creates a
+// It borrows only this authority's nosql owner and journal; it never creates a
 // second database handle or acquires signing or append permission. Stop the
 // services before closing their stores. The participant reports later closure
 // or changes to the durable role. It cannot be sent over a remote API.
-func (ca *CA) MTCParticipant() (registry.MTCParticipant, error) {
+func (ca *CA) MTCParticipant() (MTCParticipant, error) {
 	if ca == nil || ca.mtc == nil {
 		return nil, errMTCServices
 	}
@@ -130,7 +158,7 @@ func newMTCStoreParticipant(store *authoritydb.DB, cfg *config.Config, opened *m
 		journal: journal,
 		family:  family,
 		role:    slices.Clone(raw),
-		identity: registry.MTCIdentity{
+		identity: MTCIdentity{
 			Domain:        observed.Domain,
 			Authority:     authority,
 			CAID:          slices.Clone(role.CAID),
@@ -145,26 +173,26 @@ func newMTCStoreParticipant(store *authoritydb.DB, cfg *config.Config, opened *m
 	}, nil
 }
 
-func (p *mtcRegistryParticipant) MTCIdentity() (registry.MTCIdentity, error) {
+func (p *mtcRegistryParticipant) MTCIdentity() (MTCIdentity, error) {
 	if p == nil || p.store == nil || p.journal == nil {
-		return registry.MTCIdentity{}, fmt.Errorf("MTC participant is unavailable: %w", errMTCServices)
+		return MTCIdentity{}, fmt.Errorf("MTC participant is unavailable: %w", errMTCServices)
 	}
 	raw, err := p.store.GetBounded(authorityRoleTable, authorityRoleKey, 4096)
 	if err != nil {
-		return registry.MTCIdentity{}, fmt.Errorf("MTC participant authority role is unavailable: %w", errMTCServices)
+		return MTCIdentity{}, fmt.Errorf("MTC participant authority role is unavailable: %w", errMTCServices)
 	}
 	if !bytes.Equal(raw, p.role) {
-		return registry.MTCIdentity{}, fmt.Errorf("MTC participant authority role changed: %w", errMTCServices)
+		return MTCIdentity{}, fmt.Errorf("MTC participant authority role changed: %w", errMTCServices)
 	}
 	if p.family != nil {
 		binding, _, err := p.family.Current(context.Background())
 		if err != nil || binding.Domain != p.identity.Domain || binding.Hash != p.identity.FamilyHash {
-			return registry.MTCIdentity{}, fmt.Errorf("MTC participant family changed or is unavailable: %w", errMTCServices)
+			return MTCIdentity{}, fmt.Errorf("MTC participant family changed or is unavailable: %w", errMTCServices)
 		}
 	}
 	observed, err := p.journal.Identity()
 	if err != nil || observed.Domain != p.identity.Domain || observed.Origin != p.identity.Origin {
-		return registry.MTCIdentity{}, fmt.Errorf("MTC participant journal identity changed or is unavailable: %w", errMTCServices)
+		return MTCIdentity{}, fmt.Errorf("MTC participant journal identity changed or is unavailable: %w", errMTCServices)
 	}
 	id := p.identity
 	id.CAID = slices.Clone(id.CAID)

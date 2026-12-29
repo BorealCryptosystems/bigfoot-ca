@@ -111,9 +111,6 @@ func (s *Store) checkServiceRoles(tx transaction, parts []identity.PublicKey, ro
 			return ErrConflict
 		}
 		id := roleDigest(part)
-		if err := requireAbsent(tx, s.config.index("mtc-role", id[:])); err != nil {
-			return err
-		}
 		entry := s.config.index("managed-role", id[:])
 		if !local {
 			if err := requireAbsent(tx, entry); err != nil {

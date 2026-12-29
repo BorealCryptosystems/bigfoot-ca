@@ -7,14 +7,13 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMTCIdentityBindingPartialState(t *testing.T) {
-	withRealMTCParticipant(t, func(t *testing.T, ca *CA, _ registry.MTCParticipant, identity registry.MTCIdentity) {
+	withRealMTCParticipant(t, func(t *testing.T, ca *CA, _ MTCParticipant, identity MTCIdentity) {
 		cfg := ca.config
 		require.NoError(t, ca.Stop())
 		store, err := openRoleStore(cfg.DB, false)

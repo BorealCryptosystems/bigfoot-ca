@@ -16,7 +16,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/smallstep/nosql/database"
@@ -71,11 +70,6 @@ func inspectMTCSharedLookup(t *testing.T, instance *CA, startup error,
 	require.NoError(t, err)
 	id, err := participant.MTCIdentity()
 	require.NoError(t, err)
-	peer := newMTCPeerRegistry(t)
-	guard, err := registry.NewGuardWithMTC([]*registry.Store{peer.store},
-		[]registry.MTCParticipant{participant}, 300*time.Second, 16)
-	require.NoError(t, err)
-	require.NoError(t, instance.BindMTCAppendGuard(t.Context(), guard))
 	store, ok := instance.auth.GetDatabase().(*authoritydb.DB)
 	require.True(t, ok)
 	limit := instance.mtc.options.Runtime.Trust.Limits.MaxCertificateBytes
