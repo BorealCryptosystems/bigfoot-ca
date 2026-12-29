@@ -204,7 +204,7 @@ func (verified VerifiedSubtree) verify(der []byte,
 
 func (client DistributionClient) read(ctx context.Context, resource string,
 	maxBytes int64, contentType string,
-) ([]byte, error) {
+) (data []byte, resultErr error) {
 	if client.RPC == nil || ctx == nil || maxBytes <= 0 ||
 		maxBytes >= 1<<63-1 || !strings.HasPrefix(resource, "/") {
 		return nil, errInput
@@ -231,7 +231,7 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	defer func() { resultErr = errors.Join(resultErr, response.Body.Close()) }()
 	if client.RPC.public &&
 		(response.StatusCode == http.StatusNotFound ||
 			response.StatusCode == http.StatusGone) {
@@ -252,15 +252,18 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 		compressed = &io.LimitedReader{R: response.Body, N: maxCompressed + 1}
 		decompressor, err := gzip.NewReader(compressed)
 		if err != nil {
-			return nil, ErrRemote
+			return nil, errors.Join(ErrRemote, err, ctx.Err())
 		}
-		defer decompressor.Close()
+		defer func() { resultErr = errors.Join(resultErr, decompressor.Close()) }()
 		body = decompressor
 	default:
 		return nil, ErrRemote
 	}
-	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
-	if err != nil || int64(len(data)) > maxBytes ||
+	data, err = io.ReadAll(io.LimitReader(body, maxBytes+1))
+	if err != nil {
+		return nil, errors.Join(ErrRemote, err, ctx.Err())
+	}
+	if int64(len(data)) > maxBytes ||
 		compressed != nil && compressed.N == 0 {
 		return nil, ErrRemote
 	}

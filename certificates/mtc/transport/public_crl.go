@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
+	"errors"
 	"io"
 	"net/http"
 
@@ -18,7 +19,7 @@ import (
 
 func (client *Client) readExact(ctx context.Context,
 	maxBytes int64, contentType string,
-) ([]byte, error) {
+) (der []byte, resultErr error) {
 	if client == nil || client.http == nil || ctx == nil ||
 		maxBytes <= 0 || maxBytes >= 1<<63-1 {
 		return nil, errInput
@@ -33,14 +34,17 @@ func (client *Client) readExact(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	defer func() { resultErr = errors.Join(resultErr, response.Body.Close()) }()
 	if response.StatusCode != http.StatusOK ||
 		response.Header.Get("Content-Type") != contentType ||
 		response.Header.Get("Content-Encoding") != "" {
 		return nil, ErrRemote
 	}
-	der, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
-	if err != nil || len(der) == 0 || int64(len(der)) > maxBytes {
+	der, err = io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+	if err != nil {
+		return nil, errors.Join(ErrRemote, err, ctx.Err())
+	}
+	if len(der) == 0 || int64(len(der)) > maxBytes {
 		return nil, ErrRemote
 	}
 	return der, nil
