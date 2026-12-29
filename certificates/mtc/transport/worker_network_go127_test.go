@@ -462,6 +462,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := trusted.VerifyForLifecycle(relativeDER); err != nil {
 		t.Fatalf("distributed lifecycle validation: %v", err)
 	}
+	checkGenerationAdvance := checkGenerationPrivateDistribution(t, distributed, trust, relativeDER)
 	if checkpoint, found, err := state.Checkpoint(); err != nil ||
 		!found || checkpoint.Size != 1 {
 		t.Fatalf("trusted checkpoint: %+v, %v, %v", checkpoint, found, err)
@@ -516,6 +517,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second distributed relative certificate: %v", err)
 	}
+	checkGenerationAdvance(secondDER)
 	if checkpoint, found, err := state.Checkpoint(); err != nil ||
 		!found || checkpoint.Size != 3 {
 		t.Fatalf("advanced trusted checkpoint: %+v, %v, %v", checkpoint, found, err)

@@ -34,6 +34,40 @@ type GenerationVerifier struct {
 	crlExpires time.Time
 }
 
+// Snapshot returns owned metadata of the exact captured generation for
+// transport selection. Callers must not retain it as a substitute for the
+// live verifier, or use a field from another generation in the same operation.
+func (view *GenerationVerifier) Snapshot(ctx context.Context, now time.Time) (GenerationSnapshot, error) {
+	if err := view.Current(ctx, now); err != nil {
+		return GenerationSnapshot{}, err
+	}
+	document, err := DecodeTrustGenerationV1(view.payload, now, view.store.pair.configuration.maxPolicy)
+	if err != nil {
+		return GenerationSnapshot{}, err
+	}
+	if err := view.Current(ctx, now); err != nil {
+		return GenerationSnapshot{}, err
+	}
+	return GenerationSnapshot{Version: view.security.Version, Digest: view.security.Digest, Document: document}, nil
+}
+
+// CurrentPolicy supplies owned parameters for bounded parsing and integration
+// with stateless SDK consumers. The returned value has no continuing binding
+// on its own: acceptance must use this verifier or recheck Current afterwards.
+func (view *GenerationVerifier) CurrentPolicy(ctx context.Context, now time.Time) (certificate.GenericTrust, error) {
+	if err := view.Current(ctx, now); err != nil {
+		return certificate.GenericTrust{}, err
+	}
+	policy, err := view.policyAt(now)
+	if err != nil {
+		return policy, err
+	}
+	if err := view.Current(ctx, now); err != nil {
+		return certificate.GenericTrust{}, err
+	}
+	return policy, nil
+}
+
 func (store *GenerationStore) currentDocument(ctx context.Context, now time.Time) (capturedGenerationPair, generationCurrent, TrustGenerationV1, error) {
 	if store == nil || ctx == nil || now.IsZero() || store.access == 0 {
 		return capturedGenerationPair{}, generationCurrent{}, TrustGenerationV1{}, ErrState

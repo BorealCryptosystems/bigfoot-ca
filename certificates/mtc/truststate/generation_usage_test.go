@@ -44,8 +44,18 @@ func TestGenerationVerifierPolicyRotation(t *testing.T) {
 		t.Fatal("retained announcement", err)
 	}
 	landmarks[0].Subtrees[0].Hash[0] ^= 1
+	snapshotCopy, err := view.Snapshot(t.Context(), f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshotCopy.Document.Instance.CAPublic[0] ^= 1
+	policyCopy, err := view.CurrentPolicy(t.Context(), f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyCopy.Certificate.CAID[0] ^= 1
 	if _, err := view.VerifyStandalone(t.Context(), f.relative, f.now); err != nil {
-		t.Fatal("announcement aliased live trust", err)
+		t.Fatal("returned metadata aliased live trust", err)
 	}
 	if _, err := view.VerifyStandalone(t.Context(), f.standalone, f.now.Add(45*time.Second)); err == nil {
 		t.Fatal("expired leaf accepted")
