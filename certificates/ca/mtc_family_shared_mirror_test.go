@@ -18,7 +18,9 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -65,12 +67,12 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			next.MTC.MirrorID, next.MTC.MirrorPublic = service.MirrorID, service.MirrorPublic
 			require.NoError(t, verifyMTCMirrorChangeNote(next.MTC, head, note))
 			_, err = ChangeMTCMirror(t.Context(), x.config, next, oldNote)
-			require.Error(t, err, "old signature cannot authorize replacement")
+			require.ErrorContains(t, err, "does not authenticate the exact journal head")
 			changed, err := ChangeMTCMirror(t.Context(), x.config, next, note)
 			require.NoError(t, err)
 			require.Equal(t, head, changed.Head)
 			_, err = ChangeMTCMirror(t.Context(), x.config, next, note)
-			require.Error(t, err, "obsolete configuration cannot be replayed")
+			require.ErrorContains(t, err, "previous configuration differs from the durable role")
 			service.Address = strings.TrimPrefix(next.MTC.MirrorURL, "https://")
 			_, _, stopMirror := startMTCFamilyPeer(t, service)
 			defer stopMirror()
@@ -87,11 +89,55 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			require.Equal(t, original, retained.Leaf.Raw)
 			_, err = current.Worker.Step(t.Context())
 			require.NoError(t, err, "the unchanged checkpoint remains usable after authorized replacement")
+			oldName, err := certificate.Name(x.config.MTC.MirrorID)
+			require.NoError(t, err)
+			oldPublic, err := mldsa.NewPublicKey(mldsa.MLDSA44(), x.config.MTC.MirrorPublic)
+			require.NoError(t, err)
+			_, originalSignature, err := cosign.ParseCheckpointNote(oldNote, head.Origin, oldName, oldPublic)
+			require.NoError(t, err)
+			newName, err := certificate.Name(next.MTC.MirrorID)
+			require.NoError(t, err)
+			newPublic := key.Public().(*mldsa.PublicKey)
+			_, currentSignature, err := cosign.ParseCheckpointNote(note, head.Origin, newName, newPublic)
+			require.NoError(t, err)
+			receipt := sqlMirrorEffectResponse{Version: 2, State: head, Signature: originalSignature, Found: true}
+			receiptWire, err := json.Marshal(receipt)
+			require.NoError(t, err)
+			beyondRetirement := head
+			beyondRetirement.Size++
+			_, _, _, err = mtcOriginalMirrorReceipt(t.Context(), current.Journal, beyondRetirement,
+				receiptWire, newName, newPublic, currentSignature)
+			require.ErrorIs(t, err, errMTCSQLCheckpointProof)
+			missing := receipt
+			missing.Signature.Name, err = certificate.Name([]byte{99})
+			require.NoError(t, err)
+			missingWire, err := json.Marshal(missing)
+			require.NoError(t, err)
+			_, _, _, err = mtcOriginalMirrorReceipt(t.Context(), current.Journal, head,
+				missingWire, newName, newPublic, currentSignature)
+			require.ErrorIs(t, err, errMTCSQLCheckpointProof)
 			finishedAgain, stopAgain := runMTCFamilyConfiguredCA(t, reopened)
 			defer stopAgain()
 			_, _, nextHead, _ := issueSharedFamilyMirrorCertificate(t, x, reopened, finishedAgain)
 			require.Equal(t, head.Size+1, nextHead.Size)
-
+			waitMTCFamilyService(t, finishedAgain, func() bool {
+				require.NoError(t, reopened.MTCServiceError())
+				_, number, err := reopened.mtc.family.family.Current(t.Context())
+				require.NoError(t, err)
+				return number == 2
+			})
+			closed, selected, err := reopened.mtc.family.forNumber(t.Context(), 1)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, closed.Close()) }()
+			require.Equal(t, next.MTC.MirrorID, selected.Runtime.Trust.MirrorID)
+			name, public, signature, err := mtcOriginalMirrorReceipt(t.Context(), closed.Journal, head,
+				receiptWire, newName, selected.Runtime.Trust.MirrorPublic, currentSignature)
+			require.NoError(t, err)
+			require.Equal(t, oldName, name)
+			require.Equal(t, originalSignature, signature)
+			require.NoError(t, cosign.Verify(public, signature, head.Origin, 0, head.Size, head.Root))
+			_, err = closed.Worker.Step(t.Context())
+			require.NoError(t, err, "closed journal confirmation remains usable after mirror replacement")
 		})
 	}
 }
