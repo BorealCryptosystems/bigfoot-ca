@@ -132,6 +132,12 @@ type MTCPublicDistributionConfig struct {
 // MTC renew/rekey extension. The two trust-state paths need separate backup
 // domains. The digest pins the operator-approved initial trust policy.
 type MTCLifecycleConfig struct {
+	// TrustMode "generation" uses an already installed trust generation for a
+	// new CA instance. The stable instance pin replaces PolicyFile/PolicyDigest;
+	// startup never installs a policy or converts a historical trust store.
+	TrustMode         string `json:"trustMode,omitempty"`
+	InstancePinFile   string `json:"instancePinFile,omitempty"`
+	InstancePinDigest []byte `json:"instancePinDigest,omitempty"`
 	// PolicyFile selects an independently approved GenericTrustPolicyV1 in
 	// c2sp-private mode. PolicyDigest pins its exact bytes. An omitted file
 	// retains the strict two-cosigner policy derived from this CA configuration.
@@ -339,8 +345,10 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 	}
 	if m.Lifecycle != nil {
 		l := m.Lifecycle
+		if err := l.validateTrustSource(); err != nil {
+			return err
+		}
 		if m.Distribution == nil || l.ClientCert == "" || l.ClientKey == "" ||
-			len(l.PolicyDigest) != 32 ||
 			l.MaxPolicyBytes <= 0 ||
 			l.MaxPolicyBytes > database.MaxBoundedGetValueBytes-40 ||
 			l.MaxCheckpointBytes <= 0 ||
@@ -358,6 +366,20 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 			!mtcDurationAtLeast(l.ProofClockSkew, 0) {
 			return errors.New("mtc: invalid lifecycle validation configuration")
 		}
+	}
+	return nil
+}
+
+func (l *MTCLifecycleConfig) validateTrustSource() error {
+	if l.TrustMode == "generation" {
+		if l.InstancePinFile == "" || len(l.InstancePinDigest) != 32 ||
+			l.PolicyFile != "" || len(l.PolicyDigest) != 0 || l.MaxActiveLandmarks > 256 {
+			return errors.New("mtc: generation lifecycle requires instancePinFile/instancePinDigest and refuses historical policyFile/policyDigest")
+		}
+		return nil
+	}
+	if l.TrustMode != "" || l.InstancePinFile != "" || len(l.InstancePinDigest) != 0 || len(l.PolicyDigest) != 32 {
+		return errors.New("mtc: invalid lifecycle trust mode or independent pin")
 	}
 	return nil
 }

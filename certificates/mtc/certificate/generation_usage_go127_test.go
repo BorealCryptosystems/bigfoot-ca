@@ -80,7 +80,7 @@ func TestGenerationCRLConfiguredIssuer(t *testing.T) {
 		t.Fatal(err)
 	}
 	rootTemplate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"},
-		NotBefore: trust.Now.Add(-time.Hour), NotAfter: trust.Now.Add(4 * time.Hour),
+		NotBefore: trust.Now.Add(-time.Hour), NotAfter: trust.Now.Add(30 * time.Minute),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, pub, key)
 	if err != nil {
@@ -132,6 +132,29 @@ func TestGenerationCRLConfiguredIssuer(t *testing.T) {
 	}
 	if _, err := VerifyStandalone(der, trust); err != nil {
 		t.Fatal("real MTC PKIX path and CRL", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lifecycle := range []bool{false, true} {
+		start, end, err := VerificationTimeWindow(leaf, trust, lifecycle)
+		if err != nil || !end.Equal(root.NotAfter) || start.After(trust.Now) {
+			t.Fatal("selected path expiry not bound", start, end, err)
+		}
+	}
+	missingRoots := trust
+	missingRoots.Roots = nil
+	if _, _, err := VerificationTimeWindow(leaf, missingRoots, false); err == nil {
+		t.Fatal("implicit roots accepted")
+	}
+	expiredPath := trust
+	expiredPath.Now = root.NotAfter.Add(time.Second)
+	if _, _, err := VerificationTimeWindow(leaf, expiredPath, true); err == nil {
+		t.Fatal("lifecycle ignored root expiry")
+	}
+	if _, _, err := VerificationTimeWindow(nil, trust, false); err == nil {
+		t.Fatal("nil leaf accepted")
 	}
 	trust.CRLDER = makeCRL(trust.Now.Add(3*time.Hour), issuer)
 	if _, err := InspectCurrentCRL(trust); err == nil {
@@ -195,5 +218,29 @@ func TestGenerationCRLInspection(t *testing.T) {
 	trust.MaxCRLBytes = len(trust.CRLDER) - 1
 	if _, err := InspectCurrentCRL(trust); err == nil {
 		t.Fatal("oversized CRL accepted")
+	}
+}
+
+func TestVerificationTimeWindowDirectKey(t *testing.T) {
+	der, trust, _, _ := testSignedStandalone(t)
+	leaf, err := VerifyStandalone(der, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end, err := VerificationTimeWindow(leaf, trust, false)
+	if err != nil || !start.Equal(leaf.NotBefore) || !end.Equal(leaf.NotAfter) {
+		t.Fatal(start, end, err)
+	}
+	trust.Now = leaf.NotAfter.Add(time.Second)
+	if _, _, err := VerificationTimeWindow(leaf, trust, false); err == nil {
+		t.Fatal("expired leaf accepted")
+	}
+	start, end, err = VerificationTimeWindow(leaf, trust, true)
+	if err != nil || !start.Equal(leaf.NotBefore) || !end.IsZero() {
+		t.Fatal("lifecycle expiry contract", start, end, err)
+	}
+	trust.Now = leaf.NotBefore.Add(-time.Second)
+	if _, _, err := VerificationTimeWindow(leaf, trust, true); err == nil {
+		t.Fatal("future leaf accepted")
 	}
 }

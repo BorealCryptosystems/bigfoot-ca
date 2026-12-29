@@ -18,11 +18,12 @@ import (
 
 func openMTCGenericLifecycleValidator(current certificate.Trust,
 	options mtcLifecycleOptions, excludedTargets ...[]byte,
-) (*mtcLifecycleValidator, *truststate.Store, error) {
-	if options.authorityID == "" || sha256.Sum256(options.policy) != options.policyDigest {
+) (*mtcLegacyLifecycleValidator, *truststate.Store, error) {
+	source, ok := options.trustSource.(mtcLifecycleFilePolicy)
+	if !ok || options.authorityID == "" || sha256.Sum256(source.payload) != source.digest {
 		return nil, nil, errors.New("MTC lifecycle policy is not bound to this authority")
 	}
-	document, policy, err := transport.DecodeGenericTrustPolicyV1(options.policy,
+	document, policy, err := transport.DecodeGenericTrustPolicyV1(source.payload,
 		time.Now().UTC(), options.client.MaxPolicyBytes)
 	if err != nil || document.AuthorityID != options.authorityID || document.Distribution != "c2sp-private" {
 		return nil, nil, errors.New("MTC lifecycle generic policy is invalid or selects another authority")
@@ -49,18 +50,18 @@ func openMTCGenericLifecycleValidator(current certificate.Trust,
 	if err != nil {
 		// Bootstrap refuses an existing or partially written state. No repair
 		// or conversion from a different trust identity is attempted here.
-		err = state.Bootstrap(document.PolicyVersion, options.policyDigest, options.policy, validate)
-	} else if previous.Version != document.PolicyVersion || previous.Digest != options.policyDigest {
+		err = state.Bootstrap(document.PolicyVersion, source.digest, source.payload, validate)
+	} else if previous.Version != document.PolicyVersion || previous.Digest != source.digest {
 		// The operator supplied both these bytes and their independently
 		// pinned digest in the static configuration. The existing store
 		// rejects old versions and same-version substitutions.
-		err = state.ApplyAuthenticated(document.PolicyVersion, options.policy, validate)
+		err = state.ApplyAuthenticated(document.PolicyVersion, source.payload, validate)
 	}
 	if err != nil {
 		return nil, nil, errors.Join(err, state.Close())
 	}
 	options.client.State = state
-	return &mtcLifecycleValidator{
+	return &mtcLegacyLifecycleValidator{
 		trust:        current,
 		policy:       &policy,
 		distribution: options.client,
@@ -68,16 +69,20 @@ func openMTCGenericLifecycleValidator(current certificate.Trust,
 	}, state, nil
 }
 
-func (v *mtcLifecycleValidator) genericLifecyclePolicyCurrent() bool {
+func (v *mtcLegacyLifecycleValidator) genericLifecyclePolicyCurrent() bool {
 	if v == nil || v.policy == nil || v.distribution.State == nil {
+		return false
+	}
+	source, ok := v.options.trustSource.(mtcLifecycleFilePolicy)
+	if !ok {
 		return false
 	}
 	value, err := v.distribution.State.Snapshot()
 	return err == nil && value.Version == v.policy.PolicyVersion &&
-		value.Digest == v.options.policyDigest && time.Now().Before(v.policy.ExpiresAt)
+		value.Digest == source.digest && time.Now().Before(v.policy.ExpiresAt)
 }
 
-func (v *mtcLifecycleValidator) verifyGenericPrevious(ctx context.Context, der []byte) (*x509.Certificate, error) {
+func (v *mtcLegacyLifecycleValidator) verifyGenericPrevious(ctx context.Context, der []byte) (*x509.Certificate, error) {
 	if !v.genericLifecyclePolicyCurrent() {
 		return nil, errMTCUnavailable
 	}

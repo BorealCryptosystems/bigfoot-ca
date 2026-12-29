@@ -102,9 +102,9 @@ func TestMTCGenericLifecyclePolicyVersion(t *testing.T) {
 	selectPolicy := func(policy transport.GenericTrustPolicyV1) mtcLifecycleOptions {
 		t.Helper()
 		selected := options
-		selected.policy, err = json.Marshal(policy)
+		payload, err := json.Marshal(policy)
 		require.NoError(t, err)
-		selected.policyDigest = sha256.Sum256(selected.policy)
+		selected.trustSource = mtcLifecycleFilePolicy{payload: payload, digest: sha256.Sum256(payload)}
 		return selected
 	}
 	options = selectPolicy(first)
@@ -114,7 +114,7 @@ func TestMTCGenericLifecyclePolicyVersion(t *testing.T) {
 	_, err = validator.VerifyPrevious(t.Context(), []byte("malformed certificate"))
 	require.Error(t, err)
 	head := truststate.Checkpoint{Size: 1, Root: merkle.LeafHash([]byte("retained checkpoint"))}
-	require.NoError(t, state.AdvanceCheckpointForPolicy(1, options.policyDigest, head, nil))
+	require.NoError(t, state.AdvanceCheckpointForPolicy(1, options.trustSource.(mtcLifecycleFilePolicy).digest, head, nil))
 	require.NoError(t, state.Close())
 
 	for _, change := range []struct {

@@ -182,26 +182,30 @@ func mtcPathSignerKeysDistinct(chain []*x509.Certificate, public *mldsa.PublicKe
 	return true
 }
 
-func validCAChain(leaf *x509.Certificate, trust Trust,
+func validCAChain(leaf *x509.Certificate, trust Trust, allowExpiredLeaf bool) bool {
+	return len(validatedCAPath(leaf, trust, allowExpiredLeaf)) != 0
+}
+
+func validatedCAPath(leaf *x509.Certificate, trust Trust,
 	allowExpiredLeaf bool,
-) bool {
+) []*x509.Certificate {
 	ca, err := x509.ParseCertificate(trust.CACertificateDER)
 	if err != nil || !ca.IsCA || !ca.BasicConstraintsValid ||
 		ca.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return false
+		return nil
 	}
 	if trust.Revocation == RevocationCRLRequired &&
 		ca.KeyUsage&x509.KeyUsageCRLSign == 0 {
-		return false
+		return nil
 	}
 	name, err := IssuerName(trust.CAID)
 	if err != nil || !bytes.Equal(ca.RawSubject, name) ||
 		!bytes.Equal(leaf.RawIssuer, ca.RawSubject) {
-		return false
+		return nil
 	}
 	actualSPKI, err := x509.MarshalPKIXPublicKey(trust.CAPublic)
 	if err != nil || !bytes.Equal(actualSPKI, ca.RawSubjectPublicKeyInfo) {
-		return false
+		return nil
 	}
 	extensionCount := 0
 	for _, extension := range ca.Extensions {
@@ -211,11 +215,11 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 		extensionCount++
 		if !extension.Critical || !validMTCACapability(extension.Value,
 			leaf.SerialNumber) {
-			return false
+			return nil
 		}
 	}
 	if extensionCount != 1 {
-		return false
+		return nil
 	}
 	// Go does not know the draft MTC CA extension. Remove only this already
 	// validated critical extension from the parsed copy used for CA path
@@ -232,7 +236,7 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 	for _, encoded := range trust.IntermediateDER {
 		certificate, err := x509.ParseCertificate(encoded)
 		if err != nil {
-			return false
+			return nil
 		}
 		intermediates.AddCert(certificate)
 	}
@@ -242,7 +246,7 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
 	if err != nil {
-		return false
+		return nil
 	}
 	policy := composite.ChainOptions{
 		Time: trust.Now, Purpose: trust.Purpose,
@@ -272,9 +276,9 @@ func validCAChain(leaf *x509.Certificate, trust Trust,
 		if pathErr != nil {
 			continue
 		}
-		return true
+		return chain
 	}
-	return false
+	return nil
 }
 
 func validMTCACapability(encoded []byte, serial *big.Int) bool {

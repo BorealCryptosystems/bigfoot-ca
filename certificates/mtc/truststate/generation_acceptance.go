@@ -5,9 +5,11 @@ package truststate
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -65,7 +67,7 @@ func (domain generationDomain) accept(ctx context.Context, expected generationRa
 // accept rechecks the complete current security record and the live bounds in
 // one conditional native transaction. Another log may advance independently;
 // any change after this capture is a conflict, not an automatic retry.
-func (live *GenerationLiveSubtree) accept(ctx context.Context, start, end time.Time) error {
+func (live *GenerationLiveSubtree) accept(ctx context.Context, leaf *x509.Certificate, allowExpiredLeaf bool) error {
 	now := time.Now()
 	if err := live.Current(ctx, now); err != nil {
 		return err
@@ -75,6 +77,14 @@ func (live *GenerationLiveSubtree) accept(ctx context.Context, start, end time.T
 		return err
 	}
 	if err := live.verifier.checkSecurity(current.security); err != nil {
+		return err
+	}
+	policy, err := live.verifier.policyAt(now)
+	if err != nil {
+		return err
+	}
+	start, end, err := certificate.VerificationTimeWindow(leaf, policy.Certificate, allowExpiredLeaf)
+	if err != nil {
 		return err
 	}
 	window := generationTimeWindow{start: live.starts, end: live.expires}

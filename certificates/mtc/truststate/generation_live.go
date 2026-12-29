@@ -85,7 +85,7 @@ func (live *GenerationLiveSubtree) VerifyStandalone(ctx context.Context, der []b
 	if err != nil {
 		return nil, err
 	}
-	if err := live.accept(ctx, result.NotBefore, result.NotAfter); err != nil {
+	if err := live.accept(ctx, result, false); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -117,11 +117,7 @@ func (live *GenerationLiveSubtree) verifyRelative(ctx context.Context, der []byt
 	if err != nil {
 		return nil, err
 	}
-	expiry := result.NotAfter
-	if allowExpired {
-		expiry = time.Time{}
-	}
-	if err := live.accept(ctx, result.NotBefore, expiry); err != nil {
+	if err := live.accept(ctx, result, allowExpired); err != nil {
 		return nil, err
 	}
 	return result, nil

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -24,7 +25,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	mtcruntime "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/runtime"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 )
 
 var errMTCServices = errors.New("mtc services: invalid configuration or state")
@@ -68,7 +68,7 @@ type mtcServices struct {
 	completion         *acme.MTCCompletionService
 	gate               *mtcIssuerGate
 	options            mtcOptions
-	validationState    *truststate.Store
+	validationState    io.Closer
 	crlRefresh         func(context.Context) error
 	crlInterval        time.Duration
 	publicDistribution *transport.PublicDistribution
@@ -255,8 +255,8 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 			publicDistribution.Source.ConfirmedCheckpoint = confirmed
 		}
 	}
-	var validator *mtcLifecycleValidator
-	var validationState *truststate.Store
+	var validator mtcLifecycleValidator
+	var validationState io.Closer
 	if options.Lifecycle != nil {
 		var excludedTargets [][]byte
 		if sqlStore != nil {
@@ -274,12 +274,13 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 			excludedTargets = [][]byte{authorityTarget, viewTarget}
 		}
 		lifecycleOptions := *options.Lifecycle
+		lifecycleOptions.readCRL = ca.readMTCLifecycleCRL
 		if sqlStore != nil {
 			lifecycleOptions.stateDomainID = domains.State
 			lifecycleOptions.anchorDomainID = domains.Anchor
 		}
 		validator, validationState, err = openMTCLifecycleValidator(
-			options.Runtime.Trust, lifecycleOptions,
+			ctx, options.Runtime.Trust, lifecycleOptions,
 			excludedTargets...)
 		if err != nil {
 			return closeOnError(err)
@@ -335,7 +336,7 @@ type mtcIssuerGate struct {
 	issuerDER      []byte
 	validityMonths int
 	issuerExpiry   time.Time
-	validator      *mtcLifecycleValidator
+	validator      mtcLifecycleValidator
 	health         func() error
 	active         atomic.Bool
 	maintenance    atomic.Bool
@@ -387,7 +388,7 @@ func (g *mtcIssuerGate) MTCLifecycleProofPolicy() (
 	if g == nil || g.validator == nil || !g.available() {
 		return acme.MTCLifecycleProofPolicy{}, false
 	}
-	options := g.validator.options
+	_, options := g.validator.parameters()
 	return acme.MTCLifecycleProofPolicy{
 		MaxTokenBytes:  options.maxProofBytes,
 		MaxHeaderBytes: options.maxHeaderBytes,
@@ -400,8 +401,8 @@ func (g *mtcIssuerGate) MTCLifecycleIdentity() ([]byte, uint16) {
 	if g == nil || g.validator == nil || !g.available() {
 		return nil, 0
 	}
-	return append([]byte(nil), g.validator.trust.CAID...),
-		g.validator.trust.LogNumber
+	trust, _ := g.validator.parameters()
+	return append([]byte(nil), trust.CAID...), trust.LogNumber
 }
 
 func (g *mtcIssuerGate) VerifyMTCLifecyclePrevious(ctx context.Context,
@@ -714,6 +715,9 @@ func (s *mtcServices) stop() error {
 	}
 	if done != nil {
 		<-done
+	}
+	if s.options.Lifecycle != nil && s.options.Lifecycle.client.RPC != nil {
+		s.options.Lifecycle.client.RPC.CloseIdleConnections()
 	}
 	var validationError, viewError error
 	if s.validationState != nil {

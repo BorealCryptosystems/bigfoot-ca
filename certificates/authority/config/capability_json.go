@@ -180,6 +180,11 @@ func checkMTCJSON(data []byte) error {
 		if err := decoder.Decode(&value); err != nil {
 			return err
 		}
+		if strings.EqualFold(field, "lifecycle") {
+			if err := checkMTCLifecycleJSON(value); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := decoder.Token(); err != nil {
 		return err
@@ -192,6 +197,47 @@ func checkMTCJSON(data []byte) error {
 	}
 	if _, err := strict.Token(); err != io.EOF {
 		return fmt.Errorf("extra JSON after MTC configuration")
+	}
+	return nil
+}
+
+// The strict decoder rejects unknown fields, but encoding/json otherwise
+// accepts duplicate keys. Trust-source and store selection must be unambiguous.
+func checkMTCLifecycleJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return fmt.Errorf("MTC lifecycle configuration must be an object")
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		field, ok := name.(string)
+		if !ok || seen[strings.ToLower(field)] {
+			return fmt.Errorf("duplicate or invalid MTC lifecycle configuration key")
+		}
+		seen[strings.ToLower(field)] = true
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		if strings.EqualFold(field, "stateStore") || strings.EqualFold(field, "anchorStore") {
+			if err := checkDBJSON(value); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("extra JSON after MTC lifecycle configuration")
 	}
 	return nil
 }
