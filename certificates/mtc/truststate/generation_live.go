@@ -1,0 +1,109 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package truststate
+
+import (
+	"context"
+	"crypto/x509"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+)
+
+// GenerationLiveSubtree is an ephemeral validated landmark. Its roots never
+// become part of the retained policy or durable announcements. It expires
+// with the checkpoint freshness, landmark, policy and CRL used to acquire it.
+// Its zero value is unusable and its data cannot be replaced by the caller.
+type GenerationLiveSubtree struct {
+	verifier *GenerationVerifier
+	landmark certificate.GenericLandmark
+	expires  time.Time
+}
+
+// Current checks the live proof's deadlines and its generation/CRL binding.
+// It performs no I/O other than bounded reads of the two nosql domains.
+func (live *GenerationLiveSubtree) Current(ctx context.Context, now time.Time) error {
+	if live == nil || live.verifier == nil || now.IsZero() || !now.Before(live.expires) ||
+		!now.Before(time.Unix(live.landmark.ExpiresAt, 0)) {
+		return ErrState
+	}
+	return live.verifier.Current(ctx, now)
+}
+
+// Landmark returns the selected number and effective expiry for this live
+// use, not a declaration that the landmark is retained in durable trust.
+func (live *GenerationLiveSubtree) Landmark(ctx context.Context, now time.Time) (uint64, time.Time, error) {
+	if err := live.Current(ctx, now); err != nil {
+		return 0, time.Time{}, err
+	}
+	expires := time.Unix(live.landmark.ExpiresAt, 0)
+	for _, bound := range []time.Time{live.expires, live.verifier.expires, live.verifier.crlExpires} {
+		if !bound.IsZero() && bound.Before(expires) {
+			expires = bound
+		}
+	}
+	return live.landmark.Number, expires.UTC(), nil
+}
+
+func (live *GenerationLiveSubtree) policy(ctx context.Context, now time.Time) (certificate.GenericTrust, error) {
+	if err := live.Current(ctx, now); err != nil {
+		return certificate.GenericTrust{}, err
+	}
+	policy, err := live.verifier.policyAt(now)
+	if err != nil {
+		return policy, err
+	}
+	policy.Landmarks = []certificate.GenericLandmark{live.landmark}
+	return policy, nil
+}
+
+// VerifyStandalone checks the complete certificate under the captured policy,
+// using the acquired roots when the interval matches. Status is rechecked
+// before returning, with no acquisition or replay on an error.
+func (live *GenerationLiveSubtree) VerifyStandalone(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
+	policy, err := live.policy(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	result, err := certificate.VerifyStandaloneWithPolicy(der, policy)
+	if err != nil {
+		return nil, err
+	}
+	if err := live.Current(ctx, now); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// VerifyRelative requires a certificate matching the acquired landmark and
+// applies the same X.509, purpose and revocation checks as standalone use.
+func (live *GenerationLiveSubtree) VerifyRelative(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
+	return live.verifyRelative(ctx, der, now, false)
+}
+
+// VerifyRelativeForLifecycle defers only leaf expiry to the provisioner.
+// It does not authorize renewal/rekey or prove possession of a leaf key.
+func (live *GenerationLiveSubtree) VerifyRelativeForLifecycle(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
+	return live.verifyRelative(ctx, der, now, true)
+}
+
+func (live *GenerationLiveSubtree) verifyRelative(ctx context.Context, der []byte, now time.Time, allowExpired bool) (*x509.Certificate, error) {
+	policy, err := live.policy(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	var result *x509.Certificate
+	if allowExpired {
+		result, _, err = certificate.VerifyLandmarkRelativeForLifecycleWithPolicy(der, policy)
+	} else {
+		result, _, err = certificate.VerifyLandmarkRelativeWithPolicy(der, policy)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := live.Current(ctx, now); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

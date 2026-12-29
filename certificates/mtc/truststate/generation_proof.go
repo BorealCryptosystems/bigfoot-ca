@@ -49,6 +49,12 @@ type GenerationLogEvidence struct {
 func verifyGenerationLogEvidence(ctx context.Context, document TrustGenerationV1, log GenerationLog,
 	evidence GenerationLogEvidence, previous *generationHead, now time.Time, delegated bool,
 ) (generationHead, error) {
+	return verifyGenerationLogEvidenceAt(ctx, document, log, evidence, previous, now, delegated, nil)
+}
+
+func verifyGenerationLogEvidenceAt(ctx context.Context, document TrustGenerationV1, log GenerationLog,
+	evidence GenerationLogEvidence, previous *generationHead, now time.Time, delegated bool, freshness *generationCheckpointFreshness,
+) (generationHead, error) {
 	if ctx == nil || now.IsZero() || ctx.Err() != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return generationHead{}, ctx.Err()
@@ -95,10 +101,15 @@ func verifyGenerationLogEvidence(ctx context.Context, document TrustGenerationV1
 		if err != nil {
 			return generationHead{}, err
 		}
-		checkpoint, _, err := cosign.ParseCheckpointNote(item.Note, origin, name, approved.Public)
+		checkpoint, signature, err := cosign.ParseCheckpointNote(item.Note, origin, name, approved.Public)
 		if err != nil || checkpoint.Size < evidence.Size ||
 			!merkle.VerifyConsistency(checkpoint.Size, 0, evidence.Size, item.Consistency, evidence.Root, checkpoint.Root) {
 			return generationHead{}, ErrState
+		}
+		if freshness != nil {
+			if err := freshness.include(signature.Timestamp, now); err != nil {
+				return generationHead{}, err
+			}
 		}
 		verified[string(item.ID)] = true
 	}
