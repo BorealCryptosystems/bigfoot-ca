@@ -75,6 +75,7 @@ type mtcServices struct {
 	publicInterval     time.Duration
 	health             func() error
 	sqlFenced          bool
+	checkpointVerified bool
 	mu                 sync.Mutex
 	cancel             context.CancelFunc
 	done               chan struct{}
@@ -159,6 +160,17 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 		}
 		return nil, errors.Join(source, runtimeError, viewError)
 	}
+	checkpointVerified := true
+	if sqlStore == nil {
+		_, checkpointError := opened.Worker.Step(ctx)
+		checkpointVerified = checkpointError == nil
+		if ctx.Err() != nil {
+			return closeOnError(ctx.Err())
+		}
+		if checkpointError != nil {
+			log.Printf("MTC startup checkpoint unavailable; opening historical reads only: %v", checkpointError)
+		}
+	}
 	participant, err := ca.newMTCRegistryParticipant(opened, options)
 	if err != nil {
 		return closeOnError(err)
@@ -202,7 +214,7 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	if err != nil {
 		return closeOnError(err)
 	}
-	if ca.config.CRL.IsEnabled() {
+	if ca.config.CRL.IsEnabled() && checkpointVerified {
 		if err := ca.auth.GenerateMTCCRL(ctx, opened.Issuer,
 			options.CACertificateDER, time.Now().UTC()); err != nil {
 			return closeOnError(fmt.Errorf("initial MTC CRL: %w", err))
@@ -282,6 +294,7 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 		publicDistribution: publicDistribution,
 		health:             health,
 		sqlFenced:          sqlStore != nil,
+		checkpointVerified: checkpointVerified,
 	}
 	if sqlStore != nil && publicDistribution != nil {
 		ca.mtc.publicRestore = func(ctx context.Context) (bool, error) {
@@ -297,6 +310,9 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	if ca.config.CRL.IsEnabled() {
 		ca.mtc.crlInterval = ca.config.CRL.TickerDuration()
 		ca.mtc.crlRefresh = func(ctx context.Context) error {
+			if !ca.mtc.gate.maintenanceAvailable() {
+				return errMTCUnavailable
+			}
 			return ca.auth.GenerateMTCCRL(ctx, opened.Issuer,
 				options.CACertificateDER, time.Now().UTC())
 		}
@@ -315,6 +331,7 @@ type mtcIssuerGate struct {
 	validator      *mtcLifecycleValidator
 	health         func() error
 	active         atomic.Bool
+	maintenance    atomic.Bool
 	service        atomic.Pointer[mtcGateContext]
 }
 
@@ -324,6 +341,12 @@ type mtcGateContext struct {
 
 func (g *mtcIssuerGate) available() bool {
 	return g != nil && g.active.Load() && g.readable()
+}
+
+// Mutation of revocation state needs a checked checkpoint in this process.
+// A cold start without that check can expose only historical public results.
+func (g *mtcIssuerGate) maintenanceAvailable() bool {
+	return g != nil && g.maintenance.Load() && g.readable()
 }
 
 // Read access follows the lifetime of the stores, independently of issuance.
@@ -429,7 +452,7 @@ func (g *mtcIssuerGate) SubmitACMEMTCWithContext(ctx context.Context,
 func (g *mtcIssuerGate) RevokeMTC(ctx context.Context,
 	options *authority.RevokeOptions,
 ) error {
-	if !g.readable() {
+	if !g.maintenanceAvailable() {
 		return errMTCUnavailable
 	}
 	return g.issuer.RevokeMTC(ctx, options)
@@ -483,50 +506,79 @@ func (s *mtcServices) run(parent context.Context) error {
 	s.done = make(chan struct{})
 	done := s.done
 	s.gate.service.Store(&mtcGateContext{ctx: ctx})
-	s.gate.active.Store(true)
+	s.gate.active.Store(false)
 	s.mu.Unlock()
 	defer func() {
 		s.gate.active.Store(false)
+		s.gate.maintenance.Store(false)
 		s.gate.service.Store(nil)
 		cancel()
 		close(done)
 	}()
 
+	s.gate.maintenance.Store(s.checkpointVerified)
+	issuanceReady := true
+	if !s.sqlFenced {
+		if _, err := s.runtime.Worker.Step(ctx); err != nil {
+			issuanceReady = false
+			if failure := s.serviceResult("checkpoint startup", ctx, err); failure != nil {
+				log.Printf("MTC issuance did not start; historical reads remain available: %v", failure)
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if issuanceReady {
+		s.gate.maintenance.Store(true)
+		if !s.checkpointVerified && s.crlRefresh != nil {
+			if err := s.crlRefresh(ctx); err != nil {
+				issuanceReady = false
+				if failure := s.serviceResult("initial CRL", ctx, err); failure != nil {
+					log.Printf("MTC initial CRL unavailable: %v", failure)
+				}
+			}
+		}
+	}
+	s.gate.active.Store(issuanceReady)
+
 	group, groupContext := errgroup.WithContext(ctx)
 	writerParent, stopWriters := context.WithCancel(groupContext)
 	defer stopWriters()
 	writers, writerContext := errgroup.WithContext(writerParent)
-	if s.health != nil {
-		writers.Go(func() error {
-			ticker := time.NewTicker(s.options.WorkerInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-writerContext.Done():
-					return nil
-				case <-ticker.C:
-					if err := s.health(); err != nil {
-						return s.serviceResult("SQL continuity", writerContext, err)
+	if issuanceReady {
+		if s.health != nil {
+			writers.Go(func() error {
+				ticker := time.NewTicker(s.options.WorkerInterval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-writerContext.Done():
+						return nil
+					case <-ticker.C:
+						if err := s.health(); err != nil {
+							return s.serviceResult("SQL continuity", writerContext, err)
+						}
 					}
 				}
-			}
+			})
+		}
+		writers.Go(func() error {
+			return s.serviceResult("checkpoint worker", writerContext,
+				s.runtime.Worker.Run(writerContext, s.options.WorkerInterval,
+					s.options.MaxRetries))
+		})
+		writers.Go(func() error {
+			return s.serviceResult("landmark manager", writerContext,
+				s.runtime.Landmark.Run(writerContext, s.options.LandmarkInterval,
+					s.options.MaxRetries))
+		})
+		writers.Go(func() error {
+			return s.serviceResult("ACME completion", writerContext,
+				s.completion.Run(writerContext, s.options.CompletionInterval,
+					s.options.MaxRetries))
 		})
 	}
-	writers.Go(func() error {
-		return s.serviceResult("checkpoint worker", writerContext,
-			s.runtime.Worker.Run(writerContext, s.options.WorkerInterval,
-				s.options.MaxRetries))
-	})
-	writers.Go(func() error {
-		return s.serviceResult("landmark manager", writerContext,
-			s.runtime.Landmark.Run(writerContext, s.options.LandmarkInterval,
-				s.options.MaxRetries))
-	})
-	writers.Go(func() error {
-		return s.serviceResult("ACME completion", writerContext,
-			s.completion.Run(writerContext, s.options.CompletionInterval,
-				s.options.MaxRetries))
-	})
 	group.Go(func() error {
 		if err := writers.Wait(); err != nil && groupContext.Err() == nil {
 			// The failure is retained by serviceResult. Do not close the
@@ -539,7 +591,7 @@ func (s *mtcServices) run(parent context.Context) error {
 		<-groupContext.Done()
 		return nil
 	})
-	if s.crlRefresh != nil {
+	if s.crlRefresh != nil && s.gate.maintenance.Load() {
 		group.Go(func() error {
 			ticker := time.NewTicker(s.crlInterval)
 			defer ticker.Stop()
@@ -616,6 +668,11 @@ func (s *mtcServices) serviceResult(name string, ctx context.Context, err error)
 	s.gate.active.Store(false)
 	if err == nil {
 		err = errors.New("service stopped without cancellation")
+	}
+	if !errors.Is(err, transport.ErrRemote) {
+		// A structural or integrity failure cannot authorize new CRLs or
+		// revocation writes. Previously verified public results stay readable.
+		s.gate.maintenance.Store(false)
 	}
 	failure := fmt.Errorf("MTC %s: %w", name, err)
 	s.mu.Lock()

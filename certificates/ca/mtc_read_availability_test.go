@@ -79,7 +79,7 @@ func TestMTCGuardFailurePreservesReadServices(t *testing.T) {
 		}()
 		deadline := time.NewTimer(300 * time.Second)
 		defer deadline.Stop()
-		for ca.mtc.gate.service.Load() == nil || ca.mtc.gate.active.Load() {
+		for ca.MTCServiceError() == nil {
 			select {
 			case err := <-result:
 				result <- err
@@ -108,7 +108,7 @@ func TestMTCGuardFailurePreservesReadServices(t *testing.T) {
 		_, port, err := net.SplitHostPort(cfg.Address)
 		require.NoError(t, err)
 		readMTCTestResource(t, client, "https://localhost:"+port+"/health", http.StatusOK)
-		require.ErrorContains(t, ca.MTCServiceError(), "checkpoint worker")
+		require.ErrorContains(t, ca.MTCServiceError(), "checkpoint startup")
 		require.ErrorContains(t, ca.MTCServiceError(), "remote service unavailable")
 		require.NotEmpty(t, ca.mtc.gate.CertificatePropertiesPEM())
 		got, properties, err := ca.mtc.gate.CompleteLandmarkRelative(ctx, request)

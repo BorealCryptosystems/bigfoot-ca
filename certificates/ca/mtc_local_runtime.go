@@ -92,7 +92,7 @@ func (ca *CA) openMTCLocalRuntime(ctx context.Context,
 	if err != nil {
 		return nil, viewStore, err
 	}
-	opened, err = mtcruntime.OpenLocalStores(ctx, options.Runtime,
+	opened, err = mtcruntime.PrepareLocalStores(ctx, options.Runtime,
 		journal, view)
 	if err != nil {
 		return nil, viewStore, err

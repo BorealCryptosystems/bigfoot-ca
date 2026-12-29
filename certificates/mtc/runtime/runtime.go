@@ -154,6 +154,17 @@ func Open(ctx context.Context, options Options) (_ *Runtime, err error) {
 func openLocalComponents(ctx context.Context, options Options,
 	journal Journal, view View,
 ) (*Runtime, error) {
+	opened, err := prepareLocalComponents(options, journal, view)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := opened.Worker.Step(ctx); err != nil {
+		return nil, fmt.Errorf("mtc runtime reconciliation: %w", err)
+	}
+	return opened, nil
+}
+
+func prepareLocalComponents(options Options, journal Journal, view View) (*Runtime, error) {
 	var engine *issuer.Issuer
 	var err error
 	if options.LDP == nil {
@@ -178,9 +189,6 @@ func openLocalComponents(ctx context.Context, options Options,
 		options.MaxLifetime)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := coordinator.Step(ctx); err != nil {
-		return nil, fmt.Errorf("mtc runtime reconciliation: %w", err)
 	}
 	return &Runtime{Journal: journal, View: view, Issuer: engine,
 		Worker: coordinator, Landmark: manager}, nil

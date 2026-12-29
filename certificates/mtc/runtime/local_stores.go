@@ -20,6 +20,24 @@ import (
 func OpenLocalStores(ctx context.Context, options Options,
 	journal *ledger.NoSQLJournal, view *cosign.NoSQLView,
 ) (*Runtime, error) {
+	return localStores(ctx, options, journal, view, true)
+}
+
+// PrepareLocalStores validates local identities, keys and stores and builds
+// their services without contacting the guard or mirror. It grants no append
+// or completion permission. The owner must keep its issuance gate closed until
+// Worker.Step succeeds, and supervise Worker for the lifetime of that gate.
+// Historical reads can remain available when that checkpoint check fails.
+// The caller retains both nosql handles and must drain services before Close.
+func PrepareLocalStores(ctx context.Context, options Options,
+	journal *ledger.NoSQLJournal, view *cosign.NoSQLView,
+) (*Runtime, error) {
+	return localStores(ctx, options, journal, view, false)
+}
+
+func localStores(ctx context.Context, options Options,
+	journal *ledger.NoSQLJournal, view *cosign.NoSQLView, admitCheckpoint bool,
+) (*Runtime, error) {
 	if ctx == nil || ctx.Err() != nil || isNilService(options.Signer) ||
 		isNilService(options.Guard) || isNilService(options.Mirror) ||
 		isNilService(journal) || isNilService(view) ||
@@ -57,5 +75,8 @@ func OpenLocalStores(ctx context.Context, options Options,
 	if err != nil || viewState.Origin != origin {
 		return nil, errors.Join(err, ErrConfiguration)
 	}
-	return openLocalComponents(ctx, options, journal, view)
+	if admitCheckpoint {
+		return openLocalComponents(ctx, options, journal, view)
+	}
+	return prepareLocalComponents(options, journal, view)
 }
