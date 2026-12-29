@@ -39,7 +39,7 @@ func checkMTCMirrorLifecycle(previous, next *config.Config, role authorityRoleRe
 		return errors.New("MTC replacement mirror lifecycle policy is invalid")
 	}
 	trust, err := policy.CheckpointTrust(next.MTC.MirrorID)
-	if err != nil || !bytes.Equal(trust.CAID, next.MTC.CAID) || trust.LogNumber != next.MTC.LogNumber ||
+	if err != nil || !bytes.Equal(trust.CAID, next.MTC.CAID) || trust.LogNumber != role.LogNumber ||
 		!bytes.Equal(trust.CAPublic.Bytes(), next.MTC.CAPublic) || !bytes.Equal(trust.MirrorPublic.Bytes(), next.MTC.MirrorPublic) {
 		return errors.New("MTC lifecycle policy does not authorize the replacement mirror for this CA and log")
 	}

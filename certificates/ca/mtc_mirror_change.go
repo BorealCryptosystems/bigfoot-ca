@@ -107,6 +107,9 @@ func ChangeMTCMirror(ctx context.Context, previous, next *config.Config, note []
 	if err != nil || !bytes.Equal(raw, expected) {
 		return result, errors.New("MTC mirror change previous configuration differs from the durable role")
 	}
+	if previous.MTC.LastLogNumber != 0 {
+		return changeMTCFamilyMirror(ctx, store, previous, next, before, after, raw, note)
+	}
 	tx := new(database.Tx)
 	limit := certificate.DefaultLimits().MaxCertificateBytes
 	identity, head, err := ledger.AddNoSQLJournalHeadCheck(ctx, tx, store, before.Origin,
