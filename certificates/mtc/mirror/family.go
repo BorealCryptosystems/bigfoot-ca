@@ -44,9 +44,9 @@ type Family struct {
 	activeLog   uint16
 }
 
-// Version three includes the public address index and publication cursor.
+// Version four adds family-wide immutable signer bindings.
 // Earlier development layouts are refused rather than modified on open.
-const mirrorFamilyFormat = 3
+const mirrorFamilyFormat = 4
 
 // OpenFamily opens a local mirror family starting at log one. Existing
 // single-log files are refused, including empty files with a legacy schema.
@@ -54,11 +54,19 @@ const mirrorFamilyFormat = 3
 func OpenFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.PublicKey,
 	signer *cosign.Signer, last uint16, maxEntries uint64, maxBatch int,
 ) (*Family, error) {
+	return openFamily(logPath, statePath, firstOrigin, caName, caPublic, signer,
+		last, maxEntries, maxBatch, familyOpenRuntime)
+}
+
+func openFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.PublicKey,
+	signer *cosign.Signer, last uint16, maxEntries uint64, maxBatch int, mode familyOpenMode,
+) (*Family, error) {
 	if logPath == "" || statePath == "" || filepath.Clean(logPath) == filepath.Clean(statePath) ||
 		!strings.HasSuffix(firstOrigin, ".1") || last <= 1 ||
 		maxEntries == 0 || maxEntries > merkle.MaxTreeSize || maxBatch <= 0 || uint64(maxBatch) > maxEntries ||
-		caPublic == nil || caPublic.Parameters().String() != "ML-DSA-44" || signer == nil ||
-		bytes.Equal(caPublic.Bytes(), signer.Public().Bytes()) ||
+		caPublic == nil || caPublic.Parameters().String() != "ML-DSA-44" ||
+		mode > familyOpenInspect || mode != familyOpenInspect && signer == nil ||
+		signer != nil && bytes.Equal(caPublic.Bytes(), signer.Public().Bytes()) ||
 		(checkpoint.State{Origin: firstOrigin, Root: merkle.EmptyHash()}).Validate() != nil {
 		return nil, ErrReplica
 	}
@@ -91,15 +99,15 @@ func OpenFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.
 		return nil, err
 	}
 	f.identity = sha256.Sum256(encoded)
-	f.logs, err = openMirrorStore(logPath)
+	f.logs, err = openFamilyStore(logPath, mode)
 	if err != nil {
 		return nil, err
 	}
-	f.state, err = openMirrorStore(statePath)
+	f.state, err = openFamilyStore(statePath, mode)
 	if err != nil {
 		return nil, errors.Join(err, f.logs.Close())
 	}
-	if err = f.initialize(); err != nil {
+	if err = f.initialize(mode); err != nil {
 		return nil, errors.Join(err, f.Close())
 	}
 	return f, nil
@@ -150,7 +158,7 @@ func (f *Family) openReplica(number uint16, writable bool) (*Replica, error) {
 		return nil, err
 	}
 	scope, err := logstore.OpenAtomic(context.Background(), f.state, f.layout, number,
-		mirrorFamilyTables(), [][]byte{mirrorFamilyTable})
+		mirrorFamilyTables(), mirrorFamilySharedTables())
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +184,16 @@ func (f *Family) openReplica(number uint16, writable bool) (*Replica, error) {
 			return err
 		}
 		r.publicName, r.publicKey, err = decodeFamilyPublic(key)
-		return err
+		if err != nil {
+			return err
+		}
+		id := sha256.Sum256([]byte(r.publicName))
+		bound, err := tx.Get(signerBindingsTable, id[:])
+		expected := sha256.Sum256(r.publicKey.Bytes())
+		if err != nil || !bytes.Equal(bound, expected[:]) {
+			return errors.Join(ErrReplica, err)
+		}
+		return checkActiveSigner(tx, r.publicName, r.publicKey)
 	})
 	if err != nil {
 		return nil, err

@@ -61,6 +61,12 @@ func ReplaceSigner(ctx context.Context, logPath, statePath, origin, caName strin
 func (r *Replica) adoptSigner(ctx context.Context, previousName string, previousPublic *mldsa.PublicKey) (
 	checkpoint.State, cosign.Signature, error,
 ) {
+	return r.adoptSignerBound(ctx, previousName, previousPublic, nil)
+}
+
+func (r *Replica) adoptSignerBound(ctx context.Context, previousName string, previousPublic *mldsa.PublicKey,
+	family *familySignerReplacement,
+) (checkpoint.State, cosign.Signature, error) {
 	if r == nil || r.state == nil || r.log == nil || r.signer == nil || ctx == nil ||
 		previousPublic == nil || previousPublic.Parameters().String() != "ML-DSA-44" ||
 		previousName == r.caName || r.signer.PublicName() == r.caName ||
@@ -85,8 +91,16 @@ func (r *Replica) adoptSigner(ctx context.Context, previousName string, previous
 		return checkpoint.State{}, cosign.Signature{}, errors.Join(ErrReplica, err)
 	}
 	limits := database.TransactionLimits{MaxKeyBytes: 32, MaxValueBytes: signatureBytes}
+	if family != nil {
+		limits.MaxValueBytes = 65535
+	}
 	var oldCA, oldMirror, oldActive []byte
 	readCurrent := func(tx database.ReadTransaction) error {
+		if family != nil {
+			if err := family.check(tx); err != nil {
+				return err
+			}
+		}
 		state, err := readState(tx, r.origin)
 		if err != nil || state != head {
 			return ErrReplica
@@ -173,6 +187,11 @@ func (r *Replica) adoptSigner(ctx context.Context, previousName string, previous
 		id := sha256.Sum256([]byte(r.signer.PublicName()))
 		if err := tx.Set(metaBucket, activeSignerKey, id[:]); err != nil {
 			return err
+		}
+		if family != nil {
+			if err := family.install(tx, r.signer); err != nil {
+				return err
+			}
 		}
 		if head.Size == 0 {
 			return nil

@@ -46,11 +46,15 @@ func (f *Family) scope(owner database.AtomicStore, read database.ReadTransaction
 ) error {
 	limits := mirrorFamilyLimits()
 	limits.MaxKeyBytes -= 3
+	shared := [][]byte{mirrorFamilyTable}
+	if owner == f.state {
+		shared = mirrorFamilySharedTables()
+	}
 	return logstore.InAtomicTransaction(owner, read, write, f.layout, number,
-		tables, [][]byte{mirrorFamilyTable}, limits, action)
+		tables, shared, limits, action)
 }
 
-func (f *Family) initialize() error {
+func (f *Family) initialize(mode familyOpenMode) error {
 	logPresent, err := familyTablePresent(f.logs)
 	if err != nil {
 		return err
@@ -61,6 +65,9 @@ func (f *Family) initialize() error {
 		// or rollback bounds are reconstructed from the remaining file.
 		return errors.Join(ErrReplica, err)
 	}
+	if mode != familyOpenRuntime && !logPresent {
+		return ErrReplica
+	}
 	if !logPresent {
 		for _, item := range []struct {
 			db     database.AtomicStore
@@ -70,7 +77,7 @@ func (f *Family) initialize() error {
 			{f.state, mirrorFamilyTables()},
 		} {
 			err := item.db.View(context.Background(), mirrorFamilyLimits(), func(tx database.ReadTransaction) error {
-				for _, table := range append(item.tables, mirrorFamilyTable) {
+				for _, table := range append(item.tables, mirrorFamilyTable, signerBindingsTable) {
 					present, err := tx.TableExists(table)
 					if err != nil || present {
 						return errors.Join(ErrReplica, err)
@@ -108,7 +115,7 @@ func (f *Family) initialize() error {
 	f.domain = bytes.Clone(identity.Domain[:])
 	if !statePresent {
 		err = f.state.Modify(context.Background(), mirrorFamilyLimits(), func(tx database.WriteTransaction) error {
-			if err := logstore.InitializeAtomicLayout(tx, f.layout, mirrorFamilyTables(), [][]byte{mirrorFamilyTable}); err != nil {
+			if err := logstore.InitializeAtomicLayout(tx, f.layout, mirrorFamilyTables(), mirrorFamilySharedTables()); err != nil {
 				return err
 			}
 			if err := tx.Set(mirrorFamilyTable, familyIdentityKey, f.stateIdentity()); err != nil {
@@ -136,7 +143,7 @@ func (f *Family) initialize() error {
 	if err != nil {
 		return err
 	}
-	f.active, err = f.openReplica(current, true)
+	f.active, err = f.openReplica(current, mode == familyOpenRuntime)
 	if err != nil {
 		return fmt.Errorf("open current mirror family replica: %w", err)
 	}
@@ -190,6 +197,14 @@ func emptyFamilyScope(tx database.ReadTransaction, tables [][]byte) error {
 }
 
 func (f *Family) initializeState(tx database.WriteTransaction, number uint16) error {
+	if err := checkSignerBinding(tx, f.signer.PublicName(), f.signer.Public()); err != nil {
+		return err
+	}
+	id := sha256.Sum256([]byte(f.signer.PublicName()))
+	key := sha256.Sum256(f.signer.Public().Bytes())
+	if err := tx.Set(signerBindingsTable, id[:], key[:]); err != nil {
+		return err
+	}
 	err := f.scope(f.state, tx, tx, number, mirrorFamilyTables(), func(_ database.ReadTransaction, scoped database.WriteTransaction) error {
 		if err := emptyFamilyScope(scoped, mirrorFamilyTables()); err != nil {
 			return err
