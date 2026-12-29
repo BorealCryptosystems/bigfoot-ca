@@ -64,23 +64,26 @@ func SubtreeDigest(reference checkpoint.State,
 func (r *Replica) beginFenced(claim effect.Claim) (effect.Result, bool, error) {
 	var result effect.Result
 	var first bool
-	err := r.write(func(tx database.WriteTransaction) error {
+	err := r.writeEffectScope(func(tx, physical database.WriteTransaction) error {
 		if err := checkMirrorMode(tx, true); err != nil {
 			return err
 		}
 		var err error
-		result, first, err = effect.BeginTransaction(tx, claim)
+		result, first, err = r.beginEffect(physical, claim)
 		return err
 	})
 	return result, first, err
 }
 
 func (r *Replica) completeFenced(claim effect.Claim, result []byte) error {
-	return r.write(func(tx database.WriteTransaction) error {
+	return r.writeEffectScope(func(tx, physical database.WriteTransaction) error {
 		if err := checkMirrorMode(tx, true); err != nil {
 			return err
 		}
-		return effect.CompleteTransaction(tx, claim, result)
+		if r.family != nil {
+			return effect.CompleteFamilyTransaction(physical, r.number, claim, result)
+		}
+		return effect.CompleteTransaction(physical, claim, result)
 	})
 }
 
@@ -90,9 +93,9 @@ func (r *Replica) LookupEffect(id [32]byte) (effect.Result, bool, error) {
 	}
 	var result effect.Result
 	var found bool
-	err := r.read(func(tx database.ReadTransaction) error {
+	err := r.readEffectScope(func(_ database.ReadTransaction, physical database.ReadTransaction) error {
 		var err error
-		result, found, err = effect.LookupTransaction(tx, id)
+		result, found, err = r.lookupEffect(physical, id)
 		return err
 	})
 	return result, found, err
@@ -122,6 +125,14 @@ func (r *Replica) ApplyFenced(claim effect.Claim,
 	if err != nil {
 		return nil, err
 	}
+	return r.finishFencedApply(claim, candidate, records, proof, caSignature, prior, first)
+}
+
+func (r *Replica) finishFencedApply(claim effect.Claim, candidate checkpoint.Candidate,
+	records []ledger.Record, proof []merkle.Hash, caSignature cosign.Signature,
+	prior effect.Result, first bool,
+) ([]byte, error) {
+	var err error
 	if prior.Complete {
 		return prior.Bytes, nil
 	}

@@ -39,7 +39,7 @@ func (r *Replica) RefreshPublicCheckpoint(refresh effect.PublicRefresh,
 	}
 	var prior effect.Result
 	var first bool
-	if err := r.write(func(tx database.WriteTransaction) error {
+	if err := r.writeEffectScope(func(tx, physical database.WriteTransaction) error {
 		meta := metaBucket
 		if err := checkMirrorMode(tx, true); err != nil {
 			return err
@@ -52,7 +52,7 @@ func (r *Replica) RefreshPublicCheckpoint(refresh effect.PublicRefresh,
 			return ErrReplica
 		}
 		var err error
-		prior, first, err = effect.BeginTransaction(tx, claim)
+		prior, first, err = r.beginEffect(physical, claim)
 		return err
 	}); err != nil {
 		return nil, err

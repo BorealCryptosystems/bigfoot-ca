@@ -26,6 +26,16 @@ func (r *Replica) EnableFencedProtocol() error {
 	if r == nil || r.state == nil || r.log == nil {
 		return ErrReplica
 	}
+	if r.family != nil {
+		fenced, err := r.family.FencedProtocol()
+		if err != nil {
+			return err
+		}
+		if !fenced {
+			return ErrReplica
+		}
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.write(func(tx database.WriteTransaction) error {

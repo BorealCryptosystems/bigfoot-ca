@@ -161,6 +161,10 @@ func PublicSnapshotResult(wire []byte) ([]byte, error) {
 // ReadPublicSnapshotTransaction requires a completed local effect receipt for the exact
 // persisted snapshot. It does not infer success from a pending intent.
 func ReadPublicSnapshotTransaction(tx database.ReadTransaction) (PublicSnapshot, bool, error) {
+	return readPublicSnapshotTransaction(tx, 0)
+}
+
+func readPublicSnapshotTransaction(tx database.ReadTransaction, number uint16) (PublicSnapshot, bool, error) {
 	present, err := tx.TableExists(publicSnapshotBucket)
 	if err != nil {
 		return PublicSnapshot{}, false, err
@@ -168,7 +172,7 @@ func ReadPublicSnapshotTransaction(tx database.ReadTransaction) (PublicSnapshot,
 	if !present {
 		return PublicSnapshot{}, false, nil
 	}
-	wire, err := effectRecord(tx, publicSnapshotBucket, publicSnapshotKey)
+	wire, err := effectRecord(tx, publicSnapshotBucket, snapshotKey(number))
 	if err != nil {
 		return PublicSnapshot{}, false, err
 	}
@@ -179,7 +183,7 @@ func ReadPublicSnapshotTransaction(tx database.ReadTransaction) (PublicSnapshot,
 	if err != nil {
 		return PublicSnapshot{}, false, err
 	}
-	result, found, err := LookupTransaction(tx, snapshot.Claim.ID)
+	result, found, err := lookupTransaction(tx, snapshot.Claim.ID, receiptKey(number, snapshot.Claim.ID))
 	if err != nil || !found || !result.Complete ||
 		result.Claim != snapshot.Claim {
 		return PublicSnapshot{}, false, ErrCorrupt
@@ -197,6 +201,10 @@ func ReadPublicSnapshotTransaction(tx database.ReadTransaction) (PublicSnapshot,
 func WritePublicSnapshotTransaction(tx database.WriteTransaction,
 	snapshot PublicSnapshot,
 ) ([]byte, error) {
+	return writePublicSnapshotTransaction(tx, snapshot, 0)
+}
+
+func writePublicSnapshotTransaction(tx database.WriteTransaction, snapshot PublicSnapshot, number uint16) ([]byte, error) {
 	wire, err := snapshot.Marshal()
 	if err != nil {
 		return nil, err
@@ -207,7 +215,7 @@ func WritePublicSnapshotTransaction(tx database.WriteTransaction,
 	if err := tx.CreateTable(publicSnapshotBucket); err != nil {
 		return nil, err
 	}
-	prior, found, err := ReadPublicSnapshotTransaction(tx)
+	prior, found, err := readPublicSnapshotTransaction(tx, number)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +225,7 @@ func WritePublicSnapshotTransaction(tx database.WriteTransaction,
 				!bytes.Equal(snapshot.Note, prior.Note))) {
 		return nil, ErrConflict
 	}
-	result, first, err := BeginTransaction(tx, snapshot.Claim)
+	result, first, err := beginTransaction(tx, snapshot.Claim, receiptKey(number, snapshot.Claim.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -232,10 +240,10 @@ func WritePublicSnapshotTransaction(tx database.WriteTransaction,
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Set(publicSnapshotBucket, publicSnapshotKey, wire); err != nil {
+	if err := tx.Set(publicSnapshotBucket, snapshotKey(number), wire); err != nil {
 		return nil, err
 	}
-	if err := CompleteTransaction(tx, snapshot.Claim, response); err != nil {
+	if err := completeTransaction(tx, snapshot.Claim, response, receiptKey(number, snapshot.Claim.ID)); err != nil {
 		return nil, err
 	}
 	return response, nil

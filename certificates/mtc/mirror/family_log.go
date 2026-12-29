@@ -102,56 +102,87 @@ func (l *FamilyLog) CheckpointNote() ([]byte, error) {
 func (l *FamilyLog) Apply(c checkpoint.Candidate, records []ledger.Record,
 	proof []merkle.Hash, caSignature cosign.Signature,
 ) (cosign.Signature, error) {
-	if l == nil || l.family == nil {
+	if err := l.validateApplyInput(c, records, caSignature); err != nil {
+		return cosign.Signature{}, err
+	}
+	f := l.family
+	if f.fenced {
 		return cosign.Signature{}, ErrReplica
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	current, err := l.prepareApply(c, records, proof)
+	if err != nil {
+		return cosign.Signature{}, err
+	}
+	r, err := l.applyTarget(current)
+	if err != nil {
+		return cosign.Signature{}, err
+	}
+	return r.Apply(c, records, proof, caSignature)
+}
+
+func (l *FamilyLog) validateApplyInput(c checkpoint.Candidate, records []ledger.Record, caSignature cosign.Signature) error {
+	if l == nil || l.family == nil {
+		return ErrReplica
 	}
 	f := l.family
 	if c.Origin != f.origin(l.number) || c.Validate() != nil || c.Size > f.layout.Capacity ||
 		len(records) == 0 || len(records) > f.maxBatch || caSignature.Name != f.caName ||
 		cosign.Verify(f.caPublic, caSignature, c.Origin, 0, c.Size, c.Root) != nil {
-		return cosign.Signature{}, ErrReplica
+		return ErrReplica
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	return nil
+}
+
+// prepareApply checks a target while the family's existing mutation mutex is
+// held. It neither advances the catalog nor creates the next log.
+func (l *FamilyLog) prepareApply(c checkpoint.Candidate, records []ledger.Record, proof []merkle.Hash) (uint16, error) {
+	f := l.family
 	current, err := f.current()
 	if err != nil {
-		return cosign.Signature{}, err
+		return 0, err
 	}
 	if l.number < current {
 		// Closed logs retain their original receipt, but do not replay Apply
 		// or invoke the old signer. Observation uses LatestSignature.
-		return cosign.Signature{}, ErrReplica
+		return 0, ErrReplica
 	}
 	if l.number > current {
+		if err := f.checkFullPredecessor(current); err != nil {
+			return 0, err
+		}
 		if uint32(l.number) != uint32(current)+1 || c.PreviousSize != 0 ||
 			c.PreviousRoot != merkle.EmptyHash() || uint64(len(records)) != c.Size || len(proof) != 0 {
-			return cosign.Signature{}, ErrReplica
+			return 0, ErrReplica
 		}
 		entries := make([][]byte, len(records))
 		ids := make(map[[32]byte]bool, len(records))
 		for i, record := range records {
 			if record.RequestID == [32]byte{} || ids[record.RequestID] {
-				return cosign.Signature{}, ErrReplica
+				return 0, ErrReplica
 			}
 			if _, err := merkle.ParseLogEntry(record.Wire); err != nil {
-				return cosign.Signature{}, err
+				return 0, err
 			}
 			ids[record.RequestID] = true
 			entries[i] = record.Wire
 		}
 		tree, err := merkle.NewTree(entries, f.layout.Capacity)
 		if err != nil || tree.Root() != c.Root {
-			return cosign.Signature{}, errors.Join(ErrReplica, err)
-		}
-		if err := f.advance(current, l.number); err != nil {
-			return cosign.Signature{}, err
+			return 0, errors.Join(ErrReplica, err)
 		}
 	}
-	r, err := f.writer(l.number)
-	if err != nil {
-		return cosign.Signature{}, err
+	return current, nil
+}
+
+func (l *FamilyLog) applyTarget(current uint16) (*Replica, error) {
+	if l.number > current {
+		if err := l.family.advance(current, l.number); err != nil {
+			return nil, err
+		}
 	}
-	return r.Apply(c, records, proof, caSignature)
+	return l.family.writer(l.number)
 }
 
 // writer is called only with the family mutex held. It retains the current

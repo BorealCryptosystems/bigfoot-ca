@@ -24,15 +24,21 @@ type familyFixture struct {
 	family                     *Family
 	ca, signer                 *cosign.Signer
 	logPath, statePath, origin string
+	fenced                     bool
 }
 
 func newFamilyFixture(t *testing.T) *familyFixture {
+	return newFamilyFixtureProtocol(t, false)
+}
+
+func newFamilyFixtureProtocol(t *testing.T, fenced bool) *familyFixture {
 	t.Helper()
 	dir := t.TempDir()
 	x := &familyFixture{
 		logPath:   filepath.Join(dir, "logs.db"),
 		statePath: filepath.Join(dir, "states.db"),
 		origin:    "oid/1.3.6.1.4.1.32473.1.0.1",
+		fenced:    fenced,
 	}
 	for _, item := range []struct {
 		name        string
@@ -58,7 +64,11 @@ func newFamilyFixture(t *testing.T) *familyFixture {
 func (x *familyFixture) reopen(t *testing.T) {
 	t.Helper()
 	var err error
-	x.family, err = OpenFamily(x.logPath, x.statePath, x.origin, x.ca.PublicName(), x.ca.Public(), x.signer, 3, 1, 1)
+	open := OpenFamily
+	if x.fenced {
+		open = OpenFencedFamily
+	}
+	x.family, err = open(x.logPath, x.statePath, x.origin, x.ca.PublicName(), x.ca.Public(), x.signer, 3, 1, 1)
 	require.NoError(t, err)
 }
 

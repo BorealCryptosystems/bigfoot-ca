@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/internal/logstore"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -118,6 +119,14 @@ func (f *Family) initialize(mode familyOpenMode) error {
 			if err := logstore.InitializeAtomicLayout(tx, f.layout, mirrorFamilyTables(), mirrorFamilySharedTables()); err != nil {
 				return err
 			}
+			if f.fenced {
+				if err := effect.InitTransaction(tx); err != nil {
+					return err
+				}
+				if err := tx.Set(metaBucket, fencedModeKey, []byte{2}); err != nil {
+					return err
+				}
+			}
 			if err := tx.Set(mirrorFamilyTable, familyIdentityKey, f.stateIdentity()); err != nil {
 				return err
 			}
@@ -158,24 +167,9 @@ func (f *Family) stateIdentity() []byte {
 func (f *Family) current() (uint16, error) {
 	var number uint16
 	err := f.state.View(context.Background(), mirrorFamilyLimits(), func(tx database.ReadTransaction) error {
-		identity, err := tx.Get(mirrorFamilyTable, familyIdentityKey)
-		if err != nil || !bytes.Equal(identity, f.stateIdentity()) {
-			return errors.Join(ErrReplica, err)
-		}
-		current, err := tx.Get(mirrorFamilyTable, familyCurrentKey)
-		if err != nil || len(current) != 2 {
-			return errors.Join(ErrReplica, err)
-		}
-		number = binary.BigEndian.Uint16(current)
-		if number < f.layout.First || number > f.layout.Last {
-			return ErrReplica
-		}
-		hash := sha256.Sum256([]byte(f.origin(number)))
-		indexed, err := tx.Get(mirrorFamilyTable, hash[:])
-		if err != nil || !bytes.Equal(indexed, current) {
-			return errors.Join(ErrReplica, err)
-		}
-		return nil
+		var err error
+		number, err = f.readCurrent(tx)
+		return err
 	})
 	return number, err
 }
@@ -211,6 +205,11 @@ func (f *Family) initializeState(tx database.WriteTransaction, number uint16) er
 		}
 		if err := scoped.Set(metaBucket, originKey, []byte(f.origin(number))); err != nil {
 			return err
+		}
+		if f.fenced {
+			if err := scoped.Set(metaBucket, fencedModeKey, []byte{2}); err != nil {
+				return err
+			}
 		}
 		if err := scoped.Set(metaBucket, familyPublicKey, encodeFamilyPublic(f.signer.PublicName(), f.signer.Public())); err != nil {
 			return err
@@ -252,4 +251,25 @@ func decodeFamilyPublic(data []byte) (string, *mldsa.PublicKey, error) {
 	}
 	key, err := mldsa.NewPublicKey(mldsa.MLDSA44(), data[2+length:])
 	return string(data[2 : 2+length]), key, err
+}
+
+func (f *Family) readCurrent(tx database.ReadTransaction) (uint16, error) {
+	identity, err := tx.Get(mirrorFamilyTable, familyIdentityKey)
+	if err != nil || !bytes.Equal(identity, f.stateIdentity()) {
+		return 0, errors.Join(ErrReplica, err)
+	}
+	current, err := tx.Get(mirrorFamilyTable, familyCurrentKey)
+	if err != nil || len(current) != 2 {
+		return 0, errors.Join(ErrReplica, err)
+	}
+	number := binary.BigEndian.Uint16(current)
+	if number < f.layout.First || number > f.layout.Last {
+		return 0, ErrReplica
+	}
+	hash := sha256.Sum256([]byte(f.origin(number)))
+	indexed, err := tx.Get(mirrorFamilyTable, hash[:])
+	if err != nil || !bytes.Equal(indexed, current) {
+		return 0, errors.Join(ErrReplica, err)
+	}
+	return number, nil
 }

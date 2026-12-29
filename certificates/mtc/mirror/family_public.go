@@ -107,7 +107,7 @@ func encodePublicPrefix(note []byte, refreshed bool, now time.Time) ([]byte, err
 // on restart. Failure preserves all earlier promotions. The existing service
 // timer is the caller; there is no new process or background task here.
 func (f *Family) PromotePublic(ctx context.Context, maxAge time.Duration) error {
-	if f == nil || ctx == nil || maxAge <= 0 {
+	if f == nil || f.fenced || ctx == nil || maxAge <= 0 {
 		return ErrReplica
 	}
 	if err := ctx.Err(); err != nil {

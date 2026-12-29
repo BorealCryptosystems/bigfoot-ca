@@ -26,7 +26,7 @@ import (
 // Family owns the two local mirror files for a bounded sequence of logs.
 // Only mutations share its mutex. Historical reads borrow independent views
 // without a private signer and do not wait for the current log's signer.
-// It neither manages other processes nor enables fenced RPC effects.
+// It does not manage other processes. The private RPC mode is immutable.
 type Family struct {
 	mu          sync.Mutex
 	publicMu    sync.Mutex
@@ -42,6 +42,7 @@ type Family struct {
 	domain      []byte
 	active      *Replica
 	activeLog   uint16
+	fenced      bool
 }
 
 // Version four adds family-wide immutable signer bindings.
@@ -60,6 +61,23 @@ func OpenFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.
 
 func openFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.PublicKey,
 	signer *cosign.Signer, last uint16, maxEntries uint64, maxBatch int, mode familyOpenMode,
+) (*Family, error) {
+	return openFamilyProtocol(logPath, statePath, firstOrigin, caName, caPublic, signer,
+		last, maxEntries, maxBatch, mode, false)
+}
+
+// OpenFencedFamily opens a new family using the existing v2 private protocol.
+// Local-protocol stores are refused rather than converted. Receipts are
+// selected by log while owner generations remain common to the family.
+func OpenFencedFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.PublicKey,
+	signer *cosign.Signer, last uint16, maxEntries uint64, maxBatch int,
+) (*Family, error) {
+	return openFamilyProtocol(logPath, statePath, firstOrigin, caName, caPublic, signer,
+		last, maxEntries, maxBatch, familyOpenRuntime, true)
+}
+
+func openFamilyProtocol(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.PublicKey,
+	signer *cosign.Signer, last uint16, maxEntries uint64, maxBatch int, mode familyOpenMode, fenced bool,
 ) (*Family, error) {
 	if logPath == "" || statePath == "" || filepath.Clean(logPath) == filepath.Clean(statePath) ||
 		!strings.HasSuffix(firstOrigin, ".1") || last <= 1 ||
@@ -81,6 +99,7 @@ func openFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.
 		caPublic:    caPublic,
 		signer:      signer,
 		maxBatch:    maxBatch,
+		fenced:      fenced,
 	}
 	encoded, err := json.Marshal(struct {
 		Format uint8
@@ -106,6 +125,14 @@ func openFamily(logPath, statePath, firstOrigin, caName string, caPublic *mldsa.
 	f.state, err = openFamilyStore(statePath, mode)
 	if err != nil {
 		return nil, errors.Join(err, f.logs.Close())
+	}
+	if mode != familyOpenRuntime {
+		if err := f.readStoredProtocol(); err != nil {
+			return nil, errors.Join(err, f.Close())
+		}
+	}
+	if f.fenced {
+		f.identity = sha256.Sum256(append(encoded, 0, 2))
 	}
 	if err = f.initialize(mode); err != nil {
 		return nil, errors.Join(err, f.Close())
@@ -170,13 +197,15 @@ func (f *Family) openReplica(number uint16, writable bool) (*Replica, error) {
 		caPublic: f.caPublic,
 		maxBatch: f.maxBatch,
 		readOnly: !writable,
+		family:   f,
+		number:   number,
 	}
 	err = r.read(func(tx database.ReadTransaction) error {
 		origin, err := tx.Get(metaBucket, originKey)
 		if err != nil || !bytes.Equal(origin, []byte(r.origin)) {
 			return errors.Join(ErrReplica, err)
 		}
-		if err := checkMirrorMode(tx, false); err != nil {
+		if err := checkMirrorMode(tx, f.fenced); err != nil {
 			return err
 		}
 		key, err := tx.Get(metaBucket, familyPublicKey)

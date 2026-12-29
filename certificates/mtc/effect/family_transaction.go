@@ -18,11 +18,47 @@ func familyKey(number uint16, id [32]byte) ([]byte, error) {
 	if number == 0 || id == [32]byte{} {
 		return nil, ErrInvalid
 	}
+	return receiptKey(number, id), nil
+}
+
+func receiptKey(number uint16, id [32]byte) []byte {
+	if number == 0 {
+		return id[:]
+	}
 	key := make([]byte, 35)
 	key[0] = 1
 	binary.BigEndian.PutUint16(key[1:3], number)
 	copy(key[3:], id[:])
-	return key, nil
+	return key
+}
+
+func snapshotKey(number uint16) []byte {
+	if number == 0 {
+		return publicSnapshotKey
+	}
+	key := make([]byte, 3, 3+len(publicSnapshotKey))
+	key[0] = 1
+	binary.BigEndian.PutUint16(key[1:3], number)
+	return append(key, publicSnapshotKey...)
+}
+
+// ReadFamilyPublicSnapshotTransaction observes the exact snapshot and its
+// completed receipt for one journal, in the physical family transaction.
+func ReadFamilyPublicSnapshotTransaction(tx database.ReadTransaction, number uint16) (PublicSnapshot, bool, error) {
+	if number == 0 {
+		return PublicSnapshot{}, false, ErrInvalid
+	}
+	return readPublicSnapshotTransaction(tx, number)
+}
+
+// WriteFamilyPublicSnapshotTransaction atomically retains a journal's public
+// snapshot and receipt while enforcing the common owner generation. It does
+// not create or change the family's log catalog or private RPC mode.
+func WriteFamilyPublicSnapshotTransaction(tx database.WriteTransaction, number uint16, snapshot PublicSnapshot) ([]byte, error) {
+	if number == 0 {
+		return nil, ErrInvalid
+	}
+	return writePublicSnapshotTransaction(tx, snapshot, number)
 }
 
 // BeginFamilyTransaction reserves one exact effect in a preinitialized family.

@@ -16,32 +16,11 @@ import (
 // An interrupted preparation can only reuse an exact empty genesis. It never
 // reconstructs missing signed history or coordinates another process.
 func (f *Family) advance(previous, next uint16) error {
-	r, err := f.openReplica(previous, false)
-	if err != nil {
-		return err
-	}
-	state, err := r.State()
-	if err != nil || state.Size != f.layout.Capacity {
-		return errors.Join(ErrReplica, err)
-	}
-	if _, err := r.CheckpointNote(); err != nil {
-		return err
-	}
-	head, err := r.log.State()
-	if err != nil || head != state {
-		return errors.Join(ErrReplica, err)
-	}
-	if err := r.read(func(tx database.ReadTransaction) error {
-		pending, err := mirrorRecord(tx, metaBucket, pendingKey)
-		if err != nil || pending != nil {
-			return errors.Join(ErrReplica, err)
-		}
-		return nil
-	}); err != nil {
+	if err := f.checkFullPredecessor(previous); err != nil {
 		return err
 	}
 	prepared := false
-	err = f.logs.Modify(context.Background(), mirrorFamilyLimits(), func(tx database.WriteTransaction) error {
+	err := f.logs.Modify(context.Background(), mirrorFamilyLimits(), func(tx database.WriteTransaction) error {
 		return f.scope(f.logs, tx, tx, next, ledger.LocalJournalTables(), func(scoped database.ReadTransaction, write database.WriteTransaction) error {
 			_, err := scoped.Get(metaBucket, originKey)
 			if err == nil {
@@ -75,4 +54,34 @@ func (f *Family) advance(previous, next uint16) error {
 		}
 		return f.initializeState(tx, next)
 	})
+}
+
+// Check the predecessor before reserving a new journal effect. A rejected
+// target must not leave a pending receipt that prevents valid current work.
+func (f *Family) checkFullPredecessor(previous uint16) error {
+	r, err := f.openReplica(previous, false)
+	if err != nil {
+		return err
+	}
+	state, err := r.State()
+	if err != nil || state.Size != f.layout.Capacity {
+		return errors.Join(ErrReplica, err)
+	}
+	if _, err := r.CheckpointNote(); err != nil {
+		return err
+	}
+	head, err := r.log.State()
+	if err != nil || head != state {
+		return errors.Join(ErrReplica, err)
+	}
+	if err := r.read(func(tx database.ReadTransaction) error {
+		pending, err := mirrorRecord(tx, metaBucket, pendingKey)
+		if err != nil || pending != nil {
+			return errors.Join(ErrReplica, err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return nil
 }

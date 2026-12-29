@@ -60,6 +60,8 @@ type Replica struct {
 	publicKey  *mldsa.PublicKey
 	readOnly   bool
 	maxBatch   int
+	family     *Family
+	number     uint16
 }
 
 func Open(logPath, statePath, origin, caName string, caPublic *mldsa.PublicKey,

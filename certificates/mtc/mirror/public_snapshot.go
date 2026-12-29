@@ -65,9 +65,9 @@ func (r *Replica) PublicSnapshot() (effect.PublicSnapshot, bool, error) {
 	}
 	var snapshot effect.PublicSnapshot
 	var found bool
-	err := r.read(func(tx database.ReadTransaction) error {
+	err := r.readEffectScope(func(_ database.ReadTransaction, physical database.ReadTransaction) error {
 		var readErr error
-		snapshot, found, readErr = effect.ReadPublicSnapshotTransaction(tx)
+		snapshot, found, readErr = r.readPublicSnapshot(physical)
 		return readErr
 	})
 	if err != nil || !found {
@@ -97,7 +97,7 @@ func (r *Replica) StorePublicSnapshotFenced(snapshot effect.PublicSnapshot) (
 	defer r.mu.Unlock()
 	var stored effect.PublicSnapshot
 	var result []byte
-	err = r.write(func(tx database.WriteTransaction) error {
+	err = r.writeEffectScope(func(tx, physical database.WriteTransaction) error {
 		if err := checkMirrorMode(tx, true); err != nil {
 			return err
 		}
@@ -114,11 +114,15 @@ func (r *Replica) StorePublicSnapshotFenced(snapshot effect.PublicSnapshot) (
 		if !bytes.Equal(checkpointRoot, snapshot.Proof.Candidate.Root[:]) {
 			return ErrReplica
 		}
-		result, err = effect.WritePublicSnapshotTransaction(tx, snapshot)
+		if r.family != nil {
+			result, err = effect.WriteFamilyPublicSnapshotTransaction(physical, r.number, snapshot)
+		} else {
+			result, err = effect.WritePublicSnapshotTransaction(physical, snapshot)
+		}
 		if err != nil {
 			return err
 		}
-		stored, _, err = effect.ReadPublicSnapshotTransaction(tx)
+		stored, _, err = r.readPublicSnapshot(physical)
 		return err
 	})
 	if err != nil {
