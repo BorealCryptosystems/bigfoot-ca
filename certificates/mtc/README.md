@@ -546,7 +546,7 @@ the response body to 4096 bytes. DNS challenges use absolute TXT lookups.
 Private deployments retain their existing behavior by default. Configure
 `caaIdentities` and a resolver separately for CAA enforcement.
 
-The optional `mtc.certificateValidityMonths` (1Ã¢â‚¬â€œ12, zero disables) uses
+The optional `mtc.certificateValidityMonths` (1â€“12, zero disables) uses
 calendar months from the effective UTC start, including backdating. If the
 target month is shorter the last day is used. Requests for a different end
 date or a term exceeding the MTC issuer lifetime fail. The ACME provisioner
