@@ -127,3 +127,33 @@ func (l *FamilyLog) VerifyPublicCandidate(candidate checkpoint.Candidate) error 
 	}
 	return r.VerifyPublicCandidate(candidate)
 }
+
+// PublicSnapshot observes a journal's existing v2 publication receipt only.
+// It neither activates the public prefix nor allocates a future journal.
+func (l *FamilyLog) PublicSnapshot() (effect.PublicSnapshot, bool, error) {
+	r, err := l.readReplica()
+	if err != nil || r == nil {
+		return effect.PublicSnapshot{}, false, err
+	}
+	return r.PublicSnapshot()
+}
+
+// RefreshPublicCheckpoint uses the current journal and its configured signer.
+// The original issuance signatures and closed logs are never overwritten.
+func (l *FamilyLog) RefreshPublicCheckpoint(refresh effect.PublicRefresh, claim effect.Claim, ca cosign.Signature) ([]byte, error) {
+	if l == nil || l.family == nil || !l.family.fenced {
+		return nil, ErrReplica
+	}
+	f := l.family
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	current, err := f.current()
+	if err != nil || current != l.number {
+		return nil, errors.Join(ErrReplica, err)
+	}
+	r, err := f.writer(l.number)
+	if err != nil {
+		return nil, err
+	}
+	return r.RefreshPublicCheckpoint(refresh, claim, ca)
+}

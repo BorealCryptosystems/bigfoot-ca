@@ -76,6 +76,13 @@ func NewMirrorFamilyHandler(family *mirror.Family, roles RoleFingerprints, limit
 	if family == nil || !roles.valid() {
 		return nil, errInput
 	}
+	fenced, err := family.FencedProtocol()
+	if err != nil {
+		return nil, err
+	}
+	if fenced {
+		return nil, errInput
+	}
 	return newMirrorHandler(func(r *http.Request) (mirrorOperations, error) {
 		raw := r.PathValue("logNumber")
 		number, err := strconv.ParseUint(raw, 10, 16)

@@ -39,7 +39,7 @@ func (c GuardClient) LatestFenced(ctx context.Context) (
 ) {
 	var response reservationResponse
 	status, err := c.RPC.call(ctx, http.MethodGet,
-		"/internal/mtc/v2/guard/latest", nil, &response)
+		c.fencedPath("latest"), nil, &response)
 	if err != nil {
 		return guard.Reservation{}, false, guardStatus(status, err)
 	}
@@ -55,7 +55,7 @@ func (c GuardClient) LookupFenced(ctx context.Context, id [32]byte) (
 ) {
 	var response reservationResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/guard/lookup", fencedEffectLookupRequest{
+		c.fencedPath("lookup"), fencedEffectLookupRequest{
 			Version: fencedRPCVersion, ID: id,
 		}, &response)
 	if err != nil {
@@ -71,7 +71,7 @@ func (c GuardClient) LookupFenced(ctx context.Context, id [32]byte) (
 func (c MirrorClient) StateFenced(ctx context.Context) (checkpoint.State, error) {
 	var response stateResponse
 	status, err := c.RPC.call(ctx, http.MethodGet,
-		"/internal/mtc/v2/mirror/state", nil, &response)
+		c.fencedPath("state"), nil, &response)
 	if err != nil {
 		return checkpoint.State{}, mirrorStatus(status, err)
 	}
@@ -87,7 +87,7 @@ func (c MirrorClient) LatestSignatureFenced(ctx context.Context) (
 ) {
 	var response signatureResponse
 	status, err := c.RPC.call(ctx, http.MethodGet,
-		"/internal/mtc/v2/mirror/latest", nil, &response)
+		c.fencedPath("latest"), nil, &response)
 	if err != nil {
 		return checkpoint.State{}, cosign.Signature{}, false,
 			mirrorStatus(status, err)
@@ -113,7 +113,7 @@ func (c MirrorClient) VerifyCandidateFenced(ctx context.Context,
 	}
 	var response fencedVerifyCheckpointResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/mirror/verify-checkpoint",
+		c.fencedPath("verify-checkpoint"),
 		fencedVerifyCheckpointRequest{
 			Version:   fencedRPCVersion,
 			Candidate: candidate,
@@ -139,7 +139,7 @@ func (c GuardClient) ReserveFenced(ctx context.Context, claim effect.Claim,
 	}
 	var response fencedReservationResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/guard/reserve", fencedReserveRequest{
+		c.fencedPath("reserve"), fencedReserveRequest{
 			Version: fencedRPCVersion, Claim: claim, ID: id,
 			Candidate: candidate, Proof: proof,
 		}, &response)
@@ -164,7 +164,7 @@ func (c GuardClient) ConfirmFenced(ctx context.Context, claim effect.Claim,
 	}
 	var response fencedReservationResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/guard/confirm", fencedConfirmRequest{
+		c.fencedPath("confirm"), fencedConfirmRequest{
 			Version: fencedRPCVersion, Claim: claim, ID: id,
 		}, &response)
 	if err != nil {
@@ -182,7 +182,7 @@ func (c GuardClient) LookupFencedEffect(ctx context.Context,
 	claim effect.Claim,
 ) (effect.Result, bool, error) {
 	return lookupFencedEffect(ctx, c.RPC,
-		"/internal/mtc/v2/guard/effect", claim)
+		c.fencedPath("effect"), claim)
 }
 
 func (c MirrorClient) ApplyFenced(ctx context.Context,
@@ -197,7 +197,7 @@ func (c MirrorClient) ApplyFenced(ctx context.Context,
 	}
 	var response fencedSignatureResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/mirror/apply", fencedApplyRequest{
+		c.fencedPath("apply"), fencedApplyRequest{
 			Version: fencedRPCVersion, Claim: claim, Candidate: candidate,
 			Records: records, Proof: proof, CASignature: caSignature,
 		}, &response)
@@ -226,7 +226,7 @@ func (c MirrorClient) SignSubtreeFenced(ctx context.Context,
 	}
 	var response fencedSignatureResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/mirror/subtree", fencedSubtreeRequest{
+		c.fencedPath("subtree"), fencedSubtreeRequest{
 			Version: fencedRPCVersion, Claim: claim, Reference: reference,
 			ReferenceSignature: referenceSignature, Start: start,
 			End: end, Hash: hash, Proof: proof,
@@ -247,7 +247,7 @@ func (c MirrorClient) LookupFencedEffect(ctx context.Context,
 	claim effect.Claim,
 ) (effect.Result, bool, error) {
 	return lookupFencedEffect(ctx, c.RPC,
-		"/internal/mtc/v2/mirror/effect", claim)
+		c.fencedPath("effect"), claim)
 }
 
 // PromotePublicFenced reserves the SQL effect before the mirror RPC. A lost
@@ -273,7 +273,7 @@ func (c MirrorClient) PromotePublicFenced(ctx context.Context,
 	}
 	var current fencedPublicCurrentResponse
 	status, err := c.RPC.call(ctx, http.MethodGet,
-		"/internal/mtc/v2/mirror/public/current", nil, &current)
+		c.fencedPath("public/current"), nil, &current)
 	if err != nil {
 		return mirrorStatus(status, err)
 	}
@@ -307,7 +307,7 @@ func (c MirrorClient) PromotePublicFenced(ctx context.Context,
 	}
 	var response fencedPublicPromotionResponse
 	status, err = c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/mirror/public/promote",
+		c.fencedPath("public/promote"),
 		fencedPublicPromotionRequest{
 			Version: fencedRPCVersion,
 			Claim:   claim,
@@ -359,7 +359,7 @@ func (c MirrorClient) restorePublicFenced(ctx context.Context, proof effect.Publ
 	}
 	var response fencedPublicRestoreResponse
 	status, err := c.RPC.call(ctx, http.MethodPost,
-		"/internal/mtc/v2/mirror/public/restore",
+		c.fencedPath("public/restore"),
 		fencedPublicRestoreRequest{
 			Version: fencedRPCVersion,
 			Proof:   proof,

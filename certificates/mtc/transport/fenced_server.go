@@ -147,19 +147,35 @@ func NewFencedGuardHandler(store *guard.Store, roles RoleFingerprints,
 	if store == nil || !roles.valid() {
 		return nil, errInput
 	}
-	a, err := newAdmission(roles.Guard, limits)
+	handler, err := newFencedGuardHandler(func(*http.Request) (*guard.Store, error) { return store, nil },
+		roles, limits, "/internal/mtc/v2/guard")
 	if err != nil {
 		return nil, err
 	}
 	if err := store.EnableFencedProtocol(); err != nil {
 		return nil, err
 	}
+	return handler, nil
+}
+
+func newFencedGuardHandler(resolve func(*http.Request) (*guard.Store, error), roles RoleFingerprints,
+	limits Limits, prefix string,
+) (http.Handler, error) {
+	a, err := newAdmission(roles.Guard, limits)
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /internal/mtc/v2/guard/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+prefix+"/latest", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		reservation, found, err := store.Latest()
 		if err != nil {
 			writeFencedError(w, err)
@@ -169,11 +185,16 @@ func NewFencedGuardHandler(store *guard.Store, roles RoleFingerprints,
 			Version: fencedRPCVersion, Found: found, Reservation: reservation,
 		})
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/guard/lookup", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/lookup", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedEffectLookupRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -191,11 +212,16 @@ func NewFencedGuardHandler(store *guard.Store, roles RoleFingerprints,
 			Version: fencedRPCVersion, Found: found, Reservation: reservation,
 		})
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/guard/reserve", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/reserve", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedReserveRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -212,11 +238,16 @@ func NewFencedGuardHandler(store *guard.Store, roles RoleFingerprints,
 		}
 		writeFencedJSON(w, response)
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/guard/confirm", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/confirm", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedConfirmRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -232,11 +263,16 @@ func NewFencedGuardHandler(store *guard.Store, roles RoleFingerprints,
 		}
 		writeFencedJSON(w, response)
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/guard/effect", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/effect", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		store, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedEffectLookupRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -265,19 +301,35 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		len(public) == 1 && (public[0] == nil || public[0].Replica != replica) {
 		return nil, errInput
 	}
-	a, err := newAdmission(roles.Mirror, limits)
+	handler, err := newFencedMirrorHandler(func(*http.Request) (fencedMirrorService, error) { return replica, nil },
+		roles, limits, "/internal/mtc/v2/mirror", public...)
 	if err != nil {
 		return nil, err
 	}
 	if err := replica.EnableFencedProtocol(); err != nil {
 		return nil, err
 	}
+	return handler, nil
+}
+
+func newFencedMirrorHandler(resolve func(*http.Request) (fencedMirrorService, error), roles RoleFingerprints,
+	limits Limits, prefix string, public ...*PublicMirrorDistribution,
+) (http.Handler, error) {
+	a, err := newAdmission(roles.Mirror, limits)
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /internal/mtc/v2/mirror/state", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+prefix+"/state", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		state, err := replica.State()
 		if err != nil {
 			writeFencedError(w, err)
@@ -285,11 +337,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		}
 		writeJSON(w, stateResponse{Version: fencedRPCVersion, State: state})
 	})
-	mux.HandleFunc("GET /internal/mtc/v2/mirror/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+prefix+"/latest", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		state, signature, found, err := replica.LatestSignature()
 		if err != nil {
 			writeFencedError(w, err)
@@ -300,11 +357,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 			Signature: signature, Found: found,
 		})
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/mirror/verify-checkpoint", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/verify-checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedVerifyCheckpointRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -322,11 +384,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 			Verified: true,
 		})
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/mirror/apply", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/apply", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedApplyRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -344,11 +411,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		}
 		writeFencedJSON(w, response)
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/mirror/subtree", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/subtree", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedSubtreeRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -366,11 +438,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		}
 		writeFencedJSON(w, response)
 	})
-	mux.HandleFunc("POST /internal/mtc/v2/mirror/effect", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+prefix+"/effect", func(w http.ResponseWriter, r *http.Request) {
 		if !a.enter(w, r) {
 			return
 		}
 		defer a.leave()
+		replica, err := resolve(r)
+		if err != nil {
+			writeFencedError(w, err)
+			return
+		}
 		var request fencedEffectLookupRequest
 		if !a.decode(w, r, &request) {
 			return
@@ -389,11 +466,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 		})
 	})
 	if len(public) == 1 {
-		mux.HandleFunc("POST /internal/mtc/v2/mirror/public/refresh", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("POST "+prefix+"/public/refresh", func(w http.ResponseWriter, r *http.Request) {
 			if !a.enter(w, r) {
 				return
 			}
 			defer a.leave()
+			replica, err := resolve(r)
+			if err != nil {
+				writeFencedError(w, err)
+				return
+			}
 			var request publicRefreshRequest
 			if !a.decode(w, r, &request) {
 				return
@@ -410,11 +492,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 			}
 			writeFencedJSON(w, response)
 		})
-		mux.HandleFunc("GET /internal/mtc/v2/mirror/public/current", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET "+prefix+"/public/current", func(w http.ResponseWriter, r *http.Request) {
 			if !a.enter(w, r) {
 				return
 			}
 			defer a.leave()
+			replica, err := resolve(r)
+			if err != nil {
+				writeFencedError(w, err)
+				return
+			}
 			stored, found, err := replica.PublicSnapshot()
 			if err != nil {
 				writeFencedError(w, err)
@@ -431,11 +518,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 			}
 			writeJSON(w, response)
 		})
-		mux.HandleFunc("POST /internal/mtc/v2/mirror/public/promote", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("POST "+prefix+"/public/promote", func(w http.ResponseWriter, r *http.Request) {
 			if !a.enter(w, r) {
 				return
 			}
 			defer a.leave()
+			_, err := resolve(r)
+			if err != nil {
+				writeFencedError(w, err)
+				return
+			}
 			var request fencedPublicPromotionRequest
 			if !a.decode(w, r, &request) {
 				return
@@ -463,11 +555,16 @@ func NewFencedMirrorHandler(replica *mirror.Replica, roles RoleFingerprints,
 			}
 			writeFencedJSON(w, response)
 		})
-		mux.HandleFunc("POST /internal/mtc/v2/mirror/public/restore", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("POST "+prefix+"/public/restore", func(w http.ResponseWriter, r *http.Request) {
 			if !a.enter(w, r) {
 				return
 			}
 			defer a.leave()
+			_, err := resolve(r)
+			if err != nil {
+				writeFencedError(w, err)
+				return
+			}
 			var request fencedPublicRestoreRequest
 			if !a.decode(w, r, &request) {
 				return

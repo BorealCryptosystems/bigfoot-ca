@@ -128,7 +128,7 @@ func (c MirrorClient) refreshSignature(ctx context.Context, effects effect.Refre
 		if err := effects.ClaimRefresh(refresh, claim); err != nil {
 			return confirmedRefresh{}, err
 		}
-		status, err := c.RPC.call(ctx, http.MethodPost, "/internal/mtc/v2/mirror/public/refresh",
+		status, err := c.RPC.call(ctx, http.MethodPost, c.fencedPath("public/refresh"),
 			publicRefreshRequest{
 				Version: fencedRPCVersion,
 				Claim:   claim,
