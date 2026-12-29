@@ -30,6 +30,34 @@ func openOwner(t *testing.T, driver string, tables ...[]byte) *authoritydb.DB {
 	return owner
 }
 
+func TestMTCLogScopesByteCarry(t *testing.T) {
+	for _, driver := range []string{"bbolt", "badger", "badgerv2"} {
+		t.Run(driver, func(t *testing.T) {
+			rows := []byte("log_rows")
+			owner := openOwner(t, driver, rows)
+			left, err := logstore.New(owner, 255, [][]byte{rows}, nil)
+			require.NoError(t, err)
+			right, err := logstore.New(owner, 256, [][]byte{rows}, nil)
+			require.NoError(t, err)
+			key := []byte{255, 255}
+			require.NoError(t, left.Set(rows, key, []byte{1}))
+			require.NoError(t, right.Set(rows, key, bytes.Repeat([]byte{2}, 64)))
+			page, err := left.ListPage(rows, nil, 2, 8)
+			require.NoError(t, err)
+			require.Len(t, page, 1)
+			require.Equal(t, key, page[0].Key)
+			require.Equal(t, []byte{1}, page[0].Value)
+			page, err = left.ListPage(rows, key, 2, 8)
+			require.NoError(t, err)
+			require.Empty(t, page)
+			page, err = right.ListPage(rows, nil, 1, 64)
+			require.NoError(t, err)
+			require.Len(t, page, 1)
+			require.Equal(t, bytes.Repeat([]byte{2}, 64), page[0].Value)
+		})
+	}
+}
+
 func TestMTCLogScopesRealStores(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badger", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
