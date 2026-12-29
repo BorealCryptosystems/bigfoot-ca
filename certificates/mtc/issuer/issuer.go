@@ -332,22 +332,25 @@ func (issuer *Issuer) SubmitContext(ctx context.Context, requestID [32]byte,
 			*issuer.ldpExtension)
 		template = &copyTemplate
 	}
+	var admission LocalAppendAdmission
+	if issuer.admission != nil {
+		admission = issuer.localAdmission()
+	}
 	if issuer.coordinator != nil {
 		var index uint64
 		err := issuer.coordinator.WithFencedPublication(ctx, func() error {
 			var appendErr error
-			index, appendErr = issuer.submitFenced(requestID, template, subjectSPKI)
+			index, appendErr = issuer.submitFenced(ctx, requestID, template, subjectSPKI, admission)
 			return appendErr
 		})
 		return index, err
 	}
 	if issuer.effects != nil {
-		return issuer.submitFenced(requestID, template, subjectSPKI)
+		return issuer.submitFenced(ctx, requestID, template, subjectSPKI, admission)
 	}
 	if issuer.admission == nil {
 		return 0, ErrInvalid
 	}
-	admission := issuer.localAdmission()
 	if admission != nil {
 		var index uint64
 		err := admission(ctx, bytes.Clone(subjectSPKI), func() error {

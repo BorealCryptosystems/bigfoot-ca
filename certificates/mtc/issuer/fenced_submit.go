@@ -137,8 +137,8 @@ func (issuer *Issuer) lookupFencedIssuance(requestID [32]byte) (
 	return issuer.journal.LookupIssuance(requestID, limit, limit)
 }
 
-func (issuer *Issuer) submitFenced(requestID [32]byte,
-	template *x509.Certificate, subjectSPKI []byte,
+func (issuer *Issuer) submitFenced(ctx context.Context, requestID [32]byte,
+	template *x509.Certificate, subjectSPKI []byte, admission LocalAppendAdmission,
 ) (uint64, error) {
 	if requestID == [32]byte{} || issuer.effects == nil {
 		return 0, ErrInvalid
@@ -205,8 +205,20 @@ func (issuer *Issuer) submitFenced(requestID [32]byte,
 	if err := issuer.effects.Claim(claim); err != nil {
 		return 0, err
 	}
-	_, appendErr := issuer.journal.AppendFencedIssuance(
-		issuer.effects, claim, requestID, index, entry, payload)
+	appendEntry := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := issuer.journal.AppendFencedIssuance(
+			issuer.effects, claim, requestID, index, entry, payload)
+		return err
+	}
+	var appendErr error
+	if admission != nil {
+		appendErr = admission(ctx, bytes.Clone(subjectSPKI), appendEntry)
+	} else {
+		appendErr = appendEntry()
+	}
 	observedIndex, observedEntry, observedPayload, observed, readErr :=
 		issuer.lookupFencedIssuance(requestID)
 	if readErr != nil {

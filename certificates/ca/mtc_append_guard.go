@@ -10,19 +10,20 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
-// BindMTCAppendGuard connects a local MTC issuer to the fixed guard containing
+// BindMTCAppendGuard connects an MTC issuer to the process-local guard containing
 // its real participant and the associated X.509 registries. Call after New,
 // MTCParticipant and NewGuardWithMTC, before Run or any submission. Installation
 // is single-use. The caller owns the guard and stores until after CA.Stop.
 // Standalone authorities without a shared local participant set do not require
-// this binding. Shared-store journals use their separate admission contract.
+// this binding. Shared-store journals also retain their nosql session checks;
+// the key guard does not replace the journal owner or extend across signer RPCs.
 func (ca *CA) BindMTCAppendGuard(ctx context.Context, guard *registry.Guard) error {
 	if ca == nil || ca.mtc == nil || ctx == nil || guard == nil {
 		return errMTCServices
 	}
 	ca.mtc.mu.Lock()
 	defer ca.mtc.mu.Unlock()
-	if ca.mtc.stopped || ca.mtc.done != nil || ca.mtc.sqlFenced || ca.mtc.participant == nil {
+	if ca.mtc.stopped || ca.mtc.done != nil || ca.mtc.participant == nil {
 		return errMTCServices
 	}
 	participant, err := ca.mtc.participant.MTCIdentity()

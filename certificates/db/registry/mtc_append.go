@@ -46,12 +46,13 @@ func (g *Guard) CheckMTCJournal(ctx context.Context, domain uuid.UUID) error {
 	return ctx.Err()
 }
 
-// WithMTCAppend protects one short, local journal append with the same key
+// WithMTCAppend protects one bounded journal append with the same process-local key
 // exclusion used by revocation. The journal must be an installed participant.
 // Authorization and proof of possession precede this call. appendEntry must
-// only perform the local append; it must not sign, call a service, acquire a
+// only perform the nosql append; it must not sign, call a signer service, acquire a
 // second guard ticket, or mutate a participating registry. No transaction is
 // held across the callback and no persistent coordination record is created.
+// A shared-store journal must additionally enforce its own writer/session checks.
 // An error from appendEntry is returned unchanged, including an uncertain
 // commit. This method never repeats the callback or authorizes a replay.
 func (g *Guard) WithMTCAppend(ctx context.Context, domain uuid.UUID, subject identity.PublicKey, appendEntry func() error) error {
