@@ -132,6 +132,12 @@ func (f *NoSQLFamily) Rotate(ctx context.Context, from uint16, views *cosign.NoS
 	next.Cmp(noSQLFamilyTable, noSQLFamilyKey, catalogRaw)
 	next.Cmp(noSQLFamilyLogs, familyLogKey(from), nil)
 	next.Set(noSQLFamilyLogs, familyLogKey(from), closedRaw)
+	next.Cmp(noSQLFamilyLandmarks, finalLandmarkKey(from), nil)
+	if landmark.Size < state.Size {
+		var finalSize [8]byte
+		binary.BigEndian.PutUint64(finalSize[:], state.Size)
+		next.Set(noSQLFamilyLandmarks, finalLandmarkKey(from), finalSize[:])
+	}
 	catalog.current = nextNumber
 	catalog.lastLandmark = max(catalog.lastLandmark, uint64(landmark.AllocatedAt))
 	next.Set(noSQLFamilyTable, noSQLFamilyKey, f.config.encode(catalog))

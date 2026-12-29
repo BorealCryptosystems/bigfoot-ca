@@ -51,7 +51,7 @@ func InitializeLocalNoSQLFamily(ctx context.Context, store database.DB,
 			return nil, ErrCorrupt
 		}
 	}
-	shared := [][]byte{logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs)}
+	shared := [][]byte{logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs), bytes.Clone(noSQLFamilyLandmarks)}
 	shared = append(shared, sharedTables...)
 	scope, err := logstore.New(store, 1, [][]byte{noSQLJournalTable, noSQLACMEOrderTable}, shared)
 	if err != nil {
@@ -61,7 +61,7 @@ func InitializeLocalNoSQLFamily(ctx context.Context, store database.DB,
 	if !ok {
 		return nil, database.ErrOpNotSupported
 	}
-	for _, table := range [][]byte{noSQLFamilyTable, noSQLFamilyLogs} {
+	for _, table := range [][]byte{noSQLFamilyTable, noSQLFamilyLogs, noSQLFamilyLandmarks} {
 		occupied, err := inspector.HasAny(table)
 		if err != nil || occupied {
 			return nil, errors.Join(ErrCorrupt, err)

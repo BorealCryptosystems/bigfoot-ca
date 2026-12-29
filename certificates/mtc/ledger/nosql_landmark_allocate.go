@@ -81,7 +81,7 @@ func (j *NoSQLJournal) proposeNoSQLLandmark(now time.Time,
 		}
 		end, err := expiry(entry)
 		if err != nil || end < 0 {
-			return landmarkProposal{}, ErrCorrupt
+			return landmarkProposal{}, errors.Join(ErrCorrupt, err)
 		}
 		if end > maxExpiry {
 			maxExpiry = end
@@ -137,6 +137,9 @@ func (j *NoSQLJournal) AllocateLandmark(now time.Time,
 	if j == nil || j.db == nil || j.fenced {
 		return Landmark{}, ErrConflict
 	}
+	if j.family != nil {
+		return Landmark{}, ErrFamilyLandmarkRequired
+	}
 	proposal, err := j.proposeNoSQLLandmark(now, cadence,
 		maxLifetime, j.maxEntries, expiry, nil)
 	if err != nil {
@@ -156,6 +159,9 @@ func (j *NoSQLJournal) AllocateLandmarkFenced(now time.Time,
 	cadence, maxLifetime time.Duration, maxScanEntries uint64,
 	expiry EntryExpiry, effects effect.Claimer,
 ) (Landmark, bool, error) {
+	if j != nil && j.family != nil {
+		return Landmark{}, false, ErrFamilyLandmarkRequired
+	}
 	proposal, err := j.proposeNoSQLLandmark(now, cadence,
 		maxLifetime, maxScanEntries, expiry, effects)
 	if err != nil {
@@ -167,6 +173,24 @@ func (j *NoSQLJournal) AllocateLandmarkFenced(now time.Time,
 func (j *NoSQLJournal) allocateNoSQLLandmark(
 	proposal landmarkProposal,
 ) (Landmark, bool, error) {
+	tx := noSQLLandmarkUpdate(proposal)
+	if err := j.db.Update(tx); err != nil {
+		committed, readErr := j.noSQLLandmarkCommitted(proposal.Next)
+		if readErr == nil && committed {
+			return proposal.Next, true, nil
+		}
+		if readErr == nil && errors.Is(err, database.ErrCompareFailed) {
+			return Landmark{}, false, ErrConflict
+		}
+		return Landmark{}, false,
+			errors.Join(ErrUncertain, err, readErr)
+	}
+	return proposal.Next, true, nil
+}
+
+// The family allocator adds its catalog and budget predicates to these same
+// journal operations before executing one transaction on the existing owner.
+func noSQLLandmarkUpdate(proposal landmarkProposal) *database.Tx {
 	latestWire := noSQLIndexKey('l', proposal.Previous.Number)
 	previous := encodeLandmark(proposal.Previous)
 	priorNumber := latestWire[1:]
@@ -184,16 +208,5 @@ func (j *NoSQLJournal) allocateNoSQLLandmark(
 	tx.Set(noSQLJournalTable, nextNumber, next[:])
 	tx.Set(noSQLJournalTable, nextSize, nextNumber[1:])
 	tx.Set(noSQLJournalTable, noSQLLandmarkLatestKey, nextNumber[1:])
-	if err := j.db.Update(tx); err != nil {
-		committed, readErr := j.noSQLLandmarkCommitted(proposal.Next)
-		if readErr == nil && committed {
-			return proposal.Next, true, nil
-		}
-		if readErr == nil && errors.Is(err, database.ErrCompareFailed) {
-			return Landmark{}, false, ErrConflict
-		}
-		return Landmark{}, false,
-			errors.Join(ErrUncertain, err, readErr)
-	}
-	return proposal.Next, true, nil
+	return tx
 }

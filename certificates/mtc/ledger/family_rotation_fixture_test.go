@@ -47,9 +47,14 @@ func (g familyGuardReader) Lookup(ctx context.Context, id [32]byte) (guard.Reser
 
 func newRotationFixture(t *testing.T, driver string) *rotationFixture {
 	t.Helper()
+	return newRotationFixtureCapacity(t, driver, 1)
+}
+
+func newRotationFixtureCapacity(t *testing.T, driver string, capacity uint64) *rotationFixture {
+	t.Helper()
 	x := &rotationFixture{mirrorID: []byte{1, 2, 4}}
 	x.owner, x.ownerConfig, x.config = familyFixture(t, driver)
-	x.config.Capacity = 1
+	x.config.Capacity = capacity
 	for _, item := range []struct {
 		id []byte
 		to **cosign.Signer
@@ -90,11 +95,11 @@ func newRotationFixture(t *testing.T, driver string) *rotationFixture {
 		[][]byte{familyRoleTable}, familyRolePublication())
 	require.NoError(t, err)
 	dir := t.TempDir()
-	x.guard, err = guard.OpenFamily(filepath.Join(dir, "guard"), origin, x.config.Last, 1, 1)
+	x.guard, err = guard.OpenFamily(filepath.Join(dir, "guard"), origin, x.config.Last, capacity, capacity)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, x.guard.Close()) })
 	x.mirror, err = mirror.OpenFamily(filepath.Join(dir, "mirror-log"), filepath.Join(dir, "mirror-state"),
-		origin, x.ca.PublicName(), x.ca.Public(), x.mirrorSigner, x.config.Last, 1, 1)
+		origin, x.ca.PublicName(), x.ca.Public(), x.mirrorSigner, x.config.Last, capacity, int(capacity))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, x.mirror.Close()) })
 	return x
@@ -116,9 +121,10 @@ func (x *rotationFixture) append(t *testing.T, number uint16) *ledger.NoSQLJourn
 
 func (x *rotationFixture) publish(t *testing.T, number uint16, j *ledger.NoSQLJournal) []byte {
 	t.Helper()
-	prepared, found, err := j.Prepare(1)
+	prepared, found, err := j.Prepare(x.config.Capacity)
 	require.NoError(t, err)
 	require.True(t, found)
+	require.Zero(t, prepared.Candidate.PreviousSize, "fixture publishes one complete checkpoint per log")
 	g, err := x.guard.Log(number)
 	require.NoError(t, err)
 	_, err = g.Reserve(prepared.ID, prepared.Candidate, nil)
@@ -129,7 +135,7 @@ func (x *rotationFixture) publish(t *testing.T, number uint16, j *ledger.NoSQLJo
 	require.NoError(t, err)
 	m, err := x.mirror.Log(number)
 	require.NoError(t, err)
-	records, err := j.MirrorRecords(0, 1, 1)
+	records, err := j.MirrorRecords(0, prepared.Candidate.Size, int(x.config.Capacity))
 	require.NoError(t, err)
 	mirrorSig, err := m.Apply(prepared.Candidate, records, nil, caSig)
 	require.NoError(t, err)

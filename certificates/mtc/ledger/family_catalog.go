@@ -9,7 +9,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/internal/logstore"
@@ -22,7 +24,7 @@ var noSQLFamilyTable = []byte("mtc_family_catalog")
 var noSQLFamilyKey = []byte("catalog")
 
 const familyCatalogBytes = 71
-const familyCatalogVersion = 2 // Includes the immutable closed-log table.
+const familyCatalogVersion = 3 // Includes the shared landmark indexes.
 
 // ErrClosedJournal requires a new operation bound to the current journal.
 // It never authorizes moving an existing request to another origin.
@@ -50,11 +52,12 @@ type NoSQLFamilyIdentity struct {
 // NoSQLFamily borrows the authority's existing nosql owner. It has no file,
 // connection, background worker, per-log cache or process coordination.
 type NoSQLFamily struct {
-	rotation sync.Mutex
-	store    database.DB
-	reader   database.ContextBoundedReader
-	config   NoSQLFamilyConfig
-	identity NoSQLFamilyIdentity
+	landmarkBound atomic.Bool
+	rotation      sync.Mutex
+	store         database.DB
+	reader        database.ContextBoundedReader
+	config        NoSQLFamilyConfig
+	identity      NoSQLFamilyIdentity
 }
 
 type familyCatalog struct {
@@ -129,7 +132,7 @@ func (c NoSQLFamilyConfig) decode(raw []byte) (familyCatalog, error) {
 		return familyCatalog{}, errors.Join(ErrCorrupt, err)
 	}
 	current := binary.BigEndian.Uint16(raw[61:63])
-	if current == 0 || current > c.Last {
+	if current == 0 || current > c.Last || binary.BigEndian.Uint64(raw[63:71]) > math.MaxInt64 {
 		return familyCatalog{}, ErrCorrupt
 	}
 	return familyCatalog{
@@ -142,7 +145,7 @@ func (c NoSQLFamilyConfig) decode(raw []byte) (familyCatalog, error) {
 // creation is separate from publication and does not initialize a family.
 func NoSQLFamilyTables() [][]byte {
 	return [][]byte{NoSQLJournalTable(), NoSQLACMEOrderTable(),
-		logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs)}
+		logstore.LayoutTable(), bytes.Clone(noSQLFamilyTable), bytes.Clone(noSQLFamilyLogs), bytes.Clone(noSQLFamilyLandmarks)}
 }
 
 // OpenLocalNoSQLFamily reads an existing catalog and its exact key layout.
@@ -193,7 +196,7 @@ func (f *NoSQLFamily) read(ctx context.Context) (familyCatalog, []byte, error) {
 
 func (f *NoSQLFamily) scope(ctx context.Context, number uint16) (*logstore.DB, error) {
 	return logstore.Open(ctx, f.store, f.config.layout(), number,
-		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}, [][]byte{noSQLFamilyTable, noSQLFamilyLogs})
+		[][]byte{noSQLJournalTable, noSQLACMEOrderTable}, [][]byte{noSQLFamilyTable, noSQLFamilyLogs, noSQLFamilyLandmarks})
 }
 
 // Current returns one bounded snapshot. It does not bind a request, select a

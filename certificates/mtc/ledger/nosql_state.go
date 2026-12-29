@@ -258,7 +258,7 @@ func (j *NoSQLJournal) BindWorker() bool {
 }
 
 func (j *NoSQLJournal) BindLandmarkManager() bool {
-	return j != nil && j.db != nil &&
+	return j != nil && j.db != nil && j.family == nil &&
 		j.landmarkBound.CompareAndSwap(false, true)
 }
 
