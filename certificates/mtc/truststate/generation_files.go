@@ -25,6 +25,7 @@ type GenerationFiles struct {
 	anchor        database.DB
 	closeOnce     sync.Once
 	closeErr      error
+	created       []generationFileIdentity
 }
 
 func (files *GenerationFiles) Close() error {
@@ -32,11 +33,23 @@ func (files *GenerationFiles) Close() error {
 		return nil
 	}
 	files.closeOnce.Do(func() {
+		discard := len(files.created) != 0
+		if discard && files.GenerationStore != nil {
+			captured, err := files.pair.capture(context.Background())
+			_, empty := captured.status.(generationEmpty)
+			discard = err == nil && empty
+			files.closeErr = errors.Join(files.closeErr, err)
+		}
 		if files.anchor != nil {
 			files.closeErr = errors.Join(files.closeErr, files.anchor.Close())
 		}
 		if files.configuration != nil {
 			files.closeErr = errors.Join(files.closeErr, files.configuration.Close())
+		}
+		if discard && files.closeErr == nil {
+			for _, created := range files.created {
+				files.closeErr = errors.Join(files.closeErr, removeUnusedGenerationFile(created))
+			}
 		}
 	})
 	return files.closeErr

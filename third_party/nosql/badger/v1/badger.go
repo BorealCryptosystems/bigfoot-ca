@@ -499,12 +499,16 @@ func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
 			}
 			switch q.Cmd {
 			case database.CreateTable:
-				if err := db.createTable(q.Bucket); err != nil {
+				key, err := badgerEncode(q.Bucket)
+				if err != nil {
+					return err
+				}
+				if err := badgerTxn.Set(key, []byte{}); err != nil {
 					return err
 				}
 				continue
 			case database.DeleteTable:
-				if err := db.deleteTable(q.Bucket); err != nil {
+				if err := deleteTableInTransaction(ctx, badgerTxn, q.Bucket); err != nil {
 					return err
 				}
 				continue

@@ -175,7 +175,8 @@ func equalGenerationRaw(first, second generationRaw) bool {
 }
 
 // publish is internal to administrative application and validated security
-// advances. It does not create schema, validate roots, or retry a transaction.
+// advances. Only an explicit application may enable local schema creation;
+// this method neither validates roots nor retries a transaction.
 // Both target records are checked before writing either restoration domain.
 func (pair generationPair) publish(ctx context.Context, before capturedGenerationPair, security generationSecurity, payload []byte) error {
 	if err := database.ValidateContextGet(ctx); err != nil {

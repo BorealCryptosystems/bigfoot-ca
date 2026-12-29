@@ -56,6 +56,9 @@ type generationDomain struct {
 	// A transition can replace a larger old representation with a smaller
 	// coalesced one. Read bounds cover both; write limits remain those above.
 	readSecurityBytes int
+	// Set only for an explicit administrative application. Shared stores still
+	// require their independently prepared schema; ordinary transitions refuse.
+	createMissingTable bool
 }
 
 func (d generationDomain) valueLimits() ([generationFieldCount]int, error) {
@@ -134,9 +137,9 @@ func (d generationDomain) capture(ctx context.Context) (generationRaw, bool, err
 	return generationRaw{}, true, ErrState
 }
 
-// publish changes one existing domain atomically through nosql. Bootstrap
-// schema creation is a separate explicit administrative operation. In
-// particular this helper cannot perform DDL on a shared service handle.
+// publish changes one domain atomically through nosql. Explicit administrative
+// application alone can enable creation of a missing local table in the same
+// transaction. This helper cannot perform DDL on a shared service handle.
 func (d generationDomain) publish(ctx context.Context, previous, next generationRaw) error {
 	if err := database.ValidateContextGet(ctx); err != nil {
 		return err
@@ -173,15 +176,31 @@ func (d generationDomain) publish(ctx context.Context, previous, next generation
 		return errors.Join(ErrState, err)
 	}
 	present, err := nosql.TableExists(d.db, generationTable)
-	if err != nil || !present {
+	if err != nil {
 		return errors.Join(ErrState, err)
 	}
 	tx := new(database.Tx)
+	if !present {
+		scope, err := nosql.HandleTransactionScope(d.db)
+		if err != nil || !d.createMissingTable || scope != database.ExclusiveFileTransactions {
+			return errors.Join(ErrState, err)
+		}
+		// Creation and all record comparisons/writes belong to one local
+		// transaction. A failed comparison cannot leave an initialized table.
+		tx.CreateTable(generationTable)
+	}
 	for i, key := range generationKeys {
 		tx.Cmp(generationTable, key, previous[i])
 	}
 	for i, key := range generationKeys {
 		tx.Set(generationTable, key, next[i])
+	}
+	if !present {
+		initializer, ok := d.db.(database.ContextInitializer)
+		if !ok {
+			return database.ErrOpNotSupported
+		}
+		return initializer.InitializeContext(ctx, tx)
 	}
 	return d.db.UpdateContext(ctx, tx)
 }

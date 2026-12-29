@@ -38,8 +38,9 @@ func OpenGenerationForInspection(ctx context.Context, configuration, anchor data
 }
 
 // OpenGenerationForUpdate inspects domains for explicit administrative use.
-// Empty domains are only for a new instance. Missing schema is not created;
-// administrative provisioning must prepare it before ApplyGeneration. A
+// Empty domains are only for a new instance. Opening never creates schema;
+// ApplyGeneration may create missing local tables in its transaction. Shared
+// schema must be prepared separately before ApplyGeneration. A
 // configuration without its anchor is refused, not adopted or reset.
 func OpenGenerationForUpdate(ctx context.Context, configuration, anchor database.DB,
 	pin TrustInstancePin, maxPolicyBytes int,
@@ -136,9 +137,11 @@ type GenerationApplyResult struct {
 }
 
 // ApplyGeneration publishes only an opaque preparation created by this owner.
-// It never retries, revalidates by assertion, creates schema or performs PKI
+// It never retries, revalidates by assertion or performs PKI
 // effects. Errors retain any original nosql/cancellation cause. On an uncertain
 // outcome inspect the pair; ordinary readers do not finish its installation.
+// Missing local tables are created atomically with their records; shared
+// stores must already have the administratively prepared schema.
 func (store *GenerationStore) ApplyGeneration(ctx context.Context, prepared *PreparedGeneration, now time.Time) (GenerationApplyResult, error) {
 	if store == nil || store.readOnly || prepared == nil || prepared.owner != store || ctx == nil || now.IsZero() {
 		return GenerationApplyResult{}, ErrState
@@ -171,7 +174,10 @@ func (store *GenerationStore) ApplyGeneration(ctx context.Context, prepared *Pre
 	if err := prepared.checkCapacity(); err != nil {
 		return GenerationApplyResult{}, err
 	}
-	if err := prepared.pair.publish(ctx, prepared.before, prepared.security, prepared.payload); err != nil {
+	pair := prepared.pair
+	pair.configuration.createMissingTable = true
+	pair.anchor.createMissingTable = true
+	if err := pair.publish(ctx, prepared.before, prepared.security, prepared.payload); err != nil {
 		return GenerationApplyResult{}, err
 	}
 	return result, nil

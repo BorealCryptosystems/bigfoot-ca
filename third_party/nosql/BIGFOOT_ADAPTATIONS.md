@@ -4,8 +4,8 @@
 
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 [`PROVENANCE.tsv`](PROVENANCE.tsv) records upstream revision
-`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 53 Go files.
-Eight files match the published module, eight are adapted and 37 are local additions.
+`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 203 Go files.
+8 files match the published module, 8 are adapted and 187 are local additions.
 Added files have no upstream hash. The global Apache-2.0 licence matches the
 published module; local files retain their own notices where present.
 The automated manifest check verifies local integrity, not SQL semantics.
@@ -53,7 +53,7 @@ Bigfoot CA changes the PostgreSQL and MySQL drivers and adds scoped storage oper
 - An `Update(Tx)` commit error is returned as an uncertain outcome without a misleading rollback attempt after `Commit`. The caller must reconcile the durable state before repeating a business operation.
 - MySQL database and table identifiers are quoted with escaped backticks before entering SQL text. Values continue to use bound parameters.
 
-The public `nosql.DB` interface is unchanged. Bigfoot adds `CmpOrRollback` to the inherited bbolt and Badger v1/v2 `Update(Tx)` implementations. Each comparison reads in the backend's native write transaction. A missing key matches a nil expected value; a present key, including one with an empty value, does not. A mismatched comparison returns `database.ErrCompareFailed` and rolls back all earlier writes in that transaction. Tables must exist before these data transactions; Badger table creation and deletion are not part of this atomicity guarantee. The existing `CmpAndSwap` behavior is unchanged. Local tests exercise matching, missing and empty values, rollback after a prior write, and concurrent insertion on all three drivers.
+The public `nosql.DB` interface is unchanged. Bigfoot adds `CmpOrRollback` to the inherited bbolt and Badger v1/v2 `Update(Tx)` implementations. Each comparison reads in the backend's native write transaction. A missing key matches a nil expected value; a present key, including one with an empty value, does not. A mismatched comparison returns `database.ErrCompareFailed` and rolls back all earlier writes in that transaction. Ordinary context-aware data transactions require existing tables and reject schema commands. Explicit local initialization uses `InitializeContext`: one table creation followed by comparisons and writes in the same transaction. Shared service handles do not provide this capability. bbolt and Badger v1/v2 table commands in `Update(Tx)` also participate in the batch transaction; a failed later comparison rolls back both schema and data. A Badger table deletion too large for one transaction returns the engine limit error atomically instead of deleting independent batches. The existing `CmpAndSwap` behavior is unchanged. Local tests exercise matching, missing and empty values, rollback after a prior write, and concurrent insertion on all three drivers.
 
 A failed or uncertain SQL commit remains an error. This patch does not make a sequence of separate ACME operations atomic across CA instances; callers must enforce their own transaction invariants.
 
