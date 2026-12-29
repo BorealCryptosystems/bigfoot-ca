@@ -170,10 +170,14 @@ func decode(id [32]byte, data []byte) (Result, error) {
 
 // LookupTransaction observes one exact stored effect without changing it.
 func LookupTransaction(tx database.ReadTransaction, id [32]byte) (Result, bool, error) {
+	return lookupTransaction(tx, id, id[:])
+}
+
+func lookupTransaction(tx database.ReadTransaction, id [32]byte, key []byte) (Result, bool, error) {
 	if id == [32]byte{} {
 		return Result{}, false, ErrInvalid
 	}
-	data, err := effectRecord(tx, bucketName, id[:])
+	data, err := effectRecord(tx, bucketName, key)
 	if err != nil {
 		return Result{}, false, err
 	}
@@ -187,6 +191,10 @@ func LookupTransaction(tx database.ReadTransaction, id [32]byte) (Result, bool, 
 // BeginTransaction persists a one-shot intent. A newer generation cannot
 // proceed while any prior effect remains unresolved.
 func BeginTransaction(tx database.WriteTransaction, claim Claim) (Result, bool, error) {
+	return beginTransaction(tx, claim, claim.ID[:])
+}
+
+func beginTransaction(tx database.WriteTransaction, claim Claim, key []byte) (Result, bool, error) {
 	if !claim.Valid() {
 		return Result{}, false, ErrInvalid
 	}
@@ -202,7 +210,7 @@ func BeginTransaction(tx database.WriteTransaction, claim Claim) (Result, bool, 
 		return Result{}, false, ErrCorrupt
 	}
 	pendingCount := binary.BigEndian.Uint64(pending)
-	if prior, found, err := LookupTransaction(tx, claim.ID); err != nil {
+	if prior, found, err := lookupTransaction(tx, claim.ID, key); err != nil {
 		return Result{}, false, err
 	} else if found {
 		if prior.Claim != claim {
@@ -219,7 +227,7 @@ func BeginTransaction(tx database.WriteTransaction, claim Claim) (Result, bool, 
 			return Result{}, false, ErrConflict
 		}
 	}
-	if err := tx.Set(bucketName, claim.ID[:], encode(claim, false, nil)); err != nil {
+	if err := tx.Set(bucketName, key, encode(claim, false, nil)); err != nil {
 		return Result{}, false, err
 	}
 	if pendingCount == ^uint64(0) {
@@ -241,10 +249,14 @@ func BeginTransaction(tx database.WriteTransaction, claim Claim) (Result, bool, 
 // CompleteTransaction retains the exact reply before acknowledgement. It
 // never replaces a completed reply with different bytes.
 func CompleteTransaction(tx database.WriteTransaction, claim Claim, result []byte) error {
+	return completeTransaction(tx, claim, result, claim.ID[:])
+}
+
+func completeTransaction(tx database.WriteTransaction, claim Claim, result, key []byte) error {
 	if !claim.Valid() || len(result) == 0 || len(result) > maxResultBytes {
 		return ErrInvalid
 	}
-	prior, found, err := LookupTransaction(tx, claim.ID)
+	prior, found, err := lookupTransaction(tx, claim.ID, key)
 	if err != nil {
 		return err
 	}
@@ -268,7 +280,7 @@ func CompleteTransaction(tx database.WriteTransaction, claim Claim, result []byt
 	if count == 0 {
 		return ErrCorrupt
 	}
-	if err := tx.Set(bucketName, claim.ID[:], encode(claim, true, result)); err != nil {
+	if err := tx.Set(bucketName, key, encode(claim, true, result)); err != nil {
 		return err
 	}
 	var next [8]byte

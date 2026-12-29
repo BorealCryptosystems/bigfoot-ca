@@ -43,30 +43,7 @@ func (f *Family) modify(number uint16, reserve bool, action func(database.WriteT
 			if !reserve || uint32(number) != uint32(current)+1 {
 				return ErrConflict
 			}
-			if err := f.scope(tx, nil, current, func(previous database.ReadTransaction, _ database.WriteTransaction) error {
-				if err := f.checkLog(previous, current); err != nil {
-					return err
-				}
-				id, err := guardRecord(previous, metaBucket, latestKey)
-				if err != nil {
-					return err
-				}
-				if len(id) != 32 {
-					return ErrConflict
-				}
-				data, err := previous.Get(reservationsBucket, id)
-				if err != nil {
-					return err
-				}
-				candidate, confirmed, err := decode(f.origin(current), data)
-				if err != nil {
-					return err
-				}
-				if !confirmed || candidate.Size != f.layout.Capacity {
-					return ErrConflict
-				}
-				return nil
-			}); err != nil {
+			if err := f.checkPredecessor(tx, current); err != nil {
 				return err
 			}
 		}
@@ -86,5 +63,32 @@ func (f *Family) modify(number uint16, reserve bool, action func(database.WriteT
 			// Failed reservations roll back both genesis and current number.
 			return action(writable)
 		})
+	})
+}
+
+func (f *Family) checkPredecessor(tx database.ReadTransaction, current uint16) error {
+	return f.scope(tx, nil, current, func(previous database.ReadTransaction, _ database.WriteTransaction) error {
+		if err := f.checkLog(previous, current); err != nil {
+			return err
+		}
+		id, err := guardRecord(previous, metaBucket, latestKey)
+		if err != nil {
+			return err
+		}
+		if len(id) != 32 {
+			return ErrConflict
+		}
+		data, err := previous.Get(reservationsBucket, id)
+		if err != nil {
+			return err
+		}
+		candidate, confirmed, err := decode(f.origin(current), data)
+		if err != nil {
+			return err
+		}
+		if !confirmed || candidate.Size != f.layout.Capacity {
+			return ErrConflict
+		}
+		return nil
 	})
 }

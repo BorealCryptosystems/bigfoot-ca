@@ -25,12 +25,13 @@ var familyCurrentKey = []byte("current")
 // Family owns the independent guard store for a configured sequence of logs.
 // It has one physical owner, with concurrent requests serialized by nosql
 // transactions. It never changes the configured CA origin or entry capacity.
-// Fenced RPC effects are not admitted by this local family implementation.
+// Private RPC mode is fixed at initialization; opening never converts it.
 type Family struct {
 	db              database.AtomicStore
 	layout          logstore.Layout
 	firstOrigin     string
 	maxReservations uint64
+	fenced          bool
 }
 
 func guardFamilyTables() ([][]byte, [][]byte) {
@@ -50,6 +51,17 @@ func familyLimits() database.TransactionLimits {
 // maxEntries bounds checkpoints, while maxReservations bounds each log's
 // reservation count and must cover one checkpoint per entry.
 func OpenFamily(path, firstOrigin string, last uint16, maxEntries, maxReservations uint64) (*Family, error) {
+	return openFamily(path, firstOrigin, last, maxEntries, maxReservations, false)
+}
+
+// OpenFencedFamily selects the existing v2 effect protocol for a new family.
+// Owner generations remain common to all logs. Local-protocol stores cannot
+// be converted, including when their first journal is still empty.
+func OpenFencedFamily(path, firstOrigin string, last uint16, maxEntries, maxReservations uint64) (*Family, error) {
+	return openFamily(path, firstOrigin, last, maxEntries, maxReservations, true)
+}
+
+func openFamily(path, firstOrigin string, last uint16, maxEntries, maxReservations uint64, fenced bool) (*Family, error) {
 	if path == "" || !strings.HasSuffix(firstOrigin, ".1") || last <= 1 ||
 		maxEntries == 0 || maxEntries > 1<<48-1 || maxReservations < maxEntries ||
 		(checkpoint.State{Origin: firstOrigin, Root: merkle.EmptyHash()}).Validate() != nil {
@@ -68,6 +80,7 @@ func OpenFamily(path, firstOrigin string, last uint16, maxEntries, maxReservatio
 		},
 		firstOrigin:     firstOrigin,
 		maxReservations: maxReservations,
+		fenced:          fenced,
 	}
 	limits := familyLimits()
 	limits.MaxKeyBytes += 3
@@ -91,6 +104,11 @@ func OpenFamily(path, firstOrigin string, last uint16, maxEntries, maxReservatio
 			perLog, shared := guardFamilyTables()
 			if err := logstore.InitializeAtomicLayout(tx, f.layout, perLog, shared); err != nil {
 				return err
+			}
+			if f.fenced {
+				if err := effect.InitTransaction(tx); err != nil {
+					return err
+				}
 			}
 			if err := tx.Set(familyTable, familyIdentityKey, f.identity()); err != nil {
 				return err
@@ -119,7 +137,11 @@ func OpenFamily(path, firstOrigin string, last uint16, maxEntries, maxReservatio
 func (f *Family) identity() []byte {
 	data := make([]byte, 8, 8+len(f.firstOrigin))
 	binary.BigEndian.PutUint64(data, f.maxReservations)
-	return append(data, f.firstOrigin...)
+	data = append(data, f.firstOrigin...)
+	if f.fenced {
+		data = append(data, 0, 2)
+	}
+	return data
 }
 
 func (f *Family) origin(number uint16) string {
@@ -173,6 +195,11 @@ func (f *Family) initializeLog(tx database.WriteTransaction, number uint16) erro
 	if err := tx.Set(metaBucket, originKey, []byte(f.origin(number))); err != nil {
 		return err
 	}
+	if f.fenced {
+		if err := tx.Set(metaBucket, fencedModeKey, []byte{2}); err != nil {
+			return err
+		}
+	}
 	return tx.Set(metaBucket, countKey, make([]byte, 8))
 }
 
@@ -185,7 +212,7 @@ func (f *Family) checkLog(tx database.ReadTransaction, number uint16) error {
 	if err != nil || len(count) != 8 || binary.BigEndian.Uint64(count) > f.maxReservations {
 		return errors.Join(ErrCorrupt, err)
 	}
-	return checkGuardMode(tx, false)
+	return checkGuardMode(tx, f.fenced)
 }
 
 // Log returns a borrowed view for the exact configured log number. Selecting

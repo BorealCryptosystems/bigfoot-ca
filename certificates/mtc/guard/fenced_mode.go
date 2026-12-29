@@ -26,8 +26,15 @@ func checkGuardMode(tx database.ReadTransaction, fenced bool) error {
 // Conversion of a nonempty v1 history is refused so effect identities cannot
 // be mixed across protocols.
 func (s *Store) EnableFencedProtocol() error {
-	if s == nil || s.db == nil || s.family != nil {
+	if s == nil || s.db == nil {
 		return ErrCorrupt
+	}
+	if s.family != nil {
+		if !s.family.fenced {
+			return ErrConflict
+		}
+		_, err := s.family.FencedProtocol()
+		return err
 	}
 	return s.write(func(tx database.WriteTransaction) error {
 		meta := metaBucket
@@ -62,6 +69,9 @@ func (s *Store) EnableFencedProtocol() error {
 func (s *Store) FencedProtocol() (bool, error) {
 	if s == nil || s.db == nil {
 		return false, ErrCorrupt
+	}
+	if s.family != nil {
+		return s.family.FencedProtocol()
 	}
 	var fenced bool
 	err := s.read(func(tx database.ReadTransaction) error {

@@ -46,6 +46,9 @@ func ConfirmDigest(id [32]byte) ([32]byte, error) {
 }
 
 func (s *Store) beginFenced(claim effect.Claim) (effect.Result, bool, error) {
+	if s != nil && s.family != nil {
+		return s.beginFamilyFenced(claim)
+	}
 	var result effect.Result
 	var first bool
 	err := s.write(func(tx database.WriteTransaction) error {
@@ -60,6 +63,11 @@ func (s *Store) beginFenced(claim effect.Claim) (effect.Result, bool, error) {
 }
 
 func (s *Store) completeFenced(claim effect.Claim, result []byte) error {
+	if s != nil && s.family != nil {
+		return s.familyEffectWrite(func(tx database.WriteTransaction) error {
+			return effect.CompleteFamilyTransaction(tx, s.number, claim, result)
+		})
+	}
 	return s.write(func(tx database.WriteTransaction) error {
 		if err := checkGuardMode(tx, true); err != nil {
 			return err
@@ -73,6 +81,9 @@ func (s *Store) completeFenced(claim effect.Claim, result []byte) error {
 func (s *Store) LookupEffect(id [32]byte) (effect.Result, bool, error) {
 	if s == nil || s.db == nil {
 		return effect.Result{}, false, checkpoint.ErrInvalid
+	}
+	if s.family != nil {
+		return s.lookupFamilyEffect(id)
 	}
 	var result effect.Result
 	var found bool
