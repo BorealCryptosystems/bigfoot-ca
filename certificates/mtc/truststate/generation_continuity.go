@@ -26,6 +26,37 @@ type GenerationTreeSource interface {
 	SubtreeConsistencyProof(start, end, size uint64) ([]merkle.Hash, error)
 }
 
+// DecodeGenerationReferences decodes a bounded canonical evidence envelope
+// bound to the exact candidate. It authenticates no checkpoint or subtree.
+// BuildGenerationContinuity replaces its paths using the actual journal and
+// checks the cosignatures and resulting proofs before returning evidence.
+// An absent envelope is allowed only when the candidate retains no subtrees.
+func DecodeGenerationReferences(data, payload []byte, now time.Time, maxBytes int) ([]GenerationLogEvidence, error) {
+	document, err := DecodeTrustGenerationV1(payload, now, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		for _, log := range document.Logs {
+			if len(log.Retained) != 0 {
+				return nil, ErrState
+			}
+		}
+		return nil, nil
+	}
+	var evidence GenerationEvidenceV1
+	if err := decodeCanonicalGenerationJSON(data, maxBytes, &evidence); err != nil {
+		return nil, err
+	}
+	identity, err := document.Instance.Identity()
+	if err != nil || evidence.FormatVersion != 1 || evidence.Instance != identity ||
+		evidence.PolicyVersion != document.PolicyVersion || evidence.Digest != sha256.Sum256(payload) ||
+		len(evidence.Logs) > maxGenerationActiveLandmarks {
+		return nil, ErrState
+	}
+	return evidence.Logs, nil
+}
+
 // BuildGenerationContinuity builds public paths for one destination and exact
 // candidate. references supplies one reference and signed checkpoint notes
 // per retained log, in document order; caller-supplied paths are replaced by
