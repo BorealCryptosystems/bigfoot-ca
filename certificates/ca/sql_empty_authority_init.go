@@ -87,6 +87,11 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 			mtcDomains[0].validate(cfg.MTC.Lifecycle != nil) != nil {
 			return errors.New("MTC SQL domain IDs are absent or invalid")
 		}
+		if role.LastLogNumber != 0 {
+			if _, err := mtcFamilyDomain(mtcDomains[0].View); err != nil {
+				return err
+			}
+		}
 		role.ViewDomainID = append([]byte(nil), mtcDomains[0].View[:]...)
 		if cfg.MTC.Lifecycle != nil {
 			role.LifecycleStateDomainID = append([]byte(nil), mtcDomains[0].State[:]...)

@@ -21,6 +21,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -103,6 +104,10 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			receipt := sqlMirrorEffectResponse{Version: 2, State: head, Signature: originalSignature, Found: true}
 			receiptWire, err := json.Marshal(receipt)
 			require.NoError(t, err)
+			history, found, err := current.Journal.(*ledger.NoSQLJournal).HistoricalMirror(t.Context(), x.config.MTC.MirrorID)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, head.Size, history.Through)
 			beyondRetirement := head
 			beyondRetirement.Size++
 			_, _, _, err = mtcOriginalMirrorReceipt(t.Context(), current.Journal, beyondRetirement,
@@ -130,6 +135,7 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { require.NoError(t, closed.Close()) }()
 			require.Equal(t, next.MTC.MirrorID, selected.Runtime.Trust.MirrorID)
+			require.Equal(t, newPublic.Bytes(), selected.Runtime.Trust.MirrorPublic.Bytes())
 			name, public, signature, err := mtcOriginalMirrorReceipt(t.Context(), closed.Journal, head,
 				receiptWire, newName, selected.Runtime.Trust.MirrorPublic, currentSignature)
 			require.NoError(t, err)
@@ -137,7 +143,7 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			require.Equal(t, originalSignature, signature)
 			require.NoError(t, cosign.Verify(public, signature, head.Origin, 0, head.Size, head.Root))
 			_, err = closed.Worker.Step(t.Context())
-			require.NoError(t, err, "closed journal confirmation remains usable after mirror replacement")
+			require.NoError(t, err, "closed journal worker step remains usable after mirror replacement")
 		})
 	}
 }

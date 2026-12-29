@@ -61,6 +61,12 @@ func prepareMTCSharedFamily(t *testing.T, x *mtcFamilyConfigurationFixture, driv
 	require.NoError(t, InitializeEmptyMTCSQLView(ctx, x.config, initializers[1], initializer, service, targets[1], [][sha256.Size]byte{targets[0]}))
 	view, err := MTCSQLDomainID(ctx, x.config, "view", initializers[1])
 	require.NoError(t, err)
+	invalidView := view
+	invalidView[6] &= 0x0f // A nonzero domain that does not contain UUIDv4.
+	err = InitializeEmptySQLAuthority(ctx, x.config, initializers[0], initializer, service, targets[0], MTCSQLDomainIDs{View: invalidView})
+	require.ErrorContains(t, err, "MTC family view domain is invalid")
+	// The following real initialization must still see an empty target: the
+	// invalid identifier must be rejected before any DDL or pending marker.
 	require.NoError(t, InitializeEmptySQLAuthority(ctx, x.config, initializers[0], initializer, service, targets[0], MTCSQLDomainIDs{View: view}))
 	// An existing initialized family must never be silently reset.
 	require.Error(t, InitializeEmptySQLAuthority(ctx, x.config, initializers[0], initializer, service, targets[0], MTCSQLDomainIDs{View: view}))
