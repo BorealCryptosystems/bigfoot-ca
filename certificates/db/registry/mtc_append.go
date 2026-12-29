@@ -46,7 +46,7 @@ func (g *Guard) CheckMTCJournal(ctx context.Context, domain uuid.UUID) error {
 	return ctx.Err()
 }
 
-// WithMTCAppend protects one bounded journal append with the same process-local key
+// WithMTCAppend protects one journal append with the same process-local key
 // exclusion used by revocation. The journal must be an installed participant.
 // Authorization and proof of possession precede this call. appendEntry must
 // only perform the nosql append; it must not sign, call a signer service, acquire a

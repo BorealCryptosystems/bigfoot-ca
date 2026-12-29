@@ -9,7 +9,7 @@ import (
 )
 
 // LocalAppendAdmission holds a locally owned key exclusion only while appendEntry
-// executes. The callback is the issuer's own bounded nosql journal write, not
+// executes. The callback is the issuer's own single nosql journal write, not
 // untrusted code. It must be called at most once. No signature or signer RPC
 // belongs here; a shared-store write retains its separate session checks.
 type LocalAppendAdmission func(ctx context.Context, subjectSPKI []byte, appendEntry func() error) error

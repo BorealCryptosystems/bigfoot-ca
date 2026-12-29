@@ -16,6 +16,7 @@ import (
 	authoritydb "github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/effect"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/stretchr/testify/require"
@@ -97,11 +98,12 @@ func inspectMTCSharedOwnerGeneration(t *testing.T, instance *CA, startup error,
 	require.NoError(t, err)
 	stale, err := ledger.AppendEffectClaim(oldEffects.Generation(), second, before.Size, entry, payload)
 	require.NoError(t, err)
-	require.Error(t, newEffects.Claim(stale), "a valid new session cannot bless an old generation")
+	require.ErrorIs(t, newEffects.Claim(stale), effect.ErrInvalid, "a valid new session cannot bless an old generation")
 	_, err = journal.AppendFencedIssuance(newEffects, stale, second, before.Size, entry, payload)
-	require.Error(t, err)
+	require.ErrorIs(t, err, ledger.ErrConflict)
 	_, err = engine.SubmitContext(t.Context(), second, template, spki)
-	require.Error(t, err, "the retained old issuer cannot use the new owner's session")
+	require.ErrorContains(t, err, "MTC SQL authority lease is closed",
+		"the retained old issuer cannot use the new owner's session")
 	after, err := journal.State()
 	require.NoError(t, err)
 	require.Equal(t, before, after)
@@ -111,6 +113,7 @@ func inspectMTCSharedOwnerGeneration(t *testing.T, instance *CA, startup error,
 
 	// The same new operation succeeds with the actual new owner, a new claim
 	// and the unchanged local key guard. No old effect is resumed or replayed.
+	// This exercises the journal/effect SDK, not a replacement CA's Issuer.
 	claim, err := ledger.AppendEffectClaim(newEffects.Generation(), second, before.Size, entry, payload)
 	require.NoError(t, err)
 	require.NoError(t, newEffects.Claim(claim))

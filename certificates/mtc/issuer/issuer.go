@@ -284,8 +284,13 @@ func (issuer *Issuer) Submit(requestID [32]byte, template *x509.Certificate,
 	return issuer.SubmitContext(context.Background(), requestID, template, subjectSPKI)
 }
 
-// SubmitContext checks cancellation before entering a coordinated SQL append.
+// SubmitContext checks cancellation before entering an append.
 // Authorization, including any webhooks, runs before this critical section.
+// With a shared-store issuer, a successful claim consumes requestID even if
+// key admission subsequently refuses or the context is canceled. A definitive
+// refusal records a not-appended result; an uncertain outcome is not such a
+// refusal. Repeating the request does not authorize another uncertain append.
+// An existing exact entry may still be observed without appending it again.
 func (issuer *Issuer) SubmitContext(ctx context.Context, requestID [32]byte,
 	template *x509.Certificate, subjectSPKI []byte,
 ) (uint64, error) {
