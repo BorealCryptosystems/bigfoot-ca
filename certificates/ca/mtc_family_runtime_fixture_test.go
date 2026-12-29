@@ -23,16 +23,17 @@ import (
 )
 
 type mtcFamilyRuntimeFixture struct {
-	cfg         *config.Config
-	owner       *authoritydb.DB
-	viewOwner   *authoritydb.DB
-	views       *cosign.NoSQLFamilyViews
-	selector    *mtcFamilyRuntime
-	options     mtcOptions
-	guardCalls  *atomic.Uint64
-	mirrorCalls *atomic.Uint64
-	stopGuard   func()
-	stopMirror  func()
+	mirrorConfiguration mtcLabConfig
+	cfg                 *config.Config
+	owner               *authoritydb.DB
+	viewOwner           *authoritydb.DB
+	views               *cosign.NoSQLFamilyViews
+	selector            *mtcFamilyRuntime
+	options             mtcOptions
+	guardCalls          *atomic.Uint64
+	mirrorCalls         *atomic.Uint64
+	stopGuard           func()
+	stopMirror          func()
 }
 
 // Count calls without replacing any service behavior. Both listeners serve
@@ -107,12 +108,13 @@ func newMTCFamilyRuntimeFixtureCapacity(t *testing.T, driver string, capacity ui
 	owner, err := authoritydb.OpenForRole(cfg.DB)
 	require.NoError(t, err)
 	x := &mtcFamilyRuntimeFixture{
-		cfg:         cfg,
-		owner:       owner,
-		guardCalls:  guardCalls,
-		mirrorCalls: mirrorCalls,
-		stopGuard:   stopGuard,
-		stopMirror:  stopMirror,
+		cfg:                 cfg,
+		mirrorConfiguration: lab,
+		owner:               owner,
+		guardCalls:          guardCalls,
+		mirrorCalls:         mirrorCalls,
+		stopGuard:           stopGuard,
+		stopMirror:          stopMirror,
 	}
 	t.Cleanup(func() {
 		if x.viewOwner != nil {

@@ -138,7 +138,46 @@ func ReadPreparedFamilyCheckpoint(ctx context.Context, logPath, statePath, first
 	caPublic, mirrorPublic *mldsa.PublicKey, last uint16, maxEntries uint64, maxBatch int,
 	expectedCurrent uint16,
 ) (note []byte, err error) {
-	if ctx == nil || mirrorPublic == nil || expectedCurrent == 0 || caName == mirrorName {
+	if expectedCurrent == 0 {
+		return nil, ErrReplica
+	}
+	return readPreparedFamilyCheckpoint(ctx, logPath, statePath, firstOrigin, caName, mirrorName,
+		caPublic, mirrorPublic, last, maxEntries, maxBatch, expectedCurrent, true)
+}
+
+// ReadCurrentPreparedFamilyCheckpoint observes the existing current journal
+// selected by the authenticated family catalog. It has the same read-only
+// checks as ReadPreparedFamilyCheckpoint, without a caller-supplied log number.
+// The returned note names its journal; an empty current journal has no note.
+// Stop all writers first. This observation does not authorize a metadata change.
+func ReadCurrentPreparedFamilyCheckpoint(ctx context.Context, logPath, statePath, firstOrigin, caName, mirrorName string,
+	caPublic, mirrorPublic *mldsa.PublicKey, last uint16, maxEntries uint64, maxBatch int,
+) ([]byte, error) {
+	return readPreparedFamilyCheckpoint(ctx, logPath, statePath, firstOrigin, caName, mirrorName,
+		caPublic, mirrorPublic, last, maxEntries, maxBatch, 0, true)
+}
+
+// ReadFamilyCheckpoint reads the authenticated existing head of an explicitly
+// selected current journal before a signer change. Unlike the prepared-result
+// reader, it also accepts the original signer, whose identity is bound by the
+// family catalog. It does not establish that a replacement was performed.
+// Both stores are read-only and all writers must be stopped.
+func ReadFamilyCheckpoint(ctx context.Context, logPath, statePath, firstOrigin, caName, mirrorName string,
+	caPublic, mirrorPublic *mldsa.PublicKey, last uint16, maxEntries uint64, maxBatch int,
+	expectedCurrent uint16,
+) ([]byte, error) {
+	if expectedCurrent == 0 {
+		return nil, ErrReplica
+	}
+	return readPreparedFamilyCheckpoint(ctx, logPath, statePath, firstOrigin, caName, mirrorName,
+		caPublic, mirrorPublic, last, maxEntries, maxBatch, expectedCurrent, false)
+}
+
+func readPreparedFamilyCheckpoint(ctx context.Context, logPath, statePath, firstOrigin, caName, mirrorName string,
+	caPublic, mirrorPublic *mldsa.PublicKey, last uint16, maxEntries uint64, maxBatch int,
+	expectedCurrent uint16, requireReplacement bool,
+) (note []byte, err error) {
+	if ctx == nil || mirrorPublic == nil || caName == mirrorName {
 		return nil, ErrReplica
 	}
 	if err := ctx.Err(); err != nil {
@@ -154,13 +193,13 @@ func ReadPreparedFamilyCheckpoint(ctx context.Context, logPath, statePath, first
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	r := f.active
-	if f.activeLog != expectedCurrent || r.publicName != mirrorName ||
+	if expectedCurrent != 0 && f.activeLog != expectedCurrent || r.publicName != mirrorName ||
 		!bytes.Equal(r.publicKey.Bytes(), mirrorPublic.Bytes()) {
 		return nil, ErrReplica
 	}
 	err = r.state.View(ctx, mirrorFamilyLimits(), func(tx database.ReadTransaction) error {
 		active, err := mirrorRecord(tx, metaBucket, activeSignerKey)
-		if err != nil || active == nil {
+		if err != nil || requireReplacement && active == nil {
 			return errors.Join(ErrReplica, err)
 		}
 		if err := checkActiveSigner(tx, mirrorName, mirrorPublic); err != nil {
