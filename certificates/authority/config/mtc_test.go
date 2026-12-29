@@ -104,13 +104,15 @@ func TestMTCDistributionConfigValidation(t *testing.T) {
 		t.Fatalf("private distribution configuration rejected: %v", err)
 	}
 	checks := map[string]func(*MTCDistributionConfig){
-		"public listener":    func(c *MTCDistributionConfig) { c.Address = "0.0.0.0:9001" },
-		"remote server name": func(c *MTCDistributionConfig) { c.ServerName = "distribution.example.test" },
-		"shared port":        func(c *MTCDistributionConfig) { c.Address = "127.0.0.1:9000" },
-		"missing key":        func(c *MTCDistributionConfig) { c.ServerKey = "" },
-		"missing reader":     func(c *MTCDistributionConfig) { c.ReaderCerts = nil },
-		"unbounded response": func(c *MTCDistributionConfig) { c.MaxResponseBytes = 0 },
-		"missing deadline":   func(c *MTCDistributionConfig) { c.WriteTimeout = nil },
+		"trust update without generation": func(c *MTCDistributionConfig) { c.TrustUpdateOrigin = "https://localhost:9001" },
+		"invalid trust update origin":     func(c *MTCDistributionConfig) { c.TrustUpdateOrigin = "http://localhost:9001/path" },
+		"public listener":                 func(c *MTCDistributionConfig) { c.Address = "0.0.0.0:9001" },
+		"remote server name":              func(c *MTCDistributionConfig) { c.ServerName = "distribution.example.test" },
+		"shared port":                     func(c *MTCDistributionConfig) { c.Address = "127.0.0.1:9000" },
+		"missing key":                     func(c *MTCDistributionConfig) { c.ServerKey = "" },
+		"missing reader":                  func(c *MTCDistributionConfig) { c.ReaderCerts = nil },
+		"unbounded response":              func(c *MTCDistributionConfig) { c.MaxResponseBytes = 0 },
+		"missing deadline":                func(c *MTCDistributionConfig) { c.WriteTimeout = nil },
 		"header exceeds read": func(c *MTCDistributionConfig) {
 			c.ReadTimeout = &provisioner.Duration{Duration: time.Millisecond}
 		},

@@ -355,3 +355,28 @@ the CA's configured maxima can be lower. The old signing key is read into
 memory and is not copied to a new persistent file. A valid prior
 certificate alone never authorizes renewal or rekey: the ACME account,
 challenge and server provisioner policy must also pass.
+
+
+## Inspect current generation anchor IDs
+
+For a new-format trust generation, inspect the exact retained landmark IDs:
+
+```sh
+bigfoot certificate mtc-trust-anchors config-state.db anchor-state.db \
+  --instance-pin instance.json --instance-pin-sha256 APPROVED_SHA256 \
+  --log-number 1
+```
+
+The JSON output contains the policy version/digest, CA ID and hexadecimal
+`trustAnchorIds`. It excludes expired or removed landmarks and does not announce
+landmarks merely listed by a distribution endpoint. Supply `--crl-file` when the
+policy requires a current CRL already anchored in the store. Missing, foreign,
+interrupted, expired or mismatched state is refused. `--max-policy-bytes` bounds
+input decoding; `--trust-lock-timeout` bounds file-lock acquisition (300 seconds
+by default, not an expected duration).
+
+This command opens existing local bbolt files read-only through nosql. It does
+not contact the network, update trust, create stores or repair a torn pair.
+Its output is an inspection snapshot, not reusable verification authorization.
+For a live TLS integration, retain the SDK generation verifier through peer
+validation rather than copying this JSON into an indefinitely cached policy.

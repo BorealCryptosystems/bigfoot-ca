@@ -170,6 +170,10 @@ type MTCLifecycleConfig struct {
 // MTCDistributionConfig exposes only published C2SP resources to named mTLS
 // readers on a separate listener. ReaderCerts are PEM chains.
 type MTCDistributionConfig struct {
+	// TrustUpdateOrigin explicitly enables the read-only generation update
+	// route on this listener. The generation must authorize this exact origin
+	// and the listener TLS key as its delegated validation service.
+	TrustUpdateOrigin  string                `json:"trustUpdateOrigin,omitempty"`
 	Address            string                `json:"address"`
 	ServerName         string                `json:"serverName,omitempty"`
 	ServerCert         string                `json:"serverCert"`
@@ -263,6 +267,16 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 	}
 	if m.Distribution != nil {
 		d := m.Distribution
+		if d.TrustUpdateOrigin != "" {
+			u, err := url.Parse(d.TrustUpdateOrigin)
+			if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+				u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery ||
+				u.Fragment != "" || u.String() != d.TrustUpdateOrigin ||
+				m.Laboratory && !mtcLoopbackHost(u.Hostname()) ||
+				m.Lifecycle == nil || m.Lifecycle.TrustMode != "generation" {
+				return errors.New("mtc: trust update requires a canonical HTTPS origin and generation lifecycle state")
+			}
+		}
 		listenerHost, listenerPort, err := net.SplitHostPort(d.Address)
 		listenerIP := net.ParseIP(listenerHost)
 		_, caPort, _ := net.SplitHostPort(address)

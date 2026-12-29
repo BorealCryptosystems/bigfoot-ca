@@ -215,6 +215,9 @@ func (ca *CA) attachMTCFamily(ctx context.Context, database acme.DB,
 		}
 	}
 	ca.mtc = services
+	if err := ca.attachMTCGenerationUpdate(family.lifecycle); err != nil {
+		return closeOnError(err)
+	}
 	return gate, nil
 }
 

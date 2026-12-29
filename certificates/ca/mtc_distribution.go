@@ -159,6 +159,7 @@ func newMTCPublicDistributionServerWithPolicy(opened *runtime.Runtime,
 }
 
 type mtcDistributionOptions struct {
+	trustUpdateOrigin string
 	address           string
 	tls               *tls.Config
 	readers           [][32]byte

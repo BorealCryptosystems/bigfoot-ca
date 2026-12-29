@@ -68,8 +68,16 @@ func configureGenerationLifecycle(t *testing.T, cfg *config.Config, changes ...f
 	require.NoError(t, err)
 	files, err := truststate.OpenGenerationForUpdate(t.Context(), stateOwner, anchorOwner, document.Instance, lifecycle.MaxPolicyBytes)
 	require.NoError(t, err)
-	prepared, err := files.PrepareLocalGeneration(t.Context(), payload,
-		truststate.TrustTransitionApproval{PolicyVersion: 7, Digest: sha256.Sum256(payload), Validation: document.Validation}, nil, now)
+	approval := truststate.TrustTransitionApproval{PolicyVersion: 7, Digest: sha256.Sum256(payload), Validation: document.Validation}
+	var prepared *truststate.PreparedGeneration
+	if document.Validation.Mode == "delegated" {
+		identity, loadErr := loadMTCClientIdentity(cfg.MTC.Distribution.ServerCert, cfg.MTC.Distribution.ServerKey, []byte("password"))
+		require.NoError(t, loadErr)
+		approval.ServiceSPKI = sha256.Sum256(identity.Leaf.RawSubjectPublicKeyInfo)
+		prepared, err = files.PrepareGenerationForPublication(t.Context(), payload, approval, nil, identity.Certificate[0], now)
+	} else {
+		prepared, err = files.PrepareLocalGeneration(t.Context(), payload, approval, nil, now)
+	}
 	require.NoError(t, err)
 	_, err = files.ApplyGeneration(t.Context(), prepared, now)
 	require.NoError(t, err)

@@ -281,7 +281,8 @@ func loadMTCDistributionOptions(source *config.MTCDistributionConfig,
 		readers = append(readers, fingerprint)
 	}
 	return &mtcDistributionOptions{
-		address: source.Address,
+		trustUpdateOrigin: source.TrustUpdateOrigin,
+		address:           source.Address,
 		tls: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{identity},

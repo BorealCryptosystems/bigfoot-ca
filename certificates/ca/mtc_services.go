@@ -329,6 +329,9 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 				options.CACertificateDER, time.Now().UTC())
 		}
 	}
+	if err := ca.attachMTCGenerationUpdate(validator); err != nil {
+		return closeOnError(err)
+	}
 	return ca.mtc.gate, nil
 }
 

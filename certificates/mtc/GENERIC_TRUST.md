@@ -62,3 +62,33 @@ certificates under the same pinned policy. Expired landmark data cannot block
 standalone validation while the policy and any required CRL remain current.
 Testing and qualification with real MTC -09 implementations are still
 required before advertising third-party interoperability.
+
+
+## Generation publication and exact anchor announcements
+
+For a new-format trust generation, the CA can expose the read-only
+`GET /internal/mtc/trust/state` on its existing private mTLS distribution
+listener. Set `mtc.distribution.trustUpdateOrigin` to that listener's canonical
+HTTPS origin and select `mtc.lifecycle.trustMode: "generation"` with the
+independently pinned, already initialized state and anchor stores. The empty
+origin disables the route. The listener's existing reader certificate allowlist,
+TLS verification, deadlines, response limit and concurrency limit apply.
+
+Publication requires a generation prepared by
+`GenerationStore.PrepareGenerationForPublication`, which validates the evidence
+locally and binds it to the approved service origin and public TLS SPKI. The
+active generation must name that same delegated validation authority. A policy
+version or possession of the TLS key alone is not validation evidence. A changed
+origin/key, local-only generation, interrupted pair or expired policy produces
+503; an unlisted reader receives 403. Mutations, queries and path aliases are
+not accepted. GET never installs or repairs a generation, obtains proofs or
+triggers a signature. Failure of this trust route does not disable the separate
+historical certificate/proof resources.
+
+`GenerationVerifier.Announcement` returns exact landmark Trust Anchor IDs from
+the retained, unexpired set of that live generation. It does not derive group
+IDs or import the distribution list as trust. Bind peer verification to the same
+verifier, and call `Current` with the actual time before using a snapshot held
+across other work. Policy or revocation changes invalidate the verifier; reopen
+it explicitly. The returned version/digest describe the snapshot and are not
+standalone authorization. Existing TLS connections are not retroactively closed.
