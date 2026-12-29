@@ -224,13 +224,19 @@ func (db *DB) readForUpdate(ctx context.Context, sqlTx *sql.Tx,
 	bucket, key []byte,
 ) ([]byte, error) {
 	query := getQryForUpdate(bucket)
-	limit := db.compareValueLimit(bucket, key)
+	limit, err := database.MTCTrustCompareLimit(bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if limit == 0 {
+		limit = db.compareValueLimit(bucket, key)
+	}
 	if limit > 0 {
 		query = fmt.Sprintf("SELECT substring(nvalue from 1 for %d) FROM %s WHERE nkey = $1 FOR UPDATE",
 			limit+1, quoteIdentifier(string(bucket)))
 	}
 	var current []byte
-	err := sqlTx.QueryRowContext(ctx, query, key).Scan(&current)
+	err = sqlTx.QueryRowContext(ctx, query, key).Scan(&current)
 	if err != nil {
 		return nil, err
 	}
@@ -455,6 +461,9 @@ func (db *DB) cmpAndSwapOnce(ctx context.Context, bucket, key, oldValue, newValu
 }
 
 func (db *DB) cmpAndSwap(ctx context.Context, sqlTx *sql.Tx, bucket, key, oldValue, newValue []byte) ([]byte, bool, error) {
+	if err := database.ValidateMTCTrustComparison(bucket, key, oldValue, newValue); err != nil {
+		return nil, false, err
+	}
 	if len(key) > 255 {
 		return nil, false, errors.New("database key exceeds 255 bytes")
 	}
@@ -637,6 +646,9 @@ func (db *DB) updateOnSQLTxWithCancellation(ctx, request context.Context, tx *da
 			}
 			delete(absent, currentSlot)
 		case database.CmpAndSwap:
+			if err := database.ValidateMTCTrustComparison(q.Bucket, q.Key, q.CmpValue, q.Value); err != nil {
+				return rollback(err)
+			}
 			if _, reserved := absent[currentSlot]; reserved && q.CmpValue == nil {
 				_, err = sqlTx.ExecContext(ctx, insertUpdateQry(q.Bucket),
 					q.Key, q.Value)
@@ -650,6 +662,9 @@ func (db *DB) updateOnSQLTxWithCancellation(ctx, request context.Context, tx *da
 				return rollback(errors.Wrapf(err, "failed to load-or-store %s/%s", q.Bucket, q.Key))
 			}
 		case database.CmpOrRollback:
+			if err := database.ValidateMTCTrustComparison(q.Bucket, q.Key, q.Value); err != nil {
+				return rollback(err)
+			}
 			if q.Value == nil {
 				if _, reserved := absent[currentSlot]; reserved {
 					continue

@@ -4,8 +4,8 @@
 
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 [`PROVENANCE.tsv`](PROVENANCE.tsv) records upstream revision
-`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 203 Go files.
-8 files match the published module, 8 are adapted and 187 are local additions.
+`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 206 Go files.
+8 files match the published module, 8 are adapted and 190 are local additions.
 Added files have no upstream hash. The global Apache-2.0 licence matches the
 published module; local files retain their own notices where present.
 The automated manifest check verifies local integrity, not SQL semantics.
@@ -65,3 +65,5 @@ native provider rejected the transaction before dispatching writes; the native
 error remains in the error chain. This is not an automatic retry policy or
 permission to repeat a signing operation. Other storage failures remain unchanged.
 
+
+Locked comparison reads for both MTC trust formats enforce fixed field bounds before allocating the returned SQL value. Unknown trust keys are errors, never unbounded reads. Absent-row reservations and compare-and-swap inserts enforce the same key and value bounds. These are storage-format bounds; the application also validates its policy-specific limits.
