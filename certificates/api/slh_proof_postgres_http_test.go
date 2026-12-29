@@ -215,9 +215,6 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 					Roots: pem.EncodeToMemory(&pem.Block{
 						Type: "CERTIFICATE", Bytes: issuerDER,
 					}),
-					SignaturePolicy: &provisioner.SignaturePolicy{
-						AllowedProfiles: []string{profile.String()},
-					},
 				}},
 			},
 			ServiceTLS: &config.ServiceTLSConfig{
