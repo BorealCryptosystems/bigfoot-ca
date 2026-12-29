@@ -87,7 +87,13 @@ func DecodeTrustInstancePin(data []byte, maxBytes int) (TrustInstancePin, error)
 }
 
 func decodeCanonicalGenerationJSON(data []byte, maxBytes int, target any) error {
-	if maxBytes <= 0 || maxBytes > database.MaxBoundedGetValueBytes || len(data) == 0 || len(data) > maxBytes {
+	return decodeCanonicalGenerationJSONBounded(data, maxBytes, database.MaxBoundedGetValueBytes, target)
+}
+
+// The HTTPS wrapper allows base64 expansion of a bounded policy. Stored
+// documents and evidence retain their smaller four-MiB ceiling.
+func decodeCanonicalGenerationJSONBounded(data []byte, maxBytes, ceiling int, target any) error {
+	if maxBytes <= 0 || maxBytes > ceiling || len(data) == 0 || len(data) > maxBytes {
 		return ErrLimit
 	}
 	// JSON policy objects need at most eight nesting levels. Scan before

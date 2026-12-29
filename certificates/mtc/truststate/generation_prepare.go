@@ -40,6 +40,13 @@ const (
 	generationAlreadyCurrent
 )
 
+type generationProofValidation uint8
+
+const (
+	generationProofsLocal generationProofValidation = iota + 1
+	generationProofsDelegated
+)
+
 // PreparedGeneration owns the policy, validated security state and exact
 // destination observations. Its zero value is unusable. There is no public
 // constructor accepting a caller assertion that roots have been validated.
@@ -78,8 +85,13 @@ func checkGenerationApproval(document TrustGenerationV1, payload []byte, approva
 
 func (store *GenerationStore) prepare(ctx context.Context, payload []byte, approval TrustTransitionApproval,
 	evidenceBytes []byte, now time.Time, assurance generationAssurance,
+	proofValidation generationProofValidation,
 ) (*PreparedGeneration, error) {
 	if store == nil || store.readOnly || ctx == nil || now.IsZero() {
+		return nil, ErrState
+	}
+	if proofValidation != generationProofsLocal && proofValidation != generationProofsDelegated ||
+		proofValidation == generationProofsDelegated && assurance.Mode != generationValidationDelegated {
 		return nil, ErrState
 	}
 	if err := ctx.Err(); err != nil {
@@ -186,7 +198,7 @@ func (store *GenerationStore) prepare(ctx context.Context, payload []byte, appro
 			old = &prepared.security.Heads[index]
 		}
 		head, err := verifyGenerationLogEvidence(ctx, document, log, evidence.Logs[used], old, now,
-			assurance.Mode == generationValidationDelegated)
+			proofValidation == generationProofsDelegated)
 		if err != nil {
 			return nil, err
 		}

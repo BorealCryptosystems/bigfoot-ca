@@ -115,7 +115,8 @@ func (store *GenerationStore) ReadGeneration(ctx context.Context, now time.Time)
 func (store *GenerationStore) PrepareLocalGeneration(ctx context.Context, payload []byte,
 	approval TrustTransitionApproval, evidence []byte, now time.Time,
 ) (*PreparedGeneration, error) {
-	return store.prepare(ctx, payload, approval, evidence, now, generationAssurance{Mode: generationValidationLocal})
+	return store.prepare(ctx, payload, approval, evidence, now,
+		generationAssurance{Mode: generationValidationLocal}, generationProofsLocal)
 }
 
 // GenerationApplication distinguishes a new installation from completion of
