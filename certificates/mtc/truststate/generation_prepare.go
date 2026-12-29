@@ -87,7 +87,7 @@ func (store *GenerationStore) prepare(ctx context.Context, payload []byte, appro
 	evidenceBytes []byte, now time.Time, assurance generationAssurance,
 	proofValidation generationProofValidation,
 ) (*PreparedGeneration, error) {
-	if store == nil || store.readOnly || ctx == nil || now.IsZero() {
+	if store == nil || store.access != generationAdmin || ctx == nil || now.IsZero() {
 		return nil, ErrState
 	}
 	if proofValidation != generationProofsLocal && proofValidation != generationProofsDelegated ||

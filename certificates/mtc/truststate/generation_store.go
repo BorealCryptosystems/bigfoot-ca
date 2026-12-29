@@ -12,13 +12,22 @@ import (
 )
 
 // GenerationStore borrows two independent nosql handles. Their owner closes
-// them only after all users have stopped. Operations never create a table or
-// reopen a handle. File inspection callers must supply read-only, existing-only
-// handles; shared-store callers must supply schema-validation-only handles.
+// them only after all users have stopped. Only explicit administrative
+// application may initialize local tables. No operation reopens a handle.
+// File inspection callers supply read-only, existing-only handles;
+// shared-store callers supply schema-validation-only handles.
 type GenerationStore struct {
-	pair     generationPair
-	readOnly bool
+	pair   generationPair
+	access generationAccess
 }
+
+type generationAccess uint8
+
+const (
+	generationInspect generationAccess = iota + 1
+	generationUse
+	generationAdmin
+)
 
 // OpenGenerationForInspection validates an existing coherent pair without any
 // write. It refuses empty, historical, foreign or interrupted domains. Expired
@@ -30,7 +39,24 @@ func OpenGenerationForInspection(ctx context.Context, configuration, anchor data
 	if err != nil {
 		return nil, err
 	}
-	store.readOnly = true
+	store.access = generationInspect
+	if _, err := store.ReadGeneration(ctx, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+// OpenGenerationForUse opens a coherent existing pair for certificate users
+// and explicitly requested acquisition of verified heads/CRLs. Opening does
+// not write or repair anything. This handle cannot prepare or apply policies.
+func OpenGenerationForUse(ctx context.Context, configuration, anchor database.DB,
+	pin TrustInstancePin, maxPolicyBytes int,
+) (*GenerationStore, error) {
+	store, err := openGenerationHandles(ctx, configuration, anchor, pin, maxPolicyBytes)
+	if err != nil {
+		return nil, err
+	}
+	store.access = generationUse
 	if _, err := store.ReadGeneration(ctx, time.Now().UTC()); err != nil {
 		return nil, err
 	}
@@ -64,7 +90,7 @@ func openGenerationHandles(ctx context.Context, configuration, anchor database.D
 	// serialized record by the format ceiling, decodes its actual shape, then
 	// checks the active/candidate policy's own smaller budget. Schema/transport
 	// requirements are based on that policy, not on reserving 65535 heads.
-	store := &GenerationStore{pair: generationPair{
+	store := &GenerationStore{access: generationAdmin, pair: generationPair{
 		configuration: generationDomain{db: config, identity: identity, role: generationConfiguration,
 			maxPolicy: maxPolicyBytes, limits: generationRecordLimits{MaxHeads: 1}, readSecurityBytes: database.MaxBoundedGetValueBytes},
 		anchor: generationDomain{db: anchorDB, identity: identity, role: generationAnchor,
@@ -143,7 +169,7 @@ type GenerationApplyResult struct {
 // Missing local tables are created atomically with their records; shared
 // stores must already have the administratively prepared schema.
 func (store *GenerationStore) ApplyGeneration(ctx context.Context, prepared *PreparedGeneration, now time.Time) (GenerationApplyResult, error) {
-	if store == nil || store.readOnly || prepared == nil || prepared.owner != store || ctx == nil || now.IsZero() {
+	if store == nil || store.access != generationAdmin || prepared == nil || prepared.owner != store || ctx == nil || now.IsZero() {
 		return GenerationApplyResult{}, ErrState
 	}
 	if err := ctx.Err(); err != nil {

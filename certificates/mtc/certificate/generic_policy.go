@@ -204,6 +204,23 @@ func verifyStandaloneWithPolicy(der []byte, policy GenericTrust,
 	if err != nil {
 		return nil, ErrCertificate
 	}
+	// MTC-09 section 7.2 checks a matching trusted interval before the
+	// certificate's cosignatures. A conflicting hash is terminal, even when
+	// those cosignatures would otherwise satisfy the policy. Expired landmark
+	// roots no longer supply trust; ordinary signature verification remains.
+	for _, landmark := range policy.Landmarks {
+		if !trust.Now.Before(time.Unix(landmark.ExpiresAt, 0)) {
+			continue
+		}
+		for _, trusted := range landmark.Subtrees {
+			if trusted.Start == parsed.Proof.Subtree.Start && trusted.End == parsed.Proof.Subtree.End {
+				if !bytes.Equal(trusted.Hash, subtree[:]) {
+					return nil, ErrCertificate
+				}
+				return parsed.Certificate, nil
+			}
+		}
+	}
 	verified := make(map[string]bool, len(policy.Cosigners))
 	for _, signature := range parsed.Proof.Signatures {
 		var approved *PolicyCosigner
