@@ -59,3 +59,23 @@ func (j *NoSQLJournal) FamilyBinding(ctx context.Context, owner database.DB) (No
 	}
 	return identity, nil
 }
+
+// CheckJournal validates the exact borrowed owner and immutable family binding
+// of an existing journal. Matching UUIDs in a copied store are insufficient.
+func (f *NoSQLFamily) CheckJournal(ctx context.Context, journal *NoSQLJournal) error {
+	if f == nil || journal == nil {
+		return ErrCorrupt
+	}
+	identity, err := journal.FamilyBinding(ctx, f.store)
+	if err != nil {
+		return err
+	}
+	expected, _, err := f.Current(ctx)
+	if err != nil {
+		return err
+	}
+	if identity != expected {
+		return ErrCorrupt
+	}
+	return nil
+}

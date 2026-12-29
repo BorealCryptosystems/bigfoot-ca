@@ -65,12 +65,19 @@ func startMTCFamilyPeer(t *testing.T, cfg mtcLabConfig) (string, *atomic.Uint64,
 
 func newMTCFamilyRuntimeFixture(t *testing.T, driver string) *mtcFamilyRuntimeFixture {
 	t.Helper()
+	return newMTCFamilyRuntimeFixtureCapacity(t, driver, 1)
+}
+
+func newMTCFamilyRuntimeFixtureCapacity(t *testing.T, driver string, capacity uint64) *mtcFamilyRuntimeFixture {
+	t.Helper()
+	require.Greater(t, capacity, uint64(0))
+	require.LessOrEqual(t, capacity, uint64(8))
 	lab, roots, guardIdentity, mirrorIdentity := mtcLabFixture(t)
 	caKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	require.NoError(t, err)
 	lab.CAPublic = caKey.Public().(*mldsa.PublicKey).Bytes()
 	lab.LastLogNumber = 3
-	lab.MaxEntries = 1
+	lab.MaxEntries = capacity
 	lab.MaxBatch = 1
 	// Test supervision limits do not impose a production latency contract.
 	lab.ReadHeaderTime, lab.ReadTime, lab.WriteTime = "300s", "300s", "300s"
@@ -95,7 +102,7 @@ func newMTCFamilyRuntimeFixture(t *testing.T, driver string) *mtcFamilyRuntimeFi
 	cfg.MTC.MirrorID = lab.MirrorID
 	cfg.MTC.CAPublic = lab.CAPublic
 	cfg.MTC.MirrorPublic = lab.MirrorPublic
-	cfg.MTC.MaxEntries = 1
+	cfg.MTC.MaxEntries = capacity
 	cfg.MTC.MaxBatch = 1
 	owner, err := authoritydb.OpenForRole(cfg.DB)
 	require.NoError(t, err)
@@ -139,7 +146,7 @@ func newMTCFamilyRuntimeFixture(t *testing.T, driver string) *mtcFamilyRuntimeFi
 			Signer:          caKey,
 			Guard:           transport.GuardClient{RPC: clients[0]},
 			Mirror:          transport.MirrorClient{RPC: clients[1]},
-			MaxEntries:      1,
+			MaxEntries:      capacity,
 			MaxBatch:        1,
 			LandmarkCadence: time.Second,
 			MaxLifetime:     time.Hour,
