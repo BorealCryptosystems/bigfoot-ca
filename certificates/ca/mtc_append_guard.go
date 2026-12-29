@@ -46,5 +46,11 @@ func (ca *CA) BindMTCAppendGuard(ctx context.Context, guard *registry.Guard) err
 		}
 		return guard.WithMTCCompletion(ctx, participant.Domain, key, complete)
 	}
+	if ca.mtc.family != nil {
+		return ca.mtc.family.admission.bind(appendCheck, completionCheck)
+	}
+	if ca.mtc.runtime == nil || ca.mtc.runtime.Issuer == nil {
+		return errMTCServices
+	}
 	return ca.mtc.runtime.Issuer.BindLocalKeyAdmission(appendCheck, completionCheck)
 }

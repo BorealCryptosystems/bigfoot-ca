@@ -22,8 +22,8 @@ import (
 
 // mtcFamilyRuntime borrows already opened, independently checked stores and
 // pinned clients. It holds no per-journal cache, connection or worker loop.
-// The supervisor owns the lifetimes of selected components and binds local
-// key admission before exposing any issuer for mutation.
+// The supervisor owns selected components. All issuers share one local key
+// admission binding, installed before exposing them for mutation.
 type mtcFamilyRuntime struct {
 	owner       *authoritydb.DB
 	family      *ledger.NoSQLFamily
@@ -33,6 +33,7 @@ type mtcFamilyRuntime struct {
 	participant *mtcRegistryParticipant
 	ldp         *config.MTCLDPConfig
 	ldpPrefix   string
+	admission   mtcFamilyAdmission
 }
 
 func prepareMTCFamilyRuntime(ctx context.Context, owner *authoritydb.DB,
@@ -183,6 +184,9 @@ func (f *mtcFamilyRuntime) forNumber(ctx context.Context, number uint16) (*mtcru
 		f.family, f.views, f.config)
 	if err != nil {
 		return nil, mtcOptions{}, fmt.Errorf("prepare MTC journal %d: %w", number, err)
+	}
+	if err := opened.Issuer.BindLocalKeyAdmission(f.admission.appendEntry, f.admission.complete); err != nil {
+		return nil, mtcOptions{}, errors.Join(err, opened.Close())
 	}
 	return opened, options, nil
 }

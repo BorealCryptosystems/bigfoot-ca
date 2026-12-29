@@ -60,6 +60,7 @@ func withMTC(configuration mtcOptions) Option {
 }
 
 type mtcServices struct {
+	family             *mtcFamilyRuntime
 	runtime            *mtcruntime.Runtime
 	participant        *mtcRegistryParticipant
 	viewStore          *authoritydb.DB
