@@ -19,11 +19,16 @@ import (
 
 func generationEvidenceFixture(t *testing.T) (TrustGenerationV1, GenerationLogEvidence, generationHead, time.Time) {
 	t.Helper()
+	return generationEvidenceFixtureForEntries(t, [][]byte{[]byte("entry one"), []byte("entry two"), []byte("entry three"), []byte("entry four")})
+}
+
+func generationEvidenceFixtureForEntries(t *testing.T, entries [][]byte) (TrustGenerationV1, GenerationLogEvidence, generationHead, time.Time) {
+	t.Helper()
 	document, now := generationDocumentFixture(t)
 	document.Cosigners = nil
 	document.MinimumValid = 3
 	document.Limits.MaxCosignatures = 3
-	tree, err := merkle.NewTree([][]byte{[]byte("entry one"), []byte("entry two"), []byte("entry three"), []byte("entry four")}, 4)
+	tree, err := merkle.NewTree(entries, 4)
 	if err != nil {
 		t.Fatal(err)
 	}

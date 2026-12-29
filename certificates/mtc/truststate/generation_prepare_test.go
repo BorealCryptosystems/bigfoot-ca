@@ -92,6 +92,13 @@ func TestGenerationLocalPreparationAndCompletion(t *testing.T) {
 			if _, err := store.ReadGeneration(t.Context(), now); !errors.Is(err, ErrGenerationIncomplete) {
 				t.Fatal("ordinary read completed interrupted installation", err)
 			}
+			heads, err := store.ExportGenerationHeads(t.Context())
+			if err != nil || heads.PolicyVersion != urgent.PolicyVersion || len(heads.Heads) != 1 || heads.Heads[0].Root != logEvidence.Root {
+				t.Fatal("dominant anchor not exported during interruption", err)
+			}
+			if _, err := store.ReadGeneration(t.Context(), now); !errors.Is(err, ErrGenerationIncomplete) {
+				t.Fatal("heads export completed publication", err)
+			}
 			completion, err := store.PrepareLocalGeneration(t.Context(), nextPayload, nextApproval, nil, now)
 			if err != nil {
 				t.Fatal(err)

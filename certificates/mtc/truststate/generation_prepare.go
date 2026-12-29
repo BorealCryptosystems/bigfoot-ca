@@ -210,7 +210,10 @@ func (store *GenerationStore) prepare(ctx context.Context, payload []byte, appro
 			return nil, err
 		}
 	}
-	return prepared, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return prepared, nil
 }
 
 func (prepared *PreparedGeneration) configureLimits(document TrustGenerationV1) error {
