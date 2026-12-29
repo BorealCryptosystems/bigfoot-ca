@@ -71,6 +71,7 @@ func slhSharedRenewFailureClass(err error) string {
 		{"provisioner not found", "provisioner_missing"},
 		{"certificate has been revoked", "revoked"},
 		{"proof was already used", "replay"},
+		{"invalid X5C proof v1", "x5c_invalid"},
 	} {
 		if strings.Contains(message, item.fragment) {
 			return item.class
@@ -184,6 +185,7 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 		t.Fatal(err)
 	}
 	provisionerName := randomSLHProofV1ID(t)
+	holderName := randomSLHProofV1ID(t)
 	authorityID := randomSLHProofV1ID(t)
 	newConfiguration := func() *config.Config {
 		return &config.Config{
@@ -206,6 +208,15 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 						KeyID:     provisionerName,
 						Algorithm: string(jose.EdDSA),
 						Use:       "sig",
+					},
+				}, &provisioner.X5C{
+					Type: "X5C",
+					Name: holderName,
+					Roots: pem.EncodeToMemory(&pem.Block{
+						Type: "CERTIFICATE", Bytes: issuerDER,
+					}),
+					SignaturePolicy: &provisioner.SignaturePolicy{
+						AllowedProfiles: []string{profile.String()},
 					},
 				}},
 			},
@@ -244,7 +255,7 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 				ctx = log.WithErrorLogger(ctx, func(_ http.ResponseWriter,
 					request *http.Request, failure error,
 				) {
-					if request.URL.Path == "/renew" {
+					if request.URL.Path == "/renew" || request.URL.Path == "/sign" {
 						select {
 						case failureClasses <- slhSharedRenewFailureClass(failure):
 						default:
@@ -469,6 +480,12 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 	if status, err := post(second.server.URL+"/renew", foreignBody,
 		SLHProofV1MediaType); err != nil || status != http.StatusUnauthorized {
 		t.Fatalf("foreign authority audience: %d, %v", status, err)
+	}
+	if !t.Run("X5CSignProofV1", func(t *testing.T) {
+		testSLHProofX5CSharedSign(t, first, &second, start, client, cfg,
+			issuerDER, issuerKey, csrPEM, subjectName, holderName, limits)
+	}) {
+		return
 	}
 	admin := &linkedca.Admin{
 		Subject:       leaf.Subject.CommonName,
