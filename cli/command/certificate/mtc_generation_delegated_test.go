@@ -69,16 +69,26 @@ func TestGenerationCLIDelegatedBootstrapOverMutualTLS(t *testing.T) {
 	payload, err := os.ReadFile(f.policy)
 	require.NoError(t, err)
 	sourceDir := t.TempDir()
-	source, err := truststate.OpenGenerationFilesForBootstrap(t.Context(), filepath.Join(sourceDir, "configuration"),
+	approval := truststate.TrustTransitionApproval{PolicyVersion: 1, Digest: sha256.Sum256(payload),
+		Validation: f.document.Validation, ServiceSPKI: sha256.Sum256(serverIdentity.Leaf.RawSubjectPublicKeyInfo)}
+	publicationCert := filepath.Join(sourceDir, "server.pem")
+	require.NoError(t, os.WriteFile(publicationCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverIdentity.Certificate[0]}), 0600))
+	publicationFlags := append(append([]string(nil), flags...), "--generation-evidence=", "--validation-mode=delegated",
+		"--validation-origin="+origin, "--validation-role=subtree-validation-authority",
+		"--validation-spki-sha256="+hex.EncodeToString(approval.ServiceSPKI[:]), "--publication-certificate="+publicationCert)
+	for _, invalid := range []string{"--distribution-root=unused", "--validation-spki-sha256=" + string(bytes.Repeat([]byte("00"), 32))} {
+		bad := append(append([]string(nil), publicationFlags...), invalid, f.policy, filepath.Join(sourceDir, "configuration"), filepath.Join(sourceDir, "anchor"))
+		_, err := runGenerationCLI(t, bootstrapMTCTrustCommand(), bad...)
+		require.Error(t, err)
+		_, err = os.Stat(filepath.Join(sourceDir, "configuration"))
+		require.True(t, os.IsNotExist(err), "refused publication left trust state")
+	}
+	_, err = runGenerationCLI(t, bootstrapMTCTrustCommand(), append(publicationFlags, f.policy, filepath.Join(sourceDir, "configuration"), filepath.Join(sourceDir, "anchor"))...)
+	require.NoError(t, err)
+	source, err := truststate.OpenGenerationFilesForInspection(t.Context(), filepath.Join(sourceDir, "configuration"),
 		filepath.Join(sourceDir, "anchor"), f.document.Instance, 1<<20, time.Second)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	approval := truststate.TrustTransitionApproval{PolicyVersion: 1, Digest: sha256.Sum256(payload),
-		Validation: f.document.Validation, ServiceSPKI: sha256.Sum256(serverIdentity.Leaf.RawSubjectPublicKeyInfo)}
-	prepared, err := source.PrepareGenerationForPublication(t.Context(), payload, approval, nil, serverIdentity.Certificate[0], time.Now())
-	require.NoError(t, err)
-	_, err = source.ApplyGeneration(t.Context(), prepared, time.Now())
-	require.NoError(t, err)
 	handler, err := transport.NewPrivateGenerationTrustUpdateHandler(source.GenerationStore,
 		transport.GenerationService{Origin: origin, CertificateDER: serverIdentity.Certificate[0], MaxResponseBytes: 1 << 20},
 		sha256.Sum256(readerIdentity.Certificate[0]), transport.Limits{MaxBodyBytes: 1 << 20, MaxConcurrent: 2})

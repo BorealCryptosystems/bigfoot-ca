@@ -4,9 +4,11 @@
 package certificate
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"time"
@@ -50,11 +52,12 @@ func bootstrapMTCGeneration(ctx *cli.Context, payload []byte, version uint64, di
 			return err
 		}
 	}
+	var publicationCertificate []byte
 	var rpc *transport.Client
 	switch approval.Validation.Mode {
 	case "local":
 		if err := rejectMTCOptions(ctx, "local validation has no remote service",
-			"validation-origin", "validation-role", "validation-spki-sha256",
+			"validation-origin", "validation-role", "validation-spki-sha256", "publication-certificate",
 			"distribution-root", "distribution-client-cert", "distribution-client-key"); err != nil {
 			return err
 		}
@@ -63,11 +66,31 @@ func bootstrapMTCGeneration(ctx *cli.Context, payload []byte, version uint64, di
 		if err != nil {
 			return err
 		}
-		rpc, err = generationTLSClient(ctx, approval.Validation.Origin, limit, ctx.Duration("generation-timeout"))
-		if err != nil {
-			return err
+		if ctx.IsSet("publication-certificate") {
+			if err := rejectMTCOptions(ctx, "publication validation is local",
+				"distribution-root", "distribution-client-cert", "distribution-client-key"); err != nil {
+				return err
+			}
+			publicationCertificate, err = readBoundedMTCFile(ctx.String("publication-certificate"), int64(limit))
+			if err != nil {
+				return err
+			}
+			if block, rest := pem.Decode(publicationCertificate); block != nil {
+				if block.Type != "CERTIFICATE" || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+					return errors.New("publication certificate must be one public TLS leaf")
+				}
+				publicationCertificate = block.Bytes
+			}
+			if _, err := x509.ParseCertificate(publicationCertificate); err != nil {
+				return errors.New("invalid public TLS publication certificate")
+			}
+		} else {
+			rpc, err = generationTLSClient(ctx, approval.Validation.Origin, limit, ctx.Duration("generation-timeout"))
+			if err != nil {
+				return err
+			}
+			defer rpc.CloseIdleConnections()
 		}
-		defer rpc.CloseIdleConnections()
 	default:
 		return errors.New("generation validation mode must be local or delegated")
 	}
@@ -82,7 +105,9 @@ func bootstrapMTCGeneration(ctx *cli.Context, payload []byte, version uint64, di
 	}
 	defer func() { result = errors.Join(result, state.Close()) }()
 	var prepared *truststate.PreparedGeneration
-	if rpc == nil {
+	if publicationCertificate != nil {
+		prepared, err = state.PrepareGenerationForPublication(operation, payload, approval, evidence, publicationCertificate, time.Now().UTC())
+	} else if rpc == nil {
 		prepared, err = state.PrepareLocalGeneration(operation, payload, approval, evidence, time.Now().UTC())
 	} else {
 		prepared, err = (transport.GenerationUpdateClient{RPC: rpc, Store: state.GenerationStore}).Fetch(operation, approval, evidence)

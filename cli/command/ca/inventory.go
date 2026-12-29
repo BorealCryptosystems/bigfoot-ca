@@ -21,7 +21,7 @@ import (
 func inventoryCommand() cli.Command {
 	return cli.Command{
 		Name:      "inventory",
-		Usage:     "report local X.509 dependencies and operator observations",
+		Usage:     "report local X.509 dependencies or MTC journals",
 		UsageText: "bigfoot ca inventory --registry-dir <directory> --registry-config <file> [--observations <file>] [--retire-key <sha256>] [--json]",
 		Description: `Stop every writer first. This local command reads the existing registry
 under its owner lock. Supply the operator-pinned canonical registry.json.
@@ -32,6 +32,7 @@ unknown. An available root is not proof that a client selected it.
 Protect reports according to local inventory retention policy.`,
 		Action: command.ActionFunc(inventoryAction),
 		Flags: []cli.Flag{
+			cli.StringFlag{Name: "mtc-config", EnvVar: step.IgnoreEnvVar, Usage: "Inspect an existing stopped MTC authority instead of an X.509 registry; public journal metadata only"},
 			cli.StringFlag{Name: "registry-dir", EnvVar: step.IgnoreEnvVar, Usage: "Existing stopped registry site"},
 			cli.StringFlag{Name: "registry-config", EnvVar: step.IgnoreEnvVar, Usage: "Operator-pinned canonical public registry configuration"},
 			cli.StringFlag{Name: "observations", EnvVar: step.IgnoreEnvVar, Usage: "Local schema-1 observation JSON; omitted means no client observations"},
@@ -81,6 +82,9 @@ func closeInventoryInput(f *os.File) error {
 }
 
 func inventoryAction(ctx *cli.Context) error {
+	if ctx.IsSet("mtc-config") {
+		return inventoryMTCAction(ctx)
+	}
 	limits := registry.InventoryLimits{MaxRows: ctx.Int("max-read-rows"), MaxBytes: ctx.Int64("max-read-bytes")}
 	fileLimit := ctx.Int64("max-observation-bytes")
 	if ctx.NArg() != 0 || ctx.String("registry-dir") == "" || ctx.String("registry-config") == "" ||

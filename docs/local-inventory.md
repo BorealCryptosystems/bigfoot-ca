@@ -4,7 +4,7 @@
 writers are stopped. It produces a local report from the registry and an
 optional observation file supplied by the operator. It never contacts a
 client, opens a signing key, changes trust, acknowledges delivery or grants
-permission to retire a key. It does not inspect MTC journals.
+permission to retire a key. The X.509 mode does not inspect MTC journals; select `--mtc-config` for the separate MTC report.
 
 Use the registry's existing site directory and the canonical public
 `registry.json` binding retained and approved by the operator. This is not
@@ -205,3 +205,34 @@ These are local operations: the caller
 must authorize access to the store and observation scope. The offline forms
 enforce the existing site owner lock and independently pinned configuration.
 There is no HTTP endpoint for this local inventory operation.
+
+
+## MTC authority inventory
+
+```sh
+bigfoot ca inventory --mtc-config /etc/bigfoot-ca/config/ca.json --json
+```
+
+Stop every writer to the authority store first, including every instance using
+a shared nosql store. The report opens only the existing authority store through
+nosql, read-only for local drivers. No private key, signer, mirror endpoint or
+trust-generation store is opened. The configured role must match the stored
+role. A missing store, inconsistent identity, corrupt record or exceeded bound
+fails the command; the report neither initializes nor repairs the store.
+
+The `kind: "mtc"` report contains the authority UUID, CA ID, public CA-key hash,
+current/configured journal numbers, and per-journal mirror identity/key hash,
+entry head, durable checkpoint, presence/hash of the stored checkpoint note,
+pending-checkpoint indicator and landmark metadata. Closed journals retain their
+original mirror identity. A checkpoint record is not a claim of current
+publication confirmation, freshness or client acceptance. Landmark metadata does
+not make a subtree trusted. Reader trust is inspected separately with
+`certificate mtc-trust-anchors`.
+
+`--max-read-rows` bounds the sum of journals and landmark records (including the
+expired predecessor returned by the journal). `--max-read-bytes` bounds the JSON
+report and cannot exceed 64 MiB. An excess fails rather than truncating the
+inventory. `--as-of` selects the time used for landmark metadata; it does not
+change any record or confer freshness. The default supervision and file-lock
+bound is 300 seconds. X.509 registry, observation and retirement options cannot
+be combined with `--mtc-config`. No remote inventory/admin route is added.

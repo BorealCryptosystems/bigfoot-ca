@@ -28,6 +28,7 @@ func mtcGenerationBootstrapFlags() []cli.Flag {
 		cli.BoolFlag{Name: "generation", Usage: "Explicitly initialize or replace a trust generation; new instances only, no migration"},
 		cli.StringFlag{Name: "generation-evidence", Usage: "Bounded canonical continuity and checkpoint evidence JSON for a new version; omit when completing or confirming the same version"},
 		cli.StringFlag{Name: "validation-mode", Value: "local", Usage: "Independently approved validation mode: local or delegated"},
+		cli.StringFlag{Name: "publication-certificate", Usage: "Public DER or single PEM TLS certificate of this update service; validate locally for publication instead of fetching"},
 		cli.StringFlag{Name: "validation-origin", Usage: "Independently approved HTTPS origin of the delegated validation service"},
 		cli.StringFlag{Name: "validation-role", Usage: "Independently approved delegated role: subtree-validation-authority"},
 		cli.StringFlag{Name: "validation-spki-sha256", Usage: "Independently approved SHA-256 of the delegated service TLS SPKI"},
@@ -73,6 +74,6 @@ func readMTCGenerationPin(ctx *cli.Context, limit int64) (truststate.TrustInstan
 func rejectMTCGenerationOptions(ctx *cli.Context) error {
 	return rejectMTCOptions(ctx, "requires --generation",
 		"instance-pin", "instance-pin-sha256", "trust-lock-timeout", "generation-evidence", "validation-mode",
-		"validation-origin", "validation-role", "validation-spki-sha256", "generation-timeout",
+		"validation-origin", "validation-role", "validation-spki-sha256", "generation-timeout", "publication-certificate",
 		"distribution-root", "distribution-client-cert", "distribution-client-key", "crl-file", "log-number")
 }

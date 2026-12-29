@@ -380,3 +380,22 @@ not contact the network, update trust, create stores or repair a torn pair.
 Its output is an inspection snapshot, not reusable verification authorization.
 For a live TLS integration, retain the SDK generation verifier through peer
 validation rather than copying this JSON into an indefinitely cached policy.
+
+
+## Prepare a generation for a private update service
+
+The service operator can use `bootstrap-mtc-trust --generation` with
+`--validation-mode delegated`, the independently approved `--validation-origin`,
+`--validation-role subtree-validation-authority`, `--validation-spki-sha256` and
+`--publication-certificate <public-TLS-leaf>` to prepare the source generation
+locally. Supply the same explicit policy version/digest, instance pin and
+continuity/checkpoint evidence required for a generation transition.
+
+`--publication-certificate` accepts DER or a single PEM public TLS certificate.
+It does not load a private TLS key or make a network request. The command checks
+the leaf's hostname, validity and pinned SPKI and actually validates the subtree
+evidence locally before installation. It refuses remote client-credential flags
+in this mode. Without this flag, delegated bootstrap retains its existing
+one-GET mTLS acquisition behavior. This prepares trust state only; enabling the
+server's read-only route separately requires `mtc.distribution.trustUpdateOrigin`
+and generation lifecycle configuration on the existing private listener.
