@@ -3,6 +3,8 @@
 
 package database
 
+import "context"
+
 // ClockedUpdater explicitly enables time predicates in an atomic transaction.
 // Shared stores use their server clock after acquiring the preceding comparison
 // locks. Exclusive local stores use their writer's clock inside the transaction;
@@ -15,4 +17,14 @@ package database
 // commit acknowledgement does not authorize replaying an external effect.
 type ClockedUpdater interface {
 	UpdateWithClock(*Tx) error
+}
+
+// ContextClockedUpdater combines explicit clock selection with ContextUpdater's
+// cancellation and output ownership contract. Time is sampled inside the native
+// transaction after preceding comparisons, never before waiting for a writer.
+// Optimistic engines validate their read set on commit; callers requiring a
+// decision even when values are unchanged must include a write in the batch.
+// There is no retry and no fallback to a different clock or contextless update.
+type ContextClockedUpdater interface {
+	UpdateWithClockContext(context.Context, *Tx) error
 }

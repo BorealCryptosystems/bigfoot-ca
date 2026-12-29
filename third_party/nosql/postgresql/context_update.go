@@ -35,3 +35,11 @@ func (db *DB) UpdateContext(ctx context.Context, tx *database.Tx) (err error) {
 	}
 	return err
 }
+
+// UpdateWithClockContext uses the native server clock and preserves the
+// existing transaction, cancellation and session ownership checks.
+func (db *DB) UpdateWithClockContext(ctx context.Context, tx *database.Tx) error {
+	return db.UpdateContext(ctx, tx)
+}
+
+var _ database.ContextClockedUpdater = (*DB)(nil)

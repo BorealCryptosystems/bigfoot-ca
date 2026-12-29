@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dgraph-io/badger"
 	"github.com/dgraph-io/badger/options"
@@ -500,6 +501,10 @@ func (db *DB) Update(txn *database.Tx) error {
 }
 
 func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
+	return db.updateContextClock(ctx, txn, false)
+}
+
+func (db *DB) updateContextClock(ctx context.Context, txn *database.Tx, localClock bool) error {
 	if err := db.beginOperation(); err != nil {
 		return err
 	}
@@ -508,6 +513,13 @@ func (db *DB) updateContext(ctx context.Context, txn *database.Tx) error {
 		for _, q := range txn.Operations {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if localClock && (q.Cmd == database.BeforeServerTime || q.Cmd == database.AtOrAfterServerTime || q.Cmd == database.ServerTimeWindow) {
+				now := time.Now()
+				if !q.TimeCondition(now, now, now) {
+					return database.ErrTimeConditionFailed
+				}
+				continue
 			}
 			switch q.Cmd {
 			case database.CreateTable:
