@@ -44,6 +44,7 @@ type authorityRoleRecord struct {
 	CAPublicHash               []byte `json:"caPublicHash,omitempty"`
 	MirrorPublicHash           []byte `json:"mirrorPublicHash,omitempty"`
 	LogNumber                  uint16 `json:"logNumber,omitempty"`
+	LastLogNumber              uint16 `json:"lastLogNumber,omitempty"`
 	Origin                     string `json:"origin,omitempty"`
 	ProvisionerID              string `json:"provisionerId,omitempty"`
 	ViewDatabase               string `json:"viewDatabase,omitempty"`
@@ -117,6 +118,9 @@ func configuredAuthorityRole(cfg *config.Config,
 	if cfg.MTC == nil {
 		return authorityRoleRecord{}, errors.New("MTC role requires the configured authority profile")
 	}
+	if err := cfg.MTC.ValidateLogFamily(cfg.DB); err != nil {
+		return authorityRoleRecord{}, err
+	}
 	record.AuthorityID = cfg.AuthorityConfig.AuthorityID
 	record.CAID = append([]byte(nil), cfg.MTC.CAID...)
 	caKey, err := mldsa.NewPublicKey(mldsa.MLDSA44(), cfg.MTC.CAPublic)
@@ -136,6 +140,7 @@ func configuredAuthorityRole(cfg *config.Config,
 	record.CAPublicHash = caHash[:]
 	record.MirrorPublicHash = mirrorHash[:]
 	record.LogNumber = cfg.MTC.LogNumber
+	record.LastLogNumber = cfg.MTC.LastLogNumber
 	record.ProvisionerID = cfg.MTC.ProvisionerID
 	if isSQLAuthorityStore(cfg.DB) {
 		if cfg.MTC.ViewStore == nil ||
@@ -216,6 +221,7 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 	}
 	var previous []byte
 	var initialLimits acmeNoSQL.OrderV3Limits
+	var familyDomain uuid.UUID
 	if isSQLAuthorityStore(cfg.DB) {
 		if err := store.CreateTable(authorityRoleTable); err != nil {
 			return fmt.Errorf("authority role table is unavailable: %w", err)
@@ -232,8 +238,16 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 				return checkErr
 			}
 			if want.Role == string(mtcAuthorityRole) {
-				if checkErr := ensureNewLocalMTCAuthority(cfg, want.Origin); checkErr != nil {
-					return checkErr
+				if cfg.MTC.LastLogNumber != 0 {
+					var checkErr error
+					familyDomain, checkErr = prepareNewLocalMTCFamily(cfg)
+					if checkErr != nil {
+						return checkErr
+					}
+				} else {
+					if checkErr := ensureNewLocalMTCAuthority(cfg, want.Origin); checkErr != nil {
+						return checkErr
+					}
 				}
 			}
 			limits, checkErr := configuredOrderV3Limits(cfg.ACMEOrderLimits)
@@ -271,6 +285,11 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 		}
 		if !bytes.Equal(previous, v3Encoded) {
 			return errors.New("configured authority role or MTC identity differs from durable role")
+		}
+		if cfg.MTC != nil && cfg.MTC.LastLogNumber != 0 {
+			if _, err := openConfiguredMTCFamily(context.Background(), store, cfg.MTC); err != nil {
+				return fmt.Errorf("MTC family catalog: %w", err)
+			}
 		}
 		if cfg.ACMEPoP != nil {
 			if err := acmeNoSQL.CheckPoPMetadata(store); err != nil {
@@ -371,6 +390,9 @@ func ensureAuthorityRole(store *db.DB, cfg *config.Config,
 		return err
 	}
 	if want.Role == string(mtcAuthorityRole) {
+		if cfg.MTC.LastLogNumber != 0 {
+			return initializeEmptyLocalMTCFamily(store, cfg.MTC, initialLimits, familyDomain, v3Encoded)
+		}
 		return initializeEmptyLocalMTCAuthority(store, initialLimits,
 			authorityRoleTable, authorityRoleKey, v3Encoded, want.Origin)
 	}

@@ -128,6 +128,10 @@ func inspectConfiguration(path string) checkResult {
 	var result checkResult
 	c, err := config.LoadConfiguration(path)
 	if err != nil {
+		if diagnostic := mtcFamilyDiagnostic(err); diagnostic != "" {
+			result.Incompatibilities = []string{diagnostic}
+			return result
+		}
 		if errors.Is(err, config.ErrMTCAuthorityID) {
 			result.Incompatibilities = []string{config.ErrMTCAuthorityID.Error()}
 			return result
@@ -155,7 +159,11 @@ func inspectConfiguration(path string) checkResult {
 	if c.Restoration != "" {
 		result.Incompatibilities = append(result.Incompatibilities, "restoration guard in effect, cold startup verification required")
 	} else if err := c.Validate(); err != nil {
-		result.Incompatibilities = append(result.Incompatibilities, "invalid authority, addresses, templates or service configuration")
+		diagnostic := mtcFamilyDiagnostic(err)
+		if diagnostic == "" {
+			diagnostic = "invalid authority, addresses, templates or service configuration"
+		}
+		result.Incompatibilities = append(result.Incompatibilities, diagnostic)
 	}
 	auth := c.AuthorityConfig
 	result.Role = "issuer"
@@ -193,6 +201,15 @@ func inspectConfiguration(path string) checkResult {
 	}
 	result.Valid = len(result.Incompatibilities) == 0
 	return result
+}
+
+func mtcFamilyDiagnostic(err error) string {
+	for _, diagnostic := range []error{config.ErrMTCLogRange, config.ErrMTCFamilyBudget, config.ErrMTCSharedFamily} {
+		if errors.Is(err, diagnostic) {
+			return diagnostic.Error()
+		}
+	}
+	return ""
 }
 
 func checkConfiguration(args []string, out io.Writer) error {

@@ -25,7 +25,7 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-// MTCConfig selects one MTC log. Binary IDs and public keys are
+// MTCConfig selects one MTC log or an explicitly initialized log family. Binary IDs and public keys are
 // base64 in JSON. The CA signer is a reference to an existing KMS key; the
 // MTC configuration stores no private key or credential.
 type MTCConfig struct {
@@ -34,12 +34,18 @@ type MTCConfig struct {
 	ServiceTLSUntilIssuerExpiry bool `json:"serviceTLSUntilIssuerExpiry,omitempty"`
 	// CertificateValidityMonths sets a calendar term for ACME orders.
 	// Zero preserves the provisioner's duration-based defaults.
-	CertificateValidityMonths int                          `json:"certificateValidityMonths,omitempty"`
-	Laboratory                bool                         `json:"laboratory"`
-	ProvisionerID             string                       `json:"provisionerId"`
-	CAID                      []byte                       `json:"caId"`
-	MirrorID                  []byte                       `json:"mirrorId"`
-	LogNumber                 uint16                       `json:"logNumber"`
+	CertificateValidityMonths int    `json:"certificateValidityMonths,omitempty"`
+	Laboratory                bool   `json:"laboratory"`
+	ProvisionerID             string `json:"provisionerId"`
+	CAID                      []byte `json:"caId"`
+	MirrorID                  []byte `json:"mirrorId"`
+	LogNumber                 uint16 `json:"logNumber"`
+	// LastLogNumber enables automatic rotation over 1..LastLogNumber.
+	// Zero selects one log. The range and capacity are immutable store identity.
+	LastLogNumber uint16 `json:"lastLogNumber,omitempty"`
+	// MaxActiveLandmarks bounds unexpired landmarks across the entire family,
+	// including closed logs. It is required only for a multi-log family.
+	MaxActiveLandmarks        int                          `json:"maxActiveLandmarks,omitempty"`
 	CAPublic                  []byte                       `json:"caPublic"`
 	MirrorPublic              []byte                       `json:"mirrorPublic"`
 	SigningKey                string                       `json:"signingKey"`
@@ -185,6 +191,9 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 		return nil
 	}
 	if err := m.validateStoreTopology(authorityDB); err != nil {
+		return err
+	}
+	if err := m.ValidateLogFamily(authorityDB); err != nil {
 		return err
 	}
 	host, port, err := net.SplitHostPort(address)
