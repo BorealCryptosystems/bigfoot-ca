@@ -13,6 +13,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+	"golang.org/x/mod/sumdb/tlog"
 )
 
 // These wrappers observe or fail the lifecycle of a real TLS response body.
@@ -51,11 +54,7 @@ func (transport diagnosticResponseTransport) RoundTrip(request *http.Request) (*
 
 func TestDistributionReadPreservesTransportErrors(t *testing.T) {
 	pool, serverCertificate, _, _ := testTLS(t)
-	for _, exact := range []bool{false, true} {
-		name := "resource"
-		if exact {
-			name = "exact"
-		}
+	for _, name := range []string{"resource", "exact", "tile", "entries"} {
 		for _, failure := range []string{"truncated", "cancelled", "close"} {
 			t.Run(name+"/"+failure, func(t *testing.T) {
 				// A static byte stream tests the HTTP reader itself. No certificate
@@ -98,10 +97,21 @@ func TestDistributionReadPreservesTransportErrors(t *testing.T) {
 				done := make(chan error, 1)
 				go func() {
 					var err error
-					if exact {
+					switch name {
+					case "exact":
 						_, err = client.readExact(ctx, 1024, "application/octet-stream")
-					} else {
+					case "resource":
 						_, err = (DistributionClient{RPC: client}).read(ctx, "/resource", 1024, "application/octet-stream")
+					case "tile":
+						reader := verifiedTileReader{client: DistributionClient{RPC: client, LogNumber: 1}, ctx: ctx, remaining: 1}
+						_, err = reader.ReadTiles([]tlog.Tile{{H: 8, L: 0, N: 0, W: 1}})
+					case "entries":
+						tree, treeErr := merkle.NewTree([][]byte{[]byte("entry")}, 1)
+						if treeErr != nil {
+							done <- treeErr
+							return
+						}
+						err = verifyPublicEntryBundle(ctx, DistributionClient{RPC: client, MirrorRPC: client, LogNumber: 1, MaxEntryBundleBytes: 1024}, referenceHashReader{tree: tree}, 1, 0)
 					}
 					done <- err
 				}()

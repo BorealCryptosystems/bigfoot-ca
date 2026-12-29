@@ -42,13 +42,16 @@ func verifyPublicEntryBundle(ctx context.Context, client DistributionClient,
 		fallback = err == nil
 	}
 	if err != nil {
-		return ErrRemote
+		return err
 	}
 	mirror := client
 	mirror.RPC = client.MirrorRPC
 	mirrorBundle, err := mirror.read(ctx, client.MirrorLogPath+resource,
 		client.MaxEntryBundleBytes, "application/octet-stream")
-	if err != nil || !bytes.Equal(caBundle, mirrorBundle) {
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(caBundle, mirrorBundle) {
 		return ErrRemote
 	}
 	indexes := make([]int64, width)
@@ -56,7 +59,10 @@ func verifyPublicEntryBundle(ctx context.Context, client DistributionClient,
 		indexes[offset] = tlog.StoredHashIndex(0, int64(base)+int64(offset))
 	}
 	hashes, err := source.ReadHashes(indexes)
-	if err != nil || len(hashes) != len(indexes) {
+	if err != nil {
+		return err
+	}
+	if len(hashes) != len(indexes) {
 		return ErrRemote
 	}
 	position := 0

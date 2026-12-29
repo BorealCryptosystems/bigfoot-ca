@@ -34,7 +34,11 @@ func (client *Client) readExact(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, response.Body.Close()) }()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 	if response.StatusCode != http.StatusOK ||
 		response.Header.Get("Content-Type") != contentType ||
 		response.Header.Get("Content-Encoding") != "" {

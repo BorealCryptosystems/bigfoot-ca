@@ -231,7 +231,11 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, response.Body.Close()) }()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 	if client.RPC.public &&
 		(response.StatusCode == http.StatusNotFound ||
 			response.StatusCode == http.StatusGone) {
@@ -254,7 +258,11 @@ func (client DistributionClient) read(ctx context.Context, resource string,
 		if err != nil {
 			return nil, errors.Join(ErrRemote, err, ctx.Err())
 		}
-		defer func() { resultErr = errors.Join(resultErr, decompressor.Close()) }()
+		defer func() {
+			if err := decompressor.Close(); err != nil {
+				resultErr = errors.Join(resultErr, err)
+			}
+		}()
 		body = decompressor
 	default:
 		return nil, ErrRemote
@@ -328,7 +336,10 @@ func (reader *verifiedTileReader) ReadTiles(tiles []tlog.Tile) ([][]byte, error)
 			data, err = reader.client.read(reader.ctx,
 				"/"+strconv.FormatUint(uint64(reader.client.LogNumber), 10)+
 					"/tile/"+fullResource, 8192, "application/octet-stream")
-			if err != nil || len(data) != 8192 {
+			if err != nil {
+				return nil, err
+			}
+			if len(data) != 8192 {
 				return nil, ErrRemote
 			}
 			fallback = true
@@ -336,7 +347,10 @@ func (reader *verifiedTileReader) ReadTiles(tiles []tlog.Tile) ([][]byte, error)
 		if fallback {
 			data = data[:tile.W*32]
 		}
-		if err != nil || len(data) != tile.W*32 {
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != tile.W*32 {
 			return nil, ErrRemote
 		}
 		if reader.client.MirrorRPC != nil {
@@ -354,7 +368,10 @@ func (reader *verifiedTileReader) ReadTiles(tiles []tlog.Tile) ([][]byte, error)
 			if fallback && len(mirrored) == 8192 {
 				mirrored = mirrored[:tile.W*32]
 			}
-			if err != nil || !bytes.Equal(data, mirrored) {
+			if err != nil {
+				return nil, err
+			}
+			if !bytes.Equal(data, mirrored) {
 				return nil, ErrRemote
 			}
 		}
