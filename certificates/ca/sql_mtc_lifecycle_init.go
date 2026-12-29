@@ -98,8 +98,7 @@ func InitializeEmptyMTCLifecycleSQLStore(ctx context.Context,
 	if err := validateMTCLifecycleInitTarget(runtimeDB, initDB); err != nil {
 		return err
 	}
-	table, valueBytes, err := truststate.ValueRequirement(
-		cfg.MTC.Lifecycle.MaxPolicyBytes)
+	table, valueBytes, err := mtcLifecycleSchemaRequirement(cfg.MTC.Lifecycle)
 	if err != nil {
 		return err
 	}
@@ -188,4 +187,20 @@ func InitializeEmptyMTCLifecycleSQLStore(ctx context.Context,
 		return errors.New("MTC lifecycle SQL target changed after publication")
 	}
 	return nil
+}
+
+// A prepared generation domain supports the bounded security record as well as
+// the policy. Runtime opening only checks capacity; it never widens this schema.
+func mtcLifecycleSchemaRequirement(lifecycle *config.MTCLifecycleConfig) ([]byte, int, error) {
+	if lifecycle == nil || lifecycle.MaxPolicyBytes <= 0 || lifecycle.MaxPolicyBytes > database.MaxBoundedGetValueBytes-40 {
+		return nil, 0, errMTCServices
+	}
+	switch lifecycle.TrustMode {
+	case "generation":
+		return []byte(truststate.GenerationTableName), database.MaxBoundedGetValueBytes, nil
+	case "":
+		return truststate.ValueRequirement(lifecycle.MaxPolicyBytes)
+	default:
+		return nil, 0, errMTCServices
+	}
 }

@@ -129,7 +129,7 @@ func ChangeMTCMirror(ctx context.Context, previous, next *config.Config, note []
 			return result, err
 		}
 	}
-	if err := checkMTCMirrorLifecycle(previous, next, before); err != nil {
+	if err := checkMTCMirrorLifecycle(ctx, previous, next, before); err != nil {
 		return result, err
 	}
 	for _, binding := range []authorityRoleRecord{before, after} {

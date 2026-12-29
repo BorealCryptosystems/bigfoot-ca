@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"reflect"
@@ -18,16 +19,22 @@ import (
 // Inspect the separately pinned lifecycle policy before changing the role.
 // Applying its authenticated version remains the existing startup operation.
 // This does not reset, translate or overwrite the durable relying-party state.
-func checkMTCMirrorLifecycle(previous, next *config.Config, role authorityRoleRecord) (err error) {
+func checkMTCMirrorLifecycle(ctx context.Context, previous, next *config.Config, role authorityRoleRecord) (err error) {
 	old, selected := previous.MTC.Lifecycle, next.MTC.Lifecycle
 	if old == nil && selected == nil {
 		return nil
 	}
-	if old == nil || selected == nil || old.PolicyFile == "" || selected.PolicyFile == "" ||
+	if old == nil || selected == nil || old.TrustMode != selected.TrustMode ||
 		old.StatePath != selected.StatePath || old.AnchorPath != selected.AnchorPath ||
 		!reflect.DeepEqual(old.StateStore, selected.StateStore) ||
 		!reflect.DeepEqual(old.AnchorStore, selected.AnchorStore) || old.MaxPolicyBytes != selected.MaxPolicyBytes {
 		return errors.New("MTC mirror change requires the existing generic lifecycle policy and unchanged trust stores")
+	}
+	if selected.TrustMode == "generation" {
+		return checkMTCMirrorGeneration(ctx, previous, next, role)
+	}
+	if old.PolicyFile == "" || selected.PolicyFile == "" {
+		return errors.New("MTC mirror change requires an explicit lifecycle trust source")
 	}
 	data, err := readMTCFile(selected.PolicyFile, selected.MaxPolicyBytes)
 	digest := sha256.Sum256(data)

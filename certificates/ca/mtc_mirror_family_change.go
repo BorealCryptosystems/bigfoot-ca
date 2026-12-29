@@ -58,7 +58,7 @@ func changeMTCFamilyMirror(ctx context.Context, store *db.DB, previous, next *co
 	}
 	policyRole := before
 	policyRole.LogNumber = number
-	if err := checkMTCMirrorLifecycle(previous, next, policyRole); err != nil {
+	if err := checkMTCMirrorLifecycle(ctx, previous, next, policyRole); err != nil {
 		return MTCMirrorChange{}, err
 	}
 	metadata := new(database.Tx)
