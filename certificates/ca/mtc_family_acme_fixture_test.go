@@ -41,7 +41,12 @@ func newMTCFamilyACMEFixture(t *testing.T, driver string) *mtcFamilyACMEFixture 
 
 func newMTCFamilyACMEFixtureConfigured(t *testing.T, driver string, crl bool) *mtcFamilyACMEFixture {
 	t.Helper()
-	x := newMTCFamilyRuntimeFixture(t, driver)
+	return newMTCFamilyACMEFixtureCapacity(t, driver, crl, 1)
+}
+
+func newMTCFamilyACMEFixtureCapacity(t *testing.T, driver string, crl bool, capacity uint64) *mtcFamilyACMEFixture {
+	t.Helper()
+	x := newMTCFamilyRuntimeFixtureCapacity(t, driver, capacity)
 	cfg := mtcCATestConfig(t, t.TempDir())
 	cfg.MTC, cfg.DB, cfg.AuthorityConfig = x.cfg.MTC, x.cfg.DB, x.cfg.AuthorityConfig
 	cfg.MTC.Public, cfg.MTC.LDP = nil, nil
