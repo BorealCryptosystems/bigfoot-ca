@@ -97,9 +97,11 @@ func testSLHProofX5CSharedSign(t *testing.T, first slhSharedHTTPAuthority,
 	}
 	snapshot := func(t *testing.T) map[string][sha256.Size]byte {
 		t.Helper()
+		// The fixture issues fewer than sixteen certificates. Keep the
+		// requested aggregate page below nosql's 32 MiB bound.
 		rows, err := storeOf(t, first).ListPageContext(context.Background(),
-			[]byte("x509_certs"), nil, 128, 1<<20)
-		if err != nil || len(rows) == 128 {
+			[]byte("x509_certs"), nil, 16, 1<<20)
+		if err != nil || len(rows) == 16 {
 			t.Fatal("cannot take bounded certificate snapshot")
 		}
 		result := make(map[string][sha256.Size]byte, len(rows))
