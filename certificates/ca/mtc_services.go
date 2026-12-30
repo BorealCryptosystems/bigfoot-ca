@@ -161,13 +161,18 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	if err != nil {
 		return nil, fmt.Errorf("open MTC runtime: %w", err)
 	}
+	var validationState io.Closer
 	closeOnError := func(source error) (acme.MTCOrderIssuer, error) {
+		var validationError error
+		if validationState != nil {
+			validationError = validationState.Close()
+		}
 		runtimeError := opened.Close()
 		var viewError error
 		if viewStore != nil {
 			viewError = viewStore.Shutdown()
 		}
-		return nil, errors.Join(source, runtimeError, viewError)
+		return nil, errors.Join(source, validationError, runtimeError, viewError)
 	}
 	checkpointVerified := true
 	if sqlStore == nil {
@@ -260,7 +265,6 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 		}
 	}
 	var validator mtcLifecycleValidator
-	var validationState io.Closer
 	if options.Lifecycle != nil {
 		var excludedTargets [][]byte
 		if sqlStore != nil {

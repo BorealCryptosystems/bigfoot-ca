@@ -22,21 +22,8 @@ func TestMTCConfiguredGenerationUpdate(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badger", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			x := newMTCFamilyConfigurationFixture(t, driver)
-			m := x.config.MTC
-			duration := &provisioner.Duration{Duration: 300 * time.Second}
-			m.Lifecycle = &config.MTCLifecycleConfig{
-				ClientCert: m.GuardClientCert, ClientKey: m.GuardClientKey,
-				StateStore:     &db.Config{Type: driver, DataSource: filepath.Join(t.TempDir(), "state")},
-				AnchorStore:    &db.Config{Type: driver, DataSource: filepath.Join(t.TempDir(), "anchor")},
-				MaxPolicyBytes: 1 << 20, MaxCheckpointBytes: 64 << 10, MaxLandmarkBytes: 64 << 10, MaxActiveLandmarks: 8,
-				MaxTileRequests: 32, MaxProofBytes: 64 << 10, MaxProofHeaderBytes: 16 << 10, MaxReplayRecords: 8,
-				MaxCheckpointAge: duration, MaxFutureSkew: &provisioner.Duration{}, MaxProofLifetime: duration, ProofClockSkew: &provisioner.Duration{},
-			}
-			origin := "https://" + m.Distribution.Address
-			m.Distribution.TrustUpdateOrigin = origin
-			document := configureGenerationLifecycle(t, x.config, func(d *truststate.TrustGenerationV1) {
-				d.Validation = truststate.GenerationValidation{Mode: "delegated", Origin: origin, Role: "subtree-validation-authority"}
-			})
+			document := prepareMTCFamilyGeneration(t, x, driver)
+			origin := x.config.MTC.Distribution.TrustUpdateOrigin
 			instance, err := New(x.config, WithPassword([]byte("password")), WithLocalStoreInitialization(true),
 				WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{x.identity}}))
 			require.NoError(t, err)
@@ -75,4 +62,23 @@ func TestMTCConfiguredGenerationUpdate(t *testing.T) {
 			require.ErrorIs(t, <-done, http.ErrServerClosed)
 		})
 	}
+}
+
+func prepareMTCFamilyGeneration(t *testing.T, x *mtcFamilyConfigurationFixture, driver string) truststate.TrustGenerationV1 {
+	t.Helper()
+	m := x.config.MTC
+	duration := &provisioner.Duration{Duration: 300 * time.Second}
+	m.Lifecycle = &config.MTCLifecycleConfig{
+		ClientCert: m.GuardClientCert, ClientKey: m.GuardClientKey,
+		StateStore:     &db.Config{Type: driver, DataSource: filepath.Join(t.TempDir(), "state")},
+		AnchorStore:    &db.Config{Type: driver, DataSource: filepath.Join(t.TempDir(), "anchor")},
+		MaxPolicyBytes: 1 << 20, MaxCheckpointBytes: 64 << 10, MaxLandmarkBytes: 64 << 10, MaxActiveLandmarks: 8,
+		MaxTileRequests: 32, MaxProofBytes: 64 << 10, MaxProofHeaderBytes: 16 << 10, MaxReplayRecords: 8,
+		MaxCheckpointAge: duration, MaxFutureSkew: &provisioner.Duration{}, MaxProofLifetime: duration, ProofClockSkew: &provisioner.Duration{},
+	}
+	origin := "https://" + m.Distribution.Address
+	m.Distribution.TrustUpdateOrigin = origin
+	return configureGenerationLifecycle(t, x.config, func(d *truststate.TrustGenerationV1) {
+		d.Validation = truststate.GenerationValidation{Mode: "delegated", Origin: origin, Role: "subtree-validation-authority"}
+	})
 }

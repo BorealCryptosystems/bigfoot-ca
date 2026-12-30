@@ -10,6 +10,7 @@ import "testing"
 func (r *functionReview) reviewMTCGenerations(t *testing.T) {
 	r.add(t, "certificates/ca", internalOnly, "existing checkpoint rotation and stored publication observation, owned by the MTC runtime", "mtcFamilyCheckpoint.rotate restoreMTCSQLPublicSelected")
 	r.add(t, "certificates/mtc/transport", internalOnly, "restore an already durable publication without replaying issuance", "PublicDistribution.restoreLocalPublic familyMirrorPublication.restoreFenced")
+	r.add(t, "certificates/mtc/truststate", localOnly, "local trust inspection via mtc-trust-anchors; an embedded TLS caller retains its live verifier, no remote mutation", "GenerationVerifier.Announcement GenerationVerifier.RetainedLandmarks")
 	r.add(t, "certificates/ca", localOnly, "operator-owned inventory, continuity and mirror changes; CLI ca inventory and server mtc commands",
 		"BuildConfiguredMTCGenerationContinuity BindLegacyMTCIdentity InspectMTCInventory ChangeMTCMirror PrepareMTCMirrorChange ReadPreparedMTCMirrorCheckpoint")
 	r.add(t, "certificates/ca", sdkOnly, "embedding host observes its own authority identity and service failure, without opening another store",

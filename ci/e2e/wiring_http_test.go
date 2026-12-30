@@ -219,9 +219,9 @@ var directHandlers = map[string][]string{
 	"ca/mtc_family_services.go attachMTCFamily":                                 {"ca.attachMTCGenerationUpdate(family.lifecycle)"},
 	"ca/mtc_services.go attachMTC":                                              {"ca.attachMTCGenerationUpdate(validator)"},
 	"ca/mtc_generation_distribution.go attachMTCGenerationUpdate":               {"mtcGenerationDistributionHandler(ca.mtcDistributionSrv.Handler, state, *options)", "ca.mtcDistributionSrv.Handler = handler"},
-	"ca/mtc_generation_distribution.go mtcGenerationDistributionHandler":        {"transport.NewPrivateGenerationTrustUpdateHandler(state", "handler.ServeHTTP(w, r)", "resources.ServeHTTP(w, r)"},
+	"ca/mtc_generation_distribution.go mtcGenerationDistributionHandler":        {"transport.NewPrivateGenerationTrustUpdateHandler(state", "handler.ServeHTTP(w, r)", "resources.ServeHTTP(w, r)", "readers[sha256.Sum256(r.TLS.PeerCertificates[0].Raw)]", "if !allowed", "len(r.TLS.VerifiedChains) == 0"},
 	"mtc/transport/generation_update.go NewPrivateGenerationTrustUpdateHandler": {"access.enter(w, r)", `r.URL.Path != "/internal/mtc/trust/state"`, "store.PublicationSnapshot(", "json.Marshal(value)", "w.Write(data)"},
-	"mtc/transport/generation_update.go GenerationUpdateClient.Fetch":           {"http.NewRequestWithContext(ctx, http.MethodGet", "client.RPC.http.Do(request)", "client.Store.PrepareDelegatedGeneration("},
+	"mtc/transport/generation_update.go GenerationUpdateClient.Fetch":           {`http.NewRequestWithContext(ctx, http.MethodGet, client.RPC.base+"/internal/mtc/trust/state", nil)`, "client.RPC.http.Do(request)", "client.Store.PrepareDelegatedGeneration("},
 	"mtc/transport/guard_client.go GuardClient.path":                            {`prefix := "/internal/mtc/guard"`, `c.LogNumber != 0`, `strconv.FormatUint(uint64(c.LogNumber), 10)`, `return prefix + "/" + operation`},
 	"mtc/transport/mirror_client.go MirrorClient.path":                          {`prefix := "/internal/mtc/mirror/"`, `c.LogNumber != 0`, `strconv.FormatUint(uint64(c.LogNumber), 10)`, `return prefix + operation`},
 	"mtc/transport/fenced_family.go GuardClient.fencedPath":                     {`fencedLogPath("guard", c.LogNumber, operation)`},
@@ -310,4 +310,20 @@ func TestRouterContext(t *testing.T) {
 			t.Fatal("accepted a duplicate")
 		}
 	})
+}
+
+// The dispatch scanner prints parsed ASTs without comments, not raw sources.
+func TestDirectHandlerIgnoresComments(t *testing.T) {
+	fs, file := fixtureAST(t, `package fixture
+func handler() {
+ // store.PublicationSnapshot(ctx)
+ actual.Call()
+}`)
+	body := wireText(fs, file.Decls[0])
+	if strings.Contains(body, "store.PublicationSnapshot(") {
+		t.Fatal("comment satisfied a required handler call")
+	}
+	if !strings.Contains(body, "actual.Call()") {
+		t.Fatal("real handler call was lost")
+	}
 }
