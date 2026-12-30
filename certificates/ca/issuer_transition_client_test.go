@@ -182,11 +182,16 @@ func (c transitionClient) readList(t *testing.T, e transitionIssuer) []byte {
 	return data
 }
 
-func (l observedLeaf) check(t *testing.T, c transitionClient, e, other transitionIssuer, revoked bool) []byte {
+func (l observedLeaf) check(t *testing.T, c transitionClient, e, other transitionIssuer, revoked bool, subject ...decision.Algorithm) []byte {
 	t.Helper()
 	_, alg, err := decision.ParseSingleSigner(l.cert.RawSubjectPublicKeyInfo)
 	require.NoError(t, err)
-	require.Equal(t, e.spec.Profile, alg)
+	expected := e.spec.Profile
+	if len(subject) != 0 {
+		require.Len(t, subject, 1)
+		expected = subject[0]
+	}
+	require.Equal(t, expected, alg)
 	require.Equal(t, e.cert.Raw, l.issuer.Raw)
 	require.Equal(t, []string{e.url}, l.cert.CRLDistributionPoints)
 	require.NoError(t, l.cert.CheckSignatureFrom(l.issuer))

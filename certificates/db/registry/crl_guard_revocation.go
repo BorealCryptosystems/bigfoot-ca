@@ -153,7 +153,7 @@ func (g *Guard) Revoke(ctx context.Context, s *Store, a RevocationAuthorization)
 	req := v.Request
 	scope := a.Facts.Scope
 	if len(scope.Provisioner) > MaxProvisionerBytes || len(scope.Population) > MaxProvisionerBytes || len(a.Facts.Account) > MaxProvisionerBytes ||
-		scope.Generation != req.Path.Generation || sha256.Sum256([]byte(scope.Provisioner)) != req.Provisioner {
+		scope.Generation != req.Path.Generation || (req.Assignment.Valid() && scope.Population != req.Assignment.EffectivePopulation()) || sha256.Sum256([]byte(scope.Provisioner)) != req.Provisioner {
 		return CRLDecision{}, ErrConflict
 	}
 	switch req.Protocol {

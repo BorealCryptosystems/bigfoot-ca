@@ -60,6 +60,7 @@ func (p *IssuerPlan) Spec() registry.RevisionSpec {
 	}
 	for i := range out.Bindings {
 		out.Bindings[i].Allowed = slices.Clone(out.Bindings[i].Allowed)
+		out.Bindings[i].Principals = slices.Clone(out.Bindings[i].Principals)
 	}
 	return out
 }
@@ -250,13 +251,26 @@ func (p *IssuerPlan) checkBindings(cfg *Config) bool {
 	}
 	for _, binding := range p.spec.Bindings {
 		if binding.Protocol == registry.RA {
-			if cfg.RAOperations == nil || cfg.RAOperations.Provisioner != binding.Provisioner || profiles[binding.Fixed] != "classic" {
+			if cfg.RAOperations == nil || cfg.RAOperations.Provisioner != binding.Provisioner || profiles[binding.Fixed] != "classic" || len(binding.Principals) != 0 {
 				return false
 			}
 			continue
 		}
 		prov := adapters[binding.Provisioner]
 		if prov == nil || issuerProtocol(prov) != binding.Protocol {
+			return false
+		}
+		switch prov.GetType() {
+		case provisioner.TypeJWK, provisioner.TypeX5C, provisioner.TypeOIDC, provisioner.TypeK8sSA, provisioner.TypeACME:
+		case provisioner.TypeSCEP:
+			// A shared challenge does not distinguish authenticated populations.
+			if len(binding.Principals) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+		if prov.GetType() != provisioner.TypeJWK && binding.Fixed == uuid.Nil {
 			return false
 		}
 		targets := binding.Allowed

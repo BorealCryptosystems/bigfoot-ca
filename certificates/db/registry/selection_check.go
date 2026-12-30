@@ -12,16 +12,17 @@ import (
 // compare its original text with the stored routing decision. Ambiguity is
 // an integrity failure, never a reason to use the first available row.
 func (p Proposal) requestBinding(r Request) (IssuerBinding, error) {
-	var row IssuerBinding
+	var name string
 	for _, b := range p.Spec.Bindings {
 		if b.Protocol == r.Protocol && sha256.Sum256([]byte(b.Provisioner)) == r.Provisioner {
-			if row.Provisioner != "" {
+			if name != "" && name != b.Provisioner {
 				return IssuerBinding{}, ErrConflict
 			}
-			row = b
+			name = b.Provisioner
 		}
 	}
-	if row.Provisioner == "" {
+	row, err := p.binding(r.Protocol, name, r.Principal)
+	if err != nil || row.EffectivePopulation() != r.Assignment.EffectivePopulation() {
 		return IssuerBinding{}, ErrConflict
 	}
 	return row, nil
@@ -80,7 +81,7 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 	if _, err := s.activationRecord(tx, a.Revision); err != nil {
 		return err
 	}
-	key := routingKey{Protocol: r.Protocol, Provisioner: row.Provisioner}
+	key := routingKey{Protocol: r.Protocol, Provisioner: row.Provisioner, Principal: r.Principal}
 	if r.Protocol != ACME {
 		saved, found, err := s.route(tx, r.Protocol, r.Intent, r.Principal)
 		if err != nil {
@@ -99,6 +100,10 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 		if !found || saved.Assignment != a || key.Provisioner != row.Provisioner || key.RequestHash != r.RequestHash || key.CSRHash != r.CSRHash {
 			return ErrConflict
 		}
+	}
+	originalBinding, err := initial.binding(key.Protocol, key.Provisioner, key.Principal)
+	if err != nil || originalBinding.EffectivePopulation() != a.EffectivePopulation() {
+		return ErrConflict
 	}
 	original, err := key.resolve(initial)
 	if err != nil || original.Path != r.Path {

@@ -51,10 +51,7 @@ func (g *Guard) preparePublication(s *Store, a PublicationAuthorization) (public
 		len(f.Scope.Provisioner) > MaxProvisionerBytes || len(f.Scope.Population) > MaxProvisionerBytes {
 		return zero, ErrInvalid
 	}
-	if a.Policy.Exception != nil {
-		exception := *a.Policy.Exception
-		a.Policy.Exception = &exception
-	}
+	a.Policy = a.Policy.Clone()
 	a.Facts.Now = time.Time{}
 	p := publicationPlan{owner: g, store: s, auth: a, hash: publicHash(a), start: s.now().UTC()}
 	f.Now = p.start

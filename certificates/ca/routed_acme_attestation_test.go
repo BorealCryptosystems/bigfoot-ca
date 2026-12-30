@@ -50,6 +50,7 @@ func TestBoundACMEPermanentIdentifier(t *testing.T) {
 			row := rules.Certificates[0]
 			row.Scope.Subject.Extended = clientOnly
 			rules.Certificates = append(rules.Certificates, row)
+			rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Token: true, Policy: decision.Policy{Scope: row.Scope, Global: decision.Rights{Revoke: decision.Allow}}})
 			f.issuer.changeListener(t, plan.Spec, rules, []issuers.Source{f.issuer.source}, registry.Digest{})
 
 			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -53,8 +53,8 @@ func Evaluate(r Request, p Policy) Result {
 	case Permitted:
 		return Result{Operation: op}
 	case ByException:
-		if p.Exception.valid(r.Scope, op, r.Now) {
-			return Result{Operation: op, ReviewDue: !r.Now.Before(p.Exception.ReviewAt)}
+		if exception := p.exceptionForOperation(op); exception.valid(r.Scope, op, r.Now) {
+			return Result{Operation: op, ReviewDue: !r.Now.Before(exception.ReviewAt)}
 		}
 		return Result{Reason: "exception_required"}
 	default:

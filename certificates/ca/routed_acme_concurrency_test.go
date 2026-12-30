@@ -66,11 +66,17 @@ func TestBoundACMEConcurrentFinalize(t *testing.T) {
 				}
 				ready, err := f.public.client.GetOrderContext(t.Context(), f.public.location)
 				require.NoError(t, err)
-				raceACMEFinalization(t, func() error {
+				success := collectACMEFinalizationRace(t, func() error {
 					return f.public.client.FinalizeOrderContext(t.Context(), ready.FinalizeURL, csr)
 				})
 				stored, err := f.db.GetOrder(t.Context(), f.order.ID)
 				require.NoError(t, err)
+				if success == 0 {
+					// A processing observer may win the existing abandonment
+					// CAS before the producer claims its one-use departure.
+					assertACMERaceAbandoned(t, &f, stored, csr, ready.FinalizeURL)
+					return
+				}
 				require.Equal(t, acme.StatusValid, stored.Status)
 				cert, err := f.db.GetCertificate(t.Context(), stored.CertificateID)
 				require.NoError(t, err)
@@ -84,6 +90,11 @@ func TestBoundACMEConcurrentFinalize(t *testing.T) {
 }
 
 func raceACMEFinalization(t *testing.T, finalize func() error) {
+	t.Helper()
+	require.Positive(t, collectACMEFinalizationRace(t, finalize))
+}
+
+func collectACMEFinalizationRace(t *testing.T, finalize func() error) int {
 	t.Helper()
 	const attempts = 8
 	start := make(chan struct{})
@@ -120,7 +131,7 @@ func raceACMEFinalization(t *testing.T, finalize func() error) {
 			t.Errorf("concurrent finalize lost its refusal diagnostic: %T %v", err, err)
 		}
 	}
-	require.Positive(t, success)
+	return success
 }
 
 func singleACMEReceipt(t *testing.T, f issuerListenerFixture, order *acme.Order, leaf *x509.Certificate) {

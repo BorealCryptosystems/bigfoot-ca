@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/acmerevoke"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/logging"
 	mtccert "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
@@ -106,12 +107,14 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var authorizedAccount string
 	if shouldCheckAccountFrom(jws) {
 		account, err := accountFromContext(ctx)
 		if err != nil {
 			render.Error(w, r, err)
 			return
 		}
+		authorizedAccount = account.ID
 		acmeErr := isAccountAuthorized(ctx, dbCert, certToBeRevoked, account)
 		if acmeErr != nil && account.IsValid() {
 			if _, profileErr := mlkem.ParseSPKI(
@@ -157,7 +160,16 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		certToBeRevoked = dbCert.Leaf
 	}
 	ca := mustAuthority(ctx)
-	hasBeenRevokedBefore, err := ca.IsRevoked(serial)
+	// Managed registries distinguish identical serials under different issuers.
+	// Query the exact authenticated leaf when the authority supports it.
+	var hasBeenRevokedBefore bool
+	if exact, ok := ca.(interface {
+		IsCertificateRevoked(context.Context, *x509.Certificate) (bool, error)
+	}); ok {
+		hasBeenRevokedBefore, err = exact.IsCertificateRevoked(ctx, certToBeRevoked)
+	} else {
+		hasBeenRevokedBefore, err = ca.IsRevoked(serial)
+	}
 	if err != nil {
 		render.Error(w, r, acme.WrapErrorISE(err, "error retrieving revocation status of certificate"))
 		return
@@ -207,6 +219,10 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		}
 		err = mtcIssuer.RevokeMTC(ctx, options)
 	} else {
+		// ACME records revocation of an existing certificate; it never requests
+		// an active replacement operation from the issuer.
+		options.PassiveOnly = true
+		ctx = acmerevoke.Bind(ctx, prov.GetID(), authorizedAccount, certToBeRevoked.Raw)
 		err = ca.Revoke(ctx, options)
 	}
 	if err != nil {

@@ -45,6 +45,9 @@ func guardAuthorization(t *testing.T, g *Guard, s *Store, id uuid.UUID) Authoriz
 		Signer:      decision.Algorithm{Name: "ECDSA", Curve: "P-256"},
 		Subject:     decision.Profile{Algorithm: alg, Usage: x509.KeyUsageDigitalSignature},
 	}
+	if v.Request.Assignment.Valid() {
+		scope.Population = v.Request.Assignment.EffectivePopulation()
+	}
 	policy := decision.Policy{
 		Scope:              scope,
 		Global:             decision.Rights{Issue: decision.Allow},

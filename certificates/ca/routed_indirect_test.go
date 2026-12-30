@@ -125,6 +125,7 @@ func TestRoutedIndirect(t *testing.T) {
 		spec.Bindings = append(spec.Bindings, registry.IssuerBinding{Protocol: registry.Native, Provisioner: provider, Fixed: id})
 		scope := decision.Scope{Generation: id, Signer: first.spec.Profile, Protocol: decision.Native, Provisioner: provider, Population: "all", Subject: decision.Profile{Algorithm: first.spec.Profile, Usage: x509.KeyUsageDigitalSignature, Extended: mask}}
 		rules.Certificates = append(rules.Certificates, decision.Policy{Scope: scope, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted})
+		rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Self: true, Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow}}})
 	}
 	f.changeListener(t, spec, rules, []issuers.Source{first.source}, first.spec.CRLScope)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))

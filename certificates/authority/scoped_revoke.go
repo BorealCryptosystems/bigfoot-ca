@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/acmerevoke"
 	"github.com/google/uuid"
 )
 
@@ -36,11 +38,12 @@ type revocationKey struct {
 	provisioner registry.Digest
 	protocol    decision.Protocol
 	profile     decision.Profile
+	population  string
 }
 
 func (x *ScopedLists) addGrant(grant RevocationGrant) error {
 	s := grant.Policy.Scope
-	k := revocationKey{s.Generation, sha256.Sum256([]byte(s.Provisioner)), s.Protocol, s.Subject}
+	k := revocationKey{s.Generation, sha256.Sum256([]byte(s.Provisioner)), s.Protocol, s.Subject, s.Population}
 	if !grant.Self && !grant.Token || s.Protocol != decision.Native && s.Protocol != decision.ACME ||
 		len(s.Provisioner) == 0 || len(s.Provisioner) > registry.MaxProvisionerBytes || s.Population == "" ||
 		len(s.Population) > registry.MaxProvisionerBytes || s.Subject.Algorithm.Name == "" || s.Generation == uuid.Nil {
@@ -87,18 +90,26 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 	var out RevocationResult
 	x := a.ScopedLists()
 	proof := len(holder) != 0
+	var acmeEvidence acmerevoke.Evidence
+	verifiedACME := false
+	if o != nil && o.ACME && o.Crt != nil {
+		acmeEvidence, verifiedACME = acmerevoke.Lookup(ctx, o.Crt.Raw)
+	}
 	if x == nil || a.mtcRole || o == nil || !o.PassiveOnly || o.ReasonCode < 0 || o.ReasonCode > 10 ||
-		o.ReasonCode == 7 || o.ReasonCode == 8 || id == uuid.Nil && o.Serial == "" || o.ACME ||
-		proof && (o.MTLS || o.OTT != "" || consume == nil) || !proof && o.MTLS == (o.OTT != "") {
+		o.ReasonCode == 7 || o.ReasonCode == 8 || id == uuid.Nil && o.Serial == "" || o.ACME && !verifiedACME ||
+		verifiedACME && (o.MTLS || o.OTT != "" || proof || consume != nil) ||
+		proof && (o.MTLS || o.OTT != "" || consume == nil) || !verifiedACME && !proof && o.MTLS == (o.OTT != "") {
 		return out, registry.ErrInvalid
 	}
-	self := o.MTLS || proof
+	self := o.MTLS || proof || verifiedACME && acmeEvidence.Account == ([32]byte{})
 	var provisionerID, subject string
 	if o.MTLS {
 		if o.Crt == nil || len(o.VerifiedChains) == 0 || len(o.VerifiedChains[0]) == 0 || o.VerifiedChains[0][0] == nil ||
 			!bytes.Equal(o.VerifiedChains[0][0].Raw, o.Crt.Raw) {
 			return out, ErrRevocationCredential
 		}
+	} else if verifiedACME {
+		provisionerID = acmeEvidence.Provisioner
 	} else if !proof {
 		if provisioner.MethodFromContext(ctx) != provisioner.RevokeMethod {
 			return out, ErrRevocationCredential
@@ -113,17 +124,30 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 		}
 		provisionerID, subject = p.GetID(), claims.Subject
 	}
+	if verifiedACME {
+		stored, err := x.store.ByLeaf(o.Crt.Raw)
+		if err != nil {
+			return out, err
+		}
+		if id != uuid.Nil && id != stored.ID {
+			return out, registry.ErrMissing
+		}
+		id = stored.ID
+	}
 	v, err := x.resolve(id, o.Serial)
 	if err != nil {
 		return out, err
 	}
 	r := v.Request
+	if verifiedACME && (r.Protocol != registry.ACME || r.Provisioner != sha256.Sum256([]byte(acmeEvidence.Provisioner))) {
+		return out, registry.ErrMissing
+	}
 	var actor registry.Digest
 	if !self {
 		if sha256.Sum256([]byte(provisionerID)) != r.Provisioner {
 			return out, registry.ErrMissing
 		}
-		if subject != v.ID.String() {
+		if !verifiedACME && subject != v.ID.String() {
 			if subject != r.Serial {
 				return out, registry.ErrMissing
 			}
@@ -136,13 +160,16 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 			}
 		}
 		actor = r.Provisioner
+		if verifiedACME {
+			actor = acmeEvidence.Account
+		}
 	}
 	leaf, err := x.store.Receipt(v.ID)
 	if err != nil {
 		return out, err
 	}
 	if self {
-		if o.MTLS {
+		if o.MTLS || verifiedACME {
 			holder = o.Crt.Raw
 		}
 		if !bytes.Equal(holder, leaf.Leaf) {
@@ -166,7 +193,7 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 	if err != nil {
 		return out, err
 	}
-	grant, ok := x.grants[revocationKey{r.Path.Generation, r.Provisioner, protocol, profile}]
+	grant, ok := x.grants[revocationKey{r.Path.Generation, r.Provisioner, protocol, profile, r.Assignment.EffectivePopulation()}]
 	if !ok || self && !grant.Self || !self && !grant.Token {
 		return out, ErrRevocationDenied
 	}
@@ -218,4 +245,30 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 	}
 	out.Published = status.Published.Covered >= d.Sequence && x.store.CheckPublicationEvidence(d.Scope) == nil
 	return out, nil
+}
+
+// IsCertificateRevoked reads the durable recording state of an exact leaf.
+// It does not establish that a CRL has been published. Callers must authorize
+// access before exposing this result; the method grants no revocation right.
+// Authorities without an issuer registry retain the legacy serial lookup.
+func (a *Authority) IsCertificateRevoked(ctx context.Context, leaf *x509.Certificate) (bool, error) {
+	if ctx == nil || leaf == nil || len(leaf.Raw) == 0 || leaf.SerialNumber == nil {
+		return false, registry.ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	lists := a.ScopedLists()
+	if lists == nil {
+		return a.IsRevoked(leaf.SerialNumber.String())
+	}
+	stored, err := lists.store.ByLeaf(leaf.Raw)
+	if err != nil {
+		return false, err
+	}
+	_, err = lists.store.Revocation(stored.ID)
+	if errors.Is(err, registry.ErrMissing) {
+		return false, nil
+	}
+	return err == nil, err
 }

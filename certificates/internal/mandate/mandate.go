@@ -30,6 +30,7 @@ type Binding struct {
 	Source     Source
 	Provider   provisioner.Interface
 	CSR, Proof [sha256.Size]byte
+	Principal  [sha256.Size]byte
 }
 
 // Bind returns a context restricted to the exact signed request and
@@ -89,4 +90,15 @@ func BindSCEP(ctx context.Context, der []byte, transaction string, options []pro
 		return context.WithValue(ctx, contextKey{}, Binding{})
 	}
 	return Bind(ctx, SCEP, der, transaction, options)
+}
+
+// WithPrincipal binds the credential identity already verified by the adapter.
+// A zero identity masks the mandate instead of falling back to CSR ownership.
+func WithPrincipal(ctx context.Context, principal [sha256.Size]byte) context.Context {
+	b, ok := ctx.Value(contextKey{}).(Binding)
+	if !ok || principal == ([sha256.Size]byte{}) {
+		return context.WithValue(ctx, contextKey{}, Binding{})
+	}
+	b.Principal = principal
+	return context.WithValue(ctx, contextKey{}, b)
 }

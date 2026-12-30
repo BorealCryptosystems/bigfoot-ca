@@ -124,7 +124,7 @@ func (a *Authority) authorizeRARevocation(v RARevocation) (*ScopedLists, registr
 	if err != nil {
 		return nil, empty, err
 	}
-	grant, ok := x.grants[revocationKey{r.Path.Generation, r.Provisioner, decision.Native, profile}]
+	grant, ok := x.grants[revocationKey{r.Path.Generation, r.Provisioner, decision.Native, profile, r.Assignment.EffectivePopulation()}]
 	if !ok || !grant.Token {
 		return nil, empty, ErrRevocationDenied
 	}

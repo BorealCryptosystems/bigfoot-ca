@@ -42,18 +42,38 @@ func (p Policy) ValidRow(at time.Time, maxText int) bool {
 	default:
 		return false
 	}
-	e := p.Exception
 	if status != ByException {
 		// An absent signing status confers no signing right. Historical
 		// revocation grants need no permission to sign a certificate.
-		return e == nil && (status == 0 || status == Permitted || status == Forbidden)
+		return p.Exception == nil && len(p.Exceptions) == 0 && (status == 0 || status == Permitted || status == Forbidden)
 	}
-	if e == nil || !text(e.Owner) || !text(e.Reason) || !text(e.RiskReference) ||
-		!e.valid(s, e.Operation, at) || !p.allows(e.Operation, Active) {
+	if p.Exception != nil && len(p.Exceptions) != 0 || len(p.Exceptions) > 3 {
 		return false
 	}
-	if s.Protocol == Publisher {
-		return e.Operation == PublishCRL
+	grants := p.ExceptionGrants()
+	if len(grants) == 0 {
+		return false
 	}
-	return e.Operation == Issue || e.Operation == Renew || e.Operation == Rekey
+	seen := make(map[Operation]bool, len(grants))
+	for _, e := range grants {
+		instant := at
+		if p.Exception == nil && !e.EndsAt.IsZero() && !at.Before(e.EndsAt) {
+			// Keep an expired operation visible without disabling the others.
+			// Evaluate still checks the actual time immediately before use.
+			instant = e.EndsAt.Add(-time.Nanosecond)
+		}
+		if seen[e.Operation] || !text(e.Owner) || !text(e.Reason) || !text(e.RiskReference) ||
+			!e.valid(s, e.Operation, instant) || !p.allows(e.Operation, Active) {
+			return false
+		}
+		seen[e.Operation] = true
+		if s.Protocol == Publisher {
+			if e.Operation != PublishCRL {
+				return false
+			}
+		} else if e.Operation != Issue && e.Operation != Renew && e.Operation != Rekey {
+			return false
+		}
+	}
+	return true
 }

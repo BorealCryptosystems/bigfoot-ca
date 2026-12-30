@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"time"
@@ -21,7 +20,6 @@ import (
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/mandate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 )
@@ -33,6 +31,19 @@ func (a *Authority) UsesIssuerRuntime() bool { return a != nil && a.issuerRuntim
 // AssignACMEOrder keeps the revision stable through durable order creation.
 // An empty assignment is reserved for installations without a registry.
 func (a *Authority) AssignACMEOrder(ctx context.Context, provisioner string, create func(registry.Assignment) error) error {
+	return a.assignACMEOrder(ctx, provisioner, registry.Digest{}, create)
+}
+
+// AssignAuthenticatedACMEOrder selects the fixed population binding of the
+// authenticated account. The account ID must come from verified ACME context.
+func (a *Authority) AssignAuthenticatedACMEOrder(ctx context.Context, provisioner, account string, create func(registry.Assignment) error) error {
+	if account == "" {
+		return registry.ErrInvalid
+	}
+	return a.assignACMEOrder(ctx, provisioner, sha256.Sum256([]byte(account)), create)
+}
+
+func (a *Authority) assignACMEOrder(ctx context.Context, provisioner string, principal registry.Digest, create func(registry.Assignment) error) error {
 	if a == nil || ctx == nil || create == nil || provisioner == "" {
 		return registry.ErrInvalid
 	}
@@ -47,7 +58,7 @@ func (a *Authority) AssignACMEOrder(ctx context.Context, provisioner string, cre
 		return ErrRevisionRequired
 	}
 	x := snap.lists
-	return x.guard.AssignOrder(ctx, x.store, snap.revision, provisioner, create)
+	return x.guard.AssignAuthenticatedOrder(ctx, x.store, snap.revision, provisioner, principal, create)
 }
 
 type nativeRoute struct {
@@ -75,8 +86,9 @@ func (r *nativeRoute) distributionPoint(leaf *x509.Certificate) error {
 	return nil
 }
 
-// SignRouted authorizes a JWK or X5C request through the selected catalog.
-// X5C uses a fixed binding and rejects an explicit generation selector.
+// SignRouted authorizes JWK, X5C, OIDC and service-account credentials through
+// the selected catalog. Only JWK accepts an explicit generation selector;
+// the other adapters require an operator-configured fixed binding.
 // Omit selector with nil. A choice requires one canonical generation UUID
 // matching the signed issuerGeneration claim. A selectable binding also
 // requires cnf.x5rt#S256 over the exact CSR DER, even on default selection.
@@ -103,8 +115,8 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 	if err != nil || !a.activeX509Provisioner(raw) {
 		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
 	}
-	if p, ok := raw.(*provisioner.X5C); ok {
-		return a.signRoutedX5C(ctx, p, request, parsed, opts, ott, selector)
+	if raw.GetType() == provisioner.TypeX5C || raw.GetType() == provisioner.TypeOIDC || raw.GetType() == provisioner.TypeK8sSA {
+		return a.signRoutedFixedJWT(ctx, raw, request, parsed, opts, ott, selector)
 	}
 	p, ok := raw.(*provisioner.JWK)
 	if !ok {
@@ -136,38 +148,6 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 		return nil, uuid.Nil, errs.Unauthorized("one-time authorization unavailable")
 	}
 	return a.issueRouted(ctx, route, req, parsed, p, opts, options)
-}
-
-// X5C has no authenticated issuer selector. Its verified token authorizes
-// only a fixed binding; SLH subjects still require the versioned proof route.
-func (a *Authority) signRoutedX5C(ctx context.Context, p *provisioner.X5C, request casapi.X509Request, csr *x509.CertificateRequest,
-	opts provisioner.SignOptions, ott string, selector []string) ([]*x509.Certificate, uuid.UUID, error) {
-	if len(selector) != 0 {
-		return nil, uuid.Nil, errs.Forbidden("X5C requires a fixed issuer binding")
-	}
-	if _, err := request.Classic(); err != nil {
-		return nil, uuid.Nil, errs.Forbidden("X5C subject requires a dedicated proof")
-	}
-	options, err := p.AuthorizeSign(ctx, ott)
-	if err != nil {
-		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
-	}
-	if err := validateFixedX5CClaims(ott); err != nil {
-		return nil, uuid.Nil, errs.Forbidden("invalid X5C fixed issuer binding")
-	}
-	jti, err := p.GetTokenID(ott)
-	if err != nil {
-		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
-	}
-	if jti == "" {
-		digest := sha256.Sum256([]byte(ott))
-		jti = hex.EncodeToString(digest[:])
-	}
-	if err := a.useVerifiedTokenID("consumed", jti); err != nil {
-		return nil, uuid.Nil, errs.Unauthorized("one-time authorization unavailable")
-	}
-	ctx = mandate.Bind(ctx, mandate.X5CProof, request.RawDER(), ott, options)
-	return a.signIndirectResult(ctx, csr, opts, options)
 }
 
 func (a *Authority) issueRouted(ctx context.Context, route *nativeRoute, req registry.Selection, parsed *x509.CertificateRequest, p provisioner.Interface,
@@ -214,11 +194,12 @@ func (s *issuerSnapshot) selectNative(ctx context.Context, req registry.Selectio
 	}
 	// The CSR confirmation does not cover caller-controlled template or
 	// lifetime overrides. Only fixed bindings retain those legacy options.
-	for _, binding := range q.Spec.Bindings {
-		if binding.Protocol == registry.Native && binding.Provisioner == req.Provisioner && binding.Fixed == uuid.Nil &&
-			(opts.TemplateData != nil || !opts.NotBefore.IsZero() || !opts.NotAfter.IsZero()) {
-			return nil, registry.ErrInvalid
-		}
+	binding, err := q.ResolveBinding(req.Protocol, req.Provisioner, req.Principal)
+	if err != nil {
+		return nil, err
+	}
+	if binding.Fixed == uuid.Nil && (opts.TemplateData != nil || !opts.NotBefore.IsZero() || !opts.NotAfter.IsZero()) {
+		return nil, registry.ErrInvalid
 	}
 	as, err := x.guard.AssignIssuer(ctx, x.store, s.revision, req)
 	if err != nil {
@@ -267,7 +248,7 @@ func (r *nativeRoute) authorize(req registry.Selection, csr *x509.CertificateReq
 		return empty, registry.ErrInvalid
 	}
 	scope := decision.Scope{
-		Protocol: decision.Native, Provisioner: req.Provisioner, Population: "all", Generation: r.spec.Path.Generation,
+		Protocol: decision.Native, Provisioner: req.Provisioner, Population: r.assignment.EffectivePopulation(), Generation: r.spec.Path.Generation,
 		Signer: r.spec.Profile, Subject: decision.Profile{Algorithm: alg, Usage: leaf.KeyUsage, Extended: mask},
 	}
 	policy, ok := r.snap.certificates[scope]

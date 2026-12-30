@@ -23,11 +23,11 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
-	"github.com/stretchr/testify/require"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/randutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/x509util"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -540,7 +540,7 @@ func TestNew(t *testing.T) {
 			},
 		}}, nil, true},
 		{"bad authority", args{context.TODO(), apiv1.Options{
-			CertificateAuthority:            "https://foobar",
+			CertificateAuthority:            failedAuthorityURL(t),
 			CertificateAuthorityFingerprint: testRootFingerprint,
 			CertificateIssuer: &apiv1.CertificateIssuer{
 				Type:        "x5c",

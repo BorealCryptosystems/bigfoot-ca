@@ -14,14 +14,9 @@ function main() {
 	# in the key4.db that holds a signature of the private key's value.
 	pk12util -i /leaf.p12 -d . -W ''
 
-	# column a0 holds the CKA_CLASS attribute
-	certID=$(sqlite3 cert9.db "select id from nssPublic where a0 = X'00000001'")
-	pubKeyID=$(sqlite3 cert9.db "select id from nssPublic where a0 = X'00000002'")
-	privateKeyID=$(sqlite3 key4.db "select id from nssPrivate where a0 = X'00000003'")
-
-	echo "certificate ${certID}" >> ids.txt
-	echo "public-key ${pubKeyID}" >> ids.txt
-	echo "private-key ${privateKeyID}" >> ids.txt
+	# Resolve object IDs through the application's typed nosql adapter.
+	/bin/nss-fixture-ids . > ids.txt.tmp
+	mv ids.txt.tmp ids.txt
 }
 
 main "$@"

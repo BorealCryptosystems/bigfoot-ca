@@ -10,11 +10,12 @@ import "github.com/google/uuid"
 // rights must be checked again at commitment. An ACME adapter persists this
 // value in the same immutable record as the order and its authenticated owner.
 type Assignment struct {
-	Authority uuid.UUID
-	Epoch     uint64
-	Revision  Revision
-	Path      Path
-	Policy    Digest
+	Authority  uuid.UUID
+	Epoch      uint64
+	Revision   Revision
+	Path       Path
+	Policy     Digest
+	Population string `json:",omitempty"`
 }
 
 // Valid checks only structural completeness. The store independently checks
@@ -22,8 +23,11 @@ type Assignment struct {
 func (a Assignment) Valid() bool {
 	return validID(a.Authority) && validCounter(a.Epoch) && validCounter(a.Revision.Number) &&
 		present(a.Revision.Candidate) && validID(a.Path.Generation) && present(a.Path.Version) &&
-		present(a.Path.Chain) && present(a.Policy)
+		present(a.Path.Chain) && present(a.Policy) && validPopulation(a.Population)
 }
+
+// EffectivePopulation preserves the all population of historical assignments.
+func (a Assignment) EffectivePopulation() string { return population(a.Population) }
 
 // Selection is built only by a trusted adapter after authentication and
 // authorization. Never decode this value from the wire. RequestHash commits

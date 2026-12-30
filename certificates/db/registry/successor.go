@@ -78,7 +78,7 @@ func (g *Guard) AssignSuccessor(ctx context.Context, s *Store, expected Revision
 		return Assignment{}, ErrMissing
 	}
 	k := routingKey{Protocol: Native, Provisioner: req.Provisioner, Intent: req.Intent, Principal: req.Principal,
-		RequestHash: req.RequestHash, CSRHash: req.CSRHash, Explicit: r.Path.Generation, Previous: prior, Operation: op}
+		RequestHash: req.RequestHash, CSRHash: req.CSRHash, Explicit: r.Path.Generation, Previous: prior, Operation: op, Population: r.Assignment.Population}
 	var result Assignment
 	var found bool
 	err = s.run(false, func(tx transaction) error {

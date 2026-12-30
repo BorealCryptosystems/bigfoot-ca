@@ -243,6 +243,9 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	actor.call(t, "GET", current, nil, 403)
 	var before authority.RevisionView
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", current+"?generation="+e.spec.Path.Generation.String(), nil, 200), &before))
+	require.Len(t, before.Revocation, 1)
+	require.True(t, before.Revocation[0].Token)
+	require.False(t, before.Revocation[0].Self)
 	checkIssuerAdminSLHScopes(t, other)
 	require.Len(t, before.ACME, 1)
 	require.Equal(t, "exact", before.ACME[0].ReplacementIdentifierPolicy)
@@ -316,6 +319,25 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	// Complete the normal CRL publication before changing the issuer revision.
 	// The revoked key remains blocked; publication does not clear that decision.
 	require.NoError(t, instance.auth.ScopedLists().Publish(t.Context(), e.spec.CRLScope))
+	// Preview must expose the loss even when issuance has been disabled and
+	// the omitted revocation row leaves nothing to inspect syntactically.
+	missingRights := policy
+	missingRights.Certificates = nil
+	missingRights.Revocation = nil
+	missingCandidate, _ := f.prepareListener(t, spec, missingRights, []issuers.Source{e.source})
+	require.NoError(t, management.Stage(missingCandidate))
+	missingInput := map[string]any{"authority": s.AuthorityID(), "epoch": s.Epoch(),
+		"expectedRevision": missingCandidate.Activation.Expected.Number,
+		"candidate":        hex.EncodeToString(missingCandidate.Activation.Candidate[:])}
+	var lossView authority.RevisionView
+	require.NoError(t, json.Unmarshal(actor.call(t, "POST", validate, missingInput, 200), &lossView))
+	require.NotNil(t, lossView.Admissible)
+	require.False(t, *lossView.Admissible)
+	require.NotEmpty(t, lossView.RevocationLosses)
+	require.Empty(t, lossView.Revocation)
+	actor.call(t, "POST", activate, missingInput, 409)
+	require.NoError(t, management.Withdraw())
+	policy.Revocation[0].Self = true
 	policy.Certificates[0].GraceSeconds = 60
 	policy.Certificates[0].MaxGraceSeconds = 60
 	policy.Certificates[0].Provisioner.Issue = decision.Deny
@@ -345,6 +367,9 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	var preview authority.RevisionView
 	require.NoError(t, json.Unmarshal(actor.call(t, "POST", validate, in, 200), &preview))
 	require.Equal(t, unchangedView.ACME, preview.ACME)
+	require.Len(t, preview.Revocation, 1)
+	require.True(t, preview.Revocation[0].Self)
+	require.True(t, preview.Revocation[0].Token)
 	require.Len(t, preview.Renewal, 1)
 	require.Equal(t, int64(0), *preview.Renewal[0].Previous)
 	require.Equal(t, int64(60), *preview.Renewal[0].Proposed)
@@ -357,6 +382,7 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	var after authority.RevisionView
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", current, nil, 200), &after))
 	require.Equal(t, before.Revision+1, after.Revision)
+	require.Equal(t, preview.Revocation, after.Revocation)
 	require.Equal(t, int64(60), *after.Renewal[0].Previous)
 	require.Equal(t, int64(60), *after.Renewal[0].Proposed)
 	other.call(t, "GET", continuation, nil, 404)

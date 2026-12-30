@@ -227,12 +227,26 @@ func issuerSpec(raw []byte) (registry.IssuerSpec, error) {
 
 func issuerBinding(raw []byte) (registry.IssuerBinding, error) {
 	var binding registry.IssuerBinding
-	f, err := issuerObject(raw, true, "protocol", "provisioner", "fixed", "native")
+	f, err := issuerObject(raw, true, "protocol", "provisioner", "fixed", "native", "population", "principals")
 	if err != nil || (f["fixed"] == nil) == (f["native"] == nil) {
 		return binding, ErrIssuerPlan
 	}
 	binding.Protocol = registry.Protocol(f.text("protocol"))
 	binding.Provisioner = f.text("provisioner")
+	if f["population"] != nil {
+		binding.Population = f.text("population")
+		if binding.Population == "" {
+			return binding, ErrIssuerPlan
+		}
+	}
+	if f["principals"] != nil {
+		binding.Principals, err = issuerList(f["principals"], registry.MaxPopulationPrincipals, func(raw []byte) (registry.Digest, error) {
+			return (issuerFields{"principal": raw}).digest("principal")
+		})
+		if err != nil || len(binding.Principals) == 0 {
+			return binding, ErrIssuerPlan
+		}
+	}
 	if f["fixed"] != nil {
 		binding.Fixed, err = issuerUUID(f["fixed"])
 		return binding, err

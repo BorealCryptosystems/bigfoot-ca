@@ -68,13 +68,14 @@ type RevisionStatus struct {
 type BindDistribution func(*ScopedLists, []string) (ReadList, error)
 
 type issuerSnapshot struct {
-	publicRows   []decision.Policy
-	deadline     time.Time
-	reported     atomic.Uint32
-	revision     registry.Revision
-	lists        *ScopedLists
-	certificates map[decision.Scope]decision.Policy
-	reviews      []ReviewAlert
+	publicRevocations []RevocationGrant
+	publicRows        []decision.Policy
+	deadline          time.Time
+	reported          atomic.Uint32
+	revision          registry.Revision
+	lists             *ScopedLists
+	certificates      map[decision.Scope]decision.Policy
+	reviews           []ReviewAlert
 }
 
 type runtimeOwner struct {
@@ -192,17 +193,24 @@ func (o *runtimeOwner) prepare(ctx context.Context, permit RevisionPermit, c Iss
 	if err = checkIssuerPolicies(p.Spec, c.Policies, at); err != nil {
 		return nil, err
 	}
+	raw, err := json.Marshal(c.Policies)
+	if err != nil {
+		return nil, registry.ErrInvalid
+	}
+	if err := o.store.CheckRevocationCoverage(ctx, a.Candidate, raw); err != nil {
+		return nil, err
+	}
 	lists, err := o.buildLists(c, p, action)
 	if err != nil {
 		return nil, err
 	}
 	snap := &issuerSnapshot{
 		lists: lists, certificates: make(map[decision.Scope]decision.Policy),
-		publicRows: visiblePolicies(c.Policies),
+		publicRows: visiblePolicies(c.Policies), publicRevocations: visibleRevocations(c.Policies.Revocation),
 	}
 	addReview := func(row decision.Policy) {
-		if e := row.Exception; e != nil {
-			if !e.EndsAt.IsZero() && (snap.deadline.IsZero() || e.EndsAt.Before(snap.deadline)) {
+		for _, e := range row.ExceptionGrants() {
+			if row.Scope.Protocol == decision.Publisher && !e.EndsAt.IsZero() && (snap.deadline.IsZero() || e.EndsAt.Before(snap.deadline)) {
 				snap.deadline = e.EndsAt
 			}
 			snap.reviews = append(snap.reviews, ReviewAlert{Generation: e.Scope.Generation, Operation: e.Operation, ReviewAt: e.ReviewAt})
@@ -238,6 +246,11 @@ func (r *IssuerRuntime) Validate(ctx context.Context, p RevisionPermit, c Issuer
 		ctx, cancel = context.WithDeadline(ctx, snap.deadline)
 		defer cancel()
 	}
+	raw, err := json.Marshal(c.Policies)
+	if err != nil {
+		return registry.ErrInvalid
+	}
+	c.Activation.PolicyDocument = raw
 	return c.Keys.ValidateActivation(ctx, o.guard, o.store, c.Activation)
 }
 
@@ -302,6 +315,7 @@ func (r *IssuerRuntime) install(ctx context.Context, p RevisionPermit, c IssuerC
 	if err != nil {
 		return zero, registry.ErrInvalid
 	}
+	c.Activation.PolicyDocument = raw
 	if err = o.store.StorePolicyDocument(c.Activation.Candidate, raw); err != nil {
 		return zero, err
 	}

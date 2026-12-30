@@ -71,6 +71,12 @@ func (a *Authority) PrepareRAIssuer(origin *RABinding) (*PreparedPreauthorizedSi
 	for _, v := range q.Spec.Bindings {
 		if v.Protocol == registry.RA && v.Provisioner == a.config.RAOperations.Provisioner {
 			fixed = v.Fixed
+			if origin == nil {
+				as.Population = v.Population
+				if as.Population == "all" {
+					as.Population = ""
+				}
+			}
 		}
 	}
 	if fixed == uuid.Nil {

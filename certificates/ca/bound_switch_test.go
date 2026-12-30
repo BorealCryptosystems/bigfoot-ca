@@ -84,6 +84,19 @@ func listenerRules(specs []registry.IssuerSpec) authority.IssuerPolicies {
 
 func (f issuerListenerFixture) changeListener(t *testing.T, spec registry.RevisionSpec, rules authority.IssuerPolicies, sources []issuers.Source, publish registry.Digest) (authority.IssuerCandidate, authority.RevisionPermit) {
 	t.Helper()
+	c, p := f.prepareListener(t, spec, rules, sources)
+	r := f.service.Runtime()
+	if publish != (registry.Digest{}) {
+		require.NoError(t, r.Prepublish(t.Context(), p, c, publish))
+	}
+	p.Action = authority.ChangeRevision
+	_, err := r.Activate(t.Context(), p, c)
+	require.NoError(t, err)
+	return c, p
+}
+
+func (f issuerListenerFixture) prepareListener(t *testing.T, spec registry.RevisionSpec, rules authority.IssuerPolicies, sources []issuers.Source) (authority.IssuerCandidate, authority.RevisionPermit) {
+	t.Helper()
 	s := f.store
 	head, err := s.CurrentRevision()
 	require.NoError(t, err)
@@ -100,13 +113,6 @@ func (f issuerListenerFixture) changeListener(t *testing.T, spec registry.Revisi
 		Activation: registry.Activation{Candidate: ref, Expected: head, Epoch: q.Epoch, Authority: q.Authority, Policy: policy, Approval: q.Approval, OtherRoles: []identity.PublicKey{}},
 	}
 	p := authority.RevisionPermit{Action: authority.PublishCandidate, Approval: q.Approval, Candidate: ref, Expected: head, Epoch: q.Epoch}
-	r := f.service.Runtime()
-	if publish != (registry.Digest{}) {
-		require.NoError(t, r.Prepublish(t.Context(), p, c, publish))
-	}
-	p.Action = authority.ChangeRevision
-	_, err = r.Activate(t.Context(), p, c)
-	require.NoError(t, err)
 	return c, p
 }
 

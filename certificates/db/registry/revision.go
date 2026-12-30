@@ -46,6 +46,8 @@ type IssuerBinding struct {
 	Fixed       uuid.UUID
 	Allowed     []uuid.UUID
 	Default     uuid.UUID
+	Population  string   `json:",omitempty"`
+	Principals  []Digest `json:",omitempty"`
 }
 
 func validProvisioner(name string) bool {
@@ -97,17 +99,13 @@ func ValidateRevisionSpec(spec RevisionSpec) error {
 		}
 		budget -= len(b.Allowed)
 	}
-	type bindingKey struct {
-		protocol Protocol
-		name     string
+	if err := validatePopulationBindings(spec.Bindings); err != nil {
+		return err
 	}
-	seen := make(map[bindingKey]bool)
 	for _, v := range spec.Bindings {
-		key := bindingKey{v.Protocol, v.Provisioner}
-		if !validProvisioner(v.Provisioner) || seen[key] || (v.Protocol != Native && v.Protocol != RA && v.Protocol != ACME) {
+		if !validProvisioner(v.Provisioner) || (v.Protocol != Native && v.Protocol != RA && v.Protocol != ACME) {
 			return ErrInvalid
 		}
-		seen[key] = true
 		if v.Fixed != uuid.Nil {
 			if v.Allowed != nil || v.Default != uuid.Nil || !usableForBinding(states[v.Fixed]) {
 				return ErrInvalid

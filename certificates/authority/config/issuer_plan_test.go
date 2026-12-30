@@ -29,6 +29,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
@@ -298,6 +299,15 @@ func TestIssuerPlanStatesAndBindings(t *testing.T) {
 			b := doc["issuerBindings"].([]planJSON)[0]
 			delete(b, "fixed")
 			b["native"] = planJSON{"allowed": []uuid.UUID{f.ca[0].Path.Generation, f.ca[1].Path.Generation}, "default": f.ca[1].Path.Generation}
+			if _, err := ParseIssuerPlan(planBytes(t, doc), "ca.json", IssuerInputs{}); !errors.Is(err, ErrIssuerPlan) {
+				t.Fatal("OIDC accepted an issuer selector")
+			}
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			checkPlan(t, err)
+			doc["authority"].(planJSON)["provisioners"].([]planJSON)[0] = planJSON{
+				"type": "JWK", "name": "workload", "id": "service",
+				"key": jose.JSONWebKey{Key: key.Public(), KeyID: "service", Algorithm: "ES256", Use: "sig"},
+			}
 			plan, err = ParseIssuerPlan(planBytes(t, doc), "ca.json", IssuerInputs{})
 			if state != "active" && state != "restricted" {
 				if err == nil {

@@ -217,7 +217,10 @@ func TestIssuerRuntimeRepair(t *testing.T) {
 	require.NoError(t, r.Prepublish(t.Context(), permit(c, authority.PublishCandidate), c, f.refs[0]))
 	_, err = r.Activate(t.Context(), permit(c, authority.ChangeRevision), c)
 	require.NoError(t, err)
-	cfg := &config.Config{DB: &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "ca.db")}}
+	cfg := &config.Config{
+		DB:              &db.Config{Type: "bbolt", DataSource: filepath.Join(t.TempDir(), "ca.db")},
+		AuthorityConfig: &config.AuthConfig{},
+	}
 	auth, err := authority.NewEmbedded(authority.WithConfig(cfg), authority.WithX509Signer(f.keys[0].cert, f.keys[0].key),
 		authority.WithX509RootCerts(f.keys[0].cert), authority.WithIssuerRuntime(r))
 	require.NoError(t, err)

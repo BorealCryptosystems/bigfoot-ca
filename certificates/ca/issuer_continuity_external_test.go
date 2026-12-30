@@ -114,6 +114,9 @@ func TestIssuerContinuityExternalPeers(t *testing.T) {
 			first.registerExternal(t, fixture.store)
 			active := []transitionIssuer{first.transitionIssuer}
 			subjects := []decision.Algorithm{{Name: "ML-DSA-65"}, {Name: "SLH-DSA-SHA2-128f"}}
+			// Mixed leaves remain live after their issuance permission is withdrawn.
+			// Keep their exact recording grants through every later transition.
+			fixture.revocationSubjects = subjects
 			fixture.transitionRights(t, active, first.spec.CRLScope, decision.Rights{Issue: decision.Allow}, subjects...)
 			instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(fixture.service))
 			require.NoError(t, err)

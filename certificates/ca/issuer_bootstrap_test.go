@@ -84,6 +84,7 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	require.True(t, ok)
 	rules.Certificates = []decision.Policy{{Scope: decision.Scope{Generation: path.Generation, Protocol: decision.Native, Provisioner: prov.GetID(), Population: "all", Signer: alg,
 		Subject: decision.Profile{Algorithm: decision.Algorithm{Name: "ECDSA", Curve: "P-256"}, Usage: x509.KeyUsageDigitalSignature, Extended: extended}}, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}}
+	rules.Revocation = []authority.RevocationGrant{{Token: true, Policy: decision.Policy{Scope: rules.Certificates[0].Scope, Global: decision.Rights{Revoke: decision.Allow}}}}
 	head, err := s.CurrentRevision()
 	require.NoError(t, err)
 	cfg = managedStartupConfiguration(t, cfg, s, spec)

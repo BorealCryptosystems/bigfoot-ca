@@ -58,6 +58,18 @@ func (a *Authority) signIndirectResult(ctx context.Context, csr *x509.Certificat
 	if err != nil {
 		return nil, uuid.Nil, err
 	}
+	if b.Principal != ([32]byte{}) {
+		req.Principal = b.Principal
+	} else {
+		plan, err := snap.lists.store.LoadProposal(snap.revision.Candidate)
+		if err != nil {
+			return nil, uuid.Nil, err
+		}
+		binding, err := plan.ResolveBinding(req.Protocol, req.Provisioner, req.Principal)
+		if err != nil || len(binding.Principals) != 0 {
+			return nil, uuid.Nil, ErrRevisionRequired
+		}
+	}
 	req.Intent, err = nativeDigest("adapter-intent", b.Source, req.Provisioner, b.Proof)
 	if err != nil {
 		return nil, uuid.Nil, err

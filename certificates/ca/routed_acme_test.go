@@ -67,6 +67,9 @@ func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permiss
 				},
 				Global: decision.Rights{Issue: allowed}, CertificateSigning: decision.Permitted,
 			})
+			rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Token: true,
+				Policy: decision.Policy{Scope: rules.Certificates[len(rules.Certificates)-1].Scope, Global: decision.Rights{Revoke: decision.Allow}},
+			})
 		}
 	}
 	f.changeListener(t, plan.Spec, rules, []issuers.Source{f.source}, registry.Digest{})
@@ -360,6 +363,7 @@ func TestPreparedACMEKeepsOriginalIssuer(t *testing.T) {
 	}
 	rules := listenerRules(spec.Issuers)
 	rules.Certificates = original.Certificates
+	rules.Revocation = original.Revocation
 	f.issuer.changeListener(t, spec, rules, []issuers.Source{f.issuer.source, source}, next.CRLScope)
 	require.NotEqual(t, next.Path.Generation, f.binding.Assignment.Path.Generation)
 	f.sign(t, true)

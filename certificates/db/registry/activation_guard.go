@@ -259,8 +259,39 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 		if err := p.checkPeer(p.s, tx, local); err != nil {
 			return err
 		}
+		raw := p.input.PolicyDocument
+		if len(raw) == 0 {
+			var err error
+			raw, err = tx.get(p.s.config.index("policy-document", p.proposal.Policy[:]))
+			if err != nil && err != ErrMissing {
+				return err
+			}
+			if err == ErrMissing && present(p.input.Expected.Candidate) {
+				prior, err := p.s.proposal(tx, p.input.Expected.Candidate)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.get(p.s.config.index("policy-document", prior.Policy[:])); err != ErrMissing {
+					return ErrConflict
+				}
+			}
+		}
+		if len(raw) != 0 {
+			at, err := p.s.referenceTime(p.started)
+			if err != nil {
+				return err
+			}
+			if err := p.s.revocationCoverage(ctx, tx, p.proposal, raw, at); err != nil {
+				return err
+			}
+		}
 		if p.mode != activatePlan {
 			return ctx.Err()
+		}
+		if len(raw) != 0 {
+			if err := immutableBytes(tx, p.s.config.index("policy-document", p.proposal.Policy[:]), raw); err != nil {
+				return err
+			}
 		}
 		ref := p.input.Candidate
 		if _, err := p.s.proposal(tx, ref); err != nil {

@@ -82,10 +82,12 @@ func protocolRights(t *testing.T, f *preparedACMEFixture, rights decision.Rights
 		}
 		newRules := listenerRules(spec.Issuers)
 		newRules.Certificates = rules.Certificates
+		newRules.Revocation = rules.Revocation
 		row := rules.Certificates[0]
 		row.Scope.Generation = newIssuer.Path.Generation
 		row.Scope.Signer = newIssuer.Profile
 		newRules.Certificates = append(newRules.Certificates, row)
+		newRules.Revocation = append(newRules.Revocation, authority.RevocationGrant{Token: true, Policy: decision.Policy{Scope: row.Scope, Global: decision.Rights{Revoke: decision.Allow}}})
 		rules = newRules
 	}
 	for i := range rules.Certificates {

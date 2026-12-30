@@ -35,15 +35,19 @@ type SignerBinding struct {
 // OtherRoles explicitly lists all managed non-CA public keys, including TLS,
 // enrollment, JWK and co-signers. Empty inventories are explicit, never nil.
 type Activation struct {
-	Candidate  Digest
-	Expected   Revision
-	Epoch      uint64
-	Authority  uuid.UUID
-	Policy     Digest
-	Approval   Digest
-	Signers    []SignerBinding
-	OtherRoles []identity.PublicKey
-	Continuity []ContinuityTransfer
+	// PolicyDocument pins the authority-level rights checked at activation.
+	// Historical low-level callers may omit it only while no policy document
+	// has ever been installed. It never authorizes the caller itself.
+	PolicyDocument []byte
+	Candidate      Digest
+	Expected       Revision
+	Epoch          uint64
+	Authority      uuid.UUID
+	Policy         Digest
+	Approval       Digest
+	Signers        []SignerBinding
+	OtherRoles     []identity.PublicKey
+	Continuity     []ContinuityTransfer
 }
 
 // ReadinessSubject builds the only permitted challenge subject: a single
@@ -114,13 +118,14 @@ func (g *Guard) CheckPublisher(ctx context.Context, s *Store, a Activation) erro
 
 func (g *Guard) activatePlan(ctx context.Context, s *Store, a Activation, mode activationMode) (Revision, error) {
 	if ctx == nil || !g.registered(s) || s.importing || !present(a.Candidate) || a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() ||
-		a.Signers == nil || a.OtherRoles == nil || len(a.Signers) > MaxPlanIssuers || len(a.OtherRoles) > MaxPlanBindings || len(a.Continuity) > MaxPlanIssuers {
+		a.Signers == nil || a.OtherRoles == nil || len(a.Signers) > MaxPlanIssuers || len(a.OtherRoles) > MaxPlanBindings || len(a.Continuity) > MaxPlanIssuers || len(a.PolicyDocument) > MaxRevisionBytes {
 		return Revision{}, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return Revision{}, err
 	}
 	p := activationPlan{g: g, s: s, input: a, mode: mode, started: s.now().UTC(), signers: make(map[uuid.UUID]SignerBinding), transfers: make(map[uuid.UUID]ContinuityTransfer), scopes: make(map[Digest]CRLProof)}
+	p.input.PolicyDocument = slices.Clone(a.PolicyDocument)
 	p.input.OtherRoles = slices.Clone(a.OtherRoles)
 	p.input.Signers = slices.Clone(a.Signers)
 	if err := p.prepare(); err != nil {

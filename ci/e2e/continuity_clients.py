@@ -65,6 +65,9 @@ def handshake_summary(text):
                 raise ValueError("invalid CertificateVerify length")
             result[side + "_signature"] = int.from_bytes(body[:2])
             result[side + "_signature_bytes"] = size
+        elif raw[0] == 25:
+            raise ValueError("compressed Certificate in uncompressed comparison profile; "
+                             "both peers must disable certificate compression")
         elif raw[0] == 11:
             offset = 1 + body[0]
             size = int.from_bytes(body[offset:offset + 3])
@@ -132,7 +135,8 @@ class OpenSSLPeers:
                                   "-verify_return_error", "-CAfile", trust,
                                   "-no-CApath", "-no-CAstore", "-cert", pair["client"],
                                   "-key", pair["client_key"], "-cert_chain", pair["chain"],
-                                  "-tls1_3", "-groups", "SecP384r1MLKEM1024",
+                                  "-tls1_3", "-no_tx_cert_comp", "-no_rx_cert_comp",
+                                  "-groups", "SecP384r1MLKEM1024",
                                   "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-msg", "-ign_eof"]
         if self.classical_only:
             args += ["-sigalgs", "ecdsa_secp256r1_sha256"]
@@ -143,7 +147,8 @@ class OpenSSLPeers:
                 "-cert", pair["server"], "-key", pair["server_key"],
                 "-cert_chain", pair["chain"], "-CAfile", trust,
                 "-no-CApath", "-no-CAstore", "-Verify", "8", "-verify_return_error",
-                "-tls1_3", "-groups", "SecP384r1MLKEM1024",
+                "-tls1_3", "-no_tx_cert_comp", "-no_rx_cert_comp",
+                "-groups", "SecP384r1MLKEM1024",
                 "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-no_ticket", "-www"]
         if crl:
             args += ["-CRL", crl, "-crl_check", "-extended_crl"]
@@ -176,9 +181,14 @@ class OpenSSLPeers:
                           "server_trust": server_trust.name, "client_trust": client_trust.name,
                           "crl": crl, "expected": expected, "accepted": accepted,
                           "classical_only": self.classical_only,
+                          "certificate_compression": "disabled for bidirectional DER comparison",
                           "rc": result.returncode, "diagnostic": result.stderr.decode(errors="replace")[-1800:]}
                 if accepted:
                     summary = handshake_summary(text)
+                    required = {"version", "suite", "group", "server_signature",
+                                "client_signature", "server_chain", "client_chain"}
+                    if missing := required.difference(summary):
+                        raise ValueError("incomplete TLS transcript: " + ", ".join(sorted(missing)))
                     schemes = {"ECDSA": 0x0403, "ML-DSA-65": 0x0905, "SLH-DSA-SHA2-128f": 0x0912}
                     assert summary["version"] == 0x0304 and summary["suite"] == 0x1302
                     assert summary["group"] == 0x11ED

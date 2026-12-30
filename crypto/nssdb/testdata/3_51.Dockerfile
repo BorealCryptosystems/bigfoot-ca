@@ -1,7 +1,8 @@
 FROM fedora:30
 
-RUN dnf install -y nss-tools sqlite
+RUN dnf install -y nss-tools
 
+COPY .tools/nss-fixture-ids /bin/nss-fixture-ids
 COPY fixtures.sh /bin
 COPY leaf.p12 /
 

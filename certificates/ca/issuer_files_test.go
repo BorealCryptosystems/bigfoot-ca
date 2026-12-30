@@ -71,6 +71,7 @@ func issuerFileSetupMode(t *testing.T, mode string, administration ...bool) issu
 			Subject: decision.Profile{Algorithm: spec.Issuers[0].Profile, Usage: x509.KeyUsageDigitalSignature, Extended: extended}},
 		Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted,
 	}}
+	rules.Revocation = []authority.RevocationGrant{{Token: true, Policy: decision.Policy{Scope: rules.Certificates[0].Scope, Global: decision.Rights{Revoke: decision.Allow}}}}
 	f.changeListener(t, spec, rules, []issuers.Source{f.source}, registry.Digest{})
 	head, err := f.store.CurrentRevision()
 	require.NoError(t, err)

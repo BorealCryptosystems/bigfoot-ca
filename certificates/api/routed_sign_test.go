@@ -93,7 +93,10 @@ func TestRoutedNativeHTTP(t *testing.T) {
 			}
 			q.Bindings = []registry.IssuerBinding{b}
 			for _, v := range q.Issuers {
-				p.Certificates = append(p.Certificates, routedPolicy(t, v))
+				row := routedPolicy(t, v)
+				p.Certificates = append(p.Certificates, row)
+				p.Revocation = append(p.Revocation, authority.RevocationGrant{Token: true,
+					Policy: decision.Policy{Scope: row.Scope, Global: decision.Rights{Revoke: decision.Allow}}})
 			}
 		})
 		if fixed {

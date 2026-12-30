@@ -19,6 +19,7 @@ type routingKey struct {
 	Explicit                                               uuid.UUID
 	Previous                                               uuid.UUID `json:",omitzero"`
 	Operation                                              Operation `json:",omitzero"`
+	Population                                             string    `json:",omitempty"`
 }
 
 func (r Selection) normalize() (routingKey, error) {
@@ -49,17 +50,8 @@ func (r Selection) normalize() (routingKey, error) {
 	return k, nil
 }
 
-func (p Proposal) binding(protocol Protocol, name string) (IssuerBinding, error) {
-	for _, b := range p.Spec.Bindings {
-		if b.Protocol == protocol && b.Provisioner == name {
-			return b, nil
-		}
-	}
-	return IssuerBinding{}, ErrConflict
-}
-
 func (k routingKey) resolve(p Proposal) (IssuerSpec, error) {
-	b, err := p.binding(k.Protocol, k.Provisioner)
+	b, err := p.binding(k.Protocol, k.Provisioner, k.Principal)
 	if err != nil && k.Protocol == ACME {
 		return IssuerSpec{}, ErrNoOrderBinding
 	}
@@ -68,7 +60,7 @@ func (k routingKey) resolve(p Proposal) (IssuerSpec, error) {
 	}
 	target := b.Fixed
 	if validID(k.Previous) {
-		if k.Protocol != Native || !validID(k.Explicit) || (k.Operation != Renew && k.Operation != Rekey) {
+		if b.EffectivePopulation() != population(k.Population) || k.Protocol != Native || !validID(k.Explicit) || (k.Operation != Renew && k.Operation != Rekey) {
 			return IssuerSpec{}, ErrConflict
 		}
 		// New issuance bindings never retarget or withdraw a holder's
@@ -189,7 +181,16 @@ func (g *Guard) AssignOrder(ctx context.Context, s *Store, expected Revision, pr
 	if ctx == nil || !g.registered(s) || s.importing || !validProvisioner(provisioner) || create == nil {
 		return ErrInvalid
 	}
-	k := routingKey{Protocol: ACME, Provisioner: provisioner}
+	return g.AssignAuthenticatedOrder(ctx, s, expected, provisioner, Digest{}, create)
+}
+
+// AssignAuthenticatedOrder selects a fixed binding for the verified ACME account.
+// A zero principal only permits the provisioner-wide default binding.
+func (g *Guard) AssignAuthenticatedOrder(ctx context.Context, s *Store, expected Revision, provisioner string, principal Digest, create func(Assignment) error) error {
+	if ctx == nil || !g.registered(s) || s.importing || !validProvisioner(provisioner) || create == nil {
+		return ErrInvalid
+	}
+	k := routingKey{Protocol: ACME, Provisioner: provisioner, Principal: principal}
 	_, err := g.assign(ctx, s, expected, k, create)
 	return err
 }

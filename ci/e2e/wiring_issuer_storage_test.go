@@ -11,6 +11,10 @@ import (
 func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	const registry = "certificates/db/registry"
 	const issuers = "certificates/authority/issuers"
+	r.add(t, registry, sdkOnly, "immutable public population values and coverage diagnostics; resolution requires an already authenticated principal and grants no operation",
+		"IssuerBinding.EffectivePopulation Assignment.EffectivePopulation Proposal.ResolveBinding RevocationCoverageError.Error RevocationCoverageError.Unwrap")
+	r.add(t, registry, internalOnly, "runtime validation and activation own coverage checks; authenticated ACME newOrder owns assignment before insertion",
+		"Store.CheckRevocationCoverage Guard.AssignAuthenticatedOrder")
 	r.add(t, registry, localOnly, "ca revoke --offline owns the exact local CA-key target and mandate; protocol adapters use Guard.Revoke for issued certificates and cannot acquire local CA power", "Store.RecordRevocation")
 	r.add(t, issuers, localOnly, "local source selection, enrollment and signer ownership through ca issuer commands or server startup; no remote key-path or manager injection",
 		"Local Software Token PrepareCSR Open NewCatalog NewRetiredCatalog Handle.Close Catalog.Close Source.CreateCSR Source.CheckPossession")

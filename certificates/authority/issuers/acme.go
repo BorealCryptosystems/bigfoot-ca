@@ -59,10 +59,7 @@ func classifyACME(before registry.Authorization, classify ACMEClassification) (r
 	input := before
 	input.Original.SPKI = bytes.Clone(before.Original.SPKI)
 	for _, policy := range []*decision.Policy{&input.Initial, &input.Current} {
-		if policy.Exception != nil {
-			exception := *policy.Exception
-			policy.Exception = &exception
-		}
+		*policy = policy.Clone()
 	}
 	after, err := classify(input)
 	if err != nil {

@@ -21,6 +21,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/ratest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
@@ -168,6 +169,22 @@ func TestMTCMirrorChangeLifecycleCLI(t *testing.T) {
 		require.NoError(t, json.Unmarshal(output, &result))
 		require.Equal(t, cfg.AuthorityConfig.AuthorityID, result.Authority.String())
 		after := snapshotMTCJournal(t, cfg)
+		oldMirrorHash := sha256.Sum256(cfg.MTC.MirrorID)
+		historyKey := string(append([]byte("historical-mirror-v1/"), oldMirrorHash[:]...))
+		_, previouslyRecorded := before[historyKey]
+		require.False(t, previouslyRecorded)
+		var historical struct {
+			Version int                     `json:"version"`
+			Journal ledger.JournalIdentity  `json:"journal"`
+			Mirror  ledger.HistoricalMirror `json:"mirror"`
+		}
+		require.NoError(t, json.Unmarshal(after[historyKey], &historical))
+		require.Equal(t, 1, historical.Version)
+		require.Equal(t, result.Journal, historical.Journal)
+		require.Equal(t, cfg.MTC.MirrorID, historical.Mirror.ID)
+		require.Equal(t, cfg.MTC.MirrorPublic, historical.Mirror.Public)
+		require.Equal(t, result.Head.Size, historical.Mirror.Through)
+		delete(after, historyKey)
 		oldNote, hadNote := before["published-checkpoint"]
 		require.True(t, hadNote)
 		newNote, hasNote := after["published-checkpoint"]

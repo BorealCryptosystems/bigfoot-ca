@@ -52,7 +52,7 @@ func (r *functionReview) reviewAuthority(t *testing.T) {
 		GetX509Signer GetTLSCertificate`)
 	add(internalOnly, "privileged state, not an independent disclosure or write operation",
 		`
-		GetID GetDatabase GetAdminDatabase GetConfig GetBackdate GetInfo IsAdminAPIEnabled IsRevoked GetSCEP
+		GetID GetDatabase GetAdminDatabase GetConfig GetBackdate GetInfo IsAdminAPIEnabled IsRevoked IsCertificateRevoked GetSCEP
 		HasACMEProvisioner GetTLSOptions LoadAdminBySubProv LoadProvisionerByCertificate
 		LoadProvisionerByToken WithEABProvisioner NewRAProvisioner MatchesLocalCRLScope`)
 	add(internalOnly, "authorization, proof verification and one-time grants must stay behind the owning operation",

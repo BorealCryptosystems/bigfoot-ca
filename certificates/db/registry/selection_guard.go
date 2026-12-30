@@ -51,7 +51,15 @@ func (g *Guard) assign(ctx context.Context, s *Store, expected Revision, k routi
 		if err != nil {
 			return err
 		}
-		p.binding = Assignment{Authority: s.AuthorityID(), Epoch: s.Epoch(), Revision: rev, Path: p.issuer.Path, Policy: current.Policy}
+		binding, err := current.binding(k.Protocol, k.Provisioner, k.Principal)
+		if err != nil {
+			return err
+		}
+		selectedPopulation := binding.Population
+		if selectedPopulation == "all" {
+			selectedPopulation = ""
+		}
+		p.binding = Assignment{Population: selectedPopulation, Authority: s.AuthorityID(), Epoch: s.Epoch(), Revision: rev, Path: p.issuer.Path, Policy: current.Policy}
 		return nil
 	})
 	if err != nil {

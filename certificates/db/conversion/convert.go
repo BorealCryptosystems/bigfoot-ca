@@ -197,6 +197,9 @@ func (j *importJob) prepare(ctx context.Context, src Source, dir string, p Plan,
 		len(p.Leaves) != len(snap.Certificates) || len(p.Orders) > snap.Orders.count() {
 		return j.fail("authority or inventory", ErrUnresolved)
 	}
+	if err := p.checkCRLBounds(snap); err != nil {
+		return j.fail("issuer CRL numbering bound", err)
+	}
 	if err := p.checkBounds(src.Limits); err != nil {
 		return j.fail("mapping bounds", err)
 	}

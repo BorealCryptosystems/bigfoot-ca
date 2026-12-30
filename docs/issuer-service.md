@@ -845,3 +845,129 @@ adapter to the X.509 registry.
 If result-storage admission times out before signed bytes become durable, the
 publication outcome remains uncertain and its number remains consumed. The
 bounded queue does not permit a retry of that operation.
+
+## Operation-specific exceptions and revocation inspection
+
+A resolved certificate policy can carry `Exceptions`, a list of at most three
+approved grants, one each for `issue`, `renew` and `rekey`. Each entry carries
+its exact `Scope`, `Operation`, `Approved`, `Owner`, `Reason`, `RiskReference`,
+`ReviewAt` and optional `EndsAt`. An exception applies only to its operation;
+missing grants, explicit denials and blocked keys remain refusals. Duplicate
+operations and combining `Exceptions` with the historical `Exception` field
+are rejected. Historical single-exception documents remain readable without
+rewriting their fingerprints.
+
+Review dates are advisory. An end date is exclusive and checked at the point
+of use. Within `Exceptions`, an expired grant remains visible but cannot
+permit its operation; it does not terminate other grants. CRL publication
+requires its own policy, independently of certificate-signing exceptions.
+
+Issuer revision `current` and `validate` responses expose `revocation` rows
+with their exact policy and separate `Self` and `Token` modes. These fields
+are preserved by the HTTP API, Go SDK and JSON CLI output. Exception owner,
+reason and risk-reference text remain excluded from these public projections.
+
+Conversion plans with a CRL distribution point require an explicit `Bound`
+for the first path of each issuer generation. It is the greatest consumed
+number, including reservations that never produced a published CRL. Supply
+`"0"` only with independent evidence that no number was consumed. The absence
+of a stored CRL is insufficient evidence. Missing, malformed or insufficient
+bounds are refused before creating the target and identify the issuer and
+field in the diagnostic.
+
+
+## Authenticated populations within a provisioner
+
+An issuer binding may specify `population` and `principals` in the configuration
+file. `population` is an operator-managed policy name, not a request parameter.
+Omitting it retains the historical `all` scope and encoding. `principals` is a
+list of lowercase, 64-character hexadecimal SHA-256 principal identifiers.
+The SDK uses the same fields as `registry.IssuerBinding.Population` and
+`Principals` (32-byte digests).
+
+A binding without principals is the provisioner's fallback. At most one such
+binding is allowed per protocol and provisioner. An authenticated principal
+listed in a named binding uses that binding exclusively: a refused named policy
+never falls back to the default policy. Duplicate population names, duplicate
+principals across bindings, ambiguous defaults and oversized lists are refused.
+Each list is limited to 4,096 principals and the complete proposal must fit the
+registry's bounded record size. The management of fleet membership is external.
+
+The identity is derived only after the provisioner has authenticated the
+credential. Native JWK uses the verified token subject; OIDC and K8sSA use the
+verified issuer and subject; X5C uses the verified credential certificate's
+SPKI. ACME uses its authenticated account ID. No identity is derived from the
+requested certificate's algorithm or from an untrusted population claim.
+Provisioner IDs are the stable configured IDs, not their display names.
+
+For an operator preparing JWK membership, the digest is SHA-256 of
+`bigfoot/native/principal` followed by a zero byte and the compact Go JSON
+encoding of `[provisionerID, verifiedSubject]`. For ACME it is SHA-256 of the
+account ID's UTF-8 bytes. OIDC and K8sSA use the prefix
+`bigfoot/native/jwt-principal`, a zero byte, then compact Go JSON
+`[provisionerType, provisionerID, verifiedIssuer, verifiedSubject]`, where the
+provisioner type is the numeric SDK value (OIDC: 2; K8sSA: 8). X5C uses
+`bigfoot/native/x5c-principal`, a zero byte, then compact Go JSON
+`[provisionerID, spkiDigest]`; `spkiDigest` is the SHA-256 of the verified
+credential's DER SPKI encoded as an array of 32 byte values, not base64.
+Retain the exact authenticated identifiers; a digest
+is a selector, not authentication evidence. The SDK's `ResolveBinding` resolves
+an already authenticated identity and does not authenticate it on behalf of its
+caller. Account creation and membership approval must precede requests that
+require a restricted binding.
+
+JWK retains its explicitly authorized issuer selector. X5C, OIDC, K8sSA and
+ACME use fixed bindings and reject client issuer selection. K8sSA credentials
+may authorize new CSRs while each exact request remains independently consumed.
+SCEP's shared challenge does not distinguish clients: only a whole-provisioner
+fallback is supported. The RA adapter likewise has a whole-provisioner fixed
+binding. Unsupported adapter/binding combinations are rejected during plan
+preparation. The dedicated SLH proof route remains separate from ordinary JWT
+issuance.
+
+An assignment retains its effective population with its original policy and
+revision. Renew/rekey and historical revocation use that retained scope and
+recheck current rights. Changing the current issuance binding does not transfer
+rights over an old leaf. An ACME order keeps its original fixed assignment;
+finalization also checks current authorization. Older assignments without the
+population field still denote `all` and are not rewritten.
+
+## Revocation coverage during policy changes
+
+A candidate must retain at least one explicit, usable recording permission for
+every newly issuable subject scope and every open historical obligation,
+including imported leaves. Scope includes protocol, provisioner, population,
+issuer generation and the subject's algorithm and usages. An issuer's algorithm
+does not substitute for the subject profile. CRL publication permission and
+permission to record a revocation are separate requirements.
+
+`Self` authorizes a verified proof of possession of the exact historical leaf;
+`Token` authorizes the provisioner's verified mandate, or the authorized ACME
+account on the ACME route. Neither mode is inferred from a CSR or a boolean
+request flag. KEM leaves cannot sign a certificate-key proof. ACME composite
+and SLH subjects require the authorized account mode. RA bindings require
+`Token`: the RA route does not accept a certificate-holder revocation proof.
+Revoked and expired
+leaves no longer require an open recording permission; their retained results
+and CRLs remain historical evidence. An unfinished effect is not treated as
+proof that no certificate exists.
+
+The administrative `validate` response adds `admissible` and, on a coverage
+refusal, `revocationLosses`, containing public scopes and diagnostic reasons.
+HTTP, SDK and JSON CLI responses preserve these fields. A successful HTTP
+preview is an inspection result; `admissible: false` never authorizes activation.
+The activation guard repeats coverage checks in the revision transaction so
+issuance after inspection cannot silently invalidate the check. A missing final
+recording permission refuses the transition without changing the active
+revision. Withdrawing one mode remains possible when another usable explicit
+mode remains. No permission is invented to repair an incomplete candidate.
+
+The internal SDK method `Authority.IsCertificateRevoked` reads the durable
+recording state of an exact certificate, independently of CRL publication.
+The ACME handler calls it only after authenticating the account or certificate
+key. It is not a new public status endpoint and grants no revocation right.
+
+The `bigfoot capabilities` and `bigfoot-ca capabilities` commands report the
+same compiled capability catalog. Software X.509 issuance includes RSA-3072,
+ECDSA P-256 and Ed25519. These entries do not establish support by a hardware
+provider or by a TLS signature profile.

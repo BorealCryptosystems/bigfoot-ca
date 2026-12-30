@@ -45,7 +45,7 @@ func forbidTestSubject(t *testing.T, instance *CA, guard *registry.Guard, store 
 	scope := decision.Scope{
 		Protocol: decision.ACME, Generation: issuance.Request.Path.Generation,
 		Signer:  decision.Algorithm{Name: "ECDSA", Curve: "P-256"},
-		Subject: profile, Provisioner: provisionerID, Population: "test-revocation",
+		Subject: profile, Provisioner: provisionerID, Population: issuance.Request.Assignment.EffectivePopulation(),
 	}
 	_, err = guard.Revoke(t.Context(), store, registry.RevocationAuthorization{
 		Request: registry.RevocationRequest{

@@ -28,10 +28,10 @@ type Feature struct {
 func currentFeatures() []Feature {
 	features := []Feature{
 		{
-			Name: "x509.classic", Algorithm: "ECDSA-P256", Provider: "softkms",
+			Name: "x509.classic", Algorithm: "ECDSA-P256/RSA-3072/Ed25519", Provider: "softkms",
 			Implementation: "implemented", Build: "compiled", Availability: "conditional",
 			Maturity: "stable", Qualification: "not_verified",
-			Conditions: "configured classical CA and authorized provisioner",
+			Conditions: "software X.509 issuance with a configured classical CA and authorized provisioner; no HSM or TLS qualification implied",
 		},
 		{
 			Name: "mlkem.key.generate", Algorithm: "ML-KEM-512/768/1024", Provider: "softkms",

@@ -38,6 +38,8 @@ import (
 )
 
 type issuerListenerFixture struct {
+	revocationSubjects    []decision.Algorithm
+	population            string
 	guard                 *registry.Guard
 	closeTransition       func()
 	service               *IssuerService

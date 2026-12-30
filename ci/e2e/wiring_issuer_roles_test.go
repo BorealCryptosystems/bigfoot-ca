@@ -12,6 +12,10 @@ import (
 // key loading and process ownership are not remote administration operations.
 // These decisions describe exposure; runtime evidence is recorded separately.
 func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
+	r.add(t, "certificates/authority/provisioner/decision", sdkOnly, "owned policy copies and exception inspection used by policy consumers; no new grant or execution endpoint",
+		"Policy.Clone Policy.ExceptionGrants")
+	r.add(t, "certificates/internal/mandate", internalOnly, "verified provisioner identity is bound after authentication; never accepted from the request's CSR or population field",
+		"WithPrincipal")
 	const ca = "certificates/ca"
 	const authority = "certificates/authority"
 	r.add(t, authority+"/admin", sdkOnly, "preserves the existing error cause for SDK and CLI diagnostics without an independent operation", "Error.Unwrap")
@@ -59,7 +63,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, authority+".Authority", internalOnly, "service selection and protected owners used by the authenticated operation",
 		"UsesIssuerRuntime ScopedLists IssuerAdministration")
 	r.add(t, authority+".Authority", internalOnly, "ACME account/order authorization owns assignment, signing and result recording",
-		"AssignACMEOrder PrepareACMEIssuer ObserveACMEResult InspectACMEResult ObserveACMEKEMResult ConfirmACMEKEMStored")
+		"AssignACMEOrder AssignAuthenticatedACMEOrder PrepareACMEIssuer ObserveACMEResult InspectACMEResult ObserveACMEKEMResult ConfirmACMEKEMStored")
 	r.add(t, authority+".Authority", internalOnly, "RA service authenticates and binds the operation before using its issuer transaction",
 		"PrepareRAIssuer ReadRAResult RevokeRA ReadRARevocation PublishRAList CurrentRAList SettleRAIssue SettleRARevocation")
 	r.add(t, authority, internalOnly, "authorized ACME or RA transaction stage; never an independent signing endpoint",

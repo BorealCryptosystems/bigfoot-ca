@@ -91,26 +91,17 @@ func (a *Authority) PrepareACMEIssuer(ctx context.Context, binding ACMEOrderBind
 	if original.Policy != as.Policy || original.Expected+1 != as.Revision.Number {
 		return nil, registry.ErrConflict
 	}
-	matched := false
-	for _, row := range original.Spec.Bindings {
-		if row.Protocol == registry.ACME && row.Provisioner == binding.ProvisionerID && row.Fixed == as.Path.Generation {
-			matched = true
-		}
-	}
-	if !matched {
+	principal := sha256.Sum256([]byte(binding.AccountID))
+	initialBinding, err := original.ResolveBinding(registry.ACME, binding.ProvisionerID, principal)
+	if err != nil || initialBinding.Fixed != as.Path.Generation || initialBinding.EffectivePopulation() != as.EffectivePopulation() {
 		return nil, registry.ErrConflict
 	}
 	current, err := s.LoadProposal(snap.revision.Candidate)
 	if err != nil {
 		return nil, err
 	}
-	matched = false
-	for _, row := range current.Spec.Bindings {
-		if row.Protocol == registry.ACME && row.Provisioner == binding.ProvisionerID {
-			matched = true
-		}
-	}
-	if !matched {
+	currentBinding, err := current.ResolveBinding(registry.ACME, binding.ProvisionerID, principal)
+	if err != nil || currentBinding.EffectivePopulation() != as.EffectivePopulation() {
 		return nil, registry.ErrConflict
 	}
 	route, err := snap.nativeRoute(current, as)
@@ -317,7 +308,7 @@ func (p *PreparedACMEIssuer) subjectAuthorization(csrHash [32]byte, possession d
 	r := &p.route
 	b := p.binding
 	scope := decision.Scope{
-		Protocol: decision.ACME, Provisioner: b.ProvisionerID, Population: "all", Generation: r.spec.Path.Generation,
+		Protocol: decision.ACME, Provisioner: b.ProvisionerID, Population: r.assignment.EffectivePopulation(), Generation: r.spec.Path.Generation,
 		Signer: r.spec.Profile, Subject: decision.Profile{Algorithm: alg, Usage: leaf.KeyUsage, Extended: mask},
 	}
 	first, initialOK := p.initial[scope]

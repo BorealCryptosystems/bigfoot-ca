@@ -644,7 +644,7 @@ func (db *DB) readPoPSlotContext(ctx context.Context, slot int) (popActiveRef, e
 	}
 	var ref popActiveRef
 	if err := json.Unmarshal(encoded, &ref); err != nil {
-		return popActiveRef{}, err
+		return popActiveRef{}, fmt.Errorf("ACME PoP active slot is corrupt: %w", err)
 	}
 	return ref, nil
 }

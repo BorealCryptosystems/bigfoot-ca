@@ -142,11 +142,13 @@ func exerciseNextIssuerRevision(t *testing.T, binary string) {
 	require.NoError(t, json.Unmarshal(raw, &doc))
 	policies := listenerRules(spec.Issuers)
 	policies.Certificates = doc.Policies.Certificates
+	policies.Revocation = doc.Policies.Revocation
 	nextPolicy := doc.Policies.Certificates[0]
 	nextPolicy.Scope.Generation = path.Generation
 	nextPolicy.Scope.Signer = algorithm
 	nextPolicy.Provisioner.Issue = decision.Allow
 	policies.Certificates = append(policies.Certificates, nextPolicy)
+	policies.Revocation = append(policies.Revocation, authority.RevocationGrant{Token: true, Policy: decision.Policy{Scope: nextPolicy.Scope, Global: decision.Rights{Revoke: decision.Allow}}})
 	policies.LifetimeSeconds = doc.Policies.LifetimeSeconds
 	doc.Policies = policies
 	doc.Approval = sha256.Sum256([]byte(uuid.NewString()))

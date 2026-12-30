@@ -133,7 +133,7 @@ func issuerConversionFixture(t *testing.T, engine registry.Engine, mode string) 
 	require.Empty(t, inspection.Inventory.Unknown)
 	entry := conversion.Issuer{
 		Generation: uuid.New(), KeyRef: inspection.KeyRef, Anchor: issuerHash,
-		Chain: [][]byte{issuerDER}, At: at, IDP: point,
+		Chain: [][]byte{issuerDER}, At: at, IDP: point, Bound: "0",
 	}
 	path, err := entry.Reference()
 	require.NoError(t, err)

@@ -8,6 +8,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,9 +161,14 @@ func TestK04PoPMaintenanceAndClassicAtCapacity(t *testing.T) {
 				[]byte("corrupt slot")); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.SweepPoPBatch(context.Background(), now, 0, 1); err == nil ||
+			err = db.SweepPoPBatch(context.Background(), now, 0, 1)
+			if err == nil ||
 				!strings.Contains(err.Error(), "ACME PoP active slot is corrupt") {
 				t.Fatalf("corrupt PoP slot was not diagnosed: %v", err)
+			}
+			var syntaxError *json.SyntaxError
+			if !errors.As(err, &syntaxError) {
+				t.Fatalf("corrupt PoP slot lost its decoding cause: %v", err)
 			}
 			if err := db.ReconcilePoP(context.Background(), now); err == nil {
 				t.Fatal("reconciliation accepted the corrupt PoP slot")

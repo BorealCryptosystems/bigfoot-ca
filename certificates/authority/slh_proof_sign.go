@@ -6,6 +6,7 @@ package authority
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"io"
@@ -99,6 +100,11 @@ func (a *Authority) SignWithSLHProofV1Result(ctx context.Context,
 	if a.UsesIssuerRuntime() {
 		ctx = provisioner.NewContextWithMethod(ctx, provisioner.SignMethod)
 		ctx = mandate.Bind(ctx, mandate.X5CProof, request.RawDER(), input.Proof, options)
+		principal, err := nativeDigest("x5c-principal", verified.provisioner.GetID(), sha256.Sum256(verified.leaf.RawSubjectPublicKeyInfo))
+		if err != nil {
+			return nil, uuid.Nil, err
+		}
+		ctx = mandate.WithPrincipal(ctx, principal)
 		chain, id, err := a.signIndirectResult(ctx, &x509.CertificateRequest{Raw: request.RawDER()}, signOptions, options)
 		if err != nil {
 			return nil, id, err

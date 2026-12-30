@@ -221,6 +221,8 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		order := &acme.Order{
 			AccountID: account.ID, ProvisionerID: provider.GetID(),
 			Status: acme.StatusReady, ExpiresAt: expiresAt,
+			NotBefore:        time.Now().UTC().Truncate(time.Second),
+			NotAfter:         expiresAt.UTC().Truncate(time.Second),
 			Identifiers:      []acme.Identifier{identifier},
 			AuthorizationIDs: []string{createValidAuthorization(expiresAt)},
 		}
@@ -230,15 +232,13 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 		return order
 	}
 	order := createReadyOrder(time.Now().Add(time.Hour))
-	binding := acme.MTCOrderBinding{
-		RequestID: sha256.Sum256([]byte("request")),
-		CSRHash:   sha256.Sum256(csr.Raw),
-	}
+	binding := completionOrderBinding(t, order, origin, csr.Raw)
 	if _, err := db.ReserveMTCOrder(ctx, order.ID,
 		account.ID, provider.GetID(), binding); err != nil {
 		t.Fatal(err)
 	}
 	ref := ledger.ACMEOrderRef{
+		Origin:    binding.Origin,
 		RequestID: binding.RequestID, CSRHash: binding.CSRHash,
 		OrderID: order.ID, AccountID: order.AccountID,
 		ProvisionerID: order.ProvisionerID,
@@ -275,7 +275,10 @@ func TestMTCCompletionServiceReconcilesSubmittedOrder(t *testing.T) {
 	options = append(options, template)
 	if _, err := a.SubmitACMEMTCWithContext(ctx, engine,
 		binding.RequestID, provider.GetID(), csr,
-		provisioner.SignOptions{}, options...); err != nil {
+		provisioner.SignOptions{
+			NotBefore: provisioner.NewTimeDuration(order.NotBefore),
+			NotAfter:  provisioner.NewTimeDuration(order.NotAfter),
+		}, options...); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Step(ctx); err != nil {

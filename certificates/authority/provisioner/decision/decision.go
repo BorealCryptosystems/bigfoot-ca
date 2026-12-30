@@ -211,6 +211,9 @@ type Policy struct {
 	AllowOverlap                            bool
 	CertificateSigning, CRLSigning          Status
 	Exception                               *Exception
+	// Exceptions grants independent operations. It is mutually exclusive with
+	// the historical Exception field. Omission preserves historical encoding.
+	Exceptions []Exception `json:",omitempty"`
 }
 
 // Result has a nonempty operation only on success. Reason is a stable,

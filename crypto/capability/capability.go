@@ -187,10 +187,12 @@ func CheckKeyGeneration(algorithm, provider string) error {
 func Current() Matrix {
 	matrix := Matrix{SchemaVersion: 1, GoVersion: runtime.Version()}
 	matrix.Features = currentFeatures()
-	matrix.Entries = append(matrix.Entries, Entry{
-		Algorithm: "ECDSA-P256", Operation: "x509.issue", Protocol: "x509",
-		Provider: "softkms", MinimumGo: "1.26", Status: Available,
-	})
+	for _, algorithm := range []string{"ECDSA-P256", "RSA-3072", "Ed25519"} {
+		matrix.Entries = append(matrix.Entries, Entry{
+			Algorithm: algorithm, Operation: "x509.issue", Protocol: "x509",
+			Provider: "softkms", MinimumGo: "1.26", Status: Available,
+		})
+	}
 	for _, algorithm := range mldsaAlgorithms {
 		for _, operation := range []string{"key.generate", "sign", "verify"} {
 			entry := Entry{Algorithm: algorithm, Operation: operation,

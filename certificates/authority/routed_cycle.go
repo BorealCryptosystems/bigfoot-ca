@@ -123,7 +123,7 @@ func (a *Authority) successorRoute(s *issuerSnapshot, prior registry.Reservation
 	var name string
 	for _, b := range q.Spec.Bindings {
 		if b.Protocol == registry.Native && sha256.Sum256([]byte(b.Provisioner)) == prior.Request.Provisioner {
-			if name != "" {
+			if name != "" && name != b.Provisioner {
 				return nil, nil, registry.ErrConflict
 			}
 			name = b.Provisioner
@@ -138,7 +138,7 @@ func (a *Authority) successorRoute(s *issuerSnapshot, prior registry.Reservation
 	}
 	for _, issuer := range q.Spec.Issuers {
 		if issuer.Path.Generation == prior.Request.Path.Generation {
-			assignment := registry.Assignment{Authority: store.AuthorityID(), Epoch: store.Epoch(), Revision: s.revision, Policy: q.Policy, Path: issuer.Path}
+			assignment := registry.Assignment{Population: prior.Request.Assignment.Population, Authority: store.AuthorityID(), Epoch: store.Epoch(), Revision: s.revision, Policy: q.Policy, Path: issuer.Path}
 			route, err := s.nativeRoute(q, assignment)
 			return route, prov, err
 		}
@@ -190,7 +190,7 @@ func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interf
 	}
 	scope := decision.Scope{
 		Generation: initial.Path.Generation, Protocol: decision.Native, Provisioner: prov.GetID(),
-		Population: "all", Subject: profile, Signer: route.spec.Profile,
+		Population: initial.Assignment.EffectivePopulation(), Subject: profile, Signer: route.spec.Profile,
 	}
 	policy, ok := route.snap.certificates[scope]
 	if !ok {

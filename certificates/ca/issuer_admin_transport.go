@@ -151,7 +151,7 @@ func decodeIssuerAdminSuccess(data []byte, output any) error {
 		required = []string{"revision", "candidate"}
 	case *authority.RevisionView:
 		required = []string{"authority", "epoch", "revision", "candidate", "policySHA256", "issuers"}
-		optional = []string{"acme", "renewal", "bindings", "policies"}
+		optional = []string{"acme", "renewal", "bindings", "policies", "revocation", "admissible", "revocationLosses"}
 	case *authority.ImpactPage:
 		required = []string{"items"}
 		optional = []string{"cursor"}

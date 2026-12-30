@@ -38,26 +38,25 @@ type PublicIssuer struct {
 // material and attribution. Paths are ordered from anchor to issuer.
 // DER is available for a single selected generation per read.
 type RevisionView struct {
-	ACME      []ACMEAdminSetting       `json:"acme"`
-	Renewal   []RenewalChange          `json:"renewal"`
-	Authority uuid.UUID                `json:"authority"`
-	Epoch     uint64                   `json:"epoch"`
-	Revision  uint64                   `json:"revision"`
-	Candidate string                   `json:"candidate"`
-	Policy    string                   `json:"policySHA256"`
-	Issuers   []PublicIssuer           `json:"issuers"`
-	Bindings  []registry.IssuerBinding `json:"bindings"`
-	Policies  []decision.Policy        `json:"policies"`
+	Admissible       *bool                     `json:"admissible,omitempty"`
+	RevocationLosses []registry.RevocationLoss `json:"revocationLosses,omitempty"`
+	Revocation       []RevocationGrant         `json:"revocation"`
+	ACME             []ACMEAdminSetting        `json:"acme"`
+	Renewal          []RenewalChange           `json:"renewal"`
+	Authority        uuid.UUID                 `json:"authority"`
+	Epoch            uint64                    `json:"epoch"`
+	Revision         uint64                    `json:"revision"`
+	Candidate        string                    `json:"candidate"`
+	Policy           string                    `json:"policySHA256"`
+	Issuers          []PublicIssuer            `json:"issuers"`
+	Bindings         []registry.IssuerBinding  `json:"bindings"`
+	Policies         []decision.Policy         `json:"policies"`
 }
 
 func visiblePolicies(in IssuerPolicies) []decision.Policy {
 	out := make([]decision.Policy, 0, len(in.Certificates)+len(in.Publication)+len(in.Revocation))
 	add := func(p decision.Policy) {
-		row := copyListPolicy(p)
-		if v := row.Exception; v != nil {
-			v.Owner, v.Reason, v.RiskReference = "", "", ""
-		}
-		out = append(out, row)
+		out = append(out, visiblePolicy(p))
 	}
 	for _, v := range in.Certificates {
 		add(v)
@@ -71,7 +70,7 @@ func visiblePolicies(in IssuerPolicies) []decision.Policy {
 	return out
 }
 
-func (m *IssuerAdministration) view(ctx context.Context, rev registry.Revision, rows []decision.Policy, generation uuid.UUID) (RevisionView, error) {
+func (m *IssuerAdministration) view(ctx context.Context, rev registry.Revision, rows []decision.Policy, grants []RevocationGrant, generation uuid.UUID) (RevisionView, error) {
 	var empty RevisionView
 	s := m.runtime.owner.store
 	plan, err := s.LoadProposal(rev.Candidate)
@@ -81,7 +80,7 @@ func (m *IssuerAdministration) view(ctx context.Context, rev registry.Revision, 
 	result := RevisionView{
 		Authority: s.AuthorityID(), Epoch: s.Epoch(), Revision: rev.Number,
 		Candidate: fingerprintText(rev.Candidate), Policy: fingerprintText(plan.Policy),
-		Bindings: plan.Spec.Bindings, Policies: slices.Clone(rows),
+		Bindings: plan.Spec.Bindings, Policies: slices.Clone(rows), Revocation: visibleRevocations(grants),
 	}
 	for i, row := range result.Policies {
 		result.Policies[i] = copyListPolicy(row)
@@ -134,7 +133,7 @@ func (a *Authority) CurrentIssuerRevision(ctx context.Context, generation uuid.U
 	if snap == nil {
 		return RevisionView{}, registry.ErrMissing
 	}
-	view, err := m.view(ctx, snap.revision, snap.publicRows, generation)
+	view, err := m.view(ctx, snap.revision, snap.publicRows, snap.publicRevocations, generation)
 	if err != nil {
 		return RevisionView{}, err
 	}
@@ -176,7 +175,7 @@ func (m *IssuerAdministration) checkTransition(g IssuerAdminGrant, c *IssuerCand
 		return ErrIssuerPermission
 	}
 	for _, row := range visiblePolicies(c.Policies) {
-		if row.Exception != nil && !g.AllowException {
+		if (row.Exception != nil || len(row.Exceptions) != 0) && !g.AllowException {
 			return ErrIssuerPermission
 		}
 	}
@@ -198,16 +197,22 @@ func (a *Authority) PreviewIssuerRevision(ctx context.Context, in RevisionSelect
 	if err != nil {
 		return RevisionView{}, err
 	}
-	if err = m.runtime.Validate(ctx, p, *c); err != nil {
+	var coverage *registry.RevocationCoverageError
+	if err = m.runtime.Validate(ctx, p, *c); err != nil && !errors.As(err, &coverage) {
 		return RevisionView{}, err
 	}
 	snap := m.runtime.snapshot()
 	if snap == nil || snap.revision != p.Expected {
 		return RevisionView{}, registry.ErrConflict
 	}
-	view, err := m.view(ctx, registry.Revision{Number: p.Expected.Number + 1, Candidate: p.Candidate}, visiblePolicies(c.Policies), uuid.Nil)
+	view, err := m.view(ctx, registry.Revision{Number: p.Expected.Number + 1, Candidate: p.Candidate}, visiblePolicies(c.Policies), c.Policies.Revocation, uuid.Nil)
 	if err != nil {
 		return RevisionView{}, err
+	}
+	admissible := coverage == nil
+	view.Admissible = &admissible
+	if coverage != nil {
+		view.RevocationLosses = slices.Clone(coverage.Losses)
 	}
 	proposed := make(map[decision.Scope]decision.Policy, len(c.Policies.Certificates))
 	for _, row := range c.Policies.Certificates {

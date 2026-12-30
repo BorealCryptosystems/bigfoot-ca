@@ -210,12 +210,17 @@ func (f issuerListenerFixture) transitionPolicy(t *testing.T, active []transitio
 			Protocol: registry.Native, Provisioner: transitionID, Fixed: allowed[len(allowed)-1],
 		}
 	}
+	population := f.population
+	if population == "" {
+		population = "all"
+	}
+	spec.Bindings[0].Population = f.population
 	rules := listenerRules(spec.Issuers)
 	mask, ok := decision.ExtendedUsages([]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	require.True(t, ok)
 	for _, e := range active {
 		scope := decision.Scope{
-			Generation: e.spec.Path.Generation, Signer: e.spec.Profile, Protocol: decision.Native, Provisioner: transitionID, Population: "all",
+			Generation: e.spec.Path.Generation, Signer: e.spec.Profile, Protocol: decision.Native, Provisioner: transitionID, Population: population,
 			Subject: decision.Profile{Algorithm: e.spec.Profile, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
 		}
 		grant := decision.Policy{
@@ -225,6 +230,9 @@ func (f issuerListenerFixture) transitionPolicy(t *testing.T, active []transitio
 		if e.spec.State == decision.Active {
 			rules.Certificates = append(rules.Certificates, grant)
 			for _, subject := range subjects {
+				if subject == scope.Subject.Algorithm {
+					continue
+				}
 				additional := grant
 				additional.Scope.Subject.Algorithm = subject
 				rules.Certificates = append(rules.Certificates, additional)
@@ -232,6 +240,17 @@ func (f issuerListenerFixture) transitionPolicy(t *testing.T, active []transitio
 		}
 		revoke := decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow, Issue: decision.Deny}}
 		rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Policy: revoke, Token: true})
+		retained := append(append([]decision.Algorithm{}, subjects...), f.revocationSubjects...)
+		seen := map[decision.Algorithm]bool{scope.Subject.Algorithm: true}
+		for _, subject := range retained {
+			if seen[subject] {
+				continue
+			}
+			seen[subject] = true
+			additional := revoke
+			additional.Scope.Subject.Algorithm = subject
+			rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Policy: additional, Token: true})
+		}
 	}
 	return f.changeListener(t, spec, rules, sources, publish)
 }
@@ -249,6 +268,14 @@ func reuseListener(t *testing.T, addr string) net.Listener {
 }
 
 func TestIssuerTransitionWitness(t *testing.T) {
+	runIssuerTransitionWitness(t, "")
+}
+
+func TestIssuerTransitionNamedPopulation(t *testing.T) {
+	runIssuerTransitionWitness(t, "vpn")
+}
+
+func runIssuerTransitionWitness(t *testing.T, population string) {
 	cfg := budgetAuthorityConfig(t)
 	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
 	cfg.Address = native.Addr().String()
@@ -258,6 +285,7 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	signer := transitionSigner(t, cfg)
 	first := makeTransitionIssuer(t, "one", cfg.InsecureAddress, false)
 	f := transitionSite(t, first)
+	f.population = population
 	var cut atomic.Bool
 	guard := f.openTransition(t, cfg, &cut)
 	id := f.store.AuthorityID()
@@ -279,6 +307,9 @@ func TestIssuerTransitionWitness(t *testing.T) {
 	b := newTransitionClient(t, cfg, roots, signer)
 	f1 := a.issue(t, "first.example", false, uuid.Nil, http.StatusCreated)
 	f1.receipt(t, f.store, first)
+	issued, err := f.store.Issuance(f1.id)
+	require.NoError(t, err)
+	require.Equal(t, population, issued.Request.Assignment.Population)
 	order := newBoundOrder(t, instance)
 	order.check(t, instance, original)
 	before := a.readList(t, first)

@@ -51,7 +51,8 @@ func (f *Footprint) authorize(a Authorization) error {
 	r := f.reserved.Request
 	facts := a.Facts
 	if !a.Original.valid() || publicHash(a.Original) != publicHash(r) || !facts.Authorized ||
-		facts.Scope.Generation != r.Path.Generation || sha256.Sum256([]byte(facts.Scope.Provisioner)) != r.Provisioner ||
+		facts.Scope.Generation != r.Path.Generation ||
+		r.Assignment.Valid() && facts.Scope.Population != r.Assignment.EffectivePopulation() || sha256.Sum256([]byte(facts.Scope.Provisioner)) != r.Provisioner ||
 		len(facts.Scope.Population) > MaxProvisionerBytes || len(facts.Scope.Provisioner) > MaxProvisionerBytes || len(facts.Account) > MaxProvisionerBytes ||
 		(r.Previous == uuid.Nil) != (facts.Previous == nil) {
 		return ErrConflict
@@ -83,14 +84,8 @@ func (f *Footprint) authorize(a Authorization) error {
 			return err
 		}
 	}
-	if a.Initial.Exception != nil {
-		value := *a.Initial.Exception
-		a.Initial.Exception = &value
-	}
-	if a.Current.Exception != nil {
-		value := *a.Current.Exception
-		a.Current.Exception = &value
-	}
+	a.Initial = a.Initial.Clone()
+	a.Current = a.Current.Clone()
 	// Time is never an adapter input. Initial and current exceptions are
 	// evaluated again at the transaction boundary with the store clock.
 	facts.Now = time.Time{}

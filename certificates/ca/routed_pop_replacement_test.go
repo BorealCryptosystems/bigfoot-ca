@@ -213,6 +213,7 @@ func TestRoutedPoPReplacementNewIssuer(t *testing.T) {
 			}
 			rules := listenerRules(spec.Issuers)
 			rules.Certificates = policies.Certificates
+			rules.Revocation = policies.Revocation
 			row := policies.Certificates[0]
 			row.Scope.Generation = next.Path.Generation
 			row.Scope.Signer = next.Profile
@@ -222,6 +223,7 @@ func TestRoutedPoPReplacementNewIssuer(t *testing.T) {
 				Rekey: decision.Allow,
 			}
 			rules.Certificates = append(rules.Certificates, row)
+			rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Token: true, Policy: decision.Policy{Scope: row.Scope, Global: decision.Rights{Revoke: decision.Allow}}})
 			f.issuer.changeListener(t, spec, rules, []issuers.Source{f.issuer.source, source}, next.CRLScope)
 			location, order := f.readyReplacement(t, raw, f.key)
 			require.Equal(t, next.Path.Generation, order.Assignment.Path.Generation)

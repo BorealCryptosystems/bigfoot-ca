@@ -107,11 +107,7 @@ func locations(p registry.CRLScope) []string {
 }
 
 func copyListPolicy(p decision.Policy) decision.Policy {
-	if p.Exception != nil {
-		v := *p.Exception
-		p.Exception = &v
-	}
-	return p
+	return p.Clone()
 }
 
 // WithScopedLists selects registry-backed revocation and publication for

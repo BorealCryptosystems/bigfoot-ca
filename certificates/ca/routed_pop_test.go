@@ -80,6 +80,7 @@ func newPoPBackendFixture(t *testing.T, profile mlkem.Profile, bound bool, engin
 				Signer: spec.Profile, Subject: decision.Profile{Algorithm: decision.Algorithm{Name: string(profile)}, Usage: x509.KeyUsageKeyEncipherment, Extended: mask}},
 			Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted,
 		})
+		rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Token: true, Policy: decision.Policy{Scope: rules.Certificates[len(rules.Certificates)-1].Scope, Global: decision.Rights{Revoke: decision.Allow}}})
 	}
 	f.changeListener(t, plan.Spec, rules, []issuers.Source{f.source}, registry.Digest{})
 	options := []Option{WithQuiet(true), WithLocalStoreInitialization(true)}

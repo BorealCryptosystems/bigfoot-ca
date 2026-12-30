@@ -25,6 +25,9 @@ func crlRevokeGrant(t *testing.T, s *Store, r RevocationRequest) RevocationAutho
 		Protocol: decision.ACME, Generation: v.Request.Path.Generation, Signer: decision.Algorithm{Name: "ECDSA", Curve: "P-256"},
 		Subject: subject, Provisioner: "provisioner", Population: "testing",
 	}
+	if v.Request.Assignment.Valid() {
+		scope.Population = v.Request.Assignment.EffectivePopulation()
+	}
 	return RevocationAuthorization{
 		Request: r, Facts: decision.Request{Scope: scope, State: state, Authorized: true, Intent: decision.Revoke, Proof: decision.AuthorizedRevocation, Account: "account"},
 		Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow}},

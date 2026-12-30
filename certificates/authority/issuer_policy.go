@@ -47,7 +47,7 @@ func (p IssuerPolicies) Digest(at time.Time) (registry.Digest, error) {
 		seen[row.Scope] = true
 	}
 	for _, grant := range p.Revocation {
-		if !grant.Policy.ValidRow(at, registry.MaxProvisionerBytes) || grant.Policy.Exception != nil ||
+		if !grant.Policy.ValidRow(at, registry.MaxProvisionerBytes) || (grant.Policy.Exception != nil || len(grant.Policy.Exceptions) != 0) ||
 			grant.Policy.Scope.Protocol == decision.Publisher || !grant.Self && !grant.Token {
 			return zero, registry.ErrInvalid
 		}
