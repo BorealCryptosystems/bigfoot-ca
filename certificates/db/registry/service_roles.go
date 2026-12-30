@@ -77,7 +77,7 @@ func (g *Guard) reserveRoles(ctx context.Context, s *Store, expected Revision, l
 	}
 	defer g.release(t)
 	for _, peer := range g.stores {
-		if peer == s {
+		if peer == s || g.shared {
 			continue
 		}
 		if err := peer.run(false, func(tx transaction) error {
@@ -96,6 +96,11 @@ func (g *Guard) reserveRoles(ctx context.Context, s *Store, expected Revision, l
 		}
 		if head != expected {
 			return ErrConflict
+		}
+		if g.shared {
+			return g.decisionPeers(s, tx, func(peer *Store, related transaction, _ int) error {
+				return peer.checkServiceRoles(related, parts, roles, peer == s, peer == s && leaf == nil)
+			})
 		}
 		return s.checkServiceRoles(tx, parts, roles, true, leaf == nil)
 	})

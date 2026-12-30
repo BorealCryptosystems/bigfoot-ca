@@ -11,6 +11,8 @@ import (
 func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	const registry = "certificates/db/registry"
 	const issuers = "certificates/authority/issuers"
+	r.add(t, registry, internalOnly, "configured replica startup and approved revision validation coordinate only through NoSQL; public replica IDs grant no authority",
+		"NewSharedGuard Guard.Shared Store.StartReplica Guard.ConfirmReplica")
 	r.add(t, issuers, localOnly, "local candidate assembly transfers its provider leases to the catalog before staging; no independent signing or storage authority", "Catalog.OwnResources")
 	r.add(t, registry, sdkOnly, "immutable public population values and coverage diagnostics; resolution requires an already authenticated principal and grants no operation",
 		"IssuerBinding.EffectivePopulation Assignment.EffectivePopulation Proposal.ResolveBinding RevocationCoverageError.Error RevocationCoverageError.Unwrap")
@@ -44,7 +46,7 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	r.add(t, registry, internalOnly, "certificate revocation and local CA-key readers own authorization and output; registry checks also run at every protected operation",
 		"Store.Compromise Store.KeyStatus Store.CAKeyStatus Store.CheckNonCAKey Store.KeyImpacts")
 	r.add(t, "certificates/acme/db/nosql", internalOnly, "authenticated ACME order or startup observer owns transaction and result readback; these methods never start a new signature",
-		"DB.CreateBoundOrder DB.CheckOrderMandate DB.GetClassicLocalFinalizationIntent DB.RefreshClassicProcessingV3 DB.RecoverBoundPoPOrder DB.RecoverBoundPoPBatch DB.ReportBoundClassicRecovery")
+		"DB.CreateBoundOrder DB.CheckOrderMandate DB.GetClassicLocalFinalizationIntent DB.RefreshClassicProcessingV3 DB.RecoverBoundPoPOrder DB.RecoverBoundPoPBatch DB.ReportBoundClassicRecovery DB.BoundFinalizationV3Active")
 	r.add(t, "certificates/db", internalOnly, "configured storage owner preserves context and nosql capability checks; returned nosql handle is borrowed for identity checks, never a native connection or remote data API",
 		"DB.GetContext DB.GetBoundedContext DB.ListContext DB.ListPageContext DB.UpdateContext DB.NoSQLDB")
 }

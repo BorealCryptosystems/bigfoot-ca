@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,9 +56,17 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	request, err := x509.ParseCertificateRequest(initialized.CSR)
 	require.NoError(t, err)
 	root, child, parentCRL := signInitialRequestWithStatus(t, request)
-	s, err := registry.Open(home, initialized.Configuration)
+	s, err := openIssuerRegistry(home, initialized.Configuration, doc.RegistryDatabase)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
+	t.Cleanup(func() {
+		_ = s.Close()
+		if doc.RegistryDatabase != nil {
+			db, err := openIssuerDatabase(doc.Engine, doc.RegistryDatabase, true)
+			require.NoError(t, err)
+			require.NoError(t, db.DeleteTable([]byte("bigfoot_registry_"+strings.ReplaceAll(initialized.Configuration.Site.Domain.String(), "-", ""))))
+			require.NoError(t, db.Close())
+		}
+	})
 	anchor := sha256.Sum256(root)
 	require.NoError(t, s.PinAnchor(root, anchor, time.Now()))
 	path, err := s.RegisterPath(initialized.Generation, initialized.Configuration.Site.KeyPlan, anchor, [][]byte{child}, time.Now())
@@ -91,7 +100,7 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	require.NoError(t, s.Close())
 	doc.Source.KeyRef = hex.EncodeToString(initialized.Configuration.Site.KeyPlan[:])
 	bootstrap := IssuerBootstrapFile{
-		Service: IssuerServiceFile{RegistryDirectory: home, RegistryConfiguration: initialized.Configuration, Revision: head,
+		Service: IssuerServiceFile{RegistryDatabase: doc.RegistryDatabase, RegistryDirectory: home, RegistryConfiguration: initialized.Configuration, Revision: head,
 			AdmissionWaitSeconds: 300, AdmissionCapacity: 32, Sources: []IssuerSourceFile{doc.Source}, OtherRoles: [][]byte{}},
 		Approval: sha256.Sum256([]byte(uuid.NewString())), Policies: rules,
 	}
@@ -109,7 +118,7 @@ func writeBootstrap(t *testing.T, file string, doc IssuerBootstrapFile) {
 
 func (f bootstrapFixture) state(t *testing.T) (registry.Revision, registry.CRLStatus) {
 	t.Helper()
-	s, err := registry.Open(f.doc.Service.RegistryDirectory, f.doc.Service.RegistryConfiguration)
+	s, err := openIssuerRegistry(f.doc.Service.RegistryDirectory, f.doc.Service.RegistryConfiguration, f.doc.Service.RegistryDatabase)
 	require.NoError(t, err)
 	head, err := s.CurrentRevision()
 	require.NoError(t, err)
@@ -182,7 +191,7 @@ func TestIssuerBootstrapRefusals(t *testing.T) {
 	f := bootstrapSetup(t, registry.Bolt, "local")
 	candidate, err := PrepareInitialIssuerRevision(t.Context(), f.cfg, f.file)
 	require.NoError(t, err)
-	for _, name := range []string{"approval", "policy", "base", "roles", "key", "directory", "unknown", "duplicate", "canceled", "nil", "candidate", "scope", "listener", "pending"} {
+	for _, name := range []string{"approval", "policy", "base", "roles", "key", "directory", "unknown", "duplicate", "canceled", "nil", "candidate", "scope", "listener", "pending", "local-replicas"} {
 		t.Run(name, func(t *testing.T) {
 			var doc IssuerBootstrapFile
 			raw, err := json.Marshal(f.doc)
@@ -216,6 +225,13 @@ func TestIssuerBootstrapRefusals(t *testing.T) {
 				scope[0] ^= 1
 			case "listener":
 				cfg.InsecureAddress = ""
+			case "local-replicas":
+				doc.Replicas = &registry.ReplicaRequirement{Members: []uuid.UUID{uuid.New()}, MaxAgeSeconds: 60}
+				file := filepath.Join(t.TempDir(), "local.json")
+				writeBootstrap(t, file, doc)
+				_, err = PrepareInitialIssuerRevision(ctx, &cfg, file)
+				require.ErrorIs(t, err, ErrIssuerServiceFile)
+				return
 			case "pending":
 				doc.Service.PendingRevision = &IssuerPendingRevisionFile{}
 			}

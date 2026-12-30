@@ -37,7 +37,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, ca, localOnly, "operator-controlled files and stopped writers; ca issuer commands and server startup",
 		`
 		InitializeIssuerRegistry InspectIssuerConversion ConvertIssuerRegistry InspectIssuerContinuity PrepareIssuerContinuity CheckIssuerContinuity CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
-		ActivateInitialIssuerRevision PrepareNextIssuerRevision PublishNextIssuerCRL LoadIssuerService
+		ActivateInitialIssuerRevision ConfirmInitialIssuerReplica PrepareNextIssuerRevision PublishNextIssuerCRL LoadIssuerService
 		ReopenIssuerService RefreshIssuerCRLs LocalIssuerService.Service LocalIssuerService.Close`)
 	r.add(t, ca, sdkOnly, "embedding process constructs and owns the service; no remote pointer or provider injection",
 		"NewIssuerService WithIssuerService IssuerService.Runtime TLSRenewer.ServiceChainVersion")
@@ -80,6 +80,8 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"Activate Impact Status")
 	r.add(t, authority+".IssuerAdministration", localOnly, "startup loads the exact prepared catalog and shutdown releases it",
 		"Stage Withdraw")
+	r.add(t, authority+".IssuerRuntime", internalOnly, "request dispatch observes a shared committed decision and adopts only an independently prepared local catalog", "Synchronize Adopt")
+	r.add(t, authority+".IssuerAdministration", internalOnly, "local runtime convergence consumes an already approved staged catalog without another activation", "AdoptCommitted")
 	r.add(t, authority+".IssuerRuntime", localOnly, "local startup/bootstrap and authenticated administration own runtime transitions",
 		"EnableAdministration CheckConfiguration Activate Validate Prepublish Reopen Close Current")
 	r.add(t, authority+".IssuerRuntime", localOnly, "explicit ca issuer refresh-crls verifies the pinned revision; no automatic startup repair or replay of an unknown signature", "Repair")

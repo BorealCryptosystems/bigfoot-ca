@@ -8,6 +8,39 @@ import (
 	"testing"
 )
 
+func TestSharedRegressionSelection(t *testing.T) {
+	if suites, err := sharedRegressionSuites(nil); err != nil || len(suites) != 0 {
+		t.Fatal("external fixtures became implicit")
+	}
+	pg := "BIGFOOT_SQL_TEST_POSTGRES_DSN=configured"
+	my := "BIGFOOT_SQL_TEST_MYSQL_DSN=configured"
+	for _, partial := range [][]string{{pg}, {my}} {
+		if _, err := sharedRegressionSuites(partial); err == nil {
+			t.Fatal("partial SQL coverage accepted")
+		}
+	}
+	suites, err := sharedRegressionSuites([]string{pg, my})
+	if err != nil || len(suites) != 4 {
+		t.Fatal("shared suites missing", err)
+	}
+	for _, suite := range suites {
+		if len(suite.leaves) != 2*len(suite.roots) {
+			t.Fatal("backend outcomes missing")
+		}
+		for _, root := range suite.roots {
+			for _, backend := range []string{"postgresql", "mysql"} {
+				found := false
+				for _, leaf := range suite.leaves {
+					found = found || leaf == root+"/"+backend
+				}
+				if !found {
+					t.Fatal("required backend missing", root, backend)
+				}
+			}
+		}
+	}
+}
+
 func TestRequiredRegressionEvidence(t *testing.T) {
 	const complete = `{"Action":"start","Package":"ca"}
 {"Action":"run","Package":"ca","Test":"TestPreview"}

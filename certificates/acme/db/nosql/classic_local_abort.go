@@ -19,7 +19,7 @@ import (
 // the same CAS that changes the order. A bound-order observer may also use
 // it after finding no registry intent: the mandatory local departure precedes
 // registry reservation, so this CAS excludes a late producer. A committed or
-// uncertain departure is never erased. SQL and foreign journals are refused.
+// uncertain departure is never erased. Foreign journals are refused.
 func (db *DB) AbortClassicLocalBeforeSigning(ctx context.Context,
 	orderID string,
 ) (*acme.Order, error) {
@@ -88,7 +88,7 @@ func (db *DB) AbortClassicLocalBeforeSigning(ctx context.Context,
 	}
 	tx.Del(classicFinalizationTable, []byte(orderID))
 	tx.Del(classicFinalizationSerialTable, []byte(intent.Serial))
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateClassicJournal(ctx, tx, intent.Assignment); err != nil {
 		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
 			return nil, fmt.Errorf("%w: %w", acme.ErrClassicLocalAbortUnproven, err)
 		}

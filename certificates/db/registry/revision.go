@@ -149,6 +149,7 @@ type Closure struct {
 // including this registry. Previous is zero only before first activation.
 // Reversible enumerates revocation-only generations retaining their signer.
 type Proposal struct {
+	Replicas     *ReplicaRequirement `json:",omitempty"`
 	Authority    uuid.UUID
 	Epoch        uint64
 	Expected     uint64
@@ -162,6 +163,9 @@ type Proposal struct {
 }
 
 func (p Proposal) encoded() ([]byte, error) {
+	if p.Replicas != nil && !p.Replicas.valid() {
+		return nil, ErrInvalid
+	}
 	if !validID(p.Authority) || !validCounter(p.Epoch) || !validCounter(p.Expected) ||
 		!validCounter(p.Expected+1) || !present(p.Approval) || !present(p.Policy) ||
 		len(p.Participants) == 0 || len(p.Participants) > MaxPlanIssuers ||

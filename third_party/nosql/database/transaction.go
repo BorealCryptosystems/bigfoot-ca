@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 )
 
 var (
@@ -16,6 +17,11 @@ var (
 	ErrTransactionReadOnly = errors.New("transaction is read-only")
 	ErrTableNotFound       = errors.New("transaction table is missing")
 	ErrRecordTooLarge      = errors.New("transaction record exceeds limit")
+	// ErrTransactionAborted marks a server-confirmed serialization/deadlock
+	// abort of the whole transaction. It never describes an uncertain commit
+	// and never authorizes repeating an external effect. The caller may only
+	// recompute a storage-only decision from a fresh snapshot.
+	ErrTransactionAborted = errors.New("transaction was aborted by storage")
 )
 
 // TransactionLimits bounds each logical key and value before it is copied out
@@ -125,4 +131,12 @@ type AtomicSchema interface {
 // It is not durable fencing and cannot coordinate independently opened stores.
 type AtomicOwnership interface {
 	AcquireAtomicOwner() (io.Closer, error)
+}
+
+// TransactionClock is an optional capability of a callback transaction. It
+// reads the storage server wall clock inside that same transaction, rather
+// than a client clock or the snapshot start time. It is valid only during
+// the callback and obeys its cancellation and error-poisoning rules.
+type TransactionClock interface {
+	ServerNow() (time.Time, error)
 }

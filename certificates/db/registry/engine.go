@@ -40,9 +40,11 @@ var (
 
 // Values belong to the transaction. All data crossing this boundary is copied.
 type transaction struct {
-	walk func(func([]byte, []byte) error) error
-	get  func([]byte) ([]byte, error)
-	set  func([]byte, []byte) error
+	serverNow func() (time.Time, error)
+	peer      func(Config) (transaction, error)
+	walk      func(func([]byte, []byte) error) error
+	get       func([]byte) ([]byte, error)
+	set       func([]byte, []byte) error
 }
 type backend struct {
 	view, update func(func(transaction) error) error
@@ -123,10 +125,19 @@ func (s *Store) execute(write bool, action func(transaction) error) error {
 	err := op(func(t transaction) error {
 		inner = checkMode(t, s.config, s.importing)
 		if inner == nil {
+			if g := s.effects.Load(); g != nil && g.shared {
+				inner = g.replicas[s].current(t)
+			}
+		}
+		if inner == nil {
 			inner = action(t)
 		}
 		return inner
 	})
+	if errors.Is(err, database.ErrTransactionAborted) {
+		// Keep the safe classification, without leaking native SQL details.
+		return database.ErrTransactionAborted
+	}
 	if inner != nil {
 		return inner
 	}

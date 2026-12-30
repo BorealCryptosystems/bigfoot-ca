@@ -16,10 +16,11 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-// Dialect supplies only syntax; transaction decisions remain shared.
+// Dialect supplies syntax and native whole-transaction abort classification.
 type Dialect struct {
 	PostgreSQL bool
 	Quote      func(string) string
+	Aborted    func(error) bool
 }
 
 // Run invokes action once, with a consistent snapshot and serializable writes.
@@ -46,10 +47,22 @@ func Run(ctx context.Context, db *sql.DB, d Dialect, timeout time.Duration, l da
 	defer func() { t.native = nil }()
 	err = action(t)
 	if err = errors.Join(err, t.failure, ctx.Err()); err != nil {
+		// Only a native storage failure can establish an abort. A callback
+		// cannot manufacture this guarantee by returning a driver-shaped error.
+		if d.Aborted != nil && d.Aborted(t.failure) {
+			if rollback := native.Rollback(); rollback == nil || errors.Is(rollback, sql.ErrTxDone) {
+				return errors.Join(database.ErrTransactionAborted, err)
+			}
+		}
 		return err
 	}
-	// Commit errors retain the driver's cause. Their outcome is not inferred.
-	return native.Commit()
+	// Only an explicit server abort has a known outcome. Connection failures,
+	// cancellation and all other commit errors retain their uncertainty.
+	err = native.Commit()
+	if d.Aborted != nil && d.Aborted(err) {
+		return errors.Join(database.ErrTransactionAborted, err)
+	}
+	return err
 }
 
 type Transaction struct {

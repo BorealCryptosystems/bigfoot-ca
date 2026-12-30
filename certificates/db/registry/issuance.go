@@ -5,6 +5,7 @@ package registry
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"math/big"
@@ -289,7 +290,7 @@ func (s *Store) Reserve(r Request) (uuid.UUID, error) {
 		return uuid.Nil, ErrStore
 	}
 	v := Reservation{ID: id, Request: r}
-	if err = s.run(true, func(tx transaction) error { return s.reserve(tx, v, key) }); err != nil {
+	if err = s.decision(context.Background(), func(tx transaction) error { return s.reserve(tx, v, key) }); err != nil {
 		return uuid.Nil, err
 	}
 	return id, nil

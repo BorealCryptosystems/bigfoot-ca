@@ -234,7 +234,7 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 	}
 	defer p.g.release(t)
 	for _, peer := range p.g.stores {
-		if peer != p.s {
+		if peer != p.s && !p.g.shared {
 			if !peer.writer.TryLock() {
 				return Revision{}, ErrBusy
 			}
@@ -247,16 +247,25 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 			local = p.peers[i]
 			continue
 		}
+		if p.g.shared {
+			continue
+		}
 		if err := peer.run(false, func(tx transaction) error { return p.checkPeer(peer, tx, p.peers[i]) }); err != nil {
 			return Revision{}, err
 		}
 	}
 	head := p.input.Expected
-	err = p.s.run(p.mode == activatePlan, func(tx transaction) error {
+	err = p.s.run(p.mode == activatePlan || p.mode == prepareReplicaPlan, func(tx transaction) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := p.checkPeer(p.s, tx, local); err != nil {
+		if p.g.shared {
+			if err := p.g.decisionPeers(p.s, tx, func(peer *Store, related transaction, i int) error {
+				return p.checkPeer(peer, related, p.peers[i])
+			}); err != nil {
+				return err
+			}
+		} else if err := p.checkPeer(p.s, tx, local); err != nil {
 			return err
 		}
 		raw := p.input.PolicyDocument
@@ -285,8 +294,17 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 				return err
 			}
 		}
+		if p.mode == prepareReplicaPlan {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return p.confirmReplica(tx)
+		}
 		if p.mode != activatePlan {
 			return ctx.Err()
+		}
+		if err := p.checkReplicas(tx); err != nil {
+			return err
 		}
 		if len(raw) != 0 {
 			if err := immutableBytes(tx, p.s.config.index("policy-document", p.proposal.Policy[:]), raw); err != nil {

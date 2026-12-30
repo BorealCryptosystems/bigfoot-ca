@@ -26,6 +26,13 @@ func (store *classicBarrierCommitLost) GetBounded(bucket, key []byte,
 	return store.DB.(boundedPointGetter).GetBounded(bucket, key, maxValueBytes)
 }
 
+// Preserve the real reader capabilities: only the commit acknowledgement is lost.
+func (store *classicBarrierCommitLost) GetBoundedContext(ctx context.Context,
+	bucket, key []byte, maxValueBytes int,
+) ([]byte, error) {
+	return store.DB.(database.ContextBoundedReader).GetBoundedContext(ctx, bucket, key, maxValueBytes)
+}
+
 func (store *classicBarrierCommitLost) ListPage(bucket, after []byte,
 	limit, maxValueBytes int,
 ) ([]*database.Entry, error) {

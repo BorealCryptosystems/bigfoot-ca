@@ -82,7 +82,8 @@ func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Re
 		return Result{}, s.suspend(e, v, ref, domain)
 	}
 	var result Result
-	err = s.run(mode == deliveryRecord, func(tx transaction) error {
+	decide := func(tx transaction) error {
+		result = Result{}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -117,7 +118,12 @@ func (g *Guard) deliverKnown(ctx context.Context, s *Store, e effectRecord, v Re
 		}
 		current.Delivery = DeliveryRecorded
 		return s.saveEffect(tx, current)
-	})
+	}
+	if mode == deliveryRecord {
+		err = s.decision(ctx, decide)
+	} else {
+		err = s.run(false, decide)
+	}
 	if err != nil {
 		if err == ErrConflict && mode == deliveryRecord {
 			return Result{}, s.suspend(e, v, CompromiseRef{}, uuid.Nil)

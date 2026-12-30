@@ -13,7 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -30,6 +31,7 @@ import (
 // OtherRoles contains the complete DER SPKI inventory for other service roles;
 // an explicitly empty list is different from an omitted inventory.
 type IssuerServiceFile struct {
+	ReplicaID             uuid.UUID                    `json:"replicaId,omitempty"`
 	RegistryDatabase      *IssuerRegistryDatabase      `json:"registryDatabase,omitempty"`
 	RegistryDirectory     string                       `json:"registryDirectory"`
 	RegistryConfiguration registry.Config              `json:"registryConfiguration"`
@@ -162,7 +164,7 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 	if err != nil {
 		return nil, err
 	}
-	guard, err := registry.NewGuard([]*registry.Store{owned.store}, time.Duration(doc.AdmissionWaitSeconds)*time.Second, int(doc.AdmissionCapacity))
+	guard, err := openIssuerGuard(owned.store, doc)
 	if err != nil {
 		return fail(err)
 	}

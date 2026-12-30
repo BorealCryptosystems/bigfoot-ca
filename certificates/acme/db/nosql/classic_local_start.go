@@ -127,6 +127,7 @@ func (db *DB) BeginClassicLocalSigning(ctx context.Context,
 	tx.Cmp(accountOrderPageV3Table, indexKey, order.indexRaw)
 	tx.Cmp(accountTable, []byte(record.AccountID), accountRaw)
 	authzBytes := 0
+	deadline := order.ExpiresAt
 	for _, id := range order.AuthorizationIDs {
 		if !validAccountOrderID(id) {
 			return errors.New("local authorization ID is invalid")
@@ -147,6 +148,9 @@ func (db *DB) BeginClassicLocalSigning(ctx context.Context,
 			!clock.Now().Before(authz.ExpiresAt) {
 			return fmt.Errorf("%w: authorization inactive", acme.ErrClassicLocalSigningDenied)
 		}
+		if authz.ExpiresAt.Before(deadline) {
+			deadline = authz.ExpiresAt
+		}
 		tx.Cmp(authzTable, []byte(id), raw)
 	}
 	tx.Cmp(classicFinalizationTable, []byte(record.OrderID), intentRaw)
@@ -154,7 +158,13 @@ func (db *DB) BeginClassicLocalSigning(ctx context.Context,
 	tx.Cmp(classicFinalizationResultTable, []byte(record.OrderID), nil)
 	tx.Cmp(classicFinalizationStartedTable, []byte(record.OrderID), nil)
 	tx.Set(classicFinalizationStartedTable, []byte(record.OrderID), start)
-	if err := db.db.Update(tx); err != nil {
+	if db.sqlShared {
+		tx.AssertBeforeServerTime(deadline)
+	}
+	if err := db.updateClassicJournal(ctx, tx, record.Assignment); err != nil {
+		if errors.Is(err, database.ErrTimeConditionFailed) {
+			return acme.ErrClassicLocalSigningDenied
+		}
 		// A committed start with a lost response is still uncertain: the
 		// caller must never interpret this read-back as permission to sign.
 		return fmt.Errorf("local signing start effect is uncertain: %w", err)

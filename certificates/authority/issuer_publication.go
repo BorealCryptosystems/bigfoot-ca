@@ -80,7 +80,7 @@ func (o *runtimeOwner) buildLists(c IssuerCandidate, p registry.Proposal, action
 	}
 	setup := &publicationSetup{candidate: c.Activation.Candidate, owners: owners, changed: make(map[registry.Digest]bool)}
 	for ref, v := range setup.owners {
-		if v.ContinuityFrom != uuid.Nil && action != ReopenRevision && action != RepairPublication {
+		if v.ContinuityFrom != uuid.Nil && action != ReopenRevision && action != RepairPublication && action != AdoptRevision {
 			current, err := o.store.CRLStatus(ref)
 			if err == registry.ErrMissing || err == nil && current.Policy.Owner.Generation != v.Path.Generation {
 				setup.changed[ref] = true

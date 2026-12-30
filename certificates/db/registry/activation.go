@@ -67,9 +67,11 @@ const (
 	activatePlan
 	reopenPlan
 	publisherPlan
+	prepareReplicaPlan
 )
 
 type activationPlan struct {
+	replica   *Replica
 	g         *Guard
 	s         *Store
 	input     Activation
@@ -85,8 +87,12 @@ type activationPlan struct {
 }
 
 // ValidateActivation checks an exact proposal and its current proofs without
-// writing a pointer or issuing an activation capability. Activate repeats it.
+// writing a pointer or issuing an activation capability. A shared guard also
+// records this process's bounded confirmation. Activate repeats the checks.
 func (g *Guard) ValidateActivation(ctx context.Context, s *Store, a Activation) error {
+	if g != nil && g.shared {
+		return g.ConfirmReplica(ctx, s, a, g.replicas[s])
+	}
 	_, err := g.activatePlan(ctx, s, a, validatePlan)
 	return err
 }
@@ -95,7 +101,15 @@ func (g *Guard) ValidateActivation(ctx context.Context, s *Store, a Activation) 
 // are checked and fenced, never switched by a distributed write. On an
 // uncertain acknowledgement, observe CurrentRevision instead of retrying.
 func (g *Guard) Activate(ctx context.Context, s *Store, a Activation) (Revision, error) {
-	return g.activatePlan(ctx, s, a, activatePlan)
+	head, err := g.activatePlan(ctx, s, a, activatePlan)
+	if err != nil && g != nil && g.shared && ctx != nil && ctx.Err() == nil && g.registered(s) {
+		// A lost race or acknowledgement can already have one durable result.
+		// Observe that exact result, never retry the mutation or its callbacks.
+		if observed, observeErr := g.observeActivation(s, a); observeErr == nil {
+			return observed, nil
+		}
+	}
+	return head, err
 }
 
 // CheckCurrent verifies the already selected revision on a cold open. Both
@@ -117,6 +131,10 @@ func (g *Guard) CheckPublisher(ctx context.Context, s *Store, a Activation) erro
 }
 
 func (g *Guard) activatePlan(ctx context.Context, s *Store, a Activation, mode activationMode) (Revision, error) {
+	return g.executeActivation(ctx, s, a, mode, nil)
+}
+
+func (g *Guard) executeActivation(ctx context.Context, s *Store, a Activation, mode activationMode, replica *Replica) (Revision, error) {
 	if ctx == nil || !g.registered(s) || s.importing || !present(a.Candidate) || a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() ||
 		a.Signers == nil || a.OtherRoles == nil || len(a.Signers) > MaxPlanIssuers || len(a.OtherRoles) > MaxPlanBindings || len(a.Continuity) > MaxPlanIssuers || len(a.PolicyDocument) > MaxRevisionBytes {
 		return Revision{}, ErrInvalid
@@ -124,7 +142,7 @@ func (g *Guard) activatePlan(ctx context.Context, s *Store, a Activation, mode a
 	if err := ctx.Err(); err != nil {
 		return Revision{}, err
 	}
-	p := activationPlan{g: g, s: s, input: a, mode: mode, started: s.now().UTC(), signers: make(map[uuid.UUID]SignerBinding), transfers: make(map[uuid.UUID]ContinuityTransfer), scopes: make(map[Digest]CRLProof)}
+	p := activationPlan{replica: replica, g: g, s: s, input: a, mode: mode, started: s.now().UTC(), signers: make(map[uuid.UUID]SignerBinding), transfers: make(map[uuid.UUID]ContinuityTransfer), scopes: make(map[Digest]CRLProof)}
 	p.input.PolicyDocument = slices.Clone(a.PolicyDocument)
 	p.input.OtherRoles = slices.Clone(a.OtherRoles)
 	p.input.Signers = slices.Clone(a.Signers)
@@ -259,12 +277,10 @@ func (p *activationPlan) challenge(ctx context.Context, b SignerBinding, challen
 		return nil, err
 	}
 	defer p.g.release(t)
-	for i, peer := range p.g.stores {
-		if err = peer.run(false, func(tx transaction) error {
-			return p.checkPeer(peer, tx, p.peers[i])
-		}); err != nil {
-			return nil, err
-		}
+	if err := p.g.inspectPeers(p.s, func(peer *Store, tx transaction, i int) error {
+		return p.checkPeer(peer, tx, p.peers[i])
+	}); err != nil {
+		return nil, err
 	}
 	p.g.signing(t)
 	if err := ctx.Err(); err != nil {

@@ -340,6 +340,9 @@ func (g *Guard) Revalidate(f Footprint) error {
 	if g == nil || f.owner != g || f.store == nil || len(f.plan.Versions) != len(g.stores) {
 		return ErrInvalid
 	}
+	if g.shared {
+		return f.store.run(false, f.local)
+	}
 	for i, peer := range g.stores {
 		if peer.effects.Load() != g {
 			return ErrClosed
@@ -352,6 +355,11 @@ func (g *Guard) Revalidate(f Footprint) error {
 }
 
 func (f Footprint) local(tx transaction) error {
+	if f.owner.shared {
+		return f.owner.decisionPeers(f.store, tx, func(peer *Store, related transaction, i int) error {
+			return f.checkPeer(peer, related, f.plan.Versions[i])
+		})
+	}
 	for i, s := range f.owner.stores {
 		if s == f.store {
 			return f.checkPeer(s, tx, f.plan.Versions[i])

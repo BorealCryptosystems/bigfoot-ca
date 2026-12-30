@@ -264,14 +264,25 @@ func (m *IssuerAdministration) Activate(ctx context.Context, in RevisionSelectio
 		return RevisionStatus{}, registry.ErrConflict
 	}
 	defer m.stage.Unlock()
+	if status, found, err := m.completedActivation(ctx, in); found {
+		return status, err
+	}
 	c, p, err := m.selected(in, ChangeRevision)
 	if err != nil {
+		if observed, found, readErr := m.completedActivation(ctx, in); found {
+			return observed, readErr
+		}
 		return RevisionStatus{}, err
 	}
 	if err = m.checkTransition(g, c); err != nil {
 		return RevisionStatus{}, err
 	}
 	status, err := m.runtime.Activate(ctx, p, *c)
+	if err != nil && status.Revision.Number == 0 {
+		if observed, found, readErr := m.completedActivation(ctx, in); found {
+			return observed, readErr
+		}
+	}
 	if status.Revision.Number != 0 {
 		m.pending = nil
 	}

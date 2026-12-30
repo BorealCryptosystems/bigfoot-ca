@@ -242,6 +242,9 @@ func (p *publicationPlan) admitTicket(ctx context.Context, reserve bool, mutatio
 			local = p.versions[i]
 			continue
 		}
+		if g.shared {
+			continue
+		}
 		if err = peer.run(false, func(tx transaction) error { return p.checkPeer(peer, tx, p.versions[i], reserve) }); err != nil {
 			return nil, err
 		}
@@ -250,7 +253,13 @@ func (p *publicationPlan) admitTicket(ctx context.Context, reserve bool, mutatio
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := p.checkPeer(p.store, tx, local, reserve); err != nil {
+		if g.shared {
+			if err := g.decisionPeers(p.store, tx, func(peer *Store, related transaction, i int) error {
+				return p.checkPeer(peer, related, p.versions[i], reserve)
+			}); err != nil {
+				return err
+			}
+		} else if err := p.checkPeer(p.store, tx, local, reserve); err != nil {
 			return err
 		}
 		return action(tx)
@@ -316,7 +325,7 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 		if err := insert(tx, s.config.index("crl-authorization", r.Scope[:], []byte(r.Number)), p.hash); err != nil {
 			return err
 		}
-		return nil
+		return g.bindCRLReplica(s, tx, r)
 	})
 	if err != nil {
 		return Digest{}, err
@@ -346,6 +355,17 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 		return Digest{}, ErrUncertain
 	}
 	der = bytes.Clone(der)
+	if g.shared {
+		// Failed staging must not discard a genuine result from an already
+		// committed provider call, including a superseded incarnation.
+		defer func() {
+			if out != nil {
+				if proofErr := p.retainLateCRL(der); proofErr != nil {
+					out = errors.Join(out, proofErr)
+				}
+			}
+		}()
+	}
 	if p.continuity {
 		return p.stageContinuity(ctx, t, der)
 	}

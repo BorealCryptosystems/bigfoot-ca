@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/smallstep/nosql"
 )
 
@@ -101,6 +102,11 @@ func registerClassicTestOwner(t *testing.T, db *DB, label string) ClassicSQLFina
 
 func seedClassicSQLReadyOrder(t *testing.T, db *DB) string {
 	t.Helper()
+	return seedAssignedSQLOrder(t, db, nil, time.Time{})
+}
+
+func seedAssignedSQLOrder(t *testing.T, db *DB, assignment *registry.Assignment, deadline time.Time) string {
+	t.Helper()
 	id, err := randID()
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +114,13 @@ func seedClassicSQLReadyOrder(t *testing.T, db *DB) string {
 	accountID := "account-" + id
 	now := time.Now().UTC()
 	authorizationID := "authorization-" + id
+	if deadline.IsZero() {
+		deadline = now.Add(time.Hour)
+	}
+	var policy []byte
+	if assignment != nil {
+		policy = orderPolicyFixture(t)
+	}
 	for _, entry := range []struct {
 		table []byte
 		key   string
@@ -120,7 +133,7 @@ func seedClassicSQLReadyOrder(t *testing.T, db *DB) string {
 		{authzTable, authorizationID, dbAuthz{
 			ID: authorizationID, AccountID: accountID,
 			Identifier: acme.Identifier{Type: acme.DNS, Value: "example.com"},
-			Status:     acme.StatusValid, ExpiresAt: now.Add(time.Hour),
+			Status:     acme.StatusValid, ExpiresAt: deadline,
 		}},
 	} {
 		wire, err := json.Marshal(entry.value)
@@ -135,7 +148,7 @@ func seedClassicSQLReadyOrder(t *testing.T, db *DB) string {
 		ID: id, AccountID: accountID, ProvisionerID: "provisioner",
 		Status: acme.StatusReady, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 		Identifiers:      []acme.Identifier{{Type: acme.DNS, Value: "example.com"}},
-		AuthorizationIDs: []string{authorizationID},
+		AuthorizationIDs: []string{authorizationID}, Assignment: assignment, InitialPolicyJSON: policy,
 	})
 	return id
 }

@@ -75,7 +75,7 @@ func (g *Guard) assign(ctx context.Context, s *Store, expected Revision, k routi
 	}
 	defer g.release(t)
 	for _, peer := range g.stores {
-		if peer == s {
+		if peer == s || g.shared {
 			continue
 		}
 		if err := peer.run(false, func(tx transaction) error { return p.peer(g, peer, tx) }); err != nil {
@@ -83,7 +83,8 @@ func (g *Guard) assign(ctx context.Context, s *Store, expected Revision, k routi
 		}
 	}
 	var result Assignment
-	err = s.run(create == nil, func(tx transaction) error {
+	decide := func(tx transaction) error {
+		result = Assignment{}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -97,7 +98,11 @@ func (g *Guard) assign(ctx context.Context, s *Store, expected Revision, k routi
 				return nil
 			}
 		}
-		if err := p.peer(g, s, tx); err != nil {
+		if g.shared {
+			if err := g.decisionPeers(s, tx, func(peer *Store, related transaction, _ int) error { return p.peer(g, peer, related) }); err != nil {
+				return err
+			}
+		} else if err := p.peer(g, s, tx); err != nil {
 			return err
 		}
 		if err := p.local(s, tx); err != nil {
@@ -115,7 +120,12 @@ func (g *Guard) assign(ctx context.Context, s *Store, expected Revision, k routi
 			return err
 		}
 		return insert(tx, s.config.index("route-seal", []byte(k.Protocol), k.Intent[:]), publicHash(v))
-	})
+	}
+	if create == nil {
+		err = s.decision(ctx, decide)
+	} else {
+		err = s.run(false, decide)
+	}
 	if err != nil {
 		return Assignment{}, err
 	}

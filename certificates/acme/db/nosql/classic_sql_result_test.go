@@ -217,6 +217,7 @@ func testClassicSQLSignedResultLostCommitIsReconciled(t *testing.T, db *DB) {
 		CertificateDataJSON: []byte(classicSQLTestCertificateDataJSON),
 	}
 	underlying := db.db
+	defer func() { db.db = underlying }()
 	db.db = &classicBarrierCommitLost{DB: underlying}
 	if err := db.RecordClassicSignedResult(ctx, result); err != nil {
 		t.Fatalf("exact committed result was not reconciled: %v", err)

@@ -244,7 +244,7 @@ func (db *DB) RecordClassicLocalSignedResult(ctx context.Context,
 	tx.Cmp(classicFinalizationSerialTable, []byte(intent.Serial), serialRaw)
 	tx.Cmp(classicFinalizationResultTable, []byte(intent.OrderID), nil)
 	tx.Set(classicFinalizationResultTable, []byte(intent.OrderID), wire)
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateClassicJournal(ctx, tx, intent.Assignment); err != nil {
 		_, actual, readErr := db.readClassicLocalResult(input.OrderID)
 		if readErr == nil && bytes.Equal(actual, wire) {
 			return nil

@@ -138,7 +138,7 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 	if doc.Revision != base.Revision {
 		return nil, registry.ErrConflict
 	}
-	if doc.RegistryDirectory != base.RegistryDirectory || doc.RegistryConfiguration != base.RegistryConfiguration ||
+	if doc.ReplicaID != base.ReplicaID || doc.RegistryDirectory != base.RegistryDirectory || doc.RegistryConfiguration != base.RegistryConfiguration ||
 		doc.AdmissionWaitSeconds != base.AdmissionWaitSeconds ||
 		doc.AdmissionCapacity != base.AdmissionCapacity || len(doc.Administration) != 0 || doc.PendingRevision != nil ||
 		b.document.Approval == (registry.Digest{}) || len(doc.Sources) > registry.MaxPlanIssuers ||
@@ -165,7 +165,7 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 		Previous:     head.Candidate,
 		Policy:       policy,
 		Approval:     b.document.Approval,
-		Participants: []uuid.UUID{base.RegistryConfiguration.Site.Domain},
+		Participants: []uuid.UUID{base.RegistryConfiguration.Site.Domain}, Replicas: b.document.Replicas,
 	}
 	if expected != (registry.Digest{}) {
 		stored, err := s.store.LoadProposal(expected)

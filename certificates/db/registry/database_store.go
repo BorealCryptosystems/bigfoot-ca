@@ -194,6 +194,29 @@ func OpenDatabase(db database.TransactionalDB, c Config) (*Store, error) {
 
 func databaseTransaction(tx database.ReadTransaction, writer database.WriteTransaction, table []byte) transaction {
 	return transaction{
+		peer: func(c Config) (transaction, error) {
+			target := databaseTable(c.Site)
+			exists, err := tx.TableExists(target)
+			if err != nil || !exists {
+				return transaction{}, ErrStore
+			}
+			peer := databaseTransaction(tx, writer, target)
+			if err := checkMode(peer, c, false); err != nil {
+				return transaction{}, err
+			}
+			return peer, nil
+		},
+		serverNow: func() (time.Time, error) {
+			clock, ok := tx.(database.TransactionClock)
+			if !ok {
+				return time.Time{}, ErrStore
+			}
+			now, err := clock.ServerNow()
+			if err != nil || now.IsZero() {
+				return time.Time{}, ErrStore
+			}
+			return now.UTC(), nil
+		},
 		get: func(key []byte) ([]byte, error) {
 			v, e := tx.Get(table, key)
 			if database.IsErrNotFound(e) {

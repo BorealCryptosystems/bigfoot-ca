@@ -518,6 +518,11 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 
 	insecureMux := chi.NewRouter()
 	insecureHandler := http.Handler(insecureMux)
+	if service := ca.opts.issuerService; service != nil {
+		apiMux.Use(service.synchronizeRequests(false))
+		acmeMux.Use(service.synchronizeRequests(true))
+		insecureMux.Use(service.synchronizeRequests(false))
+	}
 
 	if cfg.AuthorityConfig.ExclusiveSQLAdmin {
 		guard := requireSQLAdminLease(openedRoleDB)

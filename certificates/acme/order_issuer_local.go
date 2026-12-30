@@ -27,6 +27,11 @@ type issuerOrderAuthority interface {
 	StoreClassicSQLCertificate(context.Context, certdb.ClassicSQLCACertificate) error
 }
 
+type boundFinalizationStore interface {
+	ClassicLocalV3FinalizationStore
+	BoundFinalizationV3Active() (bool, error)
+}
+
 func (o *Order) checkFinalizationAuthority(auth CertificateAuthority) error {
 	if o == nil {
 		return NewError(ErrorOrderNotReadyType, "order is unavailable")
@@ -58,11 +63,11 @@ func (o *Order) FinalizeBound(ctx context.Context, db DB, request casapi.X509Req
 func (o *Order) finalizeBoundLocal(ctx context.Context, database DB, csr *x509.CertificateRequest,
 	auth CertificateAuthority, p Provisioner, options provisioner.SignOptions, signOps []provisioner.SignOption,
 ) error {
-	store, ok := database.(ClassicLocalV3FinalizationStore)
+	store, ok := database.(boundFinalizationStore)
 	if !ok {
 		return NewErrorISE("bound finalization journal is unavailable")
 	}
-	active, err := store.ClassicLocalV3Active()
+	active, err := store.BoundFinalizationV3Active()
 	if err != nil {
 		return WrapErrorISE(err, "bound local finalization lookup failed")
 	}

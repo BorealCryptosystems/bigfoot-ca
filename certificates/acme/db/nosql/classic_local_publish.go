@@ -163,7 +163,7 @@ func (db *DB) PublishClassicLocalSignedResult(ctx context.Context,
 	tx.Cmp(certBySerialTable, []byte(result.Serial), nil)
 	tx.Set(certTable, []byte(certificate.ID), certRaw)
 	tx.Set(certBySerialTable, []byte(result.Serial), serialIndex)
-	if err := db.db.Update(tx); err != nil {
+	if err := db.updateClassicJournal(ctx, tx, intent.Assignment); err != nil {
 		return observePublication(fmt.Errorf("local publication effect is uncertain: %w", err))
 	}
 	return dbOrderToACME(next)

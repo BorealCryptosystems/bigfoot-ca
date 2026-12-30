@@ -144,45 +144,44 @@ func (g *Guard) DistributionCRL(s *Store, rawURL string) ([]byte, error) {
 		return nil, err
 	}
 	defer g.release(t)
-	for _, peer := range g.stores {
-		err = peer.run(false, func(tx transaction) error {
-			if err := g.checkDomains(peer, tx); err != nil {
-				return err
-			}
-			for _, key := range keys {
-				state, err := peer.keyStatus(tx, key)
-				if err != nil {
-					return err
-				}
-				if state.Blocked {
-					return ErrConflict
-				}
-			}
-			if peer != s {
-				return nil
-			}
-			current, err := s.crlHead(tx, scope)
+	err = g.inspectPeers(s, func(peer *Store, tx transaction, _ int) error {
+		if err := g.checkDomains(peer, tx); err != nil {
+			return err
+		}
+		for _, key := range keys {
+			state, err := peer.keyStatus(tx, key)
 			if err != nil {
 				return err
 			}
-			if current.Term != h.Term || current.Phase != CRLOpen || current.Staged != h.Staged || current.Published != h.Published ||
-				current.Policy.Owner != h.Policy.Owner || !currentList(der, s.now().UTC()) {
+			if state.Blocked {
 				return ErrConflict
 			}
-			if present(current.Staged) {
-				if _, err = s.crlPending(tx, *current.Pending); err != nil {
-					return err
-				}
-			}
-			if err := s.checkDistributionOwner(tx, owner, scope); err != nil {
+		}
+		if peer != s {
+			return nil
+		}
+		current, err := s.crlHead(tx, scope)
+		if err != nil {
+			return err
+		}
+		if current.Term != h.Term || current.Phase != CRLOpen || current.Staged != h.Staged || current.Published != h.Published ||
+			current.Policy.Owner != h.Policy.Owner || !currentList(der, s.now().UTC()) {
+			return ErrConflict
+		}
+		if present(current.Staged) {
+			if _, err = s.crlPending(tx, *current.Pending); err != nil {
 				return err
 			}
-			return s.crlKey(tx, owner)
-		})
-		if err != nil {
-			return nil, err
 		}
+		if err := s.checkDistributionOwner(tx, owner, scope); err != nil {
+			return err
+		}
+		return s.crlKey(tx, owner)
+	})
+	if err != nil {
+		return nil, err
 	}
+
 	return der, nil
 }
 

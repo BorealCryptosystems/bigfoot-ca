@@ -32,6 +32,7 @@ const (
 	ChangeRevision
 	ReopenRevision
 	RepairPublication
+	AdoptRevision
 )
 
 // RevisionPermit binds a local operator decision to exactly one operation
@@ -178,11 +179,15 @@ func (o *runtimeOwner) prepare(ctx context.Context, permit RevisionPermit, c Iss
 		return nil, err
 	}
 	current := o.current.Load()
-	if head != a.Expected || current != nil && (current.revision != head || current.lists.signers.SharesOwner(c.Keys)) {
+	if head != a.Expected || current != nil && (current.revision != head && action != AdoptRevision || current.lists.signers.SharesOwner(c.Keys)) {
 		return nil, registry.ErrConflict
 	}
 	if action == ReopenRevision || action == RepairPublication {
 		if current != nil || head.Candidate != a.Candidate {
+			return nil, registry.ErrConflict
+		}
+	} else if action == AdoptRevision {
+		if current == nil || head.Candidate != a.Candidate || current.revision.Number >= head.Number {
 			return nil, registry.ErrConflict
 		}
 	} else if current == nil && head.Candidate != (registry.Digest{}) {
@@ -193,7 +198,10 @@ func (o *runtimeOwner) prepare(ctx context.Context, permit RevisionPermit, c Iss
 		return nil, err
 	}
 	if p.Approval != a.Approval || p.Policy != a.Policy ||
-		action != ReopenRevision && action != RepairPublication && (p.Expected != head.Number || p.Previous != head.Candidate || p.Epoch != a.Epoch) {
+		action != ReopenRevision && action != RepairPublication && action != AdoptRevision && (p.Expected != head.Number || p.Previous != head.Candidate || p.Epoch != a.Epoch) {
+		return nil, registry.ErrConflict
+	}
+	if action == AdoptRevision && (p.Expected != current.revision.Number || p.Previous != current.revision.Candidate || p.Epoch != a.Epoch) {
 		return nil, registry.ErrConflict
 	}
 	at := time.Now().UTC()
@@ -334,10 +342,12 @@ func (r *IssuerRuntime) install(ctx context.Context, p RevisionPermit, c IssuerC
 		return zero, registry.ErrInvalid
 	}
 	c.Activation.PolicyDocument = raw
-	if err = o.store.StorePolicyDocument(c.Activation.Candidate, raw); err != nil {
-		return zero, err
+	if action != AdoptRevision {
+		if err = o.store.StorePolicyDocument(c.Activation.Candidate, raw); err != nil {
+			return zero, err
+		}
 	}
-	if action == ReopenRevision {
+	if action == ReopenRevision || action == AdoptRevision {
 		err = c.Keys.CheckCurrent(ctx, o.guard, o.store, c.Activation)
 		snap.revision = p.Expected
 	} else {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"slices"
 	"time"
@@ -182,7 +183,7 @@ func (g *Guard) engage(ctx context.Context, f Footprint) (*ticket, error) {
 	}
 	if err = g.Revalidate(f); err == nil {
 		s := f.store
-		err = s.run(true, func(tx transaction) error {
+		err = s.decision(ctx, func(tx transaction) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -227,7 +228,12 @@ func (f Footprint) reserveConflicts(tx transaction) error {
 
 func (f Footprint) dispatch(ctx context.Context) error {
 	s := f.store
-	return s.run(true, func(tx transaction) error {
+	return s.decision(ctx, func(tx transaction) error {
+		// Engagement reserves an effect, not an enduring authorization.
+		// Recheck the current facts in the transaction that permits dispatch.
+		if err := f.local(tx); err != nil {
+			return err
+		}
 		e, err := s.effect(tx, f.reserved)
 		if err != nil {
 			return err
@@ -287,6 +293,16 @@ func (g *Guard) Commit(ctx context.Context, f Footprint, sign func() ([]byte, er
 }
 
 func (f Footprint) finish(der []byte) (Result, error) {
+	result, err := f.finishCurrent(der)
+	if err != nil && f.owner.shared {
+		if proofErr := f.retainLateResult(der); proofErr != nil {
+			return Result{}, errors.Join(err, proofErr)
+		}
+	}
+	return result, err
+}
+
+func (f Footprint) finishCurrent(der []byte) (Result, error) {
 	s := f.store
 	e, _, err := f.owner.lookup(s, f.plan.ID)
 	if err != nil || !e.Dispatched || e.State != EffectUncertain || e.Commitment != publicHash(f.plan) {
@@ -295,7 +311,7 @@ func (f Footprint) finish(der []byte) (Result, error) {
 	if err := verifyResult(f.reserved.Request, f.chain, der, e.At); err != nil {
 		return Result{}, ErrUncertain
 	}
-	err = s.run(true, func(tx transaction) error {
+	err = s.decision(context.Background(), func(tx transaction) error {
 		current, err := s.effect(tx, f.reserved)
 		if err != nil || current.Version != e.Version || current.Commitment != e.Commitment {
 			return ErrConflict

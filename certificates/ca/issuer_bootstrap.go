@@ -28,9 +28,10 @@ import (
 // Subsequent changes use PrepareNextIssuerRevision and the authenticated
 // administrative routes; the initial-activation adapter cannot activate them.
 type IssuerBootstrapFile struct {
-	Service  IssuerServiceFile        `json:"service"`
-	Approval registry.Digest          `json:"approval"`
-	Policies authority.IssuerPolicies `json:"policies"`
+	Replicas *registry.ReplicaRequirement `json:"replicas,omitempty"`
+	Service  IssuerServiceFile            `json:"service"`
+	Approval registry.Digest              `json:"approval"`
+	Policies authority.IssuerPolicies     `json:"policies"`
 }
 
 // PrepareInitialIssuerRevision checks the existing archived paths, keys and
@@ -88,6 +89,12 @@ func ActivateInitialIssuerRevision(ctx context.Context, cfg *config.Config, file
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, b.close()) }()
+	if b.document.Service.RegistryDatabase != nil {
+		b.permit.Action = authority.InspectRevision
+		if err := b.owned.service.Runtime().Validate(ctx, b.permit, b.candidate); err != nil {
+			return nil, err
+		}
+	}
 	b.permit.Action = authority.ChangeRevision
 	status, err := b.owned.service.Runtime().Activate(ctx, b.permit, b.candidate)
 	if status.Revision.Candidate != (registry.Digest{}) {
@@ -143,7 +150,8 @@ func openIssuerBootstrap(ctx context.Context, cfg *config.Config, filename strin
 		return nil, ErrIssuerServiceFile
 	}
 	doc := b.document.Service
-	if !issuerFilePath(doc.RegistryDirectory) || doc.Revision.Number == 0 ||
+	if (doc.RegistryDatabase == nil) != (b.document.Replicas == nil) ||
+		!issuerFilePath(doc.RegistryDirectory) || doc.Revision.Number == 0 ||
 		doc.PendingRevision != nil ||
 		doc.Revision.Candidate != (registry.Digest{}) || b.document.Approval == (registry.Digest{}) ||
 		doc.AdmissionWaitSeconds == 0 || doc.AdmissionCapacity == 0 || doc.AdmissionCapacity > registry.MaxPlanBindings ||
@@ -164,7 +172,7 @@ func openIssuerBootstrap(ctx context.Context, cfg *config.Config, filename strin
 		}
 		roles = append(roles, key)
 	}
-	b.owned.store, err = registry.Open(doc.RegistryDirectory, doc.RegistryConfiguration)
+	b.owned.store, err = openIssuerRegistry(doc.RegistryDirectory, doc.RegistryConfiguration, doc.RegistryDatabase)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +189,7 @@ func openIssuerBootstrap(ctx context.Context, cfg *config.Config, filename strin
 	proposal := registry.Proposal{
 		Authority: store.AuthorityID(), Epoch: store.Epoch(), Expected: head.Number,
 		Policy: policy, Approval: b.document.Approval,
-		Participants: []uuid.UUID{doc.RegistryConfiguration.Site.Domain},
+		Participants: []uuid.UUID{doc.RegistryConfiguration.Site.Domain}, Replicas: b.document.Replicas,
 	}
 	if expected != (registry.Digest{}) {
 		stored, err := store.LoadProposal(expected)
@@ -199,7 +207,7 @@ func openIssuerBootstrap(ctx context.Context, cfg *config.Config, filename strin
 		}
 		proposal.Spec = registry.RevisionSpec{}
 	}
-	guard, err := registry.NewGuard([]*registry.Store{store}, time.Duration(doc.AdmissionWaitSeconds)*time.Second, int(doc.AdmissionCapacity))
+	guard, err := openIssuerGuard(store, doc)
 	if err != nil {
 		return nil, err
 	}

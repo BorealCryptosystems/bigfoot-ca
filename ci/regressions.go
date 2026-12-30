@@ -27,6 +27,7 @@ func regressionSuites() []regressionSuite {
 		}
 	}
 	return []regressionSuite{
+		{pkg: "./db/registry", roots: []string{"TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
 		{pkg: "./authority/config", roots: []string{"TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
 		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
 		{pkg: "./authority", roots: []string{"TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions"}},
@@ -37,7 +38,13 @@ func regressionSuites() []regressionSuite {
 }
 
 func runRegressionSuites(r *report, out, root string, env []string, mod string) error {
-	for i, suite := range regressionSuites() {
+	suites := regressionSuites()
+	shared, err := sharedRegressionSuites(env)
+	if err != nil {
+		return err
+	}
+	suites = append(suites, shared...)
+	for i, suite := range suites {
 		pattern := "^(" + strings.Join(suite.roots, "|") + ")$"
 		budget := "10m"
 		if suite.pkg == "./ca" {
@@ -55,6 +62,43 @@ func runRegressionSuites(r *report, out, root string, env []string, mod string) 
 		}
 	}
 	return nil
+}
+
+// Shared-state qualification requires both explicitly configured, isolated
+// SQL fixtures. Each backend child must pass; a skipped backend cannot be
+// mistaken for active-active coverage. Ordinary software CI remains usable
+// without these external services.
+func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
+	configured := map[string]bool{}
+	for _, item := range env {
+		key, value, ok := strings.Cut(item, "=")
+		if ok && (key == "BIGFOOT_SQL_TEST_POSTGRES_DSN" || key == "BIGFOOT_SQL_TEST_MYSQL_DSN") {
+			configured[key] = value != ""
+		}
+	}
+	pg, my := configured["BIGFOOT_SQL_TEST_POSTGRES_DSN"], configured["BIGFOOT_SQL_TEST_MYSQL_DSN"]
+	if !pg && !my {
+		return nil, nil
+	}
+	if !pg || !my {
+		return nil, fmt.Errorf("shared registry qualification requires both PostgreSQL and MySQL fixtures")
+	}
+	// The service fixture requires an empty authority schema and removes only
+	// its own tables. Run it before journal tests that retain ACME test records.
+	suites := []regressionSuite{
+		{pkg: "github.com/smallstep/nosql", roots: []string{"TestAtomicSQLConfirmedAbort", "TestAtomicSQLTransactionClock"}},
+		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL"}},
+		{pkg: "./ca", roots: []string{"TestIssuerSharedServiceProcesses"}},
+		{pkg: "./acme/db/nosql", roots: []string{"TestBoundSQLJournalAuthority", "TestBoundSQLServerDeadline"}},
+	}
+	for i := range suites {
+		for _, root := range suites[i].roots {
+			for _, backend := range []string{"postgresql", "mysql"} {
+				suites[i].leaves = append(suites[i].leaves, root+"/"+backend)
+			}
+		}
+	}
+	return suites, nil
 }
 
 func checkRegressionResults(output string, suite regressionSuite) error {

@@ -59,8 +59,8 @@ func (db *DB) CheckClassicProcessingV3(ctx context.Context,
 	}
 	switch header.Version {
 	case 1:
-		if db.sqlShared {
-			return errors.New("local classic intent is on SQL")
+		if db.sqlShared && order.Assignment == nil {
+			return errors.New("unbound local classic intent is on SQL")
 		}
 		intent, _, err := db.readClassicLocalIntent(orderID)
 		if err != nil || intent.AccountID != accountID ||

@@ -20,6 +20,8 @@ import (
 // installed offline before serving. Reopening any member requires reopening
 // the entire set. No transaction is held while waiting on a resource.
 type Guard struct {
+	shared    bool
+	replicas  map[*Store]*Replica
 	mu        sync.Mutex
 	stores    []*Store
 	domains   []uuid.UUID
@@ -90,10 +92,17 @@ func conflicts(a, b []access) bool {
 // wait bounds acquisition, not signature duration. capacity bounds admitted
 // work and queued requests. Security declarations take priority.
 func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error) {
+	return newGuard(stores, wait, capacity, nil)
+}
+
+func newGuard(stores []*Store, wait time.Duration, capacity int, replicas map[*Store]*Replica) (*Guard, error) {
+	shared := replicas != nil
 	if len(stores) == 0 || len(stores) > MaxPlanIssuers || wait <= 0 || capacity < 1 || capacity > MaxPlanBindings {
 		return nil, ErrInvalid
 	}
 	g := &Guard{
+		shared:   shared,
+		replicas: replicas,
 		stores:   slices.Clone(stores),
 		wait:     wait,
 		capacity: capacity,
@@ -102,7 +111,7 @@ func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error)
 		frozen:   make(map[resource]bool),
 	}
 	for _, s := range stores {
-		if s == nil || s.scope == database.SharedTransactions || s.importing || !s.config.valid() || s.effects.Load() != nil {
+		if s == nil || (shared && (replicas[s] == nil || replicas[s].store != s)) || (s.scope == database.SharedTransactions) != shared || s.importing || !s.config.valid() || s.effects.Load() != nil {
 			return nil, ErrInvalid
 		}
 	}
@@ -148,6 +157,9 @@ func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error)
 			}
 			return nil, ErrBusy
 		}
+	}
+	if shared {
+		return g, nil
 	}
 	// Startup owns these handles before any producer is dispatched. Preserve
 	// durable results and numbers while releasing abandoned pending slots.

@@ -20,8 +20,8 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-// The classic tables are shared by the mutually exclusive local and SQL
-// backends. A local record has its own version and cannot be read as SQL.
+// The one-use journal is shared by local issuers and attributed SQL orders.
+// Its version is distinct from the fixed-issuer SQL finalization format.
 type classicLocalIntentRecord struct {
 	CertificateDataJSON []byte               `json:"certificateDataJson,omitempty"`
 	Assignment          *registry.Assignment `json:"assignment,omitempty"`
@@ -48,8 +48,8 @@ func validClassicLocalAttribution(assignment *registry.Assignment, raw []byte, p
 }
 
 func validClassicLocalContext(db *DB, ctx context.Context) bool {
-	return db != nil && db.db != nil && !db.sqlShared &&
-		db.mtcLifecycleSupported && ctx != nil && ctx.Err() == nil
+	return db != nil && db.db != nil && (db.mtcLifecycleSupported || db.sqlShared) &&
+		ctx != nil && ctx.Err() == nil
 }
 
 // NewClassicLocalSerial uses the same reserved random range and uniqueness
@@ -146,6 +146,7 @@ func (db *DB) readClassicLocalIntent(orderID string) (
 		return record, nil, err
 	}
 	if canonicalClassicSQLRecord(raw, &record) != nil ||
+		db.sqlShared && record.Assignment == nil ||
 		record.Version != 1 || record.OrderID != orderID ||
 		record.Assignment != nil && !record.Assignment.Valid() ||
 		!validClassicLocalAttribution(record.Assignment, record.CertificateDataJSON, record.ProvisionerID) ||
@@ -185,7 +186,7 @@ func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
 	input acme.ClassicLocalFinalizationIntent,
 ) (*acme.Order, [32]byte, error) {
 	var empty [32]byte
-	if !validClassicLocalContext(db, ctx) {
+	if !validClassicLocalContext(db, ctx) || db.sqlShared && input.Assignment == nil {
 		return nil, empty, errors.New("local finalization unavailable")
 	}
 	record, intentRaw, err := classicLocalIntentWire(input)
@@ -232,6 +233,7 @@ func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
 	tx.Cmp(orderV3MetaTable, orderV3CompleteKey, orderV3CompleteValue)
 	tx.Cmp(accountTable, []byte(record.AccountID), accountRaw)
 	authzBytes := 0
+	deadline := order.ExpiresAt
 	for _, id := range order.AuthorizationIDs {
 		if !validAccountOrderID(id) {
 			return nil, empty, errors.New("local authorization ID is invalid")
@@ -249,6 +251,9 @@ func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
 			authz.Status != acme.StatusValid ||
 			!clock.Now().Before(authz.ExpiresAt) {
 			return nil, empty, errors.New("local authorization is not valid")
+		}
+		if authz.ExpiresAt.Before(deadline) {
+			deadline = authz.ExpiresAt
 		}
 		tx.Cmp(authzTable, []byte(id), raw)
 	}
@@ -269,11 +274,14 @@ func (db *DB) ReserveClassicLocalFinalization(ctx context.Context,
 	tx.Cmp(certBySerialTable, []byte(record.Serial), nil)
 	tx.Set(classicFinalizationTable, []byte(record.OrderID), intentRaw)
 	tx.Set(classicFinalizationSerialTable, []byte(record.Serial), serialRaw)
-	if err := db.db.Update(tx); err != nil {
+	if db.sqlShared {
+		tx.AssertBeforeServerTime(deadline)
+	}
+	if err := db.updateClassicJournal(ctx, tx, record.Assignment); err != nil {
 		// nosql guarantees that a failed comparison commits no writes. A
 		// competing finalizer can therefore be reported as not ready, without
 		// treating an I/O failure or lost commit acknowledgment as a refusal.
-		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) {
+		if errors.Is(err, database.ErrCompareFailed) || errors.Is(err, database.ErrTransactionConflict) || errors.Is(err, database.ErrTimeConditionFailed) {
 			return nil, empty, acme.WrapError(acme.ErrorOrderNotReadyType, err, "local order reservation was refused")
 		}
 		return nil, empty, fmt.Errorf("local reservation is uncertain: %w", err)

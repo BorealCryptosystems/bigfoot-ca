@@ -15,7 +15,7 @@ import (
 )
 
 type boundLocalRecoveryStore interface {
-	ClassicLocalV3FinalizationStore
+	boundFinalizationStore
 	GetClassicLocalFinalizationIntent(context.Context, string) (ClassicLocalFinalizationIntent, [32]byte, error)
 }
 
@@ -55,7 +55,7 @@ func (o *Order) reconcileBoundFinalization(ctx context.Context, database DB, aut
 	if !ok {
 		return NewErrorISE("bound observation journal is unavailable")
 	}
-	active, err := store.ClassicLocalV3Active()
+	active, err := store.BoundFinalizationV3Active()
 	if err != nil {
 		return WrapErrorISE(err, "bound observation journal lookup failed")
 	}
