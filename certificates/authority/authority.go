@@ -189,6 +189,14 @@ func (a *Authority) ReloadAdminResources(ctx context.Context) (result error) {
 		adminList = a.config.AuthorityConfig.Admins
 	}
 
+	// Administration may load a different declaration from persistent storage.
+	// Check it against the runtime binding before initializing any provider or
+	// replacing the live collection; configuration alone is not that evidence.
+	if a.issuerRuntime != nil {
+		if err := a.issuerRuntime.bindProvisioners(provList); err != nil {
+			return err
+		}
+	}
 	provisionerConfig, err := a.generateProvisionerConfig(ctx)
 	if err != nil {
 		return admin.WrapErrorISE(err, "error generating provisioner config")

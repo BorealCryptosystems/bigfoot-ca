@@ -1024,3 +1024,21 @@ is checked against the same set; binding a different set is a conflict.
 A verified ACME account without the required revocation permission receives
 HTTP 403 with the `unauthorized` ACME problem type. Storage failures remain
 server errors; they do not become authorization denials or evidence of absence.
+
+
+When administration is enabled, the provisioner IDs and types loaded from its
+database must match the runtime's public declaration. This is checked before
+initializing providers and on every administration reload. A mismatch fails
+without replacing the in-memory collection; administration itself remains
+available when the declarations match.
+
+A persisted OIDC token-only policy is refused on reopening and the registry
+is left intact. There is no automatic migration or policy grant. To correct
+such a pre-release policy, stop the service and use the existing offline SDK:
+construct an unattached `IssuerRuntime`, reopen the recorded revision, prepare
+an explicitly approved revision with the required certificate-holder rights,
+and activate it through the normal revision checks. Do not attach the old
+revision to an authority or use it for issuance. Close that offline runtime,
+then reopen the corrected revision through `ca.NewIssuerService`, with the
+configured provisioner list. Preserve the registry and its historical records;
+do not delete or recreate it to bypass the refusal.

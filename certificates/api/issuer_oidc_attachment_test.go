@@ -6,6 +6,7 @@ package api
 import (
 	"crypto/x509"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -36,4 +37,46 @@ func TestIssuerRuntimeOIDCAttachment(t *testing.T) {
 	var coverage *registry.RevocationCoverageError
 	require.ErrorAs(t, err, &coverage)
 	require.Equal(t, "oidc-requires-certificate-holder-revocation", coverage.Losses[0].Reason)
+	head, err := f.s.CurrentRevision()
+	require.NoError(t, err)
+	require.NoError(t, f.r.Close())
+	f.r, err = authority.NewIssuerRuntime(f.s, f.g, time.Hour, LocalCRLReader, cfg.AuthorityConfig.Provisioners)
+	require.NoError(t, err)
+	candidate.Keys = f.catalog(t, 1)
+	candidate.Activation.Expected = head
+	_, err = f.r.Reopen(t.Context(), permit(candidate, authority.ReopenRevision), candidate)
+	require.ErrorAs(t, err, &coverage)
+	_, err = f.r.Current()
+	require.ErrorIs(t, err, registry.ErrMissing)
+	unchanged, err := f.s.CurrentRevision()
+	require.NoError(t, err)
+	require.Equal(t, head, unchanged)
+
+	// An operator may correct an existing policy through the offline SDK.
+	// The old revision is never attached to a serving authority. No certificate
+	// is issued and the ordinary approval/activation checks remain in force.
+	require.NoError(t, f.r.Close())
+	f.r, err = authority.NewIssuerRuntime(f.s, f.g, time.Hour, LocalCRLReader)
+	require.NoError(t, err)
+	_, err = f.r.Reopen(t.Context(), permit(candidate, authority.ReopenRevision), candidate)
+	require.NoError(t, err)
+	corrected := f.propose(t, []decision.IssuerState{decision.Active}, func(spec *registry.RevisionSpec, policies *authority.IssuerPolicies) {
+		spec.Bindings = []registry.IssuerBinding{{Protocol: registry.Native, Provisioner: "users", Fixed: f.paths[0].Generation}}
+		policies.Certificates = candidate.Policies.Certificates
+		grant := candidate.Policies.Revocation[0]
+		grant.Self = true
+		policies.Revocation = []authority.RevocationGrant{grant}
+	})
+	_, err = f.r.Activate(t.Context(), permit(corrected, authority.ChangeRevision), corrected)
+	require.NoError(t, err)
+	head, err = f.s.CurrentRevision()
+	require.NoError(t, err)
+	require.NoError(t, f.r.Close())
+	f.r, err = authority.NewIssuerRuntime(f.s, f.g, time.Hour, LocalCRLReader, cfg.AuthorityConfig.Provisioners)
+	require.NoError(t, err)
+	corrected.Keys = f.catalog(t, 1)
+	corrected.Activation.Expected = head
+	_, err = f.r.Reopen(t.Context(), permit(corrected, authority.ReopenRevision), corrected)
+	require.NoError(t, err)
+
 }
