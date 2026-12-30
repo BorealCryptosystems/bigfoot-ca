@@ -399,8 +399,9 @@ certificate key for classical and ML-DSA profiles. Account creation and
 rollover do not search previously issued certificates, so they cannot
 guarantee that a holder never reuses a certificate key as an account key. The
 `key-change` URL advertised by the ACME directory supports account key
-rollover authenticated by the old and new keys on bbolt and Badger V2 local
-databases. Other database drivers refuse key change. A key already held by
+rollover authenticated by the old and new keys on the supported bbolt,
+Badger v1/v2, PostgreSQL and MySQL stores through `nosql`. Stores without the
+required transactional capability refuse key change. A key already held by
 another account receives HTTP 409 and that account's `Location` if known;
 an inactive account or a stale old key receives HTTP 401. A CSR outside the
 allowed subject profiles receives HTTP 400 with the ACME `badCSR` problem.
@@ -412,7 +413,7 @@ it until they know which key the server accepts.
 `NewACMEClientWithAccountKey` accepts only a `newAccount` response with HTTP
 200 or 201 and a nonempty `Location`; `NewACMEClient` uses
 the same check. A caller that relied on an incomplete account response must
-correct its ACME server or handle the returned error. On bbolt and Badger V2,
+correct its ACME server or handle the returned error. On the supported stores,
 the rollover writes the account and both key indexes in one database
 transaction. An error during commit can leave the client uncertain whether
 the old or new key is active; it must not infer the state from the HTTP error.
@@ -420,9 +421,9 @@ The transaction prevents a new rollover from leaving one of its key indexes
 orphaned between separate writes. An existing database may still contain
 inconsistent account indexes; an empty index blocks account creation and
 rollover until it is diagnosed. Preserve a backup before diagnosing or
-repairing such a database. There is no automated server repair. Use one active
-CA writer per account database; concurrent writers outside the same CA instance
-are not qualified. For a
+repairing such a database. There is no automated server repair. Embedded stores
+require one process. Shared PostgreSQL/MySQL stores follow the fixed-issuer
+multi-instance deployment boundary described above. For a
 durable account, persist the existing account URL and both private keys in
 approved secret storage before calling `RotateAccountKeyWithKey`. On an uncertain response,
 use `OpenACMEClientWithAccountKey` against that URL with each key to identify

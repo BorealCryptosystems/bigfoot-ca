@@ -41,6 +41,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
 	"github.com/go-chi/chi/v5"
 	gojose "github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
 	"github.com/smallstep/linkedca"
 	"github.com/smallstep/nosql/testutil"
 )
@@ -186,7 +187,8 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 	}
 	provisionerName := randomSLHProofV1ID(t)
 	holderName := randomSLHProofV1ID(t)
-	authorityID := randomSLHProofV1ID(t)
+	authorityID := uuid.NewString()
+	prepareSLHSharedCRLRole(t, driver, dataSource, authorityID)
 	newConfiguration := func() *config.Config {
 		return &config.Config{
 			Root:             []string{issuerPath},
@@ -223,6 +225,12 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 				Root: servicePath,
 			},
 			DB: &db.Config{Type: driver, DataSource: dataSource},
+			CRL: &config.CRLConfig{
+				Enabled:          true,
+				GenerateOnRevoke: true,
+				CacheDuration:    &provisioner.Duration{Duration: time.Hour},
+				IDPurl:           "https://ca.example.invalid/crl",
+			},
 		}
 	}
 	cfg := newConfiguration()
@@ -547,4 +555,7 @@ func testSLHProofTwoHTTPAuthorities(t *testing.T, driver, dataSource string) {
 		handle, adminTarget); err == nil {
 		t.Fatal("removed administrative role remained valid")
 	}
+	t.Run("SharedRevocationAndCRL", func(t *testing.T) {
+		testSLHSharedRevocation(t, first, second, client, leaf, issuerDER)
+	})
 }
