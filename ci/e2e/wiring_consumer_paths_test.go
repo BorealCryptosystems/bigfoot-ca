@@ -17,6 +17,17 @@ func checkACMEConsumerPaths(t *testing.T, inputs *commandInputs) {
 	const certificate = "cli/command/certificate."
 	const utils = "cli/utils/cautils."
 	for owner, calls := range map[string][]string{
+		certificate + "mtcTrustAnchorsAction": {
+			"view.Announcement(operation, time.Now().UTC())",
+			"view.Current(operation, time.Now().UTC())",
+		},
+		certificate + "bootstrapMTCGeneration": {
+			"(transport.GenerationUpdateClient{RPC: rpc, Store: state.GenerationStore}).Fetch(operation, approval, evidence)",
+			"state.ApplyGeneration(operation, prepared, time.Now().UTC())",
+		},
+		"cli/command/ca.inventoryMTCAction": {
+			`ca.InspectMTCInventory(ctxCall, cfg, now, ctx.Int("max-read-rows"), ctx.Int64("max-read-bytes"), ctx.Duration("timeout"))`,
+		},
 		certificate + "issueMTCAction": {
 			"client.NewTrackedOrderContext(operation, payload)",
 			"client.FetchMTCOrderContext(operation, order.ID, orderLimit)",
@@ -45,7 +56,10 @@ func checkACMEConsumerPaths(t *testing.T, inputs *commandInputs) {
 			"ac.GetChallengeContext(operation, ch.URL)",
 		},
 		certificate + "retrieveMTCAction": {
-			"client.FetchMTCOrderContext(operation, ctx.Args().Get(3), orderLimit)",
+			"fetchMTCOrderBundle(operation, ctx, bundleLimit)",
+		},
+		certificate + "fetchMTCOrderBundle": {
+			"client.FetchMTCOrderContext(operation, ctx.Args().Get(3), ctx.Int64(\"max-order-bytes\"))",
 			"client.FetchMTCBundleContext(operation, order.CertificateURL, bundleLimit)",
 		},
 		certificate + "retrieveRelativeMTCBundle": {

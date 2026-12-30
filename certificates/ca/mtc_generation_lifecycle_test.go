@@ -29,6 +29,11 @@ import (
 
 func configureGenerationLifecycle(t *testing.T, cfg *config.Config, changes ...func(*truststate.TrustGenerationV1)) truststate.TrustGenerationV1 {
 	t.Helper()
+	return configureGenerationLifecycleStores(t, cfg, nil, changes...)
+}
+
+func configureGenerationLifecycleStores(t *testing.T, cfg *config.Config, prepare func(), changes ...func(*truststate.TrustGenerationV1)) truststate.TrustGenerationV1 {
+	t.Helper()
 	lifecycle := cfg.MTC.Lifecycle
 	now := time.Now().UTC()
 	document := truststate.TrustGenerationV1{
@@ -62,6 +67,9 @@ func configureGenerationLifecycle(t *testing.T, cfg *config.Config, changes ...f
 	}
 	payload, err := truststate.EncodeTrustGenerationV1(document, now, lifecycle.MaxPolicyBytes)
 	require.NoError(t, err)
+	if prepare != nil {
+		prepare()
+	}
 	stateOwner, err := db.OpenForRole(lifecycle.StateStore)
 	require.NoError(t, err)
 	anchorOwner, err := db.OpenForRole(lifecycle.AnchorStore)

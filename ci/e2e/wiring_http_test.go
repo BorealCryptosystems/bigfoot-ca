@@ -216,6 +216,18 @@ func mountCall(files *token.FileSet, file *ast.File, call *ast.CallExpr) string 
 // These branches dispatch outside a registry. Keep the handler, role and
 // resource checks together so a missing alias or a removed gate is visible.
 var directHandlers = map[string][]string{
+	"ca/mtc_family_services.go attachMTCFamily":                                 {"ca.attachMTCGenerationUpdate(family.lifecycle)"},
+	"ca/mtc_services.go attachMTC":                                              {"ca.attachMTCGenerationUpdate(validator)"},
+	"ca/mtc_generation_distribution.go attachMTCGenerationUpdate":               {"mtcGenerationDistributionHandler(ca.mtcDistributionSrv.Handler, state, *options)", "ca.mtcDistributionSrv.Handler = handler"},
+	"ca/mtc_generation_distribution.go mtcGenerationDistributionHandler":        {"transport.NewPrivateGenerationTrustUpdateHandler(state", "handler.ServeHTTP(w, r)", "resources.ServeHTTP(w, r)"},
+	"mtc/transport/generation_update.go NewPrivateGenerationTrustUpdateHandler": {"access.enter(w, r)", `r.URL.Path != "/internal/mtc/trust/state"`, "store.PublicationSnapshot(", "json.Marshal(value)", "w.Write(data)"},
+	"mtc/transport/generation_update.go GenerationUpdateClient.Fetch":           {"http.NewRequestWithContext(ctx, http.MethodGet", "client.RPC.http.Do(request)", "client.Store.PrepareDelegatedGeneration("},
+	"mtc/transport/guard_client.go GuardClient.path":                            {`prefix := "/internal/mtc/guard"`, `c.LogNumber != 0`, `strconv.FormatUint(uint64(c.LogNumber), 10)`, `return prefix + "/" + operation`},
+	"mtc/transport/mirror_client.go MirrorClient.path":                          {`prefix := "/internal/mtc/mirror/"`, `c.LogNumber != 0`, `strconv.FormatUint(uint64(c.LogNumber), 10)`, `return prefix + operation`},
+	"mtc/transport/fenced_family.go GuardClient.fencedPath":                     {`fencedLogPath("guard", c.LogNumber, operation)`},
+	"mtc/transport/fenced_family.go MirrorClient.fencedPath":                    {`fencedLogPath("mirror", c.LogNumber, operation)`},
+	"mtc/transport/fenced_family.go fencedLogPath":                              {`prefix := "/internal/mtc/v2/" + role`, `number != 0`, `strconv.FormatUint(uint64(number), 10)`, `return prefix + "/" + operation`},
+
 	"mtc/transport/fenced_client.go lookupFencedEffect":  {"client.call(ctx, http.MethodPost, path", "response.Found"},
 	"mtc/transport/c2sp_monitor.go NewC2SPMirrorHandler": {"handleAddCheckpoint(w, r, replica, a)", "handleAddEntries(w, r, replica, a)", "handleSignSubtree(w, r, replica, a)", "replica.CheckpointNote()", "replica.EntryBundle(", "replica.Tile("},
 	"internal/metrix/meter.go New":                       {"promhttp.HandlerFor(", "m.Handler = mux"},
@@ -229,7 +241,8 @@ var directHandlers = map[string][]string{
 	"mtc/transport/distribution.go NewPrivateC2SPDistributionHandler": {"r.Method != http.MethodGet", `resource == "checkpoint"`, `resource == "landmarks"`, `strings.HasPrefix(resource, "tile/")`},
 	"mtc/transport/distribution_live.go Handler":                      {"r.Method != http.MethodGet", `resource == "checkpoint"`, `resource == "landmarks"`, `strings.HasPrefix(resource, "tile/")`},
 	"mtc/transport/public_distribution.go Handler":                    {"r.Method != http.MethodGet", `resource == "checkpoint"`, `resource == "ldp" && public.LDPEnabled`, `resource == "landmarks"`, `strings.HasPrefix(resource, "tile/")`},
-	"mtc/transport/public_mirror.go Handler":                          {"r.Method != http.MethodGet", `resource == "checkpoint"`, `strings.HasPrefix(resource, "tile/")`},
+	"mtc/transport/public_mirror.go Handler":                          {"r.Method != http.MethodGet", "servePublicMirrorSnapshot("},
+	"mtc/transport/public_mirror.go servePublicMirrorSnapshot":        {`resource == "checkpoint"`, `strings.HasPrefix(resource, "tile/")`},
 	"mtc/transport/trust_update.go NewPrivateTrustUpdateHandler":      {"r.Method != http.MethodGet", `r.URL.Path != "/internal/mtc/trust/state"`},
 }
 

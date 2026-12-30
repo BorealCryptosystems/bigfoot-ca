@@ -4,6 +4,8 @@
 package e2e
 
 import (
+	"go/ast"
+	"go/parser"
 	"strings"
 	"testing"
 )
@@ -58,6 +60,16 @@ func (m *operationMatrix) protocol(t *testing.T, route string) {
 		if strings.Contains(route, "localRefreshPath") {
 			key = "POST /internal/mtc/mirror/public/refresh"
 		}
+		if parts := strings.SplitN(route, " ", 3); len(parts) == 3 {
+			if prefix := mtcHandlerPrefixes[parts[1]]; prefix != "" {
+				expr, err := parser.ParseExpr(strings.ReplaceAll(parts[2], "<handler>", "handler"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				key = rpcScopedPath(expr.(*ast.CallExpr).Args[0], prefix)
+				m.privateRPC(t, strings.Replace(key, prefix+"/", prefix+"/{logNumber}/", 1), route+" [family]")
+			}
+		}
 		m.privateRPC(t, key, route)
 	default:
 		t.Errorf("unclassified mounted operation %s", route)
@@ -65,7 +77,11 @@ func (m *operationMatrix) protocol(t *testing.T, route string) {
 }
 
 func (m *operationMatrix) privateRPC(t *testing.T, key, route string) {
-	rpc := rpcContracts[key]
+	rpc, ok := rpcContract(key)
+	if !ok {
+		t.Errorf("unclassified private RPC %s", key)
+		return
+	}
 	test := "TestMTCInternalRPCBoundaries"
 	switch {
 	case strings.Contains(key, "/trust/"):
@@ -82,6 +98,7 @@ func (m *operationMatrix) direct(t *testing.T) {
 	m.record(t, "GET /livez", "API and ACME only", "listener policy", "writeListenerLiveness", "HTTP probe", "exception: supervision", "liveness without private state", "TestListenerContracts")
 	const trust = "GET /internal/mtc/trust/state"
 	m.privateRPC(t, trust, trust)
+	m.record(t, trust+" [generation]", "configured MTC private distribution", "approved mTLS reader and service SPKI", "GenerationStore.PublicationSnapshot", "GenerationUpdateClient.Fetch", "certificate/bootstrap-mtc-trust", "validated prepared generation, installed explicitly", "TestMTCConfiguredGenerationUpdate TestMTCSingleConfiguredGenerationUpdate TestMTCSharedGenerationAndInventory")
 	for _, item := range []struct {
 		file, listener, auth string
 		resources            []string

@@ -28,7 +28,7 @@ func newOperationMatrix(t *testing.T, tests map[string]bool) *operationMatrix {
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		key, options, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if !slices.Contains(strings.Fields(options), "client-cert") {
+		if !slices.Contains(strings.Fields(options), "client-cert") && !slices.Contains(strings.Fields(options), "distribution-client-cert") {
 			continue
 		}
 		action := commandPath(key)

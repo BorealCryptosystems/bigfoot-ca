@@ -83,7 +83,7 @@ func wireInventory(t *testing.T) []string {
 	adminFunctions := make(map[string]*ast.FuncDecl)
 	manual := make(map[string]string)
 	constants := make(map[string]string)
-	rpc := rpcInventory{handlers: make(map[string]string), clients: make(map[string]string)}
+	rpc := rpcInventory{factories: make(map[string]bool), handlers: make(map[string]string), clients: make(map[string]string)}
 	for _, base := range []string{"certificates", "cli", "cli-utils"} {
 		root := filepath.Join("..", "..", base)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -133,8 +133,15 @@ func wireInventory(t *testing.T) []string {
 			}
 			for _, decl := range source.Decls {
 				name := "package"
+				receiverName := ""
 				if fn, ok := decl.(*ast.FuncDecl); ok {
 					name = fn.Name.Name
+					if fn.Recv != nil {
+						receiverName = strings.TrimPrefix(wireText(files, fn.Recv.List[0].Type), "*")
+					}
+					if _, ok := directHandlers[rel+" "+receiverName+"."+name]; ok {
+						manual[rel+" "+receiverName+"."+name] = wireText(files, fn)
+					}
 					if _, ok := directHandlers[rel+" "+name]; ok {
 						manual[rel+" "+name] = wireText(files, fn)
 					}
@@ -167,7 +174,7 @@ func wireInventory(t *testing.T) []string {
 				ast.Inspect(decl, func(node ast.Node) bool {
 					if call, ok := node.(*ast.CallExpr); ok {
 						if strings.HasPrefix(rel, "mtc/transport/") {
-							rpc.collect(t, files, name, call)
+							rpc.collect(t, files, name, receiverName, call)
 						}
 						if line := mountCall(files, source, call); line != "" {
 							routes = append(routes, fmt.Sprintf("%s %s %s", rel, name, line))

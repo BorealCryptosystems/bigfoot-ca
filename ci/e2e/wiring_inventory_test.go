@@ -179,6 +179,8 @@ func (r *functionReview) classify(pkg, receiver string, fn *ast.FuncDecl, files 
 		return functionDecision{internalOnly, "protected checkpoint, log or signature transition"}
 	case pkg == "certificates/mtc/ledger" || pkg == "certificates/mtc/effect":
 		return functionDecision{internalOnly, "durable transaction step owned by the MTC protocol"}
+	case strings.HasPrefix(pkg, "certificates/mtc/internal/"):
+		return functionDecision{internalOnly, "internal nosql adapter, not a public operational surface"}
 	case strings.HasPrefix(pkg, "certificates/mtc/") && fn.Name.IsExported():
 		return functionDecision{localOnly, "in-process MTC trust, proof or component configuration"}
 	case strings.HasPrefix(pkg, "certificates/mtc/"):
@@ -254,6 +256,7 @@ func reviewedFunctions(t *testing.T) *functionReview {
 	r.reviewClients(t)
 	r.reviewServices(t)
 	r.reviewIntegrationObjects(t)
+	r.reviewMTCGenerations(t)
 	r.reviewResponders(t)
 	r.reviewCommands(t)
 	r.reviewIssuerInterfaces(t)

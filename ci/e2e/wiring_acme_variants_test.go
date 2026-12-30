@@ -100,7 +100,7 @@ func checkMTCActionCalls(t *testing.T, path string, file *ast.File) {
 		required = "NewACMEClientWithAccountKeyContext NewTrackedOrderContext FetchMTCOrderContext AuthorizeMTCOrderContext FinalizeMTCOrderContext FinalizeMTCLifecycleOrderWithLifetimeContext"
 	case "command/certificate/retrieve_mtc.go":
 		action = "retrieveMTCAction"
-		required = "OpenACMEClientWithAccountKeyContext FetchMTCOrderContext FetchMTCBundleContext retrievePublicMTCBundle retrieveRelativeMTCBundle writeVerifiedMTCBundle"
+		required = "fetchMTCOrderBundle retrievePublicMTCBundle retrieveRelativeMTCBundle writeVerifiedMTCBundle"
 	case "command/certificate/revoke_mtc.go":
 		action = "revokeMTCAction"
 		required = "verifiedMTCRevocationInput OpenACMEClientWithAccountKeyContext RevokeMTCCertificateContext"
