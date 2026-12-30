@@ -47,11 +47,16 @@ func testRoutedServiceAccount(t *testing.T, tokenRevocation bool) {
 	f.openTransition(t, cfg, nil)
 	first.register(t, f.store)
 	const subject = "system:serviceaccount:demo:worker"
-	encoded, err := json.Marshal([]any{p.GetType(), p.GetID(), "kubernetes/serviceaccount", subject})
-	require.NoError(t, err)
-	principal := sha256.Sum256(append([]byte("bigfoot/native/jwt-principal\x00"), encoded...))
+	principalFor := func(sub string) registry.Digest {
+		encoded, err := json.Marshal([]any{p.GetType(), p.GetID(), "kubernetes/serviceaccount", sub})
+		require.NoError(t, err)
+		return sha256.Sum256(append([]byte("bigfoot/native/jwt-principal\x00"), encoded...))
+	}
+	const otherPopulationSubject = "system:serviceaccount:demo:operator"
+	principal := principalFor(subject)
 	spec := registry.RevisionSpec{Issuers: []registry.IssuerSpec{first.spec}, Bindings: []registry.IssuerBinding{
 		{Protocol: registry.Native, Provisioner: p.GetID(), Fixed: first.spec.Path.Generation, Population: "workloads", Principals: []registry.Digest{principal}},
+		{Protocol: registry.Native, Provisioner: p.GetID(), Fixed: first.spec.Path.Generation, Population: "operators", Principals: []registry.Digest{principalFor(otherPopulationSubject)}},
 	}}
 	mask, ok := decision.ExtendedUsages([]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	require.True(t, ok)
@@ -61,17 +66,24 @@ func testRoutedServiceAccount(t *testing.T, tokenRevocation bool) {
 	rules := listenerRules(spec.Issuers)
 	rules.Certificates = []decision.Policy{{Scope: scope, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}}
 	rules.Revocation = []authority.RevocationGrant{{Self: !tokenRevocation, Token: tokenRevocation, Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow}}}}
+	other := scope
+	other.Population = "operators"
+	rules.Certificates = append(rules.Certificates, decision.Policy{Scope: other, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted})
+	rules.Revocation = append(rules.Revocation, authority.RevocationGrant{Self: !tokenRevocation, Token: tokenRevocation, Policy: decision.Policy{Scope: other, Global: decision.Rights{Revoke: decision.Allow}}})
 	f.changeListener(t, spec, rules, []issuers.Source{first.source}, first.spec.CRLScope)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
 	roots := serveBudgetListener(t, instance, instance.srv, native)
 	serveBudgetListener(t, instance, instance.insecureSrv, public)
 	client := newTransitionClient(t, cfg, roots, nil)
-	credential := func(sub string) string {
+	credential := func(sub string, expired ...bool) string {
 		t.Helper()
 		signer, err := gojose.NewSigner(gojose.SigningKey{Algorithm: gojose.ES256, Key: credentialKey}, nil)
 		require.NoError(t, err)
 		now := time.Now().Unix()
+		if len(expired) != 0 && expired[0] {
+			now -= 3600
+		}
 		data, err := json.Marshal(map[string]any{"iss": "kubernetes/serviceaccount", "sub": sub, "iat": now + 1,
 			"nbf": now - 1, "exp": now + 300, "kubernetes.io/serviceaccount/service-account.name": "worker"})
 		require.NoError(t, err)
@@ -88,6 +100,7 @@ func testRoutedServiceAccount(t *testing.T, tokenRevocation bool) {
 	}{
 		{"first", token, "", http.StatusCreated},
 		{"new-csr-same-credential", token, "", http.StatusCreated},
+		{"other-population", credential(otherPopulationSubject), "", http.StatusCreated},
 		{"foreign-principal", credential("system:serviceaccount:demo:other"), "", http.StatusForbidden},
 		{"selector", token, first.spec.Path.Generation.String(), http.StatusForbidden},
 	} {
@@ -119,9 +132,13 @@ func testRoutedServiceAccount(t *testing.T, tokenRevocation bool) {
 			require.NoError(t, issued.ServerPEM.CheckSignatureFrom(first.cert))
 			reservation, err := f.store.Issuance(uuid.MustParse(issued.IssuanceID))
 			require.NoError(t, err)
-			require.Equal(t, "workloads", reservation.Request.Assignment.Population)
-			require.Equal(t, registry.Digest(principal), reservation.Request.Principal)
-			if tokenRevocation {
+			expectedPopulation, owner, foreign := "workloads", subject, otherPopulationSubject
+			if tc.name == "other-population" {
+				expectedPopulation, owner, foreign = "operators", otherPopulationSubject, subject
+			}
+			require.Equal(t, expectedPopulation, reservation.Request.Assignment.Population)
+			require.Equal(t, principalFor(owner), reservation.Request.Principal)
+			{
 				revoke := func(ott string) int {
 					t.Helper()
 					body, err := json.Marshal(api.RevokeRequest{IssuanceID: issued.IssuanceID, Serial: issued.ServerPEM.SerialNumber.String(), OTT: ott, Passive: true, ReasonCode: 1})
@@ -137,10 +154,18 @@ func testRoutedServiceAccount(t *testing.T, tokenRevocation bool) {
 					require.NotContains(t, string(payload), ott)
 					return response.StatusCode
 				}
-				require.NotEqual(t, http.StatusOK, revoke(credential("system:serviceaccount:demo:other")))
+				require.Equal(t, http.StatusNotFound, revoke(credential("system:serviceaccount:demo:other")))
+				require.Equal(t, http.StatusUnauthorized, revoke(credential(owner, true)))
+				require.Equal(t, http.StatusNotFound, revoke(credential(foreign)))
 				_, err := f.store.Revocation(reservation.ID)
 				require.ErrorIs(t, err, registry.ErrMissing)
-				require.Equal(t, http.StatusOK, revoke(token))
+				if !tokenRevocation {
+					require.Equal(t, http.StatusForbidden, revoke(tc.token))
+					_, err := f.store.Revocation(reservation.ID)
+					require.ErrorIs(t, err, registry.ErrMissing)
+					return
+				}
+				require.Equal(t, http.StatusOK, revoke(tc.token))
 				recorded, err := f.store.Revocation(reservation.ID)
 				require.NoError(t, err)
 				require.NoError(t, instance.auth.ScopedLists().Publish(t.Context(), recorded.Scope))

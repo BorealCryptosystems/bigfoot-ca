@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
@@ -87,6 +88,7 @@ type runtimeOwner struct {
 	guard          *registry.Guard
 	bind           BindDistribution
 	lifetime       time.Duration
+	adapters       map[string]provisioner.Type
 }
 
 // IssuerRuntime shares one owner across copies. Its writer lock serializes
@@ -97,11 +99,23 @@ type IssuerRuntime struct{ owner *runtimeOwner }
 // NewIssuerRuntime starts closed to traffic. The caller retains the guard
 // and store and must keep both open until the service and runtime stop.
 // lifetime is a whole number of seconds and stays fixed across hot reloads.
-func NewIssuerRuntime(s *registry.Store, g *registry.Guard, lifetime time.Duration, bind BindDistribution) (*IssuerRuntime, error) {
+// Supply the service provisioners to check adapter-specific coverage before
+// preparing revisions. When omitted for offline assembly, Authority attachment
+// binds and checks them before serving. A bound adapter set cannot be changed.
+func NewIssuerRuntime(s *registry.Store, g *registry.Guard, lifetime time.Duration, bind BindDistribution, adapters ...provisioner.List) (*IssuerRuntime, error) {
 	if s == nil || g == nil || lifetime <= 0 || lifetime%time.Second != 0 || bind == nil {
 		return nil, registry.ErrInvalid
 	}
-	return &IssuerRuntime{owner: &runtimeOwner{store: s, guard: g, bind: bind, lifetime: lifetime}}, nil
+	if len(adapters) > 1 {
+		return nil, registry.ErrInvalid
+	}
+	r := &IssuerRuntime{owner: &runtimeOwner{store: s, guard: g, bind: bind, lifetime: lifetime}}
+	if len(adapters) == 1 {
+		if err := r.bindProvisioners(adapters[0]); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
 
 func (r *IssuerRuntime) snapshot() *issuerSnapshot {
@@ -193,6 +207,9 @@ func (o *runtimeOwner) prepare(ctx context.Context, permit RevisionPermit, c Iss
 	if err = checkIssuerPolicies(p.Spec, c.Policies, at); err != nil {
 		return nil, err
 	}
+	if err := checkAdapterRevocation(o.adapters, c.Policies.Revocation); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(c.Policies)
 	if err != nil {
 		return nil, registry.ErrInvalid
@@ -208,22 +225,23 @@ func (o *runtimeOwner) prepare(ctx context.Context, permit RevisionPermit, c Iss
 		lists: lists, certificates: make(map[decision.Scope]decision.Policy),
 		publicRows: visiblePolicies(c.Policies), publicRevocations: visibleRevocations(c.Policies.Revocation),
 	}
-	addReview := func(row decision.Policy) {
-		for _, e := range row.ExceptionGrants() {
-			if (row.Exception != nil || row.Scope.Protocol == decision.Publisher) && !e.EndsAt.IsZero() && (snap.deadline.IsZero() || e.EndsAt.Before(snap.deadline)) {
-				snap.deadline = e.EndsAt
-			}
-			snap.reviews = append(snap.reviews, ReviewAlert{Generation: e.Scope.Generation, Operation: e.Operation, ReviewAt: e.ReviewAt})
-		}
-	}
 	for _, rule := range c.Policies.Publication {
-		addReview(rule.Policy)
+		snap.addReview(rule.Policy)
 	}
 	for _, row := range c.Policies.Certificates {
 		snap.certificates[row.Scope] = copyListPolicy(row)
-		addReview(row)
+		snap.addReview(row)
 	}
 	return snap, nil
+}
+
+func (snap *issuerSnapshot) addReview(row decision.Policy) {
+	for _, e := range row.ExceptionGrants() {
+		if (row.Exception != nil || row.Scope.Protocol == decision.Publisher) && !e.EndsAt.IsZero() && (snap.deadline.IsZero() || e.EndsAt.Before(snap.deadline)) {
+			snap.deadline = e.EndsAt
+		}
+		snap.reviews = append(snap.reviews, ReviewAlert{Generation: e.Scope.Generation, Operation: e.Operation, ReviewAt: e.ReviewAt})
+	}
 }
 
 // Validate checks the candidate without changing the active head or

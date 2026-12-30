@@ -1003,3 +1003,24 @@ serial or issuance ID never grants ownership. These credentials keep their
 identity in `sub`; they do not substitute a certificate identifier there.
 OIDC administrative checks still apply. A different principal, provisioner,
 population or historical scope does not acquire a revocation right.
+
+
+OIDC token revocation additionally requires an administrator who is the
+original authenticated principal. It is not a revocation route for ordinary
+OIDC users. Managed OIDC scopes therefore require `Self` with a signing-capable
+subject; `Token` may supplement that route but cannot replace it. Candidate
+inspection, activation and reopening reject token-only OIDC scopes. The server
+also rejects attaching an offline SDK runtime whose current policy violates
+this condition, before it opens the authority database or serves traffic.
+
+`authority.NewIssuerRuntime` accepts an optional provisioner list for offline
+adapter-specific checks. `ca.NewIssuerService` supplies the configured list.
+An embedding application can supply it before preparing revisions; otherwise
+attachment to `authority.Authority` checks the active revision and fixes that
+list before service initialization. Only public IDs and types are retained.
+Changing this bound adapter set requires a new runtime. Each later revision
+is checked against the same set; binding a different set is a conflict.
+
+A verified ACME account without the required revocation permission receives
+HTTP 403 with the `unauthorized` ACME problem type. Storage failures remain
+server errors; they do not become authorization denials or evidence of absence.

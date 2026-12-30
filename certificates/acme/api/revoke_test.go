@@ -1333,3 +1333,16 @@ func Test_wrapUnauthorizedError(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedRevocationDenialDiagnostic(t *testing.T) {
+	cause := fmt.Errorf("wrapped: %w", authority.ErrRevocationDenied)
+	denied := wrapRevokeErr(cause)
+	if denied.Status != http.StatusForbidden || denied.Type != "urn:ietf:params:acme:error:unauthorized" || !errors.Is(denied, authority.ErrRevocationDenied) {
+		t.Fatalf("authorization denial lost its status or cause: %#v", denied)
+	}
+	failure := errors.New("storage unavailable")
+	internal := wrapRevokeErr(failure)
+	if internal.Status != http.StatusInternalServerError || !errors.Is(internal, failure) {
+		t.Fatalf("storage failure misclassified: %#v", internal)
+	}
+}

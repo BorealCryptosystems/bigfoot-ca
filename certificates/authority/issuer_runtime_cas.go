@@ -37,6 +37,9 @@ func (a *Authority) validateManagedIssuerCAS() error {
 		a.linkedCAToken != "" || !a.config.AuthorityConfig.Options.Is(casapi.SoftCAS) {
 		return refused
 	}
+	if err := a.issuerRuntime.bindProvisioners(a.config.AuthorityConfig.Provisioners); err != nil {
+		return err
+	}
 	if a.x509CAService != nil {
 		// A provider-controlled Type() assertion is not proof of local behavior.
 		software, ok := a.x509CAService.(*softcas.SoftCAS)

@@ -9,12 +9,14 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/stretchr/testify/require"
+	"net/http"
 	"testing"
 )
 
@@ -70,7 +72,15 @@ func TestBoundACMESelfRevocationProofs(t *testing.T) {
 			}}}
 			f.issuer.changeListener(t, proposal.Spec, rules, []issuers.Source{f.issuer.source}, registry.Digest{})
 			reason := 1
-			require.Error(t, f.public.client.RevokeCertificateWithAccountKeyContext(t.Context(), leaf, &reason))
+			transport := f.public.client.client.Transport
+			observed := &expiryResponseStatus{RoundTripper: transport}
+			f.public.client.client.Transport = observed
+			err = f.public.client.RevokeCertificateWithAccountKeyContext(t.Context(), leaf, &reason)
+			f.public.client.client.Transport = transport
+			var denied *acme.Error
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, int32(http.StatusForbidden), observed.status.Load())
+			require.Equal(t, "urn:ietf:params:acme:error:unauthorized", denied.Type)
 			revoker := &ACMERevocationClient{client: f.public.client}
 			require.NoError(t, revoker.RevokeCertificateWithCertificateKeyContext(t.Context(), leaf, &jose.JSONWebKey{
 				Key: key, Algorithm: jwsAlgorithm, Use: "sig",

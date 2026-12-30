@@ -387,6 +387,30 @@ func TestIssuerPlanMalformed(t *testing.T) {
 
 func TestIssuerPlanRejectsUnwiredAdapters(t *testing.T) {
 	f := planSetup(t)
+	original := planBytes(t, f.doc("active"))
+	supported, err := ParseIssuerPlan(original, "ca.json", IssuerInputs{})
+	checkPlan(t, err)
+	cfg := new(Config)
+	checkPlan(t, json.Unmarshal(original, cfg))
+	cfg.Init()
+	if !supported.checkBindings(cfg) {
+		t.Fatal("supported OIDC binding rejected")
+	}
+	// Persist an otherwise valid plan. An old revision does not grandfather an
+	// adapter that the running server cannot wire to its authenticated identity.
+	proposal := f.proposal()
+	proposal.Spec = supported.Spec()
+	ref, err := f.store.PrepareRevision(proposal, f.at)
+	checkPlan(t, err)
+	checkPlan(t, f.store.Close())
+	f.store, err = registry.Open(f.dir, f.cfg)
+	checkPlan(t, err)
+	stored, err := f.store.LoadProposal(ref)
+	checkPlan(t, err)
+	reopened := &IssuerPlan{spec: stored.Spec}
+	if !reopened.checkBindings(cfg) {
+		t.Fatal("supported stored binding rejected")
+	}
 	for _, kind := range []string{"AWS", "GCP", "Azure", "Nebula", "SSHPOP"} {
 		t.Run(kind, func(t *testing.T) {
 			doc := f.doc("active")
@@ -394,10 +418,18 @@ func TestIssuerPlanRejectsUnwiredAdapters(t *testing.T) {
 				"type": kind, "name": "workload", "id": "service",
 			}
 			raw := planBytes(t, doc)
-			for _, phase := range []string{"prepare", "reread"} {
-				if _, err := ParseIssuerPlan(raw, "ca.json", IssuerInputs{}); !errors.Is(err, ErrIssuerPlan) {
-					t.Fatalf("%s accepted an unwired %s binding: %v", phase, kind, err)
-				}
+			configured := new(Config)
+			checkPlan(t, json.Unmarshal(raw, configured))
+			configured.Init()
+			if len(configured.AuthorityConfig.Provisioners) != 2 || configured.AuthorityConfig.Provisioners[0].GetID() != "service" {
+				t.Fatal("fixture did not decode the named adapter")
+			}
+			// Exercise the actual binding gate, independently of JSON validation.
+			if reopened.checkBindings(configured) {
+				t.Fatal("stored binding accepted unwired adapter")
+			}
+			if _, err := ParseIssuerPlan(raw, "ca.json", IssuerInputs{}); !errors.Is(err, ErrIssuerPlan) {
+				t.Fatalf("preparation accepted an unwired %s binding: %v", kind, err)
 			}
 		})
 	}

@@ -309,6 +309,11 @@ func isAccountAuthorized(_ context.Context, dbCert *acme.Certificate, certToBeRe
 // wrapRevokeErr is a best effort implementation to transform an error during
 // revocation into an ACME error, so that clients can understand the error.
 func wrapRevokeErr(err error) *acme.Error {
+	if errors.Is(err, authority.ErrRevocationDenied) {
+		problem := acme.WrapError(acme.ErrorUnauthorizedType, err, "revocation permission denied")
+		problem.Status = http.StatusForbidden
+		return problem
+	}
 	if errors.Is(err, authority.ErrMTCRevocationPersisted) {
 		problem := acme.WrapErrorISE(err, "MTC CRL publication failed after revocation")
 		problem.Detail = authority.ErrMTCRevocationPersisted.Error()

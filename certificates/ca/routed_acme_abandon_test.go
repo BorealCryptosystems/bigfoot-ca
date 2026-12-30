@@ -15,6 +15,7 @@ import (
 	acmedb "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/smallstep/nosql/database"
 )
 
 func (f *preparedACMEFixture) reserveOnly(t *testing.T) (acme.ClassicLocalFinalizationIntent, [32]byte) {
@@ -60,7 +61,7 @@ func TestBoundACMEReservationRecovery(t *testing.T) {
 				sha256.Sum256([]byte(intent.OrderID)), sha256.Sum256([]byte(intent.AccountID)))
 			require.ErrorIs(t, err, registry.ErrMissing)
 			_, err = f.db.GetClassicLocalSignedResult(t.Context(), intent.OrderID)
-			require.Error(t, err)
+			require.True(t, database.IsErrNotFound(err), "expected absent signed result, got %v", err)
 		})
 	}
 }

@@ -27,11 +27,11 @@ type IssuerService struct {
 // activating or reopening a revision through Runtime, then attach the
 // service with WithIssuerService. Close Runtime after stopping the CA.
 func NewIssuerService(cfg *config.Config, s *registry.Store, g *registry.Guard, lifetime time.Duration) (*IssuerService, error) {
-	if cfg == nil || !cfg.CRL.IsEnabled() || len(cfg.DNSNames) == 0 || len(cfg.DNSNames) > registry.MaxPlanBindings || cfg.Address == "" {
+	if cfg == nil || cfg.AuthorityConfig == nil || !cfg.CRL.IsEnabled() || len(cfg.DNSNames) == 0 || len(cfg.DNSNames) > registry.MaxPlanBindings || cfg.Address == "" {
 		return nil, registry.ErrInvalid
 	}
 	service := &IssuerService{address: cfg.Address, insecure: cfg.InsecureAddress, names: slices.Clone(cfg.DNSNames)}
-	r, err := authority.NewIssuerRuntime(s, g, lifetime, service.bind)
+	r, err := authority.NewIssuerRuntime(s, g, lifetime, service.bind, cfg.AuthorityConfig.Provisioners)
 	if err != nil {
 		return nil, err
 	}
