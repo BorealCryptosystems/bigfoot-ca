@@ -42,7 +42,7 @@ func selectMTCRevocationIssuer(ctx context.Context, db acme.DB,
 	if err != nil {
 		return nil, nil, err
 	}
-	if order.MTC.Origin != "" && !order.MatchesMTCIssuance(selected.Origin()) {
+	if !order.MatchesMTCIssuance(selected.Origin()) {
 		return nil, nil, invalid
 	}
 	return selected, order, nil

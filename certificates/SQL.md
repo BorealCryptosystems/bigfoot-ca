@@ -4,6 +4,22 @@ Bigfoot CA supports PostgreSQL and MySQL through its `nosql` storage
 interface. A successful build does not establish qualification of a particular
 multi-instance deployment or of an experimental issuance workflow.
 
+The supported multi-instance X.509 topology follows the step-ca model:
+instances serve the same CA with one identically configured issuing intermediate,
+share PostgreSQL or MySQL through `nosql`, and use synchronized configuration.
+The operator distributes configuration changes and reloads or restarts every
+instance; sharing the database does not synchronize `ca.json` or signing keys.
+This topology uses the fixed-issuer configuration without a multi-issuer plan.
+An issuer-plan registry and its guard are local resources, not shared SQL state.
+Do not deploy concurrent replicas of an issuer-plan authority using separate
+local registries and assume that their serials, key blocks or CRL state are
+coordinated. Configuring SQL for other CA data does not change that boundary.
+Embedded databases remain single-process stores. Experimental MTC has a separate
+deployment contract and is not part of this X.509 topology.
+
+For the upstream deployment model and its ACME concurrency limitations, see
+[step-ca high availability](https://smallstep.com/docs/step-ca/certificate-authority-server-production/#high-availability).
+
 For MySQL `db.dataSource`, Bigfoot CA rejects `clientFoundRows=true` because
 conditional writes rely on affected-row counts. Remove that option from an
 existing configuration; the driver default is `false`.

@@ -23,6 +23,16 @@ contact a service, and this summary does not authorize an operation. The
 existing `entries`, their meanings and schema version remain unchanged so
 schema 1 readers can ignore the new array.
 
+## Multi-instance X.509 deployment
+
+The multi-instance scope is the step-ca topology: the same CA and fixed issuing
+intermediate on every instance, synchronized configuration, and PostgreSQL or
+MySQL shared through `nosql`. It does not extend the local multi-issuer registry
+or its guard across processes. A SQL database for other authority data does not
+make an issuer-plan deployment a shared registry. See [SQL storage behavior](certificates/SQL.md)
+for the configuration and deployment boundary. Experimental MTC remains a separate
+role and deployment contract.
+
 ## Interpret a local report
 
 Run either command without arguments. Compare reports from the same source,

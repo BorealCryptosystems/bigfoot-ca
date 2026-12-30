@@ -224,6 +224,7 @@ func runMTCRevocations(t *testing.T, generateOnRevoke bool, maxEntries int) {
 		checkRevocationCRL(t, ca, trust, first, false)
 		checkRevocationCRL(t, ca, trust, second, false)
 		rejectUnboundRevocations(t, ca, client, base, cfg.MTC.TransportRoot, first, second, trust, status)
+		checkMTCRevocationStoredBinding(t, ca, client, first)
 		if err := client.RevokeMTCCertificate(first.relative.Raw, nil); err != nil {
 			t.Fatal(err)
 		}

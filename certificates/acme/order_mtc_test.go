@@ -132,6 +132,29 @@ func TestMTCBindingIncludesOrderOwnerAndExactCSR(t *testing.T) {
 	if _, err := order.mtcBinding("origin", nil); err == nil {
 		t.Fatal("empty CSR received a binding")
 	}
+	// Single-log records may omit the redundant origin field, but the
+	// request hash must still bind the origin and every issuance property.
+	legacy := first
+	legacy.Origin = ""
+	order.MTC = &legacy
+	if !order.MatchesMTCIssuance("origin") || order.MatchesMTCIssuance("other origin") {
+		t.Fatal("single-log binding was not verified against its original log")
+	}
+	for name, change := range map[string]func(*Order){
+		"account":     func(o *Order) { o.AccountID += "x" },
+		"provisioner": func(o *Order) { o.ProvisionerID += "x" },
+		"validity":    func(o *Order) { o.NotAfter = o.NotAfter.Add(time.Second) },
+		"CSR":         func(o *Order) { o.MTC.CSRHash[0] ^= 1 },
+		"request":     func(o *Order) { o.MTC.RequestID[0] ^= 1 },
+	} {
+		modified := *order
+		binding := legacy
+		modified.MTC = &binding
+		change(&modified)
+		if modified.MatchesMTCIssuance("origin") {
+			t.Errorf("altered single-log %s accepted", name)
+		}
+	}
 }
 
 func TestMTCSubmissionFailurePreservesDiagnostic(t *testing.T) {

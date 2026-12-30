@@ -42,6 +42,11 @@ func (o *Order) MatchesMTCIssuance(origin string) bool {
 		return false
 	}
 	expected, err := o.mtcBindingForHash(origin, o.MTC.CSRHash)
+	if o.MTC.Origin == "" {
+		// A fixed single-log record can omit the redundant origin field.
+		// The request hash still includes the selected log's actual origin.
+		expected.Origin = ""
+	}
 	return err == nil && expected == *o.MTC
 }
 
