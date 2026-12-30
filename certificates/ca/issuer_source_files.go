@@ -167,11 +167,15 @@ func (r *issuerSourceReader) source(ctx context.Context, entry IssuerSourceFile,
 			return source, err
 		}
 		if r.software == nil {
-			r.software, err = softkms.New(ctx, apiv1.Options{Type: apiv1.SoftKMS})
+			manager, lease, openErr := r.owner.providerPool().acquire("softkms", func() (apiv1.KeyManager, error) {
+				return softkms.New(ctx, apiv1.Options{Type: apiv1.SoftKMS})
+			})
+			err = openErr
 			if err != nil {
 				return source, ErrIssuerServiceFile
 			}
-			r.owner.managers = append(r.owner.managers, r.software)
+			r.software = manager.(*softkms.SoftKMS)
+			r.owner.managers = append(r.owner.managers, lease)
 		}
 		source = issuers.Software(profile, r.software, key.Reference, pass)
 	} else {
@@ -186,18 +190,23 @@ func (r *issuerSourceReader) source(ctx context.Context, entry IssuerSourceFile,
 		}
 		manager := r.opened[m.Name]
 		if manager == nil {
-			var pin []byte
-			if m.PINFile != "" {
-				pin, err = r.password(m.PINFile)
-				if err != nil {
-					return source, err
+			opened, lease, openErr := r.owner.providerPool().acquire("pkcs11:"+m.URI, func() (apiv1.KeyManager, error) {
+				var pin []byte
+				if m.PINFile != "" {
+					var err error
+					pin, err = r.password(m.PINFile)
+					if err != nil {
+						return nil, err
+					}
 				}
-			}
-			manager, err = pkcs11.New(ctx, apiv1.Options{Type: apiv1.PKCS11, URI: m.URI, Pin: string(pin)})
+				return pkcs11.New(ctx, apiv1.Options{Type: apiv1.PKCS11, URI: m.URI, Pin: string(pin)})
+			})
+			err = openErr
 			if err != nil {
 				return source, fmt.Errorf("issuer source %d: PKCS#11 manager unavailable", index+1)
 			}
-			r.owner.managers = append(r.owner.managers, manager)
+			manager = opened.(*pkcs11.PKCS11)
+			r.owner.managers = append(r.owner.managers, lease)
 			r.opened[m.Name] = manager
 		}
 		source = issuers.Token(profile, manager, instance, key.Primary, key.Second)

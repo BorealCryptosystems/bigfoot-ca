@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
@@ -41,13 +42,13 @@ type IssuerStartup struct {
 // preserved. On success close Runtime after stopping the attached CA. Neither
 // the store nor the caller's provider managers are closed by this function.
 func ReopenIssuerService(ctx context.Context, cfg *config.Config, store *registry.Store, guard *registry.Guard, input IssuerStartup) (*IssuerService, error) {
-	return openIssuerService(ctx, cfg, store, guard, input, authority.ReopenRevision)
+	return openIssuerService(ctx, cfg, store, guard, input, authority.ReopenRevision, nil)
 }
 
 // Both local operations verify the same pinned selection and policies. Only
 // reopening transfers the prepared catalog to the live runtime; maintenance
 // closes it without enabling traffic or changing the active revision.
-func openIssuerService(ctx context.Context, cfg *config.Config, store *registry.Store, guard *registry.Guard, input IssuerStartup, action authority.RevisionAction) (*IssuerService, error) {
+func openIssuerService(ctx context.Context, cfg *config.Config, store *registry.Store, guard *registry.Guard, input IssuerStartup, action authority.RevisionAction, resources io.Closer) (*IssuerService, error) {
 	if ctx == nil || cfg == nil || store == nil || guard == nil || input.Plan == nil ||
 		action != authority.ReopenRevision && action != authority.RepairPublication ||
 		input.OtherRoles == nil || len(input.OtherRoles) > registry.MaxPlanBindings ||
@@ -90,6 +91,11 @@ func openIssuerService(ctx context.Context, cfg *config.Config, store *registry.
 	catalog, err := input.Plan.Prepare(store, input.Sources, input.OtherRoles, time.Now().UTC())
 	if err != nil {
 		return nil, errors.Join(err, service.Runtime().Close())
+	}
+	if resources != nil {
+		if err := catalog.OwnResources(resources); err != nil {
+			return nil, errors.Join(err, catalog.Close(), service.Runtime().Close())
+		}
 	}
 	permit := authority.RevisionPermit{
 		Action: action, Expected: head, Candidate: head.Candidate,

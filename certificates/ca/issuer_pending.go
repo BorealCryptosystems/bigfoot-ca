@@ -6,6 +6,7 @@ package ca
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"time"
@@ -59,29 +60,37 @@ func (s *LocalIssuerService) stagePendingRevision(ctx context.Context, cfg *conf
 		}
 		return err
 	}
-	// Stage now owns the independent catalog. The enclosing service retains
-	// its provider managers until both the active and pending catalogs close.
+	// Stage owns the independent catalog and its provider leases. A shared
+	// manager remains open until every catalog using it has drained.
 	b.catalog = nil
 	return nil
 }
 
 // A revision changes the issuer selection and its explicit trust anchors,
 // not listener identity, provisioner authentication or other service settings.
-// Compare serialized public configuration without mutating either caller.
-func sameIssuerServiceSettings(current, next *config.Config) bool {
-	if current == nil || next == nil {
-		return false
+// Retain only a digest of the canonical settings, not another long-lived copy
+// of configuration credentials. The caller's configuration is not mutated.
+func issuerServiceSettings(cfg *config.Config) (registry.Digest, error) {
+	if cfg == nil {
+		return registry.Digest{}, ErrIssuerServiceFile
 	}
-	a, b := *current, *next
-	a.Root, b.Root = nil, nil
-	a.Issuers, b.Issuers = nil, nil
-	a.IssuerBindings, b.IssuerBindings = nil, nil
-	x, err := json.Marshal(a)
+	copy := *cfg
+	copy.Root, copy.Issuers, copy.IssuerBindings = nil, nil, nil
+	raw, err := json.Marshal(copy)
+	defer clear(raw)
+	if err != nil {
+		return registry.Digest{}, err
+	}
+	return sha256.Sum256(raw), nil
+}
+
+func sameIssuerServiceSettings(current, next *config.Config) bool {
+	a, err := issuerServiceSettings(current)
 	if err != nil {
 		return false
 	}
-	y, err := json.Marshal(b)
-	return err == nil && bytes.Equal(x, y)
+	b, err := issuerServiceSettings(next)
+	return err == nil && a == b
 }
 
 // loadRevisionCandidate uses the already reopened current runtime. A zero
@@ -104,7 +113,7 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 		return nil, err
 	}
 	defer clear(raw)
-	b := &issuerBootstrap{owned: s}
+	b := &issuerBootstrap{owned: s, borrowed: true}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if checkIssuerJSON(raw) != nil || d.Decode(&b.document) != nil {
@@ -112,8 +121,25 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 	}
 	doc := b.document.Service
 	base := s.document
+	settings, err := issuerServiceSettings(current)
+	if err != nil || s.settings != (registry.Digest{}) && settings != s.settings {
+		return nil, ErrIssuerServiceFile
+	}
+	status, err := s.service.Runtime().Current()
+	if err != nil {
+		return nil, err
+	}
+	base.Revision = status.Revision
+	if (doc.RegistryDatabase == nil) != (base.RegistryDatabase == nil) ||
+		doc.RegistryDatabase != nil && *doc.RegistryDatabase != *base.RegistryDatabase {
+		return nil, ErrIssuerServiceFile
+	}
+
+	if doc.Revision != base.Revision {
+		return nil, registry.ErrConflict
+	}
 	if doc.RegistryDirectory != base.RegistryDirectory || doc.RegistryConfiguration != base.RegistryConfiguration ||
-		doc.Revision != base.Revision || doc.AdmissionWaitSeconds != base.AdmissionWaitSeconds ||
+		doc.AdmissionWaitSeconds != base.AdmissionWaitSeconds ||
 		doc.AdmissionCapacity != base.AdmissionCapacity || len(doc.Administration) != 0 || doc.PendingRevision != nil ||
 		b.document.Approval == (registry.Digest{}) || len(doc.Sources) > registry.MaxPlanIssuers ||
 		len(doc.TokenManagers) > registry.MaxPlanIssuers || doc.OtherRoles == nil || len(doc.OtherRoles) > registry.MaxPlanBindings {
@@ -165,7 +191,14 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 		}
 		roles = append(roles, key)
 	}
-	sources, clearSecrets, err := s.openSources(ctx, doc, plan.Spec())
+	resources := &LocalIssuerService{pool: s.providerPool()}
+	transferred := false
+	defer func() {
+		if !transferred && !errors.Is(err, issuers.ErrClose) {
+			err = errors.Join(err, resources.Close())
+		}
+	}()
+	sources, clearSecrets, err := resources.openSources(ctx, doc, plan.Spec())
 	defer clearSecrets()
 	if err != nil {
 		return nil, err
@@ -178,6 +211,10 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 	if err != nil {
 		return nil, err
 	}
+	if err = b.catalog.OwnResources(resources); err != nil {
+		return nil, errors.Join(err, b.catalog.Close())
+	}
+	transferred = true
 	if err = ctx.Err(); err != nil {
 		if closeErr := b.catalog.Close(); closeErr != nil {
 			return nil, errors.Join(err, issuers.ErrClose, closeErr)

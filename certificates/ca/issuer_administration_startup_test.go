@@ -55,10 +55,15 @@ func issuerFileAdminClient(t *testing.T, f issuerFileFixture, subject string) *A
 	t.Helper()
 	issuer, err := pemutil.ReadCertificate(f.cfg.Root[0])
 	require.NoError(t, err)
-	password, err := os.ReadFile(f.doc.Sources[0].Local.PasswordFile)
+	source := f.doc.Sources[0].Local
+	if source == nil {
+		source = f.doc.Sources[0].Software
+	}
+	require.NotNil(t, source)
+	password, err := os.ReadFile(source.PasswordFile)
 	require.NoError(t, err)
 	defer clear(password)
-	issuerKey, err := pemutil.Read(f.doc.Sources[0].Local.Reference, pemutil.WithPassword(password))
+	issuerKey, err := pemutil.Read(source.Reference, pemutil.WithPassword(password))
 	require.NoError(t, err)
 	extension, err := (&provisioner.Extension{Type: provisioner.TypeJWK, Name: "witness"}).ToExtension()
 	require.NoError(t, err)

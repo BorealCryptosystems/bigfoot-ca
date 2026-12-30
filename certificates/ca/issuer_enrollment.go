@@ -54,6 +54,16 @@ type IssuerEnrollmentResult struct {
 // provider calls. An error after signing can follow a durable completed result.
 // No key generation, anchor approval, chain import or activation is performed.
 func CreateIssuerCSR(ctx context.Context, store *registry.Store, filename string) (result *IssuerEnrollmentResult, err error) {
+	owned := &LocalIssuerService{}
+	defer func() {
+		if !errors.Is(err, issuers.ErrClose) {
+			err = errors.Join(err, owned.Close())
+		}
+	}()
+	return createIssuerCSR(ctx, store, filename, owned, false)
+}
+
+func createIssuerCSR(ctx context.Context, store *registry.Store, filename string, owned *LocalIssuerService, live bool) (result *IssuerEnrollmentResult, err error) {
 	if ctx == nil || store == nil {
 		return nil, registry.ErrInvalid
 	}
@@ -103,12 +113,6 @@ func CreateIssuerCSR(ctx context.Context, store *registry.Store, filename string
 	if err != nil || initialIssuerRoles(spki, doc.OtherRoles) != nil {
 		return nil, issuers.ErrConflict
 	}
-	owned := &LocalIssuerService{}
-	defer func() {
-		if !errors.Is(err, issuers.ErrClose) {
-			err = errors.Join(err, owned.Close())
-		}
-	}()
 	reader, err := newIssuerSourceReader(owned, doc.TokenManagers)
 	if err != nil {
 		return nil, err
@@ -130,13 +134,19 @@ func CreateIssuerCSR(ctx context.Context, store *registry.Store, filename string
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	csr, err := issuers.PrepareCSR(store, registry.Enrollment{
+	enrollment := registry.Enrollment{
 		ID:         id,
 		Generation: generation,
 		KeyRef:     source.Reference(),
 		SubjectDER: name,
 		SPKI:       spki,
-	}, source)
+	}
+	var csr []byte
+	if live {
+		csr, err = issuers.PrepareLiveCSR(ctx, store, enrollment, source)
+	} else {
+		csr, err = issuers.PrepareCSR(store, enrollment, source)
+	}
 	if err != nil {
 		return nil, err
 	}

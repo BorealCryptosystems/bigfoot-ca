@@ -100,6 +100,7 @@ func ActivateInitialIssuerRevision(ctx context.Context, cfg *config.Config, file
 }
 
 type issuerBootstrap struct {
+	borrowed  bool
 	document  IssuerBootstrapFile
 	owned     *LocalIssuerService
 	catalog   *issuers.Catalog
@@ -112,6 +113,9 @@ func (b *issuerBootstrap) close() error {
 		if err := b.catalog.Close(); err != nil {
 			return errors.Join(issuers.ErrClose, err)
 		}
+	}
+	if b.borrowed {
+		return nil
 	}
 	return b.owned.Close()
 }

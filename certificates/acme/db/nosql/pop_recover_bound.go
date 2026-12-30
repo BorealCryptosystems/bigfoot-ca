@@ -38,15 +38,6 @@ func (db *DB) RecoverBoundPoPOrder(ctx context.Context, accountID, provisionerID
 		order.Status != acme.StatusProcessing {
 		return nil, registry.ErrConflict
 	}
-	trace, err := db.readPoPTrace(orderID)
-	if err != nil {
-		return nil, err
-	}
-	if !trace.matchesOrder(order) || !trace.Engaged ||
-		trace.AccountID != accountID || trace.ProvisionerID != provisionerID ||
-		trace.Phase != popTraceEngaged && trace.Phase != popTraceSigned && trace.Phase != popTraceStored {
-		return nil, registry.ErrConflict
-	}
 	account, err := db.getPoPDBAccount(ctx, accountID)
 	if err != nil {
 		return nil, err
@@ -63,6 +54,18 @@ func (db *DB) RecoverBoundPoPOrder(ctx context.Context, accountID, provisionerID
 	}
 	if active {
 		return nil, acme.ErrPoPFinalizerActive
+	}
+	// A reserved trace is intentionally not engaged yet. Observe the local
+	// finalizer before interpreting that transient phase as a failed effect.
+	// Account and order ownership above remain mandatory for this refusal.
+	trace, err := db.readPoPTrace(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if !trace.matchesOrder(order) || !trace.Engaged ||
+		trace.AccountID != accountID || trace.ProvisionerID != provisionerID ||
+		trace.Phase != popTraceEngaged && trace.Phase != popTraceSigned && trace.Phase != popTraceStored {
+		return nil, registry.ErrConflict
 	}
 	binding := authority.ACMEOrderBinding{Assignment: *order.Assignment, OrderID: orderID,
 		AccountID: accountID, ProvisionerID: provisionerID, InitialPolicyDigest: sha256.Sum256(order.InitialPolicyJSON)}

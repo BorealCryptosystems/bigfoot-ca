@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -23,13 +24,42 @@ import (
 // PrepareCSR reserves the identity before signing. Replay returns the
 // persisted request without reopening the signer or generating a new key.
 func PrepareCSR(store *registry.Store, e registry.Enrollment, source Source) ([]byte, error) {
+	return prepareCSR(nil, store, e, source)
+}
+
+// PrepareLiveCSR uses the live registry's provider admission before opening
+// or signing. It shares the durable enrollment owner with offline PrepareCSR;
+// no transaction remains open while awaiting or using the provider.
+func PrepareLiveCSR(ctx context.Context, store *registry.Store, e registry.Enrollment, source Source) ([]byte, error) {
+	if ctx == nil {
+		return nil, registry.ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return prepareCSR(ctx, store, e, source)
+}
+
+func prepareCSR(ctx context.Context, store *registry.Store, e registry.Enrollment, source Source) ([]byte, error) {
 	if store == nil || !source.valid() || source.Reference() != e.KeyRef {
 		return nil, ErrSource
 	}
 	var signingErr error
 	der, err := store.EnrollCSR(e, func() ([]byte, error) {
 		var csr []byte
-		csr, signingErr = source.CreateCSR(e.SubjectDER, e.SPKI)
+		create := func() error {
+			csr, signingErr = source.CreateCSR(e.SubjectDER, e.SPKI)
+			return signingErr
+		}
+		if ctx != nil {
+			provider := source.Reference()
+			if source.mode == token {
+				provider = source.instance
+			}
+			signingErr = store.WithProvider(ctx, provider, create)
+		} else {
+			signingErr = create()
+		}
 		return csr, signingErr
 	})
 	// Preserve the safe provider classification, particularly uncertain signer
@@ -196,9 +226,11 @@ type Catalog struct {
 // Never hold a signer mutex while waiting for a provider claim.
 type membership struct {
 	sync.RWMutex
-	store  *registry.Store
-	roles  []identity.PublicKey
-	closed bool
+	store     *registry.Store
+	roles     []identity.PublicKey
+	closed    bool
+	resources io.Closer
+	closeErr  error
 }
 
 // SharesOwner reports whether two catalogs share handle lifetimes. A copy
@@ -209,8 +241,9 @@ func (c *Catalog) SharesOwner(other *Catalog) bool {
 }
 
 type entry struct {
-	mu     sync.Mutex
-	signer *bound
+	mu       sync.Mutex
+	signer   *bound
+	closeErr error
 }
 
 // NewCatalog consumes all supplied handles, even on failure. limit is the
@@ -322,11 +355,12 @@ func (e *entry) close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.signer == nil {
-		return nil
+		return e.closeErr
 	}
 	b := e.signer
 	e.signer = nil
-	return b.key.close()
+	e.closeErr = b.key.close()
+	return e.closeErr
 }
 
 // Retire waits for the selected handle, then closes it. This only releases
@@ -344,14 +378,18 @@ func (c *Catalog) Retire(id uuid.UUID) error {
 	return e.close()
 }
 
-// Close drops all signing capabilities. It does not close the registry or
-// shared managers. Every call waits for each handle to be released.
+// Close drops all signing capabilities, then releases attached provider
+// leases. It does not close the registry or managers owned by another catalog.
+// Every call waits for each handle to be released and retains a close failure.
 func (c *Catalog) Close() error {
 	if c == nil || c.entries == nil {
 		return nil
 	}
 	c.membership.Lock()
 	defer c.membership.Unlock()
+	if c.membership.closed {
+		return c.membership.closeErr
+	}
 	c.membership.closed = true
 	var result error
 	for _, e := range c.entries {
@@ -359,5 +397,11 @@ func (c *Catalog) Close() error {
 			result = ErrClose
 		}
 	}
+	if result == nil && c.membership.resources != nil {
+		if err := c.membership.resources.Close(); err != nil {
+			result = errors.Join(ErrClose, err)
+		}
+	}
+	c.membership.closeErr = result
 	return result
 }

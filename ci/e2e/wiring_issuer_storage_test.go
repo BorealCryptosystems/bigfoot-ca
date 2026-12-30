@@ -11,13 +11,14 @@ import (
 func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	const registry = "certificates/db/registry"
 	const issuers = "certificates/authority/issuers"
+	r.add(t, issuers, localOnly, "local candidate assembly transfers its provider leases to the catalog before staging; no independent signing or storage authority", "Catalog.OwnResources")
 	r.add(t, registry, sdkOnly, "immutable public population values and coverage diagnostics; resolution requires an already authenticated principal and grants no operation",
 		"IssuerBinding.EffectivePopulation Assignment.EffectivePopulation Proposal.ResolveBinding RevocationCoverageError.Error RevocationCoverageError.Unwrap")
 	r.add(t, registry, internalOnly, "runtime validation and activation own coverage checks; authenticated ACME newOrder owns assignment before insertion",
 		"Store.CheckRevocationCoverage Guard.AssignAuthenticatedOrder")
 	r.add(t, registry, localOnly, "ca revoke --offline owns the exact local CA-key target and mandate; protocol adapters use Guard.Revoke for issued certificates and cannot acquire local CA power", "Store.RecordRevocation")
 	r.add(t, issuers, localOnly, "local source selection, enrollment and signer ownership through ca issuer commands or server startup; no remote key-path or manager injection",
-		"Local Software Token PrepareCSR Open NewCatalog NewRetiredCatalog Handle.Close Catalog.Close Source.CreateCSR Source.CheckPossession")
+		"Local Software Token PrepareCSR PrepareLiveCSR Open NewCatalog NewRetiredCatalog Handle.Close Catalog.Close Source.CreateCSR Source.CheckPossession")
 	r.add(t, issuers, sdkOnly, "embedding adapter metadata and resource management; readiness is not authorization and Retire only closes a handle without changing durable issuer state",
 		"Source.Algorithm Source.Format Source.MatchesSelection Source.Reference Catalog.SharesOwner Catalog.Ready Catalog.Retire Catalog.ProviderID Catalog.SignerProfile")
 	r.add(t, issuers, internalOnly, "authenticated authority adapters own exact assignments and guards before catalog signing or activation; no independent catalog endpoint",
@@ -25,7 +26,7 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 	r.add(t, registry, localOnly, "ca issuer continuity inspect/prepare/check validates an approved public dossier in a stopped registry; no signing, activation or remote grant",
 		"Store.PrepareContinuity")
 	r.add(t, registry, localOnly, "local initialization, conversion or service startup owns site identity and handles; Resume completes only the owning initialization transaction, not a new PKI attempt",
-		"Begin Resume Published Open Store.Close")
+		"Begin Resume Published Open Store.Close PrepareDatabaseSchema InitializeDatabase ResumeDatabase OpenDatabase")
 	r.add(t, registry, localOnly, "local issuer inventory and parent/anchor commands; input custody and explicit approval remain on the operator host",
 		"InspectInventoryReport Store.PinAnchor Store.RegisterPath Store.RecordParent")
 	r.add(t, registry, sdkOnly, "read-only bounded inventory and index helpers for embedding tools; no independent trust or operation grant",
@@ -51,6 +52,10 @@ func (r *functionReview) reviewIssuerStorage(t *testing.T) {
 func TestIssuerStorageInventory(t *testing.T) {
 	r := reviewedFunctions(t)
 	for key, want := range map[string]functionClass{
+		"certificates/db/registry.PrepareDatabaseSchema":   localOnly,
+		"certificates/db/registry.InitializeDatabase":      localOnly,
+		"certificates/db/registry.ResumeDatabase":          localOnly,
+		"certificates/db/registry.OpenDatabase":            localOnly,
 		"certificates/authority/issuers.Catalog.Retire":    sdkOnly,
 		"certificates/authority/issuers.Catalog.IssueACME": internalOnly,
 		"certificates/authority/issuers.PrepareCSR":        localOnly,

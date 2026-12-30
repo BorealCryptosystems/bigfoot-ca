@@ -68,5 +68,6 @@ func openNextIssuerRevision(ctx context.Context, current, next *config.Config, r
 		}
 		return nil, errors.Join(err, owned.Close())
 	}
+	b.borrowed = false
 	return b, nil
 }

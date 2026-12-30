@@ -18,6 +18,8 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"WithPrincipal")
 	const ca = "certificates/ca"
 	const authority = "certificates/authority"
+	r.add(t, ca+".LocalIssuerService", localOnly, "trusted local operator borrows the live registry and provider leases; no remote paths or new authorization; validation and activation retain their authenticated routes",
+		"PrepareNextIssuerRevision PublishNextIssuerCRL StageIssuerRevision WithdrawIssuerRevision CreateIssuerCSR EnrollmentCSR PinAnchor RegisterPath RecordParent RegisterCRLScope InspectIssuerContinuity PrepareIssuerContinuity CheckIssuerContinuity")
 	r.add(t, authority+"/admin", sdkOnly, "preserves the existing error cause for SDK and CLI diagnostics without an independent operation", "Error.Unwrap")
 	r.add(t, authority+"/admin/db/nosql", internalOnly, "authorized provisioner update binds the exact current and next rows before the owning store transaction", "DB.PrepareEnrollmentUpdate DB.PrepareProfileUpdate")
 	r.add(t, authority+"/admin/db/nosql", internalOnly, "local administration bootstrap owns and commits the complete initialization transaction", "AddInitialAdministration")
@@ -108,6 +110,19 @@ func TestIssuerInventoryRejectsUnreviewedOperation(t *testing.T) {
 func TestIssuerInventoryDistinguishesLocalAndRemote(t *testing.T) {
 	r := reviewedFunctions(t)
 	for key, want := range map[string]functionClass{
+		"certificates/ca.LocalIssuerService.PrepareNextIssuerRevision":  localOnly,
+		"certificates/ca.LocalIssuerService.PublishNextIssuerCRL":       localOnly,
+		"certificates/ca.LocalIssuerService.StageIssuerRevision":        localOnly,
+		"certificates/ca.LocalIssuerService.WithdrawIssuerRevision":     localOnly,
+		"certificates/ca.LocalIssuerService.CreateIssuerCSR":            localOnly,
+		"certificates/ca.LocalIssuerService.EnrollmentCSR":              localOnly,
+		"certificates/ca.LocalIssuerService.PinAnchor":                  localOnly,
+		"certificates/ca.LocalIssuerService.RegisterPath":               localOnly,
+		"certificates/ca.LocalIssuerService.RecordParent":               localOnly,
+		"certificates/ca.LocalIssuerService.RegisterCRLScope":           localOnly,
+		"certificates/ca.LocalIssuerService.InspectIssuerContinuity":    localOnly,
+		"certificates/ca.LocalIssuerService.PrepareIssuerContinuity":    localOnly,
+		"certificates/ca.LocalIssuerService.CheckIssuerContinuity":      localOnly,
 		"certificates/db/registry.FreezeBackup":                         localOnly,
 		"certificates/db/registry.FrozenInventory.Digest":               sdkOnly,
 		"certificates/db/registry.RestoreBackup":                        localOnly,

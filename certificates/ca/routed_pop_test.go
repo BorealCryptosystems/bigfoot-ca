@@ -29,17 +29,18 @@ import (
 )
 
 type boundPoPFixture struct {
-	rawOrder    []byte
-	key         *mlkem.PrivateKey
-	afterClaim  func()
-	afterResult func()
-	instance    *CA
-	issuer      issuerListenerFixture
-	db          *acmedb.DB
-	client      *ACMEClient
-	order       *acme.Order
-	location    string
-	spki        []byte
+	rawOrder     []byte
+	key          *mlkem.PrivateKey
+	afterReserve func()
+	afterClaim   func()
+	afterResult  func()
+	instance     *CA
+	issuer       issuerListenerFixture
+	db           *acmedb.DB
+	client       *ACMEClient
+	order        *acme.Order
+	location     string
+	spki         []byte
 }
 
 // The KEM proof traverses the real HTTPS/JWS challenge endpoint. DNS ownership

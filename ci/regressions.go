@@ -32,15 +32,21 @@ func regressionSuites() []regressionSuite {
 		{pkg: "./authority", roots: []string{"TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions"}},
 		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
-		{pkg: "./ca", roots: []string{"TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
+		{pkg: "./ca", roots: []string{"TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
 	}
 }
 
 func runRegressionSuites(r *report, out, root string, env []string, mod string) error {
 	for i, suite := range regressionSuites() {
 		pattern := "^(" + strings.Join(suite.roots, "|") + ")$"
+		budget := "10m"
+		if suite.pkg == "./ca" {
+			// Real HTTP/SDK/CLI journeys include expensive key operations.
+			// Keep their complete selection; this is a CI deadline only.
+			budget = "20m"
+		}
 		output, err := run(r, out, fmt.Sprintf("required-regressions-%d", i), filepath.Join(root, "certificates"), env, "go",
-			withModfile(mod, "test", "-mod=readonly", "-count=1", "-timeout=10m", "-json", "-run", pattern, suite.pkg)...)
+			withModfile(mod, "test", "-mod=readonly", "-count=1", "-timeout="+budget, "-json", "-run", pattern, suite.pkg)...)
 		if err != nil {
 			return err
 		}
@@ -130,11 +136,11 @@ func runRetainedSoftwareTests(r *report, out, root string, env []string, mods ma
 	}
 	registryMemoryOutput, err := run(r, out, "registry-memory-owner", filepath.Join(root, "certificates"), env, "go",
 		withModfile(mods["certificates"], "test", "-mod=readonly", "-count=1", "-json", "-tags=nosqlmemory",
-			"-timeout=300s", "-run", "^TestMemoryRegistryOwnership$", "./db/registry")...)
+			"-timeout=300s", "-run", "^(TestMemoryRegistryOwnership|TestMemoryRevisionLifecycle)$", "./db/registry")...)
 	if err != nil {
 		return err
 	}
-	if err := checkRegressionResults(registryMemoryOutput, regressionSuite{roots: []string{"TestMemoryRegistryOwnership"}}); err != nil {
+	if err := checkRegressionResults(registryMemoryOutput, regressionSuite{roots: []string{"TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle"}}); err != nil {
 		return fmt.Errorf("registry memory ownership coverage: %w", err)
 	}
 	revocationMemoryOutput, err := run(r, out, "ephemeral-revocation-refusal", filepath.Join(root, "certificates"), env, "go",

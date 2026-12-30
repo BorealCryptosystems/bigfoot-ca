@@ -21,7 +21,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/fileutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
-	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/apiv1"
 )
 
 // IssuerServiceFile is local operator configuration, not a remote API input.
@@ -49,12 +48,18 @@ type IssuerServiceFile struct {
 // an incomplete catalog close retains providers and the registry rather than
 // invalidating resources that may still be used by an operation.
 type LocalIssuerService struct {
-	document IssuerServiceFile
-	service  *IssuerService
-	store    *registry.Store
-	managers []apiv1.KeyManager
-	once     sync.Once
-	closeErr error
+	document       IssuerServiceFile
+	service        *IssuerService
+	store          *registry.Store
+	managers       []io.Closer
+	resources      sync.Mutex
+	pool           *issuerProviderPool
+	life           sync.RWMutex
+	closed         bool
+	settings       registry.Digest
+	administration *authority.IssuerAdministration
+	once           sync.Once
+	closeErr       error
 }
 
 var ErrIssuerServiceFile = errors.New("invalid or unavailable local issuer service configuration")
@@ -70,17 +75,16 @@ func (s *LocalIssuerService) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.life.Lock()
+	defer s.life.Unlock()
+	s.closed = true
 	s.once.Do(func() {
 		if s.service != nil {
 			if s.closeErr = s.service.Runtime().Close(); s.closeErr != nil {
 				return
 			}
 		}
-		for i := len(s.managers) - 1; i >= 0; i-- {
-			if s.managers[i].Close() != nil {
-				s.closeErr = errors.Join(s.closeErr, issuers.ErrClose)
-			}
-		}
+		s.closeErr = errors.Join(s.closeErr, s.releaseManagers())
 		if s.store != nil {
 			s.closeErr = errors.Join(s.closeErr, s.store.Close())
 		}
@@ -138,12 +142,21 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 		}
 		roles = append(roles, key)
 	}
-	owned := &LocalIssuerService{document: doc}
+	settings, err := issuerServiceSettings(cfg)
+	if err != nil {
+		return nil, ErrIssuerServiceFile
+	}
+	owned := &LocalIssuerService{document: doc, settings: settings}
+	resources := &LocalIssuerService{pool: owned.providerPool()}
 	fail := func(err error) (*LocalIssuerService, error) {
 		if errors.Is(err, issuers.ErrClose) {
 			return nil, err
 		}
-		return nil, errors.Join(err, owned.Close())
+		closeErr := owned.Close()
+		if errors.Is(closeErr, issuers.ErrClose) {
+			return nil, errors.Join(err, closeErr)
+		}
+		return nil, errors.Join(err, closeErr, resources.Close())
 	}
 	owned.store, err = openIssuerRegistry(doc.RegistryDirectory, doc.RegistryConfiguration, doc.RegistryDatabase)
 	if err != nil {
@@ -157,14 +170,14 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 	if err != nil || head != doc.Revision || owned.store.AuthorityID().String() != cfg.AuthorityConfig.AuthorityID {
 		return fail(errors.Join(ErrIssuerServiceFile, err))
 	}
-	sources, clearSecrets, err := owned.openSources(ctx, doc, plan.Spec())
+	sources, clearSecrets, err := resources.openSources(ctx, doc, plan.Spec())
 	defer clearSecrets()
 	if err != nil {
 		return fail(err)
 	}
 	owned.service, err = openIssuerService(ctx, cfg, owned.store, guard, IssuerStartup{
 		Revision: doc.Revision, Plan: plan, Sources: sources, OtherRoles: roles,
-	}, action)
+	}, action, resources)
 	if err != nil {
 		if errors.Is(err, issuers.ErrClose) {
 			// The catalog could not prove retirement of every signer. Do not
@@ -183,6 +196,7 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 		if err != nil {
 			return fail(err)
 		}
+		owned.administration = management
 		if doc.PendingRevision != nil {
 			if err := owned.stagePendingRevision(ctx, cfg, management, *doc.PendingRevision); err != nil {
 				return fail(err)

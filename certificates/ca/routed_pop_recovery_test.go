@@ -64,6 +64,9 @@ func (f *boundPoPFixture) cut(t *testing.T, at string) ([][]byte, casapi.KEMIssu
 			if err != nil {
 				return err
 			}
+			if f.afterReserve != nil {
+				f.afterReserve()
+			}
 			if err := f.db.ClaimPoPSigning(ctx, f.order.AccountID, f.order.ProvisionerID, f.order.ID, token); err != nil {
 				return err
 			}
