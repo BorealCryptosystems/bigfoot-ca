@@ -4,6 +4,9 @@ This is the changelog for the Bigfoot CA repository as a product. The historical
 
 ## 0.4.0 — independent issuer and subject profiles
 
+- Report ACME subject-profile conflicts in [issuer revision previews](docs/issuer-service.md), without changing provisioner permissions or finalization checks. Update the SDK and CLI with the server to decode the additional diagnostic.
+- Correct MTC configuration and restart tests, preserve real store capabilities in ACME interruption tests, distinguish schema length and content errors, and keep standalone wolfSSL peers out of Go's CGO source selection.
+
 - Choose [explicit SoftKMS or local encrypted keys](docs/composite-signing-ca.md#choose-a-key-manager) for all 18 composite CA profiles on builds with the required algorithms.
 - Restore [inherited renewal policy](docs/signature-subjects.md#renewal-overrides) with `--reset-disable-renewal`. A provisioner update without either renewal flag keeps its stored setting.
 - Verify and [revoke standalone or landmark-relative MTCs](cli/docs/mtc.md#revoke-an-mtc) with separate ACME and distribution credentials.

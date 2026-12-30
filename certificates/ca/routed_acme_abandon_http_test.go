@@ -5,6 +5,7 @@ package ca
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -22,6 +23,11 @@ import (
 
 type boundedAbandonStore interface {
 	database.DB
+	database.ContextUpdater
+	database.ContextBoundedReader
+	database.ContextPager
+	database.ContextReader
+	database.ContextLister
 	GetBounded([]byte, []byte, int) ([]byte, error)
 	ListPage([]byte, []byte, int, int) ([]*database.Entry, error)
 }
@@ -35,6 +41,11 @@ type abandonAfterReserve struct {
 	after func()
 }
 
+// Preserve native capability discovery through the observation wrapper.
+func (s *abandonAfterReserve) NoSQLDB() database.DB {
+	return s.boundedAbandonStore
+}
+
 func (s *abandonAfterReserve) arm(after func()) {
 	s.mu.Lock()
 	s.after = after
@@ -42,7 +53,14 @@ func (s *abandonAfterReserve) arm(after func()) {
 }
 
 func (s *abandonAfterReserve) Update(tx *database.Tx) error {
-	err := s.boundedAbandonStore.Update(tx)
+	return s.afterCommit(tx, s.boundedAbandonStore.Update(tx))
+}
+
+func (s *abandonAfterReserve) UpdateContext(ctx context.Context, tx *database.Tx) error {
+	return s.afterCommit(tx, s.boundedAbandonStore.UpdateContext(ctx, tx))
+}
+
+func (s *abandonAfterReserve) afterCommit(tx *database.Tx, err error) error {
 	if err != nil {
 		return err
 	}

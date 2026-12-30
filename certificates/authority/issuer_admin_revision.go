@@ -38,19 +38,20 @@ type PublicIssuer struct {
 // material and attribution. Paths are ordered from anchor to issuer.
 // DER is available for a single selected generation per read.
 type RevisionView struct {
-	Admissible       *bool                     `json:"admissible,omitempty"`
-	RevocationLosses []registry.RevocationLoss `json:"revocationLosses,omitempty"`
-	Revocation       []RevocationGrant         `json:"revocation"`
-	ACME             []ACMEAdminSetting        `json:"acme"`
-	Renewal          []RenewalChange           `json:"renewal"`
-	Authority        uuid.UUID                 `json:"authority"`
-	Epoch            uint64                    `json:"epoch"`
-	Revision         uint64                    `json:"revision"`
-	Candidate        string                    `json:"candidate"`
-	Policy           string                    `json:"policySHA256"`
-	Issuers          []PublicIssuer            `json:"issuers"`
-	Bindings         []registry.IssuerBinding  `json:"bindings"`
-	Policies         []decision.Policy         `json:"policies"`
+	ACMEProfileWarnings []ACMEProfileWarning      `json:"acmeProfileWarnings,omitempty"`
+	Admissible          *bool                     `json:"admissible,omitempty"`
+	RevocationLosses    []registry.RevocationLoss `json:"revocationLosses,omitempty"`
+	Revocation          []RevocationGrant         `json:"revocation"`
+	ACME                []ACMEAdminSetting        `json:"acme"`
+	Renewal             []RenewalChange           `json:"renewal"`
+	Authority           uuid.UUID                 `json:"authority"`
+	Epoch               uint64                    `json:"epoch"`
+	Revision            uint64                    `json:"revision"`
+	Candidate           string                    `json:"candidate"`
+	Policy              string                    `json:"policySHA256"`
+	Issuers             []PublicIssuer            `json:"issuers"`
+	Bindings            []registry.IssuerBinding  `json:"bindings"`
+	Policies            []decision.Policy         `json:"policies"`
 }
 
 func visiblePolicies(in IssuerPolicies) []decision.Policy {
@@ -137,7 +138,7 @@ func (a *Authority) CurrentIssuerRevision(ctx context.Context, generation uuid.U
 	if err != nil {
 		return RevisionView{}, err
 	}
-	if err = a.projectEnrollment(&view, snap, snap.certificates); err != nil {
+	if err = a.projectEnrollment(&view, snap, snap.certificates, false); err != nil {
 		return RevisionView{}, err
 	}
 	if err = snap.lists.checkPin(); err != nil {
@@ -218,7 +219,7 @@ func (a *Authority) PreviewIssuerRevision(ctx context.Context, in RevisionSelect
 	for _, row := range c.Policies.Certificates {
 		proposed[row.Scope] = row
 	}
-	if err = a.projectEnrollment(&view, snap, proposed); err != nil {
+	if err = a.projectEnrollment(&view, snap, proposed, true); err != nil {
 		return RevisionView{}, err
 	}
 	if err = snap.lists.checkPin(); err != nil {

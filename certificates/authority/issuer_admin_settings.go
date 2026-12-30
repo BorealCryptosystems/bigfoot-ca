@@ -27,7 +27,7 @@ type RenewalChange struct {
 	ProposedOverlap bool           `json:"allowOverlap"`
 }
 
-func (a *Authority) projectEnrollment(view *RevisionView, snap *issuerSnapshot, proposed map[decision.Scope]decision.Policy) error {
+func (a *Authority) projectEnrollment(view *RevisionView, snap *issuerSnapshot, proposed map[decision.Scope]decision.Policy, preview bool) error {
 	a.adminMutex.RLock()
 	defer a.adminMutex.RUnlock()
 	if a.provisioners == nil || a.issuerRuntime.snapshot() != snap {
@@ -54,6 +54,11 @@ func (a *Authority) projectEnrollment(view *RevisionView, snap *issuerSnapshot, 
 				return registry.ErrInvalid
 			}
 			view.ACME = append(view.ACME, ACMEAdminSetting{Provisioner: ac.GetID(), Revision: cachedProfileRevision(ac), ReplacementIdentifierPolicy: mode})
+			// Preview diagnostics concern new orders under the proposed bindings.
+			// Already accepted orders retain their own assignment and policy.
+			if preview {
+				view.ACMEProfileWarnings = append(view.ACMEProfileWarnings, acmeProfileWarnings(ac, view, proposed)...)
+			}
 		}
 		if next == "" {
 			break

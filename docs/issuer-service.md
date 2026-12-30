@@ -956,6 +956,35 @@ The administrative `validate` response adds `admissible` and, on a coverage
 refusal, `revocationLosses`, containing public scopes and diagnostic reasons.
 HTTP, SDK and JSON CLI responses preserve these fields. A successful HTTP
 preview is an inspection result; `admissible: false` never authorizes activation.
+
+The same authenticated preview reports `acmeProfileWarnings` for proposed
+new-issuance rows whose signature subject profile is excluded by the current
+ACME provisioner. Each warning contains the public policy `scope` (population,
+provisioner, generation, issuer and subject profile) and the fixed reason
+`signature_profile_denied`. It uses the provisioner's existing selection rules,
+including issuer-dependent defaults when `signaturePolicy` is absent.
+An explicit `allowedProfiles` list replaces those defaults: include every
+profile needed by the population rather than only the issuer's profile.
+These warnings belong to candidate preview, which inspects every generation.
+Current-revision inspection, including reads filtered by generation, does not
+evaluate proposed new-order compatibility.
+Use matching server, SDK and CLI versions: older strict clients can reject the
+additional response field instead of displaying the warning.
+
+These warnings are an operational compatibility diagnostic, separate from
+revision admissibility and revocation coverage. Preview, activation and the
+low-level `IssuerRuntime.Validate` never widen provisioner permissions. An
+admissible revision is not a guarantee that every ACME request can finalize.
+The authenticated HTTP, SDK and CLI preview should be inspected before
+activation; the low-level runtime validator alone does not inspect the
+authority's live provisioner policy. Historical rows without a current binding,
+revocation-only generations and denied issuance rows do not produce these
+new-order warnings. Already accepted orders retain their original assignment
+and policy; finalization continues to enforce both initial and current rules.
+The warning checks signature profile selection, not every rendered template,
+proof capability or KEM constraint. Their existing runtime controls remain in
+force.
+
 The activation guard repeats coverage checks in the revision transaction so
 issuance after inspection cannot silently invalidate the check. A missing final
 recording permission refuses the transition without changing the active

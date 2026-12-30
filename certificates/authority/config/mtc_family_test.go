@@ -63,6 +63,22 @@ func TestMTCFamilyConfiguration(t *testing.T) {
 	}
 }
 
+func TestMTCFamilyDriverCapabilities(t *testing.T) {
+	cfg := &MTCConfig{LogNumber: 1, LastLogNumber: 3, MaxActiveLandmarks: 8}
+	for _, driver := range []string{"bbolt", "badger", "badgerv2", "mysql", "postgresql"} {
+		t.Run(driver, func(t *testing.T) {
+			if err := cfg.ValidateLogFamily(&db.Config{Type: driver}); err != nil {
+				t.Fatalf("declared transaction capability refused: %v", err)
+			}
+		})
+	}
+	for _, store := range []*db.Config{nil, {Type: "unsupported-driver"}} {
+		if err := cfg.ValidateLogFamily(store); !errors.Is(err, ErrMTCSharedFamily) {
+			t.Fatalf("missing transaction capability: got %v", err)
+		}
+	}
+}
+
 func TestMTCFamilyLDPSelection(t *testing.T) {
 	cfg := validMTCConfig(t)
 	cfg.LastLogNumber = 3

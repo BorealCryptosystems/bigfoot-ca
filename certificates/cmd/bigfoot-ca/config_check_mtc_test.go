@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,8 +67,10 @@ func TestCheckConfigMTCFamilyDiagnostics(t *testing.T) {
 	}{
 		{"range", 2, 3, 8, "bbolt", config.ErrMTCLogRange},
 		{"budget", 1, 3, 0, "bbolt", config.ErrMTCFamilyBudget},
-		{"mysql", 1, 3, 8, "mysql", config.ErrMTCSharedFamily},
-		{"postgresql", 1, 3, 8, "postgresql", config.ErrMTCSharedFamily},
+		// Both drivers support family transactions. The incomplete CLI fixture
+		// must reach field validation rather than claim a missing capability.
+		{"mysql", 1, 3, 8, "mysql", errors.New("cannot load configuration or incompatible issuer, listener, challenge or provisioner policy")},
+		{"postgresql", 1, 3, 8, "postgresql", errors.New("cannot load configuration or incompatible issuer, listener, challenge or provisioner policy")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const marker = "untrusted-family-input"

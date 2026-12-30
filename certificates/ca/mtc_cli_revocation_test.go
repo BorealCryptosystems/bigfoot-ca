@@ -447,11 +447,27 @@ func exerciseRevocationCLI(t *testing.T, binary, mode string, instance *CA, cfg 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A newly constructed service has not yet verified its checkpoint. Start
+	// the real workers and wait for their readiness before requesting refresh.
+	restartContext, cancelRestart := context.WithCancel(context.Background())
+	restarted := make(chan error, 1)
+	go func() { restarted <- instance.mtc.run(restartContext) }()
 	defer func() {
+		cancelRestart()
 		if err := instance.Stop(); err != nil {
 			t.Error(err)
 		}
+		if err := <-restarted; err != nil {
+			t.Error(err)
+		}
 	}()
+	deadline = time.Now().Add(10 * time.Second)
+	for !instance.mtc.gate.available() {
+		if time.Now().After(deadline) {
+			t.Fatal("restarted MTC issuer not available")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if mode == "publication-failure" {
 		if err := instance.mtc.crlRefresh(t.Context()); err != nil {
 			t.Fatal(err)

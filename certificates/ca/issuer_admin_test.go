@@ -132,7 +132,14 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	cfg.AuthorityConfig.EnableAdmin = true
 	cfg.AuthorityConfig.Provisioners = nil
 	signer := transitionSigner(t, cfg)
-	initial := append(cfg.AuthorityConfig.Provisioners, &provisioner.ACME{Name: "orders", Type: "ACME", ReplacementIdentifierPolicy: "exact"})
+	acmePolicy := &provisioner.SignaturePolicy{AllowedProfiles: []string{"RSA"}}
+	if option.acmePreview != nil {
+		acmePolicy = option.acmePreview.policy
+	}
+	initial := append(cfg.AuthorityConfig.Provisioners, &provisioner.ACME{
+		Name: "orders", Type: "ACME", ReplacementIdentifierPolicy: "exact",
+		SignaturePolicy: acmePolicy,
+	})
 	cfg.AuthorityConfig.Provisioners = nil
 	require.NoError(t, InitializeLocalAdministration(cfg, initial, "operator"))
 	bootstrap, err := New(cfg, WithQuiet(true))
@@ -319,6 +326,10 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	// Complete the normal CRL publication before changing the issuer revision.
 	// The revoked key remains blocked; publication does not clear that decision.
 	require.NoError(t, instance.auth.ScopedLists().Publish(t.Context(), e.spec.CRLScope))
+	exerciseACMEProfilePreview(t, f, management, actor, other, spec, policy, e, orders.GetID(), option.acmePreview)
+	if option.acmePreview != nil {
+		return
+	}
 	// Preview must expose the loss even when issuance has been disabled and
 	// the omitted revocation row leaves nothing to inspect syntactically.
 	missingRights := policy

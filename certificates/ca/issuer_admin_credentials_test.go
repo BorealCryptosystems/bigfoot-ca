@@ -28,6 +28,7 @@ import (
 type issuerAdminTestOptions struct {
 	profile      string
 	loseResponse bool
+	acmePreview  *acmeProfilePreviewCase
 }
 
 func issuerProfileClient(t *testing.T, cfg *config.Config, subject, provisionerID, profile string) *AdminClient {

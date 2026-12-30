@@ -1,3 +1,5 @@
+//go:build ignore
+
 // Copyright 2026 Boreal Cryptosystems
 // SPDX-License-Identifier: Apache-2.0
 

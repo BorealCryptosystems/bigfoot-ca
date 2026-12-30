@@ -69,6 +69,24 @@ func TestIssuerAdminSuccessObjects(t *testing.T) {
 	require.True(t, issuerAdminSerial("1"))
 }
 
+func TestIssuerAdminProfileWarningDecoding(t *testing.T) {
+	body := `{"authority":"` + uuid.NewString() + `","epoch":1,"revision":2,"candidate":"` + strings.Repeat("ab", 32) +
+		`","policySHA256":"` + strings.Repeat("cd", 32) + `","issuers":[]`
+	var view authority.RevisionView
+	warning := `"acmeProfileWarnings":[{"reason":"signature_profile_denied"}]`
+	require.NoError(t, decodeIssuerAdminSuccess([]byte(body+","+warning+"}"), &view))
+	require.Len(t, view.ACMEProfileWarnings, 1)
+	require.Equal(t, "signature_profile_denied", view.ACMEProfileWarnings[0].Reason)
+	for _, tail := range []string{
+		warning + "," + warning,
+		`"ACMEProfileWarnings":[]`,
+		`"acmeProfileWarnings":"invalid"`,
+		warning + `,"unknown":true`,
+	} {
+		require.Error(t, decodeIssuerAdminSuccess([]byte(body+","+tail+"}"), &view))
+	}
+}
+
 func TestIssuerAdminContextBeforeCredentials(t *testing.T) {
 	c := &AdminClient{}
 	ctx, cancel := context.WithCancel(t.Context())
