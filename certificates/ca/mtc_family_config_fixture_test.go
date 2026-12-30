@@ -57,8 +57,16 @@ func newMTCFamilyConfigurationMode(t *testing.T, driver string, fenced bool) *mt
 
 func newMTCFamilyConfigurationCapacity(t *testing.T, driver string, fenced bool, capacity uint64) *mtcFamilyConfigurationFixture {
 	t.Helper()
+	return newMTCFamilyConfigurationIdentity(t, driver, fenced, capacity, nil)
+}
+
+func newMTCFamilyConfigurationIdentity(t *testing.T, driver string, fenced bool, capacity uint64, caID []byte) *mtcFamilyConfigurationFixture {
+	t.Helper()
 	dir := t.TempDir()
 	lab, roots, guardIdentity, mirrorIdentity := mtcLabFixture(t)
+	if caID != nil {
+		lab.CAID = append([]byte(nil), caID...)
+	}
 	lab.FencedProtocol = fenced
 	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	require.NoError(t, err)
