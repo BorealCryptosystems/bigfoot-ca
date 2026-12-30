@@ -28,7 +28,6 @@ func TestMTCMirrorFamilyService(t *testing.T) {
 		func(c *mtcLabConfig) { c.LastLogNumber = 1 },
 		func(c *mtcLabConfig) { c.MaxEntries = 0 },
 		func(c *mtcLabConfig) { c.MaxBatch = 0 },
-		func(c *mtcLabConfig) { c.FencedProtocol = true },
 		func(c *mtcLabConfig) { c.Role = "unknown" },
 	} {
 		invalid := cfg
@@ -36,6 +35,11 @@ func TestMTCMirrorFamilyService(t *testing.T) {
 		_, err := invalid.validate()
 		require.Error(t, err)
 	}
+	// Family mirrors support the fenced protocol alongside the ordinary one.
+	fenced := cfg
+	fenced.FencedProtocol = true
+	_, err = fenced.validate()
+	require.NoError(t, err)
 	for range 2 {
 		service, err := openMTCLabService(cfg, []byte("password"))
 		require.NoError(t, err)

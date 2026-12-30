@@ -116,6 +116,12 @@ func purgeIssuerRuntime(t *testing.T) (*authority.IssuerRuntime, registry.Assign
 			Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted,
 		}},
 	}
+	// The active issuance scope must retain an executable revocation path.
+	// Recovery uses the same real runtime admission as ordinary issuance.
+	policies.Revocation = []authority.RevocationGrant{{
+		Token: true, Self: true,
+		Policy: decision.Policy{Scope: policies.Certificates[0].Scope, Global: decision.Rights{Revoke: decision.Allow}},
+	}}
 	policy, err := policies.Digest(now)
 	require.NoError(t, err)
 	head, err := store.CurrentRevision()

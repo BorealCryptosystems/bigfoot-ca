@@ -1,0 +1,148 @@
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+type regressionSuite struct {
+	pkg    string
+	roots  []string
+	leaves []string
+}
+
+// These regressions run on every build profile, not just an optional full run.
+// A package pass or a skipped child cannot satisfy the required coverage.
+func regressionSuites() []regressionSuite {
+	var profiles []string
+	for _, api := range []string{"HTTP", "SDK", "CLI"} {
+		for _, policy := range []string{"implicit", "explicit-denial", "explicit-allow", "curve-denied", "curve-allowed", "size-denied", "size-allowed", "issue-denied", "issue-allowed"} {
+			profiles = append(profiles, "TestIssuerAdminProfilePreviewMatrix/"+api+"/"+policy)
+		}
+	}
+	return []regressionSuite{
+		{pkg: "./authority/config", roots: []string{"TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
+		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
+		{pkg: "./authority", roots: []string{"TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions"}},
+		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
+		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
+		{pkg: "./ca", roots: []string{"TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
+	}
+}
+
+func runRegressionSuites(r *report, out, root string, env []string, mod string) error {
+	for i, suite := range regressionSuites() {
+		pattern := "^(" + strings.Join(suite.roots, "|") + ")$"
+		output, err := run(r, out, fmt.Sprintf("required-regressions-%d", i), filepath.Join(root, "certificates"), env, "go",
+			withModfile(mod, "test", "-mod=readonly", "-count=1", "-timeout=10m", "-json", "-run", pattern, suite.pkg)...)
+		if err != nil {
+			return err
+		}
+		if err := checkRegressionResults(output, suite); err != nil {
+			return fmt.Errorf("%s regression coverage: %w", suite.pkg, err)
+		}
+	}
+	return nil
+}
+
+func checkRegressionResults(output string, suite regressionSuite) error {
+	_, skipped, err := suiteOutcomes([]byte(output))
+	if err != nil {
+		return err
+	}
+	if len(skipped) != 0 {
+		return fmt.Errorf("required regressions skipped: %v", skipped)
+	}
+	passed := make(map[string]bool)
+	for line := range strings.SplitSeq(output, "\n") {
+		if line == "" {
+			continue
+		}
+		var event struct{ Action, Test string }
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			return err
+		}
+		if event.Action == "pass" {
+			if passed[event.Test] {
+				return fmt.Errorf("duplicate regression result %s", event.Test)
+			}
+			passed[event.Test] = true
+		}
+	}
+	if len(suite.roots) == 0 {
+		return fmt.Errorf("empty required regression selection")
+	}
+	for _, names := range [][]string{suite.roots, suite.leaves} {
+		for _, name := range names {
+			if !passed[name] {
+				return fmt.Errorf("missing required regression %s", name)
+			}
+		}
+	}
+	return nil
+}
+
+// The full software campaign discovers every retained package instead of
+// maintaining a package allow-list that silently loses newly added tests.
+// Expensive issuer matrices remain in their checked partitions. External
+// prerequisites are reported as skips by suiteOutcomes, never as qualification.
+func runRetainedSoftwareTests(r *report, out, root string, env []string, mods map[string]string) error {
+	for _, module := range []string{"crypto", "certificates", "cli", "third_party/linkedca", "third_party/nosql", "third_party/xcrypto"} {
+		args := []string{"test", "-mod=readonly", "-count=1", "-json", "-parallel=4", "-timeout=45m"}
+		if module == "certificates" {
+			// This real-binary suite has a profile and an external TLS peer;
+			// run it explicitly below instead of losing its prerequisites.
+			skip := "^TestRealMLDSAStartupTLS$"
+			if r.Profile == "pqc-openssl" {
+				skip += "|" + engineTests
+			}
+			args = append(args, "-skip", skip)
+		}
+		if module == "cli" && r.Profile == "pqc-openssl" {
+			// These real-binary matrices run in checked issuance partitions.
+			args = append(args, "-skip", "^Test(ExpectedEKUACME|ACMEKEMSimpleIssuerBinary|ACMEKEMCompositeIssuerBinary|SoftKMSCompositeLifecycleCLI)$")
+		}
+		args = append(args, "./...")
+		name := "openssl-retained-" + strings.ReplaceAll(module, "/", "-")
+		if _, err := run(r, out, name, filepath.Join(root, module), env, "go", withModfile(mods[module], args...)...); err != nil {
+			return err
+		}
+	}
+	if _, err := run(r, out, "openssl-retained-jwx-peer", filepath.Join(root, "ci", "interop", "jwx"), env, "go", "test", "-mod=readonly", "-count=1", "-json", "-timeout=10m", "./..."); err != nil {
+		return err
+	}
+	return runMLDSAIntegration(r, out, root, env, mods["certificates"])
+}
+
+func runMLDSAIntegration(r *report, out, root string, env []string, mod string) error {
+	var peer string
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "BIGFOOT_OPENSSL_BIN="); ok {
+			peer = value
+		}
+	}
+	if runtime.GOOS == "linux" && peer == "" {
+		r.Commands = append(r.Commands, commandResult{
+			Name: "mldsa-real-peer", Skipped: []string{"TestRealMLDSAStartupTLS: BIGFOOT_OPENSSL_BIN with ML-DSA support is required"},
+		})
+		return nil
+	}
+	for _, profile := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+		output, err := run(r, out, "required-regressions-real-"+profile, filepath.Join(root, "certificates"),
+			setEnv(env, "BIGFOOT_TEST_MLDSA_PROFILE", profile), "go",
+			withModfile(mod, "test", "-mod=readonly", "-count=1", "-json", "-timeout=10m", "-run", "^TestRealMLDSAStartupTLS$", "./integration/mldsa")...)
+		if err != nil {
+			return err
+		}
+		if err := checkRegressionResults(output, regressionSuite{roots: []string{"TestRealMLDSAStartupTLS"}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

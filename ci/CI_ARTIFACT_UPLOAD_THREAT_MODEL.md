@@ -1,4 +1,4 @@
-# CI qualification artifact upload threat model — version 2
+# CI qualification artifact upload threat model — version 3
 
 Scope: the GitHub Actions build matrix stores `report.json`, command logs and version/module graphs in `.txt` files, temporary `.mod`/`.sum` graphs under `modfiles`, and unsigned executable test builds under the fixed runner temporary directory. The upload selects only `report.json`, `*.txt` and `modfiles/**` even when the matrix command fails. Executables remain on the runner and are not published as artifacts. The report contains binary names, sizes and SHA-256 checksums. This change does not publish release packages or grant repository write access.
 
@@ -13,3 +13,21 @@ Method: OWASP and STRIDE at the boundary between untrusted pull request source, 
 | Artifact overwrite or resource exhaustion | Unique fixed matrix names, seven-day retention, evidence-only patterns | Workflow inspection; actual hosted artifact sizes remain to be measured |
 
 This model does not attest the generated binaries or replace signed release checksums. The hosted upload and retained artifact must be observed on the exact candidate before that CI evidence can be marked PASS.
+
+## Retained and required test suites
+
+The `required-regressions-*` and `openssl-retained-*` Go test logs pass through
+`suiteOutcomes`. Uploaded logs contain terminal test/package results, bounded
+source locations and elapsed times, not arbitrary test output. Go stderr is not
+mixed into the JSON event stream or uploaded. A compiler failure before events
+can therefore have only an exit status, with no compiler message; local diagnosis
+is required in that case. This deliberate disclosure limit must not be presented
+as a successful or fully diagnosed build.
+
+Mandatory regressions additionally require their named roots and administrative
+leaves. Missing tests, skipped children, duplicate results, failures and incomplete
+streams fail that gate. Optional SQL, hardware and external-peer prerequisites
+remain visible as skips in the retained suite. A skipped case is not qualified.
+`ci/matrix_test.go` and `ci/regressions_test.go` exercise the evidence parser and
+selection failures. Local replay does not attest hosted artifact contents, the
+Windows job, or the hosted full-suite resource budget.

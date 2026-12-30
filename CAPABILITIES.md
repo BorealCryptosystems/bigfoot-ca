@@ -526,7 +526,7 @@ tests from `certificates`. The [CI workflow](.github/workflows/build.yml)
 builds both binaries and runs the real binary integration suite through:
 
 ```sh
-go run ./ci/matrix.go --mode modfile --profile pqc --go-version 1.27.5 --out /absolute/output-directory
+go run ./ci/matrix.go ./ci/regressions.go --mode modfile --profile pqc --go-version 1.27.5 --out /absolute/output-directory
 ```
 
 The output directory must be outside the candidate source tree. The workflow

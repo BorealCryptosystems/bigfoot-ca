@@ -108,7 +108,7 @@ func TestIssuerMaintenanceRetainedDER(t *testing.T) {
 	}
 }
 
-func TestIssuerMaintenanceUnknownSignature(t *testing.T) {
+func TestIssuerMaintenanceIncompleteSignatureNotReplayed(t *testing.T) {
 	for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
 		t.Run(string(engine), func(t *testing.T) {
 			f := maintenanceSetup(t, engine, "local")
@@ -157,19 +157,32 @@ func TestIssuerMaintenanceUnknownSignature(t *testing.T) {
 			require.NoError(t, catalog.Close())
 			require.NoError(t, owned.Close())
 			_, before := f.state(t)
+			// The failed attempt consumes its number, but does not replace
+			// the still-current published list. Maintenance may prepare a
+			// fresh publication, but must not reuse the consumed number.
+			require.Nil(t, before.Pending)
+			require.Equal(t, number, before.Reserved)
+			require.Equal(t, status.Published, before.Published)
+			require.NotEqual(t, before.Reserved, before.Published.Number)
 			revision, err := RefreshIssuerCRLs(t.Context(), f.cfg, f.runtime)
-			require.ErrorIs(t, err, registry.ErrUncertain)
-			require.Zero(t, revision)
+			require.NoError(t, err)
+			require.Equal(t, head, revision)
 			afterHead, after := f.state(t)
 			require.Equal(t, head, afterHead)
-			require.Equal(t, before, after)
+			next, err := before.NextNumber()
+			require.NoError(t, err)
+			require.Equal(t, next, after.Published.Number)
+			require.Equal(t, next, after.Reserved)
+			require.Nil(t, after.Pending)
+			require.Equal(t, before.Sequence, after.Published.Covered)
+			require.Equal(t, before.Policy, after.Policy)
 			binary := os.Getenv("BIGFOOT_CLI_BIN")
 			if binary == "" {
-				t.Skip("set BIGFOOT_CLI_BIN for unknown signature command refusal")
+				t.Skip("set BIGFOOT_CLI_BIN for incomplete signature maintenance verification")
 			}
-			require.Error(t, f.command(t, binary, nil))
+			require.NoError(t, f.command(t, binary, nil))
 			_, afterCommand := f.state(t)
-			require.Equal(t, before, afterCommand)
+			require.Equal(t, after, afterCommand)
 		})
 	}
 }

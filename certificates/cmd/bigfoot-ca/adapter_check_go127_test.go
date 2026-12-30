@@ -31,9 +31,19 @@ func TestInspectNativeAdapters(t *testing.T) {
 			}
 		}
 		r := checkResult{Issuer: "id-MLDSA44-Ed25519-SHA512", Role: "issuer"}
+		if _, x5c := adapter.(*provisioner.X5C); x5c {
+			adapter = &provisioner.X5C{Name: "delegate", SignaturePolicy: &provisioner.SignaturePolicy{
+				AllowedProfiles: []string{"ECDSA"},
+			}}
+		}
 		r.inspect(adapter, &config.AuthConfig{})
 		p := r.Policies[0]
-		if len(p.Operations) != 0 || len(p.Methods) != 0 || p.Limitation == "" {
+		if _, x5c := adapter.(*provisioner.X5C); x5c {
+			if !slices.Contains(p.Operations, "issue") || !slices.Equal(p.Methods, []string{"signed-request"}) ||
+				p.Signature == nil || !slices.Equal(p.Signature.AllowedProfiles, []string{"ECDSA"}) {
+				t.Fatal("composite X5C capability missing or broadened")
+			}
+		} else if len(p.Operations) != 0 || len(p.Methods) != 0 || p.Limitation == "" {
 			t.Fatalf("unsupported envelope offered for %T", adapter)
 		}
 	}

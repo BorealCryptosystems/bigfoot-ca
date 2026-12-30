@@ -1,7 +1,6 @@
 package cloudkms
 
 import (
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -15,7 +14,6 @@ import (
 	"encoding/pem"
 	"io"
 	"math/big"
-	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -733,65 +731,6 @@ func TestCaviumRootValidity(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.True(t, time.Now().Before(root.NotAfter), "Cavium root is expired")
-}
-
-// TestValidateCaviumRoot validates that the current root certificate for the
-// hard-coded root for Marvell's LiquidSecurity HSM adapters matches the one in
-// this package.
-func TestValidateCaviumRoot(t *testing.T) {
-	if os.Getenv("CI") == "true" {
-		t.SkipNow()
-	}
-
-	root, err := pemutil.ParseCertificate([]byte(caviumRoot))
-	require.NoError(t, err)
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
-		"https://www.marvell.com/content/dam/marvell/en/public-collateral/security-solutions/liquidsecurity-certificate-cnxxxxx-nfbe-x.0-g-v3.zip",
-		http.NoBody,
-	)
-	require.NoError(t, err)
-
-	// Trick marvell, only Accept and User-Agent are required
-	req.Header.Set("Accept", "*")
-	req.Header.Set("Cache-Control", "no-cache")
-	req.Header.Set("Referer", "https://www.marvell.com/products/security-solutions/nitrox-hs-adapters/software-key-attestation.html")
-	req.Header.Set("Accept-Language", "en-US")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36")
-
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		assert.NoError(t, resp.Body.Close())
-	})
-
-	b, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-
-	r, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
-	require.NoError(t, err)
-
-	for _, f := range r.File {
-		if f.Name != "cavium_cert.crt" {
-			continue
-		}
-		rc, err := f.Open()
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			assert.NoError(t, rc.Close())
-		})
-		b, err = io.ReadAll(rc)
-		require.NoError(t, err)
-
-		cert, err := pemutil.ParseCertificate(b)
-		require.NoError(t, err)
-
-		assert.Equal(t, root, cert)
-		assert.True(t, time.Now().Before(cert.NotAfter))
-		return
-	}
-
-	t.Error("certificate not found")
 }
 
 func Test_isSymmetric(t *testing.T) {

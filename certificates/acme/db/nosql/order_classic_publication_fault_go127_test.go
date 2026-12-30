@@ -50,6 +50,11 @@ func (store *classicTerminalPublicationFailure) Update(tx *database.Tx) error {
 }
 
 func TestClassicV3TerminalPublicationFailureKeepsSignedResult(t *testing.T) {
+	testClassicTerminalPublication(t, nil)
+}
+
+func testClassicTerminalPublication(t *testing.T, beforePublish func(*DB, string)) {
+	t.Helper()
 	ca, provider := newClassicOrderAuthority(t)
 	ctx := t.Context()
 	store, err := newMigratedACMEStore(t, ca.GetDatabase().(*db.DB).DB)
@@ -141,6 +146,9 @@ func TestClassicV3TerminalPublicationFailureKeepsSignedResult(t *testing.T) {
 		t.Fatalf("retry changed the signed result: %v", err)
 	}
 	store.db = underlying
+	if beforePublish != nil {
+		beforePublish(store, orderID)
+	}
 	completed, err := store.PublishClassicLocalSignedResult(ctx, orderID)
 	if err != nil || completed == nil || completed.Status != acme.StatusValid || completed.CertificateID != certificateID {
 		t.Fatalf("recovery did not publish exact result: order=%+v error=%v", completed, err)

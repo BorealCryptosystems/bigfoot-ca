@@ -16,6 +16,7 @@ import (
 	stderrors "errors"
 	"math/big"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -592,6 +593,7 @@ func TestParse(t *testing.T) {
 
 //nolint:staticcheck // required for legacy compatibility
 func TestSerialize(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "test.key")
 	tests := map[string]struct {
 		in    func() (any, error)
 		pass  string
@@ -672,20 +674,20 @@ func TestSerialize(t *testing.T) {
 			in: func() (any, error) {
 				return keyutil.GenerateKey("EC", "P-256", 0)
 			},
-			file: "./test.key",
+			file: output,
 		},
 		"ToFile Success (EC Private Key encrypted)": {
 			in: func() (any, error) {
 				return keyutil.GenerateKey("EC", "P-256", 0)
 			},
 			pass: "pass",
-			file: "./test.key",
+			file: output,
 		},
 	}
 
 	for name, test := range tests {
-		if _, err := os.Stat("./test.key"); err == nil {
-			require.NoError(t, os.Remove("./test.key"))
+		if _, err := os.Stat(output); err == nil {
+			require.NoError(t, os.Remove(output))
 		}
 		t.Logf("Running test case: %s", name)
 
@@ -837,8 +839,8 @@ func TestSerialize(t *testing.T) {
 				}
 			}
 		}
-		if _, err := os.Stat("./test.key"); err == nil {
-			require.NoError(t, os.Remove("./test.key"))
+		if _, err := os.Stat(output); err == nil {
+			require.NoError(t, os.Remove(output))
 		}
 	}
 }

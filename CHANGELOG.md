@@ -4,6 +4,8 @@ This is the changelog for the Bigfoot CA repository as a product. The historical
 
 ## 0.4.0 — independent issuer and subject profiles
 
+- Include curve, RSA-size and issuance-operation restrictions in ACME previews; run the associated regressions on every CI build profile and reject missing or skipped evidence.
+- Confirm an already published ACME result when concurrent finalization changes the quota during transaction preparation; preserve failures for incomplete results and inconsistent quotas.
 - Report ACME subject-profile conflicts in [issuer revision previews](docs/issuer-service.md), without changing provisioner permissions or finalization checks. Update the SDK and CLI with the server to decode the additional diagnostic.
 - Correct MTC configuration and restart tests, preserve real store capabilities in ACME interruption tests, distinguish schema length and content errors, and keep standalone wolfSSL peers out of Go's CGO source selection.
 

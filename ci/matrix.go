@@ -68,7 +68,7 @@ func validateCompilerProfile(profile, version string) error {
 }
 
 func main() {
-	full := flag.Bool("full", false, "run the full OpenSSL qualification selection")
+	full := flag.Bool("full", false, "run retained test packages and profile-specific issuance partitions")
 	mode := flag.String("mode", "modfile", "modfile or isolated")
 	profile := flag.String("profile", "", "pqc or pqc-openssl compiler profile")
 	wantGo := flag.String("go-version", "", "expected exact Go version")
@@ -142,7 +142,7 @@ func main() {
 		stop(err)
 	}
 	if _, err := run(&r, *out, "matrix-self-test", root, env,
-		"go", "test", "-count=1", "./ci/matrix.go", "./ci/matrix_test.go"); err != nil {
+		"go", "test", "-count=1", "./ci/matrix.go", "./ci/regressions.go", "./ci/matrix_test.go", "./ci/regressions_test.go"); err != nil {
 		stop(fmt.Errorf("matrix self-test: %w", err))
 	}
 	if *mode == "modfile" {
@@ -339,6 +339,10 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 	env = setEnv(env, "BIGFOOT_CLI_BIN", filepath.Join(out, cliName))
 	env = setEnv(env, "BIGFOOT_CA_BIN", filepath.Join(out, caName))
 	env = setEnv(env, "BIGFOOT_MTC_SERVICE_BINARY", filepath.Join(out, caName))
+	env = setEnv(env, "BIGFOOT_MTC_CLI_BIN", filepath.Join(out, cliName))
+	if err := runRegressionSuites(r, out, root, env, mods["certificates"]); err != nil {
+		return err
+	}
 	// This test requires explicit failure when the backend is absent.
 	if _, err := run(r, out, "brainpool-backend", filepath.Join(root, "crypto"), env, "go", withModfile(mods["crypto"], "test", "-count=1", "-mod=readonly", "./internal/brainpool")...); err != nil {
 		return err
@@ -359,6 +363,9 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 		return err
 	}
 	if portable {
+		if full {
+			return runRetainedSoftwareTests(r, out, root, env, mods)
+		}
 		return nil
 	}
 	if full {
@@ -378,6 +385,10 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 		}, nil); err != nil {
 			return fmt.Errorf("nosql transaction limit coverage: %w", err)
 		}
+		if err := runRetainedSoftwareTests(r, out, root, env, mods); err != nil {
+			return err
+		}
+		return runIssuanceSelections(r, out, root, env, mods)
 	}
 	suites := []struct {
 		module   string
@@ -389,29 +400,16 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 		{"cli", []string{"./command/ca/...", "./utils/cautils"}, "^Test(HealthWithStrictClientAuthentication|KEMAccountCredentialJWERoundTrip|InitCompositeProfiles)$"},
 	}
 	for i, suite := range suites {
-		// Use the existing ceiling for SLH-DSA issuance and renewal.
+		// Quick software coverage; full campaigns discover all retained packages.
 		args := []string{"test", "-mod=readonly", "-count=1", "-parallel=4", "-timeout=45m"}
-		if !full {
-			if suite.pattern == "" {
-				continue
-			}
-			args = append(args, "-run", suite.pattern)
-		} else if i == 0 {
-			// These three matrices run in checked partitions below.
-			args = append(args, "-skip", engineTests)
-		} else if suite.module == "cli" {
-			args = append(args, "-skip", "^Test(ExpectedEKUACME|ACMEKEMSimpleIssuerBinary|ACMEKEMCompositeIssuerBinary|SoftKMSCompositeLifecycleCLI)$")
+		if suite.pattern == "" {
+			continue
 		}
-		if full {
-			args = append(args, "-json")
-		}
+		args = append(args, "-run", suite.pattern)
 		args = append(args, suite.packages...)
 		if _, err := run(r, out, fmt.Sprintf("openssl-%s-%d", suite.module, i), filepath.Join(root, suite.module), env, "go", withModfile(mods[suite.module], args...)...); err != nil {
 			return fmt.Errorf("OpenSSL %s tests: %w", suite.module, err)
 		}
-	}
-	if full {
-		return runIssuanceSelections(r, out, root, env, mods)
 	}
 	return nil
 }
@@ -428,17 +426,30 @@ func run(r *report, out, name, dir string, env []string, program string, args ..
 	command := exec.Command(program, args...)
 	command.Dir = dir
 	command.Env = env
-	data, err := command.CombinedOutput()
+	var data []byte
+	var err error
+	if program == "go" && slices.Contains(args, "-json") {
+		// Go module/build diagnostics use stderr and are not test2json events.
+		// Do not mix them into the evidence stream or publish their contents.
+		command.Stderr = io.Discard
+		data, err = command.Output()
+	} else {
+		data, err = command.CombinedOutput()
+	}
 	var skipped []string
-	if strings.HasPrefix(name, "openssl-") && slices.Contains(args, "-json") {
+	logData := data
+	if (strings.HasPrefix(name, "openssl-") || strings.HasPrefix(name, "required-regressions-")) && slices.Contains(args, "-json") {
 		// General suites include optional fixtures. Keep skips visible even
 		// when their parent passes. Required leaves are checked separately.
 		var evidenceErr error
-		data, skipped, evidenceErr = suiteOutcomes(data)
+		logData, skipped, evidenceErr = suiteOutcomes(data)
 		err = errors.Join(err, evidenceErr)
 	}
+	if strings.HasPrefix(name, "openssl-") {
+		data = logData
+	}
 	log := filepath.Join(out, name+".txt")
-	if writeErr := os.WriteFile(log, data, 0o644); writeErr != nil {
+	if writeErr := os.WriteFile(log, logData, 0o644); writeErr != nil {
 		return "", writeErr
 	}
 	exitCode := 0

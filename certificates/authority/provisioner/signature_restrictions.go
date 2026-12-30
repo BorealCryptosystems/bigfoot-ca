@@ -142,6 +142,26 @@ func (p *SignaturePolicy) usages() (x509.KeyUsage, []x509.ExtKeyUsage, error) {
 	return ku, eku, nil
 }
 
+// CheckKeyParameters applies the parameter restrictions to an already validated
+// subject algorithm. It does not validate a public key or authorize issuance.
+// Both candidate previews and final templates use this same predicate.
+func (p *SignaturePolicy) CheckKeyParameters(algorithm string, bits uint32, curve string) error {
+	if p == nil {
+		return nil
+	}
+	switch algorithm {
+	case "RSA":
+		if p.AllowedRSABits != nil && !slices.Contains(p.AllowedRSABits, bits) {
+			return errors.New("RSA size denied")
+		}
+	case "ECDSA":
+		if p.AllowedECDSACurves != nil && !slices.Contains(p.AllowedECDSACurves, curve) {
+			return errors.New("ECDSA curve denied")
+		}
+	}
+	return nil
+}
+
 // CheckTemplate runs after the last modifier. Raw overrides must match the
 // typed values, including preserved extensions in a renewal template.
 func (p *SignaturePolicy) CheckTemplate(cert *x509.Certificate) error {
@@ -153,12 +173,18 @@ func (p *SignaturePolicy) CheckTemplate(cert *x509.Certificate) error {
 	}
 	switch key := cert.PublicKey.(type) {
 	case *rsa.PublicKey:
-		if key == nil || key.N == nil || p.AllowedRSABits != nil && !slices.Contains(p.AllowedRSABits, uint32(key.N.BitLen())) {
+		if key == nil || key.N == nil {
 			return errors.New("RSA size denied")
 		}
+		if err := p.CheckKeyParameters("RSA", uint32(key.N.BitLen()), ""); err != nil {
+			return err
+		}
 	case *ecdsa.PublicKey:
-		if key == nil || key.Curve == nil || p.AllowedECDSACurves != nil && !slices.Contains(p.AllowedECDSACurves, key.Curve.Params().Name) {
+		if key == nil || key.Curve == nil {
 			return errors.New("ECDSA curve denied")
+		}
+		if err := p.CheckKeyParameters("ECDSA", 0, key.Curve.Params().Name); err != nil {
+			return err
 		}
 	}
 	ku, eku, err := p.usages()

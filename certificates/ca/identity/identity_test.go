@@ -376,7 +376,7 @@ func TestIdentity_Renew(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	oldIdentityDir := identityDir
-	identityDir = returnInput("testdata/identity")
+	identityDir = returnInput(tmpDir)
 	defer func() {
 		identityDir = oldIdentityDir
 		os.RemoveAll(tmpDir)

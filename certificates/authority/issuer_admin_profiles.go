@@ -57,7 +57,10 @@ func acmeProfileWarnings(p *provisioner.ACME, view *RevisionView, policies map[d
 			continue
 		}
 		bound[scope] = true
-		if !provisioner.AllowsSignatureSubjectSelection(p, scope.Signer.Name, scope.Subject.Algorithm.Name) {
+		subject := scope.Subject.Algorithm
+		if !p.SignaturePolicy.AllowsOperation(provisioner.IssueX509) ||
+			!provisioner.AllowsSignatureSubjectSelection(p, scope.Signer.Name, subject.Name) ||
+			p.SignaturePolicy.CheckKeyParameters(subject.Name, subject.Bits, subject.Curve) != nil {
 			warnings = append(warnings, ACMEProfileWarning{Scope: scope, Reason: "signature_profile_denied"})
 		}
 	}

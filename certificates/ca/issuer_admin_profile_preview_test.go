@@ -19,8 +19,9 @@ import (
 )
 
 type acmeProfilePreviewCase struct {
-	policy *provisioner.SignaturePolicy
-	want   int
+	policy  *provisioner.SignaturePolicy
+	want    int
+	subject decision.Algorithm
 }
 
 func TestIssuerAdminProfilePreviewMatrix(t *testing.T) {
@@ -29,9 +30,15 @@ func TestIssuerAdminProfilePreviewMatrix(t *testing.T) {
 			name string
 			acmeProfilePreviewCase
 		}{
-			{"implicit", acmeProfilePreviewCase{nil, 1}},
-			{"explicit-denial", acmeProfilePreviewCase{&provisioner.SignaturePolicy{AllowedProfiles: []string{"ML-DSA-65"}}, 1}},
-			{"explicit-allow", acmeProfilePreviewCase{&provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA", "ML-DSA-65"}}, 0}},
+			{"implicit", acmeProfilePreviewCase{policy: nil, want: 1}},
+			{"explicit-denial", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"ML-DSA-65"}}, want: 1}},
+			{"explicit-allow", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA", "ML-DSA-65"}}, want: 0}},
+			{"curve-denied", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedECDSACurves: []string{"P-384"}}, want: 1}},
+			{"curve-allowed", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedECDSACurves: []string{"P-256"}}, want: 0}},
+			{"size-denied", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"RSA"}, AllowedRSABits: []uint32{3072}}, want: 1, subject: decision.Algorithm{Name: "RSA", Bits: 2048}}},
+			{"size-allowed", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"RSA"}, AllowedRSABits: []uint32{3072}}, want: 0, subject: decision.Algorithm{Name: "RSA", Bits: 3072}}},
+			{"issue-denied", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"revoke"}}, want: 1}},
+			{"issue-allowed", acmeProfilePreviewCase{policy: &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"issue"}}, want: 0}},
 		} {
 			t.Run(api+"/"+tc.name, func(t *testing.T) {
 				binary := ""
@@ -72,6 +79,9 @@ func exerciseACMEProfilePreview(t *testing.T, f issuerListenerFixture, managemen
 		Protocol: registry.ACME, Provisioner: provisionerID, Fixed: selected.spec.Path.Generation,
 	})
 	row := rules.Certificates[0]
+	if profileCase != nil && profileCase.subject.Name != "" {
+		row.Scope.Subject.Algorithm = profileCase.subject
+	}
 	row.Scope.Protocol = decision.ACME
 	row.Scope.Provisioner = provisionerID
 	row.Scope.Generation = selected.spec.Path.Generation

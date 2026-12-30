@@ -32,7 +32,7 @@ func TestIssuerRuntimeCASSelection(t *testing.T) {
 					},
 				}
 				if managed {
-					a.issuerRuntime = &IssuerRuntime{}
+					a.issuerRuntime = &IssuerRuntime{owner: &runtimeOwner{}}
 				}
 				err := a.validateIssuerServiceOption()
 				if !managed || kind == "softcas" {
@@ -60,7 +60,7 @@ func TestIssuerRuntimeCASSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &Authority{
 				config:        &config.Config{AuthorityConfig: &config.AuthConfig{}},
-				issuerRuntime: &IssuerRuntime{},
+				issuerRuntime: &IssuerRuntime{owner: &runtimeOwner{}},
 				x509CAService: tc.service,
 			}
 			err := a.validateIssuerServiceOption()
@@ -72,7 +72,7 @@ func TestIssuerRuntimeCASSelection(t *testing.T) {
 	t.Run("linked-config", func(t *testing.T) {
 		a := &Authority{
 			config:        &config.Config{AuthorityConfig: &config.AuthConfig{}},
-			issuerRuntime: &IssuerRuntime{},
+			issuerRuntime: &IssuerRuntime{owner: &runtimeOwner{}},
 			linkedCAToken: "synthetic-unusable-configuration-marker",
 		}
 		if err := a.validateIssuerServiceOption(); err == nil {

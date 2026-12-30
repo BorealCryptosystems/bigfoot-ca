@@ -27,7 +27,6 @@ func TestMTCGuardFamilyService(t *testing.T) {
 		func(c *mtcLabConfig) { c.LastLogNumber = 1 },
 		func(c *mtcLabConfig) { c.MaxEntries = 0 },
 		func(c *mtcLabConfig) { c.MaxReservations = c.MaxEntries - 1 },
-		func(c *mtcLabConfig) { c.FencedProtocol = true },
 		func(c *mtcLabConfig) { c.Role = "unknown" },
 	} {
 		invalid := cfg
@@ -35,6 +34,12 @@ func TestMTCGuardFamilyService(t *testing.T) {
 		_, err := invalid.validate()
 		require.Error(t, err)
 	}
+	// Family guards support the fenced protocol; its configured form must
+	// not be rejected as it was before the service implemented it.
+	fenced := cfg
+	fenced.FencedProtocol = true
+	_, err = fenced.validate()
+	require.NoError(t, err)
 	for range 2 {
 		service, err := openMTCLabService(cfg, []byte("password"))
 		require.NoError(t, err)

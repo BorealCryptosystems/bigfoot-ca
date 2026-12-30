@@ -79,3 +79,37 @@ func TestACMEProfilePreview(t *testing.T) {
 		})
 	}
 }
+
+func TestACMEProfilePreviewRestrictions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		subject decision.Algorithm
+		policy  *provisioner.SignaturePolicy
+		want    int
+	}{
+		{"curve-denied", decision.Algorithm{Name: "ECDSA", Curve: "P-256"}, &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedECDSACurves: []string{"P-384"}}, 1},
+		{"curve-allowed", decision.Algorithm{Name: "ECDSA", Curve: "P-384"}, &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedECDSACurves: []string{"P-384"}}, 0},
+		{"size-denied", decision.Algorithm{Name: "RSA", Bits: 2048}, &provisioner.SignaturePolicy{AllowedProfiles: []string{"RSA"}, AllowedRSABits: []uint32{3072}}, 1},
+		{"size-allowed", decision.Algorithm{Name: "RSA", Bits: 3072}, &provisioner.SignaturePolicy{AllowedProfiles: []string{"RSA"}, AllowedRSABits: []uint32{3072}}, 0},
+		{"issue-denied", decision.Algorithm{Name: "ECDSA", Curve: "P-256"}, &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"revoke"}}, 1},
+		{"issue-allowed", decision.Algorithm{Name: "ECDSA", Curve: "P-256"}, &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"issue"}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &provisioner.ACME{Name: "orders", Type: "ACME", SignaturePolicy: tc.policy}
+			generation := uuid.New()
+			scope := decision.Scope{Protocol: decision.ACME, Provisioner: p.GetID(), Population: "all", Generation: generation, Signer: decision.Algorithm{Name: "ECDSA", Curve: "P-256"}, Subject: decision.Profile{Algorithm: tc.subject, Usage: x509.KeyUsageDigitalSignature}}
+			row := decision.Policy{Scope: scope, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}
+			view := RevisionView{Issuers: []PublicIssuer{{Generation: generation, State: decision.Active}}, Bindings: []registry.IssuerBinding{{Protocol: registry.ACME, Provisioner: p.GetID(), Fixed: generation}}, Policies: []decision.Policy{row}}
+			before, err := json.Marshal(p)
+			require.NoError(t, err)
+			warnings := acmeProfileWarnings(p, &view, map[decision.Scope]decision.Policy{scope: row})
+			require.Len(t, warnings, tc.want)
+			after, err := json.Marshal(p)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			if tc.want != 0 {
+				require.Equal(t, ACMEProfileWarning{Scope: scope, Reason: "signature_profile_denied"}, warnings[0])
+			}
+		})
+	}
+}

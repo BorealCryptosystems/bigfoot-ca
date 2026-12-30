@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: Run the complete Linux OpenSSL test selection
+        description: Run all retained test packages and Linux issuer partitions
         type: boolean
         default: false
 
@@ -62,6 +62,9 @@ jobs:
           test "$(uname -m)" = x86_64
           pkg-config --atleast-version=3.0 openssl
           pkg-config --modversion openssl
+          if openssl list -signature-algorithms | grep -q 'ML-DSA-44'; then
+            echo "BIGFOOT_OPENSSL_BIN=$(command -v openssl)" >> "$GITHUB_ENV"
+          fi
       - name: Check Linux shell scripts
         if: runner.os == 'Linux'
         run: ./ci/check-shell-scripts.sh
@@ -73,6 +76,12 @@ jobs:
         run: |
           python3 ci/test_included_provenance.py
           python3 ci/check-included-provenance.py
+      - name: Test CI evidence readers and source checks
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B -m unittest discover -s ci -p 'test_*.py'
+          python3 -B -m unittest discover -s ci/e2e -p 'test_*.py'
+          python3 -B -m unittest discover -s ci/e2e -p '*_test.py'
       - name: Check release notices
         if: runner.os == 'Linux'
         run: ./ci/check-release-notices.sh
@@ -80,7 +89,7 @@ jobs:
         if: runner.os == 'Linux'
         run: ./ci/test-sbom-package.sh
       - name: Build and inspect the four modules
-        run: go run ./ci/matrix.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --full=${{ inputs.full || false }} --out "${{ runner.temp }}/bigfoot-ca-ci"
+        run: go run ./ci/matrix.go ./ci/regressions.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --full=${{ inputs.full || matrix.profile == 'pqc-openssl' }} --out "${{ runner.temp }}/bigfoot-ca-ci"
       - name: Preserve qualification results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

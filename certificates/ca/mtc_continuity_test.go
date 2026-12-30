@@ -300,11 +300,16 @@ func TestMTCLDPColdRestart(t *testing.T) {
 			}
 		}()
 		deadline := time.Now().Add(8 * time.Second)
-		for !reopened.mtc.gate.available() {
+		// The unavailable mirror prevents issuance startup. Historical
+		// reads and the independent proof/CRL services remain available.
+		for reopened.MTCServiceError() == nil {
 			if time.Now().After(deadline) {
-				t.Fatal("worker startup timed out")
+				t.Fatal("mirror startup failure was not observed")
 			}
 			time.Sleep(20 * time.Millisecond)
+		}
+		if reopened.mtc.gate.available() || !reopened.mtc.gate.readable() {
+			t.Fatal("mirror outage did not preserve read-only availability")
 		}
 		// Keep the mirror unavailable for a full poll. An expired publication
 		// cannot preclude serving the independently signed CRL on its own path.
@@ -319,6 +324,7 @@ func TestMTCLDPColdRestart(t *testing.T) {
 			t.Fatalf("independent CRL: %d %v", crl.Code, err)
 		}
 		faults.offline.Store(false)
+		deadline = time.Now().Add(8 * time.Second)
 		for {
 			rec := read(reopened, path)
 			if rec.Code == http.StatusOK {
@@ -333,6 +339,9 @@ func TestMTCLDPColdRestart(t *testing.T) {
 				t.Fatal("expired checkpoint did not recover")
 			}
 			time.Sleep(50 * time.Millisecond)
+		}
+		if reopened.mtc.gate.available() {
+			t.Fatal("proof refresh silently reopened failed issuance")
 		}
 		recovered, found, err := reopened.mtc.runtime.Issuer.StoredACMECertificate(request)
 		if err != nil || !found || !bytes.Equal(recovered, standalone) {

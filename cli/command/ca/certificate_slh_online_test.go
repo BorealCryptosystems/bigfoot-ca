@@ -151,9 +151,6 @@ func testIssueSLHCertificateOnline(t *testing.T, classicalIssuer bool) {
 	sshUserKeyPath := writeKey("ssh-user.key", sshUserKey)
 	sshHostKeyPath := writeKey("ssh-host.key", sshHostKey)
 	clientTLSRootPath := servicePath
-	if classicalIssuer {
-		clientTLSRootPath = issuerPath
-	}
 	jwkPublic, jwkPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

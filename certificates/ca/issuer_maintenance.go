@@ -15,8 +15,9 @@ import (
 // pinned, committed issuer revision. Stop every writer and protect the local
 // configuration, signer files and their ancestors as for LoadIssuerService.
 // It signs only lists due under the committed publication policies. Already
-// staged DER is read back without another signature; an uncertain signature
-// without retained DER is refused. No listener, administrative capability or
+// staged DER is read back without another signature. An interrupted attempt
+// without retained DER keeps its consumed number; a fresh publication uses a
+// higher number, never the uncertain attempt. No listener, capability or
 // future revision is activated. All resources are closed before success.
 // An error may follow a completed publication; inspect durable state rather
 // than interpreting an error as proof that no list was signed or published.

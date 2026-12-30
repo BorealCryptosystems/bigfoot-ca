@@ -962,7 +962,10 @@ new-issuance rows whose signature subject profile is excluded by the current
 ACME provisioner. Each warning contains the public policy `scope` (population,
 provisioner, generation, issuer and subject profile) and the fixed reason
 `signature_profile_denied`. It uses the provisioner's existing selection rules,
-including issuer-dependent defaults when `signaturePolicy` is absent.
+including issuer-dependent defaults when `signaturePolicy` is absent, the
+`issue` operation, `allowedRSABits` and `allowedECDSACurves`. A permitted
+algorithm name alone does not make a forbidden size, curve or operation
+issuable. These checks use the same policy predicates as request validation.
 An explicit `allowedProfiles` list replaces those defaults: include every
 profile needed by the population rather than only the issuer's profile.
 These warnings belong to candidate preview, which inspects every generation.

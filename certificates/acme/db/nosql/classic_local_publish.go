@@ -4,6 +4,7 @@
 package nosql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -130,9 +131,24 @@ func (db *DB) PublishClassicLocalSignedResult(ctx context.Context,
 		next, certificate); err != nil {
 		return nil, err
 	}
+	// The order and quota are separate bounded reads. Another publisher can
+	// commit between them, before our transaction is even assembled. Confirm
+	// only its exact durable result; never retry the transition or the signer.
+	observePublication := func(cause error) (*acme.Order, error) {
+		current, readErr := db.loadOrderV3(ctx, orderID)
+		if readErr == nil && current != nil &&
+			current.Status == acme.StatusValid &&
+			bytes.Equal(current.coreRaw, order.coreRaw) &&
+			reflect.DeepEqual(current.Assignment, intent.Assignment) &&
+			db.verifyPublishedClassicSQLResult(current,
+				validated, certificate, getter) == nil {
+			return dbOrderToACME(current)
+		}
+		return nil, cause
+	}
 	tx := new(database.Tx)
 	if err := db.transitionOrderV3Tx(tx, order, next); err != nil {
-		return nil, err
+		return observePublication(err)
 	}
 	tx.Cmp(orderV3MetaTable, orderV3CompleteKey, orderV3CompleteValue)
 	tx.Cmp(accountTable, []byte(intent.AccountID), accountRaw)
@@ -148,15 +164,7 @@ func (db *DB) PublishClassicLocalSignedResult(ctx context.Context,
 	tx.Set(certTable, []byte(certificate.ID), certRaw)
 	tx.Set(certBySerialTable, []byte(result.Serial), serialIndex)
 	if err := db.db.Update(tx); err != nil {
-		current, readErr := db.loadOrderV3(ctx, orderID)
-		if readErr == nil && current != nil &&
-			current.Status == acme.StatusValid &&
-			reflect.DeepEqual(current.Assignment, intent.Assignment) &&
-			db.verifyPublishedClassicSQLResult(current,
-				validated, certificate, getter) == nil {
-			return dbOrderToACME(current)
-		}
-		return nil, fmt.Errorf("local publication effect is uncertain: %w", err)
+		return observePublication(fmt.Errorf("local publication effect is uncertain: %w", err))
 	}
 	return dbOrderToACME(next)
 }
