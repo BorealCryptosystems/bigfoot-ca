@@ -114,6 +114,38 @@ func runRetainedSoftwareTests(r *report, out, root string, env []string, mods ma
 			return err
 		}
 	}
+	// The ephemeral driver is deliberately absent from default builds. Exercise
+	// its enabled configuration explicitly, without counting external SQL skips
+	// as a qualification of SQL deployments.
+	memoryRoots := []string{"TestAtomicContractMemory", "TestMemoryIsolationAndLifetime",
+		"TestMemoryConcurrentIncrementAndCancellation", "TestMemoryDriverBinding", "TestMemoryLegacyAtomicOperations"}
+	memoryOutput, err := run(r, out, "nosql-memory-contract", filepath.Join(root, "third_party", "nosql"), env, "go",
+		withModfile(mods["third_party/nosql"], "test", "-mod=readonly", "-count=1", "-json", "-tags=nosqlmemory",
+			"-timeout=300s", "-run", "^("+strings.Join(memoryRoots, "|")+")$", ".")...)
+	if err != nil {
+		return err
+	}
+	if err := checkRegressionResults(memoryOutput, regressionSuite{roots: memoryRoots}); err != nil {
+		return fmt.Errorf("NoSQL memory regression coverage: %w", err)
+	}
+	registryMemoryOutput, err := run(r, out, "registry-memory-owner", filepath.Join(root, "certificates"), env, "go",
+		withModfile(mods["certificates"], "test", "-mod=readonly", "-count=1", "-json", "-tags=nosqlmemory",
+			"-timeout=300s", "-run", "^TestMemoryRegistryOwnership$", "./db/registry")...)
+	if err != nil {
+		return err
+	}
+	if err := checkRegressionResults(registryMemoryOutput, regressionSuite{roots: []string{"TestMemoryRegistryOwnership"}}); err != nil {
+		return fmt.Errorf("registry memory ownership coverage: %w", err)
+	}
+	revocationMemoryOutput, err := run(r, out, "ephemeral-revocation-refusal", filepath.Join(root, "certificates"), env, "go",
+		withModfile(mods["certificates"], "test", "-mod=readonly", "-count=1", "-json", "-tags=nosqlmemory",
+			"-timeout=300s", "-run", "^TestEphemeralClientRevocationRefused$", "./db")...)
+	if err != nil {
+		return err
+	}
+	if err := checkRegressionResults(revocationMemoryOutput, regressionSuite{roots: []string{"TestEphemeralClientRevocationRefused"}}); err != nil {
+		return fmt.Errorf("ephemeral revocation refusal coverage: %w", err)
+	}
 	if _, err := run(r, out, "openssl-retained-jwx-peer", filepath.Join(root, "ci", "interop", "jwx"), env, "go", "test", "-mod=readonly", "-count=1", "-json", "-timeout=10m", "./..."); err != nil {
 		return err
 	}

@@ -66,7 +66,7 @@ type Config struct {
 func (s Site) valid() bool {
 	return validID(s.Authority) && validID(s.Attempt) && validID(s.Domain) && s.Authority != s.Attempt &&
 		s.Authority != s.Domain && s.Attempt != s.Domain && s.Role == role && s.Schema == schema &&
-		(s.Engine == Bolt || s.Engine == BadgerV1 || s.Engine == BadgerV2) && present(s.KeyPlan) && present(s.Configuration)
+		(s.Engine == Bolt || s.Engine == BadgerV1 || s.Engine == BadgerV2 || s.Engine == PostgreSQL || s.Engine == MySQL || s.Engine == Memory) && present(s.KeyPlan) && present(s.Configuration)
 }
 
 func (c Config) valid() bool {
@@ -173,7 +173,8 @@ func Begin(dir string, engine Engine, plan, configuration Digest) (Site, error) 
 func beginSite(dir string, engine Engine, plan, configuration, source Digest, authority uuid.UUID) (Site, error) {
 	var empty Site
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || !present(plan) || !present(configuration) ||
-		(engine != Bolt && engine != BadgerV1 && engine != BadgerV2) {
+		(engine != Bolt && engine != BadgerV1 && engine != BadgerV2 && engine != PostgreSQL && engine != MySQL) ||
+		(present(source) && (engine == PostgreSQL || engine == MySQL)) {
 		return empty, ErrInvalid
 	}
 	if err := makeSite(dir); err != nil {
@@ -373,7 +374,7 @@ func pendingLayout(dir string) bool {
 // incomplete or uncertain engine creation needs offline reconciliation.
 func Resume(dir string, s Site, csr []byte, verify PossessionCheck) (Config, error) {
 	var empty Config
-	if verify == nil || !s.valid() {
+	if verify == nil || !s.valid() || (s.Engine != Bolt && s.Engine != BadgerV1 && s.Engine != BadgerV2) {
 		return empty, ErrInvalid
 	}
 	owner, err := acquire(dir, s)

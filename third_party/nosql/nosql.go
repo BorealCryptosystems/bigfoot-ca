@@ -119,7 +119,7 @@ func newDriver(driver string) (db database.DB, err error) {
 	case PostgreSQLDriver:
 		db = &postgresql.DB{}
 	default:
-		return nil, errors.Errorf("%s database not supported", driver)
+		return optionalDriver(driver)
 	}
 	return db, nil
 }

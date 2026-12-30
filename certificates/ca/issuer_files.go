@@ -31,6 +31,7 @@ import (
 // OtherRoles contains the complete DER SPKI inventory for other service roles;
 // an explicitly empty list is different from an omitted inventory.
 type IssuerServiceFile struct {
+	RegistryDatabase      *IssuerRegistryDatabase      `json:"registryDatabase,omitempty"`
 	RegistryDirectory     string                       `json:"registryDirectory"`
 	RegistryConfiguration registry.Config              `json:"registryConfiguration"`
 	Revision              registry.Revision            `json:"revision"`
@@ -144,17 +145,17 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 		}
 		return nil, errors.Join(err, owned.Close())
 	}
-	owned.store, err = registry.Open(doc.RegistryDirectory, doc.RegistryConfiguration)
+	owned.store, err = openIssuerRegistry(doc.RegistryDirectory, doc.RegistryConfiguration, doc.RegistryDatabase)
 	if err != nil {
 		return nil, err
-	}
-	head, err := owned.store.CurrentRevision()
-	if err != nil || head != doc.Revision || owned.store.AuthorityID().String() != cfg.AuthorityConfig.AuthorityID {
-		return fail(errors.Join(ErrIssuerServiceFile, err))
 	}
 	guard, err := registry.NewGuard([]*registry.Store{owned.store}, time.Duration(doc.AdmissionWaitSeconds)*time.Second, int(doc.AdmissionCapacity))
 	if err != nil {
 		return fail(err)
+	}
+	head, err := owned.store.CurrentRevision()
+	if err != nil || head != doc.Revision || owned.store.AuthorityID().String() != cfg.AuthorityConfig.AuthorityID {
+		return fail(errors.Join(ErrIssuerServiceFile, err))
 	}
 	sources, clearSecrets, err := owned.openSources(ctx, doc, plan.Spec())
 	defer clearSecrets()

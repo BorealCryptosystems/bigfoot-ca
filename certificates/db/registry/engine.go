@@ -5,22 +5,26 @@ package registry
 
 import (
 	"errors"
-	"os"
+	"io"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
-// Engine identifies one local storage format. It cannot be changed on reopen.
+// Engine identifies the selected storage format. It cannot be changed on reopen.
 type Engine string
 
 const (
-	Bolt     Engine = "bbolt"
-	BadgerV1 Engine = "badgerv1"
-	BadgerV2 Engine = "badgerv2"
+	Bolt       Engine = "bbolt"
+	BadgerV1   Engine = "badgerv1"
+	BadgerV2   Engine = "badgerv2"
+	PostgreSQL Engine = "postgresql"
+	MySQL      Engine = "mysql"
+	Memory     Engine = "memory"
 )
 
 var (
@@ -55,7 +59,9 @@ type Store struct {
 	mu        sync.RWMutex
 	writer    sync.Mutex
 	db        backend
-	owner     *os.File
+	owner     io.Closer
+	closed    bool
+	scope     database.TransactionScope
 	config    Config
 	importing bool
 }
@@ -74,11 +80,15 @@ func (s *Store) Close() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.owner == nil {
+	if s.closed || s.db.close == nil {
 		return ErrClosed
 	}
 	err := s.db.close()
-	release := s.owner.Close()
+	var release error
+	if s.owner != nil {
+		release = s.owner.Close()
+	}
+	s.closed = true
 	s.owner = nil
 	if err != nil || release != nil {
 		return ErrStore
@@ -102,7 +112,7 @@ func (s *Store) execute(write bool, action func(transaction) error) error {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.owner == nil {
+	if s.closed || s.db.close == nil {
 		return ErrClosed
 	}
 	op := s.db.view

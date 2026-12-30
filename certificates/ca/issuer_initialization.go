@@ -6,7 +6,6 @@ package ca
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/json"
@@ -29,12 +28,13 @@ import (
 // that selection. OtherRoles is the complete public SPKI inventory of other
 // managed roles; an explicit empty array is valid for an offline authority.
 type IssuerInitializationFile struct {
-	Engine        registry.Engine      `json:"engine"`
-	Subject       pkix.Name            `json:"subject"`
-	PublicKeyFile string               `json:"publicKeyFile"`
-	Source        IssuerSourceFile     `json:"source"`
-	TokenManagers []IssuerTokenManager `json:"tokenManagers,omitempty"`
-	OtherRoles    [][]byte             `json:"otherRoles"`
+	RegistryDatabase *IssuerRegistryDatabase `json:"registryDatabase,omitempty"`
+	Engine           registry.Engine         `json:"engine"`
+	Subject          pkix.Name               `json:"subject"`
+	PublicKeyFile    string                  `json:"publicKeyFile"`
+	Source           IssuerSourceFile        `json:"source"`
+	TokenManagers    []IssuerTokenManager    `json:"tokenManagers,omitempty"`
+	OtherRoles       [][]byte                `json:"otherRoles"`
 }
 
 // IssuerInitializationResult contains only public values. Retain Configuration
@@ -74,7 +74,7 @@ func InitializeIssuerRegistry(ctx context.Context, directory, filename string) (
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if checkIssuerJSON(raw) != nil || decoder.Decode(&doc) != nil ||
-		(doc.Engine != registry.Bolt && doc.Engine != registry.BadgerV1 && doc.Engine != registry.BadgerV2) ||
+		!validIssuerRegistrySelection(doc.Engine, doc.RegistryDatabase) ||
 		doc.OtherRoles == nil || len(doc.OtherRoles) >= registry.MaxPlanBindings ||
 		len(doc.TokenManagers) > 1 || len(doc.Subject.Names) != 0 || len(doc.Subject.ExtraNames) != 0 {
 		return nil, ErrIssuerServiceFile
@@ -126,29 +126,12 @@ func InitializeIssuerRegistry(ctx context.Context, directory, filename string) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	site, err := registry.Begin(directory, doc.Engine, source.Reference(), sha256.Sum256(raw))
+	cfg, csr, err := initializeIssuerStorage(ctx, directory, doc, raw, source, name, spki)
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	csr, err := source.CreateCSR(name, spki)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	var proofErr error
-	cfg, err := registry.Resume(directory, site, csr, func(site registry.Site, spki, challenge []byte) error {
-		proofErr = source.CheckPossession(site, spki, challenge)
-		return proofErr
-	})
-	if err != nil {
-		return nil, errors.Join(err, proofErr)
-	}
-	owned.store, err = registry.Open(directory, cfg)
+	site := cfg.Site
+	owned.store, err = openIssuerRegistry(directory, cfg, doc.RegistryDatabase)
 	if err != nil {
 		return nil, err
 	}

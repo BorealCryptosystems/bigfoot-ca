@@ -13,6 +13,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/google/uuid"
+	"github.com/smallstep/nosql/database"
 )
 
 // Guard coordinates a fixed, locally owned set of registries. It is
@@ -101,7 +102,7 @@ func NewGuard(stores []*Store, wait time.Duration, capacity int) (*Guard, error)
 		frozen:   make(map[resource]bool),
 	}
 	for _, s := range stores {
-		if s == nil || s.importing || !s.config.valid() || s.effects.Load() != nil {
+		if s == nil || s.scope == database.SharedTransactions || s.importing || !s.config.valid() || s.effects.Load() != nil {
 			return nil, ErrInvalid
 		}
 	}

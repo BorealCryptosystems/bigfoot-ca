@@ -39,27 +39,7 @@ func transactionalBackend(store io.Closer, table []byte, create bool) (backend, 
 		if !exists {
 			return ErrStore
 		}
-		return action(transaction{
-			get: func(key []byte) ([]byte, error) {
-				value, err := tx.Get(table, key)
-				if database.IsErrNotFound(err) {
-					return nil, ErrMissing
-				}
-				if err != nil {
-					return nil, ErrStore
-				}
-				return value, nil
-			},
-			set: func(key, value []byte) error {
-				if writer == nil {
-					return database.ErrTransactionReadOnly
-				}
-				return writer.Set(table, key, value)
-			},
-			walk: func(visit func([]byte, []byte) error) error {
-				return walkTransaction(tx, table, visit)
-			},
-		})
+		return action(databaseTransaction(tx, writer, table))
 	}
 	return backend{
 		view: func(action func(transaction) error) error {

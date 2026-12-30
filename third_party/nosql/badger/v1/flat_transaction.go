@@ -159,18 +159,23 @@ func (tx *flatTransaction) Get(table, key []byte) ([]byte, error) {
 	if err != nil {
 		return nil, tx.failed(err)
 	}
-	if item.ValueSize() > int64(tx.limits.MaxValueBytes) {
-		return nil, tx.failed(database.ErrRecordTooLarge)
-	}
 	if item.ExpiresAt() != 0 {
 		return nil, tx.failed(database.ErrInvalidStoreLayout)
 	}
-	value, err := item.ValueCopy(nil)
+	// Badger v1.6.2 ValueSize subtracts its fixed 18-byte header and CRC.
+	if item.ValueSize() > int64(tx.limits.MaxValueBytes) {
+		return nil, tx.failed(database.ErrRecordTooLarge)
+	}
+	var value []byte
+	err = item.Value(func(raw []byte) error {
+		if len(raw) > tx.limits.MaxValueBytes {
+			return database.ErrRecordTooLarge
+		}
+		value = bytes.Clone(raw)
+		return nil
+	})
 	if err != nil {
 		return nil, tx.failed(err)
-	}
-	if len(value) > tx.limits.MaxValueBytes {
-		return nil, tx.failed(database.ErrRecordTooLarge)
 	}
 	if value == nil {
 		value = []byte{}
@@ -198,18 +203,15 @@ func (tx *flatTransaction) GetPrefix(table, key []byte, maxPrefixBytes int) ([]b
 	if item.ExpiresAt() != 0 {
 		return nil, 0, tx.failed(database.ErrInvalidStoreLayout)
 	}
-	length := item.ValueSize()
-	if length < 0 {
-		return nil, 0, tx.failed(database.ErrInvalidStoreLayout)
-	}
 	if maxPrefixBytes == 0 {
-		return []byte{}, length, nil
+		return []byte{}, item.ValueSize(), nil
 	}
+	// The v1 value-log header has a fixed size. The value view below supplies
+	// the requested bytes without copying the full value to the caller.
+	var length int64
 	var prefix []byte
 	err = item.Value(func(value []byte) error {
-		if int64(len(value)) != length {
-			return database.ErrInvalidStoreLayout
-		}
+		length = int64(len(value))
 		prefix = bytes.Clone(value[:min(len(value), maxPrefixBytes)])
 		return nil
 	})
@@ -288,19 +290,26 @@ func (tx *flatTransaction) Scan(table []byte, options database.ScanOptions, visi
 		if bytes.Compare(item.Key(), first) < 0 || len(last) != 0 && bytes.Compare(item.Key(), last) >= 0 {
 			break
 		}
-		if len(item.Key()) > tx.limits.MaxKeyBytes || item.ValueSize() > int64(tx.limits.MaxValueBytes) {
+		if len(item.Key()) > tx.limits.MaxKeyBytes {
 			return tx.failed(database.ErrRecordTooLarge)
 		}
 		if item.ExpiresAt() != 0 {
 			return tx.failed(database.ErrInvalidStoreLayout)
 		}
 		key := item.KeyCopy(nil)
-		value, err := item.ValueCopy(nil)
+		if item.ValueSize() > int64(tx.limits.MaxValueBytes) {
+			return tx.failed(database.ErrRecordTooLarge)
+		}
+		var value []byte
+		err := item.Value(func(raw []byte) error {
+			if len(raw) > tx.limits.MaxValueBytes {
+				return database.ErrRecordTooLarge
+			}
+			value = bytes.Clone(raw)
+			return nil
+		})
 		if err != nil {
 			return tx.failed(err)
-		}
-		if len(value) > tx.limits.MaxValueBytes {
-			return tx.failed(database.ErrRecordTooLarge)
 		}
 		if value == nil {
 			value = []byte{}

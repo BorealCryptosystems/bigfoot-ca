@@ -15,11 +15,15 @@ const (
 	// SharedTransactions describes a store whose transactions can coordinate
 	// independently opened client handles.
 	SharedTransactions
+	// EphemeralTransactions has atomic local operations but no durable state.
+	EphemeralTransactions
 )
 
 // DurableStore provides bounded reads and the scope of its native atomic
 // transactions. A caller must still check each operation's error; this
-// capability is neither an authorization nor a health check.
+// capability is neither an authorization nor a health check. The historical
+// interface name does not imply durability: callers requiring durable state
+// must exclude EphemeralTransactions.
 type DurableStore interface {
 	DB
 	GetBounded(bucket, key []byte, maxValueBytes int) ([]byte, error)
@@ -35,7 +39,7 @@ func ScopeOf(store DB) TransactionScope {
 	}
 	scope := capable.TransactionScope()
 	switch scope {
-	case ExclusiveFileTransactions, SharedTransactions:
+	case ExclusiveFileTransactions, SharedTransactions, EphemeralTransactions:
 		return scope
 	default:
 		return UnavailableTransactions

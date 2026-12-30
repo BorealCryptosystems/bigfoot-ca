@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 )
 
 var (
@@ -111,4 +112,17 @@ type AtomicStore interface {
 type TransactionalDB interface {
 	DB
 	AtomicStore
+}
+
+// AtomicSchema prepares or validates the capacity needed by an atomic consumer.
+// prepare is only permitted on an initialization connection. Validation never
+// changes the schema; an existing incompatible table is not silently altered.
+type AtomicSchema interface {
+	EnsureTransactionCapacity(table []byte, limits TransactionLimits, prepare bool) error
+}
+
+// AtomicOwnership is an exclusive owner within one ephemeral store instance.
+// It is not durable fencing and cannot coordinate independently opened stores.
+type AtomicOwnership interface {
+	AcquireAtomicOwner() (io.Closer, error)
 }

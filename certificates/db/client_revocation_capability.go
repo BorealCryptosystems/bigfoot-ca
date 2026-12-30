@@ -18,7 +18,8 @@ func (db *DB) CanCheckClientRevocation() bool {
 	if db == nil {
 		return false
 	}
-	return database.ScopeOf(db.DB) != database.UnavailableTransactions
+	scope := database.ScopeOf(db.DB)
+	return scope == database.ExclusiveFileTransactions || scope == database.SharedTransactions
 }
 
 // HasExactIssuedClientCertificate binds a TLS leaf to the DER bytes already

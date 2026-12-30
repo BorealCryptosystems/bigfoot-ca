@@ -72,7 +72,8 @@ func driverHandle(store database.DB) (reflect.Value, error) {
 			value.Type() == reflect.TypeOf((*badgerV1.DB)(nil)) ||
 			value.Type() == reflect.TypeOf((*badgerV2.DB)(nil)) ||
 			value.Type() == reflect.TypeOf((*mysql.DB)(nil)) ||
-			value.Type() == reflect.TypeOf((*postgresql.DB)(nil))
+			value.Type() == reflect.TypeOf((*postgresql.DB)(nil)) ||
+			optionalHandle(store)
 		if known {
 			if database.ScopeOf(store) == database.UnavailableTransactions {
 				return reflect.Value{}, ErrInvalidHandlePair
