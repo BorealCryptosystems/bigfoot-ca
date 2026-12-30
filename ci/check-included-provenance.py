@@ -110,11 +110,37 @@ def validate(module: pathlib.Path, revision: str, upstream_license: str) -> int:
     return len(seen)
 
 
+def validate_summary(module: pathlib.Path) -> None:
+    """Keep the NoSQL adaptation summary tied to its verified inventory."""
+    with (module / "PROVENANCE.tsv").open(encoding="utf-8", newline="") as source:
+        rows = list(csv.DictReader(source, delimiter="\t"))
+    summary = (module / "BIGFOOT_ADAPTATIONS.md").read_text(encoding="utf-8")
+    total = re.search(r"hashes of all (\d+) Go files\.", summary)
+    counts = re.search(
+        r"(\d+) files match the published module, (\d+) are adapted and (\d+) are local additions\.",
+        summary,
+    )
+    expected = (
+        sum(row["comparison"] == "unchanged" for row in rows),
+        sum(row["comparison"] in ("modified", "line_endings") for row in rows),
+        sum(row["comparison"] == "added" for row in rows),
+    )
+    if (
+        total is None
+        or counts is None
+        or int(total.group(1)) != len(rows)
+        or tuple(map(int, counts.groups())) != expected
+    ):
+        raise ValueError(f"adaptation summary differs from provenance inventory: {module}")
+
+
 def main() -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
     try:
         for relative, revision, license_id in MODULES:
             count = validate(root / relative, revision, license_id)
+            if relative == "third_party/nosql":
+                validate_summary(root / relative)
             print(f"{relative}: {count} Go files verified")
     except (OSError, UnicodeError, ValueError) as error:
         print(f"included source provenance: {error}", file=sys.stderr)

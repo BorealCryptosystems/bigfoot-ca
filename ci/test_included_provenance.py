@@ -100,5 +100,35 @@ class ProvenanceBoundaryTest(unittest.TestCase):
             validate(self.module, revision, license_id)
 
 
+class ProvenanceSummaryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.module = pathlib.Path(self.temporary.name)
+        with (self.module / "PROVENANCE.tsv").open("w", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=["comparison"], delimiter="\t")
+            writer.writeheader()
+            writer.writerows({"comparison": value} for value in ("unchanged", "modified", "added"))
+
+    def check(self, text: str) -> None:
+        (self.module / "BIGFOOT_ADAPTATIONS.md").write_text(text, encoding="utf-8")
+        checker["validate_summary"](self.module)
+
+    def test_matching_summary(self) -> None:
+        self.check("hashes of all 3 Go files.\n1 files match the published module, 1 are adapted and 1 are local additions.")
+
+    def test_stale_total(self) -> None:
+        with self.assertRaisesRegex(ValueError, "summary differs"):
+            self.check("hashes of all 2 Go files.\n1 files match the published module, 1 are adapted and 1 are local additions.")
+
+    def test_wrong_categories(self) -> None:
+        with self.assertRaisesRegex(ValueError, "summary differs"):
+            self.check("hashes of all 3 Go files.\n0 files match the published module, 1 are adapted and 2 are local additions.")
+
+    def test_missing_summary(self) -> None:
+        with self.assertRaisesRegex(ValueError, "summary differs"):
+            self.check("No counted summary")
+
+
 if __name__ == "__main__":
     unittest.main()

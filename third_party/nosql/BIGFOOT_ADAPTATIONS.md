@@ -4,8 +4,8 @@
 
 This directory contains the upstream module identified in `go.mod`. The consuming modules select its `v0.8.0` release and `go.work` replaces that version with this local copy. The original Apache-2.0 license and module path are retained. The upstream module checksum is `h1:FBTCUfKPmWYbrozW+RBKu+fnvbn+zr5rVli/XB4Jp4A=`.
 [`PROVENANCE.tsv`](PROVENANCE.tsv) records upstream revision
-`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 208 Go files.
-8 files match the published module, 8 are adapted and 192 are local additions.
+`94ac97cb831706d7277a98e398a0d9115d040eb4` and the hashes of all 213 Go files.
+8 files match the published module, 8 are adapted and 197 are local additions.
 Added files have no upstream hash. The global Apache-2.0 licence matches the
 published module; local files retain their own notices where present.
 The automated manifest check verifies local integrity, not SQL semantics.
