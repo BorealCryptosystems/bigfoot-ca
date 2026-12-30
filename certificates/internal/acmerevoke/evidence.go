@@ -12,9 +12,18 @@ import (
 
 type contextKey struct{}
 
+// Proof identifies the verification actually performed by the ACME handler.
+// Zero and unknown values are invalid.
+type Proof uint8
+
+const (
+	AccountProof Proof = iota + 1
+	CertificateKeyProof
+)
+
 // Evidence is public, bounded identity data after JWS and object authorization.
-// Account is empty only for a verified signature by the certificate's key.
 type Evidence struct {
+	Proof       Proof
 	Provisioner string
 	Certificate [32]byte
 	Account     [32]byte
@@ -22,9 +31,11 @@ type Evidence struct {
 
 // Bind must only be called after validating the JWS, nonce, target certificate,
 // issuing provisioner, and account/name authorization or certificate-key proof.
-func Bind(ctx context.Context, provisioner, account string, certificate []byte) context.Context {
+func Bind(ctx context.Context, proof Proof, provisioner, account string, certificate []byte) context.Context {
 	var evidence Evidence
-	if provisioner != "" && len(certificate) != 0 {
+	validProof := proof == AccountProof && account != "" || proof == CertificateKeyProof && account == ""
+	if validProof && provisioner != "" && len(certificate) != 0 {
+		evidence.Proof = proof
 		evidence.Provisioner = provisioner
 		evidence.Certificate = sha256.Sum256(certificate)
 		if account != "" {

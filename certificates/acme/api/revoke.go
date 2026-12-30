@@ -108,13 +108,19 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var authorizedAccount string
+	proof := acmerevoke.CertificateKeyProof
 	if shouldCheckAccountFrom(jws) {
 		account, err := accountFromContext(ctx)
 		if err != nil {
 			render.Error(w, r, err)
 			return
 		}
+		if account.ID == "" {
+			render.Error(w, r, acme.NewErrorISE("authenticated account identity is unavailable"))
+			return
+		}
 		authorizedAccount = account.ID
+		proof = acmerevoke.AccountProof
 		acmeErr := isAccountAuthorized(ctx, dbCert, certToBeRevoked, account)
 		if acmeErr != nil && account.IsValid() {
 			if _, profileErr := mlkem.ParseSPKI(
@@ -222,7 +228,7 @@ func RevokeCert(w http.ResponseWriter, r *http.Request) {
 		// ACME records revocation of an existing certificate; it never requests
 		// an active replacement operation from the issuer.
 		options.PassiveOnly = true
-		ctx = acmerevoke.Bind(ctx, prov.GetID(), authorizedAccount, certToBeRevoked.Raw)
+		ctx = acmerevoke.Bind(ctx, proof, prov.GetID(), authorizedAccount, certToBeRevoked.Raw)
 		err = ca.Revoke(ctx, options)
 	}
 	if err != nil {

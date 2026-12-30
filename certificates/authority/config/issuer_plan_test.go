@@ -384,3 +384,21 @@ func TestIssuerPlanMalformed(t *testing.T) {
 		t.Fatal("issuer limit ignored")
 	}
 }
+
+func TestIssuerPlanRejectsUnwiredAdapters(t *testing.T) {
+	f := planSetup(t)
+	for _, kind := range []string{"AWS", "GCP", "Azure", "Nebula", "SSHPOP"} {
+		t.Run(kind, func(t *testing.T) {
+			doc := f.doc("active")
+			doc["authority"].(planJSON)["provisioners"].([]planJSON)[0] = planJSON{
+				"type": kind, "name": "workload", "id": "service",
+			}
+			raw := planBytes(t, doc)
+			for _, phase := range []string{"prepare", "reread"} {
+				if _, err := ParseIssuerPlan(raw, "ca.json", IssuerInputs{}); !errors.Is(err, ErrIssuerPlan) {
+					t.Fatalf("%s accepted an unwired %s binding: %v", phase, kind, err)
+				}
+			}
+		})
+	}
+}

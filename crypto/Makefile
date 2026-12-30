@@ -31,7 +31,7 @@ bootstra%:
 test: defaulttest simulatortest combinecoverage
 
 defaulttest:
-	$Q $(GOFLAGS) go tool $(GOTESTSUM) -- -coverpkg=./... -coverprofile=defaultcoverage.out -covermode=atomic ./...
+	$Q $(GOFLAGS) go tool $(GOTESTSUM) -- -coverpkg=./... -coverprofile=defaultcoverage.out -covermode=atomic ./... ./nssdb/testdata/ids
 
 simulatortest:
 	$Q $(GOFLAGS) CGO_ENABLED=1 go tool $(GOTESTSUM) -- -coverpkg=./tpm/...,./kms/tpmkms -coverprofile=simulatorcoverage.out -covermode=atomic -tags tpmsimulator ./tpm ./kms/tpmkms

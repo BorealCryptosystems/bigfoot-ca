@@ -11,6 +11,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,7 +28,7 @@ func assertACMERaceAbandoned(t *testing.T, f *preparedACMEFixture, order *acme.O
 			sha256.Sum256([]byte(order.ID)), sha256.Sum256([]byte(order.AccountID)))
 		require.ErrorIs(t, err, registry.ErrMissing)
 		_, err = f.db.GetClassicLocalSignedResult(t.Context(), order.ID)
-		require.Error(t, err)
+		require.True(t, database.IsErrNotFound(err), "expected absent signed result, got %v", err)
 	}
 	assertNoEffect()
 	err := f.public.client.FinalizeOrderContext(t.Context(), finalizeURL, csr)

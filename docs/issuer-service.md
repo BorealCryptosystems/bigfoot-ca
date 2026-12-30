@@ -971,3 +971,35 @@ The `bigfoot capabilities` and `bigfoot-ca capabilities` commands report the
 same compiled capability catalog. Software X.509 issuance includes RSA-3072,
 ECDSA P-256 and Ed25519. These entries do not establish support by a hardware
 provider or by a TLS signature profile.
+
+Coverage validation scans the registry in the existing transaction, including
+closed obligations before discarding them. Its cost grows with the total
+registry size, not only with the number of currently open obligations. Activation
+holds the revision guard and the store write transaction during this scan;
+issuance can wait for it. No activation latency bound is promised. Cancellation
+is checked during traversal; no background index or coordination service is added.
+
+A managed ACME SDK adapter must expose `AssignAuthenticatedACMEOrder`. An older
+adapter exposing only `AssignACMEOrder` is refused at order creation; the server
+never substitutes a provisioner-wide population for an authenticated selection.
+The historical single `Exception` field retains its snapshot expiry bound.
+The `Exceptions` collection evaluates certificate-operation expiry independently;
+publication exceptions continue to bound the snapshot.
+
+Managed issuer plans reject AWS, GCP, Azure, Nebula and SSHPOP bindings because
+these adapters have no managed issuance implementation. This check also applies
+when reloading a stored plan; previously accepted but unusable bindings must be
+removed explicitly before activation. It does not remove the ordinary provisioner
+paths of an authority without a managed issuer plan.
+
+An exact certificate absent from the managed registry returns `false` from
+`IsCertificateRevoked`; this is not authorization to revoke it. The revocation
+operation still requires an issued leaf and its applicable authenticated proof.
+
+For managed native OIDC and Kubernetes service-account revocation, `Token`
+requires the provisioner's normal revocation authorization and the same
+verified issuing principal retained in the certificate receipt. The requested
+serial or issuance ID never grants ownership. These credentials keep their
+identity in `sub`; they do not substitute a certificate identifier there.
+OIDC administrative checks still apply. A different principal, provisioner,
+population or historical scope does not acquire a revocation right.

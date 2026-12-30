@@ -101,8 +101,9 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 		proof && (o.MTLS || o.OTT != "" || consume == nil) || !verifiedACME && !proof && o.MTLS == (o.OTT != "") {
 		return out, registry.ErrInvalid
 	}
-	self := o.MTLS || proof || verifiedACME && acmeEvidence.Account == ([32]byte{})
+	self := o.MTLS || proof || verifiedACME && acmeEvidence.Proof == acmerevoke.CertificateKeyProof
 	var provisionerID, subject string
+	var tokenPrincipal registry.Digest
 	if o.MTLS {
 		if o.Crt == nil || len(o.VerifiedChains) == 0 || len(o.VerifiedChains[0]) == 0 || o.VerifiedChains[0][0] == nil ||
 			!bytes.Equal(o.VerifiedChains[0][0].Raw, o.Crt.Raw) {
@@ -123,6 +124,16 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 			return out, ErrRevocationCredential
 		}
 		provisionerID, subject = p.GetID(), claims.Subject
+		if p.GetType() == provisioner.TypeOIDC || p.GetType() == provisioner.TypeK8sSA {
+			// Fixed-identity credentials cannot put a certificate serial in sub.
+			// Keep the provisioner's own revoke checks and bind the verified identity
+			// to the immutable issuing principal instead of trusting a requested target.
+			tokenPrincipal, err = authenticatedJWTPrincipal(p, o.OTT)
+			if err != nil {
+				return out, ErrRevocationCredential
+			}
+		}
+
 	}
 	if verifiedACME {
 		stored, err := x.store.ByLeaf(o.Crt.Raw)
@@ -147,7 +158,11 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 		if sha256.Sum256([]byte(provisionerID)) != r.Provisioner {
 			return out, registry.ErrMissing
 		}
-		if !verifiedACME && subject != v.ID.String() {
+		if tokenPrincipal != (registry.Digest{}) {
+			if r.Protocol != registry.Native || r.Principal != tokenPrincipal {
+				return out, registry.ErrMissing
+			}
+		} else if !verifiedACME && subject != v.ID.String() {
 			if subject != r.Serial {
 				return out, registry.ErrMissing
 			}
@@ -160,6 +175,9 @@ func (a *Authority) revokeScoped(ctx context.Context, id uuid.UUID, o *RevokeOpt
 			}
 		}
 		actor = r.Provisioner
+		if tokenPrincipal != (registry.Digest{}) {
+			actor = tokenPrincipal
+		}
 		if verifiedACME {
 			actor = acmeEvidence.Account
 		}
@@ -263,6 +281,9 @@ func (a *Authority) IsCertificateRevoked(ctx context.Context, leaf *x509.Certifi
 		return a.IsRevoked(leaf.SerialNumber.String())
 	}
 	stored, err := lists.store.ByLeaf(leaf.Raw)
+	if errors.Is(err, registry.ErrMissing) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

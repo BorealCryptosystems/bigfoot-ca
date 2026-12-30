@@ -27,7 +27,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRoutedServiceAccount(t *testing.T) {
+func TestRoutedServiceAccount(t *testing.T) { testRoutedServiceAccount(t, false) }
+
+func TestRoutedServiceAccountTokenRevocation(t *testing.T) { testRoutedServiceAccount(t, true) }
+
+func testRoutedServiceAccount(t *testing.T, tokenRevocation bool) {
+	t.Helper()
 	cfg := budgetAuthorityConfig(t)
 	native, public := budgetListener(t), budgetListener(t)
 	cfg.Address, cfg.InsecureAddress = native.Addr().String(), public.Addr().String()
@@ -55,7 +60,7 @@ func TestRoutedServiceAccount(t *testing.T) {
 		Protocol: decision.Native, Provisioner: p.GetID(), Population: "workloads"}
 	rules := listenerRules(spec.Issuers)
 	rules.Certificates = []decision.Policy{{Scope: scope, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}}
-	rules.Revocation = []authority.RevocationGrant{{Self: true, Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow}}}}
+	rules.Revocation = []authority.RevocationGrant{{Self: !tokenRevocation, Token: tokenRevocation, Policy: decision.Policy{Scope: scope, Global: decision.Rights{Revoke: decision.Allow}}}}
 	f.changeListener(t, spec, rules, []issuers.Source{first.source}, first.spec.CRLScope)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
@@ -116,6 +121,41 @@ func TestRoutedServiceAccount(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "workloads", reservation.Request.Assignment.Population)
 			require.Equal(t, registry.Digest(principal), reservation.Request.Principal)
+			if tokenRevocation {
+				revoke := func(ott string) int {
+					t.Helper()
+					body, err := json.Marshal(api.RevokeRequest{IssuanceID: issued.IssuanceID, Serial: issued.ServerPEM.SerialNumber.String(), OTT: ott, Passive: true, ReasonCode: 1})
+					require.NoError(t, err)
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, client.base+"revoke", bytes.NewReader(body))
+					require.NoError(t, err)
+					req.Header.Set("Content-Type", "application/json")
+					response, err := client.http.Do(req)
+					require.NoError(t, err)
+					payload, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+					require.NoError(t, err)
+					require.NoError(t, response.Body.Close())
+					require.NotContains(t, string(payload), ott)
+					return response.StatusCode
+				}
+				require.NotEqual(t, http.StatusOK, revoke(credential("system:serviceaccount:demo:other")))
+				_, err := f.store.Revocation(reservation.ID)
+				require.ErrorIs(t, err, registry.ErrMissing)
+				require.Equal(t, http.StatusOK, revoke(token))
+				recorded, err := f.store.Revocation(reservation.ID)
+				require.NoError(t, err)
+				require.NoError(t, instance.auth.ScopedLists().Publish(t.Context(), recorded.Scope))
+				raw, err := instance.auth.ScopedLists().Distribution(first.url)
+				require.NoError(t, err)
+				crl, err := x509.ParseRevocationList(raw)
+				require.NoError(t, err)
+				require.NoError(t, crl.CheckSignatureFrom(first.cert))
+				found := false
+				for _, entry := range crl.RevokedCertificateEntries {
+					found = found || entry.SerialNumber.Cmp(issued.ServerPEM.SerialNumber) == 0
+				}
+				require.True(t, found)
+			}
+
 		})
 	}
 }

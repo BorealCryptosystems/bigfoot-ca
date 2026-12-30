@@ -273,7 +273,7 @@ var defaultOrderBackdate = time.Minute
 
 type orderSelector interface {
 	UsesIssuerRuntime() bool
-	AssignACMEOrder(context.Context, string, func(registry.Assignment) error) error
+	AssignAuthenticatedACMEOrder(context.Context, string, string, func(registry.Assignment) error) error
 }
 
 var _ orderSelector = (*authority.Authority)(nil)
@@ -591,14 +591,7 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		return db.CreateOrder(ctx, o)
 	}
 	if bound {
-		if authenticated, ok := selector.(interface {
-			AssignAuthenticatedACMEOrder(context.Context, string, string, func(registry.Assignment) error) error
-		}); ok {
-			err = authenticated.AssignAuthenticatedACMEOrder(ctx, o.ProvisionerID, o.AccountID, create)
-		} else {
-			// Historical SDK adapters can only resolve their provisioner-wide binding.
-			err = selector.AssignACMEOrder(ctx, o.ProvisionerID, create)
-		}
+		err = selector.AssignAuthenticatedACMEOrder(ctx, o.ProvisionerID, o.AccountID, create)
 		// Only the pre-insertion refusal is definitive. Storage failures
 		// after the callback starts retain their original semantics.
 		if o.Assignment == nil && renderOrderSelectionError(w, r, err) {

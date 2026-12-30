@@ -210,7 +210,7 @@ func (o *runtimeOwner) prepare(ctx context.Context, permit RevisionPermit, c Iss
 	}
 	addReview := func(row decision.Policy) {
 		for _, e := range row.ExceptionGrants() {
-			if row.Scope.Protocol == decision.Publisher && !e.EndsAt.IsZero() && (snap.deadline.IsZero() || e.EndsAt.Before(snap.deadline)) {
+			if (row.Exception != nil || row.Scope.Protocol == decision.Publisher) && !e.EndsAt.IsZero() && (snap.deadline.IsZero() || e.EndsAt.Before(snap.deadline)) {
 				snap.deadline = e.EndsAt
 			}
 			snap.reviews = append(snap.reviews, ReviewAlert{Generation: e.Scope.Generation, Operation: e.Operation, ReviewAt: e.ReviewAt})

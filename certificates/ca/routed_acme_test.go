@@ -59,11 +59,15 @@ func (f issuerListenerFixture) acmeRights(t *testing.T, allowed decision.Permiss
 	}
 	for _, v := range plan.Spec.Issuers {
 		for _, subject := range subjects {
+			usage := x509.KeyUsageDigitalSignature
+			if subject.Name == "RSA" {
+				usage |= x509.KeyUsageKeyEncipherment
+			}
 			rules.Certificates = append(rules.Certificates, decision.Policy{
 				Scope: decision.Scope{
 					Protocol: decision.ACME, Provisioner: boundProvisioner, Population: "all",
 					Generation: v.Path.Generation, Signer: v.Profile,
-					Subject: decision.Profile{Algorithm: subject, Usage: x509.KeyUsageDigitalSignature, Extended: mask},
+					Subject: decision.Profile{Algorithm: subject, Usage: usage, Extended: mask},
 				},
 				Global: decision.Rights{Issue: allowed}, CertificateSigning: decision.Permitted,
 			})
