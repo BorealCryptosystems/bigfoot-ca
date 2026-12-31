@@ -68,6 +68,15 @@ def exercise(engine, env, package, cases):
         print("PASS", engine, result, flush=True)
 
 
+def fault_cases(engine, env):
+    cases = {"TestIssuer" + k: v for k, v in INTERRUPTIONS.items()}
+    if env.get("BIGFOOT_PKCS11_TEST_MODULE"):
+        cases["TestIssuerTokenLostResult"] = ()
+    else:
+        print("NOT RUN", engine, "TestIssuerTokenLostResult (no PKCS#11 test module)", flush=True)
+    return cases
+
+
 def main():
     if not all(os.environ.get(key) for key in FIXTURES.values()):
         raise SystemExit("Both PostgreSQL and MySQL issuer fixtures are required")
@@ -91,10 +100,9 @@ def main():
             exercise(engine, env, "./db/registry", {"Test" + k: () for k in REGISTRY})
             exercise(engine, env, "./ca", {"TestIssuer" + k: v for k, v in CA.items()})
             env["GOFLAGS"] += ",bigfoot_ra_faults"
-            faults = {"TestIssuer" + k: v for k, v in INTERRUPTIONS.items()}
-            if env.get("BIGFOOT_PKCS11_TEST_MODULE"):
-                faults["TestIssuerTokenLostResult"] = ()
-            exercise(engine, env, "./ca", faults)
+            # Fault scenarios start child services from the Go test executable.
+            check_graph(run("certificates", env, "list", "-deps", "-test", "-f", GRAPH, "./ca"), engine)
+            exercise(engine, env, "./ca", fault_cases(engine, env))
 
 
 if __name__ == "__main__":

@@ -71,6 +71,8 @@ func runRegressionSuites(r *report, out, root string, env []string, mod string) 
 	return nil
 }
 
+// The hosted SQL gate runs ci/issuer_sql.py with its own disposable fixtures.
+// This optional selection belongs to matrix runs supplied with both DSNs.
 // Shared-state qualification requires both explicitly configured, isolated
 // SQL fixtures. Each backend child must pass; a skipped backend cannot be
 // mistaken for active-active coverage. Ordinary software CI remains usable
