@@ -31,7 +31,7 @@ import (
 
 func sharedServiceSetup(t *testing.T, target testutil.SQLBackend) (bootstrapFixture, IssuerServiceFile) {
 	t.Helper()
-	f := sharedBootstrapSetup(t, target)
+	f := sharedBootstrapSetup(t, target, true)
 	acmeListener := budgetListener(t)
 	id := enableBoundOrders(t, f.cfg, acmeListener)
 	f.listeners = append(f.listeners, acmeListener)
@@ -56,6 +56,7 @@ func sharedServiceSetup(t *testing.T, target testutil.SQLBackend) (bootstrapFixt
 	require.NoError(t, PublishInitialIssuerCRL(t.Context(), f.cfg, f.file, ref, f.scope))
 	second := f.doc
 	second.Service.ReplicaID = f.doc.Replicas.Members[1]
+	second.Service = secondReplicaFiles(t, second.Service, spec.Issuers[0].Profile)
 	other := filepath.Join(t.TempDir(), "second.json")
 	writeBootstrap(t, other, second)
 	require.NoError(t, ConfirmInitialIssuerReplica(t.Context(), f.cfg, other, ref))
@@ -81,7 +82,7 @@ func TestIssuerSharedServiceProcesses(t *testing.T) {
 			otherConfig.Address = secondaryAddress(t, f.cfg.Address)
 			otherConfig.InsecureAddress = secondaryAddress(t, f.cfg.InsecureAddress)
 			otherConfig.ACMEAddress = secondaryAddress(t, f.cfg.ACMEAddress)
-			otherService := service
+			otherService := secondReplicaFiles(t, service, f.doc.Policies.Certificates[0].Scope.Signer)
 			otherService.ReplicaID = f.doc.Replicas.Members[1]
 			b := startIssuerProcess(t, issuerProcessInput{Config: &otherConfig, Service: otherService, Engine: target.Name, Next: &next, Candidate: candidate})
 			root, err := authority.LoadServiceTLSRoot(f.cfg.ServiceTLS.Root)

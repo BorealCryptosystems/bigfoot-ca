@@ -4,10 +4,13 @@
 package ca
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/google/uuid"
@@ -15,9 +18,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func sharedBootstrapSetup(t *testing.T, target testutil.SQLBackend) bootstrapFixture {
+func sharedBootstrapSetup(t *testing.T, target testutil.SQLBackend, portable bool) bootstrapFixture {
 	t.Helper()
 	doc, manifest, public := issuerInitializationFixture(t, registry.Engine(target.Name), "local")
+	if portable {
+		_, profile, err := decision.ParseSigningKey(public)
+		require.NoError(t, err)
+		doc.Source.LocalKeyRef = fixtureLocalPin(t, doc.Source.Local, profile)
+	}
 	secret := filepath.Join(t.TempDir(), "connection")
 	require.NoError(t, os.WriteFile(secret, []byte(target.DSN), 0600))
 	maintenancetest.PrivateFile(t, secret)
@@ -29,10 +37,53 @@ func sharedBootstrapSetup(t *testing.T, target testutil.SQLBackend) bootstrapFix
 	return f
 }
 
+func fixtureLocalPin(t *testing.T, key *IssuerFileKey, profile decision.Algorithm) string {
+	t.Helper()
+	pass, err := os.ReadFile(key.PasswordFile)
+	require.NoError(t, err)
+	defer clear(pass)
+	pin := issuers.Local(profile, key.Reference, pass).Reference()
+	return hex.EncodeToString(pin[:])
+}
+
+// The test operator provisions the second replica independently. No service
+// code transfers a key, a credential or a provider location between nodes.
+func secondReplicaFiles(t *testing.T, service IssuerServiceFile, profile decision.Algorithm) IssuerServiceFile {
+	t.Helper()
+	home := t.TempDir()
+	maintenancetest.PrivateDirectory(t, home)
+	copyPrivate := func(src, name string) string {
+		dst := filepath.Join(home, name)
+		data, err := os.ReadFile(src)
+		require.NoError(t, err)
+		defer clear(data)
+		require.NoError(t, os.WriteFile(dst, data, 0600))
+		maintenancetest.PrivateFile(t, dst)
+		return dst
+	}
+	for _, name := range []string{"init.json", "registry.json"} {
+		copyPrivate(filepath.Join(service.RegistryDirectory, name), name)
+	}
+	observed, err := registry.Published(home)
+	require.NoError(t, err)
+	require.Equal(t, service.RegistryConfiguration, observed)
+	service.RegistryDirectory = home
+	db := *service.RegistryDatabase
+	db.DataSourceFile = copyPrivate(db.DataSourceFile, "connection")
+	service.RegistryDatabase = &db
+	src := service.Sources[0]
+	src.Local = &IssuerFileKey{Reference: copyPrivate(src.Local.Reference, "issuer.key"), PasswordFile: copyPrivate(src.Local.PasswordFile, "factor")}
+	pin := fixtureLocalPin(t, src.Local, profile)
+	require.NotEqual(t, src.LocalKeyRef, pin)
+	src.LocalKeyRef = pin
+	service.Sources = []IssuerSourceFile{src}
+	return service
+}
+
 func TestIssuerSharedBootstrap(t *testing.T) {
 	for _, target := range testutil.SQLBackends(t) {
 		t.Run(target.Name, func(t *testing.T) {
-			f := sharedBootstrapSetup(t, target)
+			f := sharedBootstrapSetup(t, target, false)
 			missing := f.doc
 			missing.Replicas = nil
 			missingFile := filepath.Join(t.TempDir(), "missing-replicas.json")

@@ -22,6 +22,15 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
+// WithSelection reuses configured trust and adds only local operator anchor files.
+// Each public chain must still resolve to a pinned DER identity.
+func (p *IssuerPlan) WithSelection(spec registry.RevisionSpec, anchors []string) (*IssuerPlan, error) {
+	if p == nil || registry.ValidateRevisionSpec(spec) != nil {
+		return nil, ErrIssuerPlan
+	}
+	return &IssuerPlan{spec: spec, authority: p.authority, roots: append(append([]string(nil), p.roots...), anchors...)}, nil
+}
+
 // PrepareRevision binds this plan to the caller's approved proposal. Spec
 // must be unset. Stale metadata fails before providers are opened. Success
 // transfers the prepared catalog to the caller, which must close it. The

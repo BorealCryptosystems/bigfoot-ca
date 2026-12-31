@@ -74,7 +74,7 @@ func (i *commandInputs) issuerFactoryFlags(c commandCode, name string, found map
 func (i *commandInputs) issuerActions(t *testing.T, c commandCode, base actionOptions) []actionOptions {
 	t.Helper()
 	owner := ""
-	for _, name := range []string{"issuerOperation", "issuerLocalCommand", "issuerBootstrapCommand"} {
+	for _, name := range []string{"issuerOperation", "issuerLocalCommand", "issuerBootstrapCommand", "issuerGuidedCommand"} {
 		fn, ok := i.symbols[c.pkg+"."+name]
 		if !ok {
 			continue
@@ -122,6 +122,9 @@ func (i *commandInputs) issuerActions(t *testing.T, c commandCode, base actionOp
 			}
 			action := ""
 			switch owner {
+			case "issuerGuidedCommand":
+				action = "guidedAction"
+				i.guidedOptions(t, c.pkg+".issuerGuidedCommand", name, flags, reads)
 			case "issuerOperation":
 				action = "issuerAction"
 				if len(call.Args) < 2 || !i.has(c.pkg+".issuerValues", "ctx.Generic(name)") ||
@@ -143,6 +146,10 @@ func (i *commandInputs) issuerActions(t *testing.T, c commandCode, base actionOp
 				if len(call.Args) < 4 {
 					t.Errorf("missing local issuer action in %s", symbol)
 					return false
+				}
+				if name == "import" && symbol == c.pkg+".issuerImportCommand" {
+					i.guidedOptions(t, symbol, name, flags, reads)
+					i.read(i.symbols[c.pkg+".guidedAction"], reads, make(map[ast.Node]bool), c.pkg+".guidedAction")
 				}
 				action = strings.TrimPrefix(source.resolve(call.Args[3]), c.pkg+".")
 				for _, extra := range call.Args[4:] {
@@ -170,6 +177,49 @@ func (i *commandInputs) issuerActions(t *testing.T, c commandCode, base actionOp
 		})
 	}
 	return result
+}
+
+// Read the literal slice for this operation, never another branch's flags.
+func (i *commandInputs) guidedOptions(t *testing.T, symbol, name string, flags map[string]bool, reads map[string]string) {
+	t.Helper()
+	fn := i.symbols[symbol]
+	if !i.has(fn.pkg+".guidedValues", "ctx.StringSlice(name)") {
+		t.Fatal("missing scoped flag reader")
+	}
+	if name != "declare" {
+		i.flags(i.symbols[fn.pkg+".guidedFlags"], flags, make(map[ast.Node]bool))
+		if flags["ca-url"] && i.has(fn.pkg+".init", "cautils.RegisterServiceFlags(cmd.Subcommands)") {
+			i.flags(i.symbols["cli/utils/cautils.TransportFlags"], flags, make(map[ast.Node]bool))
+		}
+	}
+	count := 0
+	ast.Inspect(fn.node, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.CaseClause:
+			return len(v.List) == 1 && stringValue(v.List[0]) == name
+		case *ast.AssignStmt:
+			if len(v.Lhs) != 1 || len(v.Rhs) != 1 || wireText(token.NewFileSet(), v.Lhs[0]) != "args" {
+				return true
+			}
+			list, ok := v.Rhs[0].(*ast.CompositeLit)
+			if !ok {
+				t.Fatal("expected literal guided arguments")
+			}
+			for _, item := range list.Elts {
+				arg := stringValue(item)
+				if arg == "" {
+					t.Fatal("unresolved guided flag")
+				}
+				flags[arg] = true
+				reads[arg] = symbol
+				count++
+			}
+		}
+		return true
+	})
+	if count == 0 {
+		t.Fatalf("missing flags for %s", name)
+	}
 }
 
 func TestIssuerCommandNamePredicates(t *testing.T) {

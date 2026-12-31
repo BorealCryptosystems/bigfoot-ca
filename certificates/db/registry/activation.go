@@ -26,7 +26,11 @@ type SignerBinding struct {
 	Path     Path
 	KeyRef   Digest
 	Provider Digest
-	Prove    func(context.Context, Digest) ([]byte, error)
+	// PortableToken is set only by a catalog that checked a local v1 pin
+	// and the shared, SPKI-bound v2 token reference. Provider remains the
+	// actual local handle for serialization and proof of possession.
+	PortableToken bool
+	Prove         func(context.Context, Digest) ([]byte, error)
 }
 
 // Activation is the authenticated adapter's exact local change. Never

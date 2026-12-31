@@ -49,6 +49,10 @@ func Route(r api.Router, options ...RouterOption) {
 		return extractAuthorizeTokenAdmin(requireAPIEnabled(next))
 	}
 	r.MethodFunc("POST", "/auth/proof", requireAPIEnabled(issueSLHProofAdminHandle))
+	r.MethodFunc("POST", "/issuer-plans", authnz(issuerHandler(issuerPlans("plan"))))
+	r.MethodFunc("GET", "/issuer-plans/{id}", authnz(issuerHandler(issuerPlans("read"))))
+	r.MethodFunc("POST", "/issuer-plans/{id}/import", authnz(issuerHandler(issuerPlans("import"))))
+	r.MethodFunc("POST", "/issuer-plans/{id}/apply", authnz(issuerHandler(issuerPlans("apply"))))
 	r.MethodFunc("GET", "/issuer-revisions/current", authnz(issuerHandler(issuerCurrent)))
 	r.MethodFunc("POST", "/issuer-revisions/validate", authnz(issuerHandler(issuerChange(false))))
 	r.MethodFunc("POST", "/issuer-revisions/activate", authnz(issuerHandler(issuerChange(true))))

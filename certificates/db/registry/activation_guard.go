@@ -76,8 +76,10 @@ func (p *activationPlan) claims(exclusive bool) resources {
 	return claims
 }
 
-// The binding digest covers the actual provider as well as its configured
-// key reference. No callback, key, or challenge response is persisted.
+// A v1 record pins the actual provider. A portable token pins the approved
+// provider class and key through the shared reference, independently of the
+// local device address. Separate the two encodings even when Provider and
+// KeyRef happen to be equal. Nothing changes the local handle in p.signers.
 func (p *activationPlan) bindingDigest() Digest {
 	type binding struct {
 		Path     Path
@@ -87,7 +89,11 @@ func (p *activationPlan) bindingDigest() Digest {
 	out := make([]binding, 0, len(p.signers))
 	for _, v := range p.proposal.Spec.Issuers {
 		if b, ok := p.signers[v.Path.Generation]; ok {
-			out = append(out, binding{Path: b.Path, KeyRef: b.KeyRef, Provider: b.Provider})
+			provider := b.Provider
+			if b.PortableToken {
+				provider = publicHash(struct{ TokenIdentityV2 Digest }{b.KeyRef})
+			}
+			out = append(out, binding{Path: b.Path, KeyRef: b.KeyRef, Provider: provider})
 		}
 	}
 	return publicHash(out)
@@ -255,7 +261,11 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 		}
 	}
 	head := p.input.Expected
-	err = p.s.run(p.mode == activatePlan || p.mode == prepareReplicaPlan, func(tx transaction) error {
+	// Only the storage decision is repeatable after NoSQL has confirmed
+	// a full rollback. Proofs, provider calls and uncertain commits are
+	// never replayed. Recheck every condition on a fresh snapshot.
+	decide := func(tx transaction) error {
+		head = p.input.Expected
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -357,7 +367,12 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 			return err
 		}
 		return write(tx, idx("active-revision"), head)
-	})
+	}
+	if p.g.shared && p.mode == activatePlan && p.proposal.Plan != nil {
+		err = p.s.decision(ctx, decide)
+	} else {
+		err = p.s.run(p.mode == activatePlan || p.mode == prepareReplicaPlan, decide)
+	}
 	if err != nil {
 		return Revision{}, err
 	}

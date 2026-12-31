@@ -53,6 +53,7 @@ type issuerListenerFixture struct {
 	home                  string
 	keyFile, passwordFile string
 	tokenKey              *IssuerTokenKey
+	localTokenPin         registry.Digest
 	tokenManager          *IssuerTokenManager
 	closeProvider         func()
 }
@@ -82,6 +83,11 @@ func activateIssuerListenerProvider(t *testing.T, cfg *config.Config, acmeProvis
 	dir := t.TempDir()
 	var key crypto.Signer
 	var err error
+	portable := mode == "pkcs11-portable"
+	if portable {
+		mode = "pkcs11"
+	}
+	var localTokenPin registry.Digest
 	var tokenSource issuers.Source
 	var tokenKey *IssuerTokenKey
 	var tokenManager *IssuerTokenManager
@@ -128,6 +134,11 @@ func activateIssuerListenerProvider(t *testing.T, cfg *config.Config, acmeProvis
 	}
 	if mode == "pkcs11" {
 		source = tokenSource
+		if portable {
+			localTokenPin = source.Reference()
+			source, err = source.BindIssuer(localTokenPin, cert.RawSubjectPublicKeyInfo)
+			require.NoError(t, err)
+		}
 	}
 	home := filepath.Join(dir, "registry")
 	site, err := registry.Begin(home, registry.Bolt, source.Reference(), sha256.Sum256(raw))
@@ -213,7 +224,7 @@ func activateIssuerListenerProvider(t *testing.T, cfg *config.Config, acmeProvis
 	return issuerListenerFixture{
 		guard:   guard,
 		service: service, store: s, ref: ref, issuer: raw, url: rawURL,
-		source: source, config: storeConfig, home: home, keyFile: local, passwordFile: passwordFile, tokenKey: tokenKey, tokenManager: tokenManager, closeProvider: closeProvider,
+		source: source, config: storeConfig, home: home, keyFile: local, passwordFile: passwordFile, tokenKey: tokenKey, localTokenPin: localTokenPin, tokenManager: tokenManager, closeProvider: closeProvider,
 		assignment: registry.Assignment{
 			Authority: q.Authority, Epoch: q.Epoch, Revision: active.Revision,
 			Path: path, Policy: policy,

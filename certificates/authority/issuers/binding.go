@@ -133,7 +133,7 @@ func publicDER(key crypto.PublicKey) ([]byte, error) {
 }
 
 func (s Source) open(spki []byte) (signingKey, error) {
-	if !s.valid() {
+	if !s.valid() || !s.matchesIdentity(spki) {
 		return nil, ErrSource
 	}
 	if _, err := identity.ParseSPKI(spki); err != nil {
@@ -224,4 +224,14 @@ func (s Source) CreateCSR(rawSubject, spki []byte) ([]byte, error) {
 		return nil, errors.Join(ErrProof, closeErr)
 	}
 	return der, nil
+}
+
+// CheckPublicIdentity compares the actual signer with the operator's SPKI
+// without producing a signature. Enrollment still proves possession.
+func (s Source) CheckPublicIdentity(spki []byte) error {
+	key, err := s.open(spki)
+	if err != nil {
+		return err
+	}
+	return key.close()
 }

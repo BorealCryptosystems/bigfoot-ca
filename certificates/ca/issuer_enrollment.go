@@ -118,7 +118,7 @@ func createIssuerCSR(ctx context.Context, store *registry.Store, filename string
 		return nil, err
 	}
 	defer reader.clearSecrets()
-	source, err := reader.source(ctx, doc.Source, profile, 0)
+	source, err := reader.source(ctx, doc.Source, profile, spki, 0)
 	if err != nil {
 		return nil, err
 	}

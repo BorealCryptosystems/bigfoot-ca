@@ -110,7 +110,7 @@ func InitializeIssuerRegistry(ctx context.Context, directory, filename string) (
 		return nil, err
 	}
 	defer reader.clearSecrets()
-	source, err := reader.source(ctx, doc.Source, profile, 0)
+	source, err := reader.source(ctx, doc.Source, profile, spki, 0)
 	if err != nil {
 		return nil, err
 	}

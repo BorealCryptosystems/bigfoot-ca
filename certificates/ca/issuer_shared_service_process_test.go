@@ -46,7 +46,9 @@ func startIssuerProcess(t *testing.T, input issuerProcessInput) *issuerProcess {
 	t.Helper()
 	copy := *input.Config
 	database := *copy.DB
-	database.DataSource = ""
+	if isSQLAuthorityStore(&database) {
+		database.DataSource = ""
+	}
 	copy.DB = &database
 	input.Config = &copy
 	file := filepath.Join(t.TempDir(), "process.json")
@@ -124,7 +126,7 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 	var in issuerProcessInput
 	require.NoError(t, json.Unmarshal(raw, &in))
 	for _, target := range testutil.SQLBackends(t) {
-		if target.Name == in.Engine {
+		if target.Name == in.Engine && isSQLAuthorityStore(in.Config.DB) {
 			in.Config.DB.DataSource = target.DSN
 		}
 	}
@@ -151,6 +153,9 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 		addr string
 		kind int
 	}{{in.Config.Address, 0}, {in.Config.InsecureAddress, 1}, {in.Config.ACMEAddress, 2}} {
+		if endpoint.kind == 2 && endpoint.addr == "" {
+			continue
+		}
 		listener, err := net.Listen("tcp", endpoint.addr)
 		require.NoError(t, err)
 		switch endpoint.kind {

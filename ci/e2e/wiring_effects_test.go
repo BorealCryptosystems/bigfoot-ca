@@ -46,7 +46,7 @@ func commandPath(key string) string {
 	switch {
 	case pkg == "ca/admin" && fn == "issuerAction":
 		pkg += "/issuer"
-	case pkg == "ca" && strings.HasPrefix(fn, "issuer"):
+	case pkg == "ca" && (strings.HasPrefix(fn, "issuer") || fn == "guidedAction"):
 		pkg += "/issuer"
 	case pkg == "ca" && (fn == "keysInspectCA" || fn == "keysCARevocation"):
 		pkg += "/keys"
@@ -127,6 +127,14 @@ var accountActions = map[string]string{
 
 func adminAction(name string) string {
 	switch name {
+	case `issuerPlans("plan")`:
+		return "ca/issuer/plan"
+	case `issuerPlans("read")`:
+		return "ca/issuer/show"
+	case `issuerPlans("import")`:
+		return "ca/issuer/import"
+	case `issuerPlans("apply")`:
+		return "ca/issuer/apply"
 	case "issuerCurrent":
 		return "ca/admin/issuer/current"
 	case "issuerChange(false)":

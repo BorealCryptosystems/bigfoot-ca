@@ -105,6 +105,8 @@ func crlLess(a, b string) bool {
 // Keep a single spelling for each route. Only canonical HTTP(S)
 // locations are admitted. Credentials, queries and fragments cannot be
 // hidden in the scope or copied into its audit record.
+// ValidDistributionPoint applies the same URL policy before enrollment and import.
+func ValidDistributionPoint(raw string) bool { return crlURL(raw) }
 func crlURL(raw string) bool {
 	if len(raw) == 0 || len(raw) > 2048 || strings.ContainsAny(raw, "?#%\\") {
 		return false

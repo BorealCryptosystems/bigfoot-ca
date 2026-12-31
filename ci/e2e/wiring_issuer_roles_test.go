@@ -18,6 +18,13 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"WithPrincipal")
 	const ca = "certificates/ca"
 	const authority = "certificates/authority"
+	r.add(t, ca, localOnly, "local operator socket for signer and anchor declarations", "DeclareIssuerLocal")
+	r.add(t, authority+"/config", localOnly, "compose a local catalog with approved aliases", "IssuerPlan.WithSelection")
+	r.add(t, authority+".IssuerAdministration", internalOnly, "staging, projection and publication owned by the authenticated plan handler", "AttachIssuerPlans ProjectPlan ApplyIssuerPlan")
+	r.add(t, authority+".Authority", fullAccess, "authenticated plan operations via issuer CLI, SDK and HTTP", "ManageIssuerPlan")
+	r.add(t, ca+".AdminClient", fullAccess, "ca issuer plan, show, import and apply use the authenticated issuer plan API", "CreateIssuerPlanWithContext GetIssuerPlanWithContext ImportIssuerPlanWithContext ApplyIssuerPlanWithContext")
+	r.add(t, "certificates/db/registry", internalOnly, "plan projection and validation inside the registry transaction boundary", "ValidDistributionPoint Store.PlanObligations Store.PlanPolicy Store.PlanScope Store.FinalizePlanDocument Store.NeedsPlanPublication Guard.WithdrawPlanConfirmation")
+	r.add(t, authority+"/issuers", internalOnly, "local signer identity verification before declaration", "Source.CheckPublicIdentity")
 	r.add(t, ca+".LocalIssuerService", localOnly, "trusted local operator borrows the live registry and provider leases; no remote paths or new authorization; validation and activation retain their authenticated routes",
 		"PrepareNextIssuerRevision PublishNextIssuerCRL StageIssuerRevision WithdrawIssuerRevision CreateIssuerCSR EnrollmentCSR PinAnchor RegisterPath RecordParent RegisterCRLScope InspectIssuerContinuity PrepareIssuerContinuity CheckIssuerContinuity")
 	r.add(t, authority+"/admin", sdkOnly, "preserves the existing error cause for SDK and CLI diagnostics without an independent operation", "Error.Unwrap")
@@ -27,7 +34,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"ParseIssuerPlan Config.HasIssuerPlan Config.ConfiguredIssuerPlan IssuerPlan.Prepare IssuerPlan.PrepareRevision")
 	r.add(t, authority+"/config", sdkOnly, "independent copy of a parsed public issuer selection; no activation or signing", "IssuerPlan.Spec")
 	r.add(t, authority+"/provisioner/decision", internalOnly, "pure policy and public-key checks used inside authenticated issuance and revocation guards; not an authorization endpoint",
-		"Evaluate EvaluateBoth CompareSubjectKeys ExtendedUsages ParseSigningKey ParseSingleSigner Algorithm.ValidSigner Policy.ValidRow Result.Allowed")
+		"Evaluate EvaluateBoth CompareSubjectKeys ExtendedUsages ParseSigningKey ParseSingleSigner Algorithm.ValidSigner Policy.ValidRow Policy.RestrictSigning Result.Allowed")
 	r.add(t, "certificates/internal/mandate", internalOnly, "private context binds an already authenticated protocol request, provisioner and CSR for the signing adapter",
 		"Bind Lookup AfterChallenge BindSCEP")
 	r.add(t, "certificates/db/registry", localOnly, "stopped local store backup through ca issuer backup; no remote archive export", "FreezeBackup")

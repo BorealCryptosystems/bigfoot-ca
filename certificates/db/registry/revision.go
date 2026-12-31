@@ -149,6 +149,7 @@ type Closure struct {
 // including this registry. Previous is zero only before first activation.
 // Reversible enumerates revocation-only generations retaining their signer.
 type Proposal struct {
+	Plan         *PlanReference      `json:",omitempty"`
 	Replicas     *ReplicaRequirement `json:",omitempty"`
 	Authority    uuid.UUID
 	Epoch        uint64
@@ -162,12 +163,17 @@ type Proposal struct {
 	Closures     []Closure
 }
 
-func (p Proposal) encoded() ([]byte, error) {
+func (p Proposal) encoded() ([]byte, error) { return p.encodeProposal(true) }
+
+func (p Proposal) encodeProposal(approved bool) ([]byte, error) {
+	if p.Plan != nil && (!validID(p.Plan.ID) || !validCounter(p.Plan.Version)) {
+		return nil, ErrInvalid
+	}
 	if p.Replicas != nil && !p.Replicas.valid() {
 		return nil, ErrInvalid
 	}
 	if !validID(p.Authority) || !validCounter(p.Epoch) || !validCounter(p.Expected) ||
-		!validCounter(p.Expected+1) || !present(p.Approval) || !present(p.Policy) ||
+		!validCounter(p.Expected+1) || present(p.Approval) != approved || !present(p.Policy) ||
 		len(p.Participants) == 0 || len(p.Participants) > MaxPlanIssuers ||
 		len(p.Closures) > len(p.Spec.Issuers) || len(p.Reversible) > len(p.Spec.Issuers) ||
 		ValidateRevisionSpec(p.Spec) != nil {

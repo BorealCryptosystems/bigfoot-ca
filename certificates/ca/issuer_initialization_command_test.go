@@ -164,6 +164,19 @@ func TestIssuerInitializationPKCS11(t *testing.T) {
 	if os.Getenv("BIGFOOT_PKCS11_TEST_MODULE") == "" {
 		t.Skip("requires the isolated real PKCS#11 fixture")
 	}
+	t.Run("portable", func(t *testing.T) {
+		f := issuerFileSetupMode(t, "pkcs11-portable")
+		pin := f.doc.Sources[0].LocalKeyRef
+		require.NotEmpty(t, pin)
+		f.doc.Sources[0].LocalKeyRef = f.doc.Sources[0].KeyRef
+		writeIssuerDocument(t, f.filename, f.doc)
+		refused, err := LoadIssuerService(t.Context(), f.cfg, f.filename)
+		require.Error(t, err)
+		require.Nil(t, refused)
+		f.doc.Sources[0].LocalKeyRef = pin
+		writeIssuerDocument(t, f.filename, f.doc)
+		exerciseIssuerFiles(t, f)
+	})
 	key, source, selection, manager, closeProvider := issuerTokenTestKey(t)
 	public, err := x509.MarshalPKIXPublicKey(key.Public())
 	require.NoError(t, err)

@@ -47,7 +47,7 @@ func bootstrapSetup(t *testing.T, engine registry.Engine, mode string) bootstrap
 	return bootstrapSetupWithKey(t, doc, manifest, public)
 }
 
-func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest string, public []byte) bootstrapFixture {
+func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest string, public []byte, administration ...bool) bootstrapFixture {
 	t.Helper()
 	writeIssuerInitialization(t, manifest, doc)
 	home := filepath.Join(t.TempDir(), "registry")
@@ -79,6 +79,10 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	signer := transitionSigner(t, cfg)
 	prov := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.JWK)
 	prov.ID = ""
+	var grants []authority.IssuerAdminGrant
+	if len(administration) == 1 && administration[0] {
+		prov, grants = initializeIssuerFileAdministration(t, cfg, s)
+	}
 	ref, err := s.RegisterCRLScope(registry.CRLScope{Owner: path, IDP: "http://" + cfg.InsecureAddress + "/crl/first"})
 	require.NoError(t, err)
 	_, alg, err := decision.ParseSigningKey(public)
@@ -100,7 +104,7 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	require.NoError(t, s.Close())
 	doc.Source.KeyRef = hex.EncodeToString(initialized.Configuration.Site.KeyPlan[:])
 	bootstrap := IssuerBootstrapFile{
-		Service: IssuerServiceFile{RegistryDatabase: doc.RegistryDatabase, RegistryDirectory: home, RegistryConfiguration: initialized.Configuration, Revision: head,
+		Service: IssuerServiceFile{Administration: grants, RegistryDatabase: doc.RegistryDatabase, RegistryDirectory: home, RegistryConfiguration: initialized.Configuration, Revision: head,
 			AdmissionWaitSeconds: 300, AdmissionCapacity: 32, Sources: []IssuerSourceFile{doc.Source}, OtherRoles: [][]byte{}},
 		Approval: sha256.Sum256([]byte(uuid.NewString())), Policies: rules,
 	}

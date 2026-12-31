@@ -186,6 +186,7 @@ type slhAdminRoutePattern struct {
 }
 
 var slhAdminRoutePatterns = []slhAdminRoutePattern{
+	{"POST", "/issuer-plans"}, {"GET", "/issuer-plans/{id}"}, {"POST", "/issuer-plans/{id}/import"}, {"POST", "/issuer-plans/{id}/apply"},
 	{"GET", "/issuer-revisions/current"},
 	{"POST", "/issuer-revisions/validate"},
 	{"POST", "/issuer-revisions/activate"},

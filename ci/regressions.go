@@ -27,13 +27,14 @@ func regressionSuites() []regressionSuite {
 		}
 	}
 	return []regressionSuite{
-		{pkg: "./db/registry", roots: []string{"TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
+		{pkg: "./db/registry", roots: []string{"TestGuidedPlanCAS", "TestGuidedPlanProviderBinding", "TestGuidedPlanRetirement", "TestGuidedPlanVectors", "TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
 		{pkg: "./authority/config", roots: []string{"TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
 		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
-		{pkg: "./authority", roots: []string{"TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions"}},
+		{pkg: "./authority/issuers", roots: []string{"TestIssuerPublicIdentity", "TestCompositeIssuerPublicIdentity"}},
+		{pkg: "./authority", roots: []string{"TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
 		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
-		{pkg: "./ca", roots: []string{"TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
+		{pkg: "./ca", roots: []string{"TestIssuerGuidedOperatorBoundary", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
 	}
 }
 
@@ -44,6 +45,12 @@ func runRegressionSuites(r *report, out, root string, env []string, mod string) 
 		return err
 	}
 	suites = append(suites, shared...)
+	for _, setting := range env {
+		if key, value, ok := strings.Cut(setting, "="); ok && key == "BIGFOOT_PKCS11_TEST_MODULE" && value != "" {
+			suites = append(suites, regressionSuite{pkg: "./ca", roots: []string{"TestIssuerGuidedPKCS11"}})
+			break
+		}
+	}
 	for i, suite := range suites {
 		pattern := "^(" + strings.Join(suite.roots, "|") + ")$"
 		budget := "10m"
@@ -87,8 +94,8 @@ func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
 	// its own tables. Run it before journal tests that retain ACME test records.
 	suites := []regressionSuite{
 		{pkg: "github.com/smallstep/nosql", roots: []string{"TestAtomicSQLConfirmedAbort", "TestAtomicSQLTransactionClock"}},
-		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL"}},
-		{pkg: "./ca", roots: []string{"TestIssuerSharedServiceProcesses"}},
+		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL", "TestGuidedPlanSQL"}},
+		{pkg: "./ca", roots: []string{"TestIssuerGuidedSQL", "TestIssuerSharedServiceProcesses"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestBoundSQLJournalAuthority", "TestBoundSQLServerDeadline"}},
 	}
 	for i := range suites {

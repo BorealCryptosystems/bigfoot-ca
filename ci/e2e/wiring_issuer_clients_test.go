@@ -16,6 +16,13 @@ type issuerClientBinding struct {
 	sdk, verb, route, expression, query, input string
 }
 
+var guidedBindings = map[string]struct{ sdk, verb, route, expression string }{
+	`issuerPlans("plan")`:   {"CreateIssuerPlanWithContext", "POST", "/issuer-plans", `ctx, http.MethodPost, "issuer-plans", in.Name, uuid.Nil, in`},
+	`issuerPlans("read")`:   {"GetIssuerPlanWithContext", "GET", "/issuer-plans/{id}", `ctx, http.MethodGet, "issuer-plans/"+name, name, uuid.Nil, nil`},
+	`issuerPlans("import")`: {"ImportIssuerPlanWithContext", "POST", "/issuer-plans/{id}/import", `ctx, http.MethodPost, "issuer-plans/"+id.String()+"/import", in.Name, id, in`},
+	`issuerPlans("apply")`:  {"ApplyIssuerPlanWithContext", "POST", "/issuer-plans/{id}/apply", `ctx, http.MethodPost, "issuer-plans/"+id.String()+"/apply", in.Name, id, in`},
+}
+
 var issuerClientBindings = map[string]issuerClientBinding{
 	"issuerCurrent":       {"GetIssuerRevisionWithContext", "GET", "/issuer-revisions/current", `"issuer-revisions/current"`, "q", "nil"},
 	"issuerChange(false)": {"ValidateIssuerRevisionWithContext", "POST", "/issuer-revisions/validate", `"issuer-revisions/validate"`, "nil", "in"},

@@ -95,10 +95,11 @@ func (c *Catalog) withSigners(ctx context.Context, guard *registry.Guard, store 
 			return ErrConflict
 		}
 		a.Signers = append(a.Signers, registry.SignerBinding{
-			Path:     b.path,
-			KeyRef:   b.keyRef,
-			Provider: b.provider,
-			Prove:    e.proveReadiness,
+			Path:          b.path,
+			KeyRef:        b.keyRef,
+			Provider:      b.provider,
+			PortableToken: b.portableToken,
+			Prove:         e.proveReadiness,
 		})
 	}
 	if len(a.Signers) != len(c.entries) {

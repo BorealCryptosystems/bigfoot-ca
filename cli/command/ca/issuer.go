@@ -23,9 +23,9 @@ import (
 func issuerCommand() cli.Command {
 	return cli.Command{
 		Name:  "issuer",
-		Usage: "manage public issuer material in a stopped local registry",
+		Usage: "manage issuer plans and local issuer material",
 		Subcommands: cli.Commands{
-			issuerInitCommand(),
+			issuerGuidedCommand("plan"), issuerGuidedCommand("show"), issuerGuidedCommand("apply"), issuerDeclareCommand(), issuerInitCommand(),
 			issuerBackupCommand(),
 			issuerRestoreCommand(),
 			issuerRefreshCommand(),
@@ -42,10 +42,7 @@ func issuerCommand() cli.Command {
 			issuerParentCommand(),
 			issuerLocalCommand("trust", "archive an explicitly approved trust anchor", "<anchor.pem>", issuerTrustAction,
 				cli.StringFlag{Name: "fingerprint", EnvVar: step.IgnoreEnvVar, Usage: "Independently authenticated lowercase SHA-256 of the anchor certificate DER"}),
-			issuerLocalCommand("import", "archive an issuer chain under an already approved anchor", "<chain.pem>", issuerImportAction,
-				cli.StringFlag{Name: "generation", EnvVar: step.IgnoreEnvVar, Usage: "Canonical issuer generation UUID"},
-				cli.StringFlag{Name: "key-ref", EnvVar: step.IgnoreEnvVar, Usage: "Lowercase SHA-256 signer reference from the approved key plan"},
-				cli.StringFlag{Name: "anchor", EnvVar: step.IgnoreEnvVar, Usage: "Lowercase SHA-256 of the already approved anchor DER"}),
+			issuerImportCommand(),
 			issuerLocalCommand("initial-csr", "read the exact initial signed CSR without invoking a signer", "", issuerInitialCSRAction),
 		},
 	}

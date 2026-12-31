@@ -41,7 +41,7 @@ func PrepareLiveCSR(ctx context.Context, store *registry.Store, e registry.Enrol
 }
 
 func prepareCSR(ctx context.Context, store *registry.Store, e registry.Enrollment, source Source) ([]byte, error) {
-	if store == nil || !source.valid() || source.Reference() != e.KeyRef {
+	if store == nil || !source.valid() || source.Reference() != e.KeyRef || !source.matchesIdentity(e.SPKI) {
 		return nil, ErrSource
 	}
 	var signingErr error
@@ -82,14 +82,15 @@ type pending struct {
 }
 
 type bound struct {
-	store    *registry.Store
-	path     registry.Path
-	keys     []identity.PublicKey
-	key      signingKey
-	keyRef   registry.Digest
-	provider registry.Digest
-	class    registry.EffectClass
-	profile  decision.Algorithm
+	store         *registry.Store
+	path          registry.Path
+	keys          []identity.PublicKey
+	key           signingKey
+	keyRef        registry.Digest
+	provider      registry.Digest
+	portableToken bool
+	class         registry.EffectClass
+	profile       decision.Algorithm
 }
 
 // Open rechecks the archived path and the local parent observation, then
@@ -121,6 +122,7 @@ func Open(store *registry.Store, path registry.Path, source Source, at time.Time
 	// software handles each own their independent key material.
 	if source.mode == token {
 		b.provider = source.instance
+		b.portableToken = source.binding != nil
 		b.class = registry.ProviderEffect
 	}
 	var issuer *x509.Certificate

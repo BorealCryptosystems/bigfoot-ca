@@ -48,10 +48,19 @@ func (s *IssuerService) matches(cfg *config.Config) bool {
 }
 
 func (s *IssuerService) bind(x *authority.ScopedLists, locations []string) (authority.ReadList, error) {
+	if err := s.checkLocations(locations); err != nil {
+		return nil, err
+	}
+	return api.LocalCRLReader(x, locations)
+}
+func (s *IssuerService) checkLocations(locations []string) error {
 	for _, raw := range locations {
+		if !registry.ValidDistributionPoint(raw) {
+			return registry.ErrInvalid
+		}
 		u, err := url.Parse(raw)
 		if err != nil || !slices.Contains(s.names, u.Hostname()) {
-			return nil, registry.ErrInvalid
+			return registry.ErrInvalid
 		}
 		listener, port := s.address, "443"
 		switch u.Scheme {
@@ -59,17 +68,17 @@ func (s *IssuerService) bind(x *authority.ScopedLists, locations []string) (auth
 			listener, port = s.insecure, "80"
 		case "https":
 		default:
-			return nil, registry.ErrInvalid
+			return registry.ErrInvalid
 		}
 		if u.Port() != "" {
 			port = u.Port()
 		}
 		_, actual, err := net.SplitHostPort(listener)
 		if err != nil || actual != port || actual == "0" {
-			return nil, registry.ErrConflict
+			return registry.ErrConflict
 		}
 	}
-	return api.LocalCRLReader(x, locations)
+	return nil
 }
 
 // WithIssuerService selects the local multi-issuer runtime. A missing,

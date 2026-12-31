@@ -274,6 +274,13 @@ func (m *IssuerAdministration) Activate(ctx context.Context, in RevisionSelectio
 		}
 		return RevisionStatus{}, err
 	}
+	proposal, err := m.runtime.owner.store.LoadProposal(in.Candidate)
+	if err != nil {
+		return RevisionStatus{}, err
+	}
+	if proposal.Plan != nil {
+		return RevisionStatus{}, ErrIssuerPermission
+	}
 	if err = m.checkTransition(g, c); err != nil {
 		return RevisionStatus{}, err
 	}

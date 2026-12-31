@@ -5,6 +5,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -144,6 +145,54 @@ func (p *activationPlan) confirmReplica(tx transaction) error {
 	return write(tx, p.s.config.index("replica-confirmation", p.input.Candidate[:], r.id[:]), confirmation)
 }
 
+// WithdrawPlanConfirmation releases only this incarnation's readiness on
+// failure. The decision is serialized with activation. A committed candidate
+// must remain available for adoption, as must an unresolved outcome.
+func (g *Guard) WithdrawPlanConfirmation(s *Store, candidate Digest) error {
+	if g == nil || s == nil || !g.shared || !g.registered(s) || g.replicas[s] == nil {
+		return ErrInvalid
+	}
+	r := g.replicas[s]
+	return s.run(true, func(tx transaction) error {
+		if err := r.current(tx); err != nil {
+			return err
+		}
+		q, err := s.proposal(tx, candidate)
+		if err != nil {
+			return err
+		}
+		if q.Plan == nil {
+			return ErrInvalid
+		}
+		head, _, err := s.active(tx)
+		if err != nil {
+			return err
+		}
+		if head.Candidate == candidate {
+			return ErrConflict
+		}
+		key := s.config.index("replica-confirmation", candidate[:], r.id[:])
+		current, err := read[replicaConfirmation](tx, key)
+		if err == ErrMissing {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current == (replicaConfirmation{}) {
+			return nil
+		}
+		if current.Candidate != candidate || current.Incarnation != r.incarnation || current.Replica != r.id || current.Epoch != s.Epoch() {
+			return ErrConflict
+		}
+		return write(tx, key, replicaConfirmation{})
+	})
+}
+
+// ErrWaitingReplicas identifies an uncommitted decision with missing
+// confirmations. It never stands for a successful activation.
+var ErrWaitingReplicas = errors.New("missing replica preparation")
+
 func (p *activationPlan) checkReplicas(tx transaction) error {
 	required := p.proposal.Replicas
 	if required == nil {
@@ -161,6 +210,9 @@ func (p *activationPlan) checkReplicas(tx transaction) error {
 	}
 	for _, id := range required.Members {
 		c, err := read[replicaConfirmation](tx, p.s.config.index("replica-confirmation", p.input.Candidate[:], id[:]))
+		if (err == ErrMissing || err == nil && c == (replicaConfirmation{})) && p.proposal.Plan != nil {
+			return errors.Join(ErrWaitingReplicas, ErrMissing)
+		}
 		if err != nil {
 			return err
 		}

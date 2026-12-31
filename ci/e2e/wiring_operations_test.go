@@ -79,6 +79,10 @@ var acmeEvidence = map[string]operationEvidence{
 // database. Inventory bindings include each writer, scope and EAB guard.
 func adminEvidence() map[string]operationEvidence {
 	m := map[string]operationEvidence{
+		`issuerPlans("plan")`:      {"CreateIssuerPlanWithContext", "plan an authorized plan using only public references", "TestIssuerGuidedCLI"},
+		`issuerPlans("read")`:      {"GetIssuerPlanWithContext", "read an authorized plan using only public references", "TestIssuerGuidedCLI"},
+		`issuerPlans("import")`:    {"ImportIssuerPlanWithContext", "import an authorized plan using only public references", "TestIssuerGuidedCLI"},
+		`issuerPlans("apply")`:     {"ApplyIssuerPlanWithContext", "apply an authorized plan using only public references", "TestIssuerGuidedCLI"},
 		"issuerCurrent":            {"GetIssuerRevisionWithContext", "exact revision, public issuer paths and enrollment directions", "TestIssuerAdminSDK"},
 		"issuerChange(false)":      {"ValidateIssuerRevisionWithContext", "validate the exact staged candidate without activation", "TestIssuerPendingRevisionSDK"},
 		"issuerChange(true)":       {"ActivateIssuerRevisionWithContext", "activate the exact staged candidate and retain uncertain outcomes", "TestIssuerPendingRevisionCLI"},

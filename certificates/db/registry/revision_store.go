@@ -399,6 +399,9 @@ func (s *Store) checkRevision(tx transaction, p Proposal, ref Digest, checked ma
 	if err != nil || p.issuer(primary).State == 0 {
 		return ErrConflict
 	}
+	if err = s.checkPlanVersion(tx, p, ref); err != nil {
+		return err
+	}
 	if err = p.transition(prev); err != nil {
 		return err
 	}
@@ -547,6 +550,15 @@ func (s *Store) CheckRevisionBase(p Proposal) error {
 		}
 		if p.Expected != head.Number || p.Previous != head.Candidate {
 			return ErrConflict
+		}
+		if p.Plan != nil {
+			ref, err := p.Digest()
+			if err != nil {
+				return err
+			}
+			if err = s.checkPlanVersion(tx, p, ref); err != nil {
+				return err
+			}
 		}
 		return p.transition(prev)
 	})

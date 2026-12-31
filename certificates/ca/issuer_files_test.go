@@ -81,7 +81,10 @@ func issuerFileSetupMode(t *testing.T, mode string, administration ...bool) issu
 	key := &IssuerFileKey{Reference: f.keyFile, PasswordFile: f.passwordFile}
 	if mode == "softkms" {
 		entry.Software = key
-	} else if mode == "pkcs11" {
+	} else if mode == "pkcs11" || mode == "pkcs11-portable" {
+		if mode == "pkcs11-portable" {
+			entry.LocalKeyRef = hex.EncodeToString(f.localTokenPin[:])
+		}
 		entry.Token = f.tokenKey
 	} else {
 		entry.Local = key
@@ -119,31 +122,35 @@ func TestIssuerServiceFiles(t *testing.T) {
 			name = "softkms"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := issuerFileSetup(t, software)
-			owned, err := LoadIssuerService(t.Context(), f.cfg, f.filename)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, owned.Close()) })
-			instance, err := New(f.cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(owned.Service()))
-			require.NoError(t, err)
-			roots := serveBudgetListener(t, instance, instance.srv, f.listeners[0])
-			root, err := authority.LoadServiceTLSRoot(f.cfg.ServiceTLS.Root)
-			require.NoError(t, err)
-			roots.AddCert(root)
-			serveBudgetListener(t, instance, instance.insecureSrv, f.listeners[1])
-			client := newTransitionClient(t, f.cfg, roots, f.signer)
-			leaf := client.issue(t, "configured.example", false, f.generation, http.StatusCreated)
-			require.NoError(t, leaf.cert.CheckSignatureFrom(leaf.issuer))
-			client.issue(t, "denied.example", true, f.generation, http.StatusForbidden)
-			require.NoError(t, instance.Stop())
-			require.NoError(t, owned.Close())
-			reopened, err := LoadIssuerService(t.Context(), f.cfg, f.filename)
-			require.NoError(t, err)
-			head, err := reopened.Service().Runtime().Current()
-			require.NoError(t, err)
-			require.Equal(t, f.doc.Revision, head.Revision)
-			require.NoError(t, reopened.Close())
+			exerciseIssuerFiles(t, issuerFileSetup(t, software))
 		})
 	}
+}
+
+func exerciseIssuerFiles(t *testing.T, f issuerFileFixture) {
+	t.Helper()
+	owned, err := LoadIssuerService(t.Context(), f.cfg, f.filename)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, owned.Close()) })
+	instance, err := New(f.cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(owned.Service()))
+	require.NoError(t, err)
+	roots := serveBudgetListener(t, instance, instance.srv, f.listeners[0])
+	root, err := authority.LoadServiceTLSRoot(f.cfg.ServiceTLS.Root)
+	require.NoError(t, err)
+	roots.AddCert(root)
+	serveBudgetListener(t, instance, instance.insecureSrv, f.listeners[1])
+	client := newTransitionClient(t, f.cfg, roots, f.signer)
+	leaf := client.issue(t, "configured.example", false, f.generation, http.StatusCreated)
+	require.NoError(t, leaf.cert.CheckSignatureFrom(leaf.issuer))
+	client.issue(t, "denied.example", true, f.generation, http.StatusForbidden)
+	require.NoError(t, instance.Stop())
+	require.NoError(t, owned.Close())
+	reopened, err := LoadIssuerService(t.Context(), f.cfg, f.filename)
+	require.NoError(t, err)
+	head, err := reopened.Service().Runtime().Current()
+	require.NoError(t, err)
+	require.Equal(t, f.doc.Revision, head.Revision)
+	require.NoError(t, reopened.Close())
 }
 
 func TestIssuerServiceFileRefusals(t *testing.T) {

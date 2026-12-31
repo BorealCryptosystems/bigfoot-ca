@@ -158,7 +158,7 @@ func withConversionKey(ctx context.Context, doc IssuerConversionFile, use func(i
 		return err
 	}
 	defer reader.clearSecrets()
-	source, err := reader.source(ctx, doc.Key, profile, 0)
+	source, err := reader.source(ctx, doc.Key, profile, spki, 0)
 	if err != nil {
 		return err
 	}

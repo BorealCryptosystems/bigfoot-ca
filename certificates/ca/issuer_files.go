@@ -31,6 +31,7 @@ import (
 // OtherRoles contains the complete DER SPKI inventory for other service roles;
 // an explicitly empty list is different from an omitted inventory.
 type IssuerServiceFile struct {
+	OperatorSocket        string                       `json:"operatorSocket,omitempty"`
 	ReplicaID             uuid.UUID                    `json:"replicaId,omitempty"`
 	RegistryDatabase      *IssuerRegistryDatabase      `json:"registryDatabase,omitempty"`
 	RegistryDirectory     string                       `json:"registryDirectory"`
@@ -50,6 +51,7 @@ type IssuerServiceFile struct {
 // an incomplete catalog close retains providers and the registry rather than
 // invalidating resources that may still be used by an operation.
 type LocalIssuerService struct {
+	operator       *planService
 	document       IssuerServiceFile
 	service        *IssuerService
 	store          *registry.Store
@@ -81,8 +83,12 @@ func (s *LocalIssuerService) Close() error {
 	defer s.life.Unlock()
 	s.closed = true
 	s.once.Do(func() {
+		if s.operator != nil {
+			s.closeErr = s.operator.listener.Close()
+		}
 		if s.service != nil {
-			if s.closeErr = s.service.Runtime().Close(); s.closeErr != nil {
+			if err := s.service.Runtime().Close(); err != nil {
+				s.closeErr = errors.Join(s.closeErr, err)
 				return
 			}
 		}
@@ -172,7 +178,7 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 	if err != nil || head != doc.Revision || owned.store.AuthorityID().String() != cfg.AuthorityConfig.AuthorityID {
 		return fail(errors.Join(ErrIssuerServiceFile, err))
 	}
-	sources, clearSecrets, err := resources.openSources(ctx, doc, plan.Spec())
+	sources, clearSecrets, err := resources.openSources(ctx, owned.store, doc, plan.Spec())
 	defer clearSecrets()
 	if err != nil {
 		return fail(err)
@@ -203,6 +209,11 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 			if err := owned.stagePendingRevision(ctx, cfg, management, *doc.PendingRevision); err != nil {
 				return fail(err)
 			}
+		}
+	}
+	if doc.OperatorSocket != "" {
+		if err = owned.startOperator(plan); err != nil {
+			return fail(err)
 		}
 	}
 	return owned, nil

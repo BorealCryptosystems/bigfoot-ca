@@ -86,6 +86,9 @@ func operationHandler(route string) string {
 		case *ast.SelectorExpr:
 			return node.Sel.Name
 		case *ast.CallExpr:
+			if len(node.Args) == 1 && stringValue(node.Args[0]) != "" && wireText(token.NewFileSet(), node.Fun) == "issuerPlans" {
+				return wireText(token.NewFileSet(), node)
+			}
 			if len(node.Args) != 1 {
 				return wireText(token.NewFileSet(), node)
 			}
@@ -101,6 +104,7 @@ func operationHandler(route string) string {
 
 func TestOperationHandlerKeepsFactoryArgument(t *testing.T) {
 	for suffix, want := range map[string]string{
+		`authnz(issuerHandler(issuerPlans("plan")))`: `issuerPlans("plan")`,
 		`authnz(issuerHandler(issuerCurrent))`:       "issuerCurrent",
 		`authnz(issuerHandler(issuerChange(false)))`: "issuerChange(false)",
 		`authnz(issuerHandler(issuerChange(true)))`:  "issuerChange(true)",

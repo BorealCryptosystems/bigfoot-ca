@@ -57,6 +57,7 @@ type Source struct {
 	password    []byte
 	manager     apiv1.KeyManager
 	instance    registry.Digest
+	binding     *issuerIdentity
 }
 
 // Format redacts provider names, key references and credentials in diagnostics.
@@ -102,10 +103,52 @@ func Token(profile decision.Algorithm, manager *pkcs11.PKCS11, instance registry
 	}
 }
 
-// Reference binds the local key plan, not its password. The digest is not
-// evidence of possession. Reopening also verifies the complete public key.
-// An invalid selection returns the unusable zero digest.
+// Reference preserves the local v1 format unless the operator bound this
+// selection to a specific public issuer identity. Neither format proves
+// possession. Reopening still verifies the complete key and a fresh challenge.
 func (s Source) Reference() registry.Digest {
+	local := s.localReference()
+	if s.binding == nil {
+		return local
+	}
+	if local != s.binding.local {
+		return registry.Digest{}
+	}
+	return s.binding.common
+}
+
+type issuerIdentity struct {
+	local, common registry.Digest
+	spki          string
+}
+
+// BindIssuer returns an independently pinned local selection for an issuer.
+// The common identity includes the provider class and the complete, typed
+// SPKI (including both composite components). Paths and device addresses
+// are checked locally and are never inputs to the shared plan.
+func (s Source) BindIssuer(approvedLocal registry.Digest, spki []byte) (Source, error) {
+	if s.binding != nil || approvedLocal == (registry.Digest{}) || s.localReference() != approvedLocal {
+		return Source{}, ErrSource
+	}
+	_, profile, err := decision.ParseSigningKey(spki)
+	if err != nil || profile != s.profile {
+		return Source{}, ErrSource
+	}
+	h := sha256.New()
+	h.Write([]byte("Bigfoot CA\x00issuer-signing-key\x00v2\x00"))
+	h.Write([]byte{byte(s.mode)})
+	h.Write(spki)
+	var common registry.Digest
+	copy(common[:], h.Sum(nil))
+	s.binding = &issuerIdentity{local: approvedLocal, common: common, spki: string(spki)}
+	return s, nil
+}
+
+func (s Source) matchesIdentity(spki []byte) bool {
+	return s.binding == nil || (s.Reference() != (registry.Digest{}) && s.binding.spki == string(spki))
+}
+
+func (s Source) localReference() registry.Digest {
 	if !s.valid() {
 		return registry.Digest{}
 	}

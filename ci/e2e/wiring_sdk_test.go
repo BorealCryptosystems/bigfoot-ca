@@ -226,6 +226,13 @@ func checkAdminClients(t *testing.T, methods map[string]string, functions map[st
 			continue
 		}
 		verb, resource := parts[1], parts[3]
+		if binding, ok := guidedBindings[handler]; ok {
+			fn := functions[binding.sdk]
+			if fn == nil || verb != binding.verb || resource != binding.route || !strings.Contains(methods[binding.sdk], "return c.issuerPlanCall("+binding.expression+")") || strings.Count(methods[binding.sdk], "c.issuerPlanCall(") != 1 || !strings.Contains(methods["issuerPlanCall"], "c.issuerAdminCall(ctx, method, route, nil, input, &v)") || !strings.Contains(methods["issuerPlanCall"], "return &v, nil") {
+				t.Errorf("%s: guided request or result binding changed", binding.sdk)
+			}
+			continue
+		}
 		if binding, ok := issuerClientBindings[handler]; ok {
 			if err := checkIssuerClientMethod(functions[binding.sdk], binding, verb, resource); err != nil {
 				t.Errorf("%s: %v", binding.sdk, err)

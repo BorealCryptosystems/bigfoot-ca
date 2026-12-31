@@ -198,7 +198,7 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 			err = errors.Join(err, resources.Close())
 		}
 	}()
-	sources, clearSecrets, err := resources.openSources(ctx, doc, plan.Spec())
+	sources, clearSecrets, err := resources.openSources(ctx, s.store, doc, plan.Spec())
 	defer clearSecrets()
 	if err != nil {
 		return nil, err

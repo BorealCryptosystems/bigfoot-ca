@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -24,6 +25,9 @@ var ErrIssuerPermission = errors.New("issuer administration permission required"
 // authority UUID is checked separately. Key operations are always scoped to
 // one provisioner. Global operations additionally require a super admin.
 type IssuerAdminGrant struct {
+	PreparePlan           bool      `json:"preparePlan,omitempty"`
+	LoadPlan              bool      `json:"loadPlan,omitempty"`
+	PublishPlan           bool      `json:"publishPlan,omitempty"`
 	Authority             uuid.UUID `json:"authority"`
 	AdminAuthority        string    `json:"adminAuthority"`
 	AdminID               string    `json:"adminId"`
@@ -45,6 +49,7 @@ type IssuerAdminGrant struct {
 // approved candidates. A successful Stage transfers exclusive ownership to
 // this object until activation or withdrawal. No remote request opens a key.
 type IssuerAdministration struct {
+	plans     atomic.Pointer[IssuerPlanExecutor]
 	runtime   *IssuerRuntime
 	grants    map[string]IssuerAdminGrant
 	stage     sync.Mutex

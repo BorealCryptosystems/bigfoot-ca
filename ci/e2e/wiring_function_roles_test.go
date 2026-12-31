@@ -212,6 +212,13 @@ func (r *functionReview) reviewResponders(t *testing.T) {
 	seenAdmin := make(map[string]bool)
 	for handler := range adminEvidence() {
 		name := handler
+		if strings.HasPrefix(handler, "issuerPlans(") {
+			name = "issuerPlans"
+			if seenAdmin[name] {
+				continue
+			}
+			seenAdmin[name] = true
+		}
 		if strings.HasPrefix(handler, "issuerChange(") {
 			name = "issuerChange"
 			if seenAdmin[name] {
@@ -231,6 +238,9 @@ func (r *functionReview) reviewResponders(t *testing.T) {
 			continue
 		}
 		reason := adminAction(handler)
+		if name == "issuerPlans" {
+			reason = "ca/issuer/plan ca/issuer/show ca/issuer/import ca/issuer/apply"
+		}
 		if name == "issuerChange" {
 			reason = "ca/admin/issuer/validate ca/admin/issuer/activate"
 		}

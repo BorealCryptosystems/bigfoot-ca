@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"unicode"
@@ -23,10 +24,12 @@ import (
 // IssuerSourceFile selects exactly one provider mode for a public keyRef.
 // The algorithm is obtained from the approved issuer plan, never overridden.
 type IssuerSourceFile struct {
-	KeyRef   string          `json:"keyRef"`
-	Local    *IssuerFileKey  `json:"local,omitempty"`
-	Software *IssuerFileKey  `json:"softkms,omitempty"`
-	Token    *IssuerTokenKey `json:"pkcs11,omitempty"`
+	// LocalKeyRef pins the exact local selection when KeyRef binds a shared public identity.
+	LocalKeyRef string          `json:"localKeyRef,omitempty"`
+	KeyRef      string          `json:"keyRef"`
+	Local       *IssuerFileKey  `json:"local,omitempty"`
+	Software    *IssuerFileKey  `json:"softkms,omitempty"`
+	Token       *IssuerTokenKey `json:"pkcs11,omitempty"`
 }
 
 // IssuerFileKey refers to an existing encrypted key and its password file.
@@ -137,7 +140,7 @@ func (r *issuerSourceReader) password(path string) ([]byte, error) {
 	return data, nil
 }
 
-func (r *issuerSourceReader) source(ctx context.Context, entry IssuerSourceFile, profile decision.Algorithm, index int) (issuers.Source, error) {
+func (r *issuerSourceReader) source(ctx context.Context, entry IssuerSourceFile, profile decision.Algorithm, spki []byte, index int) (issuers.Source, error) {
 	if err := ctx.Err(); err != nil {
 		return issuers.Source{}, err
 	}
@@ -214,18 +217,28 @@ func (r *issuerSourceReader) source(ctx context.Context, entry IssuerSourceFile,
 	if source.Reference() == (registry.Digest{}) {
 		return issuers.Source{}, issuers.ErrSource
 	}
+	if entry.LocalKeyRef != "" {
+		local, err := issuerDigest(entry.LocalKeyRef)
+		if err != nil {
+			return issuers.Source{}, issuers.ErrSource
+		}
+		return source.BindIssuer(local, spki)
+	}
 	return source, nil
 }
 
-func (s *LocalIssuerService) openSources(ctx context.Context, doc IssuerServiceFile, plan registry.RevisionSpec) (map[registry.Digest]issuers.Source, func(), error) {
+func (s *LocalIssuerService) openSources(ctx context.Context, store *registry.Store, doc IssuerServiceFile, plan registry.RevisionSpec) (map[registry.Digest]issuers.Source, func(), error) {
+	if store == nil {
+		return nil, func() {}, ErrIssuerServiceFile
+	}
 	reader, err := newIssuerSourceReader(s, doc.TokenManagers)
 	if err != nil {
 		return nil, func() {}, err
 	}
-	profiles := map[registry.Digest]decision.Algorithm{}
+	profiles := map[registry.Digest]registry.IssuerSpec{}
 	for _, v := range plan.Issuers {
 		if v.State != decision.Retired {
-			profiles[v.KeyRef] = v.Profile
+			profiles[v.KeyRef] = v
 		}
 	}
 	if len(profiles) != len(doc.Sources) {
@@ -234,11 +247,26 @@ func (s *LocalIssuerService) openSources(ctx context.Context, doc IssuerServiceF
 	sources := map[registry.Digest]issuers.Source{}
 	for index, entry := range doc.Sources {
 		ref, err := issuerDigest(entry.KeyRef)
-		profile, exists := profiles[ref]
+		spec, exists := profiles[ref]
 		if err != nil || !exists || sources[ref].Reference() != (registry.Digest{}) {
 			return nil, reader.clearSecrets, ErrIssuerServiceFile
 		}
-		source, err := reader.source(ctx, entry, profile, index)
+		var spki []byte
+		if entry.LocalKeyRef != "" {
+			chain, err := store.LoadPath(spec.Path)
+			if err != nil {
+				return nil, reader.clearSecrets, err
+			}
+			if chain.KeyRef != ref || len(chain.DER) == 0 {
+				return nil, reader.clearSecrets, issuers.ErrSource
+			}
+			cert, err := x509.ParseCertificate(chain.DER[len(chain.DER)-1])
+			if err != nil {
+				return nil, reader.clearSecrets, issuers.ErrSource
+			}
+			spki = cert.RawSubjectPublicKeyInfo
+		}
+		source, err := reader.source(ctx, entry, spec.Profile, spki, index)
 		if err != nil {
 			return nil, reader.clearSecrets, err
 		}
@@ -247,7 +275,10 @@ func (s *LocalIssuerService) openSources(ctx context.Context, doc IssuerServiceF
 		}
 		sources[ref] = source
 	}
-	if len(reader.opened) != len(reader.managers) {
+	// With a local operator endpoint a named manager can be reserved for
+	// enrollment. All definitions were parsed above. No connection is opened
+	// until the local operator declares a key on that manager.
+	if len(reader.opened) != len(reader.managers) && doc.OperatorSocket == "" {
 		return nil, reader.clearSecrets, ErrIssuerServiceFile
 	}
 	return sources, reader.clearSecrets, nil

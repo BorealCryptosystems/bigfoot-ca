@@ -79,6 +79,10 @@ func (i *commandInputs) record(base, rel string, file *ast.File) {
 	ast.Inspect(file, func(n ast.Node) bool {
 		lit, ok := n.(*ast.CompositeLit)
 		if ok && attribute(lit, "Action") != nil && attribute(lit, "Name") != nil {
+			// An explicitly named request DTO can have Name and Action fields as well.
+			if typ, explicit := lit.Type.(*ast.SelectorExpr); explicit && typ.Sel.Name != "Command" {
+				return true
+			}
 			i.commands = append(i.commands, commandCode{pkg, file, lit})
 		}
 		return true
@@ -262,6 +266,7 @@ func (i *commandInputs) inspect(c commandCode) actionOptions {
 	}
 	decl := make(map[string]bool)
 	i.flags(c.with(attribute(lit, "Flags")), decl, make(map[ast.Node]bool))
+
 	if key == "cli/command/ca.retrieveOrderAction" {
 		i.recoveryFlags(decl)
 	}
@@ -378,6 +383,14 @@ func (i *commandInputs) check(t *testing.T) {
 	i.checkAccountDispatch(t)
 	for _, c := range i.commands {
 		base := i.inspect(c)
+		if base.id == "cli/command/ca.inline/declare" {
+			flags := make(map[string]bool)
+			i.guidedOptions(t, c.pkg+".issuerDeclareCommand", "declare", flags, base.reads)
+			for flag := range flags {
+				base.declared = append(base.declared, flag)
+			}
+			slices.Sort(base.declared)
+		}
 		ops := []actionOptions{base}
 		if strings.HasSuffix(base.id, "/") {
 			ops = i.issuerActions(t, c, base)
@@ -385,7 +398,7 @@ func (i *commandInputs) check(t *testing.T) {
 				ops = i.managedActions(c, base)
 			}
 			if len(ops) == 0 {
-				t.Errorf("unresolved command name in %s", base.id)
+				t.Errorf("unresolved command name in %s (%s)", base.id, wireText(token.NewFileSet(), c.node))
 			}
 		}
 		for _, op := range ops {

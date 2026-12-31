@@ -215,7 +215,7 @@ func openIssuerBootstrap(ctx context.Context, cfg *config.Config, filename strin
 	if err != nil {
 		return nil, err
 	}
-	sources, clearSecrets, err := b.owned.openSources(ctx, doc, plan.Spec())
+	sources, clearSecrets, err := b.owned.openSources(ctx, store, doc, plan.Spec())
 	defer clearSecrets()
 	if err != nil {
 		return nil, err

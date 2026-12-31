@@ -51,10 +51,12 @@ func initializeIssuerFileAdministration(t *testing.T, cfg *config.Config, store 
 	return login.(*provisioner.JWK), []authority.IssuerAdminGrant{grant}
 }
 
-func issuerFileAdminClient(t *testing.T, f issuerFileFixture, subject string) *AdminClient {
+func issuerFileAdminClient(t *testing.T, f issuerFileFixture, subject string, intermediate ...*x509.Certificate) *AdminClient {
 	t.Helper()
 	issuer, err := pemutil.ReadCertificate(f.cfg.Root[0])
 	require.NoError(t, err)
+	chain := append(intermediate, issuer)
+	issuer = chain[0]
 	source := f.doc.Sources[0].Local
 	if source == nil {
 		source = f.doc.Sources[0].Software
@@ -81,7 +83,7 @@ func issuerFileAdminClient(t *testing.T, f issuerFileFixture, subject string) *A
 	leaf, err := x509.ParseCertificate(raw)
 	require.NoError(t, err)
 	client, err := NewAdminClient("https://"+f.cfg.Address,
-		WithRootFile(f.cfg.ServiceTLS.Root), WithAdminX5C([]*x509.Certificate{leaf, issuer}, key, ""))
+		WithRootFile(f.cfg.ServiceTLS.Root), WithAdminX5C(append([]*x509.Certificate{leaf}, chain...), key, ""))
 	require.NoError(t, err)
 	return client
 }

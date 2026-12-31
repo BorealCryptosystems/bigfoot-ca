@@ -25,6 +25,9 @@ func (p *publicationPlan) checkProposal(tx transaction, head Revision, active Pr
 	if err != nil {
 		return Proposal{}, err
 	}
+	if err = s.checkPlanVersion(tx, q, a.Candidate); err != nil {
+		return Proposal{}, err
+	}
 	v := q.issuer(r.Owner.Generation)
 	old := active.issuer(r.Owner.Generation)
 	if q.Epoch != s.Epoch() || q.Expected != head.Number || q.Previous != head.Candidate ||
