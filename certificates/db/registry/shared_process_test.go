@@ -48,14 +48,21 @@ func startRegistryProcess(t *testing.T, testName, engine, role string, config an
 	exit := make(chan error, 1)
 	go func() {
 		scan := bufio.NewScanner(output)
+		send := func(event string) {
+			select {
+			case events <- event:
+			case <-ctx.Done():
+				// Drain stdout even if the test has stopped reading events.
+			}
+		}
 		for scan.Scan() {
 			if strings.Contains(scan.Text(), "_test.go:") {
 				// Only our fixed child failure locations are diagnostic; never echo
 				// driver errors, connection strings or the private input document.
-				events <- "child-test-failure"
+				send("child-test-failure")
 			}
 			if event, ok := strings.CutPrefix(strings.TrimPrefix(scan.Text(), "\x16"), "REGISTRY "); ok {
-				events <- event
+				send(event)
 			}
 		}
 		close(events)

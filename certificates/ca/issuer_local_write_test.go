@@ -240,7 +240,7 @@ func TestIssuerLocalWriteInterruptions(t *testing.T) {
 					require.ErrorIs(t, err, registry.ErrUncertain)
 					require.Empty(t, der)
 					state, statusErr := store.IssuerState(req.Generation)
-					require.ErrorIs(t, statusErr, registry.ErrStore)
+					require.ErrorIs(t, statusErr, registry.ErrConflict)
 					require.Zero(t, state)
 					// Start over with a new key and generation, keeping the exact DN.
 					// The interrupted attempt must never acquire a result.

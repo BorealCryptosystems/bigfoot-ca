@@ -69,7 +69,7 @@ class IssuerSQLResults(unittest.TestCase):
         root = "TestSharedEnrollmentProcesses"
         cases = registry_cases()
         self.assertEqual(set(cases[root]), {"interrupted=false", "interrupted=true",
-                                           "competing-dn", "competing-import", "authority"})
+                                           "competing-dn", "competing-import", "authority", "simultaneous-csr"})
         self.assertIn('exercise(engine, env, "./db/registry", registry_cases())', inspect.getsource(main))
         for engine in ("postgresql", "mysql"):
             required = {root, f"{root}/{engine}"} | {f"{root}/{engine}/{s}" for s in cases[root]}

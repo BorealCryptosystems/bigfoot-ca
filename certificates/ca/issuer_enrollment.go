@@ -54,6 +54,8 @@ type IssuerEnrollmentResult struct {
 // Files and their ancestors must be operator-controlled with all other writers
 // stopped. Cancellation is checked between stages, not inside synchronous
 // provider calls. An error after signing can follow a durable completed result.
+// A concurrent request or import can win the DN while signing. In that
+// case this signature is discarded and no CSR is returned or replayed.
 // No key generation, anchor approval, chain import or activation is performed.
 func CreateIssuerCSR(ctx context.Context, store *registry.Store, filename string) (result *IssuerEnrollmentResult, err error) {
 	owned := &LocalIssuerService{}

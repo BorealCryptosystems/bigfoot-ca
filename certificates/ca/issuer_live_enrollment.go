@@ -17,6 +17,8 @@ import (
 // It uses the existing enrollment file, reservation and source checks, sharing
 // provider leases without reopening the registry. A pending parent response
 // grants no issuance rights and does not suspend the current selection.
+// If an independent CSR or import commits the name first, this signature
+// is discarded. No losing CSR is returned and no signature is replayed.
 func (s *LocalIssuerService) CreateIssuerCSR(ctx context.Context, filename string) (result *IssuerEnrollmentResult, err error) {
 	release, err := s.borrow(ctx)
 	if err != nil {

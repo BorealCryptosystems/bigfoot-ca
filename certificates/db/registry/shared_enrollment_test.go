@@ -41,7 +41,7 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 	}
 	for _, target := range testutil.SQLBackends(t) {
 		t.Run(target.Name, func(t *testing.T) {
-			for _, scenario := range []string{"interrupted=false", "interrupted=true", "competing-dn", "competing-import", "authority"} {
+			for _, scenario := range []string{"interrupted=false", "interrupted=true", "competing-dn", "competing-import", "authority", "simultaneous-csr"} {
 				t.Run(scenario, func(t *testing.T) {
 					interrupted := scenario == "interrupted=true"
 					competing := scenario == "competing-dn" || scenario == "competing-import"
@@ -62,10 +62,20 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 					must(t, err)
 					seed, err := OpenDatabase(seedDB.(database.TransactionalDB), f.c)
 					must(t, err)
-					if scenario == "authority" {
+					if scenario == "authority" || scenario == "simultaneous-csr" {
 						defer func() { must(t, seed.Close()) }()
 						seed.now = clock
-						exerciseEnrollmentDNAuthority(t, seed, f)
+						if scenario == "authority" {
+							exerciseEnrollmentDNAuthority(t, seed, f)
+							return
+						}
+						primary(t, seed, f)
+						peerDB, err := nosql.New(target.Name, target.DSN, nosql.WithSQLSchemaValidationOnly())
+						must(t, err)
+						peer, err := OpenDatabase(peerDB.(database.TransactionalDB), f.c)
+						must(t, err)
+						defer func() { must(t, peer.Close()) }()
+						exerciseSimultaneousCSR(t, seed, peer)
 						return
 					}
 					initial, err := x509.ParseCertificateRequest(f.csr)
@@ -217,7 +227,7 @@ func runEnrollmentProcess(t *testing.T, role string) {
 		return
 	}
 	if in.Interrupted {
-		if state, err := s.IssuerState(in.Pending.Generation); err != ErrStore || state != 0 {
+		if state, err := s.IssuerState(in.Pending.Generation); err != ErrConflict || state != 0 {
 			t.Fatal("interrupted attempt is not an issuer", state, err)
 		}
 		checkFreshSharedDN(t, s, in.Pending, false)
@@ -300,5 +310,68 @@ func checkFreshSharedDN(t *testing.T, s *Store, old Enrollment, committed bool) 
 	must(t, err)
 	if calls != 1 || !observed.matches(fresh) || !bytes.Equal(saved, der) || !fresh.verifies(der) {
 		t.Fatal("new request for abandoned DN did not commit exactly once")
+	}
+}
+
+// Release both signed requests together on independent SQL connections.
+// The native order may yield a serializable abort or a committed-name conflict.
+func exerciseSimultaneousCSR(t *testing.T, a, b *Store) {
+	t.Helper()
+	type outcome struct {
+		e   Enrollment
+		der []byte
+		err error
+	}
+	done := make(chan outcome, 2)
+	signed := make(chan error, 2)
+	release := make(chan struct{})
+	defer close(release)
+	for _, s := range []*Store{a, b} {
+		e, key := freshEnrollment(t, "Concurrent issuer")
+		go func() {
+			der, err := s.EnrollCSR(e, func() ([]byte, error) {
+				raw, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{RawSubject: e.SubjectDER}, key)
+				signed <- err
+				<-release
+				return raw, err
+			})
+			done <- outcome{e, der, err}
+		}()
+		select {
+		case err := <-signed:
+			must(t, err)
+		case v := <-done:
+			t.Fatal("preparation failed", v.err)
+		case <-t.Context().Done():
+			t.Fatal("cancelled before signature")
+		}
+	}
+	release <- struct{}{}
+	release <- struct{}{}
+	first, second := <-done, <-done
+	if first.err != nil {
+		first, second = second, first
+	}
+	if first.err != nil || !first.e.verifies(first.der) || second.der != nil ||
+		(second.err != ErrConflict && second.err != database.ErrTransactionAborted) {
+		t.Fatal("commit did not select one winner", first.err, second.err)
+	}
+	if second.err == ErrConflict {
+		t.Log("simultaneous loser: name conflict")
+	} else {
+		t.Log("simultaneous loser: transaction aborted")
+	}
+	for _, s := range []*Store{a, b} {
+		_, saved, err := s.EnrollmentCSR(first.e.ID)
+		if err != nil || !bytes.Equal(saved, first.der) {
+			t.Fatal("inconsistent winner", err)
+		}
+		_, saved, err = s.EnrollmentCSR(second.e.ID)
+		if err != ErrUncertain || saved != nil {
+			t.Fatal("losing CSR persisted", err)
+		}
+		if state, err := s.IssuerState(second.e.Generation); err != ErrConflict || state != 0 {
+			t.Fatal("losing request acquired authority", err)
+		}
 	}
 }

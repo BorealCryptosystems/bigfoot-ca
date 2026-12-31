@@ -52,7 +52,7 @@ REGISTRY = ("SharedEnrollmentProcesses", "SharedDecisionProcesses", "SharedCRLPr
 def registry_cases():
     cases = {"Test" + name: () for name in REGISTRY}
     cases["TestSharedEnrollmentProcesses"] = ("interrupted=false", "interrupted=true",
-                                              "competing-dn", "competing-import", "authority")
+                                              "competing-dn", "competing-import", "authority", "simultaneous-csr")
     return cases
 
 

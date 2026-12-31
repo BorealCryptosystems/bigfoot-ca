@@ -312,6 +312,19 @@ func (s *Store) checkDNAuthority(tx transaction, id uuid.UUID) error {
 	}
 	name := sha256.Sum256(g.Name)
 	owner, err := read[uuid.UUID](tx, s.config.index("name", name[:]))
+	// An interrupted enrollment has no name owner by design. Report a
+	// conflict only for the matching unresolved request. Missing ownership
+	// for a completed request or unreadable evidence remains a store error.
+	if err == ErrMissing {
+		requestID, e := read[uuid.UUID](tx, s.config.index("awaiting-response", id[:]))
+		if e == nil && validID(requestID) {
+			pending, e := read[enrollmentRecord](tx, s.config.index("enrollment", requestID[:]))
+			if e == nil && pending.Request.ID == requestID && pending.Request.Generation == id &&
+				pending.Request.KeyRef == g.KeyRef && len(pending.CSR) == 0 {
+				return ErrConflict
+			}
+		}
+	}
 	if err != nil || !validID(owner) {
 		return ErrStore
 	}

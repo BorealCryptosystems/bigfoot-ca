@@ -59,7 +59,7 @@ func exerciseEnrollmentDNAuthority(t *testing.T, s *Store, f fixture) {
 		}
 	}
 	refuse(failed, ErrUncertain)
-	fresh, _ := freshEnrollment(t, subject)
+	fresh, freshKey := freshEnrollment(t, subject)
 	for _, field := range []string{"id", "generation", "key-reference", "public-key"} {
 		candidate := fresh
 		switch field {
@@ -112,7 +112,8 @@ func exerciseEnrollmentDNAuthority(t *testing.T, s *Store, f fixture) {
 			t.Fatal("active issuer unavailable", err)
 		}
 	}
-	checkDenied(failed, abandoned, ErrStore)
+	checkDenied(failed, abandoned, ErrConflict)
+	checkInconsistentDNAuthority(t, s, failed, failedKey)
 
 	// Hold a new request after the real signature but before the CSR commit.
 	// A different import can win the DN without touching the blocked attempt.
@@ -155,6 +156,18 @@ func exerciseEnrollmentDNAuthority(t *testing.T, s *Store, f fixture) {
 	checkDenied(late, ca(t, subject, lateKey, &root, 13), ErrConflict)
 	refuse(late, ErrUncertain)
 	refuse(fresh, ErrConflict)
+	// Only the name differs. The same generation, ID and key can commit.
+	fresh.SubjectDER, err = asn1.Marshal(pkix.Name{CommonName: "Independent issuer"}.ToRDNSequence())
+	must(t, err)
+	count := 0
+	created, err := s.EnrollCSR(fresh, func() ([]byte, error) {
+		count++
+		return x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{RawSubject: fresh.SubjectDER}, freshKey)
+	})
+	must(t, err)
+	if count != 1 || !fresh.verifies(created) {
+		t.Fatal("changing just the DN did not permit the fresh request")
+	}
 	must(t, s.run(false, func(tx transaction) error { return s.checkDNAuthority(tx, incoming.Generation) }))
 	if state, err := s.IssuerState(incoming.Generation); err != nil || state != decision.Active {
 		t.Fatal("imported issuer unavailable", state, err)
@@ -163,5 +176,59 @@ func exerciseEnrollmentDNAuthority(t *testing.T, s *Store, f fixture) {
 	must(t, err)
 	if chain.KeyRef != incoming.KeyRef || len(chain.DER) != 2 || !bytes.Equal(chain.DER[1], winner.cert.Raw) {
 		t.Fatal("winner changed")
+	}
+}
+
+// Simulate incoherent records exclusively within a rolled-back transaction.
+// The same unowned identity is a conflict only while its request is intact.
+func checkInconsistentDNAuthority(t *testing.T, s *Store, e Enrollment, key *ecdsa.PrivateKey) {
+	t.Helper()
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{RawSubject: e.SubjectDER}, key)
+	must(t, err)
+	if !e.verifies(csr) {
+		t.Fatal("invalid complete request fixture")
+	}
+	idx := s.config.index
+	for _, scenario := range []string{"completed", "request-id", "generation", "key", "missing-request", "missing-pointer"} {
+		var observed error
+		err := s.run(true, func(tx transaction) error {
+			id := e.Generation
+			record := enrollmentRecord{Request: e}
+			switch scenario {
+			case "completed":
+				record.CSR = csr
+			case "request-id":
+				record.Request.ID = uuid.New()
+			case "generation":
+				record.Request.Generation = uuid.New()
+			case "key":
+				record.Request.KeyRef = sha256.Sum256([]byte("other signing key"))
+			case "missing-request":
+				if err := write(tx, idx("awaiting-response", id[:]), uuid.New()); err != nil {
+					return err
+				}
+			case "missing-pointer":
+				g, err := read[generation](tx, idx("generation", id[:]))
+				if err != nil {
+					return err
+				}
+				id = uuid.New()
+				if err := insert(tx, idx("generation", id[:]), g); err != nil {
+					return err
+				}
+			}
+			if err := write(tx, idx("enrollment", e.ID[:]), record); err != nil {
+				return err
+			}
+			observed = s.checkDNAuthority(tx, id)
+			return ErrInvalid // rollback even if the check unexpectedly succeeds
+		})
+		if err != ErrInvalid || observed != ErrStore {
+			t.Fatal(scenario, "misclassified absent DN authority", err, observed)
+		}
+		t.Log("incoherent DN rejected", scenario)
+	}
+	if _, err := s.IssuerState(e.Generation); err != ErrConflict {
+		t.Fatal("incoherent test records persisted", err)
 	}
 }
