@@ -108,7 +108,7 @@ func checkGuidedRetirement(t *testing.T, f issuerFileFixture, instance *CA, owne
 	refuse(plan, http.StatusConflict)
 	delay := time.Until(old.cert.NotAfter) + time.Millisecond
 	require.Positive(t, delay)
-	require.Less(t, delay, 30*time.Second)
+	require.Less(t, delay, f.cfg.AuthorityConfig.Claims.DefaultTLSDur.Duration+6*time.Second)
 	select {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())

@@ -348,7 +348,15 @@ func testConcurrentIssuers(t *testing.T, target testutil.SQLBackend) {
 	p.a.expect(t, "count "+string(racut.NativeSigning), "calls 1")
 	p.b.expect(t, "count "+string(racut.NativeSigning), "calls 1")
 	t.Logf("cross-revocation=%s independent=%s", issued.id, independent.id)
-	exerciseSharedOrder(t, p.f, target, p.other, "shared.example.test")
+	shared := exerciseSharedOrder(t, p.f, target, p.other, "shared.example.test", finalizeBoth)
+	left := exerciseSharedOrder(t, p.f, target, p.other, "first.example.test", finalizeFirst)
+	right := exerciseSharedOrder(t, p.f, target, p.other, "second.example.test", finalizeSecond)
+	for _, cert := range []*x509.Certificate{shared, left, right} {
+		require.NoError(t, cert.CheckSignatureFrom(issued.issuer))
+	}
+	require.NotZero(t, left.SerialNumber.Cmp(right.SerialNumber))
+	require.NotZero(t, shared.SerialNumber.Cmp(left.SerialNumber))
+	require.NotZero(t, shared.SerialNumber.Cmp(right.SerialNumber))
 	testConcurrentLists(t, p, issued, independent)
 	p.close(t)
 }
@@ -380,7 +388,20 @@ func testConcurrentLists(t *testing.T, p activePair, issued, independent observe
 		}
 		require.True(t, found)
 	}
-	t.Logf("CRL=%s -> %s -> %s", before.Number, first.Number, last.Number)
+	// A new issuance restriction must preserve both prior revocations.
+	p.a.expect(t, "stage", "staged")
+	p.b.expect(t, "stage", "staged")
+	p.a.expect(t, "activate", "activated")
+	head, _ := p.f.state(t)
+	require.Equal(t, p.service.Revision.Number+1, head.Number)
+	p.a.expect(t, "publish", "published")
+	after, err := x509.ParseRevocationList(p.left.readList(t, e))
+	require.NoError(t, err)
+	require.NoError(t, after.CheckSignatureFrom(issued.issuer))
+	require.Equal(t, last.Number.Uint64()+1, after.Number.Uint64())
+	require.Len(t, after.RevokedCertificateEntries, 2)
+	require.ElementsMatch(t, []string{issued.cert.SerialNumber.String(), independent.cert.SerialNumber.String()}, []string{after.RevokedCertificateEntries[0].SerialNumber.String(), after.RevokedCertificateEntries[1].SerialNumber.String()})
+	t.Logf("CRL=%s -> %s -> %s -> %s", before.Number, first.Number, last.Number, after.Number)
 }
 
 func testInFlightRestriction(t *testing.T, target testutil.SQLBackend, point racut.Point) {

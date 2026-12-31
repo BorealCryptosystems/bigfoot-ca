@@ -60,8 +60,12 @@ func transitionKey(t *testing.T, pq bool) crypto.Signer {
 // parent publishes evidence for the intermediate before the service starts.
 func makeTransitionIssuer(t *testing.T, name, addr string, pq bool) transitionIssuer {
 	t.Helper()
+	return transitionIssuerWithKeys(t, name, addr, transitionKey(t, pq), transitionKey(t, pq))
+}
+
+func transitionIssuerWithKeys(t *testing.T, name, addr string, parent, key crypto.Signer) transitionIssuer {
+	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
-	parent, key := transitionKey(t, pq), transitionKey(t, pq)
 	issue := func(cn string, n int64, issuer *x509.Certificate, subject crypto.Signer) *x509.Certificate {
 		t.Helper()
 		tmpl := &x509.Certificate{
@@ -265,6 +269,51 @@ func reuseListener(t *testing.T, addr string) net.Listener {
 		}
 	})
 	return listener
+}
+
+func TestIssuerTransitionBetweenPQProfiles(t *testing.T) {
+	cfg := budgetAuthorityConfig(t)
+	native, acme, public := budgetListener(t), budgetListener(t), budgetListener(t)
+	cfg.Address = native.Addr().String()
+	cfg.InsecureAddress = public.Addr().String()
+	cfg.CRL = &config.CRLConfig{Enabled: true, CacheDuration: &provisioner.Duration{Duration: time.Hour}}
+	require.Equal(t, boundProvisioner, enableBoundOrders(t, cfg, acme))
+	signer := transitionSigner(t, cfg)
+	first := makeTransitionIssuer(t, "one", cfg.InsecureAddress, true)
+	f := transitionSite(t, first)
+	f.openTransition(t, cfg, nil)
+	id := f.store.AuthorityID()
+	first.register(t, f.store)
+	f.transition(t, []transitionIssuer{first}, first.spec.CRLScope)
+	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
+	require.NoError(t, err)
+	roots := serveBudgetListener(t, instance, instance.srv, native)
+	serveBudgetListener(t, instance, instance.acmeSrv, acme)
+	serveBudgetListener(t, instance, instance.insecureSrv, public)
+	client := newTransitionClient(t, cfg, roots, signer)
+	initial := client.issue(t, "first.example", true, uuid.Nil, http.StatusCreated)
+	initial.receipt(t, f.store, first)
+
+	// Keep the subject profile fixed while replacing both signing keys.
+	parent, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	sub, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	next := transitionIssuerWithKeys(t, "two", cfg.InsecureAddress, parent, sub)
+	next.register(t, f.store)
+	require.NotEqual(t, first.spec.Profile, next.spec.Profile)
+	f.transitionRights(t, []transitionIssuer{first, next}, next.spec.CRLScope, decision.Rights{Issue: decision.Allow}, first.spec.Profile)
+	renewed := client.issue(t, "second.example", true, uuid.Nil, http.StatusCreated)
+	renewed.receipt(t, f.store, next)
+	for i, path := range []transitionIssuer{first, next} {
+		issued := []observedLeaf{initial, renewed}[i]
+		require.Equal(t, path.cert.Raw, issued.issuer.Raw)
+		require.NoError(t, issued.cert.CheckSignatureFrom(path.cert))
+		require.NoError(t, path.cert.CheckSignatureFrom(path.parent))
+		require.NoError(t, path.parent.CheckSignatureFrom(path.parent))
+		require.NotEmpty(t, client.readList(t, path))
+	}
+	require.Equal(t, id, f.store.AuthorityID())
 }
 
 func TestIssuerTransitionWitness(t *testing.T) {

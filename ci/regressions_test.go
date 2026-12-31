@@ -4,6 +4,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,7 +25,19 @@ func TestSharedRegressionSelection(t *testing.T) {
 		t.Fatal("shared suites missing", err)
 	}
 	for _, suite := range suites {
-		if len(suite.leaves) != 2*len(suite.roots) {
+		expected := 2 * len(suite.roots)
+		if suite.pkg == "./ca" {
+			if !slices.Contains(suite.roots, "TestIssuerGuidedSameDNSQL") || !slices.Contains(suite.roots, "TestIssuerGuidedRetirementSQL") {
+				t.Fatal("missing SQL continuity or retirement suite")
+			}
+			for _, backend := range []string{"postgresql", "mysql"} {
+				if !slices.Contains(suite.leaves, "TestIssuerGuidedRetirementSQL/"+backend+"/restart") {
+					t.Fatal("missing retirement restart", backend)
+				}
+				expected++
+			}
+		}
+		if len(suite.leaves) != expected {
 			t.Fatal("backend outcomes missing")
 		}
 		for _, root := range suite.roots {

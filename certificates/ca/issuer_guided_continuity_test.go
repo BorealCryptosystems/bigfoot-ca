@@ -247,6 +247,11 @@ func exerciseSameDN(t *testing.T, instance *CA, owned *LocalIssuerService, f iss
 	for _, path := range []registry.Path{req.Source, x.Target} {
 		archived, e := s.LoadPath(path)
 		require.NoError(t, e)
+		if path == x.Target {
+			require.Equal(t, intent.Key, archived.KeyRef)
+			require.Equal(t, req.Anchor, sha256.Sum256(archived.DER[0]))
+			require.Equal(t, req.Intermediates, archived.DER[1:])
+		}
 		registered, e := s.RegisterPath(path.Generation, archived.KeyRef, sha256.Sum256(archived.DER[0]), archived.DER[1:], time.Now())
 		require.NoError(t, e)
 		require.Equal(t, path, registered)

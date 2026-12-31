@@ -6,7 +6,7 @@ import io
 import json
 import unittest
 
-from issuer_sql import failure_summary, fault_cases, require_results
+from issuer_sql import CA, failure_summary, fault_cases, require_results
 
 
 class IssuerSQLResults(unittest.TestCase):
@@ -23,6 +23,10 @@ class IssuerSQLResults(unittest.TestCase):
         self.assertEqual(failure_summary({name}, raw, {"issuer_test.go"}),
                          name + " @issuer_test.go:71,issuer_test.go:99")
         self.assertEqual(failure_summary({name}, b"private\n[]\n{}", set()), "no named test failure")
+
+    def test_guided_sql_cases(self):
+        self.assertEqual(CA["GuidedSameDNSQL"], ())
+        self.assertEqual(CA["GuidedRetirementSQL"], ("restart",))
 
     def test_required_child(self):
         parent = "TestIssuerPlanInterruptions/mysql"

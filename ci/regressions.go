@@ -42,7 +42,7 @@ func regressionSuites() []regressionSuite {
 		{pkg: "./authority", roots: []string{"TestDisabledProfileDeletionRevision", "TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
 		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
-		{pkg: "./ca", roots: []string{"TestServiceConfigurationBoundaries", "TestUnavailableIssuerCurrent", "TestMTCFamilyRuntimeRealPeers", "TestIssuerContinuityLocal", "TestIssuerContinuityRefusals", "TestIssuerGuidedOperatorBoundary", "TestSharedSignatureProfilePublication", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
+		{pkg: "./ca", roots: []string{"TestServiceConfigurationBoundaries", "TestUnavailableIssuerCurrent", "TestMTCFamilyRuntimeRealPeers", "TestIssuerContinuityLocal", "TestIssuerContinuityRefusals", "TestIssuerTransitionBetweenPQProfiles", "TestIssuerGuidedOperatorBoundary", "TestSharedSignatureProfilePublication", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
 	}
 }
 
@@ -112,6 +112,9 @@ func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
 		for _, root := range suites[i].roots {
 			for _, backend := range []string{"postgresql", "mysql"} {
 				suites[i].leaves = append(suites[i].leaves, root+"/"+backend)
+				if root == "TestIssuerGuidedRetirementSQL" {
+					suites[i].leaves = append(suites[i].leaves, root+"/"+backend+"/restart")
+				}
 			}
 		}
 	}

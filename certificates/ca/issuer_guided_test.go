@@ -326,7 +326,13 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 			f.cfg.AuthorityConfig.Claims = &provisioner.Claims{}
 		}
 		f.cfg.AuthorityConfig.Claims.MinTLSDur = &provisioner.Duration{Duration: time.Second}
-		f.cfg.AuthorityConfig.Claims.DefaultTLSDur = &provisioner.Duration{Duration: 24 * time.Second}
+		// Leave time for the SQL round trips before checking the premature
+		// retirement refusal. The expiry itself is always observed in real time.
+		lifetime := 24 * time.Second
+		if sql != nil {
+			lifetime = time.Minute
+		}
+		f.cfg.AuthorityConfig.Claims.DefaultTLSDur = &provisioner.Duration{Duration: lifetime}
 	}
 	var restore func(*testing.T)
 	var older []byte
@@ -761,8 +767,8 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		a := issuerFileAdminClient(t, f, subject, old.issuer)
 		b := issuerFileAdminClient(t, f, subject, old.issuer)
 		b.client.Client.Transport = peerNative.http.Transport
-		left := observeCurrent(t, a, base)
-		right := observeCurrent(t, b, base)
+		left := observeCurrent(t, a, base, "A", &start)
+		right := observeCurrent(t, b, base, "B", &start)
 		return func(v *authority.IssuerPlanView) {
 			left(v)
 			right(v)

@@ -31,12 +31,13 @@ func TestIssuerGuidedTrafficSQL(t *testing.T) {
 
 // Exercise authenticated reads across each decision, independently of the
 // write clients. Never accept a regression or two candidates for one revision.
-func observeCurrent(t *testing.T, client *AdminClient, from uint64) func(*authority.IssuerPlanView) {
+func observeCurrent(t *testing.T, client *AdminClient, from uint64, label string, started *time.Time) func(*authority.IssuerPlanView) {
 	t.Helper()
 	before, err := client.GetIssuerRevisionWithContext(t.Context(), "")
 	require.NoError(t, err)
 	require.Equal(t, from, before.Revision)
 	type observation struct {
+		at        time.Time
 		conflicts int
 		last      *authority.RevisionView
 		reads     int
@@ -76,6 +77,7 @@ func observeCurrent(t *testing.T, client *AdminClient, from uint64) func(*author
 				}
 				state.last = v
 				if v.Revision == from+1 {
+					state.at = time.Now()
 					return
 				}
 			}
@@ -87,6 +89,7 @@ func observeCurrent(t *testing.T, client *AdminClient, from uint64) func(*author
 		require.NoError(t, state.err)
 		require.Equal(t, after.Revision, state.last.Revision)
 		require.Equal(t, after.Candidate, state.last.Candidate)
+		t.Logf("replica=%s observed_us=%d", label, state.at.Sub(*started).Microseconds())
 		t.Logf("revision %d to %d under %d live reads, %d conflicting reads", from, after.Revision, state.reads, state.conflicts)
 	}
 }

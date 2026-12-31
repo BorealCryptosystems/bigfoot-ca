@@ -153,9 +153,18 @@ func issuerDial(address string) func(context.Context, string, string) (net.Conn,
 }
 
 func testSharedACME(t *testing.T, f bootstrapFixture, target testutil.SQLBackend, secondAddress string) {
-	exerciseSharedOrder(t, f, target, secondAddress, "order.example.test")
+	exerciseSharedOrder(t, f, target, secondAddress, "order.example.test", finalizeBoth)
 }
-func exerciseSharedOrder(t *testing.T, f bootstrapFixture, target testutil.SQLBackend, secondAddress, name string) {
+
+type finalizeRoute int
+
+const (
+	finalizeBoth finalizeRoute = iota
+	finalizeFirst
+	finalizeSecond
+)
+
+func exerciseSharedOrder(t *testing.T, f bootstrapFixture, target testutil.SQLBackend, secondAddress, name string, route finalizeRoute) *x509.Certificate {
 	t.Helper()
 	directory := f.cfg.ACMEPublicURL + "/" + boundProvisioner + "/directory"
 	client, err := NewACMEClientWithAccountAlgorithmContext(t.Context(), directory, nil, jose.ES256, WithRootFile(f.cfg.ServiceTLS.Root))
@@ -168,7 +177,11 @@ func exerciseSharedOrder(t *testing.T, f bootstrapFixture, target testutil.SQLBa
 	require.True(t, ok)
 	transport.CloseIdleConnections()
 	transport.DialContext = issuerDial(secondAddress)
-	created, err := client.NewTrackedOrderContext(t.Context(), []byte(`{"identifiers":[{"type":"dns","value":"`+name+`"}]}`))
+	writer, reader := client, second
+	if route == finalizeSecond {
+		writer, reader = second, client
+	}
+	created, err := writer.NewTrackedOrderContext(t.Context(), []byte(`{"identifiers":[{"type":"dns","value":"`+name+`"}]}`))
 	require.NoError(t, err)
 	// Challenge validation is unchanged and qualified separately. Persist its
 	// actual authorization result through the same NoSQL owner as the server.
@@ -185,31 +198,35 @@ func exerciseSharedOrder(t *testing.T, f bootstrapFixture, target testutil.SQLBa
 	require.NoError(t, err)
 	az.Status = acme.StatusValid
 	require.NoError(t, orders.UpdateValidatedAuthorization(t.Context(), az))
-	ready, err := second.GetOrderContext(t.Context(), created.ID)
+	ready, err := reader.GetOrderContext(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, acme.StatusReady, ready.Status)
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{name}}, transitionKey(t, false))
 	require.NoError(t, err)
 	csr, err := x509.ParseCertificateRequest(der)
 	require.NoError(t, err)
-	start := make(chan struct{})
-	finished := make(chan error, 2)
-	for _, replica := range []*ACMEClient{client, second} {
-		go func() {
-			<-start
-			finished <- replica.FinalizeOrderContext(t.Context(), ready.FinalizeURL, csr)
-		}()
-	}
-	close(start)
-	firstErr, secondErr := <-finished, <-finished
-	// A concurrent request may observe processing. At least one must finish;
-	// the durable order and receipt below prove exactly one signed result.
-	if firstErr != nil && secondErr != nil {
-		t.Fatal("both concurrent finalizations failed", firstErr, secondErr)
+	if route == finalizeBoth {
+		start := make(chan struct{})
+		finished := make(chan error, 2)
+		for _, replica := range []*ACMEClient{client, second} {
+			go func() {
+				<-start
+				finished <- replica.FinalizeOrderContext(t.Context(), ready.FinalizeURL, csr)
+			}()
+		}
+		close(start)
+		firstErr, secondErr := <-finished, <-finished
+		// A concurrent request may observe processing. At least one must finish;
+		// the durable order and receipt below prove exactly one signed result.
+		if firstErr != nil && secondErr != nil {
+			t.Fatal("both concurrent finalizations failed", firstErr, secondErr)
+		}
+	} else {
+		require.NoError(t, writer.FinalizeOrderContext(t.Context(), ready.FinalizeURL, csr))
 	}
 	// The other process observes the same result, without another issuance.
-	require.NoError(t, second.FinalizeOrderContext(t.Context(), ready.FinalizeURL, csr))
-	final, err := second.GetOrderContext(t.Context(), created.ID)
+	require.NoError(t, reader.FinalizeOrderContext(t.Context(), ready.FinalizeURL, csr))
+	final, err := reader.GetOrderContext(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, acme.StatusValid, final.Status)
 	stored, err := orders.GetOrder(t.Context(), order.ID)
@@ -221,6 +238,7 @@ func exerciseSharedOrder(t *testing.T, f bootstrapFixture, target testutil.SQLBa
 	require.NoError(t, err)
 	defer registryStore.Close()
 	singleACMEReceipt(t, issuerListenerFixture{store: registryStore}, stored, cert.Leaf)
+	return cert.Leaf
 }
 
 func sharedServiceSuccessor(t *testing.T, f bootstrapFixture, service IssuerServiceFile) (IssuerBootstrapFile, registry.Digest) {
