@@ -210,8 +210,16 @@ func (s *Store) registerPath(id uuid.UUID, keyRef, anchor Digest, intermediates 
 			if err := s.claimContinuity(tx, *continuity, path, keyRef, key, dn); err != nil {
 				return err
 			}
-		} else if err := s.claimGeneration(tx, id, keyRef, issuer.RawSubjectPublicKeyInfo, key, dn, uuid.Nil); err != nil {
-			return err
+		} else {
+			name, err := s.reserveGeneration(tx, id, keyRef, issuer.RawSubjectPublicKeyInfo, key, dn, uuid.Nil)
+			if err != nil {
+				return err
+			}
+			if name != nil {
+				if err := insert(tx, name, id); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.bindResponse(tx, path); err != nil {
 			return err
@@ -298,11 +306,16 @@ func (s *Store) LoadPath(p Path) (Chain, error) {
 	return chain, nil
 }
 
-func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spki []byte, key identity.PublicKey, dn identity.DistinguishedName, from uuid.UUID) error {
+// reserveGeneration protects the identity and key before a signer can run.
+// For a new ordinary generation it returns the DN index to insert atomically
+// with the verified CSR or imported path. Existing and continuity generations
+// keep their current DN authority.
+func (s *Store) reserveGeneration(tx transaction, id uuid.UUID, keyRef Digest, spki []byte, key identity.PublicKey, dn identity.DistinguishedName, from uuid.UUID) ([]byte, error) {
+	var name []byte
 	idx := s.config.index
 	g := generation{Key: key.Canonical(), Name: dn.Canonical(), KeyRef: keyRef}
 	if err := immutableBytes(tx, idx("keyref", keyRef[:]), id[:]); err != nil {
-		return err
+		return nil, err
 	}
 	entry := idx("generation", id[:])
 	old, err := read[generation](tx, entry)
@@ -310,58 +323,58 @@ func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spk
 	case ErrMissing:
 		if _, err := read[uuid.UUID](tx, idx("primary")); err == ErrMissing {
 			if sha256.Sum256(spki) != s.config.PublicKey || keyRef != s.config.Site.KeyPlan {
-				return ErrConflict
+				return nil, ErrConflict
 			}
 			if err := insert(tx, idx("primary"), id); err != nil {
-				return err
+				return nil, err
 			}
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		if err := s.initObligations(tx, id); err != nil {
-			return err
+			return nil, err
 		}
 		if err := insert(tx, entry, g); err != nil {
-			return err
+			return nil, err
 		}
-		dnID := dn.Digest()
 		if from != uuid.Nil {
 			// A guided CSR reserves only the fresh key. The name stays with the
 			// predecessor until the ordinary continuity transfer is committed.
 			plan, e := s.guidedPlan(tx, id)
 			if e != nil || plan.Reference.Version != 0 || from == id {
-				return ErrConflict
+				return nil, ErrConflict
 			}
 			revision, q, e := s.active(tx)
 			if e != nil || revision != plan.Request.Base || q.issuer(from).Path.Generation != from || s.checkDNAuthority(tx, from) != nil {
-				return ErrConflict
+				return nil, ErrConflict
 			}
 			source, e := read[generation](tx, idx("generation", from[:]))
 			if e != nil || !bytes.Equal(source.Name, g.Name) {
-				return ErrConflict
+				return nil, ErrConflict
 			}
-		} else if err := insert(tx, idx("name", dnID[:]), id); err != nil {
-			return err
+		} else {
+			dnID := dn.Digest()
+			name = idx("name", dnID[:])
 		}
 		for _, part := range append(key.Components(), key) {
 			hash := part.Digest()
 			if err := insert(tx, idx("issuer-key", hash[:]), id); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	case nil:
 		if from != uuid.Nil {
-			return ErrConflict
+			return nil, ErrConflict
 		}
 		if err := s.checkDNAuthority(tx, id); err != nil {
-			return err
+			return nil, err
 		}
 		if !bytes.Equal(old.Key, g.Key) || !bytes.Equal(old.Name, g.Name) || old.KeyRef != keyRef {
-			return ErrConflict
+			return nil, ErrConflict
 		}
 	default:
-		return err
+		return nil, err
 	}
 
-	return nil
+	return name, nil
 }

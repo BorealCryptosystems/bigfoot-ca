@@ -29,6 +29,7 @@ type enrollmentProcessInput struct {
 	Own         Enrollment
 	PrivateKey  []byte
 	Interrupted bool
+	Competing   bool
 }
 
 func TestSharedEnrollmentProcesses(t *testing.T) {
@@ -38,8 +39,10 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 	}
 	for _, target := range testutil.SQLBackends(t) {
 		t.Run(target.Name, func(t *testing.T) {
-			for _, interrupted := range []bool{false, true} {
-				t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
+			for _, scenario := range []string{"interrupted=false", "interrupted=true", "competing-dn"} {
+				t.Run(scenario, func(t *testing.T) {
+					interrupted := scenario == "interrupted=true"
+					competing := scenario == "competing-dn"
 					opened, err := nosql.New(target.Name, target.DSN)
 					must(t, err)
 					t.Cleanup(func() { must(t, opened.Close()) })
@@ -71,10 +74,14 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 						der, err := x509.MarshalPKCS8PrivateKey(key)
 						must(t, err)
 						own := Enrollment{ID: uuid.New(), Generation: uuid.New(), KeyRef: digest(name), SubjectDER: subject, SPKI: spki}
-						return enrollmentProcessInput{Config: f.c, Own: own, PrivateKey: der, Interrupted: interrupted}
+						return enrollmentProcessInput{Config: f.c, Own: own, PrivateKey: der, Interrupted: interrupted, Competing: competing}
 					}
 					inputA, inputB := makeInput("process A"), makeInput("process B")
 					inputB.Pending = inputA.Own
+					if competing {
+						// A is suspended outside its transaction. Only B may commit this DN.
+						inputB.Own.SubjectDER = inputA.Own.SubjectDER
+					}
 					a := startRegistryProcess(t, "TestSharedEnrollmentProcesses", target.Name, "A", inputA)
 					if event := a.event(t); event != "reserved" {
 						t.Fatal("A did not reach signer after reservation:", event)
@@ -83,7 +90,17 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 					if b.event(t) != "independent-completed" {
 						t.Fatal("B did not progress independently")
 					}
-					if interrupted {
+					if competing {
+						a.commandInput(t, "continue")
+						if a.event(t) != "late-conflict" {
+							t.Fatal("late signer returned a second CSR")
+						}
+						must(t, <-a.exit)
+						b.commandInput(t, "continue")
+						if b.event(t) != "winner-unchanged" {
+							t.Fatal("late signer replaced the committed request")
+						}
+					} else if interrupted {
 						must(t, a.command.Process.Kill())
 						if <-a.exit == nil {
 							t.Fatal("interrupted process exited successfully")
@@ -152,6 +169,13 @@ func runEnrollmentProcess(t *testing.T, role string) {
 		}
 	}
 	csr, err := s.EnrollCSR(in.Own, create)
+	if role == "A" && in.Competing {
+		if err != ErrConflict || csr != nil || calls != 1 {
+			t.Fatal("late signature was not discarded")
+		}
+		fmt.Println("REGISTRY late-conflict")
+		return
+	}
 	if err != nil {
 		fmt.Println("REGISTRY failed-enroll")
 		t.Fatal("enrollment failed")
@@ -166,7 +190,21 @@ func runEnrollmentProcess(t *testing.T, role string) {
 	fmt.Println("REGISTRY independent-completed")
 	_, err = bufio.NewReader(os.Stdin).ReadString('\n')
 	must(t, err)
+	if in.Competing {
+		if _, err := s.EnrollCSR(in.Pending, forbidden); err != ErrUncertain {
+			t.Fatal("late operation may not be replayed")
+		}
+		_, saved, err := s.EnrollmentCSR(in.Own.ID)
+		must(t, err)
+		if !bytes.Equal(csr, saved) {
+			t.Fatal("winning CSR changed")
+		}
+		checkFreshSharedDN(t, s, in.Pending, true)
+		fmt.Println("REGISTRY winner-unchanged")
+		return
+	}
 	if in.Interrupted {
+		checkFreshSharedDN(t, s, in.Pending, false)
 		if _, err := s.EnrollCSR(in.Pending, forbidden); err != ErrUncertain {
 			t.Fatal("interrupted reservation retried")
 		}
@@ -183,5 +221,33 @@ func runEnrollmentProcess(t *testing.T, role string) {
 	if !bytes.Equal(observed, replay) {
 		t.Fatal("durable CSR changed")
 	}
+	checkFreshSharedDN(t, s, in.Pending, true)
 	fmt.Printf("REGISTRY completed %x\n", sha256.Sum256(observed))
+}
+
+// An explicit, independent request uses a new key and both new identifiers.
+// A completed owner must stop it before the provider is called.
+func checkFreshSharedDN(t *testing.T, s *Store, old Enrollment, committed bool) {
+	t.Helper()
+	key := newKey(t)
+	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	must(t, err)
+	fresh := Enrollment{ID: uuid.New(), Generation: uuid.New(), KeyRef: sha256.Sum256(spki), SubjectDER: old.SubjectDER, SPKI: spki}
+	calls := 0
+	der, err := s.EnrollCSR(fresh, func() ([]byte, error) {
+		calls++
+		return x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{RawSubject: fresh.SubjectDER}, key)
+	})
+	if committed {
+		if err != ErrConflict || der != nil || calls != 0 {
+			t.Fatal("committed DN did not prevent a new signature")
+		}
+		return
+	}
+	must(t, err)
+	observed, saved, err := s.EnrollmentCSR(fresh.ID)
+	must(t, err)
+	if calls != 1 || !observed.matches(fresh) || !bytes.Equal(saved, der) || !fresh.verifies(der) {
+		t.Fatal("new request for abandoned DN did not commit exactly once")
+	}
 }

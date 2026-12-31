@@ -125,7 +125,7 @@ func (s *Store) EnrollCSR(e Enrollment, create func() ([]byte, error)) ([]byte, 
 	idx := s.config.index
 	row := idx("enrollment", e.ID[:])
 	pending := idx("awaiting-response", e.Generation[:])
-	var existing []byte
+	var existing, newName []byte
 	err = s.run(true, func(tx transaction) error {
 		v, err := read[enrollmentRecord](tx, row)
 		if err == nil {
@@ -147,9 +147,6 @@ func (s *Store) EnrollCSR(e Enrollment, create func() ([]byte, error)) ([]byte, 
 		if err := s.protectCA(tx, key); err != nil {
 			return err
 		}
-		if err := s.claimGeneration(tx, e.Generation, e.KeyRef, e.SPKI, key, dn, e.ContinuityFrom); err != nil {
-			return err
-		}
 		// A later request is possible only after a response has been bound.
 		current, err := read[uuid.UUID](tx, pending)
 		if err == nil {
@@ -158,6 +155,22 @@ func (s *Store) EnrollCSR(e Enrollment, create func() ([]byte, error)) ([]byte, 
 			}
 		} else if err != ErrMissing {
 			return err
+		}
+		newName, err = s.reserveGeneration(tx, e.Generation, e.KeyRef, e.SPKI, key, dn, e.ContinuityFrom)
+		if err != nil {
+			return err
+		}
+		if newName != nil {
+			// The initial CSR is already signed. Otherwise check availability
+			// now, without leaving a name owner if signing is interrupted.
+			if initial != nil {
+				err = insert(tx, newName, e.Generation)
+			} else {
+				err = requireAbsent(tx, newName)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if err := write(tx, pending, e.ID); err != nil {
 			return err
@@ -183,6 +196,17 @@ func (s *Store) EnrollCSR(e Enrollment, create func() ([]byte, error)) ([]byte, 
 		v, err := read[enrollmentRecord](tx, row)
 		if err != nil || !e.matches(v.Request) || len(v.CSR) != 0 {
 			return ErrStore
+		}
+		current, err := read[uuid.UUID](tx, pending)
+		if err != nil || current != e.ID {
+			return ErrStore
+		}
+		// A competing request or import may have committed while the
+		// signer was running. Never overwrite its name or return a losing CSR.
+		if newName != nil {
+			if err := insert(tx, newName, e.Generation); err != nil {
+				return err
+			}
 		}
 		v.CSR = der
 		return write(tx, row, v)

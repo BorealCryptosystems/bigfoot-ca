@@ -205,8 +205,10 @@ func TestIssuerLocalWriteInterruptions(t *testing.T) {
 				if point != "csr-persisted" {
 					require.ErrorIs(t, err, registry.ErrUncertain)
 					require.Empty(t, der)
-					// An ambiguous enrollment blocks that generation, not the whole
-					// registry. Exercise a different key on the same reopened site.
+					// Start over with a new key and generation, keeping the exact DN.
+					// The interrupted attempt must never acquire a result.
+					checkFreshEnrollmentDN(t, store, f, req, false)
+					// A different issuer must also remain independent.
 					fresh, _, _ := issuerInitializationFixture(t, engine, "local")
 					fresh.Subject.CommonName = "Independent issuer"
 					file := filepath.Join(t.TempDir(), "independent.json")
@@ -232,7 +234,39 @@ func TestIssuerLocalWriteInterruptions(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, csr.CheckSignature())
 				require.Equal(t, req.SPKI, csr.RawSubjectPublicKeyInfo)
+				checkFreshEnrollmentDN(t, store, f, req, true)
 			})
 		}
 	}
+}
+
+func checkFreshEnrollmentDN(t *testing.T, store *registry.Store, f enrollmentFixture, original registry.Enrollment, committed bool) {
+	t.Helper()
+	fresh, _, public := issuerInitializationFixture(t, f.configuration.Site.Engine, "local")
+	fresh.Subject = f.doc.Subject
+	next := enrollmentFromInitialization(fresh)
+	require.NotEqual(t, original.ID.String(), next.ID)
+	require.NotEqual(t, original.Generation.String(), next.Generation)
+	require.NotEqual(t, original.SPKI, public)
+	file := filepath.Join(t.TempDir(), "same-dn.json")
+	writeEnrollment(t, file, next)
+	result, err := CreateIssuerCSR(t.Context(), store, file)
+	if committed {
+		require.ErrorIs(t, err, registry.ErrConflict)
+		require.Nil(t, result)
+		_, _, err = store.EnrollmentCSR(uuid.MustParse(next.ID))
+		require.ErrorIs(t, err, registry.ErrMissing)
+		return
+	}
+	require.NoError(t, err)
+	require.Equal(t, next.ID, result.ID.String())
+	require.Equal(t, next.Generation, result.Generation.String())
+	csr, err := x509.ParseCertificateRequest(result.CSR)
+	require.NoError(t, err)
+	require.NoError(t, csr.CheckSignature())
+	require.Equal(t, original.SubjectDER, csr.RawSubject)
+	require.Equal(t, public, csr.RawSubjectPublicKeyInfo)
+	_, saved, err := store.EnrollmentCSR(result.ID)
+	require.NoError(t, err)
+	require.Equal(t, result.CSR, saved)
 }
