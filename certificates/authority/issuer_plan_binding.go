@@ -5,6 +5,7 @@ package authority
 
 import (
 	"slices"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -126,6 +127,85 @@ func (c bindingChange) selection(spec registry.RevisionSpec, adapter provisioner
 		return registry.RevisionSpec{}, registry.ErrConflict
 	}
 	return spec, nil
+}
+
+// CheckIssuance verifies the selected destination, not just the shape of
+// existing rows. Build checks the revision in isolation. The service also
+// supplies the authenticated provisioner before reservation and approval.
+// A positive preflight never replaces authorization of the real request.
+func (x IssuerPlanChange) CheckIssuance(spec registry.RevisionSpec, rules IssuerPolicies, prov provisioner.Interface, at time.Time) error {
+	binding := bindingChange{Provisioner: x.Provisioner, Population: x.Population}
+	index, err := binding.resolve(spec, x.Adapter)
+	if err != nil {
+		return err
+	}
+	b := spec.Bindings[index]
+	// Before enrollment there is no new generation ID. Inspect the rows
+	// that Build would inherit, with the declared new signer. This check
+	// cannot reserve a key or authorize a signature.
+	project := x.New != nil && x.To == uuid.Nil
+	target := x.To
+	if project {
+		if err := x.CheckNewIssuer(spec); err != nil {
+			return err
+		}
+		target = x.From
+		if target == uuid.Nil {
+			target = b.Default
+		}
+	}
+	if target == uuid.Nil || (b.Fixed != target && !slices.Contains(b.Allowed, target)) {
+		return registry.ErrConflict
+	}
+	if prov != nil && (prov.GetID() != b.Provisioner || prov.GetType() != x.Adapter) {
+		return registry.ErrConflict
+	}
+	protocol := decision.Native
+	if b.Protocol == registry.ACME {
+		protocol = decision.ACME
+	}
+	for _, issuer := range spec.Issuers {
+		if issuer.Path.Generation != target {
+			continue
+		}
+		for _, row := range rules.Certificates {
+			s := row.Scope
+			if s.Generation != target || s.Protocol != protocol || s.Provisioner != b.Provisioner || s.Population != b.EffectivePopulation() || s.Signer != issuer.Profile {
+				continue
+			}
+			state := issuer.State
+			if project {
+				if row.Exception != nil || len(row.Exceptions) > 0 || row.CertificateSigning == decision.ByException || row.CRLSigning == decision.ByException {
+					return registry.ErrConflict
+				}
+				state = decision.Active
+				s.Signer = x.New.Profile
+				row.Scope = s
+			}
+			r := decision.Request{Scope: s, Authorized: true, State: state, SigningReady: true, LeafReady: true, SignerKey: decision.Clear, Key: decision.Clear, Now: at, Proof: decision.SignedRequest, Intent: decision.Issue}
+			subject := s.Subject.Algorithm
+			if protocol == decision.ACME {
+				r.Intent, r.Proof, r.Account = "", decision.OrderAndCSR, "preview"
+				if !subject.ValidSigner() {
+					r.Proof = decision.OrderAndKEM
+				}
+			}
+			if !decision.Evaluate(r, row).Allowed() {
+				continue
+			}
+			if prov != nil {
+				policy := provisioner.SubjectPolicy(prov)
+				if !policy.AllowsOperation(provisioner.IssueX509) {
+					continue
+				}
+				if subject.ValidSigner() && (!provisioner.AllowsSignatureSubjectSelection(prov, s.Signer.Name, subject.Name) || policy.CheckKeyParameters(subject.Name, subject.Bits, subject.Curve) != nil) {
+					continue
+				}
+			}
+			return nil
+		}
+	}
+	return registry.ErrConflict
 }
 
 // A new issuer cannot inherit an exception or turn a conditional signature

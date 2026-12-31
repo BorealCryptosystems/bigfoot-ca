@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api/render"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -54,7 +55,15 @@ func (s *IssuerService) synchronizeRequests(acme bool) func(http.Handler) http.H
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if err := s.runtime.Synchronize(r.Context()); err != nil {
 				w.Header().Set("Cache-Control", "no-store")
-				if acme {
+				if !acme && r.Method == http.MethodGet && r.URL.Path == "/admin/issuer-revisions/current" {
+					// A concurrent local adoption can be in progress after the
+					// durable revision changed. Never serve the previous snapshot.
+					code := http.StatusServiceUnavailable
+					if errors.Is(err, registry.ErrConflict) {
+						code = http.StatusConflict
+					}
+					render.JSONStatus(w, r, map[string]any{"status": code, "message": http.StatusText(code)}, code)
+				} else if acme {
 					w.Header().Set("Content-Type", "application/problem+json")
 					w.WriteHeader(http.StatusServiceUnavailable)
 					_, _ = w.Write([]byte(`{"type":"urn:ietf:params:acme:error:serverInternal","status":503,"detail":"issuer revision unavailable"}`))

@@ -14,7 +14,6 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	adminAPI "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/api"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/httptransport"
@@ -262,7 +261,7 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	if err != nil {
 		return nil, err
 	}
-	if listenerPolicy.Explicit && (role.isMTC() || ca.opts.tlsConfig != nil) {
+	if listenerPolicy.Explicit && ca.opts.tlsConfig != nil {
 		return nil, errors.New("listener TLS policy requires CA-managed HTTPS")
 	}
 	if err := cfg.ValidateExclusiveSQLAdmin(); err != nil {
@@ -275,30 +274,11 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	if err := cfg.ValidateRAOperations(); err != nil {
 		return nil, err
 	}
-	if cfg.RAOperations != nil && (role.isMTC() || ca.opts.tlsConfig != nil || ca.opts.x509CAService != nil || ca.opts.linkedCAToken != "" || ca.opts.database != nil ||
-		(listenerPolicy.ClientAuth != tls.VerifyClientCertIfGiven && listenerPolicy.ClientAuth != tls.RequireAndVerifyClientCert)) {
-		return nil, errors.New("RA requires local persistent authority and CA-managed client verification")
-	}
 	ca.listenerSecurity = snapshotListenerSecurity(cfg.TLS, listenerPolicy)
 	// Resolve the mode before any storage, SCEP, version or request-gate checks.
 	cfg.RequireClientCertificate = listenerPolicy.ClientAuth == tls.RequireAndVerifyClientCert
-	if cfg.RequireClientCertificate {
-		if role.isMTC() {
-			return nil, errors.New("strict HTTPS client authentication is unavailable for an MTC authority")
-		}
-		if ca.opts.tlsConfig != nil {
-			return nil, errors.New("strict HTTPS client authentication cannot use an injected TLS configuration")
-		}
-		if cfg.DB == nil && ca.opts.database == nil {
-			return nil, errors.New("strict HTTPS client authentication requires a revocation database")
-		}
-		if cfg.InsecureAddress != "" && cfg.AuthorityConfig != nil {
-			for _, p := range cfg.AuthorityConfig.Provisioners {
-				if p != nil && p.GetType() == provisioner.TypeSCEP {
-					return nil, errors.New("strict HTTPS client authentication cannot serve SCEP over HTTP")
-				}
-			}
-		}
+	if err := validateServiceRequirements(cfg, role, listenerPolicy, ca.opts); err != nil {
+		return nil, err
 	}
 	ca.role = role
 	var openedRoleDB *db.DB
@@ -313,25 +293,6 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 			}
 		}
 	}()
-	if role.isMTC() {
-		if cfg.DB == nil {
-			return nil, errors.New("MTC authority requires persistent database configuration")
-		}
-	}
-	if err := cfg.ValidateSLHProofIdentity(); err != nil {
-		return nil, err
-	}
-	if cfg.ACMEPoP == nil && cfg.AuthorityConfig != nil {
-		for _, item := range cfg.AuthorityConfig.Provisioners {
-			if p, ok := item.(*provisioner.ACME); ok && p != nil &&
-				(p.KEMEnrollment != nil || p.KEMPolicy != nil) {
-				return nil, errors.New("KEM enrollment requires a configured acmePoP service")
-			}
-		}
-	}
-	if err := validateLocalBootstrap(cfg, ca.opts); err != nil {
-		return nil, err
-	}
 	if cfg.ACMEPoP != nil {
 		if cfg.DB == nil {
 			return nil, errors.New("ACME PoP requires a persistent database")
@@ -572,9 +533,6 @@ func (ca *CA) Init(cfg *config.Config) (result *CA, initErr error) {
 	var acmeLinker acme.Linker
 	if cfg.DB == nil && auth.HasACMEProvisioner() {
 		log.Println("WARNING: No database is configured. ACME provisioners are disabled.")
-	}
-	if cfg.DB == nil && cfg.ACMEOrderLimits != nil {
-		return nil, errors.New("ACME order limits require a configured database")
 	}
 	if cfg.DB != nil {
 		if ca.opts.acmeDatabase != nil {

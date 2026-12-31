@@ -82,13 +82,18 @@ func newMTCFamilyRuntimeFixture(t *testing.T, driver string) *mtcFamilyRuntimeFi
 
 func newMTCFamilyRuntimeFixtureCapacity(t *testing.T, driver string, capacity uint64) *mtcFamilyRuntimeFixture {
 	t.Helper()
+	return newMTCFamilyRuntimeRange(t, driver, capacity, 3)
+}
+
+func newMTCFamilyRuntimeRange(t *testing.T, driver string, capacity uint64, last uint16) *mtcFamilyRuntimeFixture {
+	t.Helper()
 	require.Greater(t, capacity, uint64(0))
 	require.LessOrEqual(t, capacity, uint64(8))
 	lab, roots, guardIdentity, mirrorIdentity := mtcLabFixture(t)
 	caKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	require.NoError(t, err)
 	lab.CAPublic = caKey.Public().(*mldsa.PublicKey).Bytes()
-	lab.LastLogNumber = 3
+	lab.LastLogNumber = last
 	lab.MaxEntries = capacity
 	lab.MaxBatch = 1
 	// Test supervision limits do not impose a production latency contract.
@@ -110,6 +115,7 @@ func newMTCFamilyRuntimeFixtureCapacity(t *testing.T, driver string, capacity ui
 		require.NoError(t, err)
 	}
 	cfg := mtcFamilyInitConfig(t, driver)
+	cfg.MTC.LastLogNumber = last
 	cfg.MTC.CAID = lab.CAID
 	cfg.MTC.MirrorID = lab.MirrorID
 	cfg.MTC.CAPublic = lab.CAPublic

@@ -36,10 +36,7 @@ func (s *Store) cleanReplicaCRLs(owner *Replica) error {
 			return err
 		}
 		prefix := s.config.index("crl-head")
-		return tx.walk(func(key, raw []byte) error {
-			if !bytes.HasPrefix(key, prefix) {
-				return nil
-			}
+		return tx.walkPrefix(prefix, func(key, raw []byte) error {
 			var h CRLStatus
 			if canonical(raw, &h) != nil || !bytes.Equal(key, s.config.index("crl-head", h.Scope[:])) {
 				return ErrStore

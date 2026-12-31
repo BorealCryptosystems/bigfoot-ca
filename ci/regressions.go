@@ -20,21 +20,24 @@ type regressionSuite struct {
 // These regressions run on every build profile, not just an optional full run.
 // A package pass or a skipped child cannot satisfy the required coverage.
 func regressionSuites() []regressionSuite {
-	var profiles []string
+	profiles := []string{"TestIssuerGuidedSDK/existing-target"}
 	for _, api := range []string{"HTTP", "SDK", "CLI"} {
 		for _, policy := range []string{"implicit", "explicit-denial", "explicit-allow", "curve-denied", "curve-allowed", "size-denied", "size-allowed", "issue-denied", "issue-allowed"} {
 			profiles = append(profiles, "TestIssuerAdminProfilePreviewMatrix/"+api+"/"+policy)
 		}
 	}
+	for _, root := range []string{"TestIssuerGuidedSDK", "TestIssuerGuidedCLI/bbolt", "TestIssuerGuidedCLI/badgerv1", "TestIssuerGuidedCLI/badgerv2"} {
+		profiles = append(profiles, root+"/retirement", root+"/retirement/restart")
+	}
 	return []regressionSuite{
-		{pkg: "./db/registry", roots: []string{"TestGuidedPlanCAS", "TestGuidedPlanProviderBinding", "TestGuidedPlanRetirement", "TestGuidedPlanVectors", "TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
-		{pkg: "./authority/config", roots: []string{"TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
-		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
+		{pkg: "./db/registry", roots: []string{"TestNosqlRegistrySnapshotWalk", "TestGuidedPlanCAS", "TestGuidedPlanProviderBinding", "TestGuidedPlanRetirement", "TestGuidedPlanVectors", "TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
+		{pkg: "./authority/config", roots: []string{"TestMTCPublicDistributionConfigValidation", "TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
+		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigStartupRequirements", "TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
 		{pkg: "./authority/issuers", roots: []string{"TestIssuerPublicIdentity", "TestCompositeIssuerPublicIdentity"}},
 		{pkg: "./authority", roots: []string{"TestDisabledProfileDeletionRevision", "TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
 		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
-		{pkg: "./ca", roots: []string{"TestIssuerGuidedOperatorBoundary", "TestSharedSignatureProfilePublication", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
+		{pkg: "./ca", roots: []string{"TestServiceConfigurationBoundaries", "TestUnavailableIssuerCurrent", "TestMTCFamilyRuntimeRealPeers", "TestIssuerContinuityLocal", "TestIssuerContinuityRefusals", "TestIssuerGuidedOperatorBoundary", "TestSharedSignatureProfilePublication", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
 	}
 }
 
@@ -96,7 +99,7 @@ func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
 	// its own tables. Run it before journal tests that retain ACME test records.
 	suites := []regressionSuite{
 		{pkg: "github.com/smallstep/nosql", roots: []string{"TestAtomicSQLConfirmedAbort", "TestAtomicSQLTransactionClock"}},
-		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL", "TestGuidedPlanSQL"}},
+		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedCRLCleanupScale", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL", "TestGuidedPlanSQL"}},
 		{pkg: "./ca", roots: []string{"TestIssuerGuidedSQL", "TestIssuerGuidedSharedSQL", "TestIssuerGuidedCatchupSQL", "TestIssuerGuidedTrafficSQL", "TestIssuerSharedServiceProcesses"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestBoundSQLJournalAuthority", "TestBoundSQLServerDeadline"}},
 	}

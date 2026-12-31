@@ -261,6 +261,9 @@ func (x IssuerPlanChange) Build(base registry.Proposal, rules IssuerPolicies, at
 		}
 		rules.Publication = lists
 	}
+	if err = x.CheckIssuance(q.Spec, rules, nil, at); err != nil {
+		return zero, none, err
+	}
 	if err = checkIssuerPolicies(q.Spec, rules, at); err != nil {
 		return zero, none, err
 	}

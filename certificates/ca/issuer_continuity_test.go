@@ -63,6 +63,20 @@ func TestIssuerContinuityLocal(t *testing.T) {
 				checked, err := CheckIssuerContinuity(t.Context(), s, f.file, 1<<20)
 				require.NoError(t, err)
 				require.Equal(t, result, checked)
+				plan := planService{owner: &LocalIssuerService{store: s}}
+				q := *f.document.Proposal
+				for _, entry := range q.Spec.Issuers {
+					id := entry.Path.Generation
+					got, e := plan.generation(q, id.String())
+					require.NoError(t, e)
+					require.Equal(t, id, got)
+				}
+				_, err = plan.generation(q, uuid.NewString())
+				require.ErrorIs(t, err, registry.ErrMissing)
+				if partition {
+					_, err = plan.generation(q, "Issuing CA")
+					require.ErrorIs(t, err, registry.ErrConflict)
+				}
 				_, err = PrepareIssuerContinuity(t.Context(), s, f.file, 1<<20, approved)
 				require.ErrorIs(t, err, registry.ErrConflict)
 				doc = f.document

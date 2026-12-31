@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/google/uuid"
@@ -52,6 +53,71 @@ func TestGuidedIssuerLifecycle(t *testing.T) {
 		},
 	}
 	rights := decision.Rights{Issue: decision.Deny, Renew: decision.Allow, Rekey: decision.Deny}
+	t.Run("provisioner", func(t *testing.T) {
+		change := IssuerPlanChange{Action: "move", From: id, Adapter: provisioner.TypeJWK, Provisioner: scope.Provisioner, To: next.Path.Generation}
+		q, _, e := change.Build(base, policies, now)
+		require.NoError(t, e)
+		for _, project := range []bool{false, true} {
+			spec := q.Spec
+			if project {
+				spec = base.Spec
+				change.To = uuid.Nil
+				change.New = &registry.IssuerSpec{Profile: next.Profile}
+			}
+			prov := &provisioner.JWK{ID: scope.Provisioner}
+			for _, p := range []provisioner.SignaturePolicy{
+				{AllowedProfiles: []string{"ECDSA"}, AllowedOperations: []string{"revoke"}},
+				{AllowedProfiles: []string{"RSA"}},
+				{AllowedProfiles: []string{"ECDSA"}, AllowedECDSACurves: []string{"P-384"}},
+			} {
+				require.NoError(t, p.Validate(false))
+				prov.SignaturePolicy = &p
+				require.ErrorIs(t, change.CheckIssuance(spec, policies, prov, now), registry.ErrConflict)
+			}
+			prov.SignaturePolicy = &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}, AllowedECDSACurves: []string{"P-256"}}
+			require.NoError(t, change.CheckIssuance(spec, policies, prov, now))
+		}
+	})
+	t.Run("existing-target", func(t *testing.T) {
+		for _, action := range []string{"move", "add", "default"} {
+			t.Run(action, func(t *testing.T) {
+				change := IssuerPlanChange{Action: action, Adapter: provisioner.TypeJWK, Provisioner: scope.Provisioner, To: next.Path.Generation}
+				current := base
+				if action == "move" {
+					change.From = id
+				}
+				if action == "default" {
+					current.Spec.Bindings = []registry.IssuerBinding{{Provisioner: scope.Provisioner, Protocol: registry.Native, Default: id, Allowed: []uuid.UUID{id, change.To}}}
+				}
+				_, _, err := change.Build(current, policies, now)
+				require.NoError(t, err)
+				for _, kind := range []string{"absent", "different population", "denied", "other protocol"} {
+					t.Run(kind, func(t *testing.T) {
+						p := policies
+						dest := other
+						switch kind {
+						case "different population":
+							dest.Scope.Population = "devices"
+						case "denied":
+							dest.Global.Issue = decision.Deny
+						case "other protocol":
+							dest.Scope.Protocol = decision.ACME
+						}
+						p.Certificates = []decision.Policy{row, dest}
+						if kind == "absent" {
+							p.Certificates = p.Certificates[:1]
+						}
+						proposal := current
+						var err error
+						proposal.Policy, err = p.Digest(now)
+						require.NoError(t, err)
+						_, _, err = change.Build(proposal, p, now)
+						require.ErrorIs(t, err, registry.ErrConflict)
+					})
+				}
+			})
+		}
+	})
 	restrict := issuerLifecycle{generation: id, state: decision.Restricted}
 	_, _, err = restrict.successor(base, policies, now)
 	require.ErrorIs(t, err, registry.ErrConflict)

@@ -4,6 +4,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,7 +32,7 @@ INTERRUPTIONS = {
     "PlanInterruptions": ("plan-before-activation", "plan-committed-before-pin",
                           "plan-pinned-before-response"),
 }
-REGISTRY = ("SharedEnrollmentProcesses", "SharedDecisionProcesses", "SharedCRLProcesses",
+REGISTRY = ("SharedEnrollmentProcesses", "SharedDecisionProcesses", "SharedCRLProcesses", "SharedCRLCleanupScale",
             "SharedGuardActivationSQL", "SharedGuardIndependentEffectsSQL",
             "SharedLateResultSQL", "GuidedPlanSQL", "DatabaseRegistrySQL")
 
@@ -49,6 +50,33 @@ def require_results(engine, expected, output):
         raise SystemExit(f"{engine}: required SQL results absent: {missing}")
 
 
+def failure_summary(expected, output, sources):
+    """Return only expected test names and source locations from this checkout."""
+    failed, locations = set(), {}
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        name = event.get("Test")
+        if not isinstance(name, str) or name not in expected:
+            continue
+        if event.get("Action") == "fail":
+            failed.add(name)
+        text = event.get("Output")
+        if event.get("Action") == "output" and isinstance(text, str):
+            match = re.match(r"^\s*(?:Error Trace:\s+(?:[^:\r\n]*/)?)?([a-z0-9_]+_test\.go):([1-9][0-9]{0,5})(?:[:\s]|$)", text)
+            if match and match[1] in sources:
+                locations.setdefault(name, set()).add(f"{match[1]}:{match[2]}")
+    details = []
+    for name in sorted(failed):
+        sites = sorted(locations.get(name, ()))[:5]
+        details.append(name + (" @" + ",".join(sites) if sites else ""))
+    return " | ".join(details) or "no named test failure"
+
+
 def exercise(engine, env, package, cases):
     required = set()
     for root, leaves in cases.items():
@@ -62,7 +90,9 @@ def exercise(engine, env, package, cases):
                            package, "-run", pattern], cwd=ROOT / "certificates",
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode:
-        raise SystemExit(f"{engine}: required test failed in {package} ({pattern})")
+        sources = {p.name for p in (ROOT / "certificates" / package).glob("*_test.go")}
+        details = failure_summary(required, proc.stdout, sources)
+        raise SystemExit(f"{engine}: required test failed in {package} ({pattern}): {details}")
     require_results(engine, required, proc.stdout)
     for result in sorted(required):
         print("PASS", engine, result, flush=True)

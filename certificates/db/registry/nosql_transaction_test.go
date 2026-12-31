@@ -71,10 +71,62 @@ func TestNosqlRegistrySnapshotWalk(t *testing.T) {
 		}
 		return nil
 	}))
+	// Exercise complete and partial pages, a binary prefix ending in ff,
+	// and a maximal prefix without an exclusive upper bound.
+	for _, prefix := range [][]byte{{'b', 0xff}, {0xff, 0xff}} {
+		must(t, adapter.update(func(tx transaction) error {
+			for i := range 259 {
+				k := append(bytes.Clone(prefix), number(uint64(i))...)
+				if err := tx.set(k, []byte("record")); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		must(t, adapter.update(func(tx transaction) error {
+			i := 0
+			err := tx.walkPrefix(prefix, func(k, v []byte) error {
+				if len(k) == maxIndexKey && bytes.Equal(k, keys[3]) {
+					return nil
+				}
+				if !bytes.Equal(k, append(bytes.Clone(prefix), number(uint64(i))...)) || string(v) != "record" {
+					t.Fatal("invalid page boundary", i)
+				}
+				i++
+				if err := tx.set(k, []byte("changed")); err != nil {
+					return err
+				}
+				clear(k)
+				clear(v)
+				_, err := tx.get(keys[0])
+				return err
+			})
+			if i != 259 {
+				t.Fatal("missing prefix rows", i)
+			}
+			return err
+		}))
+		must(t, adapter.view(func(tx transaction) error {
+			for i := range 259 {
+				k := append(bytes.Clone(prefix), number(uint64(i))...)
+				got, err := tx.get(k)
+				if err != nil {
+					return err
+				}
+				if string(got) != "changed" {
+					t.Fatal("page update lost", i)
+				}
+			}
+			return nil
+		}))
+	}
 	// An existing malformed record is inserted through the real generic store.
 	// The registry must refuse it before handing the oversized key to a visitor.
 	large := bytes.Repeat([]byte{0xff}, maxIndexKey+1)
 	must(t, store.Set(table, large, []byte("oversized key")))
+	must(t, adapter.view(func(tx transaction) error {
+		return tx.walkPrefix([]byte("crl-head"), func([]byte, []byte) error { t.Fatal("read unrelated key"); return nil })
+	}))
 	err = adapter.view(func(tx transaction) error {
 		return tx.walk(func(key, _ []byte) error {
 			if len(key) > maxIndexKey {

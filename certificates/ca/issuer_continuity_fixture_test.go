@@ -143,7 +143,11 @@ func newIssuerContinuityFixture(t *testing.T, engine registry.Engine, partition 
 	defer func() { require.NoError(t, store.Close()) }()
 	parent := continuityTestCA(t, parentKey, nil, nil, "Offline parent", 1, at)
 	source := continuityTestCA(t, sourceKey, parent, parentKey, "Issuing CA", 2, at)
-	targetCert := continuityTestCA(t, targetKey, parent, parentKey, " issuing  ca ", 3, at)
+	targetName := " issuing  ca "
+	if partition {
+		targetName = source.Subject.CommonName
+	}
+	targetCert := continuityTestCA(t, targetKey, parent, parentKey, targetName, 3, at)
 	anchor := sha256.Sum256(parent.Raw)
 	require.NoError(t, store.PinAnchor(parent.Raw, anchor, time.Now()))
 	path, err := store.RegisterPath(uuid.New(), cfg.Site.KeyPlan, anchor, [][]byte{source.Raw}, time.Now())

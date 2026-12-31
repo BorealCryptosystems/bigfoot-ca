@@ -25,7 +25,11 @@ import (
 func TestMTCFamilyRuntimeRealPeers(t *testing.T) {
 	for _, driver := range []string{"bbolt", "badger", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
-			x := newMTCFamilyRuntimeFixture(t, driver)
+			const last = uint16(11)
+			x := newMTCFamilyRuntimeRange(t, driver, 1, last)
+			ext, err := ldp.BuildExtension(x.cfg.MTC.LDP.ExperimentalOID, []string{"https://ldp.example.test/11/ldp"}, 1, 512)
+			require.NoError(t, err)
+			x.cfg.MTC.LDP.MaxExtensionBytes = len(ext.Value)
 			ctx := t.Context()
 			public, _, err := ed25519.GenerateKey(rand.Reader)
 			require.NoError(t, err)
@@ -41,7 +45,7 @@ func TestMTCFamilyRuntimeRealPeers(t *testing.T) {
 			}
 			var firstOrigin string
 			var firstDER []byte
-			for number := uint16(1); number <= 2; number++ {
+			for number := uint16(1); number < last; number++ {
 				beforeGuard, beforeMirror := x.guardCalls.Load(), x.mirrorCalls.Load()
 				selected, options, err := x.selector.current(ctx)
 				require.NoError(t, err)
@@ -76,7 +80,7 @@ func TestMTCFamilyRuntimeRealPeers(t *testing.T) {
 					trust.CAPublic, trust.MirrorID, trust.MirrorPublic)
 				require.NoError(t, err)
 				require.Equal(t, number+1, next)
-				_, err = selected.Issuer.SubmitContext(ctx, [32]byte{9}, template, spki)
+				_, err = selected.Issuer.SubmitContext(ctx, [32]byte{255}, template, spki)
 				require.ErrorIs(t, err, ledger.ErrClosedJournal)
 				require.NoError(t, selected.Close())
 			}
@@ -117,7 +121,7 @@ func TestMTCFamilyRuntimeRealPeers(t *testing.T) {
 			require.Equal(t, beforeMirror, x.mirrorCalls.Load())
 			_, current, err := x.selector.family.Current(ctx)
 			require.NoError(t, err)
-			require.Equal(t, uint16(3), current)
+			require.Equal(t, last, current)
 		})
 	}
 }

@@ -60,8 +60,8 @@ func validateLocalBootstrap(cfg *config.Config, o *options) error {
 func bindLocalAuthority(cfg *config.Config, record *authorityRoleRecord) error {
 	if cfg.AuthorityConfig != nil && cfg.AuthorityConfig.AuthorityID != "" {
 		id := cfg.AuthorityConfig.AuthorityID
-		if len(id) > 512 || strings.TrimSpace(id) != id {
-			return errors.New("invalid local authority identifier")
+		if err := validateLocalID(id); err != nil {
+			return err
 		}
 		record.CAID = []byte(id)
 		return nil
@@ -141,4 +141,11 @@ func NewOfflineAuthority(cfg *config.Config) (*authority.Authority, error) {
 		return nil, errors.Join(err, store.Shutdown())
 	}
 	return auth, nil
+}
+
+func validateLocalID(id string) error {
+	if len(id) > 512 || strings.TrimSpace(id) != id {
+		return errors.New("invalid local authority identifier")
+	}
+	return nil
 }

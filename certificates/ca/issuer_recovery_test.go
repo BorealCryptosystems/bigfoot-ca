@@ -52,12 +52,16 @@ func assertActiveCheckpoint(t *testing.T, path string, v *authority.IssuerPlanVi
 	require.Equal(t, v.Candidate, publicHex(doc.Revision.Candidate))
 }
 
-func verifyGuidedRestart(t *testing.T, f issuerFileFixture, instance *CA, owned *LocalIssuerService, first *authority.IssuerPlanView, approval authority.IssuerPlanApproval, admin *AdminClient, firstWitness []byte) {
+func verifyGuidedRestart(t *testing.T, f issuerFileFixture, instance *CA, owned *LocalIssuerService, first *authority.IssuerPlanView, approval authority.IssuerPlanApproval, admin *AdminClient, firstWitness []byte, retired bool) {
 	t.Helper()
 	ctx := t.Context()
 	head, err := owned.store.CurrentRevision()
 	require.NoError(t, err)
-	require.Equal(t, first.Revision+2, head.Number)
+	if retired {
+		require.Equal(t, first.Revision+3, head.Number)
+	} else {
+		require.Equal(t, first.Revision+2, head.Number)
+	}
 	doc := readGuidedCheckpoint(t, f.filename)
 	require.Equal(t, head, doc.Revision)
 	require.Equal(t, f.doc.Administration, doc.Administration)
@@ -67,6 +71,10 @@ func verifyGuidedRestart(t *testing.T, f issuerFileFixture, instance *CA, owned 
 	// behind. Complete that distinct action while the publisher is online.
 	for _, issuer := range proposal.Spec.Issuers {
 		if issuer.Path.Generation == f.generation {
+			if retired {
+				require.ErrorIs(t, owned.store.CheckSignerAccess(issuer.Path), registry.ErrConflict)
+				continue
+			}
 			require.ErrorIs(t, owned.store.CheckPublicationEvidence(issuer.CRLScope), registry.ErrConflict)
 			require.NoError(t, instance.auth.ScopedLists().Publish(ctx, issuer.CRLScope))
 			require.NoError(t, owned.store.CheckPublicationEvidence(issuer.CRLScope))
@@ -128,6 +136,9 @@ func verifyGuidedRestart(t *testing.T, f issuerFileFixture, instance *CA, owned 
 	require.NoError(t, err)
 	require.Equal(t, confirmedIssuerReference(doc, head), restoredRef)
 	require.NoError(t, fresh.Service().Runtime().CheckConfiguration(f.cfg))
+	if retired {
+		require.ErrorIs(t, fresh.store.CheckSignerAccess(proposal.Spec.Issuers[0].Path), registry.ErrConflict)
+	}
 	next, err := New(f.cfg, WithQuiet(true), WithIssuerService(fresh.Service()))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, next.Stop()) })

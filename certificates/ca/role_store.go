@@ -89,12 +89,9 @@ func configuredAuthorityRole(cfg *config.Config,
 	}
 	if !role.isMTC() {
 		if cfg.ACMEPoP != nil {
-			if cfg.AuthorityConfig == nil {
-				return authorityRoleRecord{}, errors.New("KEM store requires an authority identifier")
-			}
-			id, parseErr := uuid.Parse(cfg.AuthorityConfig.AuthorityID)
-			if parseErr != nil || id == uuid.Nil || id.String() != cfg.AuthorityConfig.AuthorityID {
-				return authorityRoleRecord{}, errors.New("KEM store requires a stable canonical authority UUID")
+			id, err := canonicalAuthorityID(cfg)
+			if err != nil {
+				return authorityRoleRecord{}, err
 			}
 			record.KEMSchema = "bigfoot-kem-1"
 			record.CAID = []byte(id.String())
@@ -103,13 +100,9 @@ func configuredAuthorityRole(cfg *config.Config,
 			record.RAIdentity = cfg.AuthorityConfig.AuthorityID
 		}
 		if isSQLAuthorityStore(cfg.DB) {
-			if cfg.AuthorityConfig == nil {
-				return authorityRoleRecord{}, errors.New("SQL classic authority ID is absent")
-			}
-			id := cfg.AuthorityConfig.AuthorityID
-			parsed, err := uuid.Parse(id)
-			if err != nil || parsed == uuid.Nil || parsed.String() != id {
-				return authorityRoleRecord{}, errors.New("SQL classic authority ID must be a canonical assigned UUID")
+			parsed, err := canonicalAuthorityID(cfg)
+			if err != nil {
+				return authorityRoleRecord{}, err
 			}
 			record.CAID = []byte(parsed.String())
 		}
@@ -542,4 +535,16 @@ func ensureEmptyLocalAuthorityTables(store *db.DB) error {
 		return errors.New("local store contains unexpected data or tables")
 	}
 	return nil
+}
+
+func canonicalAuthorityID(cfg *config.Config) (uuid.UUID, error) {
+	if cfg.AuthorityConfig == nil {
+		return uuid.Nil, errors.New("authority ID is absent")
+	}
+	id := cfg.AuthorityConfig.AuthorityID
+	parsed, err := uuid.Parse(id)
+	if err != nil || parsed == uuid.Nil || parsed.String() != id {
+		return uuid.Nil, errors.New("authority ID must be a canonical assigned UUID")
+	}
+	return parsed, nil
 }

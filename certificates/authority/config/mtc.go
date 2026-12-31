@@ -355,8 +355,15 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 			m.LDP.MaxExtensionBytes > certificate.DefaultLimits().MaxExtensionBytes {
 			return errors.New("mtc: invalid LDP extension configuration")
 		}
+		// Decimal log numbers grow monotonically in encoded length. Use the
+		// runtime URI builder and encoder for the longest endpoint before
+		// admitting a family, including DER length transitions.
+		endpoint, err := m.LDPBaseURIForLog(max(m.LogNumber, m.LastLogNumber))
+		if err != nil {
+			return err
+		}
 		if _, err := ldp.BuildExtension(m.LDP.ExperimentalOID,
-			[]string{m.LDPBaseURI()}, 1,
+			[]string{endpoint}, 1,
 			m.LDP.MaxExtensionBytes); err != nil {
 			return errors.New("mtc: invalid LDP endpoint or OID")
 		}

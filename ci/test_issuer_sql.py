@@ -6,10 +6,24 @@ import io
 import json
 import unittest
 
-from issuer_sql import fault_cases, require_results
+from issuer_sql import failure_summary, fault_cases, require_results
 
 
 class IssuerSQLResults(unittest.TestCase):
+    def test_failure_reports_only_expected_tests_and_known_locations(self):
+        name = "TestIssuerSharedBootstrap/postgresql"
+        lines = [
+            {"Action": "output", "Test": name, "Output": "    issuer_test.go:71: private text"},
+            {"Action": "output", "Test": name, "Output": "Error Trace: /private/issuer_test.go:99\n"},
+            {"Action": "output", "Test": name, "Output": "private_test.go:71: private text"},
+            {"Action": "fail", "Test": name + "/private"},
+            {"Action": "fail", "Test": name},
+        ]
+        raw = b"private\n\xff\n" + b"\n".join(json.dumps(event).encode() for event in lines)
+        self.assertEqual(failure_summary({name}, raw, {"issuer_test.go"}),
+                         name + " @issuer_test.go:71,issuer_test.go:99")
+        self.assertEqual(failure_summary({name}, b"private\n[]\n{}", set()), "no named test failure")
+
     def test_required_child(self):
         parent = "TestIssuerPlanInterruptions/mysql"
         child = parent + "/plan-pinned-before-response"

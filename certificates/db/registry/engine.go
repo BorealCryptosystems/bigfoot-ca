@@ -39,11 +39,12 @@ var (
 
 // Values belong to the transaction. All data crossing this boundary is copied.
 type transaction struct {
-	serverNow func() (time.Time, error)
-	peer      func(Config) (transaction, error)
-	walk      func(func([]byte, []byte) error) error
-	get       func([]byte) ([]byte, error)
-	set       func([]byte, []byte) error
+	serverNow  func() (time.Time, error)
+	peer       func(Config) (transaction, error)
+	walk       func(func([]byte, []byte) error) error
+	walkPrefix func([]byte, func([]byte, []byte) error) error
+	get        func([]byte) ([]byte, error)
+	set        func([]byte, []byte) error
 }
 type backend struct {
 	view, update func(func(transaction) error) error

@@ -22,6 +22,10 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"WithPrincipal")
 	const ca = "certificates/ca"
 	const authority = "certificates/authority"
+	r.add(t, authority, internalOnly, "target eligibility within plan creation and activation", "IssuerPlanChange.CheckIssuance")
+	r.add(t, ca, internalOnly, "validate the exact destination with the authenticated provisioner", "checkPlanTarget")
+	r.add(t, ca, internalOnly, "shared startup requirements before opening a store", "canonicalAuthorityID validateLocalID validateServiceRequirements")
+	r.add(t, ca, localOnly, "offline service validation through config check", "CheckServiceConfiguration")
 	r.add(t, ca, localOnly, "local operator socket for signer and anchor declarations", "DeclareIssuerLocal")
 	r.add(t, authority+"/config", localOnly, "compose a local catalog with approved aliases", "IssuerPlan.WithSelection")
 	r.add(t, authority+".IssuerAdministration", internalOnly, "staging, projection and publication owned by the authenticated plan handler", "AttachIssuerPlans ProjectPlan ApplyIssuerPlan")

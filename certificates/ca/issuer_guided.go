@@ -177,7 +177,8 @@ func (p *planService) authorize(a authority.IssuerPlanAccess, x planIntent) erro
 	return nil
 }
 
-// Resolve an operator name without guessing between duplicate subjects.
+// Resolve the exact generation or an unambiguous legacy common name.
+// Check both namespaces so a certificate name cannot shadow another generation.
 func (p *planService) generation(q registry.Proposal, name string) (uuid.UUID, error) {
 	if name == "" {
 		return uuid.Nil, registry.ErrInvalid
@@ -195,7 +196,7 @@ func (p *planService) generation(q registry.Proposal, name string) (uuid.UUID, e
 		if err != nil {
 			return uuid.Nil, registry.ErrStore
 		}
-		if cert.Subject.CommonName == name {
+		if cert.Subject.CommonName == name || entry.Path.Generation.String() == name {
 			if found != uuid.Nil {
 				return uuid.Nil, registry.ErrConflict
 			}
@@ -220,6 +221,7 @@ func (p *planService) create(ctx context.Context, a authority.IssuerPlanAccess, 
 		return zero, err
 	}
 	x := planIntent{Schema: 1, Input: in}
+	var selected provisioner.Interface
 	if in.From != "" {
 		x.From, err = p.generation(base, in.From)
 		if err != nil {
@@ -239,6 +241,7 @@ func (p *planService) create(ctx context.Context, a authority.IssuerPlanAccess, 
 		if err != nil {
 			return zero, registry.ErrMissing
 		}
+		selected = prov
 		x.Provisioner, x.Adapter = prov.GetID(), prov.GetType()
 		if in.To != "" {
 			x.To, err = p.generation(base, in.To)
@@ -271,6 +274,15 @@ func (p *planService) create(ctx context.Context, a authority.IssuerPlanAccess, 
 		if !ok || root.file == "" {
 			return zero, registry.ErrMissing
 		}
+		at := time.Now().UTC()
+		policies, err := storedIssuerPolicies(s, current.Revision.Candidate, at)
+		if err != nil {
+			return zero, err
+		}
+		selection.New = &registry.IssuerSpec{Profile: key.profile}
+		if err = selection.CheckIssuance(base.Spec, policies, selected, at); err != nil {
+			return zero, err
+		}
 		x.Anchor, x.SPKI = root.digest, sha256.Sum256(key.spki)
 		if x.Key, err = issuerDigest(key.entry.KeyRef); err != nil {
 			return zero, err
@@ -293,6 +305,15 @@ func (p *planService) create(ctx context.Context, a authority.IssuerPlanAccess, 
 		q, rules, e := p.build(x, req, nil)
 		if e != nil {
 			return zero, e
+		}
+		if x.To != uuid.Nil {
+			var p authority.IssuerPolicies
+			if json.Unmarshal(rules, &p) != nil {
+				return zero, registry.ErrStore
+			}
+			if e = checkPlanTarget(a, x, q, p); e != nil {
+				return zero, e
+			}
 		}
 		plan, e := s.ReservePlan(ctx, req, a.Actor)
 		if e != nil {

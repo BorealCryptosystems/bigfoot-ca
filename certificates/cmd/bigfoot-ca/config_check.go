@@ -13,6 +13,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 )
@@ -164,6 +165,8 @@ func inspectConfiguration(path string) checkResult {
 			diagnostic = "invalid authority, addresses, templates or service configuration"
 		}
 		result.Incompatibilities = append(result.Incompatibilities, diagnostic)
+	} else if ca.CheckServiceConfiguration(c) != nil {
+		result.Incompatibilities = append(result.Incompatibilities, "incompatible authority role, database, identity or service requirements")
 	}
 	auth := c.AuthorityConfig
 	result.Role = "issuer"

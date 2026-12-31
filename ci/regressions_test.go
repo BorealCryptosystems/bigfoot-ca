@@ -79,8 +79,29 @@ func TestRequiredRegressionSelection(t *testing.T) {
 			}
 			seen[root] = true
 		}
-		if s.pkg == "./ca" && len(s.leaves) != 27 {
-			t.Fatal("missing administrative transport cases")
+		if s.pkg == "./ca" {
+			required := make(map[string]bool)
+			for _, leaf := range s.leaves {
+				if required[leaf] {
+					t.Fatal("duplicate regression case", leaf)
+				}
+				required[leaf] = true
+			}
+			for _, path := range []string{"SDK", "CLI/bbolt", "CLI/badgerv1", "CLI/badgerv2"} {
+				root := "TestIssuerGuided" + path + "/retirement"
+				if !required[root] || !required[root+"/restart"] {
+					t.Fatal("missing retirement cases", root)
+				}
+				delete(required, root)
+				delete(required, root+"/restart")
+			}
+			if !required["TestIssuerGuidedSDK/existing-target"] {
+				t.Fatal("missing existing target coverage")
+			}
+			delete(required, "TestIssuerGuidedSDK/existing-target")
+			if len(required) != 27 {
+				t.Fatal("missing administrative transport cases")
+			}
 		}
 	}
 	for _, root := range []string{"TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestMTCFamilyDriverCapabilities", "TestACMEProfilePreviewRestrictions", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestClassicPublicationConcurrentQuota", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMESchemaDiagnostic", "TestMTCRevocationCLI"} {

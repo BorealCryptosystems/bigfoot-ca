@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/kms/softkms"
 )
 
@@ -53,6 +55,62 @@ func TestCheckConfig(t *testing.T) {
 		if err := checkConfiguration([]string{path, "--json"}, &b); err == nil || bytes.Contains(b.Bytes(), []byte("do-not-print")) || !json.Valid(b.Bytes()) {
 			t.Fatal("invalid configuration accepted or secret leaked")
 		}
+	}
+}
+
+func TestCheckConfigStartupRequirements(t *testing.T) {
+	base, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "examples", "classic-policy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"unknown store":     func(c map[string]any) { c["db"].(map[string]any)["type"] = "not-a-driver" },
+		"sql identity":      func(c map[string]any) { c["db"].(map[string]any)["type"] = "postgresql" },
+		"local identity":    func(c map[string]any) { c["authority"].(map[string]any)["authorityId"] = " invalid " },
+		"limits without db": func(c map[string]any) { delete(c, "db"); c["acmeOrderLimits"] = map[string]any{} },
+		"strict without db": func(c map[string]any) { delete(c, "db"); c["requireClientCertificate"] = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var c map[string]any
+			if err := json.Unmarshal(base, &c); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			c["db"].(map[string]any)["dataSource"] = filepath.Join(dir, "private-marker")
+			c["password"] = "private-marker"
+			change(c)
+			raw, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "config.json")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{path}, {"--json", path}} {
+				var report bytes.Buffer
+				if err := checkConfiguration(args, &report); err == nil {
+					t.Error("invalid service configuration accepted")
+				}
+				if strings.Contains(report.String(), "private-marker") {
+					t.Fatal("disclosed private value")
+				}
+			}
+			cfg, err := config.LoadConfiguration(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			boundary := ca.CheckServiceConfiguration(cfg)
+			if boundary == nil {
+				t.Fatal("expected static refusal before storage")
+			}
+			if _, err := ca.New(cfg); err == nil || err.Error() != boundary.Error() {
+				t.Fatal("startup and static refusal differ")
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatal("unexpected store creation")
+			}
+		})
 	}
 }
 

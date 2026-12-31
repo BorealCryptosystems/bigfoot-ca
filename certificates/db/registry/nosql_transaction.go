@@ -56,36 +56,59 @@ func transactionalBackend(store io.Closer, table []byte, create bool) (backend, 
 	}, nil
 }
 
-// walkTransaction keeps one snapshot and one copied row at a time. The
-// application visitor runs after Scan returns so it can read related records
-// without reentering a nosql scan callback. Start is inclusive: at most two
-// rows are inspected to find the successor of the previous key.
-func walkTransaction(tx database.ReadTransaction, table []byte, visit func([]byte, []byte) error) error {
+// walkTransaction reads a bounded page from one snapshot before invoking
+// application code. Visitors may perform related reads or update a head,
+// which is forbidden inside a NoSQL scan callback. A nil prefix is a full
+// inventory. All other scans apply their bounds in the storage engine.
+func walkTransaction(tx database.ReadTransaction, table, prefix []byte, visit func([]byte, []byte) error) error {
 	if visit == nil {
 		return ErrInvalid
 	}
-	var previous []byte
+	first := bytes.Clone(prefix)
+	last := bytes.Clone(first)
+	for len(last) > 0 && last[len(last)-1] == 0xff {
+		last = last[:len(last)-1]
+	}
+	if len(last) > 0 {
+		last[len(last)-1]++
+	}
+	const pageRows = 128
+	const pageBytes = 1 << 20
+	type row struct{ key, value []byte }
+	page := make([]row, 0, pageRows)
+	var cursor []byte
 	for {
-		var key, value []byte
-		err := tx.Scan(table, database.ScanOptions{Start: previous, Limit: 2},
-			func(current, data []byte) (bool, error) {
-				if bytes.Equal(current, previous) {
-					return true, nil
-				}
-				key, value = current, data
-				return false, nil
-			})
+		size := 0
+		full := false
+		options := database.ScanOptions{First: first, Last: last, Start: cursor, Limit: pageRows + 1}
+		err := tx.Scan(table, options, func(k, v []byte) (bool, error) {
+			// Start is inclusive. The previous row need not still exist.
+			if cursor != nil && bytes.Equal(k, cursor) {
+				return true, nil
+			}
+			if len(k) == 0 || !bytes.HasPrefix(k, first) {
+				return false, ErrStore
+			}
+			page = append(page, row{k, v})
+			size += len(k) + len(v)
+			full = len(page) == pageRows || size >= pageBytes
+			return !full, nil
+		})
 		if err != nil {
 			return ErrStore
 		}
-		if key == nil {
+		if full {
+			cursor = bytes.Clone(page[len(page)-1].key)
+		}
+		for _, item := range page {
+			if err := visit(item.key, item.value); err != nil {
+				return err
+			}
+		}
+		if !full {
 			return nil
 		}
-		// The visitor owns its arguments and may change them. Keep the cursor's
-		// logical position independently of those mutable bytes.
-		previous = bytes.Clone(key)
-		if err := visit(key, value); err != nil {
-			return err
-		}
+		clear(page)
+		page = page[:0]
 	}
 }

@@ -17,6 +17,15 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
+func checkPlanTarget(access authority.IssuerPlanAccess, x planIntent, q registry.Proposal, rules authority.IssuerPolicies) error {
+	prov, err := access.Resolve(x.Input.Provisioner)
+	if err != nil || prov == nil {
+		return authority.ErrIssuerPermission
+	}
+	change := authority.IssuerPlanChange{To: x.To, Adapter: x.Adapter, Population: x.Input.Population, Provisioner: x.Provisioner}
+	return change.CheckIssuance(q.Spec, rules, prov, time.Now().UTC())
+}
+
 func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAccess, x planIntent, plan registry.GuidedPlan) (out registry.GuidedPlan, err error) {
 	s := p.owner.store
 	var scope registry.Digest
@@ -51,6 +60,14 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 	hash, err := policies.Digest(time.Now().UTC())
 	if err != nil || hash != plan.Proposal.Policy {
 		return out, registry.ErrConflict
+	}
+	if x.Input.KeyAlias != "" {
+		x.To = plan.Reference.ID
+	}
+	if x.Input.To != "" || x.Input.KeyAlias != "" {
+		if err = checkPlanTarget(access, x, plan.Proposal, policies); err != nil {
+			return out, err
+		}
 	}
 	if !access.Grant.AllowException {
 		for _, row := range policies.Certificates {

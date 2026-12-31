@@ -24,15 +24,12 @@ func (s *Store) clearIncompleteCRL(tx transaction, r CRLReservation) error {
 // Called when installing the service guard, under exclusive ownership
 // and after checking the site's identity. There can be no live producer in
 // this guard. Read-only store inspection never calls this cleanup.
-// Walk one row at a time; only current head pointers change.
+// Only current head pointers are read and updated.
 // No signature, append, readback or network operation is performed.
 func (s *Store) cleanIncompleteCRLs() error {
 	return s.runPublication(func(tx transaction) error {
 		prefix := s.config.index("crl-head")
-		return tx.walk(func(key, raw []byte) error {
-			if !bytes.HasPrefix(key, prefix) {
-				return nil
-			}
+		return tx.walkPrefix(prefix, func(key, raw []byte) error {
 			var h CRLStatus
 			if canonical(raw, &h) != nil || !bytes.Equal(key, s.config.index("crl-head", h.Scope[:])) {
 				return ErrStore

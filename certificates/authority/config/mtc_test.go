@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
@@ -164,6 +165,35 @@ func TestMTCPublicDistributionConfigValidation(t *testing.T) {
 	if err := base.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("public distribution configuration rejected: %v", err)
 	}
+	t.Run("family LDP capacity", func(t *testing.T) {
+		cfg := *base
+		cfg.MaxActiveLandmarks = 8
+		cfg.LDP = &MTCLDPConfig{ExperimentalOID: "1.3.6.1.4.1.68084.1.2.2.1.1"}
+		store := &db.Config{Type: "bbolt", DataSource: "authority.db"}
+		for _, end := range []uint16{10, 100, 1000, 10000} {
+			cfg.LastLogNumber = end
+			uri, err := cfg.LDPBaseURIForLog(end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ext, err := ldp.BuildExtension(cfg.LDP.ExperimentalOID, []string{uri}, 1, 512)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.LDP.MaxExtensionBytes = len(ext.Value)
+			if err := cfg.ValidateForDatabase("127.0.0.1:9000", store); err != nil {
+				t.Fatal(err)
+			}
+			cfg.LDP.MaxExtensionBytes--
+			if err := cfg.ValidateForDatabase("127.0.0.1:9000", store); err == nil {
+				t.Errorf("accepted LDP budget too small for log %d", end)
+			}
+			cfg.LastLogNumber--
+			if err := cfg.ValidateForDatabase("127.0.0.1:9000", store); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	for name, mutate := range map[string]func(*MTCPublicDistributionConfig){
 		"missing prefix URL": func(p *MTCPublicDistributionConfig) { p.PrefixURL = "" },
 		"missing CRL URL":    func(p *MTCPublicDistributionConfig) { p.CRLURL = "" },

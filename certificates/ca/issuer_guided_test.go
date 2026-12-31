@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ import (
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	adminNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -84,7 +86,15 @@ func TestIssuerGuidedOperatorBoundary(t *testing.T) {
 	require.ErrorIs(t, localEndpoint("relative/socket"), ErrIssuerServiceFile)
 }
 
-func TestIssuerGuidedSDK(t *testing.T) { exerciseGuidedIssuer(t, "", registry.Bolt, false, nil) }
+func TestIssuerGuidedSDK(t *testing.T) {
+	t.Run("existing-target", func(t *testing.T) {
+		exerciseGuidedTopology(t, "", registry.Bolt, false, nil, nil, guidedRun{coverage: true})
+	})
+	exerciseGuidedIssuer(t, "", registry.Bolt, false, nil)
+	t.Run("retirement", func(t *testing.T) {
+		exerciseGuidedTopology(t, "", registry.Bolt, false, nil, nil, guidedRun{retire: true})
+	})
+}
 
 func TestIssuerGuidedCLI(t *testing.T) {
 	binary := os.Getenv("BIGFOOT_CLI_BIN")
@@ -92,7 +102,10 @@ func TestIssuerGuidedCLI(t *testing.T) {
 		t.Skip("CLI binary required")
 	}
 	for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
-		t.Run(string(engine), func(t *testing.T) { exerciseGuidedIssuer(t, binary, engine, true, nil) })
+		t.Run(string(engine), func(t *testing.T) {
+			exerciseGuidedIssuer(t, binary, engine, true, nil)
+			t.Run("retirement", func(t *testing.T) { exerciseGuidedTopology(t, binary, engine, true, nil, nil, guidedRun{retire: true}) })
+		})
 	}
 }
 
@@ -126,7 +139,7 @@ func TestIssuerGuidedSharedSQL(t *testing.T) {
 	}
 }
 
-func guidedInitial(t *testing.T, engine registry.Engine, sql, shared *testutil.SQLBackend, peers ...uuid.UUID) issuerFileFixture {
+func guidedInitial(t *testing.T, engine registry.Engine, sql, shared *testutil.SQLBackend, coverage bool, peers ...uuid.UUID) issuerFileFixture {
 	t.Helper()
 	doc, manifest, spki := issuerInitializationFixture(t, engine, "local")
 	if sql != nil {
@@ -139,6 +152,27 @@ func guidedInitial(t *testing.T, engine registry.Engine, sql, shared *testutil.S
 		doc.RegistryDatabase = &IssuerRegistryDatabase{Type: sql.Name, DataSourceFile: secret, MaxOpenConns: 4, SQLOperationTimeout: "15s"}
 	}
 	b := bootstrapWithAdministration(t, doc, manifest, spki, true, shared)
+	if coverage {
+		configured, err := b.cfg.ConfiguredIssuerPlan()
+		require.NoError(t, err)
+		spec := configured.Spec()
+		scoped := spec.Bindings[0]
+		scoped.Population = "devices"
+		principal, err := json.Marshal([]any{scoped.Provisioner, "device.example"})
+		require.NoError(t, err)
+		scoped.Principals = []registry.Digest{sha256.Sum256(append([]byte("bigfoot/native/principal\x00"), principal...))}
+		spec.Bindings = append(spec.Bindings, scoped)
+		selection, err := encodeIssuerSelection(spec)
+		require.NoError(t, err)
+		b.cfg.IssuerBindings = selection.Bindings
+		row := b.doc.Policies.Certificates[0]
+		row.Scope.Population = scoped.Population
+		grant := b.doc.Policies.Revocation[0]
+		grant.Policy.Scope = row.Scope
+		b.doc.Policies.Certificates = append(b.doc.Policies.Certificates, row)
+		b.doc.Policies.Revocation = append(b.doc.Policies.Revocation, grant)
+		writeBootstrap(t, b.file, b.doc)
+	}
 	if sql != nil {
 		b.doc.Service.ReplicaID = uuid.New()
 		b.doc.Replicas = &registry.ReplicaRequirement{Members: append([]uuid.UUID{b.doc.Service.ReplicaID}, peers...), MaxAgeSeconds: 120}
@@ -233,6 +267,8 @@ type guidedRun struct {
 	cut           string
 	onlyARequired bool
 	observe       bool
+	retire        bool
+	coverage      bool
 }
 
 func TestIssuerGuidedCatchupSQL(t *testing.T) {
@@ -262,7 +298,14 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	if mode.onlyARequired {
 		requiredPeers = nil
 	}
-	f := guidedInitial(t, engine, sql, shared, requiredPeers...)
+	f := guidedInitial(t, engine, sql, shared, mode.coverage, requiredPeers...)
+	if mode.retire {
+		if f.cfg.AuthorityConfig.Claims == nil {
+			f.cfg.AuthorityConfig.Claims = &provisioner.Claims{}
+		}
+		f.cfg.AuthorityConfig.Claims.MinTLSDur = &provisioner.Duration{Duration: time.Second}
+		f.cfg.AuthorityConfig.Claims.DefaultTLSDur = &provisioner.Duration{Duration: 24 * time.Second}
+	}
 	var restore func(*testing.T)
 	var older []byte
 	var peerDB *db.Config
@@ -456,6 +499,9 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	}
 	dp := "http://" + f.cfg.InsecureAddress + "/crl/second"
 	req := authority.IssuerPlanRequest{Name: "E2", Action: "move", Provisioner: "witness", From: old.issuer.Subject.CommonName, Root: "R2", KeyAlias: "key2", KeyType: algorithm, Subject: "E2", DistributionPoint: dp, ParentMaxAge: 3600}
+	if mode.coverage {
+		req.Population = "all"
+	}
 	if sql == nil && !pq || shared != nil {
 		other := wire
 		other.credentials = issuerFileAdminClient(t, f, "observer", old.issuer)
@@ -742,11 +788,39 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		require.NotEqual(t, old.issuer.PublicKeyAlgorithm, next.issuer.PublicKeyAlgorithm)
 	}
 	require.Equal(t, result.Authority, owned.store.AuthorityID())
+	if mode.coverage {
+		// The default population now uses E2. Devices still have an E1
+		// policy only, even though both issuers support the same signature.
+		leaf1 := native.issue(t, "device.example", false, f.generation, http.StatusCreated)
+		require.Equal(t, old.issuer.Raw, leaf1.issuer.Raw)
+		rejected := authority.IssuerPlanRequest{Name: "devices-to-E2", Action: "move", Provisioner: req.Provisioner, Population: "devices", From: req.From, To: req.Subject}
+		wire.call(t, "POST", path, rejected, http.StatusConflict)
+		_, err = owned.store.LookupPlan(rejected.Name)
+		require.ErrorIs(t, err, registry.ErrMissing)
+		assertActiveCheckpoint(t, f.filename, result)
+		native.issue(t, "device.example", false, f.generation, http.StatusCreated)
+		for i, pair := range [][2]string{{v.ID.String(), f.generation.String()}, {req.From, req.Subject}} {
+			req2 := authority.IssuerPlanRequest{Name: fmt.Sprintf("covered-%d", i), Action: "move", Provisioner: req.Provisioner, Population: "all", From: pair[0], To: pair[1]}
+			draft, e := admin.CreateIssuerPlanWithContext(ctx, req2)
+			require.NoError(t, e)
+			committed, e := admin.ApplyIssuerPlanWithContext(ctx, draft.ID, authority.IssuerPlanApproval{Name: draft.Name, Version: draft.Version, Fingerprint: draft.Fingerprint})
+			require.NoError(t, e)
+			require.True(t, committed.Adopted)
+			target := []uuid.UUID{f.generation, v.ID}[i]
+			got := native.issue(t, "after.example", false, target, http.StatusCreated)
+			require.Equal(t, [][]byte{old.issuer.Raw, next.issuer.Raw}[i], got.issuer.Raw)
+		}
+		return
+	}
 	if mode.onlyARequired {
 		proc.stop(t)
 		proc = nil
 		peer = nil
 		assertActiveCheckpoint(t, peerInput.RuntimeFile, result)
+	}
+	if mode.retire {
+		initialList := native.readList(t, transitionIssuer{url: "http://" + f.cfg.InsecureAddress + "/crl/first", cert: old.issuer})
+		rejectDirectRetirement(t, admin, old, req.From, result, initialList)
 	}
 	var lastDecision *authority.IssuerPlanView
 	for _, action := range []string{"restrict", "revocation-only"} {
@@ -823,13 +897,18 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		assertActiveCheckpoint(t, f.filename, lastDecision)
 		assertActiveCheckpoint(t, peerInput.RuntimeFile, lastDecision)
 	}
+	if mode.retire {
+		checkGuidedRetirement(t, f, instance, owned, admin, native, old, req.From, run)
+	}
 	native.issue(t, "latest.example", false, v.ID, http.StatusCreated)
 	if proc != nil {
 		proc.stop(t)
 		proc = nil
 	}
 	latest := retainReference(t, f.filename)
-	if !t.Run("restart", func(t *testing.T) { verifyGuidedRestart(t, f, instance, owned, result, approval, admin, firstWitness) }) {
+	if !t.Run("restart", func(t *testing.T) {
+		verifyGuidedRestart(t, f, instance, owned, result, approval, admin, firstWitness, mode.retire)
+	}) {
 		return
 	}
 	if restore != nil {
