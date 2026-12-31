@@ -279,19 +279,6 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	exerciseGuidedTopology(t, binary, engine, pq, sql, nil, guidedRun{})
 }
 
-// Only the instrumented test build can interrupt the second server.
-var interruptGuidedActivation func(*testing.T, string, **issuerProcess, issuerProcessInput, *AdminClient, *AdminClient, *authority.IssuerPlanView, authority.IssuerPlanApproval) *authority.IssuerPlanView
-
-type guidedRun struct {
-	continuous    bool
-	sameDN        bool
-	cut           string
-	onlyARequired bool
-	observe       bool
-	retire        bool
-	coverage      bool
-}
-
 func TestIssuerGuidedCatchupSQL(t *testing.T) {
 	binary := os.Getenv("BIGFOOT_CLI_BIN")
 	if binary == "" {
@@ -380,6 +367,9 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	instance, err := New(f.cfg, WithQuiet(true), WithIssuerService(owned.Service()))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
+	if mode.observeSignatures != nil {
+		mode.observeSignatures(instance)
+	}
 	var loss issuerResponseLoss
 	handler := instance.srv.Handler
 	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -605,6 +595,9 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		_, _, e = owned.store.EnrollmentCSR(reserved)
 		require.ErrorIs(t, e, registry.ErrMissing)
 	}
+	if mode.interrupt != nil {
+		mode.interrupt(t, &proc, peerInput, peer, issuerWriteRequest{create: &req})
+	}
 	v := new(authority.IssuerPlanView)
 	start = time.Now()
 	if run != nil && mode.sameDN {
@@ -653,6 +646,9 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		require.Equal(t, "awaiting-import", pending.State)
 		require.Equal(t, v.Version, pending.Version)
 		approvePeerRoot()
+	}
+	if mode.interrupt != nil {
+		mode.interrupt(t, &proc, peerInput, peer, issuerWriteRequest{plan: v, load: &in})
 	}
 	start = time.Now()
 	if peer != nil {
@@ -716,6 +712,9 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	_, err = admin.ApplyIssuerPlanWithContext(ctx, v.ID, approval)
 	require.Error(t, err)
 	approval.Fingerprint = v.Fingerprint
+	if mode.interrupt != nil {
+		mode.interrupt(t, &proc, peerInput, peer, issuerWriteRequest{plan: v, apply: &approval})
+	}
 	if checkPeerKey != nil {
 		checkPeerKey(v, approval)
 	}
@@ -916,8 +915,15 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		observedChange := observe(review.Base)
 		start = time.Now()
 		var committed *authority.IssuerPlanView
-		if cut != "" && action == "restrict" {
-			committed = interruptGuidedActivation(t, cut, &proc, peerInput, admin, initiator, review, consent)
+		point := cut
+		if action == "revocation-only" {
+			point = ""
+			if cut == "reference-written" {
+				point = "checkpoint-written"
+			}
+		}
+		if point != "" {
+			committed = interruptGuidedActivation(t, point, &proc, peerInput, admin, initiator, review, consent)
 		} else {
 			committed, e = initiator.ApplyIssuerPlanWithContext(ctx, review.ID, consent)
 		}

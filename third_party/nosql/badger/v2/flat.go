@@ -7,8 +7,10 @@ package badger
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"sync/atomic"
 
 	native "github.com/dgraph-io/badger/v2"
@@ -52,6 +54,12 @@ func OpenFlatKeyspace(dir string, settings database.FlatKeyspaceOptions) (databa
 		WithTableLoadingMode(options.FileIO).WithValueLogLoadingMode(options.FileIO)
 	opened, err := native.Open(opts)
 	if err != nil {
+		// These driver versions flatten the cause into errFile's text. Match
+		// only the specific replay diagnostic, never an arbitrary open error.
+		if settings.ReadOnly && (errors.Is(err, native.ErrReplayNeeded) ||
+			strings.HasSuffix(err.Error(), ". Error="+native.ErrReplayNeeded.Error())) {
+			return nil, errors.Join(database.ErrJournalReplayRequired, err)
+		}
 		return nil, err
 	}
 	return &flatStore{

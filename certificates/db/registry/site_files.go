@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 )
 
 func privateDir(dir string) bool {
@@ -209,14 +210,21 @@ func inspectMarker(path string, c Config, mode *bool) error {
 		return ErrStore
 	}
 	db, err := openDB(path, c.Site.Engine, false, true)
+	if errors.Is(err, database.ErrJournalReplayRequired) {
+		return inspectJournalCopy(path, c, mode)
+	}
 	if err != nil {
 		return err
 	}
-	err = db.view(func(tx transaction) error {
+	return inspectAndClose(db, filepath.Dir(path), c, mode)
+}
+
+func inspectAndClose(db backend, dir string, c Config, mode *bool) error {
+	err := db.view(func(tx transaction) error {
 		if mode == nil {
 			return checkMarker(tx, c)
 		}
-		return checkLiveFiles(tx, filepath.Dir(path), c, *mode)
+		return checkLiveFiles(tx, dir, c, *mode)
 	})
 	if closeErr := db.close(); closeErr != nil || err != nil {
 		return ErrStore

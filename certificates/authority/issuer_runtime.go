@@ -347,6 +347,7 @@ func (r *IssuerRuntime) install(ctx context.Context, p RevisionPermit, c IssuerC
 	}
 	c.Activation.PolicyDocument = raw
 	if action != AdoptRevision {
+		racut.Mark("policy-writing")
 		if err = o.store.StorePolicyDocument(c.Activation.Candidate, raw); err != nil {
 			return zero, err
 		}

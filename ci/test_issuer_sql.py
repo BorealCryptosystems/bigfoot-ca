@@ -1,12 +1,14 @@
 # Copyright 2026 Boreal Cryptosystems
 # SPDX-License-Identifier: Apache-2.0
 
+import ast
 from contextlib import redirect_stdout
+import inspect
 import io
 import json
 import unittest
 
-from issuer_sql import CA, failure_summary, fault_cases, require_results
+from issuer_sql import CA, failure_summary, fault_cases, local_required, main, require_results
 
 
 class IssuerSQLResults(unittest.TestCase):
@@ -27,6 +29,23 @@ class IssuerSQLResults(unittest.TestCase):
     def test_guided_sql_cases(self):
         self.assertEqual(CA["GuidedSameDNSQL"], ())
         self.assertEqual(CA["GuidedRetirementSQL"], ("restart",))
+
+    def test_local_interruptions_required_once_before_sql(self):
+        root, required = local_required()
+        self.assertEqual(root, "TestIssuerLocalWriteInterruptions")
+        self.assertEqual(len(required), 17)
+        for store in ("bbolt", "badgerv1", "badgerv2"):
+            for cut in ("csr-signing", "csr-signed", "csr-persisted"):
+                self.assertIn(f"{root}/{store}/{cut}", required)
+        for cut in ("key-before-generation", "key-generated", "key-file-created", "key-file-synced",
+                    "replace-created", "replace-synced", "replace-renamed"):
+            self.assertIn(f"{root}/{cut}", required)
+        body = ast.parse(inspect.getsource(main)).body[0].body
+        calls = [i for i, stmt in enumerate(body)
+                 if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                 and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "local_interruptions"]
+        self.assertEqual(len(calls), 1)
+        self.assertLess(calls[0], next(i for i, stmt in enumerate(body) if isinstance(stmt, ast.For)))
 
     def test_required_child(self):
         parent = "TestIssuerPlanInterruptions/mysql"
@@ -49,3 +68,9 @@ class IssuerSQLResults(unittest.TestCase):
         self.assertEqual(with_token, {**ordinary, "TestIssuerTokenLostResult": ()})
         self.assertNotIn("TestIssuerTokenLostResult", ordinary)
         self.assertIn("lost-result", ordinary["TestIssuerSharedTransport"])
+        self.assertEqual(ordinary["TestIssuerConcurrentApplySQL"], ("restart", "rollback"))
+        cuts = ordinary["TestIssuerWriteInterruptionsSQL"]
+        self.assertEqual(len(set(cuts)), 20)
+        for point in ("csr-stored", "import-stored", "intent-written", "publication-checked",
+                      "plan-before-activation", "restart", "rollback"):
+            self.assertIn(point, cuts)

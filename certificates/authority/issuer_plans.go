@@ -13,6 +13,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/google/uuid"
 )
@@ -360,9 +361,11 @@ func (m *IssuerAdministration) ApplyIssuerPlan(ctx context.Context, c IssuerCand
 	if c.PreparePin == nil || c.CommitPin == nil {
 		return false, zero, registry.ErrInvalid
 	}
+	racut.Mark("intent-writing")
 	if err := c.PreparePin(); err != nil {
 		return false, zero, err
 	}
+	racut.Mark("intent-written")
 	a := c.Activation
 	p := RevisionPermit{Action: PublishCandidate, Expected: a.Expected, Candidate: a.Candidate, Epoch: a.Epoch, Approval: a.Approval}
 	if scope != (registry.Digest{}) {
@@ -371,11 +374,13 @@ func (m *IssuerAdministration) ApplyIssuerPlan(ctx context.Context, c IssuerCand
 			return false, zero, err
 		}
 		if publish {
+			racut.Mark("before-prepublication")
 			if err = m.runtime.Prepublish(ctx, p, c, scope); err != nil {
 				return false, zero, err
 			}
 		}
 	}
+	racut.Mark("publication-checked")
 	// A protected draft must first be checked by the designated clients.
 	if scope != (registry.Digest{}) && len(c.Activation.Continuity) == 0 {
 		q, e := m.runtime.owner.store.LoadProposal(a.Candidate)

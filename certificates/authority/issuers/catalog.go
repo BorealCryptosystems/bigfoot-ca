@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -48,7 +49,9 @@ func prepareCSR(ctx context.Context, store *registry.Store, e registry.Enrollmen
 	der, err := store.EnrollCSR(e, func() ([]byte, error) {
 		var csr []byte
 		create := func() error {
+			racut.Mark("csr-signing")
 			csr, signingErr = source.CreateCSR(e.SubjectDER, e.SPKI)
+			racut.Mark("csr-signed")
 			return signingErr
 		}
 		if ctx != nil {

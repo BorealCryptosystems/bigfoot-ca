@@ -8,3 +8,5 @@ package racut
 import "context"
 
 func Check(context.Context, Point) error { return nil }
+
+func Mark(Point) {}

@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 )
 
 // One private runtime document is the commit unit for a replica. The CA
@@ -143,12 +144,18 @@ func (w *issuerWitness) replace(path string, raw []byte) error {
 	}
 	name := f.Name()
 	defer os.Remove(name)
+	racut.Mark("replace-created")
 	if _, err = f.Write(raw); err == nil {
 		err = f.Sync()
 	}
-	if errors.Join(err, f.Close()) != nil || w.unchanged() != nil || os.Rename(name, path) != nil {
+	if errors.Join(err, f.Close()) != nil {
 		return ErrIssuerServiceFile
 	}
+	racut.Mark("replace-synced")
+	if w.unchanged() != nil || os.Rename(name, path) != nil {
+		return ErrIssuerServiceFile
+	}
+	racut.Mark("replace-renamed")
 	return nil
 }
 
@@ -277,6 +284,7 @@ func (w *issuerWitness) finish(ctx context.Context, s *registry.Store, head regi
 	if err := w.publishReference(head); err != nil {
 		return err
 	}
+	racut.Mark("reference-written")
 	doc := w.doc
 	if doc.Revision == head {
 		return nil
@@ -285,7 +293,11 @@ func (w *issuerWitness) finish(ctx context.Context, s *registry.Store, head regi
 	v.Next = nil
 	v.Selection = &selection
 	doc.Revision, doc.Checkpoint = head, &v
-	return w.save(doc)
+	if err := w.save(doc); err != nil {
+		return err
+	}
+	racut.Mark("checkpoint-written")
+	return nil
 }
 
 // All local sources and trust decisions come from this replica. The SQL

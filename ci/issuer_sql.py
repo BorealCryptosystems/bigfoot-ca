@@ -27,6 +27,16 @@ CA = {
     "SharedBootstrap": (),
 }
 INTERRUPTIONS = {
+    "WriteInterruptionsSQL": (
+        "plan-reserving", "plan-reserved", "csr-stored",
+        "path-registering", "path-registered", "parent-recorded",
+        "scope-recorded", "import-stored", "plan-approving",
+        "candidate-loading", "candidate-loaded", "candidate-prepared",
+        "intent-writing", "intent-written", "before-prepublication",
+        "publication-checked", "policy-writing", "plan-before-activation",
+        "restart", "rollback",
+    ),
+    "ConcurrentApplySQL": ("restart", "rollback"),
     "SQLBoundaries": ("concurrent", "withdraw", "compromised", "native-before-reservation",
                       "native-registry-reserved", "native-before-signature",
                       "native-issued-before-delivery"),
@@ -85,6 +95,31 @@ def exercise(engine, env, package, cases):
         parent = root + "/" + engine
         required.update((root, parent))
         required.update(parent + "/" + leaf for leaf in leaves)
+    exercise_required(engine, env, package, cases, required)
+
+
+def local_required():
+    root = "TestIssuerLocalWriteInterruptions"
+    required = {root}
+    required.update(root + "/" + point for point in (
+        "key-before-generation", "key-generated", "key-file-created", "key-file-synced",
+        "replace-created", "replace-synced", "replace-renamed"))
+    for driver in ("bbolt", "badgerv1", "badgerv2"):
+        required.update(root + "/" + driver + "/" + point for point in (
+            "csr-signing", "csr-signed", "csr-persisted"))
+    return root, required
+
+
+def local_interruptions():
+    root, required = local_required()
+    env = dict(os.environ, GOWORK="off", GOFLAGS="-mod=readonly -tags=noyubikey,bigfoot_ra_faults")
+    for key in (*FIXTURES.values(), "BIGFOOT_SQL_TEST_MYSQL_ADMIN_DSN"):
+        env.pop(key, None)
+    check_graph(run("certificates", env, "list", "-deps", "-test", "-f", GRAPH, "./ca"), "full")
+    exercise_required("local", env, "./ca", [root], required)
+
+
+def exercise_required(engine, env, package, cases, required):
     pattern = "^(" + "|".join(cases) + ")$"
     # Do not forward raw test output, even on failure. Fixture secrets may
     # occur in diagnostics from dependencies.
@@ -112,6 +147,7 @@ def fault_cases(engine, env):
 def main():
     if not all(os.environ.get(key) for key in FIXTURES.values()):
         raise SystemExit("Both PostgreSQL and MySQL issuer fixtures are required")
+    local_interruptions()
     for engine, name in FIXTURES.items():
         flags = "-mod=readonly -tags=" + ",".join(("noyubikey", *PROFILES[engine]))
         env = dict(os.environ, GOWORK="off", GOFLAGS=flags)

@@ -14,6 +14,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/issuers"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 )
 
@@ -97,6 +98,7 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 			}
 		}
 	}
+	racut.Mark("plan-approving")
 	approved, err := s.ApprovePlan(ctx, plan.Reference, plan.Fingerprint, access.Actor)
 	if err != nil {
 		return out, err
@@ -108,6 +110,7 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 	if err = s.CheckRevisionBase(q); err != nil {
 		return out, err
 	}
+	racut.Mark("candidate-loading")
 	c, err := p.candidate(ctx, approved, policies)
 	if err != nil {
 		return out, err
@@ -121,10 +124,12 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 			err = errors.Join(err, c.Keys.Close())
 		}
 	}()
+	racut.Mark("candidate-loaded")
 	ref, err := s.PrepareRevision(q, time.Now().UTC())
 	if err != nil || ref != approved.Candidate {
 		return out, errors.Join(err, registry.ErrConflict)
 	}
+	racut.Mark("candidate-prepared")
 	selected, err := encodeIssuerSelection(q.Spec)
 	if err != nil {
 		return out, err

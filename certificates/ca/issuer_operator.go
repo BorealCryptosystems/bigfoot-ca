@@ -21,6 +21,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/keyutil"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
@@ -319,10 +320,12 @@ func generatePlanKey(name string, key IssuerFileKey) ([]byte, error) {
 			return nil, registry.ErrInvalid
 		}
 	}
+	racut.Mark("key-before-generation")
 	signer, err := keyutil.GenerateSigner(kind, curve, size)
 	if err != nil {
 		return nil, registry.ErrInvalid
 	}
+	racut.Mark("key-generated")
 	pub, err := pemutil.Serialize(signer.Public())
 	if err != nil || pub.Type != "PUBLIC KEY" {
 		return nil, registry.ErrInvalid
@@ -339,9 +342,11 @@ func generatePlanKey(name string, key IssuerFileKey) ([]byte, error) {
 	if err != nil {
 		return nil, ErrIssuerServiceFile
 	}
+	racut.Mark("key-file-created")
 	err = pem.Encode(f, enc)
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return nil, ErrIssuerServiceFile
 	}
+	racut.Mark("key-file-synced")
 	return pub.Bytes, nil
 }

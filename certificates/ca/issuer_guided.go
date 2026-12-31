@@ -24,6 +24,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/google/uuid"
 )
@@ -363,10 +364,12 @@ func (p *planService) create(ctx context.Context, a authority.IssuerPlanAccess, 
 		}
 		return s.FinalizePlanDocument(ctx, plan.Reference, q, req.Intent, rules)
 	}
+	racut.Mark("plan-reserving")
 	plan, err := s.ReservePlan(ctx, req, a.Actor)
 	if err != nil {
 		return zero, err
 	}
+	racut.Mark("plan-reserved")
 	if plan.Reference.Version != 0 {
 		return plan, nil
 	}
@@ -434,6 +437,9 @@ func (p *planService) enroll(ctx context.Context, x planIntent, plan registry.Gu
 		e.ContinuityFrom = x.From
 	}
 	_, err = issuers.PrepareLiveCSR(ctx, p.owner.store, e, source)
+	if err == nil {
+		racut.Mark("csr-stored")
+	}
 	return err
 }
 
@@ -518,13 +524,16 @@ func (p *planService) importChain(ctx context.Context, x planIntent, plan regist
 		return p.importContinuity(ctx, x, plan, in, key, actor, preview)
 	}
 	at := time.Now().UTC()
+	racut.Mark("path-registering")
 	path, err := s.RegisterPath(e.Generation, x.Key, x.Anchor, in.Chain[1:], at)
 	if err != nil {
 		return zero, err
 	}
+	racut.Mark("path-registered")
 	if err = s.RecordParent(path, in.ParentCRL, at, x.Input.ParentMaxAge); err != nil {
 		return zero, err
 	}
+	racut.Mark("parent-recorded")
 	status, _, err := s.ParentStatus(path)
 	if err != nil || status.Revoked || !status.Fresh(at) || status.Fingerprint != sha256.Sum256(in.ParentCRL) {
 		return zero, registry.ErrConflict
@@ -533,12 +542,17 @@ func (p *planService) importChain(ctx context.Context, x planIntent, plan regist
 	if err != nil {
 		return zero, err
 	}
+	racut.Mark("scope-recorded")
 	next := registry.IssuerSpec{Path: path, Profile: key.profile, KeyRef: x.Key, State: decision.Active, CRLScope: ref, MaxAgeSeconds: x.Input.ParentMaxAge}
 	q, rules, err := p.build(x, plan.Request, &next)
 	if err != nil {
 		return zero, err
 	}
-	return s.FinalizePlanDocument(ctx, plan.Reference, q, status.Fingerprint, rules)
+	final, err := s.FinalizePlanDocument(ctx, plan.Reference, q, status.Fingerprint, rules)
+	if err == nil {
+		racut.Mark("import-stored")
+	}
+	return final, err
 }
 
 func (p *planService) view(plan registry.GuidedPlan, x planIntent) (authority.IssuerPlanView, error) {

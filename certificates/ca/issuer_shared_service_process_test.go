@@ -52,6 +52,11 @@ type issuerProcess struct {
 // service loaders and independent NoSQL connections for all product state.
 func startIssuerProcess(t *testing.T, input issuerProcessInput) *issuerProcess {
 	t.Helper()
+	return startIssuerProcessUntil(t, t, input)
+}
+
+func startIssuerProcessUntil(t, lifetime *testing.T, input issuerProcessInput) *issuerProcess {
+	t.Helper()
 	copy := *input.Config
 	database := *copy.DB
 	if isSQLAuthorityStore(&database) {
@@ -59,11 +64,11 @@ func startIssuerProcess(t *testing.T, input issuerProcessInput) *issuerProcess {
 	}
 	copy.DB = &database
 	input.Config = &copy
-	file := filepath.Join(t.TempDir(), "process.json")
+	file := filepath.Join(lifetime.TempDir(), "process.json")
 	raw, err := json.Marshal(input)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(file, raw, 0600))
-	ctx, cancel := context.WithTimeout(t.Context(), 240*time.Second)
+	ctx, cancel := context.WithTimeout(lifetime.Context(), 240*time.Second)
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestIssuerServiceProcessChild$", "-test.timeout=235s")
@@ -98,7 +103,7 @@ func startIssuerProcess(t *testing.T, input issuerProcessInput) *issuerProcess {
 		exit <- cmd.Wait()
 		close(events)
 	}()
-	t.Cleanup(func() { cancel(); _ = stdin.Close(); <-done })
+	lifetime.Cleanup(func() { cancel(); _ = stdin.Close(); <-done })
 	p := &issuerProcess{process: cmd.Process, input: stdin, events: events, exit: exit}
 	require.Equal(t, "ready", p.event(t))
 	return p

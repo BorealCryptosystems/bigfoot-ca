@@ -1,0 +1,218 @@
+//go:build bigfoot_ra_faults
+
+// Copyright 2026 Boreal Cryptosystems
+// SPDX-License-Identifier: Apache-2.0
+
+package ca
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
+	"github.com/google/uuid"
+	"github.com/smallstep/nosql"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
+)
+
+type localWriteCut struct {
+	Point           racut.Point
+	Key             IssuerFileKey
+	Directory, File string
+	Configuration   registry.Config
+	Verify          bool
+}
+
+// Terminate without closing the registry or file. Only the parent owns
+// cleanup. A second process must reject a duplicate before the signer.
+func runLocalCut(t *testing.T) {
+	var in localWriteCut
+	require.NoError(t, json.NewDecoder(os.Stdin).Decode(&in))
+	racut.ObserveChild(func(p racut.Point) {
+		if in.Verify {
+			if p == "csr-signing" {
+				os.Exit(76)
+			}
+		} else if in.Point == p {
+			os.Exit(75)
+		}
+	})
+	if in.Directory == "" && in.File != "" {
+		w := issuerWitness{path: in.File, fileDigest: sha256.Sum256([]byte("previous"))}
+		require.NoError(t, w.replace(in.File, []byte("replacement")))
+		t.Fatal("replacement boundary missed")
+	}
+	if in.Key.Reference != "" {
+		_, err := generatePlanKey("P-256", in.Key)
+		require.NoError(t, err)
+		t.Fatal("key boundary missed")
+	}
+	store, err := registry.Open(in.Directory, in.Configuration)
+	require.NoError(t, err)
+	_, err = CreateIssuerCSR(t.Context(), store, in.File)
+	if in.Verify {
+		if in.Point == "csr-persisted" {
+			require.ErrorIs(t, err, registry.ErrConflict)
+		} else {
+			require.ErrorIs(t, err, registry.ErrUncertain)
+		}
+		require.NoError(t, store.Close())
+		return
+	}
+	require.NoError(t, err)
+	if in.Point == "csr-persisted" {
+		os.Exit(75)
+	}
+	t.Fatal("CSR boundary missed")
+}
+
+func (in localWriteCut) start(t *testing.T) {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	raw, err := json.Marshal(in)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestIssuerLocalWriteInterruptions$")
+	cmd.Env = append(os.Environ(), "BIGFOOT_LOCAL_WRITE_CHILD=1")
+	cmd.Stdin = bytes.NewReader(raw)
+	err = cmd.Run()
+	if in.Verify {
+		require.NoError(t, err)
+		return
+	}
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 75, exit.ExitCode())
+}
+
+// Substitute only the physical directory in a different site. A failed
+// open must leave the unclean original byte-for-byte intact for its owner.
+func rejectForeignJournal(t *testing.T, f enrollmentFixture, engine registry.Engine) {
+	t.Helper()
+	other := enrollmentSetup(t, engine, "local")
+	require.NoError(t, other.store.Close())
+	source, target := filepath.Join(f.directory, "store"), filepath.Join(other.directory, "store")
+	require.NoError(t, os.Rename(target, target+".saved"))
+	require.NoError(t, os.Rename(source, target))
+	before, err := nosql.InspectIdleLocalFiles(target)
+	require.NoError(t, err)
+	opened, err := registry.Open(other.directory, other.configuration)
+	require.ErrorIs(t, err, registry.ErrStore)
+	require.Nil(t, opened)
+	after, err := nosql.InspectIdleLocalFiles(target)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	residue, err := filepath.Glob(filepath.Join(other.directory, ".inspect-*"))
+	require.NoError(t, err)
+	require.Empty(t, residue)
+	require.NoError(t, os.Rename(target, source))
+}
+
+func TestIssuerLocalWriteInterruptions(t *testing.T) {
+	if os.Getenv("BIGFOOT_LOCAL_WRITE_CHILD") == "1" {
+		runLocalCut(t)
+		return
+	}
+	for _, point := range []racut.Point{"key-before-generation", "key-generated", "key-file-created", "key-file-synced"} {
+		t.Run(string(point), func(t *testing.T) {
+			dir := t.TempDir()
+			key := IssuerFileKey{Reference: filepath.Join(dir, "key.pem"), PasswordFile: filepath.Join(dir, "password")}
+			require.NoError(t, os.WriteFile(key.PasswordFile, []byte(rand.Text()), 0600))
+			localWriteCut{Point: point, Key: key}.start(t)
+			data, err := os.ReadFile(key.Reference)
+			if point == "key-before-generation" || point == "key-generated" {
+				require.ErrorIs(t, err, os.ErrNotExist)
+			} else {
+				require.NoError(t, err)
+				info, err := os.Stat(key.Reference)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+				if point == "key-file-created" {
+					require.Empty(t, data)
+				} else {
+					block, rest := pem.Decode(data)
+					require.NotNil(t, block)
+					require.Empty(t, rest)
+					require.Equal(t, "ENCRYPTED PRIVATE KEY", block.Type)
+					_, err = pemutil.Read(key.Reference, pemutil.WithPasswordFile(key.PasswordFile))
+					require.NoError(t, err)
+				}
+				_, err = generatePlanKey("P-256", key)
+				require.ErrorIs(t, err, ErrIssuerServiceFile)
+				after, err := os.ReadFile(key.Reference)
+				require.NoError(t, err)
+				require.True(t, bytes.Equal(data, after))
+				key.Reference = filepath.Join(dir, "fresh.pem")
+			}
+			_, err = generatePlanKey("P-256", key)
+			require.NoError(t, err)
+		})
+	}
+	for _, point := range []racut.Point{"replace-created", "replace-synced", "replace-renamed"} {
+		t.Run(string(point), func(t *testing.T) {
+			dir := t.TempDir()
+			maintenancetest.PrivateDirectory(t, dir)
+			file := filepath.Join(dir, "witness.json")
+			require.NoError(t, os.WriteFile(file, []byte("previous"), 0600))
+			localWriteCut{Point: point, File: file}.start(t)
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			expected := "previous"
+			if point == "replace-renamed" {
+				expected = "replacement"
+			}
+			require.Equal(t, expected, string(data))
+			// A leftover temporary inode must not participate in the next replacement.
+			w := issuerWitness{path: file, fileDigest: sha256.Sum256(data)}
+			require.NoError(t, w.replace(file, []byte("following")))
+			data, err = os.ReadFile(file)
+			require.NoError(t, err)
+			require.Equal(t, "following", string(data))
+		})
+	}
+	for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
+		for _, point := range []racut.Point{"csr-signing", "csr-signed", "csr-persisted"} {
+			t.Run(string(engine)+"/"+string(point), func(t *testing.T) {
+				f := enrollmentSetup(t, engine, "local")
+				require.NoError(t, f.store.Close())
+				in := localWriteCut{Point: point, Directory: f.directory, File: f.file, Configuration: f.configuration}
+				in.start(t)
+				if point == "csr-signed" {
+					rejectForeignJournal(t, f, engine)
+				}
+				in.Verify = true
+				in.start(t)
+				store, err := registry.Open(f.directory, f.configuration)
+				require.NoError(t, err)
+				defer func() { require.NoError(t, store.Close()) }()
+				req, der, err := store.EnrollmentCSR(uuid.MustParse(f.doc.ID))
+				if point != "csr-persisted" {
+					require.ErrorIs(t, err, registry.ErrUncertain)
+					require.Empty(t, der)
+					return
+				}
+				require.NoError(t, err)
+				csr, err := x509.ParseCertificateRequest(der)
+				require.NoError(t, err)
+				require.NoError(t, csr.CheckSignature())
+				require.Equal(t, req.SPKI, csr.RawSubjectPublicKeyInfo)
+			})
+		}
+	}
+}

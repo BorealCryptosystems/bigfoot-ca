@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/smallstep/nosql/testutil"
 )
@@ -35,4 +36,26 @@ func TestIssuerGuidedRetirementSQL(t *testing.T) {
 			exerciseGuidedTopology(t, binary, registry.Engine(target.Name), true, &target, &target, guidedRun{retire: true})
 		})
 	}
+}
+
+// Only the instrumented test build can interrupt the second server.
+var interruptGuidedActivation func(*testing.T, string, **issuerProcess, issuerProcessInput, *AdminClient, *AdminClient, *authority.IssuerPlanView, authority.IssuerPlanApproval) *authority.IssuerPlanView
+
+type issuerWriteRequest struct {
+	create *authority.IssuerPlanRequest
+	plan   *authority.IssuerPlanView
+	load   *authority.IssuerPlanImport
+	apply  *authority.IssuerPlanApproval
+}
+
+type guidedRun struct {
+	observeSignatures func(*CA)
+	interrupt         func(*testing.T, **issuerProcess, issuerProcessInput, *AdminClient, issuerWriteRequest)
+	continuous        bool
+	sameDN            bool
+	cut               string
+	onlyARequired     bool
+	observe           bool
+	retire            bool
+	coverage          bool
 }

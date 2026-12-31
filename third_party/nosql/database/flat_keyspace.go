@@ -7,6 +7,10 @@ import "errors"
 
 var ErrInvalidStoreLayout = errors.New("invalid store layout")
 
+// ErrJournalReplayRequired means a read-only open cannot inspect committed
+// state yet. It never authorizes truncation or rewriting an unverified store.
+var ErrJournalReplayRequired = errors.New("journal replay required before inspection")
+
 // FlatKeyspaceOptions maps an existing unprefixed keyspace to one logical
 // table. No table marker or key prefix is written. A different logical table
 // is unavailable; this does not authorize converting a multi-table database.

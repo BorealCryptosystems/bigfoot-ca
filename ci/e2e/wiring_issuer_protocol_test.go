@@ -16,6 +16,8 @@ func (r *functionReview) reviewIssuerProtocolInterfaces(t *testing.T) {
 	r.add(t, "crypto/jose", sdkOnly, "bounded holder-proof verification; returned chain still requires receipt, trust, revocation and authorization checks by the caller", "VerifyHolderX5C")
 	r.add(t, "cli/flags", internalOnly, "native commands parse one canonical issuer UUID; only the CA can authorize its selection", "ParseIssuerGeneration")
 	r.add(t, "certificates/internal/racut", internalOnly, "test-only interruption context; production Check is inert and With refuses non-test execution", "With Check")
+	r.add(t, "certificates/internal/racut", internalOnly, "isolated test child observation only; no observer or effective marker in production", "Mark ObserveChild")
+	r.add(t, "certificates/db/registry", internalOnly, "exclusive pre-open identity inspection, no independent operation", "inspectAndClose inspectJournalCopy")
 	r.add(t, "certificates/internal/ratest", internalOnly, "private real-store test directories and an empty negative permission fixture", "Directory EmptySharedDirectory createDirectory")
 	r.add(t, "certificates/internal/maintenancetest", internalOnly, "creates real empty local stores for maintenance tests through nosql, not an operator command", "EmptyClassicV3 EmptyClassicV3OnDriver")
 	r.add(t, "certificates/commands", localOnly, "server command opens the pinned runtime and retains ownership until shutdown; no remote process-management endpoint", "runIssuerServer")

@@ -59,6 +59,11 @@ func init() {
 	interruptGuidedActivation = killGuidedInitiator
 	attachIssuerProbe = func(t *testing.T, instance *CA, owned *LocalIssuerService, scope registry.Digest) func(string) bool {
 		b := &issuerCut{count: map[racut.Point]int{}}
+		racut.ObserveChild(func(point racut.Point) {
+			if err := b.observe(point); err != nil {
+				panic("issuer test observer timed out")
+			}
+		})
 		h := instance.srv.Handler
 		instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h.ServeHTTP(w, r.WithContext(racut.With(r.Context(), b.observe)))
@@ -288,6 +293,9 @@ func TestIssuerPlanInterruptions(t *testing.T) {
 
 func killGuidedInitiator(t *testing.T, cut string, process **issuerProcess, input issuerProcessInput, other, initiator *AdminClient, review *authority.IssuerPlanView, consent authority.IssuerPlanApproval) *authority.IssuerPlanView {
 	t.Helper()
+	if cut == "concurrent-apply" {
+		return concurrentApply(t, process, input, other, initiator, review, consent)
+	}
 	ctx := t.Context()
 	child := *process
 	child.expect(t, "arm "+cut, "armed")
