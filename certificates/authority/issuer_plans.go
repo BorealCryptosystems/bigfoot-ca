@@ -20,6 +20,7 @@ import (
 // Only public material crosses the administrative boundary. File references,
 // provider options, trust decisions and grants belong to the local operator.
 type IssuerPlanRequest struct {
+	SameDN            bool   `json:"sameDN,omitempty"`
 	Name              string `json:"name"`
 	Action            string `json:"action"`
 	Provisioner       string `json:"provisioner,omitempty"`
@@ -39,25 +40,34 @@ type IssuerPlanRequest struct {
 }
 
 type IssuerPlanImport struct {
-	Name      string   `json:"name"`
-	Version   uint64   `json:"version"`
-	Chain     [][]byte `json:"chain"`
-	ParentCRL []byte   `json:"parentCRL"`
+	Name       string   `json:"name"`
+	Version    uint64   `json:"version"`
+	Chain      [][]byte `json:"chain"`
+	Continuity []byte   `json:"continuity,omitempty"`
+	ParentCRL  []byte   `json:"parentCRL"`
 }
 type IssuerPlanApproval struct {
 	Name        string `json:"name"`
 	Version     uint64 `json:"version"`
+	Transfer    []byte `json:"transfer,omitempty"`
 	Fingerprint string `json:"fingerprint"`
 }
+
+// The transfer contains reports only. Allow for Base64 framing of a
+// registry record without admitting chain-sized payloads on apply.
+const IssuerPlanApplyLimit = 2 * registry.MaxRevisionBytes
 
 const IssuerPlanImportLimit = 2 * (composite.MaxTransportPEMBundleBytes + composite.MaxCompositeCRLDERBytes)
 
 type IssuerPlanView struct {
-	Evidence     string                       `json:"evidenceSHA256,omitempty"`
-	Decision     string                       `json:"approvalSHA256,omitempty"`
-	Required     *registry.ReplicaRequirement `json:"requiredReplicas,omitempty"`
-	LocalReplica string                       `json:"localReplica,omitempty"`
-	Obligations  []registry.PlanObligation    `json:"currentLocalObligations,omitempty"`
+	Rehearsal     []byte                       `json:"rehearsal,omitempty"`
+	DraftCRL      []byte                       `json:"draftCRL,omitempty"`
+	Authorization string                       `json:"authorization,omitempty"`
+	Evidence      string                       `json:"evidenceSHA256,omitempty"`
+	Decision      string                       `json:"approvalSHA256,omitempty"`
+	Required      *registry.ReplicaRequirement `json:"requiredReplicas,omitempty"`
+	LocalReplica  string                       `json:"localReplica,omitempty"`
+	Obligations   []registry.PlanObligation    `json:"currentLocalObligations,omitempty"`
 
 	Name        string            `json:"name"`
 	ID          uuid.UUID         `json:"id"`
@@ -260,6 +270,26 @@ func (x IssuerPlanChange) Build(base registry.Proposal, rules IssuerPolicies, at
 			lists = append(lists, r)
 		}
 		rules.Publication = lists
+		if target.ContinuityFrom != uuid.Nil {
+			if target.ContinuityFrom != source || x.Action != "move" {
+				return zero, none, registry.ErrConflict
+			}
+			for i, v := range q.Spec.Issuers {
+				if v.Path.Generation == source {
+					if v.State != decision.Active && v.State != decision.Restricted {
+						return zero, none, registry.ErrConflict
+					}
+					q.Spec.Issuers[i].State = decision.RevocationOnly
+					if v.CRLScope == target.CRLScope {
+						rules.Publication = slices.DeleteFunc(lists, func(row ListPolicy) bool { return row.Policy.Scope.Generation == source })
+					}
+				}
+			}
+			rules.Certificates = slices.DeleteFunc(rows, func(row decision.Policy) bool { return row.Scope.Generation == source })
+			if registry.ValidateRevisionSpec(q.Spec) != nil {
+				return zero, none, registry.ErrConflict
+			}
+		}
 	}
 	if err = x.CheckIssuance(q.Spec, rules, nil, at); err != nil {
 		return zero, none, err
@@ -343,6 +373,18 @@ func (m *IssuerAdministration) ApplyIssuerPlan(ctx context.Context, c IssuerCand
 		if publish {
 			if err = m.runtime.Prepublish(ctx, p, c, scope); err != nil {
 				return false, zero, err
+			}
+		}
+	}
+	// A protected draft must first be checked by the designated clients.
+	if scope != (registry.Digest{}) && len(c.Activation.Continuity) == 0 {
+		q, e := m.runtime.owner.store.LoadProposal(a.Candidate)
+		if e != nil {
+			return false, zero, e
+		}
+		for _, v := range q.Spec.Issuers {
+			if v.CRLScope == scope && v.ContinuityFrom != uuid.Nil && v.State == decision.Active {
+				return false, zero, nil
 			}
 		}
 	}

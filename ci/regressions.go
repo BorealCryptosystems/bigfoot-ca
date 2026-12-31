@@ -20,7 +20,7 @@ type regressionSuite struct {
 // These regressions run on every build profile, not just an optional full run.
 // A package pass or a skipped child cannot satisfy the required coverage.
 func regressionSuites() []regressionSuite {
-	profiles := []string{"TestIssuerGuidedSDK/existing-target"}
+	profiles := []string{"TestIssuerGuidedSDK/existing-target", "TestIssuerGuidedSDK/same-dn", "TestIssuerGuidedSDK/same-dn-shared", "TestIssuerGuidedCLI/same-dn"}
 	for _, api := range []string{"HTTP", "SDK", "CLI"} {
 		for _, policy := range []string{"implicit", "explicit-denial", "explicit-allow", "curve-denied", "curve-allowed", "size-denied", "size-allowed", "issue-denied", "issue-allowed"} {
 			profiles = append(profiles, "TestIssuerAdminProfilePreviewMatrix/"+api+"/"+policy)
@@ -28,6 +28,11 @@ func regressionSuites() []regressionSuite {
 	}
 	for _, root := range []string{"TestIssuerGuidedSDK", "TestIssuerGuidedCLI/bbolt", "TestIssuerGuidedCLI/badgerv1", "TestIssuerGuidedCLI/badgerv2"} {
 		profiles = append(profiles, root+"/retirement", root+"/retirement/restart")
+	}
+	for _, api := range []string{"SDK", "CLI"} {
+		for _, engine := range []string{"bbolt", "badgerv1", "badgerv2"} {
+			profiles = append(profiles, "TestIssuerGuided"+api+"/same-dn/"+engine)
+		}
 	}
 	return []regressionSuite{
 		{pkg: "./db/registry", roots: []string{"TestNosqlRegistrySnapshotWalk", "TestGuidedPlanCAS", "TestGuidedPlanProviderBinding", "TestGuidedPlanRetirement", "TestGuidedPlanVectors", "TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
@@ -100,7 +105,7 @@ func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
 	suites := []regressionSuite{
 		{pkg: "github.com/smallstep/nosql", roots: []string{"TestAtomicSQLConfirmedAbort", "TestAtomicSQLTransactionClock"}},
 		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedCRLCleanupScale", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL", "TestGuidedPlanSQL"}},
-		{pkg: "./ca", roots: []string{"TestIssuerGuidedSQL", "TestIssuerGuidedSharedSQL", "TestIssuerGuidedCatchupSQL", "TestIssuerGuidedTrafficSQL", "TestIssuerSharedServiceProcesses"}},
+		{pkg: "./ca", roots: []string{"TestIssuerGuidedSQL", "TestIssuerGuidedSameDNSQL", "TestIssuerGuidedRetirementSQL", "TestIssuerGuidedSharedSQL", "TestIssuerGuidedCatchupSQL", "TestIssuerGuidedTrafficSQL", "TestIssuerSharedServiceProcesses"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestBoundSQLJournalAuthority", "TestBoundSQLServerDeadline"}},
 	}
 	for i := range suites {

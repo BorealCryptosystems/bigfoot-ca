@@ -460,6 +460,21 @@ func (s *Store) NeedsPlanPublication(scope, candidate Digest) (bool, error) {
 		if err = s.checkPlanVersion(tx, q, candidate); err != nil {
 			return err
 		}
+		if target := q.issuer(q.Plan.ID); target.ContinuityFrom != uuid.Nil {
+			if err := s.recheckContinuity(tx, target.Path, target.ContinuityFrom, scope, candidate, s.now().UTC()); err != nil {
+				return err
+			}
+			v, err := read[continuityReceipt](tx, s.config.index("continuity", target.Path.Generation[:], candidate[:]))
+			if err != nil {
+				return err
+			}
+			h, err := s.continuityStatus(tx, v)
+			if err != nil {
+				return err
+			}
+			publish = !present(h.Published.Authorization)
+			return nil
+		}
 		h, err := s.crlHead(tx, scope)
 		if err != nil {
 			return err
@@ -514,7 +529,15 @@ func (s *Store) checkPlanVersion(tx transaction, q Proposal, ref Digest) error {
 			if err != nil {
 				return err
 			}
-			if evidence.Fingerprint != plan.Evidence {
+			binding := evidence.Fingerprint
+			if issuer.ContinuityFrom != uuid.Nil {
+				v, e := read[continuityReceipt](tx, s.config.index("continuity", issuer.Path.Generation[:], ref[:]))
+				if e != nil || !present(v.Request) || v.Parent != binding || v.Target != issuer.Path || v.Candidate != ref {
+					return ErrConflict
+				}
+				binding = sha256.Sum256(append(binding[:], v.Request[:]...))
+			}
+			if binding != plan.Evidence {
 				return ErrConflict
 			}
 		}

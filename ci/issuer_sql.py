@@ -18,6 +18,8 @@ FIXTURES = {
 # Each scenario is required on each engine. Instrumented binaries may pause an
 # effect but use the same actual storage, protocol handlers and signing keys.
 CA = {
+    "GuidedSameDNSQL": (),
+    "GuidedRetirementSQL": ("restart",),
     "GuidedSharedSQL": ("restart", "rollback"),
     "GuidedCatchupSQL": ("restart", "rollback"),
     "GuidedTrafficSQL": ("restart", "rollback"),

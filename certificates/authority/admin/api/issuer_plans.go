@@ -37,7 +37,9 @@ func issuerPlans(action string) issuerEndpoint {
 			}
 		}
 		limit := int64(issuerCommandLimit)
-		if action == "import" {
+		if action == "apply" {
+			limit = authority.IssuerPlanApplyLimit
+		} else if action == "import" {
 			limit = authority.IssuerPlanImportLimit
 		}
 		if r.Body == nil {
@@ -56,15 +58,25 @@ func issuerPlans(action string) issuerEndpoint {
 			err = rajson.Decode(raw, call.Create)
 		case "apply":
 			call.Apply = new(authority.IssuerPlanApproval)
-			err = rajson.Decode(raw, call.Apply)
+			var wire struct {
+				Name        string `json:"name"`
+				Version     uint64 `json:"version"`
+				Fingerprint string `json:"fingerprint"`
+				Transfer    string `json:"transfer,omitempty"`
+			}
+			if rajson.Decode(raw, &wire) != nil || wire.Transfer == "" && len(raw) > issuerCommandLimit {
+				return nil, registry.ErrInvalid
+			}
+			err = json.Unmarshal(raw, call.Apply)
 		case "import":
 			// Byte strings use the standard JSON base64 representation. Reject numeric
 			// arrays, nested provider metadata and absent version (including version 0).
 			var wire struct {
-				Name    string   `json:"name"`
-				Version *uint64  `json:"version"`
-				Chain   []string `json:"chain"`
-				CRL     string   `json:"parentCRL"`
+				Name       string   `json:"name"`
+				Version    *uint64  `json:"version"`
+				Chain      []string `json:"chain"`
+				CRL        string   `json:"parentCRL"`
+				Continuity string   `json:"continuity,omitempty"`
 			}
 			if rajson.Decode(raw, &wire) != nil || wire.Version == nil || len(wire.Chain) < 2 || wire.CRL == "" || bytes.ContainsRune(raw, '\x00') {
 				return nil, registry.ErrInvalid

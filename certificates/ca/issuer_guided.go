@@ -114,14 +114,19 @@ func (p *planService) execute(ctx context.Context, access authority.IssuerPlanAc
 			return empty, err
 		}
 		if call.Import != nil {
-			if intent.Input.KeyAlias == "" {
+			if intent.Input.KeyAlias == "" || intent.Input.SameDN != (call.Import.Continuity != nil) {
 				return empty, registry.ErrConflict
 			}
 			// The caller may have lost the first response. Compare the entire
 			// imported chain and parent evidence with the durable version before
 			// touching publication state or any local signer.
+			var dossier IssuerContinuityFile
+			evidence, e := guidedEvidence(*call.Import, &dossier, intent.Key, access.Actor)
+			if e != nil {
+				return empty, e
+			}
 			current := plan.Reference.Version
-			if current > 0 && (call.Import.Version == current || call.Import.Version == current-1) && sha256.Sum256(call.Import.ParentCRL) == plan.Evidence {
+			if current > 0 && (call.Import.Version == current || call.Import.Version == current-1) && evidence == plan.Evidence {
 				for _, issuer := range plan.Proposal.Spec.Issuers {
 					if issuer.Path.Generation != plan.Reference.ID {
 						continue
@@ -131,6 +136,20 @@ func (p *planService) execute(ctx context.Context, access authority.IssuerPlanAc
 						return empty, e
 					}
 					if slices.EqualFunc(chain.DER, call.Import.Chain, bytes.Equal) {
+						if intent.Input.SameDN {
+							if dossier.Proof == nil || !bytes.Equal(call.Import.ParentCRL, dossier.Proof.ParentCRL) {
+								return empty, registry.ErrConflict
+							}
+							if dossier.Proposal != nil {
+								d, e := dossier.Proposal.Digest()
+								if e != nil || d != dossier.Proof.Candidate || dossier.Proposal.Plan == nil || *dossier.Proposal.Plan != plan.Reference {
+									return empty, registry.ErrConflict
+								}
+							}
+							if s.MatchContinuity(issuer.Path, *dossier.Proof) != nil {
+								return empty, registry.ErrConflict
+							}
+						}
 						return p.view(plan, intent)
 					}
 					break
@@ -139,13 +158,29 @@ func (p *planService) execute(ctx context.Context, access authority.IssuerPlanAc
 			if call.Import.Version != current || plan.Receipt.Number != 0 {
 				return empty, registry.ErrConflict
 			}
-			plan, err = p.importChain(ctx, intent, plan, *call.Import)
+			var preview []byte
+			plan, err = p.importChain(ctx, intent, plan, *call.Import, access.Actor, &preview)
+			if err == nil && len(preview) > 0 {
+				v, e := p.view(plan, intent)
+				v.Rehearsal = preview
+				return v, e
+			}
 		} else {
-			if call.Apply.Version == 0 || plan.Reference.Version != call.Apply.Version || publicHex(plan.Fingerprint) != call.Apply.Fingerprint {
+			if !intent.Input.SameDN && call.Apply.Transfer != nil || call.Apply.Version == 0 || plan.Reference.Version != call.Apply.Version || publicHex(plan.Fingerprint) != call.Apply.Fingerprint {
 				return empty, registry.ErrConflict
 			}
+			if plan.Receipt.Number != 0 && call.Apply.Transfer != nil {
+				var transfer registry.ContinuityTransfer
+				if decodeGuidedEvidence(call.Apply.Transfer, &transfer) != nil || transfer.Target.Generation != plan.Reference.ID || transfer.Candidate != plan.Candidate || transfer.Actor != (registry.Digest{}) && transfer.Actor != access.Actor {
+					return empty, registry.ErrConflict
+				}
+				transfer.Actor = access.Actor
+				if e := s.MatchPlanTransfer(transfer); e != nil {
+					return empty, e
+				}
+			}
 			if plan.Receipt.Number == 0 {
-				plan, err = p.apply(ctx, access, intent, plan)
+				plan, err = p.apply(ctx, access, intent, plan, call.Apply.Transfer)
 				if err == registry.ErrWaitingReplicas {
 					v, e := p.view(plan, intent)
 					if e == nil && v.State == "approved" {
@@ -165,7 +200,7 @@ func (p *planService) execute(ctx context.Context, access authority.IssuerPlanAc
 func (p *planService) authorize(a authority.IssuerPlanAccess, x planIntent) error {
 	g := a.Grant
 	if !g.PreparePlan || x.Input.Action == "retire" && !g.Retire ||
-		(x.Input.Action == "restrict" || x.Input.Action == "revocation-only") && !g.Restrict {
+		(x.Input.SameDN || x.Input.Action == "restrict" || x.Input.Action == "revocation-only") && !g.Restrict {
 		return authority.ErrIssuerPermission
 	}
 	if x.Provisioner != "" {
@@ -227,6 +262,9 @@ func (p *planService) create(ctx context.Context, a authority.IssuerPlanAccess, 
 		if err != nil {
 			return zero, err
 		}
+	}
+	if in.SameDN && (in.Action != "move" || in.KeyAlias == "") {
+		return zero, registry.ErrInvalid
 	}
 	switch in.Action {
 	case "restrict", "retire", "revocation-only":
@@ -290,7 +328,11 @@ func (p *planService) create(ctx context.Context, a authority.IssuerPlanAccess, 
 		if _, err = p.checkLocal(x); err != nil {
 			return zero, err
 		}
-		if _, err = p.generation(base, in.Subject); err != registry.ErrMissing {
+		if in.SameDN {
+			if _, err = p.priorSubject(base, x); err != nil {
+				return zero, err
+			}
+		} else if _, err = p.generation(base, in.Subject); err != registry.ErrMissing {
 			return zero, registry.ErrConflict
 		}
 	} else if in.Root != "" || in.Subject != "" || in.KeyType != "" || in.DistributionPoint != "" || in.ParentMaxAge != 0 {
@@ -376,8 +418,21 @@ func (p *planService) enroll(ctx context.Context, x planIntent, plan registry.Gu
 	if err != nil {
 		return registry.ErrInvalid
 	}
+	if x.Input.SameDN {
+		base, e := p.owner.store.LoadProposal(plan.Request.Base.Candidate)
+		if e != nil {
+			return e
+		}
+		subject, err = p.priorSubject(base, x)
+		if err != nil {
+			return err
+		}
+	}
 	id := plan.Reference.ID
 	e := registry.Enrollment{ID: id, Generation: id, SubjectDER: subject, SPKI: k.spki, KeyRef: x.Key}
+	if x.Input.SameDN {
+		e.ContinuityFrom = x.From
+	}
 	_, err = issuers.PrepareLiveCSR(ctx, p.owner.store, e, source)
 	return err
 }
@@ -434,7 +489,7 @@ func (p *planService) build(x planIntent, req registry.PlanRequest, next *regist
 	return q, raw, err
 }
 
-func (p *planService) importChain(ctx context.Context, x planIntent, plan registry.GuidedPlan, in authority.IssuerPlanImport) (registry.GuidedPlan, error) {
+func (p *planService) importChain(ctx context.Context, x planIntent, plan registry.GuidedPlan, in authority.IssuerPlanImport, actor registry.Digest, preview *[]byte) (registry.GuidedPlan, error) {
 	var zero registry.GuidedPlan
 	key, err := p.checkLocal(x)
 	if err != nil {
@@ -458,6 +513,9 @@ func (p *planService) importChain(ctx context.Context, x planIntent, plan regist
 	}
 	if e.Generation != plan.Reference.ID || e.KeyRef != x.Key || !bytes.Equal(e.SPKI, key.spki) || !bytes.Equal(e.SPKI, leaf.RawSubjectPublicKeyInfo) || !bytes.Equal(e.SubjectDER, leaf.RawSubject) {
 		return zero, registry.ErrConflict
+	}
+	if x.Input.SameDN {
+		return p.importContinuity(ctx, x, plan, in, key, actor, preview)
 	}
 	at := time.Now().UTC()
 	path, err := s.RegisterPath(e.Generation, x.Key, x.Anchor, in.Chain[1:], at)
@@ -570,6 +628,16 @@ func (p *planService) view(plan registry.GuidedPlan, x planIntent) (authority.Is
 		return empty, err
 	} else if head != req.Base {
 		v.State = "stale"
+	} else if x.Input.SameDN && v.State == "approved" {
+		for _, issuer := range plan.Proposal.Spec.Issuers {
+			if issuer.Path.Generation != plan.Reference.ID {
+				continue
+			}
+			der, auth, e := s.ContinuityDraft(plan.Candidate, issuer.Path)
+			if e == nil && len(der) > 0 {
+				v.DraftCRL, v.Authorization = der, publicHex(auth)
+			}
+		}
 	}
 	return v, nil
 }

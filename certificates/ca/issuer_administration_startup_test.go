@@ -27,7 +27,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func initializeIssuerFileAdministration(t *testing.T, cfg *config.Config, store *registry.Store, shared *testutil.SQLBackend) (*provisioner.JWK, []authority.IssuerAdminGrant) {
+func initializeIssuerFileAdministration(t *testing.T, cfg *config.Config, store *registry.Store, shared *testutil.SQLBackend, additional ...string) (*provisioner.JWK, []authority.IssuerAdminGrant) {
 	t.Helper()
 	cfg.AuthorityConfig.AuthorityID = store.AuthorityID().String()
 	cfg.AuthorityConfig.EnableAdmin = true
@@ -73,11 +73,19 @@ func initializeIssuerFileAdministration(t *testing.T, cfg *config.Config, store 
 		Authority: store.AuthorityID(), AdminAuthority: first.AuthorityId, AdminID: first.Id,
 		LoginProvisioner: login.GetID(), TargetProvisioner: login.GetID(), Read: true,
 	}
+	grants := []authority.IssuerAdminGrant{grant}
+	for _, name := range additional {
+		extra := &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN, ProvisionerId: login.GetID(), Subject: name}
+		require.NoError(t, bootstrap.auth.StoreAdmin(t.Context(), extra, login))
+		g := grant
+		g.AdminID = extra.Id
+		grants = append(grants, g)
+	}
 	require.NoError(t, bootstrap.Stop())
 	// The offline issuer plan requires the public declaration of each bound
 	// provisioner. Runtime authentication still loads the initialized database.
 	cfg.AuthorityConfig.Provisioners = provisioner.List{login}
-	return login.(*provisioner.JWK), []authority.IssuerAdminGrant{grant}
+	return login.(*provisioner.JWK), grants
 }
 
 func checkSharedProfile(t *testing.T, a *authority.Authority, login provisioner.Interface, actor *linkedca.Admin) {

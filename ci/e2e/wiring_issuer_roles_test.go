@@ -22,6 +22,8 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 		"WithPrincipal")
 	const ca = "certificates/ca"
 	const authority = "certificates/authority"
+	r.add(t, "certificates/db/registry", internalOnly, "guided same-name preparation, retry, CRL readback and sealed predecessor checks inside the authorized plan flow", "Store.CheckHistoricalScope Store.PreviewContinuity Store.MatchPlanTransfer Store.CheckPlanContinuity Store.MatchContinuity Store.ContinuityDraft")
+	r.add(t, ca, internalOnly, "same-name guided plan validation behind the authenticated import and activation operations", "decodeGuidedEvidence guidedEvidence planService.priorSubject planService.importContinuity")
 	r.add(t, authority, internalOnly, "target eligibility within plan creation and activation", "IssuerPlanChange.CheckIssuance")
 	r.add(t, ca, internalOnly, "validate the exact destination with the authenticated provisioner", "checkPlanTarget")
 	r.add(t, ca, internalOnly, "shared startup requirements before opening a store", "canonicalAuthorityID validateLocalID validateServiceRequirements")

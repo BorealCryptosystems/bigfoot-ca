@@ -151,6 +151,7 @@ func (s *Store) ContinuityTarget(req ContinuityRequest) (Path, Digest, error) {
 // A receipt identifies the evidence admitted offline. The caller retains
 // the authenticated external reports. No private signer data is archived.
 type continuityReceipt struct {
+	Request      Digest `json:",omitzero"`
 	Authority    uuid.UUID
 	Epoch        uint64
 	Revision     uint64
@@ -270,7 +271,12 @@ func (s *Store) PrepareContinuity(req ContinuityRequest, proof ContinuityProof, 
 	if err != nil {
 		return Path{}, err
 	}
+	request, err := json.Marshal(req)
+	if err != nil {
+		return Path{}, ErrInvalid
+	}
 	p := continuityPlan{receipt: continuityReceipt{
+		Request:   sha256.Sum256(request),
 		Authority: req.Authority, Epoch: req.Epoch, Revision: req.Revision, Candidate: proof.Candidate,
 		Source: req.Source, Target: target, KeyRef: req.KeyRef, SourceScope: req.SourceScope,
 		SourceChange: proof.SourceChange, Scope: scope, Mode: req.Mode, Checked: at.UTC(),

@@ -87,6 +87,14 @@ func TestIssuerGuidedOperatorBoundary(t *testing.T) {
 }
 
 func TestIssuerGuidedSDK(t *testing.T) {
+	t.Run("same-dn", func(t *testing.T) {
+		for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
+			t.Run(string(engine), func(t *testing.T) { exerciseGuidedTopology(t, "", engine, false, nil, nil, guidedRun{sameDN: true}) })
+		}
+	})
+	t.Run("same-dn-shared", func(t *testing.T) {
+		exerciseGuidedTopology(t, "", registry.Bolt, false, nil, nil, guidedRun{sameDN: true, continuous: true})
+	})
 	t.Run("existing-target", func(t *testing.T) {
 		exerciseGuidedTopology(t, "", registry.Bolt, false, nil, nil, guidedRun{coverage: true})
 	})
@@ -101,6 +109,13 @@ func TestIssuerGuidedCLI(t *testing.T) {
 	if binary == "" {
 		t.Skip("CLI binary required")
 	}
+	t.Run("same-dn", func(t *testing.T) {
+		for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
+			t.Run(string(engine), func(t *testing.T) {
+				exerciseGuidedTopology(t, binary, engine, false, nil, nil, guidedRun{sameDN: true})
+			})
+		}
+	})
 	for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2} {
 		t.Run(string(engine), func(t *testing.T) {
 			exerciseGuidedIssuer(t, binary, engine, true, nil)
@@ -139,7 +154,7 @@ func TestIssuerGuidedSharedSQL(t *testing.T) {
 	}
 }
 
-func guidedInitial(t *testing.T, engine registry.Engine, sql, shared *testutil.SQLBackend, coverage bool, peers ...uuid.UUID) issuerFileFixture {
+func guidedInitial(t *testing.T, engine registry.Engine, sql, shared *testutil.SQLBackend, mode guidedRun, peers ...uuid.UUID) issuerFileFixture {
 	t.Helper()
 	doc, manifest, spki := issuerInitializationFixture(t, engine, "local")
 	if sql != nil {
@@ -151,8 +166,12 @@ func guidedInitial(t *testing.T, engine registry.Engine, sql, shared *testutil.S
 		maintenancetest.PrivateFile(t, secret)
 		doc.RegistryDatabase = &IssuerRegistryDatabase{Type: sql.Name, DataSourceFile: secret, MaxOpenConns: 4, SQLOperationTimeout: "15s"}
 	}
-	b := bootstrapWithAdministration(t, doc, manifest, spki, true, shared)
-	if coverage {
+	var extra []string
+	if mode.sameDN {
+		extra = []string{"limited", "alternate"}
+	}
+	b := bootstrapWithAdministration(t, doc, manifest, spki, true, shared, extra...)
+	if mode.coverage {
 		configured, err := b.cfg.ConfiguredIssuerPlan()
 		require.NoError(t, err)
 		spec := configured.Spec()
@@ -264,6 +283,8 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 var interruptGuidedActivation func(*testing.T, string, **issuerProcess, issuerProcessInput, *AdminClient, *AdminClient, *authority.IssuerPlanView, authority.IssuerPlanApproval) *authority.IssuerPlanView
 
 type guidedRun struct {
+	continuous    bool
+	sameDN        bool
 	cut           string
 	onlyARequired bool
 	observe       bool
@@ -290,7 +311,8 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
 	var peers []uuid.UUID
-	if sql != nil {
+	withPeer := sql != nil && !mode.sameDN && !mode.retire
+	if withPeer {
 		peers = []uuid.UUID{uuid.New()}
 	}
 	// The approved participant set is explicit before any readiness failure.
@@ -298,7 +320,7 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	if mode.onlyARequired {
 		requiredPeers = nil
 	}
-	f := guidedInitial(t, engine, sql, shared, mode.coverage, requiredPeers...)
+	f := guidedInitial(t, engine, sql, shared, mode, requiredPeers...)
 	if mode.retire {
 		if f.cfg.AuthorityConfig.Claims == nil {
 			f.cfg.AuthorityConfig.Claims = &provisioner.Claims{}
@@ -309,7 +331,7 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	var restore func(*testing.T)
 	var older []byte
 	var peerDB *db.Config
-	if sql != nil {
+	if withPeer {
 		if shared != nil {
 			require.Equal(t, shared.Name, f.cfg.DB.Type)
 			peerDB = f.cfg.DB
@@ -323,7 +345,7 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	maintenancetest.PrivateDirectory(t, filepath.Dir(f.filename))
 	var token *IssuerTokenKey
 	publicToken := filepath.Join(dir, "token.pub")
-	if !pq && binary != "" {
+	if !pq && binary != "" && !mode.sameDN {
 		signer, _, selection, manager, release := issuerTokenTestKey(t)
 		token = selection
 		f.doc.TokenManagers = []IssuerTokenManager{*manager}
@@ -333,6 +355,14 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	}
 	g := &f.doc.Administration[0]
 	g.PreparePlan, g.LoadPlan, g.PublishPlan, g.Validate, g.Activate, g.Restrict, g.Retire = true, true, true, true, true, true, true
+	if mode.sameDN {
+		for i := 1; i < len(f.doc.Administration); i++ {
+			id := f.doc.Administration[i].AdminID
+			f.doc.Administration[i] = *g
+			f.doc.Administration[i].AdminID = id
+			f.doc.Administration[i].Restrict = i != 1
+		}
+	}
 	writeIssuerDocument(t, f.filename, f.doc)
 	owned, err := LoadIssuerService(ctx, f.cfg, f.filename)
 	require.NoError(t, err)
@@ -376,7 +406,7 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	var peerSocket string
 	var peerInput issuerProcessInput
 	var proc *issuerProcess
-	if sql != nil {
+	if withPeer {
 		other := *f.cfg
 		other.DB = peerDB
 		other.Address = secondaryAddress(t, f.cfg.Address)
@@ -450,46 +480,48 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 			_, e = pemutil.Serialize(signer.Public(), pemutil.ToFile(public, 0600))
 			require.NoError(t, e)
 			run("declare", "--socket="+socket, "--alias=key2", "--store=file", "--key="+soft, "--password-file="+pass, "--public-key="+public)
-			// The test operator supplies separately encrypted material to the second
-			// service. Only public evidence moves through the registry.
-			otherDir := t.TempDir()
-			otherSecret := []byte(rand.Text())
-			defer clear(otherSecret)
-			otherFactor := filepath.Join(otherDir, "factor")
-			otherKey := filepath.Join(otherDir, "signer")
-			otherRoot := filepath.Join(otherDir, "parent")
-			otherPublic := filepath.Join(otherDir, "spki")
-			require.NoError(t, os.WriteFile(otherRoot, encode(der), 0600))
-			require.NoError(t, os.WriteFile(otherFactor, otherSecret, 0600))
-			_, e = pemutil.Serialize(signer.Public(), pemutil.ToFile(otherPublic, 0600))
-			require.NoError(t, e)
-			_, e = pemutil.Serialize(signer, pemutil.WithPKCS8(true), pemutil.WithPassword(otherSecret), pemutil.ToFile(otherKey, 0600))
-			require.NoError(t, e)
-			approvePeerRoot = func() {
-				run("declare", "--socket="+peerSocket, "--alias=R2", "--anchor-file="+otherRoot, "--fingerprint="+digest)
-			}
-			if shared == nil || cut != "" {
-				approvePeerRoot()
-				approvePeerRoot = nil
-			} else {
-				checkPeerKey = func(plan *authority.IssuerPlanView, decision authority.IssuerPlanApproval) {
-					// Same configured name and PIN, different underlying key. Restoration
-					// must recover the original binding, never silently replace it.
-					original, readErr := os.ReadFile(otherKey)
-					require.NoError(t, readErr)
-					defer clear(original)
-					replacement, marshalErr := pemutil.Serialize(transitionKey(t, pq), pemutil.WithPKCS8(true), pemutil.WithPassword(otherSecret))
-					require.NoError(t, marshalErr)
-					require.NoError(t, os.WriteFile(otherKey, pem.EncodeToMemory(replacement), 0600))
-					_, applyErr := peer.ApplyIssuerPlanWithContext(ctx, plan.ID, decision)
-					require.Error(t, applyErr)
-					seen, readErr := admin.GetIssuerPlanWithContext(ctx, plan.Name)
-					require.NoError(t, readErr)
-					require.Zero(t, seen.Revision)
-					require.NoError(t, os.WriteFile(otherKey, original, 0600))
+			if withPeer {
+				// The test operator supplies separately encrypted material to the second
+				// service. Only public evidence moves through the registry.
+				otherDir := t.TempDir()
+				otherSecret := []byte(rand.Text())
+				defer clear(otherSecret)
+				otherFactor := filepath.Join(otherDir, "factor")
+				otherKey := filepath.Join(otherDir, "signer")
+				otherRoot := filepath.Join(otherDir, "parent")
+				otherPublic := filepath.Join(otherDir, "spki")
+				require.NoError(t, os.WriteFile(otherRoot, encode(der), 0600))
+				require.NoError(t, os.WriteFile(otherFactor, otherSecret, 0600))
+				_, e = pemutil.Serialize(signer.Public(), pemutil.ToFile(otherPublic, 0600))
+				require.NoError(t, e)
+				_, e = pemutil.Serialize(signer, pemutil.WithPKCS8(true), pemutil.WithPassword(otherSecret), pemutil.ToFile(otherKey, 0600))
+				require.NoError(t, e)
+				approvePeerRoot = func() {
+					run("declare", "--socket="+peerSocket, "--alias=R2", "--anchor-file="+otherRoot, "--fingerprint="+digest)
 				}
+				if shared == nil || cut != "" {
+					approvePeerRoot()
+					approvePeerRoot = nil
+				} else {
+					checkPeerKey = func(plan *authority.IssuerPlanView, decision authority.IssuerPlanApproval) {
+						// Same configured name and PIN, different underlying key. Restoration
+						// must recover the original binding, never silently replace it.
+						original, readErr := os.ReadFile(otherKey)
+						require.NoError(t, readErr)
+						defer clear(original)
+						replacement, marshalErr := pemutil.Serialize(transitionKey(t, pq), pemutil.WithPKCS8(true), pemutil.WithPassword(otherSecret))
+						require.NoError(t, marshalErr)
+						require.NoError(t, os.WriteFile(otherKey, pem.EncodeToMemory(replacement), 0600))
+						_, applyErr := peer.ApplyIssuerPlanWithContext(ctx, plan.ID, decision)
+						require.Error(t, applyErr)
+						seen, readErr := admin.GetIssuerPlanWithContext(ctx, plan.Name)
+						require.NoError(t, readErr)
+						require.Zero(t, seen.Revision)
+						require.NoError(t, os.WriteFile(otherKey, original, 0600))
+					}
+				}
+				run("declare", "--socket="+peerSocket, "--alias=key2", "--store=file", "--key="+otherKey, "--password-file="+otherFactor, "--public-key="+otherPublic)
 			}
-			run("declare", "--socket="+peerSocket, "--alias=key2", "--store=file", "--key="+otherKey, "--password-file="+otherFactor, "--public-key="+otherPublic)
 		}
 	} else {
 		_, err = DeclareIssuerLocal(ctx, socket, IssuerLocalDeclaration{Alias: "R2", AnchorFile: anchor, Fingerprint: digest})
@@ -499,6 +531,21 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	}
 	dp := "http://" + f.cfg.InsecureAddress + "/crl/second"
 	req := authority.IssuerPlanRequest{Name: "E2", Action: "move", Provisioner: "witness", From: old.issuer.Subject.CommonName, Root: "R2", KeyAlias: "key2", KeyType: algorithm, Subject: "E2", DistributionPoint: dp, ParentMaxAge: 3600}
+	if mode.sameDN {
+		if mode.continuous {
+			req.DistributionPoint = old.cert.CRLDistributionPoints[0]
+		}
+		req.SameDN = true
+		req.Subject = req.From
+		req.From = f.generation.String()
+		limited := issuerFileAdminClient(t, f, "limited", old.issuer)
+		_, e := limited.CreateIssuerPlanWithContext(ctx, req)
+		var denied *IssuerAdminError
+		require.ErrorAs(t, e, &denied)
+		require.Equal(t, http.StatusForbidden, denied.HTTPStatus)
+		_, e = owned.store.LookupPlan(req.Name)
+		require.ErrorIs(t, e, registry.ErrMissing)
+	}
 	if mode.coverage {
 		req.Population = "all"
 	}
@@ -509,7 +556,7 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		other.credentials = nil
 		other.call(t, "POST", path, req, http.StatusUnauthorized)
 	}
-	if sql == nil && !pq {
+	if sql == nil && !pq && !mode.sameDN {
 		wire.call(t, "POST", path, `{"name":"E2","keyAlias":{"reference":"forbidden"}}`, http.StatusBadRequest)
 		wire.call(t, "POST", path, `{"name":"E2","name":"E3"}`, http.StatusBadRequest)
 		for _, field := range []string{"provisioner", "root", "alias", "subject", "population", "from", "publication", "max-age"} {
@@ -539,7 +586,7 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		}
 	}
 	var reserved uuid.UUID
-	if binary == "" {
+	if binary == "" && !mode.sameDN {
 		reserved = reserveGuidedInput(t, owned, instance, f.generation, req)
 		observed, e := admin.GetIssuerPlanWithContext(ctx, req.Name)
 		require.NoError(t, e)
@@ -554,14 +601,16 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	}
 	v := new(authority.IssuerPlanView)
 	start = time.Now()
-	if run != nil {
+	if run != nil && mode.sameDN {
+		require.NoError(t, json.Unmarshal(run("plan", "--name=E2", "--action=move", "--provisioner=witness", "--from="+req.From, "--subject="+req.Subject, "--same-dn=true", "--anchor-name=R2", "--key-alias=key2", "--key-type="+algorithm, "--parent-max-age=3600", "--distribution-point="+dp), v))
+	} else if run != nil {
 		require.NoError(t, json.Unmarshal(run("plan", "--name=E2", "--action=move", "--provisioner=witness", "--from="+req.From, "--subject=E2", "--anchor-name=R2", "--key-alias=key2", "--key-type="+algorithm, "--parent-max-age=3600", "--distribution-point="+dp), v))
 	} else {
 		v, err = admin.CreateIssuerPlanWithContext(ctx, req)
 		require.NoError(t, err)
 	}
 	measure("plan")
-	if binary == "" {
+	if binary == "" && !mode.sameDN {
 		require.Equal(t, reserved, v.ID)
 	}
 	again, err := admin.CreateIssuerPlanWithContext(ctx, req)
@@ -582,6 +631,11 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		return b
 	}
 	in := authority.IssuerPlanImport{Name: req.Name, Version: v.Version, Chain: [][]byte{der, der}, ParentCRL: makeList(1)}
+	if mode.sameDN {
+		in.Chain[1] = leaf
+		exerciseSameDN(t, instance, owned, f, admin, run, v, in, old, native, soft, pass)
+		return
+	}
 	_, err = admin.ImportIssuerPlanWithContext(ctx, v.ID, in)
 	require.Error(t, err)
 	in.Chain[1] = leaf
@@ -749,6 +803,8 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	}
 	if sql != nil {
 		require.Equal(t, f.doc.ReplicaID.String(), result.LocalReplica)
+	}
+	if withPeer {
 		if mode.onlyARequired {
 			// B did not stage the new selection. It must not serve the old
 			// one or fabricate local readiness from another replica's vote.

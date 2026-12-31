@@ -40,9 +40,13 @@ func (c *AdminClient) issuerPlanCall(ctx context.Context, method, route, name st
 	case authority.IssuerPlanRequest:
 		valid = valid && v.Intent == x
 	case authority.IssuerPlanApproval:
-		valid = valid && v.Version == x.Version && v.Fingerprint == x.Fingerprint && (v.State == "committed" || v.State == "waiting-replicas" && v.Required != nil && v.LocalReplica != "" && issuerAdminDigest(v.Candidate))
+		valid = valid && v.Version == x.Version && v.Fingerprint == x.Fingerprint && (v.State == "committed" || v.State == "approved" && v.Intent.SameDN && len(x.Transfer) == 0 && issuerAdminDigest(v.Authorization) && len(v.DraftCRL) > 0 && issuerAdminDigest(v.Candidate) || v.State == "waiting-replicas" && v.Required != nil && v.LocalReplica != "" && issuerAdminDigest(v.Candidate))
 	case authority.IssuerPlanImport:
-		valid = valid && (v.Version == x.Version+1 || v.Version == x.Version) && v.Version > 0
+		if len(v.Rehearsal) > 0 {
+			valid = valid && v.Intent.SameDN && v.Version == x.Version && len(x.Continuity) > 0
+		} else {
+			valid = valid && (v.Version == x.Version+1 || v.Version == x.Version) && v.Version > 0
+		}
 	}
 	if !valid {
 		err := errors.New("issuer plan response does not match operation")

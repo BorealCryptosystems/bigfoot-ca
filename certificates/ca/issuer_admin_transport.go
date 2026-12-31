@@ -87,7 +87,9 @@ func (c *AdminClient) issuerAdminCall(ctx context.Context, method, route string,
 			return err
 		}
 		limit := 4096
-		if strings.HasPrefix(route, "issuer-plans/") && strings.HasSuffix(route, "/import") {
+		if strings.HasPrefix(route, "issuer-plans/") && strings.HasSuffix(route, "/apply") {
+			limit = authority.IssuerPlanApplyLimit
+		} else if strings.HasPrefix(route, "issuer-plans/") && strings.HasSuffix(route, "/import") {
 			limit = authority.IssuerPlanImportLimit
 		}
 		if len(body) > limit {
@@ -122,7 +124,11 @@ func (c *AdminClient) issuerAdminCall(ctx context.Context, method, route string,
 	if err != nil {
 		return failure(clientError(err))
 	}
-	data, readErr := readLimitedClientBody(response.Body, maxClientResponseBytes)
+	limit := maxClientResponseBytes
+	if strings.HasPrefix(route, "issuer-plans/") && response.StatusCode == http.StatusOK {
+		limit = authority.IssuerPlanImportLimit
+	}
+	data, readErr := readLimitedClientBody(response.Body, limit)
 	closeErr := response.Body.Close()
 	if readErr != nil {
 		return failure(readErr)
@@ -154,7 +160,7 @@ func decodeIssuerAdminSuccess(data []byte, output any) error {
 	switch output.(type) {
 	case *authority.IssuerPlanView:
 		required = []string{"name", "id", "version", "authority", "epoch", "base", "previous", "state", "intent", "adopted"}
-		optional = []string{"evidenceSHA256", "approvalSHA256", "requiredReplicas", "localReplica", "currentLocalObligations", "anchorSHA256", "publicKeySHA256", "csr", "before", "after", "fingerprint", "candidate", "revision"}
+		optional = []string{"rehearsal", "draftCRL", "authorization", "evidenceSHA256", "approvalSHA256", "requiredReplicas", "localReplica", "currentLocalObligations", "anchorSHA256", "publicKeySHA256", "csr", "before", "after", "fingerprint", "candidate", "revision"}
 	case *IssuerRevisionResult:
 		required = []string{"revision", "candidate"}
 	case *authority.RevisionView:

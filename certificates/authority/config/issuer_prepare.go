@@ -127,7 +127,9 @@ func (p *IssuerPlan) checkSelection(store *registry.Store, roots map[registry.Di
 		case err != nil:
 			return ErrIssuerPlan
 		case status.Policy.Owner.Generation != v.Path.Generation && status.Policy.Owner.Generation != v.ContinuityFrom:
-			return ErrIssuerPlan
+			if v.State != decision.RevocationOnly || store.CheckHistoricalScope(v, status.Policy.Owner) != nil {
+				return ErrIssuerPlan
+			}
 		}
 	}
 	if single := p.single; single != nil {

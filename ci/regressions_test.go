@@ -95,6 +95,24 @@ func TestRequiredRegressionSelection(t *testing.T) {
 				delete(required, root)
 				delete(required, root+"/restart")
 			}
+			for _, path := range []string{"SDK", "CLI"} {
+				leaf := "TestIssuerGuided" + path + "/same-dn"
+				if !required[leaf] {
+					t.Fatal("missing continuity rotation", leaf)
+				}
+				delete(required, leaf)
+				for _, engine := range []string{"bbolt", "badgerv1", "badgerv2"} {
+					which := leaf + "/" + engine
+					if !required[which] {
+						t.Fatal("missing continuity engine", which)
+					}
+					delete(required, which)
+				}
+			}
+			if !required["TestIssuerGuidedSDK/same-dn-shared"] {
+				t.Fatal("missing shared-list continuity")
+			}
+			delete(required, "TestIssuerGuidedSDK/same-dn-shared")
 			if !required["TestIssuerGuidedSDK/existing-target"] {
 				t.Fatal("missing existing target coverage")
 			}

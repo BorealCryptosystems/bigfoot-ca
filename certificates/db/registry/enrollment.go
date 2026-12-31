@@ -15,11 +15,12 @@ import (
 // Enrollment binds a subordinate CA request to a stable local signer.
 // SubjectDER and SPKI contain the exact public DER, not PEM or aliases.
 type Enrollment struct {
-	ID         uuid.UUID
-	Generation uuid.UUID
-	KeyRef     Digest
-	SubjectDER []byte
-	SPKI       []byte
+	ContinuityFrom uuid.UUID `json:",omitzero"`
+	ID             uuid.UUID
+	Generation     uuid.UUID
+	KeyRef         Digest
+	SubjectDER     []byte
+	SPKI           []byte
 }
 
 type enrollmentRecord struct {
@@ -28,7 +29,7 @@ type enrollmentRecord struct {
 }
 
 func (e Enrollment) matches(other Enrollment) bool {
-	return e.ID == other.ID && e.Generation == other.Generation && e.KeyRef == other.KeyRef &&
+	return e.ContinuityFrom == other.ContinuityFrom && e.ID == other.ID && e.Generation == other.Generation && e.KeyRef == other.KeyRef &&
 		bytes.Equal(e.SubjectDER, other.SubjectDER) && bytes.Equal(e.SPKI, other.SPKI)
 }
 
@@ -101,7 +102,7 @@ func (s *Store) EnrollmentCSR(id uuid.UUID) (Enrollment, []byte, error) {
 // the original bytes. Use Site.Attempt as ID to bind the initial public CSR
 // without a new signature. An unresolved signing attempt is never repeated.
 func (s *Store) EnrollCSR(e Enrollment, create func() ([]byte, error)) ([]byte, error) {
-	if s.importing || !validID(e.ID) || !validID(e.Generation) || !present(e.KeyRef) || len(e.SubjectDER) > maxDER {
+	if e.ContinuityFrom != uuid.Nil && e.ID != e.Generation || s.importing || !validID(e.ID) || !validID(e.Generation) || !present(e.KeyRef) || len(e.SubjectDER) > maxDER {
 		return nil, ErrInvalid
 	}
 	dn, err := identity.ParseDN(e.SubjectDER)
@@ -146,7 +147,7 @@ func (s *Store) EnrollCSR(e Enrollment, create func() ([]byte, error)) ([]byte, 
 		if err := s.protectCA(tx, key); err != nil {
 			return err
 		}
-		if err := s.claimGeneration(tx, e.Generation, e.KeyRef, e.SPKI, key, dn); err != nil {
+		if err := s.claimGeneration(tx, e.Generation, e.KeyRef, e.SPKI, key, dn, e.ContinuityFrom); err != nil {
 			return err
 		}
 		// A later request is possible only after a response has been bound.

@@ -36,11 +36,11 @@ func issuerGuidedCommand(name string) cli.Command {
 	var args []string
 	switch name {
 	case "plan":
-		args = []string{"name", "action", "provisioner", "population", "from", "to", "key-alias", "key-type", "anchor-name", "subject", "distribution-point", "parent-max-age", "retain", "certificates", "commitments", "publication", "csr-out"}
+		args = []string{"name", "action", "provisioner", "population", "from", "to", "key-alias", "key-type", "anchor-name", "subject", "distribution-point", "parent-max-age", "retain", "certificates", "commitments", "publication", "csr-out", "same-dn"}
 	case "show":
 		args = []string{"plan", "csr-out"}
 	case "apply":
-		args = []string{"plan", "approve"}
+		args = []string{"plan", "approve", "transfer"}
 	}
 	return cli.Command{Name: name, Usage: "manage an issuer plan on the running authority", Flags: guidedFlags(args...), Action: command.ActionFunc(func(ctx *cli.Context) error { return guidedAction(ctx, name, args) })}
 }
@@ -48,12 +48,12 @@ func issuerGuidedCommand(name string) cli.Command {
 func issuerImportCommand() cli.Command {
 	cmd := issuerLocalCommand("import", "import a reviewed chain into a live plan or archive a chain offline", "<chain.pem>", issuerImportAction,
 		cli.StringFlag{Name: "generation", EnvVar: step.IgnoreEnvVar, Usage: "Offline issuer generation UUID"}, cli.StringFlag{Name: "key-ref", EnvVar: step.IgnoreEnvVar, Usage: "Offline signer reference"}, cli.StringFlag{Name: "anchor", EnvVar: step.IgnoreEnvVar, Usage: "Offline anchor fingerprint"})
-	args := []string{"plan", "chain", "parent-crl"}
+	args := []string{"plan", "chain", "parent-crl", "continuity"}
 	cmd.Flags = append(cmd.Flags, guidedFlags(args...)...)
 	cmd.UsageText = "bigfoot ca issuer import --plan <name> --chain <file> --parent-crl <file> [admin flags] | <chain.pem> --offline [local flags]"
 	cmd.Description = "Guided import sends public certificates and CRL contents over the authenticated administration API. The positional form is strictly offline."
 	cmd.Action = command.ActionFunc(func(ctx *cli.Context) error {
-		if ctx.IsSet("plan") || ctx.IsSet("chain") || ctx.IsSet("parent-crl") {
+		if ctx.IsSet("plan") || ctx.IsSet("chain") || ctx.IsSet("parent-crl") || ctx.IsSet("continuity") {
 			for _, name := range []string{"registry-dir", "registry-config", "offline", "generation", "key-ref", "anchor", "json"} {
 				if ctx.IsSet(name) {
 					return errors.New("cannot mix offline and guided issuer flags")
@@ -98,6 +98,12 @@ func guidedAction(ctx *cli.Context, action string, names []string) error {
 	var view *authority.IssuerPlanView
 	if action == "plan" {
 		in := authority.IssuerPlanRequest{Name: v["name"], Action: v["action"], Provisioner: v["provisioner"], Population: v["population"], From: v["from"], To: v["to"], Root: v["anchor-name"], KeyAlias: v["key-alias"], KeyType: v["key-type"], Subject: v["subject"], DistributionPoint: v["distribution-point"], Retain: v["retain"], Certificates: v["certificates"], Commitments: v["commitments"], Publication: v["publication"]}
+		if flag := v["same-dn"]; flag != "" {
+			if flag != "true" {
+				return errors.New("expected --same-dn=true")
+			}
+			in.SameDN = true
+		}
 		if n := v["parent-max-age"]; n != "" {
 			in.ParentMaxAge, err = strconv.ParseUint(n, 10, 63)
 			if err != nil {
@@ -109,6 +115,17 @@ func guidedAction(ctx *cli.Context, action string, names []string) error {
 		view, err = client.GetIssuerPlanWithContext(op, v["plan"])
 		if err != nil {
 			return err
+		}
+		var evidence []byte
+		if file := v[map[string]string{"import": "continuity", "apply": "transfer"}[action]]; file != "" {
+			limit := int64(authority.IssuerPlanImportLimit)
+			if action == "apply" {
+				limit = authority.IssuerPlanApplyLimit
+			}
+			evidence, err = issuerReadFile(file, limit)
+			if err != nil || len(evidence) == 0 {
+				return errors.New("cannot read continuity evidence")
+			}
 		}
 		switch action {
 		case "import":
@@ -127,7 +144,7 @@ func guidedAction(ctx *cli.Context, action string, names []string) error {
 				}
 				crl = b.Bytes
 			}
-			view, err = client.ImportIssuerPlanWithContext(op, view.ID, authority.IssuerPlanImport{Name: view.Name, Version: view.Version, Chain: chain, ParentCRL: crl})
+			view, err = client.ImportIssuerPlanWithContext(op, view.ID, authority.IssuerPlanImport{Name: view.Name, Version: view.Version, Chain: chain, ParentCRL: crl, Continuity: evidence})
 		case "apply":
 			if view.Fingerprint == "" || view.State == "stale" {
 				return errors.New("plan not ready for approval")
@@ -153,7 +170,7 @@ func guidedAction(ctx *cli.Context, action string, names []string) error {
 			if approved != view.Fingerprint {
 				return errors.New("approval does not match reviewed plan")
 			}
-			view, err = client.ApplyIssuerPlanWithContext(op, view.ID, authority.IssuerPlanApproval{Name: view.Name, Version: view.Version, Fingerprint: approved})
+			view, err = client.ApplyIssuerPlanWithContext(op, view.ID, authority.IssuerPlanApproval{Name: view.Name, Version: view.Version, Fingerprint: approved, Transfer: evidence})
 		}
 	}
 	if err != nil {

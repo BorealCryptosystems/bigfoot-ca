@@ -52,7 +52,7 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	return bootstrapWithAdministration(t, doc, manifest, public, false, nil)
 }
 
-func bootstrapWithAdministration(t *testing.T, doc IssuerInitializationFile, manifest string, public []byte, administration bool, shared *testutil.SQLBackend) bootstrapFixture {
+func bootstrapWithAdministration(t *testing.T, doc IssuerInitializationFile, manifest string, public []byte, administration bool, shared *testutil.SQLBackend, additional ...string) bootstrapFixture {
 	t.Helper()
 	writeIssuerInitialization(t, manifest, doc)
 	home := filepath.Join(t.TempDir(), "registry")
@@ -89,7 +89,7 @@ func bootstrapWithAdministration(t *testing.T, doc IssuerInitializationFile, man
 		prov.SignaturePolicy.AllowedECDSACurves = []string{"P-256"}
 	}
 	if administration {
-		prov, grants = initializeIssuerFileAdministration(t, cfg, s, shared)
+		prov, grants = initializeIssuerFileAdministration(t, cfg, s, shared, additional...)
 	}
 	ref, err := s.RegisterCRLScope(registry.CRLScope{Owner: path, IDP: "http://" + cfg.InsecureAddress + "/crl/first"})
 	require.NoError(t, err)

@@ -76,7 +76,7 @@ func checkIssuerAdminTransport(source string) error {
 		"path.Join(adminURLPrefix, route)", "RawQuery: query.Encode()", "c.generateAdminToken(u)",
 		"http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))",
 		`req.Header.Set("Authorization", token)`, "c.client.Do(req)",
-		"readLimitedClientBody(response.Body, maxClientResponseBytes)", "response.Body.Close()",
+		"limit := maxClientResponseBytes", `if strings.HasPrefix(route, "issuer-plans/") && response.StatusCode == http.StatusOK`, "limit = authority.IssuerPlanImportLimit", "readLimitedClientBody(response.Body, limit)", "response.Body.Close()",
 		"response.StatusCode >= 400", "decodeIssuerAdminError(response, data, route)",
 		"response.StatusCode != http.StatusOK", "decodeIssuerAdminSuccess(data, output)",
 	} {
@@ -143,6 +143,8 @@ func TestIssuerAdminTransportControl(t *testing.T) {
 		{"path.Join(adminURLPrefix, route)", "route"},
 		{"http.NewRequestWithContext(ctx,", "http.NewRequestWithContext(context.Background(),"},
 		{`req.Header.Set("Authorization", token)`, `req.Header.Set("Other", token)`},
+		{"limit := maxClientResponseBytes", "limit := int64(0)"},
+		{"readLimitedClientBody(response.Body, limit)", "io.ReadAll(response.Body)"},
 		{"response.Body.Close()", "other.Body.Close()"},
 		{"decodeIssuerAdminSuccess(data, output)", "decodeIssuerAdminSuccess(data, other)"},
 		{"c.client.Do(req)", "c.client.Do(other)"},

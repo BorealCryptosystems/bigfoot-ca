@@ -210,7 +210,7 @@ func (s *Store) registerPath(id uuid.UUID, keyRef, anchor Digest, intermediates 
 			if err := s.claimContinuity(tx, *continuity, path, keyRef, key, dn); err != nil {
 				return err
 			}
-		} else if err := s.claimGeneration(tx, id, keyRef, issuer.RawSubjectPublicKeyInfo, key, dn); err != nil {
+		} else if err := s.claimGeneration(tx, id, keyRef, issuer.RawSubjectPublicKeyInfo, key, dn, uuid.Nil); err != nil {
 			return err
 		}
 		if err := s.bindResponse(tx, path); err != nil {
@@ -298,7 +298,7 @@ func (s *Store) LoadPath(p Path) (Chain, error) {
 	return chain, nil
 }
 
-func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spki []byte, key identity.PublicKey, dn identity.DistinguishedName) error {
+func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spki []byte, key identity.PublicKey, dn identity.DistinguishedName, from uuid.UUID) error {
 	idx := s.config.index
 	g := generation{Key: key.Canonical(), Name: dn.Canonical(), KeyRef: keyRef}
 	if err := immutableBytes(tx, idx("keyref", keyRef[:]), id[:]); err != nil {
@@ -325,7 +325,22 @@ func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spk
 			return err
 		}
 		dnID := dn.Digest()
-		if err := insert(tx, idx("name", dnID[:]), id); err != nil {
+		if from != uuid.Nil {
+			// A guided CSR reserves only the fresh key. The name stays with the
+			// predecessor until the ordinary continuity transfer is committed.
+			plan, e := s.guidedPlan(tx, id)
+			if e != nil || plan.Reference.Version != 0 || from == id {
+				return ErrConflict
+			}
+			revision, q, e := s.active(tx)
+			if e != nil || revision != plan.Request.Base || q.issuer(from).Path.Generation != from || s.checkDNAuthority(tx, from) != nil {
+				return ErrConflict
+			}
+			source, e := read[generation](tx, idx("generation", from[:]))
+			if e != nil || !bytes.Equal(source.Name, g.Name) {
+				return ErrConflict
+			}
+		} else if err := insert(tx, idx("name", dnID[:]), id); err != nil {
 			return err
 		}
 		for _, part := range append(key.Components(), key) {
@@ -335,6 +350,12 @@ func (s *Store) claimGeneration(tx transaction, id uuid.UUID, keyRef Digest, spk
 			}
 		}
 	case nil:
+		if from != uuid.Nil {
+			return ErrConflict
+		}
+		if err := s.checkDNAuthority(tx, id); err != nil {
+			return err
+		}
 		if !bytes.Equal(old.Key, g.Key) || !bytes.Equal(old.Name, g.Name) || old.KeyRef != keyRef {
 			return ErrConflict
 		}

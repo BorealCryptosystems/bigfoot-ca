@@ -26,7 +26,7 @@ func checkPlanTarget(access authority.IssuerPlanAccess, x planIntent, q registry
 	return change.CheckIssuance(q.Spec, rules, prov, time.Now().UTC())
 }
 
-func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAccess, x planIntent, plan registry.GuidedPlan) (out registry.GuidedPlan, err error) {
+func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAccess, x planIntent, plan registry.GuidedPlan, transfer []byte) (out registry.GuidedPlan, err error) {
 	s := p.owner.store
 	var scope registry.Digest
 	if x.Input.KeyAlias != "" {
@@ -39,7 +39,7 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 		for _, v := range plan.Proposal.Spec.Issuers {
 			if v.Path.Generation == plan.Reference.ID {
 				status, _, e := s.ParentStatus(v.Path)
-				if e != nil || status.Revoked || !status.Fresh(time.Now().UTC()) || status.Fingerprint != plan.Evidence || v.KeyRef != x.Key {
+				if e != nil || status.Revoked || !status.Fresh(time.Now().UTC()) || !x.Input.SameDN && status.Fingerprint != plan.Evidence || v.KeyRef != x.Key {
 					return out, registry.ErrConflict
 				}
 				scope = v.CRLScope
@@ -81,6 +81,22 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 			}
 		}
 	}
+	var t registry.ContinuityTransfer
+	if x.Input.SameDN {
+		if err = s.CheckPlanContinuity(plan, access.Actor, time.Now().UTC()); err != nil {
+			return out, err
+		}
+		if transfer != nil {
+			if plan.Candidate == (registry.Digest{}) || decodeGuidedEvidence(transfer, &t) != nil || t.Target.Generation != plan.Reference.ID || t.Candidate != plan.Candidate || t.Actor != (registry.Digest{}) && t.Actor != access.Actor {
+				return out, registry.ErrConflict
+			}
+			t.Actor = access.Actor
+			_, auth, e := s.ContinuityPublication(plan.Candidate, t.Target)
+			if e != nil || auth == (registry.Digest{}) || auth != t.Authorization {
+				return out, registry.ErrConflict
+			}
+		}
+	}
 	approved, err := s.ApprovePlan(ctx, plan.Reference, plan.Fingerprint, access.Actor)
 	if err != nil {
 		return out, err
@@ -95,6 +111,9 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 	c, err := p.candidate(ctx, approved, policies)
 	if err != nil {
 		return out, err
+	}
+	if transfer != nil {
+		c.Activation.Continuity = []registry.ContinuityTransfer{t}
 	}
 	taken := false
 	defer func() {
@@ -123,6 +142,9 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 	}
 	if err != nil {
 		return out, err
+	}
+	if x.Input.SameDN && transfer == nil {
+		return approved, nil
 	}
 	out, err = s.LookupPlan(plan.Request.Alias)
 	if err == nil && (out.Receipt.Number != plan.Request.Base.Number+1 || out.Receipt.Candidate != ref) {
