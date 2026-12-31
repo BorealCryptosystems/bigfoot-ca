@@ -7,12 +7,7 @@ import (
 	"errors"
 	"reflect"
 
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/mysql"
-	"github.com/smallstep/nosql/postgresql"
 )
 
 // ErrInvalidHandlePair means that a pair does not resolve to distinct handles
@@ -66,15 +61,7 @@ func driverHandle(store database.DB) (reflect.Value, error) {
 		if value.Kind() == reflect.Pointer && value.IsNil() {
 			break
 		}
-		// Omitted drivers alias one common unsupported type, so these
-		// comparisons deliberately do not use duplicate type-switch cases.
-		known := value.Type() == reflect.TypeOf((*bolt.DB)(nil)) ||
-			value.Type() == reflect.TypeOf((*badgerV1.DB)(nil)) ||
-			value.Type() == reflect.TypeOf((*badgerV2.DB)(nil)) ||
-			value.Type() == reflect.TypeOf((*mysql.DB)(nil)) ||
-			value.Type() == reflect.TypeOf((*postgresql.DB)(nil)) ||
-			optionalHandle(store)
-		if known {
+		if compiledHandles[value.Type()] || optionalHandle(store) {
 			if database.ScopeOf(store) == database.UnavailableTransactions {
 				return reflect.Value{}, ErrInvalidHandlePair
 			}

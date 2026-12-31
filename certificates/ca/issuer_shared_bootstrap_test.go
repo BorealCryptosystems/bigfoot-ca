@@ -122,6 +122,7 @@ func TestIssuerSharedBootstrap(t *testing.T) {
 			assertCurrent()
 			// The ordinary loader, native HTTPS route, policy refusal and restart
 			// use this exact shared registry; no embedded-store fallback exists.
+			prepareSharedAuthorityFixture(t, f.cfg, target)
 			f.serve(t, *service)
 		})
 	}

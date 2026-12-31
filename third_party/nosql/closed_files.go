@@ -7,9 +7,6 @@ import (
 	"context"
 	"io"
 
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -27,14 +24,9 @@ import (
 // Context cancellation is checked during reading; OS locks and closes are not
 // interruptible. There is no retry, process coordination or provider fallback.
 func CopyClosedFiles(ctx context.Context, driver, path, target string, limits database.ClosedFileLimits, stream io.Writer) error {
-	switch driver {
-	case BBoltDriver:
-		return bolt.CopyClosedFiles(ctx, path, target, limits, stream)
-	case BadgerV1Driver:
-		return badgerV1.CopyClosedFiles(ctx, path, target, limits, stream)
-	case BadgerV2Driver:
-		return badgerV2.CopyClosedFiles(ctx, path, target, limits, stream)
-	default:
-		return database.ErrOpNotSupported
+	// Closed copies require the exact canonical layout name.
+	if copyFiles := compiledDrivers[driver].copyFiles; copyFiles != nil {
+		return copyFiles(ctx, path, target, limits, stream)
 	}
+	return database.ErrOpNotSupported
 }

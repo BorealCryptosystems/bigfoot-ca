@@ -139,7 +139,7 @@ func (f bootstrapFixture) serve(t *testing.T, service IssuerServiceFile) {
 	owned, err := LoadIssuerService(t.Context(), f.cfg, file)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, owned.Close()) })
-	instance, err := New(f.cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(owned.Service()))
+	instance, err := New(f.cfg, WithQuiet(true), WithLocalStoreInitialization(!isSQLAuthorityStore(f.cfg.DB)), WithIssuerService(owned.Service()))
 	require.NoError(t, err)
 	root, err := authority.LoadServiceTLSRoot(f.cfg.ServiceTLS.Root)
 	require.NoError(t, err)

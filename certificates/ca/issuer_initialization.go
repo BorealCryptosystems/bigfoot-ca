@@ -19,6 +19,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/google/uuid"
+	"github.com/smallstep/nosql"
 )
 
 // IssuerInitializationFile is an explicit local request to create a registry
@@ -78,6 +79,10 @@ func InitializeIssuerRegistry(ctx context.Context, directory, filename string) (
 		doc.OtherRoles == nil || len(doc.OtherRoles) >= registry.MaxPlanBindings ||
 		len(doc.TokenManagers) > 1 || len(doc.Subject.Names) != 0 || len(doc.Subject.ExtraNames) != 0 {
 		return nil, ErrIssuerServiceFile
+	}
+	// Reject an omitted engine before loading any issuer key or provider.
+	if _, err := nosql.DriverScope(string(doc.Engine)); err != nil {
+		return nil, err
 	}
 	name, err := asn1.Marshal(doc.Subject.ToRDNSequence())
 	if err != nil {

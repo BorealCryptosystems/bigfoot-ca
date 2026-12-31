@@ -13,7 +13,6 @@ import (
 	"github.com/urfave/cli"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/errs"
-	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
 )
 
 // IgnoreEnvVar is a value added to a flag EnvVar to avoid the use of
@@ -93,7 +92,7 @@ func (c *Context) Load() error {
 	}
 	for _, attr := range attributesBannedFromConfig {
 		if _, ok := c.config[attr]; ok {
-			ui.Printf("cannot set '%s' attribute in config files\n", attr)
+			reportInvalidAttribute("cannot set '%s' attribute in config files\n", attr)
 			delete(c.config, attr)
 		}
 	}
@@ -229,41 +228,6 @@ func (cs *CtxState) SetCurrent(name string) error {
 		}
 	}
 	return nil
-}
-
-type contextSelect struct {
-	Name    string
-	Context *Context
-}
-
-// PromptContext gets user input to select a context.
-func (cs *CtxState) PromptContext() error {
-	var items []*contextSelect
-	for _, context := range cs.List() {
-		items = append(items, &contextSelect{
-			Name:    context.Name,
-			Context: context,
-		})
-	}
-
-	var ctxStr string
-	if len(items) == 1 {
-		if err := ui.PrintSelected("Context", items[0].Name); err != nil {
-			return err
-		}
-		ctxStr = items[0].Name
-	} else {
-		i, _, err := ui.Select("Select a context for 'bigfoot':", items,
-			ui.WithSelectTemplates(ui.NamedSelectTemplates("Context")))
-		if err != nil {
-			return err
-		}
-		ctxStr = items[i].Name
-	}
-	if err := cs.SetCurrent(ctxStr); err != nil {
-		return err
-	}
-	return cs.SaveCurrent(ctxStr)
 }
 
 // Enabled returns true if one of the following is true:

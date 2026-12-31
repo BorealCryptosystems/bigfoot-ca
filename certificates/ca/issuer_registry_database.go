@@ -50,6 +50,9 @@ func openIssuerDatabase(engine registry.Engine, cfg *IssuerRegistryDatabase, pre
 	if cfg == nil || !validIssuerRegistrySelection(engine, cfg) {
 		return nil, ErrIssuerServiceFile
 	}
+	if _, err := nosql.DriverScope(string(engine)); err != nil {
+		return nil, err
+	}
 	raw, err := maintenancecli.ReadOwnerOnlyFile(cfg.DataSourceFile, 4096)
 	if err != nil {
 		return nil, ErrIssuerServiceFile

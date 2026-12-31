@@ -1,3 +1,5 @@
+//go:build !wasm
+
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
@@ -13,18 +15,6 @@ import (
 	"slices"
 	"strings"
 )
-
-// LocalCopyProtection supplies the trusted caller's platform permission and
-// ancestor identity checks. All checks are required. Directory validates a
-// newly created directory; File borrows an opened output descriptor solely
-// to validate permissions (it must not close or mutate it). Paths verifies
-// the source and destination ancestors before and after copying. No native
-// database handle is passed to the caller.
-type LocalCopyProtection struct {
-	Directory func(string) error
-	File      func(*os.File) bool
-	Paths     func() error
-}
 
 // CopyIdleLocalFiles copies the exact inventory of an owned, idle local store
 // to an absent target and compares both inventories again. It follows the

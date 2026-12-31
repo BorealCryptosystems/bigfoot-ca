@@ -5,11 +5,7 @@ package nosql
 
 import (
 	"context"
-	"strings"
 
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -29,14 +25,8 @@ func ReadPrivateSnapshot(ctx context.Context, driver, path string, limits databa
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(driver) {
-	case BBoltDriver:
-		return bolt.ReadPrivateSnapshot(ctx, path, limits)
-	case BadgerDriver, BadgerV1Driver:
-		return badgerV1.ReadPrivateSnapshot(ctx, path, limits)
-	case BadgerV2Driver:
-		return badgerV2.ReadPrivateSnapshot(ctx, path, limits)
-	default:
-		return nil, database.ErrOpNotSupported
+	if read := compiledDriver(driver).snapshot; read != nil {
+		return read(ctx, path, limits)
 	}
+	return nil, database.ErrOpNotSupported
 }

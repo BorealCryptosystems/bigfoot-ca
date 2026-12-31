@@ -90,3 +90,7 @@ func (s *Store) SealConversion(reconciled Digest) error {
 		return insert(tx, s.config.index("conversion-seal"), reconciled)
 	})
 }
+
+func checkLiveMode(tx transaction, c Config, importing bool) error {
+	return checkMode(tx, c, importing)
+}

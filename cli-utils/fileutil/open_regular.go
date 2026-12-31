@@ -1,3 +1,5 @@
+//go:build !wasm
+
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 

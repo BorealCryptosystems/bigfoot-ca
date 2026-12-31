@@ -1,3 +1,5 @@
+//go:build !wasm
+
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
@@ -13,15 +15,6 @@ import (
 	"slices"
 	"strings"
 )
-
-// LocalFileDigest binds the exact bytes of one regular file. Path is relative
-// to the inventory root, or "." for a single-file store. The exported fields
-// are also the stable JSON fields used by offline inventory consumers.
-type LocalFileDigest struct {
-	Path string
-	Size int64
-	Hash [sha256.Size]byte
-}
 
 // InspectIdleLocalFiles hashes an operator-controlled, idle local store.
 // The caller must stop all writers and control the root and its ancestors;

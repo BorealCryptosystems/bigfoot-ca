@@ -51,6 +51,11 @@ func stringValue(expr ast.Expr) string {
 }
 
 func (i *commandInputs) record(base, rel string, file *ast.File) {
+	// The interactive CLI is native. Its handlers must resolve to native
+	// implementations even when a same-named refusal exists for WebAssembly.
+	if strings.HasSuffix(rel, "_wasm.go") {
+		return
+	}
 	pkg := path.Join(base, path.Dir(rel))
 	for _, d := range file.Decls {
 		switch decl := d.(type) {

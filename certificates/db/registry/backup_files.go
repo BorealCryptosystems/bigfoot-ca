@@ -1,3 +1,5 @@
+//go:build windows || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
+
 // Copyright 2026 Boreal Cryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
@@ -82,6 +84,9 @@ func RestoreBackup(ctx context.Context, archiveDir, targetDir string, frozen Fro
 	wire, err := metadata[FrozenInventory](archiveDir, frozenFile)
 	if err != nil || wire.Digest() != latestSeal {
 		return Config{}, ErrConflict
+	}
+	if _, err = nosql.DriverScope(string(wire.Config.Site.Engine)); err != nil {
+		return Config{}, err
 	}
 	if err = makeSite(targetDir); err != nil {
 		if errors.Is(err, os.ErrExist) {

@@ -1,4 +1,4 @@
-//go:build !windows && !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris
+//go:build !wasm && !windows && !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris
 
 // Copyright 2026 BorealCryptosystems
 // SPDX-License-Identifier: Apache-2.0

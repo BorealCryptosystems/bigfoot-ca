@@ -25,8 +25,41 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/slhdsa"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIssuerOmittedDriverCommand(t *testing.T) {
+	binary := os.Getenv("BIGFOOT_CLI_BIN")
+	if binary == "" {
+		t.Skip("set BIGFOOT_CLI_BIN to exercise omitted drivers")
+	}
+	for _, engine := range []registry.Engine{registry.Bolt, registry.BadgerV1, registry.BadgerV2, registry.PostgreSQL, registry.MySQL} {
+		if _, err := nosql.DriverScope(string(engine)); err == nil {
+			continue
+		} else {
+			require.ErrorIs(t, err, database.ErrOpNotSupported)
+		}
+		t.Run(string(engine), func(t *testing.T) {
+			doc, manifest, _ := issuerInitializationFixture(t, engine, "local")
+			dir := t.TempDir()
+			if engine == registry.PostgreSQL || engine == registry.MySQL {
+				doc.RegistryDatabase = &IssuerRegistryDatabase{Type: string(engine), DataSourceFile: filepath.Join(dir, "unavailable")}
+			}
+			writeIssuerInitialization(t, manifest, doc)
+			// The diagnostic must precede even reading the public key.
+			require.NoError(t, os.Remove(doc.PublicKeyFile))
+			registryDir, pin := filepath.Join(dir, "site"), filepath.Join(dir, "pins")
+			cmd := exec.CommandContext(t.Context(), binary, "ca", "issuer", "init", manifest, "--offline", "--registry-dir", registryDir, "--registry-config", pin)
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			require.Contains(t, string(out), "database driver unavailable")
+			require.NoDirExists(t, registryDir)
+			require.NoFileExists(t, pin)
+		})
+	}
+}
 
 func TestIssuerInitializationCommand(t *testing.T) {
 	binary := os.Getenv("BIGFOOT_CLI_BIN")

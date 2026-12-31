@@ -1,4 +1,4 @@
-//go:build nosshagentkms
+//go:build nosshagentkms || wasm
 
 package sshagentkms
 

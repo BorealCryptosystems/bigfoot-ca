@@ -4,12 +4,7 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
-	"github.com/smallstep/nosql/bolt"
 	"github.com/smallstep/nosql/database"
-	"github.com/smallstep/nosql/mysql"
-	"github.com/smallstep/nosql/postgresql"
 )
 
 // Option is just a wrapper over database.Option.
@@ -106,20 +101,9 @@ func New(driver, dataSourceName string, opt ...Option) (db database.DB, err erro
 	return
 }
 
-func newDriver(driver string) (db database.DB, err error) {
-	switch strings.ToLower(driver) {
-	case BadgerDriver, BadgerV1Driver:
-		db = &badgerV1.DB{}
-	case BadgerV2Driver:
-		db = &badgerV2.DB{}
-	case BBoltDriver:
-		db = &bolt.DB{}
-	case MySQLDriver:
-		db = &mysql.DB{}
-	case PostgreSQLDriver:
-		db = &postgresql.DB{}
-	default:
-		return optionalDriver(driver)
+func newDriver(driver string) (database.DB, error) {
+	if d := compiledDriver(driver); d.newDB != nil {
+		return d.newDB(), nil
 	}
-	return db, nil
+	return optionalDriver(driver)
 }

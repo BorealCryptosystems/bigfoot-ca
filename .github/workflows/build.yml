@@ -88,6 +88,9 @@ jobs:
       - name: Check package SBOM helper rejection paths
         if: runner.os == 'Linux'
         run: ./ci/test-sbom-package.sh
+      - name: Check storage profiles and WebAssembly link
+        if: runner.os == 'Linux' && matrix.cgo == '0'
+        run: python3 -B ci/driver_profiles.py "${{ runner.temp }}/bigfoot-ca-ci/drivers"
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go ./ci/regressions.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --full=${{ inputs.full || matrix.profile == 'pqc-openssl' }} --out "${{ runner.temp }}/bigfoot-ca-ci"
       - name: Preserve qualification results
@@ -99,5 +102,6 @@ jobs:
             ${{ runner.temp }}/bigfoot-ca-ci/report.json
             ${{ runner.temp }}/bigfoot-ca-ci/*.txt
             ${{ runner.temp }}/bigfoot-ca-ci/modfiles/**
+            ${{ runner.temp }}/bigfoot-ca-ci/drivers/**
           if-no-files-found: warn
           retention-days: 7

@@ -11,7 +11,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
-	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/ui"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/capability"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 )
@@ -434,7 +434,7 @@ func (a *Authority) RemoveProvisioner(ctx context.Context, id string) error {
 // admin database provisioner storage.
 func CreateFirstProvisioner(ctx context.Context, adminDB admin.DB, password string) (*linkedca.Provisioner, error) {
 	if password == "" {
-		pass, err := ui.PromptPasswordGenerate("Please enter the password to encrypt your first provisioner, leave empty and we'll generate one")
+		pass, err := firstProvisionerPassword()
 		if err != nil {
 			return nil, err
 		}

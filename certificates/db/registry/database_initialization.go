@@ -1,3 +1,5 @@
+//go:build windows || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
+
 // Copyright 2026 Boreal Cryptosystems
 // SPDX-License-Identifier: Apache-2.0
 

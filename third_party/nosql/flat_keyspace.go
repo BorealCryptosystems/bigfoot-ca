@@ -4,10 +4,6 @@
 package nosql
 
 import (
-	"strings"
-
-	badgerV1 "github.com/smallstep/nosql/badger/v1"
-	badgerV2 "github.com/smallstep/nosql/badger/v2"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -18,12 +14,8 @@ func OpenFlatKeyspace(driver, path string, options database.FlatKeyspaceOptions)
 	if path == "" || options.Validate() != nil {
 		return nil, database.ErrInvalidTransaction
 	}
-	switch strings.ToLower(driver) {
-	case BadgerDriver, BadgerV1Driver:
-		return badgerV1.OpenFlatKeyspace(path, options)
-	case BadgerV2Driver:
-		return badgerV2.OpenFlatKeyspace(path, options)
-	default:
-		return nil, database.ErrOpNotSupported
+	if open := compiledDriver(driver).flat; open != nil {
+		return open(path, options)
 	}
+	return nil, database.ErrOpNotSupported
 }

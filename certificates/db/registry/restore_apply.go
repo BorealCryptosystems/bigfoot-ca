@@ -1,3 +1,5 @@
+//go:build windows || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
+
 // Copyright 2026 Boreal Cryptosystems
 // SPDX-License-Identifier: Apache-2.0
 
@@ -10,10 +12,6 @@ import (
 	"path/filepath"
 	"time"
 )
-
-func checkLiveMode(tx transaction, c Config, importing bool) error {
-	return checkMode(tx, c, importing)
-}
 
 func checkLiveFiles(tx transaction, dir string, c Config, importing bool) error {
 	if err := checkRestoreFiles(dir, c); err != nil {
