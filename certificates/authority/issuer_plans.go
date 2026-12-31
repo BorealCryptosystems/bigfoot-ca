@@ -321,6 +321,12 @@ func (m *IssuerAdministration) ApplyIssuerPlan(ctx context.Context, c IssuerCand
 	if err = m.checkTransition(g, &c); err != nil {
 		return false, zero, err
 	}
+	if c.PreparePin == nil || c.CommitPin == nil {
+		return false, zero, registry.ErrInvalid
+	}
+	if err := c.PreparePin(); err != nil {
+		return false, zero, err
+	}
 	a := c.Activation
 	p := RevisionPermit{Action: PublishCandidate, Expected: a.Expected, Candidate: a.Candidate, Epoch: a.Epoch, Approval: a.Approval}
 	if scope != (registry.Digest{}) {
@@ -353,6 +359,12 @@ func (m *IssuerAdministration) ApplyIssuerPlan(ctx context.Context, c IssuerCand
 		return true, status, err
 	}
 	owner := m.runtime.owner
+	if !owner.guard.Shared() {
+		head, observeErr := owner.store.CurrentRevision()
+		if observeErr != nil || head.Candidate == a.Candidate {
+			return true, status, errors.Join(err, observeErr, registry.ErrUncertain)
+		}
+	}
 	if owner.guard.Shared() {
 		if errors.Is(err, registry.ErrWaitingReplicas) {
 			return true, status, err

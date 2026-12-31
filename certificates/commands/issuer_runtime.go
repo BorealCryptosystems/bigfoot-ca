@@ -12,8 +12,14 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/ca"
 )
 
-func runIssuerServer(cfg *config.Config, filename string, options []ca.Option) error {
-	owned, err := ca.LoadIssuerService(context.Background(), cfg, filename)
+func runIssuerServer(cfg *config.Config, filename, reference string, options []ca.Option) error {
+	var owned *ca.LocalIssuerService
+	var err error
+	if reference != "" {
+		owned, err = ca.LoadIssuerServiceForRestore(context.Background(), cfg, filename, reference)
+	} else {
+		owned, err = ca.LoadIssuerService(context.Background(), cfg, filename)
+	}
 	if err != nil {
 		return err
 	}

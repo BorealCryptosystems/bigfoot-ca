@@ -218,12 +218,16 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		peers = []uuid.UUID{uuid.New()}
 	}
 	f := guidedInitial(t, engine, sql, peers...)
+	var restore func(*testing.T)
+	var older []byte
 	var peerDB *db.Config
 	if sql != nil {
 		peerDB = provisionGuidedPeer(t, f.cfg.DB)
+		restore = captureGuidedRegistry(t, f.doc)
 	}
 	socket := filepath.Join(dir, "sock")
 	f.doc.OperatorSocket = socket
+	maintenancetest.PrivateDirectory(t, filepath.Dir(f.filename))
 	var token *IssuerTokenKey
 	publicToken := filepath.Join(dir, "token.pub")
 	if !pq && binary != "" {
@@ -270,6 +274,8 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	var peer *AdminClient
 	var peerNative transitionClient
 	var peerSocket string
+	var peerInput issuerProcessInput
+	var proc *issuerProcess
 	if sql != nil {
 		other := *f.cfg
 		other.DB = peerDB
@@ -279,8 +285,17 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		copy.ReplicaID = peers[0]
 		peerSocket = filepath.Join(dir, "second")
 		copy.OperatorSocket = peerSocket
-		proc := startIssuerProcess(t, issuerProcessInput{Config: &other, Service: copy, Engine: sql.Name})
-		defer proc.stop(t)
+		peerInput = issuerProcessInput{Config: &other, Service: copy, Engine: sql.Name, RuntimeFile: filepath.Join(t.TempDir(), "runtime.json")}
+		maintenancetest.PrivateDirectory(t, filepath.Dir(peerInput.RuntimeFile))
+		writeIssuerDocument(t, peerInput.RuntimeFile, copy)
+		proc = startIssuerProcess(t, peerInput)
+		older, err = os.ReadFile(peerInput.RuntimeFile + ".revision")
+		require.NoError(t, err)
+		defer func() {
+			if proc != nil {
+				proc.stop(t)
+			}
+		}()
 		peer = issuerFileAdminClient(t, f, "operator", old.issuer)
 		peerNative = newTransitionClient(t, f.cfg, roots, f.signer)
 		peerNative.http.Transport.(*http.Transport).DialContext = issuerDial(other.Address)
@@ -519,6 +534,12 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		require.NoError(t, e)
 		require.Equal(t, "waiting-replicas", updated.State)
 		require.NotEqual(t, waiting.Candidate, updated.Candidate)
+		assertWaitingCheckpoint(t, peerInput.RuntimeFile, updated)
+		// Lose this participant after confirmation. Its old selection and intent
+		// survive independently of the other participant's decision.
+		require.NoError(t, proc.process.Kill())
+		require.Error(t, <-proc.exit)
+		proc = nil
 	}
 	if run != nil {
 		run("apply", "--plan=E2", "--approve="+v.Fingerprint)
@@ -533,6 +554,9 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	require.NoError(t, err)
 	require.Equal(t, v.Base+1, result.Revision)
 	require.True(t, result.Adopted)
+	assertActiveCheckpoint(t, f.filename, result)
+	firstWitness, err := os.ReadFile(f.filename)
+	require.NoError(t, err)
 	require.NotEmpty(t, result.Decision)
 	require.NotEqual(t, result.Fingerprint, result.Decision)
 	require.NotEqual(t, result.Decision, result.Candidate)
@@ -546,6 +570,8 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	}
 	if sql != nil {
 		require.Equal(t, f.doc.ReplicaID.String(), result.LocalReplica)
+		proc = startIssuerProcess(t, peerInput)
+		assertActiveCheckpoint(t, peerInput.RuntimeFile, result)
 		peerNative.issue(t, "adopted.example", false, v.ID, http.StatusCreated)
 		other, e := peer.GetIssuerPlanWithContext(ctx, v.Name)
 		require.NoError(t, e)
@@ -605,4 +631,15 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	require.Equal(t, result.Candidate, past.Candidate)
 	require.Equal(t, result.Revision, past.Revision)
 	native.issue(t, "latest.example", false, v.ID, http.StatusCreated)
+	if proc != nil {
+		proc.stop(t)
+		proc = nil
+	}
+	latest := retainReference(t, f.filename)
+	if !t.Run("restart", func(t *testing.T) { verifyGuidedRestart(t, f, instance, owned, result, approval, admin, firstWitness) }) {
+		return
+	}
+	if restore != nil {
+		t.Run("rollback", func(t *testing.T) { verifyGuidedRollback(t, restore, *peerInput.Config, peerInput, older, latest) })
+	}
 }

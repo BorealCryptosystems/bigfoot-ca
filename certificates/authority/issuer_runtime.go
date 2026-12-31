@@ -52,6 +52,9 @@ type RevisionPermit struct {
 // The caller retains the catalog on refusal or validation. Successful
 // activation or reopening transfers exclusive ownership to IssuerRuntime.
 type IssuerCandidate struct {
+	// Only the local guided owner supplies these. Neither hook accepts remote paths.
+	PreparePin func() error
+	CommitPin  func(context.Context, registry.Revision) error
 	Activation registry.Activation
 	Keys       *issuers.Catalog
 	Policies   IssuerPolicies
@@ -355,6 +358,11 @@ func (r *IssuerRuntime) install(ctx context.Context, p RevisionPermit, c IssuerC
 	}
 	if err != nil {
 		return zero, err
+	}
+	if c.CommitPin != nil {
+		if err = c.CommitPin(ctx, snap.revision); err != nil {
+			return zero, errors.Join(registry.ErrUncertain, err)
+		}
 	}
 	snap.lists.pinned = snap.revision
 	old := o.current.Swap(snap)

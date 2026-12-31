@@ -31,6 +31,7 @@ import (
 // OtherRoles contains the complete DER SPKI inventory for other service roles;
 // an explicitly empty list is different from an omitted inventory.
 type IssuerServiceFile struct {
+	Checkpoint            *issuerCheckpoint            `json:"issuerCheckpoint,omitempty"`
 	OperatorSocket        string                       `json:"operatorSocket,omitempty"`
 	ReplicaID             uuid.UUID                    `json:"replicaId,omitempty"`
 	RegistryDatabase      *IssuerRegistryDatabase      `json:"registryDatabase,omitempty"`
@@ -51,6 +52,7 @@ type IssuerServiceFile struct {
 // an incomplete catalog close retains providers and the registry rather than
 // invalidating resources that may still be used by an operation.
 type LocalIssuerService struct {
+	witness        *issuerWitness
 	operator       *planService
 	document       IssuerServiceFile
 	service        *IssuerService
@@ -83,6 +85,9 @@ func (s *LocalIssuerService) Close() error {
 	defer s.life.Unlock()
 	s.closed = true
 	s.once.Do(func() {
+		if s.witness != nil {
+			defer func() { s.closeErr = errors.Join(s.closeErr, s.witness.lease.Close()) }()
+		}
 		if s.operator != nil {
 			s.closeErr = s.operator.listener.Close()
 		}
@@ -107,10 +112,10 @@ func (s *LocalIssuerService) Close() error {
 // The caller must protect the configuration and secret files and their parent
 // directories against untrusted replacement while loading.
 func LoadIssuerService(ctx context.Context, cfg *config.Config, filename string) (*LocalIssuerService, error) {
-	return loadIssuerService(ctx, cfg, filename, authority.ReopenRevision)
+	return loadIssuerService(ctx, cfg, filename, authority.ReopenRevision, "")
 }
 
-func loadIssuerService(ctx context.Context, cfg *config.Config, filename string, action authority.RevisionAction) (*LocalIssuerService, error) {
+func loadIssuerService(ctx context.Context, cfg *config.Config, filename string, action authority.RevisionAction, reference string) (*LocalIssuerService, error) {
 	if action != authority.ReopenRevision && action != authority.RepairPublication {
 		return nil, ErrIssuerServiceFile
 	}
@@ -119,6 +124,9 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 			return nil, ctx.Err()
 		}
 		return nil, ErrIssuerServiceFile
+	}
+	if cfg != nil && cfg.Restoration != "" && reference == "" {
+		return nil, errIssuerFreshness
 	}
 	plan, err := cfg.ConfiguredIssuerPlan()
 	if err != nil {
@@ -166,17 +174,51 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 		}
 		return nil, errors.Join(err, closeErr, resources.Close())
 	}
-	owned.store, err = openIssuerRegistry(doc.RegistryDirectory, doc.RegistryConfiguration, doc.RegistryDatabase)
-	if err != nil {
-		return nil, err
+	if doc.OperatorSocket != "" {
+		owned.witness, err = openIssuerWitness(filename, raw, doc, cfg)
+		if err != nil {
+			return nil, err
+		}
+	} else if doc.Checkpoint != nil {
+		return nil, ErrIssuerServiceFile
 	}
-	guard, err := openIssuerGuard(owned.store, doc)
+	owned.store, err = openIssuerRegistry(doc.RegistryDirectory, doc.RegistryConfiguration, doc.RegistryDatabase)
 	if err != nil {
 		return fail(err)
 	}
 	head, err := owned.store.CurrentRevision()
-	if err != nil || head != doc.Revision || owned.store.AuthorityID().String() != cfg.AuthorityConfig.AuthorityID {
+	if err != nil || head.Number < doc.Revision.Number || owned.store.AuthorityID().String() != cfg.AuthorityConfig.AuthorityID {
 		return fail(errors.Join(ErrIssuerServiceFile, err))
+	}
+	if reference != "" {
+		if err = checkIndependentReference(reference, filename+".revision", confirmedIssuerReference(doc, head)); err != nil {
+			return fail(err)
+		}
+		if owned.witness != nil {
+			// The independently supplied revision may replace a missing public
+			// copy, never an invalid private witness or a missing approval.
+			owned.witness.allowMissingReference = true
+		}
+	}
+	var selected issuerSelection
+	originalPlan := plan
+	if owned.witness != nil && (doc.Checkpoint != nil || head != doc.Revision) {
+		doc, plan, selected, err = owned.recoverSelection(ctx, cfg, plan, head)
+		if err != nil {
+			return fail(err)
+		}
+	}
+	if head != doc.Revision {
+		return fail(errors.Join(ErrIssuerServiceFile, err))
+	}
+	if owned.witness != nil {
+		if err = owned.witness.checkAdvance(ctx, owned.store, head, selected); err != nil {
+			return fail(err)
+		}
+	}
+	guard, err := openIssuerGuard(owned.store, doc)
+	if err != nil {
+		return fail(err)
 	}
 	sources, clearSecrets, err := resources.openSources(ctx, owned.store, doc, plan.Spec())
 	defer clearSecrets()
@@ -194,7 +236,13 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 		}
 		return fail(err)
 	}
+	if owned.witness != nil {
+		if err = owned.witness.finish(ctx, owned.store, head, selected); err != nil {
+			return fail(err)
+		}
+	}
 	if action == authority.RepairPublication {
+		owned.document.Revision = head
 		// Maintenance must not stage a future catalog or enable administrative
 		// mutation. The caller receives only the maintenance result, not a CA.
 		return owned, nil
@@ -212,9 +260,12 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 		}
 	}
 	if doc.OperatorSocket != "" {
-		if err = owned.startOperator(plan); err != nil {
+		if err = owned.startOperator(originalPlan); err != nil {
 			return fail(err)
 		}
+	}
+	if selected.Issuers != nil {
+		cfg.Issuers, cfg.IssuerBindings = selected.Issuers, selected.Bindings
 	}
 	return owned, nil
 }

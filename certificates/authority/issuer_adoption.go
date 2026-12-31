@@ -21,7 +21,10 @@ func (r *IssuerRuntime) Synchronize(ctx context.Context) error {
 		return err
 	}
 	if !r.owner.guard.Shared() {
-		return nil
+		m := r.owner.administration.Load()
+		if m == nil || m.plans.Load() == nil {
+			return nil
+		}
 	}
 	head, err := r.owner.store.CurrentRevision()
 	if err != nil {

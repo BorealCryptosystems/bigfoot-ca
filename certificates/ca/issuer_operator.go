@@ -89,6 +89,13 @@ func (s *LocalIssuerService) startOperator(plan *config.IssuerPlan) error {
 	if s.administration == nil || localEndpoint(path) != nil {
 		return ErrIssuerServiceFile
 	}
+	if s.witness == nil {
+		return ErrIssuerServiceFile
+	}
+	roots, keys, err := s.witness.doc.Checkpoint.inventory()
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		return ErrIssuerServiceFile
@@ -97,7 +104,7 @@ func (s *LocalIssuerService) startOperator(plan *config.IssuerPlan) error {
 		listener.Close()
 		return ErrIssuerServiceFile
 	}
-	p := &planService{owner: s, plan: plan, listener: listener, roots: map[string]localAnchor{}, keys: map[string]localSigner{}}
+	p := &planService{owner: s, plan: plan, listener: listener, roots: roots, keys: keys}
 	if err = s.administration.AttachIssuerPlans(p.execute); err != nil {
 		listener.Close()
 		return err
@@ -213,6 +220,9 @@ func (p *planService) declare(ctx context.Context, in IssuerLocalDeclaration) (r
 		if err = p.owner.store.PinAnchor(der, d, time.Now().UTC()); err != nil {
 			return ref, err
 		}
+		if err = p.owner.witness.declare(in.Alias, &issuerRootPin{in.AnchorFile, d}, nil); err != nil {
+			return ref, err
+		}
 		p.roots[in.Alias] = localAnchor{in.AnchorFile, d}
 		return d, nil
 	}
@@ -277,6 +287,9 @@ func (p *planService) declare(ctx context.Context, in IssuerLocalDeclaration) (r
 		}
 	}
 	if err = src.CheckPublicIdentity(spki); err != nil {
+		return ref, err
+	}
+	if err = p.owner.witness.declare(in.Alias, nil, &issuerKeyPin{entry, spki}); err != nil {
 		return ref, err
 	}
 	p.keys[in.Alias] = localSigner{entry, spki, profile}

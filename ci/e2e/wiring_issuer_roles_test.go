@@ -23,8 +23,10 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, authority+".IssuerAdministration", internalOnly, "staging, projection and publication owned by the authenticated plan handler", "AttachIssuerPlans ProjectPlan ApplyIssuerPlan")
 	r.add(t, authority+".Authority", fullAccess, "authenticated plan operations via issuer CLI, SDK and HTTP", "ManageIssuerPlan")
 	r.add(t, ca+".AdminClient", fullAccess, "ca issuer plan, show, import and apply use the authenticated issuer plan API", "CreateIssuerPlanWithContext GetIssuerPlanWithContext ImportIssuerPlanWithContext ApplyIssuerPlanWithContext")
-	r.add(t, "certificates/db/registry", internalOnly, "plan projection and validation inside the registry transaction boundary", "ValidDistributionPoint Store.PlanObligations Store.PlanPolicy Store.PlanScope Store.FinalizePlanDocument Store.NeedsPlanPublication Guard.WithdrawPlanConfirmation")
+	r.add(t, "certificates/db/registry", internalOnly, "plan projection and validation inside the registry transaction boundary", "ValidDistributionPoint Store.PlanObligations Store.PlanPolicy Store.PlanScope Store.FinalizePlanDocument Store.NeedsPlanPublication Store.CommittedSuccessor Guard.WithdrawPlanConfirmation")
 	r.add(t, authority+"/issuers", internalOnly, "local signer identity verification before declaration", "Source.CheckPublicIdentity")
+	r.add(t, ca+".issuerWitness", internalOnly, "publish a local public revision after verifying the receipt; no network operation", "publishReference")
+	r.add(t, ca+".LocalIssuerService", internalOnly, "restore local selection from authenticated committed plans before serving", "recoverSelection")
 	r.add(t, ca+".LocalIssuerService", localOnly, "trusted local operator borrows the live registry and provider leases; no remote paths or new authorization; validation and activation retain their authenticated routes",
 		"PrepareNextIssuerRevision PublishNextIssuerCRL StageIssuerRevision WithdrawIssuerRevision CreateIssuerCSR EnrollmentCSR PinAnchor RegisterPath RecordParent RegisterCRLScope InspectIssuerContinuity PrepareIssuerContinuity CheckIssuerContinuity")
 	r.add(t, authority+"/admin", sdkOnly, "preserves the existing error cause for SDK and CLI diagnostics without an independent operation", "Error.Unwrap")
@@ -44,7 +46,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, ca, localOnly, "operator-controlled files and stopped writers; ca issuer commands and server startup",
 		`
 		InitializeIssuerRegistry InspectIssuerConversion ConvertIssuerRegistry InspectIssuerContinuity PrepareIssuerContinuity CheckIssuerContinuity CreateIssuerCSR PrepareInitialIssuerRevision PublishInitialIssuerCRL
-		ActivateInitialIssuerRevision ConfirmInitialIssuerReplica PrepareNextIssuerRevision PublishNextIssuerCRL LoadIssuerService
+		ActivateInitialIssuerRevision ConfirmInitialIssuerReplica PrepareNextIssuerRevision PublishNextIssuerCRL LoadIssuerService LoadIssuerServiceForRestore
 		ReopenIssuerService RefreshIssuerCRLs LocalIssuerService.Service LocalIssuerService.Close`)
 	r.add(t, ca, sdkOnly, "embedding process constructs and owns the service; no remote pointer or provider injection",
 		"NewIssuerService WithIssuerService IssuerService.Runtime TLSRenewer.ServiceChainVersion")

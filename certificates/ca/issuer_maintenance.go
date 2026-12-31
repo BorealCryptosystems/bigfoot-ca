@@ -22,7 +22,7 @@ import (
 // An error may follow a completed publication; inspect durable state rather
 // than interpreting an error as proof that no list was signed or published.
 func RefreshIssuerCRLs(ctx context.Context, cfg *config.Config, filename string) (registry.Revision, error) {
-	owned, err := loadIssuerService(ctx, cfg, filename, authority.RepairPublication)
+	owned, err := loadIssuerService(ctx, cfg, filename, authority.RepairPublication, "")
 	if err != nil {
 		return registry.Revision{}, err
 	}

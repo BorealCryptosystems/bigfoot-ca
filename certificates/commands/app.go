@@ -33,9 +33,10 @@ var AppCommand = cli.Command{
 	UsageText: `**bigfoot-ca** <config> [**--password-file**=<file>]
 [**--ssh-host-password-file**=<file>] [**--ssh-user-password-file**=<file>]
 [**--issuer-password-file**=<file>] [**--pidfile**=<file>] [**--resolver**=<addr>]
-[**--issuer-runtime**=<file>]
+[**--issuer-runtime**=<file>] [**--issuer-restore-reference**=<file>]
 [**--initialize-local-store** | **--initialize-kem-store**]`,
 	Flags: []cli.Flag{
+		cli.StringFlag{Name: "issuer-restore-reference", Usage: "Require an independently retained latest .revision file on declared issuer restore or uncertain freshness."},
 		cli.StringFlag{Name: "issuer-runtime", Usage: "Local file selecting an existing approved issuer registry, exact revision and signer sources. Required with issuers/issuerBindings; never initializes or repairs the registry."},
 		cli.BoolFlag{Name: "initialize-local-store", Usage: "Initialize a reserved empty local authority store once before serving. Omit on every restart and recovery."},
 		cli.BoolFlag{Name: "initialize-kem-store", Usage: "Initialize a new empty local PoP store once before serving. Refuse an existing store."},
@@ -284,11 +285,15 @@ then start 'bigfoot-ca' using the '--token' flag.
 		ca.WithLinkedCAToken(token),
 		ca.WithQuiet(quiet),
 	}
+	reference := ctx.String("issuer-restore-reference")
+	if ctx.IsSet("issuer-restore-reference") && (reference == "" || ctx.String("issuer-runtime") == "") {
+		return errors.New("issuer restoration requires a reference and issuer runtime")
+	}
 	if file := ctx.String("issuer-runtime"); file != "" {
 		if token != "" || ctx.Bool("initialize-kem-store") {
 			return errors.New("issuer runtime cannot be combined with linked CA or KEM initialization")
 		}
-		err := runIssuerServer(cfg, file, options)
+		err := runIssuerServer(cfg, file, reference, options)
 		if pidfile != "" {
 			if removeErr := os.Remove(pidfile); removeErr != nil {
 				return fmt.Errorf("issuer server: %v; pidfile cleanup: %w", err, removeErr)

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 )
 
 func issuerCommandBinary(t *testing.T) string {
@@ -52,6 +54,12 @@ func TestIssuerServerCommandPKCS11(t *testing.T) {
 
 func exerciseIssuerServerCommand(t *testing.T, binary, mode string) {
 	f := issuerFileSetupMode(t, mode)
+	dir := t.TempDir()
+	maintenancetest.PrivateDirectory(t, dir)
+	reference := filepath.Join(dir, "confirmed.revision")
+	projection, err := json.Marshal(confirmedIssuerReference(f.doc, f.doc.Revision))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(reference, projection, 0600))
 	for _, socket := range f.listeners {
 		require.NoError(t, socket.Close())
 	}
@@ -67,6 +75,8 @@ func exerciseIssuerServerCommand(t *testing.T, binary, mode string) {
 		args := []string{configFile, "--issuer-runtime=" + f.filename, "--quiet"}
 		if cycle == 0 {
 			args = append(args, "--initialize-local-store")
+		} else {
+			args = append(args, "--issuer-restore-reference="+reference)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		cmd := exec.CommandContext(ctx, binary, args...)
@@ -128,12 +138,15 @@ func TestIssuerServerCommandRefusals(t *testing.T) {
 	f := issuerFileSetup(t, false)
 	configFile := filepath.Join(t.TempDir(), "ca.json")
 	require.NoError(t, f.cfg.Save(configFile))
-	for _, name := range []string{"missing-runtime", "stale-revision", "missing-password"} {
+	for _, name := range []string{"missing-runtime", "stale-revision", "missing-password", "missing-reference", "reference-without-runtime"} {
 		t.Run(name, func(t *testing.T) {
 			selected := f.doc
 			selected.Sources = append([]IssuerSourceFile(nil), f.doc.Sources...)
 			args := []string{configFile, "--initialize-local-store", "--quiet"}
-			if name != "missing-runtime" {
+			if name == "missing-reference" || name == "reference-without-runtime" {
+				args = append(args, "--issuer-restore-reference="+f.filename+".missing")
+			}
+			if name != "missing-runtime" && name != "reference-without-runtime" {
 				args = append(args, "--issuer-runtime="+f.filename)
 			}
 			if name == "stale-revision" {

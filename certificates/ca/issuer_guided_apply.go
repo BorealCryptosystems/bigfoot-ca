@@ -89,6 +89,17 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 	if err != nil || ref != approved.Candidate {
 		return out, errors.Join(err, registry.ErrConflict)
 	}
+	selected, err := encodeIssuerSelection(q.Spec)
+	if err != nil {
+		return out, err
+	}
+	if _, err = selected.checked(p.owner.witness.config, q.Spec); err != nil {
+		return out, err
+	}
+	c.PreparePin = func() error { return p.owner.witness.stage(approved, selected) }
+	c.CommitPin = func(ctx context.Context, head registry.Revision) error {
+		return p.owner.witness.advance(ctx, s, head, selected)
+	}
 	taken, _, err = p.owner.administration.ApplyIssuerPlan(ctx, c, scope)
 	if taken && errors.Is(err, registry.ErrWaitingReplicas) {
 		return approved, registry.ErrWaitingReplicas
@@ -104,40 +115,11 @@ func (p *planService) apply(ctx context.Context, access authority.IssuerPlanAcce
 }
 
 func (p *planService) candidate(ctx context.Context, approved registry.GuidedPlan, policies authority.IssuerPolicies) (c authority.IssuerCandidate, err error) {
-	doc := p.owner.document
 	q := approved.Proposal
-	entries := make(map[string]IssuerSourceFile)
-	for _, e := range doc.Sources {
-		entries[e.KeyRef] = e
+	doc, anchors, err := p.localSelection(q.Spec)
+	if err != nil {
+		return c, err
 	}
-	for _, key := range p.keys {
-		entries[key.entry.KeyRef] = key.entry
-	}
-	var anchors []string
-	for _, root := range p.roots {
-		_, hash, e := localAnchorDigest(root.file)
-		if e != nil || hash != root.digest {
-			return c, registry.ErrConflict
-		}
-		anchors = append(anchors, root.file)
-	}
-	slices.Sort(anchors)
-	doc.Sources = nil
-	needed := map[string]bool{}
-	for _, issuer := range q.Spec.Issuers {
-		if issuer.State == decision.Retired {
-			continue
-		}
-		entry, ok := entries[publicHex(issuer.KeyRef)]
-		if !ok {
-			return c, registry.ErrMissing
-		}
-		doc.Sources = append(doc.Sources, entry)
-		if entry.Token != nil {
-			needed[entry.Token.Manager] = true
-		}
-	}
-	doc.TokenManagers = slices.DeleteFunc(slices.Clone(doc.TokenManagers), func(m IssuerTokenManager) bool { return !needed[m.Name] })
 	roles := make([]identity.PublicKey, 0, len(doc.OtherRoles))
 	for _, der := range doc.OtherRoles {
 		key, e := identity.ParseSPKI(der)
@@ -174,4 +156,42 @@ func (p *planService) candidate(ctx context.Context, approved registry.GuidedPla
 		Authority: q.Authority, Epoch: q.Epoch, Expected: approved.Request.Base, Candidate: approved.Candidate,
 		Approval: q.Approval, Policy: q.Policy, OtherRoles: roles}}
 	return c, nil
+}
+
+func (p *planService) localSelection(spec registry.RevisionSpec) (IssuerServiceFile, []string, error) {
+	doc := p.owner.document
+
+	entries := make(map[string]IssuerSourceFile)
+	for _, e := range doc.Sources {
+		entries[e.KeyRef] = e
+	}
+	for _, key := range p.keys {
+		entries[key.entry.KeyRef] = key.entry
+	}
+	var anchors []string
+	for _, root := range p.roots {
+		_, hash, e := localAnchorDigest(root.file)
+		if e != nil || hash != root.digest {
+			return doc, nil, registry.ErrConflict
+		}
+		anchors = append(anchors, root.file)
+	}
+	slices.Sort(anchors)
+	doc.Sources = nil
+	needed := map[string]bool{}
+	for _, issuer := range spec.Issuers {
+		if issuer.State == decision.Retired {
+			continue
+		}
+		entry, ok := entries[publicHex(issuer.KeyRef)]
+		if !ok {
+			return doc, nil, registry.ErrMissing
+		}
+		doc.Sources = append(doc.Sources, entry)
+		if entry.Token != nil {
+			needed[entry.Token.Manager] = true
+		}
+	}
+	doc.TokenManagers = slices.DeleteFunc(slices.Clone(doc.TokenManagers), func(m IssuerTokenManager) bool { return !needed[m.Name] })
+	return doc, anchors, nil
 }

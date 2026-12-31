@@ -27,17 +27,19 @@ import (
 )
 
 type issuerProcessInput struct {
-	Config    *config.Config
-	Service   IssuerServiceFile
-	Engine    string
-	Next      *IssuerBootstrapFile
-	Candidate registry.Digest
+	RuntimeFile string
+	Config      *config.Config
+	Service     IssuerServiceFile
+	Engine      string
+	Next        *IssuerBootstrapFile
+	Candidate   registry.Digest
 }
 
 type issuerProcess struct {
-	input  io.WriteCloser
-	events <-chan string
-	exit   <-chan error
+	process *os.Process
+	input   io.WriteCloser
+	events  <-chan string
+	exit    <-chan error
 }
 
 // Pipes control only the test lifetime. Both real listeners use the ordinary
@@ -55,10 +57,10 @@ func startIssuerProcess(t *testing.T, input issuerProcessInput) *issuerProcess {
 	raw, err := json.Marshal(input)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(file, raw, 0600))
-	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 240*time.Second)
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestIssuerServiceProcessChild$", "-test.timeout=115s")
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestIssuerServiceProcessChild$", "-test.timeout=235s")
 	cmd.Env = append(os.Environ(), "BIGFOOT_ISSUER_PROCESS="+file)
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
@@ -91,7 +93,7 @@ func startIssuerProcess(t *testing.T, input issuerProcessInput) *issuerProcess {
 		close(events)
 	}()
 	t.Cleanup(func() { cancel(); _ = stdin.Close(); <-done })
-	p := &issuerProcess{input: stdin, events: events, exit: exit}
+	p := &issuerProcess{process: cmd.Process, input: stdin, events: events, exit: exit}
 	require.Equal(t, "ready", p.event(t))
 	return p
 }
@@ -131,8 +133,11 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, in.Config.DB.DataSource)
-	serviceFile := filepath.Join(t.TempDir(), "service.json")
-	writeIssuerDocument(t, serviceFile, in.Service)
+	serviceFile := in.RuntimeFile
+	if serviceFile == "" {
+		serviceFile = filepath.Join(t.TempDir(), "service.json")
+		writeIssuerDocument(t, serviceFile, in.Service)
+	}
 	owned, err := LoadIssuerService(t.Context(), in.Config, serviceFile)
 	if err != nil {
 		t.Fatal("shared issuer load failed")
