@@ -10,11 +10,13 @@ import (
 
 	acmeNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/acme/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	adminNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
 	"github.com/smallstep/linkedca"
+	"github.com/smallstep/nosql/database"
 )
 
 // InitializeLocalAdministration creates the standalone administrative data for
@@ -45,31 +47,7 @@ func InitializeLocalAdministration(cfg *config.Config, provisioners provisioner.
 	if err != nil {
 		return err
 	}
-	initial := make([]*linkedca.Provisioner, 0, len(provisioners))
-	for _, p := range provisioners {
-		switch v := p.(type) {
-		case *provisioner.JWK:
-			if v == nil || v.Key == nil || !v.Key.Valid() || !v.Key.IsPublic() {
-				return errors.New("invalid initial public JWK")
-			}
-		case *provisioner.ACME:
-			if v == nil {
-				return errors.New("missing initial ACME provisioner")
-			}
-		case *provisioner.SSHPOP:
-			if v == nil {
-				return errors.New("missing initial SSHPOP provisioner")
-			}
-		default:
-			return errors.New("unsupported initial provisioner")
-		}
-		entry, err := authority.ProvisionerToLinkedca(p)
-		if err != nil {
-			return errors.New("cannot prepare initial provisioner")
-		}
-		initial = append(initial, entry)
-	}
-	if err := adminNoSQL.AddInitialAdministration(tx, initial, subject); err != nil {
+	if err := appendInitialProvisioners(tx, provisioners, subject, false); err != nil {
 		return err
 	}
 
@@ -105,4 +83,63 @@ func InitializeLocalAdministration(cfg *config.Config, provisioners provisioner.
 		return errors.New("initial administration commit is uncertain, inspect the store offline")
 	}
 	return ensureAuthorityRole(store, cfg, &options{})
+}
+
+// Publish immutable signature profiles with the authority role. A normal
+// runtime connection never bootstraps these controls one row at a time.
+func appendSharedSignatureProfiles(tx *database.Tx, cfg *config.Config) error {
+	a := cfg.AuthorityConfig
+	if a == nil || !a.EnableAdmin || a.ExclusiveSQLAdmin {
+		return nil
+	}
+	for _, p := range a.Provisioners {
+		if p == nil {
+			return errors.New("missing initial provisioner")
+		}
+		if provisioner.SubjectPolicy(p) != nil {
+			if cfg.HasIssuerPlan() || a.DeploymentType != "" && a.DeploymentType != "standalone" || len(a.Admins) != 0 {
+				return errors.New("shared signature profiles require standalone initialization")
+			}
+			return appendInitialProvisioners(tx, a.Provisioners, authority.InitialAdminSubject, true)
+		}
+	}
+	return nil
+}
+
+func appendInitialProvisioners(tx *database.Tx, provisioners provisioner.List, subject string, shared bool) error {
+	initial := make([]*linkedca.Provisioner, 0, len(provisioners))
+	for _, p := range provisioners {
+		switch v := p.(type) {
+		case *provisioner.JWK:
+			if v == nil || v.Key == nil || !v.Key.Valid() || !v.Key.IsPublic() {
+				return errors.New("invalid initial public JWK")
+			}
+		case *provisioner.ACME:
+			if v == nil {
+				return errors.New("missing initial ACME provisioner")
+			}
+		case *provisioner.SSHPOP:
+			if v == nil {
+				return errors.New("missing initial SSHPOP provisioner")
+			}
+		default:
+			return errors.New("unsupported initial provisioner")
+		}
+		entry, err := authority.ProvisionerToLinkedca(p)
+		if err != nil {
+			return errors.New("cannot prepare initial provisioner")
+		}
+		if shared {
+			if admin.HasProfileControls(entry) && !admin.SharedSignatureProfile(entry) {
+				return errors.New("unsupported shared provisioner controls")
+			}
+			if policy := provisioner.SubjectPolicy(p); policy != nil {
+				if err := policy.Validate(false); err != nil {
+					return err
+				}
+			}
+		}
+		initial = append(initial, entry)
+	}
+	return adminNoSQL.AddInitialAdministration(tx, initial, subject)
 }

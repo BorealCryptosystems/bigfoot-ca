@@ -11,35 +11,64 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 	"github.com/smallstep/linkedca"
+	"github.com/smallstep/nosql/testutil"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
-func initializeIssuerFileAdministration(t *testing.T, cfg *config.Config, store *registry.Store) (*provisioner.JWK, []authority.IssuerAdminGrant) {
+func initializeIssuerFileAdministration(t *testing.T, cfg *config.Config, store *registry.Store, shared *testutil.SQLBackend) (*provisioner.JWK, []authority.IssuerAdminGrant) {
 	t.Helper()
 	cfg.AuthorityConfig.AuthorityID = store.AuthorityID().String()
 	cfg.AuthorityConfig.EnableAdmin = true
 	initial := provisioner.List{cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1]}
 	require.Equal(t, "witness", initial[0].GetName())
+	subject := "operator"
 	cfg.AuthorityConfig.Provisioners = nil
-	require.NoError(t, InitializeLocalAdministration(cfg, initial, "operator"))
+	if shared == nil {
+		require.NoError(t, InitializeLocalAdministration(cfg, initial, "operator"))
+	} else {
+		subject = authority.InitialAdminSubject
+		cfg.AuthorityConfig.Provisioners = initial
+		prepareSharedAuthorityFixture(t, cfg, *shared)
+		witness := initial[0].(*provisioner.JWK)
+		original := witness.SignaturePolicy
+		witness.SignaturePolicy = &provisioner.SignaturePolicy{AllowedProfiles: []string{"ECDSA"}}
+		_, err := New(cfg, WithQuiet(true))
+		require.ErrorContains(t, err, "shared signature profile differs")
+		witness.SignaturePolicy = original
+		witness.Name = "absent"
+		_, err = New(cfg, WithQuiet(true))
+		require.ErrorContains(t, err, "shared signature profile differs")
+		witness.Name = "witness"
+		declared, err := New(cfg, WithQuiet(true))
+		require.NoError(t, err)
+		require.NoError(t, declared.Stop())
+		cfg.AuthorityConfig.Provisioners = nil
+		cfg.AuthorityConfig.Admins = nil
+	}
 	bootstrap, err := New(cfg, WithQuiet(true))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, bootstrap.Stop()) })
 	login, err := bootstrap.auth.LoadProvisionerByName("witness")
 	require.NoError(t, err)
-	first, ok := bootstrap.auth.LoadAdminBySubProv("operator", login.GetName())
+	first, ok := bootstrap.auth.LoadAdminBySubProv(subject, login.GetName())
 	require.True(t, ok)
 	second := &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN, ProvisionerId: login.GetID(), Subject: "observer"}
 	require.NoError(t, bootstrap.auth.StoreAdmin(t.Context(), second, login))
+	if shared != nil {
+		checkSharedProfile(t, bootstrap.auth, login, first)
+	}
 	grant := authority.IssuerAdminGrant{
 		Authority: store.AuthorityID(), AdminAuthority: first.AuthorityId, AdminID: first.Id,
 		LoginProvisioner: login.GetID(), TargetProvisioner: login.GetID(), Read: true,
@@ -49,6 +78,37 @@ func initializeIssuerFileAdministration(t *testing.T, cfg *config.Config, store 
 	// provisioner. Runtime authentication still loads the initialized database.
 	cfg.AuthorityConfig.Provisioners = provisioner.List{login}
 	return login.(*provisioner.JWK), []authority.IssuerAdminGrant{grant}
+}
+
+func checkSharedProfile(t *testing.T, a *authority.Authority, login provisioner.Interface, actor *linkedca.Admin) {
+	t.Helper()
+	ctx := linkedca.NewContextWithAdmin(t.Context(), actor)
+	require.NoError(t, a.ReloadAdminResources(ctx))
+	refreshed, err := a.LoadProvisionerByName(login.GetName())
+	require.NoError(t, err)
+	require.Equal(t, login.GetID(), refreshed.GetID())
+	login = refreshed
+	store := a.GetAdminDatabase()
+	current, err := store.GetProvisioner(ctx, login.GetID())
+	require.NoError(t, err)
+	policy, revision, ok := provisioner.SignedSubjectSettings(login)
+	require.True(t, ok)
+	require.NotEmpty(t, revision)
+	require.Equal(t, revision, admin.ProfileRevision(current))
+	require.Equal(t, []string{"P-256"}, policy.AllowedECDSACurves)
+	changed := proto.Clone(current).(*linkedca.Provisioner)
+	admin.SignaturePolicy(changed).AllowedEcdsaCurves.Values = []string{"P-384"}
+	require.ErrorContains(t, a.UpdateProvisioner(ctx, changed), "profile policies require an exclusive local administration store")
+	require.ErrorContains(t, store.UpdateProvisioner(ctx, changed), "profile update not authorized for this revision")
+	ctx = admin.WithProfileDeleteMatch(ctx, strconv.Quote(revision))
+	require.ErrorContains(t, a.RemoveProvisioner(ctx, login.GetID()), "cannot remove a shared provisioner profile")
+	require.ErrorContains(t, store.DeleteProvisioner(ctx, login.GetID()), "cannot delete unversioned profile controls")
+	after, err := store.GetProvisioner(ctx, login.GetID())
+	require.NoError(t, err)
+	require.True(t, proto.Equal(current, after))
+	intact, err := store.GetAdmins(ctx)
+	require.NoError(t, err)
+	require.Len(t, intact, 2)
 }
 
 func issuerFileAdminClient(t *testing.T, f issuerFileFixture, subject string, intermediate ...*x509.Certificate) *AdminClient {

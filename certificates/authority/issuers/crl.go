@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/google/uuid"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -110,6 +111,9 @@ func (c *Catalog) SignCRL(ctx context.Context, guard *registry.Guard, s *registr
 		defer e.mu.Unlock()
 		if e.signer != b {
 			return nil, ErrClosed
+		}
+		if err := racut.Check(ctx, racut.CRLSigning); err != nil {
+			return nil, err
 		}
 		return b.signList(issuer, list)
 	})

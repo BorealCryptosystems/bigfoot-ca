@@ -55,7 +55,7 @@ func issuerFileSetupMode(t *testing.T, mode string, administration ...bool) issu
 	f := activateIssuerListenerProvider(t, cfg, "", "ECDSA", mode)
 	var grants []authority.IssuerAdminGrant
 	if len(administration) == 1 && administration[0] {
-		prov, grants = initializeIssuerFileAdministration(t, cfg, f.store)
+		prov, grants = initializeIssuerFileAdministration(t, cfg, f.store, nil)
 	}
 	proposal, err := f.store.LoadProposal(f.assignment.Revision.Candidate)
 	require.NoError(t, err)

@@ -56,12 +56,29 @@ def backend(name):
     return None
 
 
+def check_storage_edges(name, imports):
+    # Traverse every edge in go list -deps. A wrapper outside NoSQL must not
+    # hide the native storage dependency from a direct import check.
+    if under(name, NOSQL) or backend(name):
+        return
+    for dep in imports:
+        if dep == "database/sql" or backend(dep):
+            raise ValueError("direct driver import " + name + " -> " + dep)
+        if any(under(dep, prefix) for prefix in (
+            "github.com/redis/go-redis", "github.com/go-redis/redis", "go.etcd.io/etcd/client",
+            "github.com/nats-io/nats.go", "github.com/go-zookeeper/zk", "github.com/hashicorp/consul/api",
+            "github.com/rabbitmq/amqp091-go", "github.com/segmentio/kafka-go",
+        )):
+            raise ValueError("external coordination dependency " + name + " -> " + dep)
+
+
 def check_graph(data, profile, wasm=False):
     expected = set(NATIVE) if profile == "full" else {profile}
     packages = {}
     for line in data.splitlines():
         name, imports, files, cgo = line.split("|")
         packages[name] = files.split()
+        check_storage_edges(name, imports.split())
         if wasm and (cgo or any(under(name, p) for p in WASM_DENY)):
             raise ValueError("host dependency " + name)
         key = backend(name)
@@ -216,6 +233,10 @@ def negative_checks(graph, data, symbols):
         line = PRODUCT + "/certificates/ca|" + NOSQL + "/" + path + "||\n"
         reject("direct " + path, check_graph, graph + line, "memory", True,
                reason="direct driver import")
+
+    for dep in ("database/sql", "github.com/jackc/pgx/v5", "github.com/go-sql-driver/mysql",
+                "github.com/redis/go-redis/v9", "go.etcd.io/etcd/client/v3", "github.com/nats-io/nats.go"):
+        reject("indirect " + dep, check_storage_edges, "example.org/helper", [dep])
 
     if len(symbols) != 14:
         raise ValueError("unexpected link coverage")

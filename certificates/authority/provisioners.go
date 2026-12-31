@@ -394,8 +394,14 @@ func (a *Authority) RemoveProvisioner(ctx context.Context, id string) error {
 
 	provName, provID := p.GetName(), p.GetID()
 	if a.IsAdminAPIEnabled() {
-		if err := admin.CheckProfileDelete(ctx, cachedProfileRevision(p)); err != nil {
+		revision := cachedProfileRevision(p)
+		if err := admin.CheckProfileDelete(ctx, revision); err != nil {
 			return err
+		}
+		// Check ownership before deleting even the first associated administrator.
+		// The storage layer checks the persisted revision again on the final CAS.
+		if revision != "" && a.readsSharedProfiles() {
+			return admin.NewError(admin.ErrorConflictType, "cannot remove a shared provisioner profile")
 		}
 		// Validate
 		//  - Check that there will be SUPER_ADMINs that remain after we

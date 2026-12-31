@@ -8,8 +8,10 @@ import (
 	"slices"
 
 	"github.com/smallstep/linkedca"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
+	adminNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 )
 
@@ -108,6 +110,32 @@ func (a *Authority) checkProfileStore(ctx context.Context, p *linkedca.Provision
 	return admin.CheckProfileAdmin(ctx)
 }
 
+func (a *Authority) readsSharedProfiles() bool {
+	store, ok := a.adminDB.(*adminNoSQL.DB)
+	return ok && store.ReadsSharedProfiles()
+}
+
+// A replica may omit bootstrap declarations. If it keeps any explicit
+// signature restrictions, never silently replace them with different ones.
+func (a *Authority) checkSharedDeclarations(rows []*linkedca.Provisioner) error {
+	if !a.readsSharedProfiles() {
+		return nil
+	}
+	byName := make(map[string]*linkedca.Provisioner, len(rows))
+	for _, row := range rows {
+		byName[row.GetName()] = row
+	}
+	for _, p := range a.config.AuthorityConfig.Provisioners {
+		if policy := provisioner.SubjectPolicy(p); policy != nil {
+			row := byName[p.GetName()]
+			if row == nil || !proto.Equal(signatureToLinkedca(policy), admin.SignaturePolicy(row)) {
+				return admin.NewError(admin.ErrorConflictType, "shared signature profile differs from the configured restriction")
+			}
+		}
+	}
+	return nil
+}
+
 func (a *Authority) validateStoredProfile(p *linkedca.Provisioner) error {
 	if !admin.HasProfileControls(p) {
 		return nil
@@ -115,6 +143,11 @@ func (a *Authority) validateStoredProfile(p *linkedca.Provisioner) error {
 	ac := p.GetDetails().GetACME()
 	if admin.ProfileRevision(p) == "" || ac.GetDisableKem() || admin.DisablesSignaturePolicy(p) || !admin.SupportsSignaturePolicy(p) {
 		return admin.NewError(admin.ErrorBadRequestType, "invalid stored provisioner profile revision or action")
+	}
+	// A versioned, immutable base restriction can be applied by every
+	// replica. Never use this exception in the mutation path.
+	if a.readsSharedProfiles() && admin.SharedSignatureProfile(p) {
+		return signatureToCertificates(admin.SignaturePolicy(p)).Validate(false)
 	}
 	return a.checkProfileBackend(p)
 }
@@ -136,6 +169,17 @@ func (a *Authority) checkProfileBackend(p *linkedca.Provisioner) error {
 }
 
 func cachedProfileRevision(p provisioner.Interface) string {
+	// Disabled provisioners retain their administrative revision. Read
+	// metadata only, without making them eligible for authentication.
+	switch disabled := p.(type) {
+	case provisioner.Uninitialized:
+		p = disabled.Interface
+	case *provisioner.Uninitialized:
+		if disabled == nil {
+			return ""
+		}
+		p = disabled.Interface
+	}
 	_, revision, _ := provisioner.SignedSubjectSettings(p)
 	return revision
 }

@@ -31,7 +31,12 @@ import (
 
 func sharedServiceSetup(t *testing.T, target testutil.SQLBackend) (bootstrapFixture, IssuerServiceFile) {
 	t.Helper()
-	f := sharedBootstrapSetup(t, target, true)
+	return sharedServiceSource(t, target, false)
+}
+
+func sharedServiceSource(t *testing.T, target testutil.SQLBackend, token bool) (bootstrapFixture, IssuerServiceFile) {
+	t.Helper()
+	f := sharedBootstrapSource(t, target, true, token)
 	acmeListener := budgetListener(t)
 	id := enableBoundOrders(t, f.cfg, acmeListener)
 	f.listeners = append(f.listeners, acmeListener)
@@ -148,6 +153,9 @@ func issuerDial(address string) func(context.Context, string, string) (net.Conn,
 }
 
 func testSharedACME(t *testing.T, f bootstrapFixture, target testutil.SQLBackend, secondAddress string) {
+	exerciseSharedOrder(t, f, target, secondAddress, "order.example.test")
+}
+func exerciseSharedOrder(t *testing.T, f bootstrapFixture, target testutil.SQLBackend, secondAddress, name string) {
 	t.Helper()
 	directory := f.cfg.ACMEPublicURL + "/" + boundProvisioner + "/directory"
 	client, err := NewACMEClientWithAccountAlgorithmContext(t.Context(), directory, nil, jose.ES256, WithRootFile(f.cfg.ServiceTLS.Root))
@@ -160,7 +168,7 @@ func testSharedACME(t *testing.T, f bootstrapFixture, target testutil.SQLBackend
 	require.True(t, ok)
 	transport.CloseIdleConnections()
 	transport.DialContext = issuerDial(secondAddress)
-	created, err := client.NewTrackedOrderContext(t.Context(), []byte(`{"identifiers":[{"type":"dns","value":"order.example.test"}]}`))
+	created, err := client.NewTrackedOrderContext(t.Context(), []byte(`{"identifiers":[{"type":"dns","value":"`+name+`"}]}`))
 	require.NoError(t, err)
 	// Challenge validation is unchanged and qualified separately. Persist its
 	// actual authorization result through the same NoSQL owner as the server.
@@ -180,7 +188,7 @@ func testSharedACME(t *testing.T, f bootstrapFixture, target testutil.SQLBackend
 	ready, err := second.GetOrderContext(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, acme.StatusReady, ready.Status)
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{"order.example.test"}}, transitionKey(t, false))
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{name}}, transitionKey(t, false))
 	require.NoError(t, err)
 	csr, err := x509.ParseCertificateRequest(der)
 	require.NoError(t, err)

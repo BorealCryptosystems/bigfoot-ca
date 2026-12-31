@@ -91,6 +91,10 @@ jobs:
       - name: Check storage profiles and WebAssembly link
         if: runner.os == 'Linux' && matrix.cgo == '0'
         run: python3 -B ci/driver_profiles.py "${{ runner.temp }}/bigfoot-ca-ci/drivers"
+      - name: Qualify shared issuers through NoSQL on PostgreSQL and MySQL
+        if: runner.os == 'Linux' && matrix.cgo == '1'
+        timeout-minutes: 120
+        run: python3 -B ci/issuer_fixtures.py
       - name: Build and inspect the four modules
         run: go run ./ci/matrix.go ./ci/regressions.go --mode modfile --profile ${{ matrix.profile }} --go-version ${{ matrix.go }} --full=${{ inputs.full || matrix.profile == 'pqc-openssl' }} --out "${{ runner.temp }}/bigfoot-ca-ci"
       - name: Preserve qualification results

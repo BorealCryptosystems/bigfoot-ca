@@ -21,6 +21,7 @@ import (
 
 	gojose "github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
+	"github.com/smallstep/nosql/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
@@ -47,7 +48,11 @@ func bootstrapSetup(t *testing.T, engine registry.Engine, mode string) bootstrap
 	return bootstrapSetupWithKey(t, doc, manifest, public)
 }
 
-func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest string, public []byte, administration ...bool) bootstrapFixture {
+func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest string, public []byte) bootstrapFixture {
+	return bootstrapWithAdministration(t, doc, manifest, public, false, nil)
+}
+
+func bootstrapWithAdministration(t *testing.T, doc IssuerInitializationFile, manifest string, public []byte, administration bool, shared *testutil.SQLBackend) bootstrapFixture {
 	t.Helper()
 	writeIssuerInitialization(t, manifest, doc)
 	home := filepath.Join(t.TempDir(), "registry")
@@ -80,8 +85,11 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	prov := cfg.AuthorityConfig.Provisioners[len(cfg.AuthorityConfig.Provisioners)-1].(*provisioner.JWK)
 	prov.ID = ""
 	var grants []authority.IssuerAdminGrant
-	if len(administration) == 1 && administration[0] {
-		prov, grants = initializeIssuerFileAdministration(t, cfg, s)
+	if shared != nil {
+		prov.SignaturePolicy.AllowedECDSACurves = []string{"P-256"}
+	}
+	if administration {
+		prov, grants = initializeIssuerFileAdministration(t, cfg, s, shared)
 	}
 	ref, err := s.RegisterCRLScope(registry.CRLScope{Owner: path, IDP: "http://" + cfg.InsecureAddress + "/crl/first"})
 	require.NoError(t, err)
@@ -97,14 +105,24 @@ func bootstrapSetupWithKey(t *testing.T, doc IssuerInitializationFile, manifest 
 	require.True(t, ok)
 	rules.Certificates = []decision.Policy{{Scope: decision.Scope{Generation: path.Generation, Protocol: decision.Native, Provisioner: prov.GetID(), Population: "all", Signer: alg,
 		Subject: decision.Profile{Algorithm: decision.Algorithm{Name: "ECDSA", Curve: "P-256"}, Usage: x509.KeyUsageDigitalSignature, Extended: extended}}, Global: decision.Rights{Issue: decision.Allow}, CertificateSigning: decision.Permitted}}
+	if shared != nil {
+		other := rules.Certificates[0]
+		other.Scope.Subject.Algorithm = decision.Algorithm{Name: "ECDSA", Curve: "P-384"}
+		rules.Certificates = append(rules.Certificates, other)
+	}
 	rules.Revocation = []authority.RevocationGrant{{Token: true, Policy: decision.Policy{Scope: rules.Certificates[0].Scope, Global: decision.Rights{Revoke: decision.Allow}}}}
+	if shared != nil {
+		other := rules.Revocation[0]
+		other.Policy.Scope = rules.Certificates[1].Scope
+		rules.Revocation = append(rules.Revocation, other)
+	}
 	head, err := s.CurrentRevision()
 	require.NoError(t, err)
 	cfg = managedStartupConfiguration(t, cfg, s, spec)
 	require.NoError(t, s.Close())
 	doc.Source.KeyRef = hex.EncodeToString(initialized.Configuration.Site.KeyPlan[:])
 	bootstrap := IssuerBootstrapFile{
-		Service: IssuerServiceFile{Administration: grants, RegistryDatabase: doc.RegistryDatabase, RegistryDirectory: home, RegistryConfiguration: initialized.Configuration, Revision: head,
+		Service: IssuerServiceFile{Administration: grants, TokenManagers: doc.TokenManagers, RegistryDatabase: doc.RegistryDatabase, RegistryDirectory: home, RegistryConfiguration: initialized.Configuration, Revision: head,
 			AdmissionWaitSeconds: 300, AdmissionCapacity: 32, Sources: []IssuerSourceFile{doc.Source}, OtherRoles: [][]byte{}},
 		Approval: sha256.Sum256([]byte(uuid.NewString())), Policies: rules,
 	}

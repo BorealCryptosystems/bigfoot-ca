@@ -32,6 +32,18 @@ func (db *DB) SupportsScopedPolicies() bool {
 	return database.ScopeOf(store) == database.ExclusiveFileTransactions
 }
 
+// ReadsSharedProfiles describes a server handle, never permission to edit
+// a cached policy. All provisioner writes still require the existing
+// conditional-write path and exclusive ownership for scoped controls.
+func (db *DB) ReadsSharedProfiles() bool {
+	if db == nil {
+		return false
+	}
+	owner, ok := db.db.(*authoritydb.DB)
+	return ok && owner.SQLSchemaValidationOnly() && !owner.ExclusiveSQLAdmin() &&
+		database.ScopeOf(owner.DB) == database.SharedTransactions
+}
+
 type policySnapshotKey struct{}
 type eabCheckKey struct{}
 

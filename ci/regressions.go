@@ -31,10 +31,10 @@ func regressionSuites() []regressionSuite {
 		{pkg: "./authority/config", roots: []string{"TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
 		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
 		{pkg: "./authority/issuers", roots: []string{"TestIssuerPublicIdentity", "TestCompositeIssuerPublicIdentity"}},
-		{pkg: "./authority", roots: []string{"TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
+		{pkg: "./authority", roots: []string{"TestDisabledProfileDeletionRevision", "TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
 		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
-		{pkg: "./ca", roots: []string{"TestIssuerGuidedOperatorBoundary", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
+		{pkg: "./ca", roots: []string{"TestIssuerGuidedOperatorBoundary", "TestSharedSignatureProfilePublication", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
 	}
 }
 
@@ -95,7 +95,7 @@ func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
 	suites := []regressionSuite{
 		{pkg: "github.com/smallstep/nosql", roots: []string{"TestAtomicSQLConfirmedAbort", "TestAtomicSQLTransactionClock"}},
 		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL", "TestGuidedPlanSQL"}},
-		{pkg: "./ca", roots: []string{"TestIssuerGuidedSQL", "TestIssuerSharedServiceProcesses"}},
+		{pkg: "./ca", roots: []string{"TestIssuerGuidedSQL", "TestIssuerGuidedSharedSQL", "TestIssuerGuidedCatchupSQL", "TestIssuerGuidedTrafficSQL", "TestIssuerSharedServiceProcesses"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestBoundSQLJournalAuthority", "TestBoundSQLServerDeadline"}},
 	}
 	for i := range suites {

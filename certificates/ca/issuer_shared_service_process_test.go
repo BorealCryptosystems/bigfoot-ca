@@ -26,7 +26,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Only an instrumented test binary installs a barrier controller.
+var attachIssuerProbe func(*testing.T, *CA, *LocalIssuerService, registry.Digest) func(string) bool
+
 type issuerProcessInput struct {
+	Partition   bool
+	Probe       bool
+	Scope       registry.Digest
 	RuntimeFile string
 	Config      *config.Config
 	Service     IssuerServiceFile
@@ -130,6 +136,13 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 	for _, target := range testutil.SQLBackends(t) {
 		if target.Name == in.Engine && isSQLAuthorityStore(in.Config.DB) {
 			in.Config.DB.DataSource = target.DSN
+			if in.Partition {
+				require.True(t, in.Probe)
+				data, err := os.ReadFile(in.Service.RegistryDatabase.DataSourceFile)
+				require.NoError(t, err)
+				in.Config.DB.DataSource = string(data)
+				clear(data)
+			}
 		}
 	}
 	require.NotEmpty(t, in.Config.DB.DataSource)
@@ -153,6 +166,11 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 	instance, err := New(in.Config, WithQuiet(true), WithIssuerService(owned.Service()))
 	if err != nil {
 		t.Fatal("shared authority load failed")
+	}
+	var control func(string) bool
+	if in.Probe {
+		require.NotNil(t, attachIssuerProbe)
+		control = attachIssuerProbe(t, instance, owned, in.Scope)
 	}
 	for _, endpoint := range []struct {
 		addr string
@@ -179,6 +197,9 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 		if command == "stop" {
 			break
 		}
+		if control != nil && control(command) {
+			continue
+		}
 		management := owned.Service().Runtime()
 		switch command {
 		case "stage":
@@ -198,16 +219,24 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 			permit.Action = authority.InspectRevision
 			require.NoError(t, management.Validate(t.Context(), permit, candidate.candidate))
 			fmt.Println("ISSUER staged")
-		case "activate":
+		case "activate", "busy":
 			actor := &linkedca.Admin{Id: "operator", AuthorityId: "test-admin", ProvisionerId: "local", Type: linkedca.Admin_SUPER_ADMIN}
 			ctx := linkedca.NewContextWithAdmin(t.Context(), actor)
 			status, err := owned.administration.Activate(ctx, authority.RevisionSelection{
 				Authority: in.Service.RegistryConfiguration.Site.Authority, Expected: in.Service.Revision.Number,
 				Candidate: in.Candidate, Epoch: owned.store.Epoch(),
 			})
+			if command == "busy" {
+				require.ErrorIs(t, err, registry.ErrBusy)
+				fmt.Println("ISSUER busy")
+				continue
+			}
 			require.NoError(t, err)
 			require.Equal(t, in.Service.Revision.Number+1, status.Revision.Number)
 			fmt.Println("ISSUER activated")
+		case "withdraw":
+			require.NoError(t, owned.administration.Withdraw())
+			fmt.Println("ISSUER withdrawn")
 		case "current":
 			current, err := management.Current()
 			require.NoError(t, err)

@@ -171,6 +171,9 @@ func (a *Authority) ReloadAdminResources(ctx context.Context) (result error) {
 		if err != nil {
 			return admin.WrapErrorISE(err, "error getting provisioners to initialize authority")
 		}
+		if err := a.checkSharedDeclarations(provs); err != nil {
+			return err
+		}
 		for _, p := range provs {
 			if err := a.validateStoredProfile(p); err != nil {
 				return err

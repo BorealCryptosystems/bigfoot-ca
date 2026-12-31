@@ -115,6 +115,15 @@ func HasProfileControls(p *linkedca.Provisioner) bool {
 		ac.GetDisableKem() || ac.GetPublicDnsOnly() || ac.GetReplacementIdentifierPolicy() != "" || SignaturePolicy(p) != nil || DisablesSignaturePolicy(p)
 }
 
+// SharedSignatureProfile admits only a positive signature restriction.
+// KEM, replacement, scoped name and EAB controls use separate write protocols.
+func SharedSignatureProfile(p *linkedca.Provisioner) bool {
+	ac := p.GetDetails().GetACME()
+	return SupportsSignaturePolicy(p) && SignaturePolicy(p) != nil && !DisablesSignaturePolicy(p) &&
+		p.Policy == nil && ac.GetKemPolicy() == nil && ac.GetKemEnrollment() == nil && !ac.GetDisableKem() &&
+		!ac.GetPublicDnsOnly() && ac.GetReplacementIdentifierPolicy() == "" && !ac.GetRequireEab()
+}
+
 // CheckProfileAdmin protects writes to the allowed subject and proof profiles.
 func CheckProfileAdmin(ctx context.Context) error {
 	actor, ok := linkedca.AdminFromContext(ctx)

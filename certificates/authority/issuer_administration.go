@@ -123,9 +123,6 @@ func (m *IssuerAdministration) principal(ctx context.Context, global bool) (Issu
 	if snap == nil {
 		return empty, ErrIssuerPermission
 	}
-	if err := snap.lists.checkPin(); err != nil {
-		return empty, err
-	}
 	actor, ok := linkedca.AdminFromContext(ctx)
 	if !ok || actor == nil || actor.DeletedAt != nil && !actor.DeletedAt.AsTime().IsZero() || actor.Type != linkedca.Admin_SUPER_ADMIN && (global || actor.Type != linkedca.Admin_ADMIN) {
 		return empty, ErrIssuerPermission
@@ -133,6 +130,9 @@ func (m *IssuerAdministration) principal(ctx context.Context, global bool) (Issu
 	g, ok := m.grants[actor.Id]
 	if !ok || actor.AuthorityId != g.AdminAuthority || actor.ProvisionerId != g.LoginProvisioner || g.Authority != m.runtime.owner.store.AuthorityID() {
 		return empty, ErrIssuerPermission
+	}
+	if err := snap.lists.checkPin(); err != nil {
+		return empty, err
 	}
 	return g, nil
 }

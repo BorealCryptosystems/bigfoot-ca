@@ -4,6 +4,8 @@
 package ca
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -112,7 +114,19 @@ func TestIssuerGuidedSQL(t *testing.T) {
 	}
 }
 
-func guidedInitial(t *testing.T, engine registry.Engine, sql *testutil.SQLBackend, peers ...uuid.UUID) issuerFileFixture {
+func TestIssuerGuidedSharedSQL(t *testing.T) {
+	binary := os.Getenv("BIGFOOT_CLI_BIN")
+	if binary == "" {
+		t.Skip("CLI binary required")
+	}
+	for _, target := range testutil.SQLBackends(t) {
+		t.Run(target.Name, func(t *testing.T) {
+			exerciseGuidedTopology(t, binary, registry.Engine(target.Name), true, &target, &target, guidedRun{})
+		})
+	}
+}
+
+func guidedInitial(t *testing.T, engine registry.Engine, sql, shared *testutil.SQLBackend, peers ...uuid.UUID) issuerFileFixture {
 	t.Helper()
 	doc, manifest, spki := issuerInitializationFixture(t, engine, "local")
 	if sql != nil {
@@ -124,7 +138,7 @@ func guidedInitial(t *testing.T, engine registry.Engine, sql *testutil.SQLBacken
 		maintenancetest.PrivateFile(t, secret)
 		doc.RegistryDatabase = &IssuerRegistryDatabase{Type: sql.Name, DataSourceFile: secret, MaxOpenConns: 4, SQLOperationTimeout: "15s"}
 	}
-	b := bootstrapSetupWithKey(t, doc, manifest, spki, true)
+	b := bootstrapWithAdministration(t, doc, manifest, spki, true, shared)
 	if sql != nil {
 		b.doc.Service.ReplicaID = uuid.New()
 		b.doc.Replicas = &registry.ReplicaRequirement{Members: append([]uuid.UUID{b.doc.Service.ReplicaID}, peers...), MaxAgeSeconds: 120}
@@ -209,6 +223,32 @@ func reserveGuidedInput(t *testing.T, owner *LocalIssuerService, instance *CA, f
 }
 
 func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, pq bool, sql *testutil.SQLBackend) {
+	exerciseGuidedTopology(t, binary, engine, pq, sql, nil, guidedRun{})
+}
+
+// Only the instrumented test build can interrupt the second server.
+var interruptGuidedActivation func(*testing.T, string, **issuerProcess, issuerProcessInput, *AdminClient, *AdminClient, *authority.IssuerPlanView, authority.IssuerPlanApproval) *authority.IssuerPlanView
+
+type guidedRun struct {
+	cut           string
+	onlyARequired bool
+	observe       bool
+}
+
+func TestIssuerGuidedCatchupSQL(t *testing.T) {
+	binary := os.Getenv("BIGFOOT_CLI_BIN")
+	if binary == "" {
+		t.Skip("CLI binary required")
+	}
+	for _, target := range testutil.SQLBackends(t) {
+		t.Run(target.Name, func(t *testing.T) {
+			exerciseGuidedTopology(t, binary, registry.Engine(target.Name), true, &target, &target, guidedRun{onlyARequired: true})
+		})
+	}
+}
+
+func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine, pq bool, sql, shared *testutil.SQLBackend, mode guidedRun) {
+	cut := mode.cut
 	ctx := t.Context()
 	dir, err := os.MkdirTemp("", "guided")
 	require.NoError(t, err)
@@ -217,12 +257,22 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	if sql != nil {
 		peers = []uuid.UUID{uuid.New()}
 	}
-	f := guidedInitial(t, engine, sql, peers...)
+	// The approved participant set is explicit before any readiness failure.
+	requiredPeers := peers
+	if mode.onlyARequired {
+		requiredPeers = nil
+	}
+	f := guidedInitial(t, engine, sql, shared, requiredPeers...)
 	var restore func(*testing.T)
 	var older []byte
 	var peerDB *db.Config
 	if sql != nil {
-		peerDB = provisionGuidedPeer(t, f.cfg.DB)
+		if shared != nil {
+			require.Equal(t, shared.Name, f.cfg.DB.Type)
+			peerDB = f.cfg.DB
+		} else {
+			peerDB = provisionGuidedPeer(t, f.cfg.DB)
+		}
 		restore = captureGuidedRegistry(t, f.doc)
 	}
 	socket := filepath.Join(dir, "sock")
@@ -268,8 +318,15 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	roots.AddCert(root)
 	serveBudgetListener(t, instance, instance.insecureSrv, f.listeners[1])
 	native := newTransitionClient(t, f.cfg, roots, f.signer)
+	start := time.Now()
+	measure := func(label string) { t.Logf("timing %s_us=%d", label, time.Since(start).Microseconds()) }
 	old := native.issue(t, "before.example", false, f.generation, http.StatusCreated)
-	actor := issuerAPIClient{http: native.http, base: "https://" + f.cfg.Address, credentials: issuerFileAdminClient(t, f, "operator", old.issuer), root: f.cfg.ServiceTLS.Root, binary: binary}
+	measure("issue_before")
+	subject := "operator"
+	if shared != nil {
+		subject = authority.InitialAdminSubject
+	}
+	actor := issuerAPIClient{http: native.http, base: "https://" + f.cfg.Address, credentials: issuerFileAdminClient(t, f, subject, old.issuer), root: f.cfg.ServiceTLS.Root, binary: binary}
 	admin := actor.credentials
 	var peer *AdminClient
 	var peerNative transitionClient
@@ -285,7 +342,7 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		copy.ReplicaID = peers[0]
 		peerSocket = filepath.Join(dir, "second")
 		copy.OperatorSocket = peerSocket
-		peerInput = issuerProcessInput{Config: &other, Service: copy, Engine: sql.Name, RuntimeFile: filepath.Join(t.TempDir(), "runtime.json")}
+		peerInput = issuerProcessInput{Probe: cut != "", Config: &other, Service: copy, Engine: sql.Name, RuntimeFile: filepath.Join(t.TempDir(), "runtime.json")}
 		maintenancetest.PrivateDirectory(t, filepath.Dir(peerInput.RuntimeFile))
 		writeIssuerDocument(t, peerInput.RuntimeFile, copy)
 		proc = startIssuerProcess(t, peerInput)
@@ -296,7 +353,7 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 				proc.stop(t)
 			}
 		}()
-		peer = issuerFileAdminClient(t, f, "operator", old.issuer)
+		peer = issuerFileAdminClient(t, f, subject, old.issuer)
 		peerNative = newTransitionClient(t, f.cfg, roots, f.signer)
 		peerNative.http.Transport.(*http.Transport).DialContext = issuerDial(other.Address)
 		peer.client.Client.Transport = peerNative.http.Transport
@@ -329,6 +386,8 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	_, err = DeclareIssuerLocal(ctx, socket, IssuerLocalDeclaration{Alias: "R2", AnchorFile: anchor, Fingerprint: publicHex(sha256.Sum256(nil))})
 	require.Error(t, err)
 	var run func(string, ...string) []byte
+	var approvePeerRoot func()
+	var checkPeerKey func(*authority.IssuerPlanView, authority.IssuerPlanApproval)
 	if binary != "" {
 		run = guidedCommand(t, actor)
 		run("declare", "--socket="+socket, "--alias=R2", "--anchor-file="+anchor, "--fingerprint="+digest)
@@ -363,7 +422,30 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 			require.NoError(t, e)
 			_, e = pemutil.Serialize(signer, pemutil.WithPKCS8(true), pemutil.WithPassword(otherSecret), pemutil.ToFile(otherKey, 0600))
 			require.NoError(t, e)
-			run("declare", "--socket="+peerSocket, "--alias=R2", "--anchor-file="+otherRoot, "--fingerprint="+digest)
+			approvePeerRoot = func() {
+				run("declare", "--socket="+peerSocket, "--alias=R2", "--anchor-file="+otherRoot, "--fingerprint="+digest)
+			}
+			if shared == nil || cut != "" {
+				approvePeerRoot()
+				approvePeerRoot = nil
+			} else {
+				checkPeerKey = func(plan *authority.IssuerPlanView, decision authority.IssuerPlanApproval) {
+					// Same configured name and PIN, different underlying key. Restoration
+					// must recover the original binding, never silently replace it.
+					original, readErr := os.ReadFile(otherKey)
+					require.NoError(t, readErr)
+					defer clear(original)
+					replacement, marshalErr := pemutil.Serialize(transitionKey(t, pq), pemutil.WithPKCS8(true), pemutil.WithPassword(otherSecret))
+					require.NoError(t, marshalErr)
+					require.NoError(t, os.WriteFile(otherKey, pem.EncodeToMemory(replacement), 0600))
+					_, applyErr := peer.ApplyIssuerPlanWithContext(ctx, plan.ID, decision)
+					require.Error(t, applyErr)
+					seen, readErr := admin.GetIssuerPlanWithContext(ctx, plan.Name)
+					require.NoError(t, readErr)
+					require.Zero(t, seen.Revision)
+					require.NoError(t, os.WriteFile(otherKey, original, 0600))
+				}
+			}
 			run("declare", "--socket="+peerSocket, "--alias=key2", "--store=file", "--key="+otherKey, "--password-file="+otherFactor, "--public-key="+otherPublic)
 		}
 	} else {
@@ -374,12 +456,14 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	}
 	dp := "http://" + f.cfg.InsecureAddress + "/crl/second"
 	req := authority.IssuerPlanRequest{Name: "E2", Action: "move", Provisioner: "witness", From: old.issuer.Subject.CommonName, Root: "R2", KeyAlias: "key2", KeyType: algorithm, Subject: "E2", DistributionPoint: dp, ParentMaxAge: 3600}
-	if sql == nil && !pq {
+	if sql == nil && !pq || shared != nil {
 		other := wire
 		other.credentials = issuerFileAdminClient(t, f, "observer", old.issuer)
 		other.call(t, "POST", path, req, http.StatusForbidden)
 		other.credentials = nil
 		other.call(t, "POST", path, req, http.StatusUnauthorized)
+	}
+	if sql == nil && !pq {
 		wire.call(t, "POST", path, `{"name":"E2","keyAlias":{"reference":"forbidden"}}`, http.StatusBadRequest)
 		wire.call(t, "POST", path, `{"name":"E2","name":"E3"}`, http.StatusBadRequest)
 		for _, field := range []string{"provisioner", "root", "alias", "subject", "population", "from", "publication", "max-age"} {
@@ -423,12 +507,14 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		require.ErrorIs(t, e, registry.ErrMissing)
 	}
 	v := new(authority.IssuerPlanView)
+	start = time.Now()
 	if run != nil {
 		require.NoError(t, json.Unmarshal(run("plan", "--name=E2", "--action=move", "--provisioner=witness", "--from="+req.From, "--subject=E2", "--anchor-name=R2", "--key-alias=key2", "--key-type="+algorithm, "--parent-max-age=3600", "--distribution-point="+dp), v))
 	} else {
 		v, err = admin.CreateIssuerPlanWithContext(ctx, req)
 		require.NoError(t, err)
 	}
+	measure("plan")
 	if binary == "" {
 		require.Equal(t, reserved, v.ID)
 	}
@@ -453,6 +539,16 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	_, err = admin.ImportIssuerPlanWithContext(ctx, v.ID, in)
 	require.Error(t, err)
 	in.Chain[1] = leaf
+	if approvePeerRoot != nil {
+		_, missing := peer.ImportIssuerPlanWithContext(ctx, v.ID, in)
+		require.Error(t, missing)
+		pending, readErr := admin.GetIssuerPlanWithContext(ctx, v.Name)
+		require.NoError(t, readErr)
+		require.Equal(t, "awaiting-import", pending.State)
+		require.Equal(t, v.Version, pending.Version)
+		approvePeerRoot()
+	}
+	start = time.Now()
 	if peer != nil {
 		v, err = peer.ImportIssuerPlanWithContext(ctx, v.ID, in)
 		require.NoError(t, err)
@@ -467,6 +563,7 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		require.NoError(t, err)
 	}
 	require.NotEmpty(t, v.Fingerprint)
+	measure("import")
 	// Cross-interface recovery after a lost response uses the original request
 	// version. A changed certificate cannot reuse the same receipt.
 	recovered, e := admin.ImportIssuerPlanWithContext(ctx, v.ID, in)
@@ -513,7 +610,21 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	_, err = admin.ApplyIssuerPlanWithContext(ctx, v.ID, approval)
 	require.Error(t, err)
 	approval.Fingerprint = v.Fingerprint
-	if peer != nil {
+	if checkPeerKey != nil {
+		checkPeerKey(v, approval)
+	}
+	if mode.onlyARequired {
+		// No eligible replica can serve the target while A's source is absent.
+		require.Equal(t, []uuid.UUID{f.doc.ReplicaID}, v.Required.Members)
+		require.NoError(t, os.Rename(soft, soft+".hold"))
+		_, refused := admin.ApplyIssuerPlanWithContext(ctx, v.ID, approval)
+		require.NoError(t, os.Rename(soft+".hold", soft))
+		require.Error(t, refused)
+		before, e := owned.store.CurrentRevision()
+		require.NoError(t, e)
+		require.Equal(t, v.Base, before.Number)
+		native.issue(t, "not-ready.example", false, f.generation, http.StatusCreated)
+	} else if peer != nil {
 		waiting, e := peer.ApplyIssuerPlanWithContext(ctx, v.ID, approval)
 		require.NoError(t, e)
 		require.Equal(t, "waiting-replicas", waiting.State)
@@ -535,12 +646,30 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		require.Equal(t, "waiting-replicas", updated.State)
 		require.NotEqual(t, waiting.Candidate, updated.Candidate)
 		assertWaitingCheckpoint(t, peerInput.RuntimeFile, updated)
-		// Lose this participant after confirmation. Its old selection and intent
-		// survive independently of the other participant's decision.
-		require.NoError(t, proc.process.Kill())
-		require.Error(t, <-proc.exit)
-		proc = nil
+		if shared == nil {
+			// Lose this participant after confirmation. Its old selection and intent
+			// survive independently of the other participant's decision.
+			require.NoError(t, proc.process.Kill())
+			require.Error(t, <-proc.exit)
+			proc = nil
+		}
 	}
+	observe := func(base uint64) func(*authority.IssuerPlanView) {
+		if !mode.observe {
+			return nil
+		}
+		a := issuerFileAdminClient(t, f, subject, old.issuer)
+		b := issuerFileAdminClient(t, f, subject, old.issuer)
+		b.client.Client.Transport = peerNative.http.Transport
+		left := observeCurrent(t, a, base)
+		right := observeCurrent(t, b, base)
+		return func(v *authority.IssuerPlanView) {
+			left(v)
+			right(v)
+		}
+	}
+	observedMove := observe(v.Base)
+	start = time.Now()
 	if run != nil {
 		run("apply", "--plan=E2", "--approve="+v.Fingerprint)
 	} else {
@@ -550,10 +679,14 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		require.ErrorAs(t, err, &unknown)
 		require.EqualValues(t, http.StatusOK, loss.status.Load())
 	}
+	measure("apply")
 	result, err := admin.GetIssuerPlanWithContext(ctx, v.Name)
 	require.NoError(t, err)
 	require.Equal(t, v.Base+1, result.Revision)
 	require.True(t, result.Adopted)
+	if observedMove != nil {
+		observedMove(result)
+	}
 	assertActiveCheckpoint(t, f.filename, result)
 	firstWitness, err := os.ReadFile(f.filename)
 	require.NoError(t, err)
@@ -570,16 +703,37 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 	}
 	if sql != nil {
 		require.Equal(t, f.doc.ReplicaID.String(), result.LocalReplica)
-		proc = startIssuerProcess(t, peerInput)
-		assertActiveCheckpoint(t, peerInput.RuntimeFile, result)
+		if mode.onlyARequired {
+			// B did not stage the new selection. It must not serve the old
+			// one or fabricate local readiness from another replica's vote.
+			peerNative.issue(t, "not-staged.example", false, v.ID, http.StatusServiceUnavailable)
+			proc.stop(t)
+			proc = nil
+		}
+		if shared == nil || mode.onlyARequired {
+			proc = startIssuerProcess(t, peerInput)
+		}
+		start = time.Now()
 		peerNative.issue(t, "adopted.example", false, v.ID, http.StatusCreated)
+		measure("peer_issue_after")
+		assertActiveCheckpoint(t, peerInput.RuntimeFile, result)
+		if shared != nil {
+			// The issuer authorizes P-384, but the provisioner restricts both processes to P-256.
+			for _, client := range []transitionClient{native, peerNative} {
+				key, e := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+				require.NoError(t, e)
+				client.issueWithKey(t, "restricted.example", key, v.ID, http.StatusForbidden)
+			}
+		}
 		other, e := peer.GetIssuerPlanWithContext(ctx, v.Name)
 		require.NoError(t, e)
 		require.True(t, other.Adopted)
 		require.Equal(t, result.Candidate, other.Candidate)
-		require.Equal(t, append([]uuid.UUID{f.doc.ReplicaID}, peers...), result.Required.Members)
+		require.Equal(t, append([]uuid.UUID{f.doc.ReplicaID}, requiredPeers...), result.Required.Members)
 	}
+	start = time.Now()
 	next := native.issue(t, "after.example", false, v.ID, http.StatusCreated)
+	measure("issue_after")
 	require.Equal(t, leaf, next.issuer.Raw)
 	require.NoError(t, next.cert.CheckSignatureFrom(next.issuer))
 	require.NoError(t, next.issuer.CheckSignatureFrom(parent))
@@ -588,6 +742,13 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 		require.NotEqual(t, old.issuer.PublicKeyAlgorithm, next.issuer.PublicKeyAlgorithm)
 	}
 	require.Equal(t, result.Authority, owned.store.AuthorityID())
+	if mode.onlyARequired {
+		proc.stop(t)
+		proc = nil
+		peer = nil
+		assertActiveCheckpoint(t, peerInput.RuntimeFile, result)
+	}
+	var lastDecision *authority.IssuerPlanView
 	for _, action := range []string{"restrict", "revocation-only"} {
 		lifecycle := authority.IssuerPlanRequest{Name: "old-" + action, Action: action, From: req.From}
 		if action == "restrict" {
@@ -616,20 +777,52 @@ func exerciseGuidedIssuer(t *testing.T, binary string, engine registry.Engine, p
 			require.NoError(t, e)
 			require.Equal(t, "waiting-replicas", waiting.State)
 		}
-		committed, e := initiator.ApplyIssuerPlanWithContext(ctx, review.ID, consent)
+		observedChange := observe(review.Base)
+		start = time.Now()
+		var committed *authority.IssuerPlanView
+		if cut != "" && action == "restrict" {
+			committed = interruptGuidedActivation(t, cut, &proc, peerInput, admin, initiator, review, consent)
+		} else {
+			committed, e = initiator.ApplyIssuerPlanWithContext(ctx, review.ID, consent)
+		}
+		measure("apply_" + action)
 		require.NoError(t, e, action)
 		require.True(t, committed.Adopted)
+		if observedChange != nil {
+			observedChange(committed)
+		}
+		lastDecision = committed
 		if peer != nil {
 			native.issue(t, action+".example", false, v.ID, http.StatusCreated)
 		}
 	}
+	if mode.onlyARequired {
+		require.Equal(t, result.Revision+2, lastDecision.Revision)
+		assertActiveCheckpoint(t, peerInput.RuntimeFile, result)
+		proc = startIssuerProcess(t, peerInput)
+		peerNative.issue(t, "caught-up.example", false, v.ID, http.StatusCreated)
+		assertActiveCheckpoint(t, peerInput.RuntimeFile, lastDecision)
+		t.Logf("offline replica caught up from %d to %d", result.Revision, lastDecision.Revision)
+	}
+	start = time.Now()
 	native.revoke(t, old)
+	measure("revoke")
 	_, e = admin.CreateIssuerPlanWithContext(ctx, authority.IssuerPlanRequest{Name: "unsafe-retirement", Action: "retire", From: req.From})
 	require.Error(t, e)
 	past, e := admin.GetIssuerPlanWithContext(ctx, v.Name)
 	require.NoError(t, e)
 	require.Equal(t, result.Candidate, past.Candidate)
 	require.Equal(t, result.Revision, past.Revision)
+	if mode.observe {
+		for _, replica := range []*AdminClient{admin, peer} {
+			receipt, err := replica.GetIssuerPlanWithContext(ctx, v.Name)
+			require.NoError(t, err)
+			require.Equal(t, result.Decision, receipt.Decision)
+			require.Equal(t, result.Revision, receipt.Revision)
+		}
+		assertActiveCheckpoint(t, f.filename, lastDecision)
+		assertActiveCheckpoint(t, peerInput.RuntimeFile, lastDecision)
+	}
 	native.issue(t, "latest.example", false, v.ID, http.StatusCreated)
 	if proc != nil {
 		proc.stop(t)

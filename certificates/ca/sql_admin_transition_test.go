@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/smallstep/nosql/database"
 	"github.com/smallstep/nosql/testutil"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,17 @@ import (
 func prepareMigratedAdminStore(t *testing.T, cfg *config.Config, backend string) {
 	t.Helper()
 	cfg.AuthorityConfig.ExclusiveSQLAdmin = false
+	transitionSigner(t, cfg)
+	login := cfg.AuthorityConfig.Provisioners[0].(*provisioner.JWK)
+	login.ID = ""
+	cfg.AuthorityConfig.Provisioners = append(cfg.AuthorityConfig.Provisioners, &provisioner.ACME{Type: "ACME", Name: "disposable", SignaturePolicy: login.SignaturePolicy})
 	prepareRAStore(t, cfg, backend)
+	shared, err := db.OpenForRole(cfg.DB)
+	require.NoError(t, err)
+	require.NoError(t, ensureAuthorityRole(shared, cfg, &options{}))
+	require.NoError(t, shared.PrepareAuthorityTables())
+	checkPublishedProfiles(t, shared, cfg.DB, false)
+	require.NoError(t, shared.Shutdown())
 	cfg.AuthorityConfig.ExclusiveSQLAdmin = true
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)

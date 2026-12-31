@@ -127,7 +127,10 @@ func (m *IssuerAdministration) view(ctx context.Context, rev registry.Revision, 
 func (a *Authority) CurrentIssuerRevision(ctx context.Context, generation uuid.UUID) (RevisionView, error) {
 	m := a.IssuerAdministration()
 	g, err := m.principal(ctx, true)
-	if err != nil || !g.Read {
+	if err != nil {
+		return RevisionView{}, err
+	}
+	if !g.Read {
 		return RevisionView{}, ErrIssuerPermission
 	}
 	snap := m.runtime.snapshot()
@@ -187,7 +190,10 @@ func (m *IssuerAdministration) checkTransition(g IssuerAdminGrant, c *IssuerCand
 func (a *Authority) PreviewIssuerRevision(ctx context.Context, in RevisionSelection) (RevisionView, error) {
 	m := a.IssuerAdministration()
 	g, err := m.principal(ctx, true)
-	if err != nil || !g.Validate {
+	if err != nil {
+		return RevisionView{}, err
+	}
+	if !g.Validate {
 		return RevisionView{}, ErrIssuerPermission
 	}
 	if !m.stage.TryLock() {
@@ -257,7 +263,10 @@ func (m *IssuerAdministration) selected(in RevisionSelection, action RevisionAct
 // runtime. A nonzero status plus a cleanup error requires readback.
 func (m *IssuerAdministration) Activate(ctx context.Context, in RevisionSelection) (RevisionStatus, error) {
 	g, err := m.principal(ctx, true)
-	if err != nil || !g.Activate {
+	if err != nil {
+		return RevisionStatus{}, err
+	}
+	if !g.Activate {
 		return RevisionStatus{}, ErrIssuerPermission
 	}
 	if !m.stage.TryLock() {

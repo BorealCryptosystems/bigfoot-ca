@@ -295,7 +295,10 @@ func (x IssuerPlanChange) CheckNewIssuer(spec registry.RevisionSpec) error {
 func (m *IssuerAdministration) ApplyIssuerPlan(ctx context.Context, c IssuerCandidate, scope registry.Digest) (bool, RevisionStatus, error) {
 	var zero RevisionStatus
 	g, err := m.principal(ctx, true)
-	if err != nil || !g.Read || !g.PreparePlan || !g.LoadPlan || !g.Validate || !g.Activate || scope != (registry.Digest{}) && !g.PublishPlan {
+	if err != nil {
+		return false, zero, err
+	}
+	if !g.Read || !g.PreparePlan || !g.LoadPlan || !g.Validate || !g.Activate || scope != (registry.Digest{}) && !g.PublishPlan {
 		return false, zero, ErrIssuerPermission
 	}
 	if !m.stage.TryLock() {

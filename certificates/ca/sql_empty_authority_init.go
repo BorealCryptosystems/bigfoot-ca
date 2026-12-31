@@ -122,6 +122,9 @@ func InitializeEmptySQLAuthority(ctx context.Context, cfg *config.Config,
 	tx.Set(authorityRoleTable, authorityEABIndexKey,
 		authorityEABIndexComplete)
 	if role.Role == string(classicAuthorityRole) {
+		if err := appendSharedSignatureProfiles(tx, cfg); err != nil {
+			return err
+		}
 		if err := acmeNoSQL.AppendInitialClassicSQLBarrier(tx); err != nil {
 			return err
 		}

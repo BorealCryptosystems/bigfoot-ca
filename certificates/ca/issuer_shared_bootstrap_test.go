@@ -4,7 +4,9 @@
 package ca
 
 import (
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,8 +22,23 @@ import (
 
 func sharedBootstrapSetup(t *testing.T, target testutil.SQLBackend, portable bool) bootstrapFixture {
 	t.Helper()
+	return sharedBootstrapSource(t, target, portable, false)
+}
+
+func sharedBootstrapSource(t *testing.T, target testutil.SQLBackend, portable, token bool) bootstrapFixture {
+	t.Helper()
 	doc, manifest, public := issuerInitializationFixture(t, registry.Engine(target.Name), "local")
-	if portable {
+	if token {
+		key, source, selection, manager, closeProvider := issuerTokenTestKey(t)
+		spki, err := x509.MarshalPKIXPublicKey(key.Public())
+		require.NoError(t, err)
+		ref := source.Reference()
+		closeProvider()
+		public = spki
+		require.NoError(t, os.WriteFile(doc.PublicKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki}), 0600))
+		doc.Source = IssuerSourceFile{KeyRef: hex.EncodeToString(ref[:]), Token: selection}
+		doc.TokenManagers = []IssuerTokenManager{*manager}
+	} else if portable {
 		_, profile, err := decision.ParseSigningKey(public)
 		require.NoError(t, err)
 		doc.Source.LocalKeyRef = fixtureLocalPin(t, doc.Source.Local, profile)
@@ -72,6 +89,13 @@ func secondReplicaFiles(t *testing.T, service IssuerServiceFile, profile decisio
 	db.DataSourceFile = copyPrivate(db.DataSourceFile, "connection")
 	service.RegistryDatabase = &db
 	src := service.Sources[0]
+	if src.Token != nil {
+		require.Len(t, service.TokenManagers, 1)
+		manager := service.TokenManagers[0]
+		manager.PINFile = copyPrivate(manager.PINFile, "pin")
+		service.TokenManagers = []IssuerTokenManager{manager}
+		return service
+	}
 	src.Local = &IssuerFileKey{Reference: copyPrivate(src.Local.Reference, "issuer.key"), PasswordFile: copyPrivate(src.Local.PasswordFile, "factor")}
 	pin := fixtureLocalPin(t, src.Local, profile)
 	require.NotEqual(t, src.LocalKeyRef, pin)

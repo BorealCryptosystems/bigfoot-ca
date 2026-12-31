@@ -12,6 +12,10 @@ import (
 // key loading and process ownership are not remote administration operations.
 // These decisions describe exposure; runtime evidence is recorded separately.
 func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
+	r.add(t, "certificates/authority", internalOnly, "validate shared signature restrictions on administration reload without exposing a mutation", "Authority.readsSharedProfiles Authority.checkSharedDeclarations")
+	r.add(t, "certificates/authority/admin", internalOnly, "base signature restrictions are checked before publication and on every administration reload", "SharedSignatureProfile")
+	r.add(t, "certificates/authority/admin/db/nosql", internalOnly, "read capability only, no write or lease authority", "DB.ReadsSharedProfiles")
+	r.add(t, "certificates/ca", internalOnly, "append validated data to the empty authority publication, never a runtime writer", "appendSharedSignatureProfiles appendInitialProvisioners")
 	r.add(t, "certificates/authority/provisioner/decision", sdkOnly, "owned policy copies and exception inspection used by policy consumers; no new grant or execution endpoint",
 		"Policy.Clone Policy.ExceptionGrants")
 	r.add(t, "certificates/internal/mandate", internalOnly, "verified provisioner identity is bound after authentication; never accepted from the request's CSR or population field",

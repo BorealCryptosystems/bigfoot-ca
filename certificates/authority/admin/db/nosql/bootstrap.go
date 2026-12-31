@@ -15,7 +15,8 @@ import (
 
 // AddInitialAdministration prepares the first standalone provisioners and
 // administrator in the transaction that publishes a new authority role.
-// The caller holds the local store lock and must first prove it is empty.
+// The caller must prove emptiness under the local store lock or the
+// isolated SQL initialization session before publishing the transaction.
 // On error the caller must discard the transaction.
 func AddInitialAdministration(tx *database.Tx, provisions []*linkedca.Provisioner, subject string) error {
 	if tx == nil || subject == "" || len(provisions) == 0 || provisions[0].GetType() != linkedca.Provisioner_JWK {
@@ -28,7 +29,7 @@ func AddInitialAdministration(tx *database.Tx, provisions []*linkedca.Provisione
 			return errors.New("invalid or duplicate initial provisioner")
 		}
 		names[prov.Name] = true
-		// The caller publishes only to an empty, exclusively owned local store.
+		// The caller publishes only to an empty store during exclusive initialization.
 		// Generate the same revision receipt as an ordinary create without
 		// mutating the caller's configuration if the transaction aborts.
 		prov = proto.Clone(prov).(*linkedca.Provisioner)

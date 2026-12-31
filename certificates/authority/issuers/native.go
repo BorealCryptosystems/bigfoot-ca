@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"math/big"
 	"reflect"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/composite"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/identity"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mlkem"
@@ -171,6 +171,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 			return empty, err
 		}
 	}
+	if r.Protocol == registry.Native {
+		if err := racut.Check(ctx, racut.NativeReserving); err != nil {
+			return empty, err
+		}
+	}
 	id, err := s.Reserve(r)
 	if err != nil {
 		// A write error can hide a successful reservation. Re-read the
@@ -217,7 +222,13 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 		}
 		switch key := b.key.(type) {
 		case singleKey:
-			return plan.Sign(key.signer)
+			signed, err := plan.Sign(key.signer)
+			if err == nil && r.Protocol == registry.Native {
+				if err := racut.Check(ctx, racut.NativeSigned); err != nil {
+					return nil, err
+				}
+			}
+			return signed, err
 		case pairKey:
 			return plan.SignComposite(key.signer)
 		default:

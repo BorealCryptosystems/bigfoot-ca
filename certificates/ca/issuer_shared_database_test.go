@@ -62,6 +62,7 @@ func prepareSharedAuthorityFixture(t *testing.T, cfg *config.Config, target test
 	require.NoError(t, err)
 	tx.Cmp(authorityRoleTable, authorityEABIndexKey, nil)
 	tx.Set(authorityRoleTable, authorityEABIndexKey, authorityEABIndexComplete)
+	require.NoError(t, appendSharedSignatureProfiles(tx, cfg))
 	require.NoError(t, acmedb.AppendInitialClassicSQLBarrier(tx))
 	require.NoError(t, opened.Update(tx))
 }

@@ -51,7 +51,10 @@ type ImpactPage struct {
 func (m *IssuerAdministration) Impact(ctx context.Context, issuance uuid.UUID, token string) (ImpactPage, error) {
 	var empty ImpactPage
 	g, err := m.principal(ctx, false)
-	if err != nil || !g.ReadImpact {
+	if err != nil {
+		return empty, err
+	}
+	if !g.ReadImpact {
 		return empty, ErrIssuerPermission
 	}
 	r, err := m.object(g, issuance)
@@ -168,7 +171,10 @@ type IssuanceView struct {
 func (m *IssuerAdministration) Status(ctx context.Context, id uuid.UUID) (IssuanceView, error) {
 	var out IssuanceView
 	g, err := m.principal(ctx, false)
-	if err != nil || !g.ReadStatus {
+	if err != nil {
+		return out, err
+	}
+	if !g.ReadStatus {
 		return out, ErrIssuerPermission
 	}
 	r, err := m.object(g, id)

@@ -5,7 +5,9 @@ package authority
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
@@ -17,6 +19,28 @@ import (
 	"github.com/smallstep/nosql"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestDisabledProfileDeletionRevision(t *testing.T) {
+	for _, p := range []provisioner.Interface{
+		&provisioner.JWK{PolicyRevision: "current"},
+		&provisioner.ACME{KEMRevision: "current"},
+	} {
+		disabled := provisioner.Uninitialized{Interface: p, Reason: errors.New("disabled")}
+		for _, entry := range []provisioner.Interface{disabled, &disabled} {
+			rev := cachedProfileRevision(entry)
+			if rev != "current" || admin.CheckProfileDelete(t.Context(), rev) == nil {
+				t.Fatal("disabled provisioner lost its delete precondition")
+			}
+			ctx := linkedca.NewContextWithAdmin(t.Context(), &linkedca.Admin{Type: linkedca.Admin_SUPER_ADMIN})
+			if admin.CheckProfileDelete(admin.WithProfileDeleteMatch(ctx, strconv.Quote("previous")), rev) == nil {
+				t.Fatal("accepted stale revision")
+			}
+			if err := admin.CheckProfileDelete(admin.WithProfileDeleteMatch(ctx, strconv.Quote("current")), rev); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
 
 // The hook closes the real bbolt store only after validation. Both the write
 // and any subsequent reload go through the regular storage implementation.

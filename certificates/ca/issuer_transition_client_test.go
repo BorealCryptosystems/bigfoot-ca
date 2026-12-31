@@ -135,6 +135,16 @@ func (c transitionClient) issueWithKey(t *testing.T, name string, key crypto.Sig
 	data := c.post(t, "sign", name, claims, body, want)
 	if want == http.StatusForbidden || want == http.StatusUnauthorized || want == http.StatusServiceUnavailable {
 		require.NotContains(t, string(data), "BEGIN CERTIFICATE")
+		if want == http.StatusServiceUnavailable {
+			if string(data) == "issuer revision unavailable\n" {
+				return observedLeaf{}
+			}
+			var diagnostic struct {
+				ID uuid.UUID `json:"issuanceId"`
+			}
+			require.NoError(t, json.Unmarshal(data, &diagnostic))
+			return observedLeaf{id: diagnostic.ID}
+		}
 		return observedLeaf{}
 	}
 	require.Equal(t, http.StatusCreated, want)

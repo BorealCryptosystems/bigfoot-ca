@@ -16,6 +16,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 )
 
 // ErrRevisionRequired rejects unversioned mutations of a managed authority.
@@ -354,12 +355,20 @@ func (r *IssuerRuntime) install(ctx context.Context, p RevisionPermit, c IssuerC
 		err = c.Keys.CheckCurrent(ctx, o.guard, o.store, c.Activation)
 		snap.revision = p.Expected
 	} else {
+		if err = racut.Check(ctx, racut.PlanActivating); err != nil {
+			return zero, err
+		}
 		snap.revision, err = c.Keys.Activate(ctx, o.guard, o.store, c.Activation)
 	}
 	if err != nil {
 		return zero, err
 	}
 	if c.CommitPin != nil {
+		if action == ChangeRevision {
+			if err = racut.Check(ctx, racut.PlanCommitted); err != nil {
+				return zero, errors.Join(registry.ErrUncertain, err)
+			}
+		}
 		if err = c.CommitPin(ctx, snap.revision); err != nil {
 			return zero, errors.Join(registry.ErrUncertain, err)
 		}
@@ -370,6 +379,11 @@ func (r *IssuerRuntime) install(ctx context.Context, p RevisionPermit, c IssuerC
 	if old != nil {
 		if err := old.lists.signers.Close(); err != nil {
 			return status, errors.Join(issuers.ErrClose, err)
+		}
+	}
+	if action == ChangeRevision {
+		if err = racut.Check(ctx, racut.PlanPinned); err != nil {
+			return status, errors.Join(registry.ErrUncertain, err)
 		}
 	}
 	return status, nil

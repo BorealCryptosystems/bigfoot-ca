@@ -8,9 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin"
+	adminNoSQL "github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/admin/db/nosql"
 	"github.com/google/uuid"
+	"github.com/smallstep/linkedca"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
@@ -85,6 +90,53 @@ func TestExclusiveSQLAdminStore(t *testing.T) {
 	}
 }
 
+func checkPublishedProfiles(t *testing.T, store *db.DB, database *db.Config, exclusive bool) {
+	t.Helper()
+	profiles, err := adminNoSQL.New(store, admin.DefaultAuthorityID)
+	require.NoError(t, err)
+	require.Equal(t, exclusive, profiles.SupportsScopedPolicies())
+	require.Equal(t, !exclusive, profiles.ReadsSharedProfiles())
+	actors, err := profiles.GetAdmins(t.Context())
+	require.NoError(t, err)
+	require.Len(t, actors, 1)
+	ctx := linkedca.NewContextWithAdmin(t.Context(), actors[0])
+	cfg := &config.Config{DB: database, SkipValidation: true, AuthorityConfig: &config.AuthConfig{EnableAdmin: true, ExclusiveSQLAdmin: exclusive}}
+	cfg.Init()
+	a, err := authority.New(cfg, authority.WithSkipInit(), authority.WithDatabase(store), authority.WithAdminDB(profiles))
+	require.NoError(t, err)
+	require.NoError(t, a.ReloadAdminResources(ctx))
+	rows, err := profiles.GetProvisioners(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, p := range rows {
+		revision := admin.ProfileRevision(p)
+		require.NotEmpty(t, revision)
+		require.Equal(t, []string{"ECDSA", "ML-DSA-65"}, admin.SignaturePolicy(p).GetAllowedProfiles())
+		if p.Name == "witness" {
+			require.Equal(t, actors[0].ProvisionerId, p.Id)
+			continue
+		}
+		require.Equal(t, "disposable", p.Name)
+		match := admin.WithProfileDeleteMatch(ctx, strconv.Quote(revision))
+		require.ErrorContains(t, a.RemoveProvisioner(ctx, p.Id), "current provisioner revision required")
+		err = a.RemoveProvisioner(match, p.Id)
+		if exclusive {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "cannot remove a shared provisioner profile")
+			require.ErrorContains(t, profiles.DeleteProvisioner(match, p.Id), "cannot delete unversioned profile controls")
+		}
+	}
+	rows, err = profiles.GetProvisioners(ctx)
+	require.NoError(t, err)
+	if exclusive {
+		require.Len(t, rows, 1)
+		require.Equal(t, "witness", rows[0].Name)
+	} else {
+		require.Len(t, rows, 2)
+	}
+}
+
 func checkSQLAdminStore(t *testing.T, cfg *config.Config) {
 	t.Helper()
 	cfg.DB.MaxOpenConns = 2
@@ -106,6 +158,7 @@ func checkSQLAdminStore(t *testing.T, cfg *config.Config) {
 	require.False(t, active.ACMEMTCLifecycleSupported())
 	require.Error(t, acquireSQLAdminLease(other, cfg, opts))
 	require.NoError(t, active.PrepareAuthorityTables())
+	checkPublishedProfiles(t, active, cfg.DB, true)
 	serial := "314159"
 	require.NoError(t, active.Revoke(&db.RevokedCertificateInfo{Serial: serial}))
 	revoked, err := other.IsRevoked(serial)

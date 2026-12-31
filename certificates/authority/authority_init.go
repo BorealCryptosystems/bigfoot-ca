@@ -36,6 +36,9 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
 
+// InitialAdminSubject is the standalone service's existing first JWK administrator.
+const InitialAdminSubject = "bigfoot"
+
 // init performs validation and initializes the fields of an Authority struct.
 func (a *Authority) init() (err error) {
 	// Check if handler has already been validated/initialized.
@@ -516,7 +519,7 @@ func (a *Authority) init() (err error) {
 			// case if `bigfoot` isn't allowed to be signed by Name Constraints or the X.509 policy.
 			// We have protection for that when creating and updating a policy, but if a policy or
 			// Name Constraints are in use at the time of migration, that could lock the user out.
-			superAdminSubject := "bigfoot"
+			superAdminSubject := InitialAdminSubject
 			if err := a.adminDB.CreateAdmin(ctx, &linkedca.Admin{
 				ProvisionerId: firstJWKProvisioner.Id,
 				Subject:       superAdminSubject,
