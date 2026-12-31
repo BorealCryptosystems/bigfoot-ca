@@ -135,7 +135,7 @@ func TestRequiredRegressionSelection(t *testing.T) {
 			}
 		}
 	}
-	for _, root := range []string{"TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestMTCFamilyDriverCapabilities", "TestACMEProfilePreviewRestrictions", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestClassicPublicationConcurrentQuota", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMESchemaDiagnostic", "TestMTCRevocationCLI"} {
+	for _, root := range []string{"TestIssuerTransitionBetweenPQProfiles", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestMTCFamilyDriverCapabilities", "TestACMEProfilePreviewRestrictions", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestClassicPublicationConcurrentQuota", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMESchemaDiagnostic", "TestMTCRevocationCLI"} {
 		if !seen[root] {
 			t.Fatal("missing regression", root)
 		}

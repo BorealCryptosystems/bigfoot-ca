@@ -302,9 +302,11 @@ func TestIssuerTransitionBetweenPQProfiles(t *testing.T) {
 	next := transitionIssuerWithKeys(t, "two", cfg.InsecureAddress, parent, sub)
 	next.register(t, f.store)
 	require.NotEqual(t, first.spec.Profile, next.spec.Profile)
+	first.spec.State = decision.RevocationOnly
 	f.transitionRights(t, []transitionIssuer{first, next}, next.spec.CRLScope, decision.Rights{Issue: decision.Allow}, first.spec.Profile)
 	renewed := client.issue(t, "second.example", true, uuid.Nil, http.StatusCreated)
 	renewed.receipt(t, f.store, next)
+	client.issue(t, "previous.example", true, first.spec.Path.Generation, http.StatusForbidden)
 	for i, path := range []transitionIssuer{first, next} {
 		issued := []observedLeaf{initial, renewed}[i]
 		require.Equal(t, path.cert.Raw, issued.issuer.Raw)

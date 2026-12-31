@@ -122,6 +122,7 @@ type activePair struct {
 	a, b        *issuerProcess
 	left, right transitionClient
 	other       string
+	otherPublic string
 }
 
 func startActivePair(t *testing.T, target testutil.SQLBackend) activePair {
@@ -166,7 +167,7 @@ func startPairWithSource(t *testing.T, target testutil.SQLBackend, via *testutil
 	right := newTransitionClient(t, f.cfg, pool, f.signer)
 	right.http.Transport.(*http.Transport).DialContext = issuerDial(other.Address)
 	t.Logf("pair=%d/%d engine=%s epoch=%d N=%d candidate=%x", a.process.Pid, b.process.Pid, target.Name, service.RegistryConfiguration.Epoch, service.Revision.Number, ref)
-	return activePair{f, service, a, b, left, right, other.ACMEAddress}
+	return activePair{f, service, a, b, left, right, other.ACMEAddress, other.InsecureAddress}
 }
 func (p activePair) close(t *testing.T) { p.b.stop(t); p.a.stop(t) }
 
@@ -353,6 +354,8 @@ func testConcurrentIssuers(t *testing.T, target testutil.SQLBackend) {
 	right := exerciseSharedOrder(t, p.f, target, p.other, "second.example.test", finalizeSecond)
 	for _, cert := range []*x509.Certificate{shared, left, right} {
 		require.NoError(t, cert.CheckSignatureFrom(issued.issuer))
+		require.NotZero(t, cert.SerialNumber.Cmp(issued.cert.SerialNumber))
+		require.NotZero(t, cert.SerialNumber.Cmp(independent.cert.SerialNumber))
 	}
 	require.NotZero(t, left.SerialNumber.Cmp(right.SerialNumber))
 	require.NotZero(t, shared.SerialNumber.Cmp(left.SerialNumber))
@@ -395,7 +398,14 @@ func testConcurrentLists(t *testing.T, p activePair, issued, independent observe
 	head, _ := p.f.state(t)
 	require.Equal(t, p.service.Revision.Number+1, head.Number)
 	p.a.expect(t, "publish", "published")
-	after, err := x509.ParseRevocationList(p.left.readList(t, e))
+	published := p.left.readList(t, e)
+	// Keep the signed distribution point while querying B's public listener.
+	transport := p.right.http.Transport.(*http.Transport).Clone()
+	transport.DialContext = issuerDial(p.otherPublic)
+	reader := transitionClient{http: &http.Client{Transport: transport, Timeout: p.right.http.Timeout, CheckRedirect: p.right.http.CheckRedirect}}
+	defer reader.http.CloseIdleConnections()
+	require.Equal(t, published, reader.readList(t, e))
+	after, err := x509.ParseRevocationList(published)
 	require.NoError(t, err)
 	require.NoError(t, after.CheckSignatureFrom(issued.issuer))
 	require.Equal(t, last.Number.Uint64()+1, after.Number.Uint64())
