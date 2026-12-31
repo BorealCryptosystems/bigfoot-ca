@@ -165,6 +165,38 @@ func TestMTCPublicDistributionConfigValidation(t *testing.T) {
 	if err := base.ValidateForDatabase("127.0.0.1:9000", &db.Config{Type: "bbolt", DataSource: "authority.db"}); err != nil {
 		t.Fatalf("public distribution configuration rejected: %v", err)
 	}
+	t.Run("LDP independent cadence", func(t *testing.T) {
+		cfg := *base
+		public := *base.Public
+		cfg.Public = &public
+		cfg.LDP = &MTCLDPConfig{ExperimentalOID: "1.3.6.1.4.1.68084.1.2.2.1.1", MaxExtensionBytes: 512}
+		store := &db.Config{Type: "bbolt", DataSource: "authority.db"}
+		check := func(valid bool) {
+			t.Helper()
+			if (cfg.ValidateForDatabase("127.0.0.1:9000", store) == nil) != valid {
+				t.Fatalf("unexpected validity, expected %v", valid)
+			}
+		}
+		for _, interval := range []time.Duration{time.Second, 5 * time.Minute, 0, -time.Second} {
+			public.LDPCheckpointInterval = &provisioner.Duration{Duration: interval}
+			check(interval > 0)
+		}
+		public.LDPCheckpointInterval = &provisioner.Duration{Duration: time.Second}
+		public.MaxActiveLandmarks = 257
+		check(false)
+		public.MaxActiveLandmarks = 256
+		check(true)
+		public.WriteTimeout = &provisioner.Duration{Duration: 118 * time.Second}
+		check(true)
+		public.WriteTimeout.Duration++
+		check(false)
+		public.WriteTimeout = &provisioner.Duration{Duration: 2 * time.Second}
+		public.MaxCheckpointAge = &provisioner.Duration{Duration: 2 * time.Second}
+		check(false)
+		public.MaxCheckpointAge = base.Public.MaxCheckpointAge
+		cfg.LDP = nil
+		check(false)
+	})
 	t.Run("family LDP capacity", func(t *testing.T) {
 		cfg := *base
 		cfg.MaxActiveLandmarks = 8

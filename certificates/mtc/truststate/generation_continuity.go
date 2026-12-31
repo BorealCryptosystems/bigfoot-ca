@@ -37,6 +37,9 @@ func DecodeGenerationReferences(data, payload []byte, now time.Time, maxBytes in
 		return nil, err
 	}
 	if len(data) == 0 {
+		if document.Resolution != nil {
+			return nil, ErrContinuityProof
+		}
 		for _, log := range document.Logs {
 			if len(log.Retained) != 0 {
 				return nil, ErrState
@@ -59,7 +62,8 @@ func DecodeGenerationReferences(data, payload []byte, now time.Time, maxBytes in
 
 // BuildGenerationContinuity builds public paths for one destination and exact
 // candidate. references supplies one reference and signed checkpoint notes
-// per retained log, in document order; caller-supplied paths are replaced by
+// per retained log, in document order. For recovery the signed target R
+// precedes those items. Caller-supplied paths are replaced by
 // paths read from sources and then verified. No signing or append occurs.
 // Empty replacement returns no evidence. This result grants no approval;
 // preparation rechecks the actual destination state and all required evidence.
@@ -97,8 +101,13 @@ func BuildGenerationContinuity(ctx context.Context, destination GenerationHeadsV
 	result := GenerationEvidenceV1{FormatVersion: 1, Instance: identity,
 		PolicyVersion: document.PolicyVersion, Digest: sha256.Sum256(payload)}
 	index := 0
-	for _, log := range document.Logs {
-		if len(log.Retained) == 0 {
+	logs := document.Logs
+	if r := document.Resolution; r != nil {
+		logs = append([]GenerationLog{{Number: r.Resume.Log}}, logs...)
+	}
+	for i, log := range logs {
+		recovering := i == 0 && document.Resolution != nil
+		if !recovering && len(log.Retained) == 0 {
 			continue
 		}
 		if index >= len(references) || references[index].Number != log.Number {
@@ -115,9 +124,17 @@ func BuildGenerationContinuity(ctx context.Context, destination GenerationHeadsV
 				break
 			}
 		}
+		if recovering && (previous == nil || references[index].Size != document.Resolution.Resume.Size || references[index].Root != document.Resolution.Resume.Root) {
+			return nil, ErrState
+		}
 		evidence, err := buildGenerationLogEvidence(ctx, document, log, references[index], source, previous, now)
 		if err != nil {
 			return nil, err
+		}
+		if recovering {
+			if err := buildRecoveryPath(ctx, document, source, *previous, &evidence, now); err != nil {
+				return nil, err
+			}
 		}
 		result.Logs = append(result.Logs, evidence)
 		index++
@@ -187,6 +204,10 @@ func buildGenerationLogEvidence(ctx context.Context, document TrustGenerationV1,
 				return GenerationLogEvidence{}, err
 			}
 			signed, _, err := cosign.ParseCheckpointNote(item.Note, origin, name, signer.Public)
+			if document.Continuity != nil && !signer.Required && errors.Is(err, cosign.ErrRejectedVote) {
+				result.Cosigners = append(result.Cosigners, GenerationCheckpointEvidence{ID: bytes.Clone(item.ID), Note: bytes.Clone(item.Note)})
+				break
+			}
 			if err != nil {
 				return GenerationLogEvidence{}, err
 			}
@@ -200,7 +221,7 @@ func buildGenerationLogEvidence(ctx context.Context, document TrustGenerationV1,
 			break
 		}
 	}
-	if previous != nil {
+	if previous != nil && previous.Size > 0 {
 		result.PreviousConsistency, err = proof(0, previous.Size, reference.Size)
 		if err != nil {
 			return GenerationLogEvidence{}, err

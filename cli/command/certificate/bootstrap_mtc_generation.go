@@ -6,11 +6,15 @@ package certificate
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
@@ -44,6 +48,26 @@ func bootstrapMTCGeneration(ctx *cli.Context, payload []byte, version uint64, di
 	documentIdentity, err := document.Instance.Identity()
 	if err != nil || documentIdentity != identity {
 		return errors.New("generation does not match the pinned CA instance")
+	}
+	if ctx.Bool("preview") {
+		if err := rejectMTCOptions(ctx, "policy comparison requires no evidence or delegated transport", "generation-evidence",
+			"validation-spki-sha256", "publication-certificate", "distribution-root", "distribution-client-cert", "distribution-client-key"); err != nil {
+			return err
+		}
+		operation, stop := cautils.CommandContext()
+		defer stop()
+		operation, cancel := context.WithTimeout(operation, ctx.Duration("generation-timeout"))
+		defer cancel()
+		state, err := truststate.OpenGenerationFilesForInspection(operation, ctx.Args().Get(1), ctx.Args().Get(2), pin, limit, ctx.Duration("trust-lock-timeout"))
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, state.Close()) }()
+		current, err := state.ReadGeneration(operation, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return previewGeneration(ctx, current, document, digest)
 	}
 	var evidence []byte
 	if path := ctx.String("generation-evidence"); path != "" {
@@ -159,4 +183,78 @@ func generationTLSClient(ctx *cli.Context, origin string, limit int, timeout tim
 	return transport.NewClient(origin, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots,
 		Certificates: []tls.Certificate{identity}}, transport.ClientOptions{
 		Timeout: timeout, MaxRequestBytes: int64(limit), MaxResponseBytes: 2*int64(limit) + 4096})
+}
+
+// Compare every canonical policy field, including fields added by future
+// versions. Never print raw URLs, roots, key bytes or untrusted text.
+func previewGeneration(ctx *cli.Context, current truststate.GenerationSnapshot, document truststate.TrustGenerationV1, digest [32]byte) error {
+	fields := func(d truststate.TrustGenerationV1) (map[string]json.RawMessage, error) {
+		data, err := json.Marshal(d)
+		if err != nil {
+			return nil, err
+		}
+		var m map[string]json.RawMessage
+		err = json.Unmarshal(data, &m)
+		return m, err
+	}
+	old, err := fields(current.Document)
+	if err != nil {
+		return err
+	}
+	next, err := fields(document)
+	if err != nil {
+		return err
+	}
+	var changed []string
+	for k, v := range old {
+		if !bytes.Equal(v, next[k]) {
+			changed = append(changed, k)
+		}
+	}
+	for k := range next {
+		if _, found := old[k]; !found {
+			changed = append(changed, k)
+		}
+	}
+	sort.Strings(changed)
+	if len(changed) == 0 {
+		changed = []string{"none"}
+	}
+	_, err = fmt.Fprintf(ctx.App.Writer, "Current %s (SHA-256 %x)\nPreview %s (SHA-256 %x)\nChanged fields: %s\nPolicy comparison only. No proof verified or generation applied.\n",
+		generationPermissions(current.Document), current.Digest, generationPermissions(document), digest, strings.Join(changed, ", "))
+	return err
+}
+
+// generationPermissions reports validated role and source names, never
+// reader-specific heads, endpoint URLs, keys or data from an untrusted proof.
+func generationPermissions(d truststate.TrustGenerationV1) string {
+	text := fmt.Sprintf("generation=%d logs=%d..%d default=%s validation=%s", d.PolicyVersion,
+		d.LogRange.First, d.LogRange.Last, d.Distribution, d.Validation.Mode)
+	if d.Validation.Role != "" {
+		text += " role=" + d.Validation.Role
+	}
+	text += fmt.Sprintf(" quorum=%d mode=%v revocation=%s purpose=%d", d.MinimumValid, d.Mode, d.Revocation, d.Purpose)
+	for _, signer := range d.Cosigners {
+		text += fmt.Sprintf(" signer=%q(required=%t,id=%x,algorithm=%q,key-sha256=%x)", signer.Role, signer.Required, signer.ID, signer.Algorithm, sha256.Sum256(signer.Public))
+	}
+	if d.Continuity == nil {
+		return text + " continuity=disabled"
+	}
+	if d.Resolution != nil {
+		text += fmt.Sprintf(" conflict-resolution-log=%d", d.Resolution.Resume.Log)
+	}
+	p := d.Continuity
+	text += fmt.Sprintf(" continuity=per-log bootstrap=%t older-certificate=%t conflict-certificate=%t max-age=%ds future-skew=%ds",
+		p.AllowBootstrap, p.AllowOlderCertificate, p.PermitsConflictCertificate(), p.MaxAgeSeconds, p.FutureSkewSeconds)
+	for _, source := range p.Sources {
+		rights := "checkpoint+subtree-proof"
+		switch source {
+		case "files":
+			rights = "checkpoint+local-proof"
+		case "trusted-update":
+			rights = "checkpoint+delegated-subtree-validation"
+		}
+		text += " " + source + "=" + rights
+	}
+	return text
 }

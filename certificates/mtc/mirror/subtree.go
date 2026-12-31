@@ -10,6 +10,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -41,7 +42,10 @@ func (r *Replica) signSubtree(reference checkpoint.State,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	current, err := r.State()
-	if err != nil || reference.Size > current.Size {
+	if err != nil {
+		return cosign.Signature{}, err
+	}
+	if reference.Size > current.Size {
 		return cosign.Signature{}, ErrReplica
 	}
 	err = r.read(func(tx database.ReadTransaction) error {
@@ -53,6 +57,9 @@ func (r *Replica) signSubtree(reference checkpoint.State,
 		if storedRootErr != nil {
 			return storedRootErr
 		}
+		if reference.Size == current.Size && !bytes.Equal(storedRoot, current.Root[:]) {
+			return ledger.ErrCorrupt
+		}
 		if !bytes.Equal(storedRoot, reference.Root[:]) {
 			return ErrReplica
 		}
@@ -62,8 +69,12 @@ func (r *Replica) signSubtree(reference checkpoint.State,
 		return cosign.Signature{}, err
 	}
 	actual, err := r.log.RangeHash(start, end)
-	if err != nil || actual != subtree {
-		return cosign.Signature{}, ErrReplica
+	if err != nil {
+		return cosign.Signature{}, err
+	}
+	// Both the signature and proof were checked against a stored checkpoint.
+	if actual != subtree {
+		return cosign.Signature{}, ledger.ErrCorrupt
 	}
 	return r.signer.Sign(r.origin, 0, start, end, subtree)
 }

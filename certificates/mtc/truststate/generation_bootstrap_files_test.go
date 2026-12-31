@@ -160,6 +160,18 @@ func TestGenerationExplicitLocalSchemaCreation(t *testing.T) {
 				if err := initializer.InitializeContext(t.Context(), failed); !errors.Is(err, database.ErrCompareFailed) {
 					t.Fatal("failed bootstrap comparison", err)
 				}
+				clocked, ok := domain.db.(database.ContextClockedInitializer)
+				if !ok {
+					t.Fatal("missing clocked bootstrap capability")
+				}
+				expired := new(database.Tx)
+				expired.CreateTable(generationTable)
+				expired.Cmp(generationTable, []byte("identity"), nil)
+				expired.AssertServerTimeWindow(time.Now().Add(-time.Hour), time.Now().Add(-time.Minute), time.Hour)
+				expired.Set(generationTable, []byte("identity"), []byte("uncommitted"))
+				if err := clocked.InitializeWithClockContext(t.Context(), expired); !errors.Is(err, database.ErrTimeConditionFailed) {
+					t.Fatal("expired bootstrap", err)
+				}
 				if present, err := nosql.TableExists(domain.db, generationTable); err != nil || present {
 					t.Fatal("failed transaction left its table", err)
 				}

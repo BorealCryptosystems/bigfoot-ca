@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	mtccert "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 	"github.com/stretchr/testify/require"
@@ -121,4 +122,10 @@ func TestGenerationCLIDelegatedBootstrapOverMutualTLS(t *testing.T) {
 	require.Equal(t, approval.Digest, snapshot.Digest)
 	require.Equal(t, f.document.Validation, snapshot.Document.Validation)
 	require.NoError(t, state.Close())
+	reader, err := f.openRelativeSource(t, "trusted-update")
+	require.NoError(t, err)
+	require.Equal(t, "trusted-update", reader.source)
+	require.Nil(t, reader.rpc)
+	// No retained root was approved by the delegated source.
+	require.ErrorIs(t, f.rejectedRelative(t, reader), mtccert.ErrCertificate)
 }

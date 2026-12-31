@@ -6,10 +6,12 @@ package truststate
 import (
 	"bytes"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 )
 
@@ -42,6 +44,8 @@ type GenerationLogEvidence struct {
 	Size                uint64
 	Root                merkle.Hash
 	Cosigners           []GenerationCheckpointEvidence
+	LDP                 *ldp.Checkpoint             `json:",omitempty"`
+	Partition           *merkle.Partition           `json:",omitempty"`
 	Subtrees            []GenerationSubtreeEvidence `json:",omitempty"`
 	PreviousConsistency []merkle.Hash               `json:",omitempty"`
 }
@@ -61,73 +65,31 @@ func verifyGenerationLogEvidenceAt(ctx context.Context, document TrustGeneration
 		}
 		return generationHead{}, ErrState
 	}
-	if evidence.Number != log.Number || len(log.Retained) == 0 || evidence.Size == 0 ||
-		evidence.Size > merkle.MaxTreeSize || evidence.Size < log.Retained[len(log.Retained)-1].Size ||
-		len(evidence.Cosigners) == 0 || len(evidence.Cosigners) > document.Limits.MaxCosignatures ||
+	if evidence.Number != log.Number || (len(log.Retained) == 0 && document.Continuity == nil) || evidence.Size == 0 ||
+		evidence.Size > merkle.MaxTreeSize ||
+		(len(evidence.Cosigners) == 0) != (evidence.LDP != nil) || len(evidence.Cosigners) > document.Limits.MaxCosignatures ||
 		len(evidence.PreviousConsistency) > maxGenerationProofHashes {
 		return generationHead{}, ErrState
 	}
-	policy, err := document.policyForLog(log.Number, now)
-	if err != nil || policy.ValidateStructure() != nil {
-		return generationHead{}, ErrState
-	}
-	origin, err := certificate.LogOrigin(document.Instance.CAID, log.Number)
-	if err != nil {
+	if err := authenticateGenerationTarget(ctx, document, evidence, now, freshness); err != nil {
 		return generationHead{}, err
 	}
-	verified := make(map[string]bool, len(evidence.Cosigners))
-	for _, item := range evidence.Cosigners {
-		if err := ctx.Err(); err != nil {
-			return generationHead{}, err
+	if freshness != nil && freshness.older {
+		if previous == nil || previous.Log != log.Number || previous.Size <= evidence.Size || previous.Conflict.Size != 0 {
+			return generationHead{}, ErrState
 		}
-		if len(item.Note) == 0 || len(item.Note) > document.Limits.MaxProofBytes ||
-			len(item.Consistency) > maxGenerationProofHashes {
-			return generationHead{}, ErrLimit
-		}
-		var approved *certificate.PolicyCosigner
-		for i := range policy.Cosigners {
-			if bytes.Equal(item.ID, policy.Cosigners[i].ID) {
-				approved = &policy.Cosigners[i]
-				break
+		if evidence.Partition != nil {
+			if len(evidence.PreviousConsistency) != 0 || evidence.Partition.Verify(evidence.Size, evidence.Root, previous.Size, previous.Root) != nil {
+				return generationHead{}, ErrContinuityProof
 			}
+		} else if !merkle.VerifyConsistency(previous.Size, 0, evidence.Size, evidence.PreviousConsistency, evidence.Root, previous.Root) {
+			return generationHead{}, ErrContinuityProof
 		}
-		if approved == nil {
-			continue
-		}
-		if verified[string(item.ID)] {
-			return generationHead{}, ErrState
-		}
-		name, err := certificate.Name(approved.ID)
-		if err != nil {
-			return generationHead{}, err
-		}
-		checkpoint, signature, err := cosign.ParseCheckpointNote(item.Note, origin, name, approved.Public)
-		if err != nil || checkpoint.Size < evidence.Size ||
-			!merkle.VerifyConsistency(checkpoint.Size, 0, evidence.Size, item.Consistency, evidence.Root, checkpoint.Root) {
-			return generationHead{}, ErrState
-		}
-		if freshness != nil {
-			if err := freshness.include(signature.Timestamp, now); err != nil {
-				return generationHead{}, err
-			}
-		}
-		verified[string(item.ID)] = true
+	} else if err := checkExtension(document, log.Number, previous, evidence); err != nil {
+		return generationHead{}, err
 	}
-	if len(verified) < policy.MinimumValid {
-		return generationHead{}, ErrState
-	}
-	for _, signer := range policy.Cosigners {
-		if signer.Required && !verified[string(signer.ID)] {
-			return generationHead{}, ErrState
-		}
-	}
-	if previous == nil {
-		if len(evidence.PreviousConsistency) != 0 {
-			return generationHead{}, ErrState
-		}
-	} else if previous.Log != log.Number || evidence.Size < previous.Size ||
-		!merkle.VerifyConsistency(evidence.Size, 0, previous.Size, evidence.PreviousConsistency, previous.Root, evidence.Root) {
-		return generationHead{}, ErrRollback
+	if len(log.Retained) > 0 && evidence.Size < log.Retained[len(log.Retained)-1].Size {
+		return generationHead{}, errors.Join(ErrState, ErrRetention)
 	}
 	if delegated {
 		// Only the subtree validation is delegated. The independent local
@@ -165,4 +127,146 @@ func verifyGenerationSubtreePaths(log GenerationLog, evidence GenerationLogEvide
 		return ErrState
 	}
 	return nil
+}
+
+// checkExtension receives only authenticated targets. It never substitutes a
+// cosigner witness size, a landmark boundary or a transport cursor for N.
+func checkExtension(d TrustGenerationV1, log uint16, h *generationHead, e GenerationLogEvidence) error {
+	if h != nil && (h.Log != log || h.Conflict.Size != 0) {
+		return ErrState
+	}
+	if h != nil && h.Size == e.Size && h.Root != e.Root {
+		if d.Continuity != nil {
+			return ErrDivergence
+		}
+		return ErrRollback
+	}
+	if e.Partition != nil && (d.Continuity == nil || len(e.PreviousConsistency) != 0) {
+		return ErrState
+	}
+	if h == nil || h.Size == 0 {
+		if d.Continuity != nil && !d.Continuity.AllowBootstrap || len(e.PreviousConsistency) != 0 || e.Partition != nil {
+			return ErrState
+		}
+		return nil
+	}
+	if h.Size > e.Size {
+		return errors.Join(ErrOlderCheckpoint, ErrRollback)
+	}
+	if e.Partition != nil {
+		if e.Partition.Verify(h.Size, h.Root, e.Size, e.Root) != nil {
+			return errors.Join(ErrContinuityProof, ErrRollback)
+		}
+	} else if !merkle.VerifyConsistency(e.Size, 0, h.Size, e.PreviousConsistency, h.Root, e.Root) {
+		return errors.Join(ErrContinuityProof, ErrRollback)
+	}
+	return nil
+}
+
+// authenticateGenerationTarget checks statements independently of any
+// transport-provided branch. It never grants permission to advance a head.
+func authenticateGenerationTarget(ctx context.Context, document TrustGenerationV1, evidence GenerationLogEvidence, now time.Time, freshness *generationCheckpointFreshness) error {
+	if evidence.Size == 0 || evidence.Size > merkle.MaxTreeSize || (len(evidence.Cosigners) == 0) != (evidence.LDP != nil) || len(evidence.Cosigners) > document.Limits.MaxCosignatures {
+		return ErrState
+	}
+	policy, err := document.policyForLog(evidence.Number, now)
+	if err != nil || policy.ValidateStructure() != nil {
+		return ErrState
+	}
+	origin, err := certificate.LogOrigin(document.Instance.CAID, evidence.Number)
+	if err != nil {
+		return err
+	}
+	if evidence.LDP != nil {
+		if document.Continuity == nil || !document.AllowsSource("ldp-amendment-v3") || freshness == nil || evidence.LDP.Size != evidence.Size || evidence.LDP.Root != evidence.Root {
+			return ErrState
+		}
+		times, err := ldp.VerifiedVotes(*evidence.LDP, policy, now, ldp.Freshness{MaxAge: freshness.maxAge, MaxFutureSkew: freshness.futureSkew})
+		if err != nil {
+			return err
+		}
+		for _, ts := range times {
+			if err := freshness.include(ts, now); err != nil {
+				return err
+			}
+		}
+	} else {
+		verified := make(map[string]bool, len(evidence.Cosigners))
+		// Every recognized line of a multi-signer note must have an
+		// explicit vote binding that same note. An SDK caller cannot
+		// silently strip an invalid optional signer by omitting its ID.
+		notes := make(map[string][]byte, len(evidence.Cosigners))
+		for _, item := range evidence.Cosigners {
+			id := string(item.ID)
+			if _, exists := notes[id]; exists {
+				return ErrState
+			}
+			notes[id] = item.Note
+		}
+		checked := make(map[string]bool)
+		for _, item := range evidence.Cosigners {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if len(item.Note) == 0 || len(item.Note) > document.Limits.MaxProofBytes ||
+				len(item.Consistency) > maxGenerationProofHashes {
+				return ErrLimit
+			}
+			if !checked[string(item.Note)] {
+				for _, signer := range policy.Cosigners {
+					name, err := certificate.Name(signer.ID)
+					if err != nil {
+						return err
+					}
+					present, err := cosign.CheckpointSignerPresent(item.Note, name)
+					if err != nil || present && !bytes.Equal(notes[string(signer.ID)], item.Note) {
+						return ErrState
+					}
+				}
+				checked[string(item.Note)] = true
+			}
+			var approved *certificate.PolicyCosigner
+			for i := range policy.Cosigners {
+				if bytes.Equal(item.ID, policy.Cosigners[i].ID) {
+					approved = &policy.Cosigners[i]
+					break
+				}
+			}
+			if approved == nil {
+				continue
+			}
+			name, err := certificate.Name(approved.ID)
+			if err != nil {
+				return err
+			}
+			checkpoint, signature, err := cosign.ParseCheckpointNote(item.Note, origin, name, approved.Public)
+			optional := document.Continuity != nil && !approved.Required
+			if optional && errors.Is(err, cosign.ErrRejectedVote) {
+				continue
+			}
+			if err != nil || checkpoint.Size < evidence.Size ||
+				!merkle.VerifyConsistency(checkpoint.Size, 0, evidence.Size, item.Consistency, evidence.Root, checkpoint.Root) {
+				return ErrState
+			}
+			if freshness != nil {
+				if err := freshness.include(signature.Timestamp, now); err != nil {
+					if optional {
+						continue
+					}
+					return err
+				}
+			}
+			verified[string(item.ID)] = true
+		}
+		if len(verified) < policy.MinimumValid {
+			return ErrState
+		}
+		for _, signer := range policy.Cosigners {
+			if signer.Required && !verified[string(signer.ID)] {
+				return ErrState
+			}
+		}
+	}
+
+	return ctx.Err()
 }

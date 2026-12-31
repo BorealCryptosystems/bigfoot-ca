@@ -8,6 +8,11 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/checkpoint"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
+	"github.com/smallstep/nosql/database"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db"
@@ -86,7 +91,74 @@ func checkMTCSharedFamilyReadOnlyAfterLeaseLoss(t *testing.T, x *mtcFamilyConfig
 	require.NoError(t, err)
 	template, spki := mtcAppendSubject(t)
 	require.Equal(t, uint16(3), options.Runtime.Trust.LogNumber)
-	require.NoError(t, instance.mtc.family.owner.ReleaseSQLAuthorityFence())
+	historical, _, err := instance.mtc.family.forNumber(ctx, 1)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, historical.Close()) }()
+	selection, err := ledger.OpenLDPStore(historical.Journal)
+	require.NoError(t, err)
+	prior, token, err := selection.LDPSelection(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
+	effects, err := instance.mtc.family.owner.NewMTCSQLJournalEffectClaimer(authorityRoleTable, prior.State.Origin)
+	require.NoError(t, err)
+	owner := instance.mtc.family.owner
+	// Two preparations have captured the same authenticated envelope.
+	// Their distinct selection instants identify the winner, but introduce
+	// no signature and no new position. Both use the real SQL owner.
+	begin := make(chan struct{})
+	type result struct {
+		at  time.Time
+		err error
+	}
+	ends := make(chan result, 2)
+	instant := time.Now().UTC()
+	for i := 0; i < 2; i++ {
+		go func(at time.Time, old []byte) {
+			<-begin
+			ends <- result{at, selection.SelectLDP(ctx, effects, old, prior.State, prior.Note, at, 8)}
+		}(instant.Add(-time.Duration(i)*time.Nanosecond), token)
+	}
+	close(begin)
+	winner, other := <-ends, <-ends
+	if winner.err != nil {
+		winner, other = other, winner
+	}
+	require.NoError(t, winner.err)
+	require.ErrorIs(t, other.err, ledger.ErrConflict)
+	visible, updated, err := selection.LDPSelection(ctx)
+	require.NoError(t, err)
+	require.Equal(t, winner.at, visible.SelectedAt)
+	require.Equal(t, prior.State, visible.State)
+	require.Equal(t, prior.Note, visible.Note)
+	require.Equal(t, prior.Positions, visible.Positions)
+	require.NotEqual(t, token, updated)
+	token = updated
+	// Exercise the exact predicates returned to the publication owner.
+	// The successful comparison returns the read result through the
+	// additional lease predicate. A stale confirmation exposes nothing.
+	authority := effects.(interface {
+		PublicationChecks(checkpoint.State) (*database.Tx, error)
+	})
+	checks, err := authority.PublicationChecks(prior.State)
+	require.NoError(t, err)
+	require.Len(t, checks.Operations, 2)
+	confirmed := checks.Operations[1]
+	checks.Get(confirmed.Bucket, confirmed.Key)
+	require.NoError(t, owner.UpdateContext(ctx, checks))
+	require.Equal(t, confirmed.Value, checks.Operations[2].Result)
+	checks.Operations[1].Value = []byte("superseded")
+	require.ErrorIs(t, owner.UpdateContext(ctx, checks), database.ErrCompareFailed)
+	require.Nil(t, checks.Operations[2].Result)
+	checks, err = authority.PublicationChecks(prior.State)
+	require.NoError(t, err)
+	require.NoError(t, owner.ReleaseSQLAuthorityFence())
+	require.ErrorIs(t, owner.UpdateContext(ctx, checks), database.ErrTransactionClosed)
+	require.Error(t, selection.SelectLDP(ctx, effects, token, prior.State, prior.Note, time.Now().UTC(), 8))
+	require.NoError(t, selection.CheckLDPSelection(token), "lease loss must never change the LDP snapshot")
+	code, v3, err := mtcFamilyHTTPRead(x.public, http.MethodGet, x.config.MTC.Public.PrefixURL+"/1/ldp?v=3&st=0&ed=1")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, code)
+	verifyPublishedV3(t, x.public, x.config.MTC.Public.PrefixURL+"/1/", v3)
 	require.Error(t, instance.mtc.family.owner.AuthorityFenceHealth())
 	_, err = current.Issuer.SubmitContext(ctx, sha256.Sum256([]byte("family stale-owner refusal")), template, spki)
 	require.ErrorContains(t, err, "authority lease is closed")

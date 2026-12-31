@@ -49,11 +49,11 @@ func TestGenerationRetrieveLocalAndRefusals(t *testing.T) {
 	// Standalone and relative output share the canonical writer. Untrusted
 	// properties are never copied; foreign blocks are rejected before output.
 	canonical := filepath.Join(t.TempDir(), "standalone.pem")
-	require.NoError(t, reader.writeValidatedCertificate(der, canonical))
+	require.NoError(t, reader.writeValidatedCertificate(t.Context(), der, canonical, nil))
 	written, err := os.ReadFile(canonical)
 	require.NoError(t, err)
 	require.Equal(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), written)
-	require.Error(t, reader.writeValidatedCertificate(der, canonical))
+	require.Error(t, reader.writeValidatedCertificate(t.Context(), der, canonical, nil))
 	extra := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "UNTRUSTED METADATA", Bytes: []byte("ignored")})...)
 	_, err = decodeMTCBundle(extra, reader.trust)
 	require.Error(t, err)
@@ -65,18 +65,25 @@ func TestGenerationRetrieveLocalAndRefusals(t *testing.T) {
 	_, err = os.Stat(rejected)
 	require.True(t, os.IsNotExist(err))
 	require.NoError(t, reader.close())
-	for _, override := range []string{"--public", "--distribution-url=https://example.test", "--distribution-timeout=300s", "--log-number=0", "--max-entry-bundle-bytes=123", "--crl-file=absent"} {
-		t.Run(override, func(t *testing.T) {
-			options := append(append([]string(nil), args...), override)
+	for _, tc := range []struct{ override, reason string }{
+		{"--public", "do not override it with --public"},
+		{"--distribution-url=https://example.test", "private distribution options are not used"},
+		{"--distribution-timeout=300s", "C2SP overrides are not used"},
+		{"--log-number=0", "requires --log-number in 1..65535"},
+		{"--max-entry-bundle-bytes=123", "entry bundle bounds apply only to public C2SP"},
+		{"--crl-file=absent", "--crl-file is not applicable"},
+	} {
+		t.Run(tc.override, func(t *testing.T) {
+			options := append(append([]string(nil), args...), tc.override)
 			refused, err := openGenerationMTCReader(t.Context(), mtcOptionContext(t, command, options...), payload, 1<<20)
-			require.Error(t, err)
+			require.ErrorContains(t, err, tc.reason)
 			require.Nil(t, refused)
 		})
 	}
 	altered := bytes.Clone(payload)
 	altered[0] ^= 1
 	refused, err := openGenerationMTCReader(t.Context(), mtcOptionContext(t, command, args...), altered, 1<<20)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "differs from the active durable document")
 	require.Nil(t, refused)
 	// Failed opens release both files; the valid pair remains immediately usable.
 	reader, err = openGenerationMTCReader(t.Context(), mtcOptionContext(t, command, args...), payload, 1<<20)

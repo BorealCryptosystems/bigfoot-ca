@@ -126,13 +126,16 @@ def local_interruptions():
     exercise_required("local", env, "./ca", [root], required)
 
 
-def exercise_required(engine, env, package, cases, required):
+def exercise_required(engine, env, package, cases, required, *, race=False):
     pattern = "^(" + "|".join(cases) + ")$"
     # Do not forward raw test output, even on failure. Fixture secrets may
     # occur in diagnostics from dependencies.
-    proc = subprocess.run(["go", "test", "-count=1", "-timeout=45m", "-json",
-                           package, "-run", pattern], cwd=ROOT / "certificates",
-                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    command = ["go", "test"]
+    if race:
+        command.append("-race")
+    command.extend(["-count=1", "-timeout=45m", "-json", package, "-run", pattern])
+    proc = subprocess.run(command, cwd=ROOT / "certificates", env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode:
         sources = {p.name for p in (ROOT / "certificates" / package).glob("*_test.go")}
         details = failure_summary(required, proc.stdout, sources)

@@ -114,7 +114,7 @@ func (pair generationPair) capture(ctx context.Context) (capturedGenerationPair,
 		return capturedGenerationPair{}, err
 	}
 	anchorLimits := generationRecordLimits{MaxHeads: max(1, len(anchorSecurity.Heads)), MaxRanges: len(anchorSecurity.Ranges)}
-	if err := generationPreservesFloor(configSecurity, anchorSecurity, anchorLimits); err != nil {
+	if err := generationPreservesFloor(configSecurity, anchorSecurity, anchorLimits); err != nil && !interruptedRecovery(configSecurity, anchorSecurity, anchorLimits) {
 		return capturedGenerationPair{}, err
 	}
 	if bytes.Equal(config[generationSecurityField], anchor[generationSecurityField]) {
@@ -156,7 +156,7 @@ func equalGenerationHeads(first, second []generationHead) bool {
 		return false
 	}
 	for i := range first {
-		if first[i] != second[i] {
+		if !first[i].same(second[i]) {
 			return false
 		}
 	}
@@ -222,7 +222,7 @@ func (pair generationPair) publishWithWindow(ctx context.Context, before capture
 		if err != nil {
 			return err
 		}
-		if err := generationPreservesFloor(old, security, item.domain.limits); err != nil {
+		if err := approvedGenerationFloor(old, security, item.domain.limits, item.domain.resolution); err != nil {
 			return err
 		}
 	}
@@ -233,6 +233,9 @@ func (pair generationPair) publishWithWindow(ctx context.Context, before capture
 		}
 		// These nosql refusals are produced before commit (validation, unavailable
 		// handle, or rolled-back unsupported operation), not lost acknowledgements.
+		if errors.Is(err, database.ErrTransactionAborted) && !errors.Is(err, database.ErrTransactionConflict) && !errors.Is(err, database.ErrCompareFailed) && !errors.Is(err, database.ErrTimeConditionFailed) {
+			return err
+		}
 		if errors.Is(err, database.ErrTransactionNotStarted) || errors.Is(err, database.ErrInvalidTransaction) || errors.Is(err, database.ErrTransactionClosed) || errors.Is(err, database.ErrOpNotSupported) {
 			return err
 		}
@@ -263,16 +266,18 @@ func (pair generationPair) publishWithWindow(ctx context.Context, before capture
 	// Another publisher may have committed only its anchor so far. Our own two
 	// writes succeeded; classify the changed base before evaluating its pair.
 	if !equalGenerationRaw(observed.anchor, anchor) {
-		return pair.anchor.classifyGenerationChange(anchor, observed.anchor)
+		return errors.Join(ErrGenerationObservationFailed, pair.anchor.classifyGenerationChange(anchor, observed.anchor))
 	}
 	if _, err := observed.current(); err != nil {
-		return err
+		return errors.Join(ErrGenerationObservationFailed, err)
 	}
 	if !equalGenerationRaw(observed.configuration, config) {
-		return ErrGenerationIncomplete
+		return errors.Join(ErrGenerationObservationFailed, ErrGenerationIncomplete)
 	}
 	if window != nil {
-		return pair.anchor.accept(ctx, anchor, *window)
+		if err := pair.anchor.accept(ctx, anchor, *window); err != nil {
+			return errors.Join(ErrGenerationObservationFailed, err)
+		}
 	}
 	return nil
 }

@@ -18,7 +18,7 @@ var ErrUnattestedLandmark = errors.New("mtc trust: landmark metadata is a distri
 
 // ErrHeadConflict reports a changed captured head state or a native optimistic
 // transaction conflict, including independent log advances or identical writes.
-// It does not imply an inconsistent durable pair and never triggers a retry.
+// A bounded storage retry may revalidate the proof against a fresh capture.
 var ErrHeadConflict = errors.New("HEAD_CONFLICT")
 
 // GenerationLiveSubtree is an ephemeral validated landmark. Its roots never
@@ -31,11 +31,17 @@ type GenerationLiveSubtree struct {
 	expires          time.Time
 	starts           time.Time
 	observedMetadata bool
+	advanced         bool
+	olderBound       *GenerationHead
 }
 
 // Current checks the live proof's deadlines and its generation/CRL binding.
 // It performs no I/O other than bounded reads of the two nosql domains.
 func (live *GenerationLiveSubtree) Current(ctx context.Context, now time.Time) error {
+	return live.applicationError(live.current(ctx, now))
+}
+
+func (live *GenerationLiveSubtree) current(ctx context.Context, now time.Time) error {
 	if live == nil || live.verifier == nil || now.IsZero() {
 		return ErrState
 	}
@@ -49,7 +55,7 @@ func (live *GenerationLiveSubtree) Current(ctx context.Context, now time.Time) e
 // use, not a declaration that the landmark is retained in durable trust.
 func (live *GenerationLiveSubtree) Landmark(ctx context.Context, now time.Time) (uint64, time.Time, error) {
 	if live != nil && live.observedMetadata {
-		return 0, time.Time{}, ErrUnattestedLandmark
+		return 0, time.Time{}, live.applicationError(ErrUnattestedLandmark)
 	}
 	if err := live.Current(ctx, now); err != nil {
 		return 0, time.Time{}, err
@@ -82,6 +88,9 @@ func (live *GenerationLiveSubtree) policy(ctx context.Context, now time.Time) (c
 // samples the current local/native store clocks, so a historical now cannot
 // authorize an expired live result.
 func (live *GenerationLiveSubtree) VerifyStandalone(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
+	return live.applicationResult(live.verifyStandalone(ctx, der, now))
+}
+func (live *GenerationLiveSubtree) verifyStandalone(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
 	policy, err := live.policy(ctx, now)
 	if err != nil {
 		return nil, err
@@ -99,13 +108,28 @@ func (live *GenerationLiveSubtree) VerifyStandalone(ctx context.Context, der []b
 // VerifyRelative requires a certificate matching the acquired landmark and
 // applies the same X.509, purpose and revocation checks as standalone use.
 func (live *GenerationLiveSubtree) VerifyRelative(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
-	return live.verifyRelative(ctx, der, now, false)
+	return live.applicationResult(live.verifyRelative(ctx, der, now, false))
+}
+func (live *GenerationLiveSubtree) applicationResult(leaf *x509.Certificate, err error) (*x509.Certificate, error) {
+	if err != nil {
+		return nil, live.applicationError(err)
+	}
+	return leaf, nil
+}
+
+// Failures after this handle advanced the head cannot undo its acquisition.
+// A different reader's advance never sets this marker.
+func (live *GenerationLiveSubtree) applicationError(err error) error {
+	if err != nil && live != nil && live.advanced && !errors.Is(err, ErrHeadAdvanced) {
+		return errors.Join(ErrHeadAdvanced, err)
+	}
+	return err
 }
 
 // VerifyRelativeForLifecycle defers only leaf expiry to the provisioner.
 // It does not authorize renewal/rekey or prove possession of a leaf key.
 func (live *GenerationLiveSubtree) VerifyRelativeForLifecycle(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
-	return live.verifyRelative(ctx, der, now, true)
+	return live.applicationResult(live.verifyRelative(ctx, der, now, true))
 }
 
 func (live *GenerationLiveSubtree) verifyRelative(ctx context.Context, der []byte, now time.Time, allowExpired bool) (*x509.Certificate, error) {

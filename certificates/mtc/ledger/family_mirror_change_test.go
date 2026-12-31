@@ -6,8 +6,10 @@ package ledger_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/internal/logstore"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
@@ -183,5 +185,68 @@ func TestNoSQLFamilyEmptyMirrorReplacement(t *testing.T) {
 			x.reopen(t)
 			assertMirrorReplacement(t, x.family, x.owner, replacement, true)
 		})
+	}
+}
+
+func TestMirrorReplacementRetiresOnlyLDPNote(t *testing.T) {
+	for _, driver := range []string{"bbolt", "badger", "badgerv2"} {
+		for _, damage := range []string{"intact", "absent", "corrupt"} {
+			t.Run(driver+"/"+damage, func(t *testing.T) {
+				x := newRotationFixtureCapacity(t, driver, 2)
+				now := time.Now().UTC().Truncate(time.Second)
+				j := x.appendCertificateEntry(t, 1, 0, now.Add(2*time.Hour))
+				x.appendCertificateEntry(t, 1, 1, now.Add(2*time.Hour))
+				x.publish(t, 1, j)
+				options := familyLandmarkOptions()
+				options.MaxScanEntries = 2
+				allocateFamilyLandmark(t, x, now, options)
+				replacement := mirrorReplacement(t, x, 1)
+				s, err := ledger.OpenLDPStore(j)
+				require.NoError(t, err)
+				ctx := t.Context()
+				require.NoError(t, s.SelectLDP(ctx, nil, nil, replacement.Head, replacement.PreviousNote, now, 2))
+				initial, token, err := s.LDPSelection(ctx)
+				require.NoError(t, err)
+				require.NotEmpty(t, token)
+				shared := [][]byte{familyRoleTable}
+				_, err = x.family.ReplaceCurrentMirror(ctx, x.owner, replacement, shared, mirrorRoleChange("wrong"))
+				require.ErrorIs(t, err, ledger.ErrConflict)
+				require.NoError(t, s.CheckLDPSelection(token))
+				// Keep the receipt intact. Either a deleted or a damaged
+				// public copy must still allow retiring the old signatures.
+				table := ledger.NoSQLJournalTable()
+				scoped, err := logstore.New(x.owner, 1, [][]byte{table}, nil)
+				require.NoError(t, err)
+				require.NoError(t, scoped.Del(table, []byte("LDP-v3-receipt")))
+				_, err = x.family.ReplaceCurrentMirror(ctx, x.owner, replacement, shared, mirrorRoleChange("mtc-authority"))
+				require.ErrorIs(t, err, ledger.ErrCorrupt)
+				require.NoError(t, scoped.Set(table, []byte("LDP-v3-receipt"), token))
+				require.NoError(t, s.CheckLDPSelection(token))
+				switch damage {
+				case "absent":
+					require.NoError(t, scoped.Del(table, []byte("LDP-v3")))
+				case "corrupt":
+					require.NoError(t, scoped.Set(table, []byte("LDP-v3"), []byte{1}))
+				}
+				_, err = x.family.ReplaceCurrentMirror(ctx, x.owner, replacement, shared, mirrorRoleChange("mtc-authority"))
+				require.NoError(t, err)
+				require.ErrorIs(t, s.CheckLDPSelection(token), ledger.ErrConflict)
+				retired, token, err := s.LDPSelection(ctx)
+				require.NoError(t, err)
+				require.True(t, retired.Retired)
+				require.Empty(t, retired.Note)
+				require.Equal(t, initial.Positions, retired.Positions)
+				require.NoError(t, s.SelectLDP(ctx, nil, token, replacement.Head, replacement.Note, now.Add(time.Second), 2))
+				current, token, err := s.LDPSelection(ctx)
+				require.NoError(t, err)
+				require.False(t, current.Retired)
+				require.Equal(t, replacement.Note, current.Note)
+				require.Equal(t, initial.Positions, current.Positions)
+				require.Equal(t, initial.Extended, current.Extended)
+				_, status, err := s.LDPIndex(0, replacement.Head.Size, token)
+				require.NoError(t, err)
+				require.Equal(t, ledger.LDPIndexComplete, status)
+			})
+		}
 	}
 }

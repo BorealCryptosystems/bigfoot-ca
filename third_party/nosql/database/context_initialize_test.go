@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestContextInitializationValidation(t *testing.T) {
@@ -57,5 +58,48 @@ func TestContextInitializationValidation(t *testing.T) {
 	}
 	if err := PrepareContextInitialization(t.Context(), nil); !errors.Is(err, ErrInvalidTransaction) {
 		t.Fatal(err)
+	}
+}
+
+func TestContextClockedInitializationValidation(t *testing.T) {
+	table, key := []byte("authority"), []byte("checkpoint")
+	makeTx := func() *Tx {
+		tx := new(Tx)
+		tx.CreateTable(table)
+		tx.Cmp(table, key, nil)
+		now := time.Now()
+		tx.AssertServerTimeWindow(now, now.Add(time.Minute), time.Second)
+		tx.Set(table, key, []byte("first"))
+		return tx
+	}
+	if err := PrepareClockedInitialization(t.Context(), makeTx()); err != nil {
+		t.Fatal(err)
+	}
+	for name, alter := range map[string]func(*Tx){
+		"repeated create":   func(tx *Tx) { tx.CreateTable(table) },
+		"empty compare key": func(tx *Tx) { tx.Operations[1].Key = nil },
+		"empty set key":     func(tx *Tx) { tx.Operations[3].Key = nil },
+		"premature set":     func(tx *Tx) { tx.Operations[1], tx.Operations[3] = tx.Operations[3], tx.Operations[1] },
+		"premature window":  func(tx *Tx) { tx.Operations[1], tx.Operations[2] = tx.Operations[2], tx.Operations[1] },
+		"late window":       func(tx *Tx) { tx.Operations[2], tx.Operations[3] = tx.Operations[3], tx.Operations[2] },
+		"no window":         func(tx *Tx) { tx.Operations = append(tx.Operations[:2], tx.Operations[3]) },
+		"repeated window": func(tx *Tx) {
+			tx.Operations = append(tx.Operations[:2], tx.Operations[2], tx.Operations[2], tx.Operations[3])
+		},
+		"zero skew":          func(tx *Tx) { tx.Operations[2].MaxClockSkew = 0 },
+		"nonpositive window": func(tx *Tx) { tx.Operations[2].TimeStart = tx.Operations[2].TimeBoundary },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tx := makeTx()
+			alter(tx)
+			tx.Operations[0].Result = []byte("stale")
+			tx.Operations[0].Swapped = true
+			if err := PrepareClockedInitialization(t.Context(), tx); !errors.Is(err, ErrInvalidTransaction) {
+				t.Fatalf("unexpected validation result: %v", err)
+			}
+			if tx.Operations[0].Swapped || tx.Operations[0].Result != nil {
+				t.Fatal("stale result")
+			}
+		})
 	}
 }

@@ -9,10 +9,11 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
-	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
@@ -27,13 +28,16 @@ type GenerationLDPResult struct {
 	Distribution ldp.LandmarkObservation
 }
 
-// GenerationLDPClient uses only the active generation's explicit v2 policy.
+// GenerationLDPClient uses only the active generation's explicit v3 policy.
 // It keeps one captured generation/head across approved endpoints under one
 // deadline. No legacy trust state, protocol fallback or signing is used.
 type GenerationLDPClient struct {
 	State          *truststate.GenerationStore
 	LogNumber      uint16
 	MaxPolicyBytes int
+	// OlderProof optionally supplies a local, public partition ending at the
+	// captured head. It is never sent to a distributor or used for promotion.
+	OlderProof *merkle.Partition
 }
 
 func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []byte) (GenerationLDPResult, error) {
@@ -48,8 +52,14 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 	if err != nil {
 		return GenerationLDPResult{}, err
 	}
-	if selected.Document.Distribution != "ldp-amendment-v2" || selected.Document.LDP == nil {
+	if !selected.Document.AllowsSource("ldp-amendment-v3") || selected.Document.LDP == nil {
 		return GenerationLDPResult{}, errInput
+	}
+	// Charge even the policy read to the single acquisition deadline.
+	ctx, cancel := context.WithDeadline(ctx, now.Add(time.Duration(selected.Document.LDP.TimeoutSeconds)*time.Second))
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return GenerationLDPResult{}, err
 	}
 	if selected.Document.Revocation == "crl" {
 		if _, err := client.State.RefreshGenerationCRL(ctx, selected.Version, selected.Digest, crlDER, now); err != nil {
@@ -75,26 +85,9 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 	if err != nil {
 		return GenerationLDPResult{}, err
 	}
-	heads, err := client.State.ExportGenerationHeads(ctx)
-	if err != nil {
-		return GenerationLDPResult{}, err
-	}
-	if heads.PolicyVersion != selected.Version || heads.Digest != selected.Digest {
-		return GenerationLDPResult{}, truststate.ErrGenerationChanged
-	}
-	expected := truststate.GenerationHead{Log: client.LogNumber, Root: merkle.EmptyHash()}
-	var local *ldp.LocalHead
-	for _, head := range heads.Heads {
-		if head.Log == client.LogNumber {
-			expected = head
-			if head.Size != 0 {
-				local = &ldp.LocalHead{Size: head.Size, Root: head.Root}
-			}
-			break
-		}
-	}
+	instance, expected := view.CapturedHead()
 	retrieval := *snapshot.Document.LDP
-	endpoints, err := ldp.ParseExtension(source.Leaf, retrieval.ExperimentalOID, retrieval.MaxURIBytes, retrieval.MaxURIBytes)
+	endpoints, err := ldp.ParseExtension(source.Leaf, retrieval.ExperimentalOID, 8, policy.Certificate.Limits.MaxExtensionBytes)
 	if err != nil {
 		return GenerationLDPResult{}, err
 	}
@@ -103,41 +96,84 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 		return GenerationLDPResult{}, err
 	}
 	defer rpc.Close()
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(retrieval.TimeoutSeconds)*time.Second)
-	defer cancel()
+
 	freshness := ldp.Freshness{MaxAge: time.Duration(retrieval.MaxCheckpointAgeSeconds) * time.Second,
 		MaxFutureSkew: time.Duration(retrieval.MaxFutureSkewSeconds) * time.Second}
 	var failures error
+	seen := map[uint64]*truststate.LDPObservation{}
+	var archive archiveSelection
+
 	for _, endpoint := range endpoints {
-		if now := time.Now(); now.Before(source.Leaf.NotBefore) || !now.Before(source.Leaf.NotAfter) {
-			return GenerationLDPResult{}, truststate.ErrValidationExpired
+		// ParseExtension already rejects repeated endpoints.
+		if !slices.Contains(retrieval.AllowedBaseURIs, endpoint) {
+			continue
+		}
+		attemptTime := time.Now().UTC()
+		if err := checkAcquisitionTime(source.Leaf, attemptTime); err != nil {
+			return GenerationLDPResult{}, err
 		}
 		if err := ctx.Err(); err != nil {
 			return GenerationLDPResult{}, errors.Join(failures, err)
 		}
-		if err := view.Current(ctx, time.Now()); err != nil {
+		if err := view.Current(ctx, attemptTime); err != nil {
 			return GenerationLDPResult{}, err
 		}
-		response, err := rpc.FetchV2(ctx, endpoint, ldp.RequestV2{Subtree: source.Interval, HeadSize: expected.Size})
+		response, err := rpc.FetchV3(ctx, endpoint, ldp.RequestV3{Subtree: source.Interval})
 		if err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}
-		observed, err := ldp.AuthenticateResponseV2(response, source, policy, local, time.Now().UTC(), freshness,
+		// Authenticate the quorum independently of any companion or proof.
+		// A broken proof must not erase an authenticated fork observation.
+		observation, err := view.ObserveLDPTarget(ctx, response.Checkpoint, seen[response.Checkpoint.Size])
+		if err != nil {
+			if errors.Is(err, ldp.ErrEncoding) {
+				failures = errors.Join(failures, err)
+				continue
+			}
+			return GenerationLDPResult{}, err
+		}
+		seen[response.Checkpoint.Size] = observation
+		observed, err := ldp.AuthenticateResponseV3(response, source, policy, nil, time.Now().UTC(), freshness,
 			retrieval.MaxLandmarkBytes, retrieval.MaxActiveLandmarks)
 		if err != nil {
-			if errors.Is(err, ldp.ErrCheckpointDivergence) || errors.Is(err, ldp.ErrContinuityInvalid) {
-				return GenerationLDPResult{}, err
-			}
 			failures = errors.Join(failures, err)
 			continue
 		}
-		evidence, err := generationLDPEvidence(response, observed, policy, heads.Instance, snapshot.Version, snapshot.Digest, client.MaxPolicyBytes)
+		partition, err := continuityPartition(ctx, rpc, endpoint, response, expected, &archive)
 		if err != nil {
-			return GenerationLDPResult{}, err
+			failures = errors.Join(failures, err)
+			continue
+		}
+		if response.Checkpoint.Size < expected.Size {
+			if client.OlderProof == nil || !selected.Document.Continuity.AllowOlderCertificate {
+				failures = errors.Join(failures, truststate.ErrOlderCheckpoint)
+				continue
+			}
+			partition = client.OlderProof
+		}
+		evidence, err := generationLDPEvidence(response, partition, observed, policy, instance, snapshot.Version, snapshot.Digest, client.MaxPolicyBytes)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		if response.Checkpoint.Size < expected.Size {
+			leaf, err := view.VerifyOlderRelative(ctx, evidence, der)
+			if err != nil {
+				if retryEndpoint(err) {
+					failures = errors.Join(failures, err)
+					continue
+				}
+				return GenerationLDPResult{}, err
+			}
+			return GenerationLDPResult{Certificate: leaf, Distribution: observed}, nil
 		}
 		live, err := view.AcquireSubtreeAtHead(ctx, evidence, expected, freshness.MaxAge, freshness.MaxFutureSkew, time.Now().UTC())
 		if err != nil {
+			if retryEndpoint(err) {
+				failures = errors.Join(failures, err)
+				continue
+			}
 			return GenerationLDPResult{}, err
 		}
 		leaf, err := live.VerifyRelative(ctx, der, time.Now().UTC())
@@ -149,46 +185,33 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 	return GenerationLDPResult{}, errors.Join(ldp.ErrRetrieval, failures, ctx.Err())
 }
 
-// Re-encodes existing public signatures in the existing SDK evidence format.
+func checkAcquisitionTime(leaf *x509.Certificate, now time.Time) error {
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("certificate not yet valid: %w", truststate.ErrValidationExpired)
+	}
+	if !now.Before(leaf.NotAfter) {
+		return truststate.ErrValidationExpired
+	}
+	return nil
+}
+
+// Only discard remote evidence. A local refusal, conflict, uncertain
+// commitment or policy change ends the whole operation.
+func retryEndpoint(err error) bool {
+	if errors.Is(err, truststate.ErrDivergence) || errors.Is(err, truststate.ErrGenerationIncomplete) || errors.Is(err, truststate.ErrGenerationObservationFailed) || errors.Is(err, truststate.ErrHeadAdvanced) {
+		return false
+	}
+	return errors.Is(err, truststate.ErrContinuityProof) || errors.Is(err, truststate.ErrOlderCheckpoint) || errors.Is(err, ldp.ErrEncoding) || errors.Is(err, truststate.ErrRetention)
+}
+
+// Carries original public signatures in the existing SDK evidence format.
 // It never signs. The generation verifier independently checks the complete
 // quorum, both roots and captured predecessor again before durable engagement.
-func generationLDPEvidence(response ldp.ResponseV2, observed ldp.LandmarkObservation,
+func generationLDPEvidence(response ldp.ResponseV3, partition *merkle.Partition, observed ldp.LandmarkObservation,
 	policy certificate.GenericTrust, instance [32]byte, version uint64, digest [32]byte, limit int,
 ) ([]byte, error) {
-	origin, err := certificate.LogOrigin(policy.Certificate.CAID, policy.Certificate.LogNumber)
-	if err != nil {
-		return nil, err
-	}
-	text, err := cosign.NoteText(origin, response.Checkpoint.Size, response.Checkpoint.Root)
-	if err != nil {
-		return nil, err
-	}
 	evidence := truststate.GenerationLogEvidence{Number: policy.Certificate.LogNumber,
-		Size: response.Checkpoint.Size, Root: response.Checkpoint.Root}
-	used := 0
-	for _, signature := range response.Checkpoint.Signatures {
-		for _, signer := range policy.Cosigners {
-			if !bytes.Equal(signer.ID, signature.ID) {
-				continue
-			}
-			name, err := certificate.Name(signer.ID)
-			if err != nil {
-				return nil, err
-			}
-			line, err := cosign.NoteLine(name, signer.Public.Bytes(), signature.Timestamp, signature.Signature)
-			if err != nil {
-				return nil, err
-			}
-			size := len(text) + 1 + len(line)
-			if size > policy.Certificate.Limits.MaxProofBytes || size > limit/2-used {
-				return nil, errInput
-			}
-			used += size
-			note := append(append(append([]byte(nil), text...), '\n'), line...)
-			evidence.Cosigners = append(evidence.Cosigners, truststate.GenerationCheckpointEvidence{ID: bytes.Clone(signer.ID), Note: note})
-			break
-		}
-	}
+		Size: response.Checkpoint.Size, Root: response.Checkpoint.Root, LDP: &response.Checkpoint, Partition: partition}
 	landmark := certificate.GenericLandmark{Number: observed.Number, PreviousSize: observed.PreviousSize,
 		Size: observed.Size, ExpiresAt: observed.DeclaredExpiry.Unix()}
 	proofs := []ldp.SubtreeProof{response.Certificate}
@@ -205,13 +228,79 @@ func generationLDPEvidence(response ldp.ResponseV2, observed ldp.LandmarkObserva
 		evidence.Subtrees = append(evidence.Subtrees, truststate.GenerationSubtreeEvidence{Landmark: landmark.Number,
 			Start: proof.Source.Start, End: proof.Source.End, Consistency: proof.Consistency})
 	}
-	if response.Head != nil {
-		evidence.PreviousConsistency = response.Head.Hashes
-	}
-	encoded, err := json.Marshal(truststate.GenerationLiveEvidenceV1{FormatVersion: 1, Instance: instance,
+	encoded, err := json.Marshal(truststate.GenerationLiveEvidenceV1{FormatVersion: 1, Source: "ldp-amendment-v3", Instance: instance,
 		PolicyVersion: version, Digest: digest, Landmark: landmark, Log: evidence})
 	if err != nil || len(encoded) > limit {
-		return nil, errors.Join(errInput, err)
+		return nil, errors.Join(ldp.ErrLimit, err)
 	}
 	return encoded, nil
+}
+
+// Never let different distributors progressively refine a cohort within
+// a retrieval, even after one of them fails to serve the selected proof.
+type archiveSelection struct {
+	set     bool
+	mask    [64]byte
+	status  uint8
+	compact bool
+}
+
+// The reader alone selects the archive cohort. A malformed object never
+// authorizes a more precise query or a change of target.
+func continuityPartition(ctx context.Context, rpc *ldp.Client, base string, r ldp.ResponseV3, h truststate.GenerationHead, archive *archiveSelection) (*merkle.Partition, error) {
+	c := r.Checkpoint
+	if h.Size == 0 || h.Size >= c.Size {
+		return nil, nil
+	}
+	verify := func(p merkle.Partition) error { return p.Verify(h.Size, h.Root, c.Size, c.Root) }
+	if err := verify(r.Window); err == nil {
+		return &r.Window, nil
+	} else if !errors.Is(err, merkle.ErrRange) {
+		return nil, ldp.ErrContinuityInvalid
+	}
+	req := ldp.ObjectRequest{Snapshot: r.Snapshot, Kind: "window"}
+	long, err := rpc.FetchObjectV3(ctx, base, req)
+	if err != nil {
+		return nil, err
+	}
+	p := long.Partition
+	if p.VerifyTarget(c.Size, c.Root) != nil {
+		return nil, ldp.ErrContinuityInvalid
+	}
+	short, err := merkle.WindowCuts(p.Cuts[1:], 4)
+	if err != nil || !slices.Equal(short, r.Window.Cuts) {
+		return nil, ldp.ErrContinuityInvalid
+	}
+	if err := verify(p); err == nil {
+		return &p, nil
+	} else if !errors.Is(err, merkle.ErrRange) {
+		return nil, ldp.ErrContinuityInvalid
+	}
+	req.Block = h.Size / 512
+	req.Kind = "descriptor"
+	desc, err := rpc.FetchObjectV3(ctx, base, req)
+	if err != nil {
+		return nil, err
+	}
+	compact, err := merkle.UseCompact(h.Size, c.Size, 0, desc.Mask)
+	if err != nil {
+		return nil, ldp.ErrContinuityInvalid
+	}
+	selection := archiveSelection{true, desc.Mask, desc.Status, compact}
+	if archive.set && *archive != selection {
+		return nil, ldp.ErrContinuityInvalid
+	}
+	*archive = selection
+	req.Kind = "universal"
+	if compact {
+		req.Kind = "compact"
+	}
+	block, err := rpc.FetchObjectV3(ctx, base, req)
+	if err != nil {
+		return nil, err
+	}
+	if desc.Status != block.Status || desc.Mask != block.Mask || block.Partition.VerifyArchive(h.Size, h.Root, c.Size, c.Root, 0, desc.Mask, compact) != nil {
+		return nil, ldp.ErrContinuityInvalid
+	}
+	return &block.Partition, nil
 }

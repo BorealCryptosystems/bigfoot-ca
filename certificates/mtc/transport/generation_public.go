@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -46,6 +48,11 @@ func (read *publicGenerationRead) close() {
 // a generation-bound verifier. It needs no landmark or checkpoint for normal
 // standalone verification. The caller owns the store for the handle's lifetime.
 func (client GenerationPublicClient) OpenTrust(ctx context.Context) (*truststate.GenerationVerifier, error) {
+	if ctx == nil || client.Timeout <= 0 {
+		return nil, errInput
+	}
+	ctx, cancel := context.WithTimeout(ctx, client.Timeout)
+	defer cancel()
 	prepared, err := client.prepare(ctx)
 	if err != nil {
 		return nil, err
@@ -59,9 +66,18 @@ func (client GenerationPublicClient) OpenTrust(ctx context.Context) (*truststate
 // configured quorum and consistency with retained heads. Only the validated
 // head and CRL floor are persisted; subtree roots remain ephemeral.
 func (client GenerationPublicClient) FetchTrustedSubtree(ctx context.Context, index uint64) (*truststate.GenerationLiveSubtree, error) {
+	return client.fetchObserved(ctx, index, (*truststate.GenerationVerifier).DistributionObservation)
+}
+
+func (client GenerationPublicClient) fetchObserved(ctx context.Context, index uint64, observe observeDistribution) (*truststate.GenerationLiveSubtree, error) {
 	if index >= merkle.MaxTreeSize {
 		return nil, errInput
 	}
+	if ctx == nil || client.Timeout <= 0 {
+		return nil, errInput
+	}
+	ctx, cancel := context.WithTimeout(ctx, client.Timeout)
+	defer cancel()
 	prepared, err := client.prepare(ctx)
 	if err != nil {
 		return nil, err
@@ -79,10 +95,58 @@ func (client GenerationPublicClient) FetchTrustedSubtree(ctx context.Context, in
 	if err != nil {
 		return nil, err
 	}
+	seen := observe(prepared.view)
 	if !bytes.Equal(note, mirrorNote) {
+		if prepared.snapshot.Document.Continuity != nil {
+			return nil, compareCheckpointResponses(ctx, reader, prepared.view, note, mirrorNote, client.Limits, seen)
+		}
 		return nil, ErrRemote
 	}
-	return fetchGenerationSubtree(ctx, reader, client.State, prepared.view, prepared.snapshot, note, index, client.Limits)
+	return fetchGenerationSubtree(ctx, reader, client.State, prepared.view, prepared.snapshot, note, index, client.Limits, seen)
+}
+
+// Different bytes always prevent delivery. Distinguish authenticated
+// forks from ordinary disagreement and from failures of local verification.
+func compareCheckpointResponses(ctx context.Context, reader DistributionClient, view *truststate.GenerationVerifier, note, mirrorNote []byte, limits GenerationDistributionLimits, seen truststate.DistributionObservation) error {
+	a, errA := readCheckpointVotesAt(ctx, reader, view, note, limits, seen.ObservedAt())
+	if errA != nil && !errors.Is(errA, ErrRemote) {
+		return errA
+	}
+	b, errB := readCheckpointVotesAt(ctx, reader, view, mirrorNote, limits, seen.ObservedAt())
+	if errB != nil && !errors.Is(errB, ErrRemote) {
+		return errB
+	}
+	check := func(target truststate.GenerationLogEvidence, other *truststate.GenerationLogEvidence) error {
+		return seen.Check(ctx, "c2sp-public", target, other, limits.MaxCheckpointAge, limits.MaxFutureSkew)
+	}
+	if errA == nil {
+		var previous *truststate.GenerationLogEvidence
+		if errB == nil {
+			previous = &b
+		}
+		if err := check(a, previous); err != nil {
+			return err
+		}
+	}
+	if errB == nil {
+		if err := check(b, nil); err != nil {
+			return err
+		}
+	}
+	// Local cancellation takes precedence even if both notes were rejected.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if errA != nil {
+		errA = fmt.Errorf("CA: %w", errA)
+	}
+	if errB != nil {
+		errB = fmt.Errorf("mirror: %w", errB)
+	}
+	if errA != nil || errB != nil {
+		return errors.Join(errA, errB)
+	}
+	return ErrRemote
 }
 
 func (client GenerationPublicClient) prepare(ctx context.Context) (prepared publicGenerationRead, resultErr error) {
@@ -104,7 +168,7 @@ func (client GenerationPublicClient) prepare(ctx context.Context) (prepared publ
 		return prepared, err
 	}
 	document := selected.Document
-	if document.Distribution != "c2sp-public" || document.Public == nil ||
+	if !document.AllowsSource("c2sp-public") || document.Public == nil ||
 		document.Mode != certificate.TrustPKIX || document.Revocation != "crl" ||
 		client.LogNumber < document.LogRange.First || client.LogNumber > document.LogRange.Last ||
 		now.Unix() >= document.ExpiresAt || !publicCAAdvertisesPrefix(document.CACertificateDER, document.Public.CAPrefixURL) {

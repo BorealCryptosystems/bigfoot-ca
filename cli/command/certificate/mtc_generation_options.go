@@ -15,6 +15,13 @@ import (
 	"github.com/urfave/cli"
 )
 
+func readRequiredGenerationCRL(path string, limit int64) ([]byte, error) {
+	if path == "" {
+		return nil, errors.New("--crl-file is required by the current generation")
+	}
+	return readBoundedMTCFile(path, limit)
+}
+
 func mtcGenerationIdentityFlags() []cli.Flag {
 	return []cli.Flag{
 		cli.StringFlag{Name: "instance-pin", Usage: "Canonical TrustInstancePin JSON for this new-format CA instance"},
@@ -26,6 +33,7 @@ func mtcGenerationIdentityFlags() []cli.Flag {
 func mtcGenerationBootstrapFlags() []cli.Flag {
 	return append(mtcGenerationIdentityFlags(),
 		cli.BoolFlag{Name: "generation", Usage: "Explicitly initialize or replace a trust generation; new instances only, no migration"},
+		cli.BoolFlag{Name: "preview", Usage: "Compare approved policy fields with existing local trust. No writes, proof validation or network access"},
 		cli.StringFlag{Name: "generation-evidence", Usage: "Bounded canonical continuity and checkpoint evidence JSON for a new version; omit when completing or confirming the same version"},
 		cli.StringFlag{Name: "validation-mode", Value: "local", Usage: "Independently approved validation mode: local or delegated"},
 		cli.StringFlag{Name: "publication-certificate", Usage: "Public DER or single PEM TLS certificate of this update service; validate locally for publication instead of fetching"},
@@ -73,7 +81,7 @@ func readMTCGenerationPin(ctx *cli.Context, limit int64) (truststate.TrustInstan
 
 func rejectMTCGenerationOptions(ctx *cli.Context) error {
 	return rejectMTCOptions(ctx, "requires --generation",
-		"instance-pin", "instance-pin-sha256", "trust-lock-timeout", "generation-evidence", "validation-mode",
+		"instance-pin", "instance-pin-sha256", "trust-lock-timeout", "preview", "generation-evidence", "validation-mode",
 		"validation-origin", "validation-role", "validation-spki-sha256", "generation-timeout", "publication-certificate",
 		"distribution-root", "distribution-client-cert", "distribution-client-key", "crl-file", "log-number")
 }

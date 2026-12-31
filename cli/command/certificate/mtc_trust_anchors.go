@@ -58,7 +58,7 @@ func mtcTrustAnchorsAction(ctx *cli.Context) (result error) {
 	}
 	var crl []byte
 	if snapshot.Document.Revocation == "crl" {
-		crl, err = readBoundedMTCFile(ctx.String("crl-file"), int64(snapshot.Document.MaxCRLBytes))
+		crl, err = readRequiredGenerationCRL(ctx.String("crl-file"), int64(snapshot.Document.MaxCRLBytes))
 		if err != nil {
 			return err
 		}

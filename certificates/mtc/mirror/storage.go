@@ -56,7 +56,7 @@ func mirrorRecord(tx database.ReadTransaction, table, key []byte) ([]byte, error
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errors.Join(ErrReplica, err)
+		return nil, err
 	}
 	return value, nil
 }

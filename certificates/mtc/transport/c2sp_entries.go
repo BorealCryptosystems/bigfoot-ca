@@ -221,7 +221,7 @@ func handleAddEntries(w http.ResponseWriter, r *http.Request,
 		signature, advanced, complete, applyErr := replica.AddPackage(end,
 			position, entries, proof)
 		if applyErr != nil {
-			http.Error(w, "invalid package", http.StatusUnprocessableEntity)
+			writeMirrorSubmissionError(w, applyErr, "invalid package")
 			return
 		}
 		next = advanced
@@ -245,7 +245,7 @@ func handleAddEntries(w http.ResponseWriter, r *http.Request,
 		}
 		signature, advanced, complete, applyErr := replica.AddPackage(end, start, nil, nil)
 		if applyErr != nil {
-			http.Error(w, "mirror unavailable", http.StatusInternalServerError)
+			writeMirrorSubmissionError(w, applyErr, "invalid package")
 			return
 		}
 		if complete {

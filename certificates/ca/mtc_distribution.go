@@ -20,17 +20,18 @@ import (
 )
 
 type mtcPublicDistributionOptions struct {
-	address           string
-	prefixPath        string
-	crlPath           string
-	tls               *tls.Config
-	limits            transport.DistributionLimits
-	checkpointAge     time.Duration
-	promotionInterval time.Duration
-	readHeaderTimeout time.Duration
-	readTimeout       time.Duration
-	writeTimeout      time.Duration
-	idleTimeout       time.Duration
+	address               string
+	prefixPath            string
+	crlPath               string
+	tls                   *tls.Config
+	limits                transport.DistributionLimits
+	checkpointAge         time.Duration
+	promotionInterval     time.Duration
+	ldpCheckpointInterval time.Duration
+	readHeaderTimeout     time.Duration
+	readTimeout           time.Duration
+	writeTimeout          time.Duration
+	idleTimeout           time.Duration
 }
 
 func loadMTCPublicDistributionOptions(source *config.MTCPublicDistributionConfig,
@@ -64,10 +65,15 @@ func loadMTCPublicDistributionOptions(source *config.MTCPublicDistributionConfig
 		time.Now().After(identity.Leaf.NotAfter) {
 		return nil, errors.New("MTC public distribution certificate does not cover listener")
 	}
+	selection := source.PromotionInterval.Duration
+	if source.LDPCheckpointInterval != nil {
+		selection = source.LDPCheckpointInterval.Duration
+	}
 	return &mtcPublicDistributionOptions{
-		address:    source.Address,
-		prefixPath: prefix.Path,
-		crlPath:    crl.Path,
+		ldpCheckpointInterval: selection,
+		address:               source.Address,
+		prefixPath:            prefix.Path,
+		crlPath:               crl.Path,
 		tls: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{identity},
@@ -134,6 +140,8 @@ func newMTCPublicDistributionServerWithPolicy(opened *runtime.Runtime,
 	}
 	distribution.LDPEnabled = options.LDP != nil
 	distribution.PromotionInterval = public.promotionInterval
+	distribution.LDPCheckpointInterval = public.ldpCheckpointInterval
+	distribution.LDPRequestTimeout = public.writeTimeout
 	resources := distribution.Handler()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !readAfterOwnerLoss && len(health) != 0 &&

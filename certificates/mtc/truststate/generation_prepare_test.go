@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -184,10 +185,9 @@ func TestGenerationPreparationBindingRefusals(t *testing.T) {
 
 func TestGenerationLimitChangePublication(t *testing.T) {
 	document, now := generationDocumentFixture(t)
-	document.MaxRevokedRanges = 6
-	document.RevokedRanges = []GenerationSerialRange{
-		{Start: 1, End: "2"}, {Start: 3, End: "4"}, {Start: 5, End: "6"},
-		{Start: 7, End: "8"}, {Start: 9, End: "10"}, {Start: 11, End: "12"},
+	document.MaxRevokedRanges = 16
+	for i := uint64(1); i < 32; i += 2 {
+		document.RevokedRanges = append(document.RevokedRanges, GenerationSerialRange{Start: i, End: strconv.FormatUint(i+1, 10)})
 	}
 	pair := openGenerationTestPair(t, "bbolt")
 	store, err := OpenGenerationForUpdate(t.Context(), pair.configuration.db, pair.anchor.db, document.Instance, 1<<20)
@@ -204,7 +204,7 @@ func TestGenerationLimitChangePublication(t *testing.T) {
 	}
 	document.PolicyVersion++
 	document.MaxRevokedRanges = 1
-	document.RevokedRanges = []GenerationSerialRange{{Start: 1, End: "12"}}
+	document.RevokedRanges = []GenerationSerialRange{{Start: 1, End: "32"}}
 	payload, approval, _ = localGenerationInput(t, document, nil, now)
 	prepared, err = store.PrepareLocalGeneration(t.Context(), payload, approval, nil, now)
 	if err != nil {
@@ -222,7 +222,7 @@ func TestGenerationLimitChangePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, err := inspection.ReadGeneration(t.Context(), now)
-	if err != nil || read.Document.MaxRevokedRanges != 1 || read.Document.RevokedRanges[0].End != "12" {
+	if err != nil || read.Document.MaxRevokedRanges != 1 || read.Document.RevokedRanges[0].End != "32" {
 		t.Fatal("new limit/floor not retained", err)
 	}
 	if _, err := inspection.PrepareLocalGeneration(t.Context(), payload, approval, nil, now); err == nil {

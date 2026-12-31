@@ -111,21 +111,22 @@ func ValidateMTCDatabaseType(databaseType string) error {
 // MTCPublicDistributionConfig enables a separate HTTPS listener for anonymous
 // reads of locally promoted C2SP resources. It never carries mirror RPCs.
 type MTCPublicDistributionConfig struct {
-	PrefixURL          string                `json:"prefixUrl"`
-	CRLURL             string                `json:"crlUrl"`
-	Address            string                `json:"address"`
-	ServerName         string                `json:"serverName,omitempty"`
-	ServerCert         string                `json:"serverCert"`
-	ServerKey          string                `json:"serverKey"`
-	MaxResponseBytes   int                   `json:"maxResponseBytes"`
-	MaxConcurrent      int                   `json:"maxConcurrent"`
-	MaxActiveLandmarks int                   `json:"maxActiveLandmarks"`
-	MaxCheckpointAge   *provisioner.Duration `json:"maxCheckpointAge"`
-	PromotionInterval  *provisioner.Duration `json:"promotionInterval"`
-	ReadHeaderTimeout  *provisioner.Duration `json:"readHeaderTimeout"`
-	ReadTimeout        *provisioner.Duration `json:"readTimeout"`
-	WriteTimeout       *provisioner.Duration `json:"writeTimeout"`
-	IdleTimeout        *provisioner.Duration `json:"idleTimeout"`
+	PrefixURL             string                `json:"prefixUrl"`
+	CRLURL                string                `json:"crlUrl"`
+	Address               string                `json:"address"`
+	ServerName            string                `json:"serverName,omitempty"`
+	ServerCert            string                `json:"serverCert"`
+	ServerKey             string                `json:"serverKey"`
+	MaxResponseBytes      int                   `json:"maxResponseBytes"`
+	MaxConcurrent         int                   `json:"maxConcurrent"`
+	MaxActiveLandmarks    int                   `json:"maxActiveLandmarks"`
+	MaxCheckpointAge      *provisioner.Duration `json:"maxCheckpointAge"`
+	LDPCheckpointInterval *provisioner.Duration `json:"ldpCheckpointInterval,omitempty"`
+	PromotionInterval     *provisioner.Duration `json:"promotionInterval"`
+	ReadHeaderTimeout     *provisioner.Duration `json:"readHeaderTimeout"`
+	ReadTimeout           *provisioner.Duration `json:"readTimeout"`
+	WriteTimeout          *provisioner.Duration `json:"writeTimeout"`
+	IdleTimeout           *provisioner.Duration `json:"idleTimeout"`
 }
 
 // MTCLifecycleConfig enables old-certificate proof validation for the ACME
@@ -344,6 +345,26 @@ func (m *MTCConfig) ValidateForDatabase(address string,
 			!mtcDurationAtLeast(p.WriteTimeout, time.Nanosecond) ||
 			!mtcDurationAtLeast(p.IdleTimeout, time.Nanosecond) {
 			return errors.New("mtc: invalid public distribution configuration")
+		}
+		if p.LDPCheckpointInterval != nil && (m.LDP == nil || p.LDPCheckpointInterval.Duration <= 0) {
+			return errors.New("mtc: ldpCheckpointInterval requires LDP and a positive duration")
+		}
+		if m.LDP != nil && (p.MaxActiveLandmarks > 256 || p.MaxCheckpointAge.Duration <= 2*time.Second) {
+			return errors.New("mtc: LDP requires at most 256 active landmarks and more than two seconds of checkpoint freshness")
+		}
+		if m.LDP != nil {
+			// A selection can run early for freshness. The effective wake
+			// cannot exceed half the age. Reserve one poll, whole-second
+			// signature precision and a full HTTP write. Future timestamps
+			// are refused, not given an implicit clock-skew allowance.
+			age := p.MaxCheckpointAge.Duration
+			poll := min(p.PromotionInterval.Duration, age/2)
+			if p.LDPCheckpointInterval != nil {
+				poll = min(poll, p.LDPCheckpointInterval.Duration)
+			}
+			if p.WriteTimeout.Duration > age-poll-time.Second {
+				return errors.New("mtc: LDP freshness margin must include the promotion poll, one second of timestamp precision and writeTimeout")
+			}
 		}
 		if p.PromotionInterval.Duration >= p.MaxCheckpointAge.Duration ||
 			p.ReadTimeout.Duration < p.ReadHeaderTimeout.Duration {

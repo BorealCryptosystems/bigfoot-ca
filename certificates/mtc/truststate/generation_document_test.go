@@ -125,14 +125,15 @@ func TestGenerationDocumentCanonicalAndIdentity(t *testing.T) {
 
 func TestGenerationDocumentModesAndRevocation(t *testing.T) {
 	document, now := generationDocumentFixture(t)
-	for _, mode := range []string{"files", "none", "c2sp-private", "trusted-update", "ldp-amendment-v2"} {
+	for _, mode := range []string{"files", "none", "c2sp-private", "trusted-update", "ldp-amendment-v3"} {
 		t.Run(mode, func(t *testing.T) {
 			d := cloneGenerationDocument(t, document)
 			d.Distribution = mode
 			if mode == "trusted-update" {
 				d.Validation = GenerationValidation{Mode: "delegated", Origin: "https://update.example.test", Role: "subtree-validation-authority"}
 			}
-			if mode == "ldp-amendment-v2" {
+			if mode == "ldp-amendment-v3" {
+				d.Continuity = &ContinuityPolicy{Sources: []string{mode}, AllowBootstrap: true, MaxAgeSeconds: 3600}
 				d.LDP = &ldp.RetrievalPolicy{
 					ExperimentalOID: "1.3.6.1.4.1.64829.2.99", AllowedBaseURIs: []string{"https://ldp.example.test/log/"},
 					AllowedCIDRs: []string{"192.0.2.0/24"}, MaxURIBytes: 2048, MaxResponseBytes: 1 << 20,
@@ -165,8 +166,10 @@ func TestGenerationDocumentModesAndRevocation(t *testing.T) {
 			d.Validation = GenerationValidation{Mode: "delegated", Origin: "https://UPDATE.example.test", Role: "subtree-validation-authority"}
 		},
 		"public missing constraints": func(d *TrustGenerationV1) { d.Distribution = "c2sp-public" },
-		"extra LDP":                  func(d *TrustGenerationV1) { d.LDP = new(ldp.RetrievalPolicy) },
-		"extra public":               func(d *TrustGenerationV1) { d.Public = new(GenerationPublicTransport) },
+		"extra LDP": func(d *TrustGenerationV1) {
+			d.LDP = new(ldp.RetrievalPolicy)
+		},
+		"extra public": func(d *TrustGenerationV1) { d.Public = new(GenerationPublicTransport) },
 		"range overflow": func(d *TrustGenerationV1) {
 			d.RevokedRanges = []GenerationSerialRange{{Start: 0, End: "18446744073709551617"}}
 		},

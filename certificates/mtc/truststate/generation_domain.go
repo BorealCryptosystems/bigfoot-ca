@@ -63,6 +63,9 @@ type generationDomain struct {
 	// Set only for an explicit administrative application. Shared stores still
 	// require their independently prepared schema; ordinary transitions refuse.
 	createMissingTable bool
+	// Only the local preparation or exact completion of an anchored
+	// approval may bind this transition to a recovery reference.
+	resolution *CheckpointResolution
 }
 
 func (d generationDomain) valueLimits() ([generationFieldCount]int, error) {
@@ -84,6 +87,16 @@ func (d generationDomain) valueLimits() ([generationFieldCount]int, error) {
 // claimed to form a transaction: publication compares every captured value.
 // The reader also checks semantic record bindings before exposing a snapshot.
 func (d generationDomain) capture(ctx context.Context) (generationRaw, bool, error) {
+	// A different known row between the point read and enumeration is
+	// a changed snapshot. Discard all fields and collect them again.
+	for attempt := 0; ; attempt++ {
+		raw, present, err := d.captureOnce(ctx)
+		if !errors.Is(err, ErrHeadConflict) || attempt == 2 {
+			return raw, present, err
+		}
+	}
+}
+func (d generationDomain) captureOnce(ctx context.Context) (generationRaw, bool, error) {
 	var raw generationRaw
 	if err := database.ValidateContextGet(ctx); err != nil {
 		return raw, false, err
@@ -115,12 +128,18 @@ func (d generationDomain) capture(ctx context.Context) (generationRaw, bool, err
 	// globally bounded, while the point reads above enforce each field limit.
 	maxValue := max(limits[generationPolicyField], limits[generationSecurityField])
 	var after []byte
+	var observed [generationFieldCount]bool
 	for count := 0; count <= generationFieldCount; count++ {
 		rows, err := d.db.ListPageContext(ctx, generationTable, after, 1, maxValue)
 		if err != nil {
 			return generationRaw{}, true, errors.Join(ErrState, err)
 		}
 		if len(rows) == 0 {
+			for i, value := range raw {
+				if value != nil && !observed[i] {
+					return generationRaw{}, true, ErrHeadConflict
+				}
+			}
 			return raw, true, nil
 		}
 		if len(rows) != 1 || rows[0] == nil || count == generationFieldCount {
@@ -129,7 +148,10 @@ func (d generationDomain) capture(ctx context.Context) (generationRaw, bool, err
 		found := false
 		for i, key := range generationKeys {
 			if bytes.Equal(key, rows[0].Key) {
-				found = raw[i] != nil && bytes.Equal(raw[i], rows[0].Value)
+				if raw[i] == nil || !bytes.Equal(raw[i], rows[0].Value) {
+					return generationRaw{}, true, ErrHeadConflict
+				}
+				observed[i], found = true, true
 				break
 			}
 		}
@@ -193,7 +215,7 @@ func (d generationDomain) preparePublication(ctx context.Context, previous, next
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := generationPreservesFloor(old, security, d.limits); err != nil {
+		if err := approvedGenerationFloor(old, security, d.limits, d.resolution); err != nil {
 			return nil, nil, err
 		}
 	} else if err := d.validateMarkers(previous, true); err != nil {
@@ -221,9 +243,6 @@ func (d generationDomain) preparePublication(ctx context.Context, previous, next
 		tx.Cmp(generationTable, key, previous[i])
 	}
 	if window != nil {
-		if !present {
-			return nil, nil, ErrState
-		}
 		if err := window.appendTo(tx); err != nil {
 			return nil, nil, err
 		}
@@ -232,6 +251,13 @@ func (d generationDomain) preparePublication(ctx context.Context, previous, next
 		tx.Set(generationTable, key, next[i])
 	}
 	if !present {
+		if window != nil {
+			init, ok := d.db.(database.ContextClockedInitializer)
+			if !ok {
+				return nil, nil, database.ErrOpNotSupported
+			}
+			return tx, init.InitializeWithClockContext, nil
+		}
 		initializer, ok := d.db.(database.ContextInitializer)
 		if !ok {
 			return nil, nil, database.ErrOpNotSupported

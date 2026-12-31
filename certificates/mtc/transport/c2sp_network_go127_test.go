@@ -74,7 +74,11 @@ func TestC2SPMirrorOverMutualTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer replica.Close()
+	defer func() {
+		if replica != nil {
+			replica.Close()
+		}
+	}()
 	roles := RoleFingerprints{
 		Guard:  sha256.Sum256(denied.Certificate[0]),
 		Mirror: sha256.Sum256(allowed.Certificate[0]),
@@ -145,6 +149,22 @@ func TestC2SPMirrorOverMutualTLS(t *testing.T) {
 	checkpointRequest := append([]byte("old 0\n\n"), note...)
 	checkpointRequest = append(checkpointRequest, '\n')
 	checkpointRequest = append(checkpointRequest, line...)
+	for _, invalid := range []struct {
+		name    string
+		payload []byte
+	}{
+		{"duplicate", bytes.Join([][]byte{checkpointRequest, line}, nil)},
+		{"space", bytes.Join([][]byte{checkpointRequest, []byte("— unknown AA ==\n")}, nil)},
+	} {
+		t.Run("refused_note/"+invalid.name, func(t *testing.T) {
+			r := post(client(allowed), "/add-checkpoint", "text/plain", "", invalid.payload)
+			defer r.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(r.Body, 64))
+			if err != nil || r.StatusCode != http.StatusForbidden || string(body) != "invalid checkpoint signature\n" {
+				t.Fatalf("malformed checkpoint: status %d, error %v", r.StatusCode, err)
+			}
+		})
+	}
 	if response := post(client(denied), "/add-checkpoint", "text/plain", "",
 		checkpointRequest); response.StatusCode != http.StatusForbidden {
 		response.Body.Close()
@@ -352,4 +372,36 @@ func TestC2SPMirrorOverMutualTLS(t *testing.T) {
 	}, origin, 256, 300, subtree) != nil {
 		t.Fatalf("subtree signature: %v", err)
 	}
+
+	t.Run("unavailable_store", func(t *testing.T) {
+		caller := client(allowed)
+		defer caller.CloseIdleConnections()
+		check := func(data []byte, status int, message string) {
+			t.Helper()
+			res, err := caller.Post(server.URL+"/add-checkpoint", "text/plain", bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(res.Body, 128))
+			if err != nil || res.StatusCode != status || string(body) != message {
+				t.Fatalf("checkpoint response: got %d, expected %d, read error %v", res.StatusCode, status, err)
+			}
+		}
+		check(checkpointRequest, http.StatusConflict, "300\n")
+		// Shut down the actual NoSQL stores while the authenticated
+		// listener remains reachable. Do not fabricate a driver error.
+		if err := replica.Close(); err != nil {
+			t.Fatal(err)
+		}
+		closed := replica
+		replica = nil
+		if _, err := closed.State(); err == nil {
+			t.Fatal("closed mirror still reads a checkpoint")
+		}
+		check([]byte("old 00\n\n"), http.StatusBadRequest, "invalid checkpoint request\n")
+		check(bytes.Replace(sameCheckpoint, []byte(origin), []byte("unknown"), 1), http.StatusNotFound, "404 page not found\n")
+		check(bytes.Join([][]byte{sameCheckpoint, line}, nil), http.StatusForbidden, "invalid checkpoint signature\n")
+		check(sameCheckpoint, http.StatusInternalServerError, "mirror unavailable\n")
+	})
 }

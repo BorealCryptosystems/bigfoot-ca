@@ -185,6 +185,10 @@ func TestMTCFamilyPublicDistribution(t *testing.T) {
 					require.NoError(t, ldp.VerifyChain(proof, merkle.Interval{Start: 0,
 						End: 1}, state.Root))
 					require.Len(t, proof.Checkpoint.Signatures, 2)
+					status, v3, err := mtcFamilyHTTPRead(client, http.MethodGet, prefix+"ldp?v=3&st=0&ed=1")
+					require.NoError(t, err)
+					require.Equal(t, http.StatusOK, status)
+					verifyPublishedV3(t, client, prefix, v3)
 					for _, sig := range proof.Checkpoint.Signatures {
 						name, err := certificate.Name(sig.ID)
 						require.NoError(t, err)
@@ -404,11 +408,46 @@ func exerciseMTCFamilyPublicAdmission(t *testing.T, x *mtcFamilyACMEFixture,
 	status, _, err := mtcFamilyHTTPRead(client, http.MethodGet, peer.URL+"/crl")
 	require.NoError(t, err)
 	require.Equal(t, http.StatusServiceUnavailable, status, "CRL must share the listener admission budget")
+	status, _, err = mtcFamilyHTTPRead(client, http.MethodGet, peer.URL+"/proofs/1/ldp?v=3&st=0&ed=1")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, status, "v3 must share the listener admission budget")
 	finish()
 	result := <-done
 	require.NoError(t, result.err)
 	require.Equal(t, http.StatusOK, result.status)
+	status, _, err = mtcFamilyHTTPRead(client, http.MethodGet, peer.URL+"/proofs/1/ldp?v=3&st=0&ed=1")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
 	status, _, err = mtcFamilyHTTPRead(client, http.MethodGet, peer.URL+"/crl")
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, status)
+}
+
+func verifyPublishedV3(t *testing.T, client *http.Client, prefix string, body []byte) {
+	t.Helper()
+	reply, err := ldp.ParseResponseV3(body, ldp.Limits{MaxResponseBytes: 64 << 10, MaxLandmarkBytes: 64 << 10, MaxCheckpointBytes: 64 << 10, MaxProofs: 3, MaxHashesPerProof: 96, MaxSignatures: 2})
+	require.NoError(t, err)
+	require.NoError(t, reply.Window.VerifyTarget(reply.Checkpoint.Size, reply.Checkpoint.Root))
+	require.NotZero(t, reply.Snapshot)
+	path := fmt.Sprintf("%scontinuity/v3/%x/window", prefix, reply.Snapshot)
+	status, data, err := mtcFamilyHTTPRead(client, http.MethodGet, path)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	object, err := ldp.ParseObjectV3(ldp.ObjectRequest{Snapshot: reply.Snapshot, Kind: "window"}, data)
+	require.NoError(t, err)
+	require.NoError(t, object.Partition.VerifyTarget(reply.Checkpoint.Size, reply.Checkpoint.Root))
+	for _, invalid := range []string{path + "?hs=1", path + "/../window", prefix + "ldp?v=2&st=0&ed=1", prefix + "ldp?v=3&st=0&ed=1&hs=1"} {
+		status, _, err = mtcFamilyHTTPRead(client, http.MethodGet, invalid)
+		require.NoError(t, err)
+		require.True(t, status == http.StatusBadRequest || status == http.StatusNotFound, "%d", status)
+	}
+	for _, header := range []string{"If-None-Match", "Range", "Referer", "Cookie"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		require.NoError(t, err)
+		req.Header.Set(header, "unexpected")
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, header)
+	}
 }

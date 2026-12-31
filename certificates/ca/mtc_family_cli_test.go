@@ -172,7 +172,7 @@ func TestMTCFamilyClientCLI(t *testing.T) {
 	require.Equal(t, uint16(3), current)
 }
 
-func runMTCFamilyClientCommand(t *testing.T, cli mtcCLIInvocation, reject bool, args ...string) {
+func runMTCFamilyClientCommand(t *testing.T, cli mtcCLIInvocation, reject bool, args ...string) []byte {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), cli.binary, append([]string{"certificate"}, args...)...)
 	cmd.Env = append(os.Environ(), "BIGFOOTPATH="+filepath.Join(cli.dir, "profile"))
@@ -190,4 +190,5 @@ func runMTCFamilyClientCommand(t *testing.T, cli mtcCLIInvocation, reject bool, 
 	} else {
 		require.NoError(t, err, "%s: %s", args[0], output)
 	}
+	return output
 }

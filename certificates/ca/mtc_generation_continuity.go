@@ -47,7 +47,7 @@ func BuildConfiguredMTCGenerationContinuity(ctx context.Context, cfg *config.Con
 	if err != nil {
 		return nil, err
 	}
-	retained := false
+	retained := document.Resolution != nil
 	for _, log := range document.Logs {
 		retained = retained || len(log.Retained) != 0
 	}
@@ -88,8 +88,12 @@ func BuildConfiguredMTCGenerationContinuity(ctx context.Context, cfg *config.Con
 	}
 	sources := make(map[uint16]truststate.GenerationTreeSource)
 	limit := document.Limits.MaxCertificateBytes
-	for _, log := range document.Logs {
-		if len(log.Retained) == 0 {
+	logs := document.Logs
+	if r := document.Resolution; r != nil {
+		logs = append([]truststate.GenerationLog{{Number: r.Resume.Log}}, logs...)
+	}
+	for i, log := range logs {
+		if len(log.Retained) == 0 && (i != 0 || document.Resolution == nil) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

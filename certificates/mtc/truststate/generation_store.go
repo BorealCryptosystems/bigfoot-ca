@@ -105,7 +105,7 @@ func openGenerationHandles(ctx context.Context, configuration, anchor database.D
 	}
 	config, configOK := configuration.(generationDatabase)
 	anchorDB, anchorOK := anchor.(generationDatabase)
-	if !configOK || !anchorOK {
+	if !configOK || !anchorOK || !durableGeneration(configuration) || !durableGeneration(anchor) {
 		return nil, ErrState
 	}
 	// The bootstrap inspector has no approved policy yet. It bounds the
@@ -138,19 +138,8 @@ func (store *GenerationStore) ReadGeneration(ctx context.Context, now time.Time)
 	if store == nil || now.IsZero() {
 		return GenerationSnapshot{}, ErrState
 	}
-	captured, err := store.pair.capture(ctx)
+	_, current, document, err := store.currentDocument(ctx, now)
 	if err != nil {
-		return GenerationSnapshot{}, err
-	}
-	current, err := captured.current()
-	if err != nil {
-		return GenerationSnapshot{}, err
-	}
-	document, err := DecodeTrustGenerationV1(current.policy.Payload, now, store.pair.configuration.maxPolicy)
-	if err != nil {
-		return GenerationSnapshot{}, err
-	}
-	if err := document.matchesSecurity(current.security); err != nil {
 		return GenerationSnapshot{}, err
 	}
 	return GenerationSnapshot{Version: current.policy.Version, Digest: current.policy.Digest, Document: document}, nil
@@ -225,7 +214,7 @@ func (store *GenerationStore) ApplyGeneration(ctx context.Context, prepared *Pre
 	pair := prepared.pair
 	pair.configuration.createMissingTable = true
 	pair.anchor.createMissingTable = true
-	if err := pair.publish(ctx, prepared.before, prepared.security, prepared.payload); err != nil {
+	if err := pair.publishWithWindow(ctx, prepared.before, prepared.security, prepared.payload, prepared.window); err != nil {
 		return GenerationApplyResult{}, err
 	}
 	return result, nil
@@ -241,7 +230,7 @@ func (prepared *PreparedGeneration) checkCapacity() error {
 		if domain.role == generationConfiguration {
 			policyBytes += domain.maxPolicy
 		}
-		if err := nosql.CheckValueCapacity(domain.db, generationTable, max(policyBytes, securityBytes)); err != nil {
+		if err := nosql.CheckValueCapacity(domain.db, generationTable, max(policyBytes, securityBytes, domain.readSecurityBytes)); err != nil {
 			return err
 		}
 	}
@@ -283,4 +272,9 @@ func (document TrustGenerationV1) matchesSecurity(security generationSecurity) e
 	}
 	prepared := PreparedGeneration{security: security}
 	return prepared.configureLimits(document)
+}
+
+func durableGeneration(db database.DB) bool {
+	scope := database.ScopeOf(db)
+	return scope == database.ExclusiveFileTransactions || scope == database.SharedTransactions
 }

@@ -211,6 +211,9 @@ func (ca *CA) attachMTCFamily(ctx context.Context, database acme.DB,
 		services.publicPromote = public.Promote
 		services.publicInterval = options.Public.promotionInterval
 		if family.ldp != nil {
+			if options.Public.ldpCheckpointInterval > 0 {
+				services.publicInterval = min(services.publicInterval, options.Public.ldpCheckpointInterval)
+			}
 			services.publicInterval = min(services.publicInterval, max(time.Second, options.Public.checkpointAge/2))
 		}
 	}

@@ -85,57 +85,30 @@ fallback. This implementation does not claim wire interoperability with
 unmodified LDP -00 implementations until its OID and timestamp format are
 resolved in the draft.
 
-## Generation-bound compact continuity (experimental v2)
+## Generation-bound checkpoint continuity (experimental v3)
 
-A new-format trust generation selects `Distribution: ldp-amendment-v2`.
-This mode sends `GET /<log>/ldp?v=2&st=<start>&ed=<end>` and adds
-`&hs=<size>` when the reader already retains a nonempty checkpoint. The
-previous root stays local. The query uses unique, shortest decimal uint48
-values and is bounded to 60 bytes. No implicit negotiation or v1 fallback
-occurs. A GET reads a published checkpoint; it cannot cause signing.
+Select `ldp-amendment-v3` in the approved generation's `Continuity.Sources`
+and configure the corresponding LDP policy. The first source equals
+`Distribution`. Every certificate and every approved endpoint uses the same
+protected head for a pinned instance and log. Requests expose only the
+certificate interval, plus the archive block and selected representation
+if historical material is needed. The [wire specification](../../../docs/mtc-continuity/wire-v3.md)
+defines the requests, limits, verification rules and remaining disclosure.
 
-The `LDPA0002` response contains the active list, a common authenticated
-checkpoint with individually timestamped signatures, the certificate subtree
-proof, an explicitly present or absent compact head consistency proof, and
-an explicitly present or absent companion subtree proof. The head proof is
-only a two-byte-length vector of SHA-256 hashes: its source size/root come
-from the captured local head and its target comes from the checkpoint. A
-present empty proof is distinct from an absent proof. The companion is
-mandatory when the other canonical subtree is nonempty, and absent when it
-is empty. At most three proof roles and 96 hashes per proof are accepted,
-subject to smaller configured bounds.
+The active list supplies observations about landmark numbering and expiry.
+It never installs retained roots or authorizes a Trust Anchor ID. Only
+individually timed, authenticated votes count toward the checkpoint quorum.
+The reader checks both the certificate subtree and its companion when
+nonempty. It independently validates the extension from the local head.
+An older response can validate one certificate only with explicit local
+authorization and a proof to the current head. It yields no reusable handle.
 
-If the published size is below `hs`, the server returns HTTP 503 with
-`LDP_SERVER_BEHIND`. This is an unauthenticated availability statement, not
-an observation of a signed older head. The client may try the next approved
-endpoint under the same deadline and captured generation/head. An actually
-authenticated older checkpoint produces `LDP_CHECKPOINT_OLDER`; equal size
-with a different authenticated root produces `LDP_CHECKPOINT_DIVERGENCE`
-and stops acquisition. Missing and invalid continuity proofs remain distinct
-as `LDP_CONTINUITY_MISSING` and `LDP_CONTINUITY_INVALID`; invalid continuity
-stops acquisition. An unauthenticated signature cannot produce an
-authenticated-divergence verdict.
-
-`transport.GenerationLDPClient.Retrieve` accepts a relative certificate and
-an independently obtained current CRL when required. It returns the verified
-certificate and an ephemeral `GenerationLiveSubtree` separately from
-`LandmarkObservation`. Observed numbering and expiry are not independently
-attested; the live handle's `Landmark` method refuses their use as a trusted
-announcement. Neither the endpoint nor the list installs retained roots or
-changes policy. The client owns no persistent per-subtree signer history.
-
-The store conditionally compares all generation/security fields and the
-applicable time window at durable head engagement. Configuration completion
-reproduces the exact anchored record without an application-expiry veto.
-The final decision checks current validity again and cannot return an expired
-handle. Real I/O, cancellation and comparison failures still propagate; an
-interrupted pair is never automatically repaired on restart. All physical
-storage access uses nosql, including native-clock conditions.
-
-These are separate extensions: local continuity is a Bigfoot guarantee beyond
-MTC -09's explicit subtree-installation requirements; the companion proof
-supports Bigfoot's complete-landmark acquisition; the marker and `hs` are an
-experimental LDP extension. Local continuity proves consistency with this
-reader's accepted history, not receipt of the globally newest checkpoint or
-detection of every split view among independent readers. No interoperability
-with an unmodified LDP -00 peer is claimed.
+A transport failure permits another approved endpoint under the original
+deadline. Conflicting authenticated roots at equal size suspend the journal.
+Inspect both roots locally, resolve the incident independently, and approve
+a new local policy identifying the exact preserved head and the conflict.
+Restarting, switching sources or disabling the profile cannot clear an alarm.
+Publication uses two independently protected NoSQL domains. Completion of a
+partially published pair requires explicit application of the approved policy.
+Restoring both domains to matching stale copies defeats local rollback detection.
+No compatibility with an unmodified LDP-00 peer is claimed for this extension.

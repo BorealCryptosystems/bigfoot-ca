@@ -454,3 +454,72 @@ func TestMirrorLocalRefreshUsesVerifiedStoredPair(t *testing.T) {
 		t.Fatal("canceled refresh accepted")
 	}
 }
+
+// Keep the control store available while the separate NoSQL journal is
+// closed. A valid proof must not be blamed for a local read failure.
+func TestStageCheckpointJournalUnavailable(t *testing.T) {
+	f := newStorageFixtureMode(t, false)
+	dir := t.TempDir()
+	logPath, statePath := filepath.Join(dir, "log.db"), filepath.Join(dir, "state.db")
+	open := func() *Replica {
+		t.Helper()
+		r, err := Open(logPath, statePath, f.origin, f.ca.PublicName(), f.ca.Public(), f.mirror, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := open()
+	defer func() {
+		if r != nil {
+			if err := r.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	closeJournal := func() {
+		t.Helper()
+		if err := r.log.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.log.State(); err == nil {
+			t.Fatal("closed journal remained readable")
+		}
+	}
+	reopen := func() {
+		t.Helper()
+		r.log = nil // already closed
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+		r = open()
+	}
+	technical := func(err error) {
+		t.Helper()
+		if err == nil || errors.Is(err, ErrReplica) {
+			t.Fatalf("expected journal failure, got %v", err)
+		}
+	}
+	closeJournal()
+	technical(r.StageCheckpoint(f.candidate, nil, f.caSignature))
+	reopen()
+	if _, _, pending, err := r.Pending(); err != nil || pending {
+		t.Fatalf("uncommitted checkpoint: pending=%t, err=%v", pending, err)
+	}
+	if err := r.StageCheckpoint(f.candidate, nil, f.caSignature); err != nil {
+		t.Fatal(err)
+	}
+	closeJournal()
+	_, _, _, err := r.Pending()
+	technical(err)
+	entries := [][]byte{f.records[0].Wire}
+	_, _, _, err = r.AddPackage(1, 0, entries, nil)
+	technical(err)
+	reopen()
+	if _, next, pending, err := r.Pending(); err != nil || !pending || next != 0 {
+		t.Fatalf("pending=%t, next=%d, err=%v", pending, next, err)
+	}
+	if _, next, done, err := r.AddPackage(1, 0, entries, nil); err != nil || !done || next != 1 {
+		t.Fatalf("done=%t, next=%d, err=%v", done, next, err)
+	}
+}

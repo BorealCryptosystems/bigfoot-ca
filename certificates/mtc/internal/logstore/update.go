@@ -59,9 +59,33 @@ func UpdateTogether(ctx context.Context, parts ...ScopedUpdate) error {
 	if len(parts) == 0 {
 		return ErrScope
 	}
+	return updateWithChecks(ctx, nil, parts...)
+}
+
+// UpdateWithChecks applies read-only comparisons from the physical owner
+// before scoped journal mutations. This is needed when a confirmation belongs
+// to the authority, outside the namespace of the selected log. No write or
+// unscoped read operation can be supplied as a predicate.
+func (s *DB) UpdateWithChecks(ctx context.Context, checks, tx *database.Tx) error {
+	if checks == nil || len(checks.Operations) == 0 {
+		return ErrScope
+	}
+	return updateWithChecks(ctx, checks, ScopedUpdate{Scope: s, Transaction: tx})
+}
+
+func updateWithChecks(ctx context.Context, checks *database.Tx, parts ...ScopedUpdate) error {
 	var owner boundedStore
 	seen := make(map[*database.Tx]bool, len(parts))
 	mapped := new(database.Tx)
+	if checks != nil {
+		for _, pred := range checks.Operations {
+			if pred == nil || pred.Cmd != database.CmpOrRollback {
+				return ErrScope
+			}
+			mapped.Cmp(pred.Bucket, pred.Key, pred.Value)
+		}
+	}
+	offset := len(mapped.Operations)
 	var originals []*database.TxEntry
 	for _, part := range parts {
 		if err := database.PrepareContextUpdateWithTime(ctx, part.Transaction); err != nil {
@@ -98,7 +122,7 @@ func UpdateTogether(ctx context.Context, parts ...ScopedUpdate) error {
 	if err := owner.UpdateContext(ctx, mapped); err != nil {
 		return err
 	}
-	for i, entry := range mapped.Operations {
+	for i, entry := range mapped.Operations[offset:] {
 		originals[i].Result = entry.Result
 		originals[i].Swapped = entry.Swapped
 	}

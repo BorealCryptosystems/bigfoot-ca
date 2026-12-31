@@ -20,6 +20,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
 )
 
 const publicTestCRLPath = "/status/direct.crl"
@@ -205,6 +206,8 @@ func TestMTCLDPColdRestart(t *testing.T) {
 		public(cfg)
 		cfg.MTC.Lifecycle = nil
 		cfg.MTC.Public.MaxCheckpointAge = &provisioner.Duration{Duration: maxAge}
+		cfg.MTC.Public.WriteTimeout = &provisioner.Duration{Duration: time.Second}
+		cfg.MTC.Public.LDPCheckpointInterval = &provisioner.Duration{Duration: 24 * time.Hour}
 		cfg.MTC.LDP = &config.MTCLDPConfig{
 			ExperimentalOID:   "1.3.6.1.4.1.68084.1.2.2.1.1",
 			MaxExtensionBytes: 512,
@@ -265,7 +268,35 @@ func TestMTCLDPColdRestart(t *testing.T) {
 			}
 			return body.Checkpoint
 		}
+		const pathV3 = "/mtc/1/ldp?v=3&st=0&ed=1"
+		v3 := func(c *CA, head *ldp.LocalHead) ldp.ResponseV3 {
+			t.Helper()
+			rec := read(c, pathV3)
+			body, err := ldp.ParseResponseV3(rec.Body.Bytes(), ldp.Limits{
+				MaxResponseBytes: 64 << 10, MaxCheckpointBytes: 64 << 10, MaxLandmarkBytes: 64 << 10,
+				MaxProofs: 3, MaxHashesPerProof: 96, MaxSignatures: 2,
+			})
+			if err != nil || rec.Code != http.StatusOK || len(body.Checkpoint.Signatures) != 2 {
+				t.Fatalf("v3 response %d: %v", rec.Code, err)
+			}
+			if _, err = ldp.AuthenticateResponseV3(body, source, policy, head, time.Now(), ldp.Freshness{MaxAge: maxAge}, 64<<10, 256); err != nil {
+				t.Fatal("invalid v3 checkpoint", err)
+			}
+			store, err := ledger.OpenLDPStore(c.mtc.runtime.Journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, token, err := store.LDPSelection(ctx)
+			if err != nil || len(token) == 0 || len(s.Positions) != 1 || s.Positions[0] != body.Checkpoint.Size {
+				t.Fatal("missing or duplicate v3 position", err)
+			}
+			return body
+		}
 		first := checkpoint(read(ca, path))
+		beforeV3 := v3(ca, nil)
+		if beforeV3.Checkpoint.Size != first.Size || beforeV3.Checkpoint.Root != first.Root {
+			t.Fatal("inconsistent initial checkpoints")
+		}
 		originalTLS := ca.acmeSrv.TLSConfig.Clone()
 		if err := ca.Stop(); err != nil {
 			t.Fatal(err)
@@ -287,6 +318,9 @@ func TestMTCLDPColdRestart(t *testing.T) {
 		}()
 		faults.offline.Store(true)
 		before := faults.calls.Load()
+		if rec := read(reopened, pathV3); rec.Code != http.StatusServiceUnavailable || faults.calls.Load() != before {
+			t.Fatal("unsupervised v3 GET served an expired envelope or contacted the mirror")
+		}
 		if rec := read(reopened, path); rec.Code != http.StatusServiceUnavailable || faults.calls.Load() != before {
 			t.Fatal("unsupervised GET served a stale proof or attempted a refresh")
 		}
@@ -317,6 +351,13 @@ func TestMTCLDPColdRestart(t *testing.T) {
 		if rec := read(reopened, path); rec.Code != http.StatusServiceUnavailable {
 			t.Fatal("expired proof served during outage")
 		}
+		if rec := read(reopened, pathV3); rec.Code != http.StatusServiceUnavailable {
+			t.Fatal("expired v3 proof served during outage")
+		}
+		saved, found, err := reopened.mtc.runtime.Issuer.StoredACMECertificate(request)
+		if err != nil || !found || !bytes.Equal(saved, standalone) {
+			t.Fatal("historical certificate unavailable during mirror outage", err)
+		}
 		crl := read(reopened, publicTestCRLPath)
 		parsed, err := x509.ParseRevocationList(crl.Body.Bytes())
 		if err != nil || crl.Code != http.StatusOK || parsed.CheckSignatureFrom(issuer) != nil ||
@@ -339,6 +380,17 @@ func TestMTCLDPColdRestart(t *testing.T) {
 				t.Fatal("expired checkpoint did not recover")
 			}
 			time.Sleep(50 * time.Millisecond)
+		}
+		for read(reopened, pathV3).Code != http.StatusOK {
+			if time.Now().After(deadline) {
+				t.Fatal("expired v3 checkpoint did not recover")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		afterV3 := v3(reopened, &ldp.LocalHead{Size: first.Size, Root: first.Root})
+		if afterV3.Snapshot == beforeV3.Snapshot || afterV3.Checkpoint.Size != first.Size || afterV3.Checkpoint.Root != first.Root ||
+			afterV3.Checkpoint.Signatures[0].Timestamp <= latest || afterV3.Checkpoint.Signatures[1].Timestamp <= latest {
+			t.Fatal("v3 restart failed to reattest the same tree")
 		}
 		if reopened.mtc.gate.available() {
 			t.Fatal("proof refresh silently reopened failed issuance")

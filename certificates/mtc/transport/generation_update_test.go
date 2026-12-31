@@ -56,7 +56,25 @@ func TestGenerationUpdateMutualTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.Config.Handler = handler
+	// Exercise cancellation after successful authorization and reception of
+	// headers, independently of the HTTP client's longer request deadline.
+	var pause atomic.Bool
+	releaseBody := make(chan struct{})
+	bodyCanceled := make(chan struct{}, 1)
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		if pause.Load() {
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				select {
+				case bodyCanceled <- struct{}{}:
+				default:
+				}
+			case <-releaseBody:
+			}
+		}
+	})
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCert},
 		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}
 	server.StartTLS()
@@ -138,6 +156,40 @@ func TestGenerationUpdateMutualTLS(t *testing.T) {
 	resumed := response.TLS != nil && response.TLS.DidResume
 	if _, err := destination.PrepareDelegatedGeneration(t.Context(), response, approval, delegated, time.Now(), 1<<20); err != nil || !resumed {
 		t.Fatal("actual resumed TLS session not validated", err, resumed)
+	}
+	pause.Store(true)
+	defer close(releaseBody)
+	slow, err := client.RPC.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	finished := make(chan error, 1)
+	go func() {
+		_, readErr := destination.PrepareDelegatedGeneration(short, slow, approval, delegated, time.Now(), 1<<20)
+		finished <- readErr
+	}()
+	// The server never releases the body on success. Bound a broken client
+	// independently of the performance of the runner.
+	select {
+	case err = <-finished:
+	case <-short.Done():
+		// The read must return while the peer is still holding the body.
+		select {
+		case err = <-finished:
+		case <-time.After(3 * time.Second):
+			t.Fatal("response body did not close after cancellation")
+		}
+	}
+	pause.Store(false)
+	select {
+	case <-bodyCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("peer did not observe cancellation of the blocked response")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cancelled response: %v", err)
 	}
 	if _, err := destination.ApplyGeneration(t.Context(), prepared, time.Now()); err != nil {
 		t.Fatal(err)

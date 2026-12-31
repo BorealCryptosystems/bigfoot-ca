@@ -18,22 +18,25 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/mirror"
 	. "github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/transport"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 	"github.com/stretchr/testify/require"
 )
 
 // The caller supplies the real journal, view, mirror and worker output.
 // Public handlers serve those components; the CRL is an actual signed DER
 // file served by Go's file server, not a simulated authority response.
-func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution, replica *mirror.Replica, caKey *mldsa.PrivateKey, relativeDER []byte) {
+func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution, replica *mirror.Replica, caKey *mldsa.PrivateKey, relativeDER []byte, signers ...*cosign.Signer) {
 	t.Helper()
 	now := time.Now().UTC()
 	public, err := NewPublicDistribution(source, time.Hour, "/ca")
@@ -44,8 +47,9 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 	require.NoError(t, publicMirror.Promote(t.Context()))
 	dir := t.TempDir()
 	mux := http.NewServeMux()
-	mux.Handle("/ca/", public.Handler())
-	mux.Handle("/mirror/", publicMirror.Handler())
+	var caProbe, mirrorProbe c2spProbe
+	mux.Handle("/ca/", caProbe.observe(public.Handler()))
+	mux.Handle("/mirror/", mirrorProbe.observe(publicMirror.Handler()))
 	mux.Handle("/status/", http.StripPrefix("/status/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/pkix-crl")
 		http.FileServer(http.Dir(dir)).ServeHTTP(w, r)
@@ -153,6 +157,188 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 		_, err = bad.FetchTrustedSubtree(t.Context(), 2)
 		require.Error(t, err)
 	}
+	for _, scenario := range []string{"same_note_fork", "distinct_fork", "above_head", "optional_invalid_fork", "optional_invalid_ca", "public_age", "local_deadline"} {
+		t.Run("continuity/"+scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			generation, err := truststate.OpenGenerationFilesForBootstrap(t.Context(), filepath.Join(dir, "configuration"), filepath.Join(dir, "anchor"), document.Instance, 1<<20, time.Second)
+			require.NoError(t, err)
+			defer func() {
+				if generation != nil {
+					require.NoError(t, generation.Close())
+				}
+			}()
+			policy := document
+			var optional *cosign.Signer
+			if scenario == "optional_invalid_fork" || scenario == "optional_invalid_ca" {
+				id := append([]byte(nil), source.MirrorID...)
+				id[len(id)-1]++
+				name, e := certificate.Name(id)
+				require.NoError(t, e)
+				key, e := mldsa.GenerateKey(mldsa.MLDSA44())
+				require.NoError(t, e)
+				optional, e = cosign.NewSigner(name, key)
+				require.NoError(t, e)
+				policy.Cosigners = append(policy.Cosigners, truststate.GenerationCosigner{ID: id, Role: "witness", Algorithm: "ML-DSA-44", Public: optional.Public().Bytes()})
+				policy.Limits.MaxCosignatures = 3
+			}
+			policy.Continuity = &truststate.ContinuityPolicy{Sources: []string{"c2sp-public"}, AllowBootstrap: true, MaxAgeSeconds: 3600, FutureSkewSeconds: 60}
+			wire, err := truststate.EncodeTrustGenerationV1(policy, time.Now(), 1<<20)
+			require.NoError(t, err)
+			prepared, err := generation.PrepareLocalGeneration(t.Context(), wire, truststate.TrustTransitionApproval{PolicyVersion: 1, Digest: sha256.Sum256(wire), Validation: policy.Validation}, nil, time.Now())
+			require.NoError(t, err)
+			_, err = generation.ApplyGeneration(t.Context(), prepared, time.Now())
+			require.NoError(t, err)
+			active := client
+			active.State = generation.GenerationStore
+			live, err := active.FetchTrustedSubtree(t.Context(), 2)
+			require.NoError(t, err)
+			_, err = live.VerifyRelative(t.Context(), relativeDER, time.Now())
+			require.NoError(t, err)
+			// Distinct authenticated sizes may be a race. Equal-size
+			// authenticated disagreement must suspend this journal.
+			defer caProbe.note.Store(nil)
+			defer mirrorProbe.note.Store(nil)
+			older := signedC2SPTarget(t, source.CAID, 1, merkle.LeafHash([]byte("first")), signers...)
+			fork := signedC2SPTarget(t, source.CAID, 3, merkle.LeafHash([]byte("conflicting root")), signers...)
+			check := func(want error) {
+				t.Helper()
+				caBefore, mirrorBefore := caProbe.checkpoints.Load(), mirrorProbe.checkpoints.Load()
+				caReads, mirrorReads := caProbe.data.Load(), mirrorProbe.data.Load()
+				_, err := active.FetchTrustedSubtree(t.Context(), 0)
+				require.ErrorIs(t, err, want)
+				require.Greater(t, caProbe.checkpoints.Load(), caBefore)
+				require.Greater(t, mirrorProbe.checkpoints.Load(), mirrorBefore)
+				require.Equal(t, caReads, caProbe.data.Load())
+				require.Equal(t, mirrorReads, mirrorProbe.data.Load())
+			}
+			if scenario == "local_deadline" {
+				view, err := active.OpenTrust(t.Context())
+				require.NoError(t, err)
+				expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Minute))
+				defer cancel()
+				err = CompareCheckpointResponsesForTest(expired, DistributionClient{LogNumber: 1}, view, fork, older, active.Limits)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NotErrorIs(t, err, ErrRemote)
+
+				// Two independently rejected notes must preserve both bounded reasons.
+				truncated := fork[:len(fork)-1]
+				unsignedMirror := signedC2SPTarget(t, source.CAID, 1, merkle.LeafHash([]byte("first")), signers[0])
+				caProbe.note.Store(&truncated)
+				mirrorProbe.note.Store(&unsignedMirror)
+				_, err = active.FetchTrustedSubtree(t.Context(), 0)
+				require.ErrorIs(t, err, ErrRemote)
+				require.ErrorContains(t, err, "CA: "+ErrRemote.Error()+": malformed checkpoint signature block")
+				require.ErrorContains(t, err, "mirror: "+ErrRemote.Error()+": missing required checkpoint signer")
+
+				// Measure the two reads, then cancel at the first check after them.
+				reader := DistributionClient{LogNumber: 1}
+				base, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				meter := &voteReadContext{Context: base}
+				_, a := ReadCheckpointVotesForTest(meter, reader, view, truncated, active.Limits)
+				_, b := ReadCheckpointVotesForTest(meter, reader, view, unsignedMirror, active.Limits)
+				require.ErrorContains(t, a, "malformed checkpoint signature block")
+				require.ErrorContains(t, b, "missing required checkpoint signer")
+				last := meter.checks.Load() + 1
+				stop := &voteReadContext{Context: base, cancel: cancel, at: last}
+				err = CompareCheckpointResponsesForTest(stop, reader, view, truncated, unsignedMirror, active.Limits)
+				require.Equal(t, last, stop.checks.Load())
+				require.ErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, ErrRemote)
+				require.NoError(t, live.Current(t.Context(), time.Now()))
+				return
+			}
+			if scenario == "public_age" {
+				view, e := active.OpenTrust(t.Context())
+				require.NoError(t, e)
+				checkVoteBoundaries(t, view, "c2sp-public", source.CAID, heads.Heads[0].Root, active.Limits, signers...)
+				stamp, until := shortObservation(&active.Limits)
+				current := signedAtC2SP(t, stamp, source.CAID, 3, heads.Heads[0].Root, signers...)
+				caProbe.note.Store(&current)
+				mirrorProbe.note.Store(&current)
+				// The exact checkpoint and subtree are accepted before expiry.
+				accepted, e := active.DelayedPublicForTest(t.Context(), 2, time.Time{})
+				require.NoError(t, e)
+				require.NotNil(t, accepted)
+				reads := caProbe.data.Load() + mirrorProbe.data.Load()
+				denied, e := active.DelayedPublicForTest(t.Context(), 2, until)
+				require.ErrorIs(t, e, truststate.ErrState)
+				require.Nil(t, denied)
+				require.Greater(t, caProbe.data.Load()+mirrorProbe.data.Load(), reads)
+				require.NoError(t, view.Current(t.Context(), time.Now()))
+			}
+			if scenario == "distinct_fork" {
+				mirrorProbe.note.Store(&older)
+				check(ErrRemote)
+				require.NoError(t, live.Current(t.Context(), time.Now()))
+				caProbe.note.Store(&older)
+				// The same signed bytes and quorum must cross the admission
+				// boundary on both origins before any Merkle metadata is read.
+				limit := active.Limits.MaxPolicyBytes
+				active.Limits.MaxPolicyBytes = 2*policy.MinimumValid*len(older) - 1
+				check(ErrRemote)
+				active.Limits.MaxPolicyBytes++
+				check(truststate.ErrOlderCheckpoint)
+				active.Limits.MaxPolicyBytes = limit
+				check(truststate.ErrOlderCheckpoint)
+				require.NoError(t, live.Current(t.Context(), time.Now()))
+				caProbe.note.Store(nil)
+				mirrorProbe.note.Store(&fork)
+			} else if scenario == "same_note_fork" {
+				caProbe.note.Store(&fork)
+				mirrorProbe.note.Store(&fork)
+			} else {
+				left := signedC2SPTarget(t, source.CAID, 4, merkle.LeafHash([]byte("issuer root above H")), signers...)
+				right := signedC2SPTarget(t, source.CAID, 4, merkle.LeafHash([]byte("mirror root above H")), signers...)
+				if optional != nil {
+					right = signedC2SPTarget(t, source.CAID, 4, merkle.LeafHash([]byte("mirror root above H")), signers[0], signers[1], optional)
+					// Mutate only a base64 digit inside the optional signature.
+					i := len(right) - 16
+					if right[i] == 'A' {
+						right[i] = 'B'
+					} else {
+						right[i] = 'A'
+					}
+					origin, e := certificate.LogOrigin(source.CAID, 1)
+					require.NoError(t, e)
+					_, _, e = cosign.ParseCheckpointNote(right, origin, optional.PublicName(), optional.Public())
+					require.ErrorIs(t, e, cosign.ErrRejectedVote)
+				}
+				if scenario == "optional_invalid_ca" {
+					left, right = right, left
+				}
+				caProbe.note.Store(&left)
+				mirrorProbe.note.Store(&right)
+			}
+			heads, err := generation.ExportGenerationHeads(t.Context())
+			require.NoError(t, err)
+			require.Len(t, heads.Heads, 1)
+			require.Equal(t, uint64(3), heads.Heads[0].Size)
+			if scenario == "public_age" {
+				stamp, until := shortObservation(&active.Limits)
+				left := signedAtC2SP(t, stamp, source.CAID, 4, merkle.LeafHash([]byte("A")), signers...)
+				right := signedAtC2SP(t, stamp, source.CAID, 4, merkle.LeafHash([]byte("B")), signers...)
+				caProbe.note.Store(&left)
+				mirrorProbe.note.Store(&right)
+				reads := caProbe.data.Load() + mirrorProbe.data.Load()
+				denied, e := active.DelayedPublicForTest(t.Context(), 0, until)
+				require.ErrorIs(t, e, truststate.ErrDivergence)
+				require.Nil(t, denied)
+				require.Equal(t, reads, caProbe.data.Load()+mirrorProbe.data.Load())
+			} else {
+				check(truststate.ErrDivergence)
+			}
+			require.ErrorIs(t, live.Current(t.Context(), time.Now()), truststate.ErrDivergence)
+			require.NoError(t, generation.Close())
+			generation = nil
+			reopened, err := truststate.OpenGenerationFilesForUse(t.Context(), filepath.Join(dir, "configuration"), filepath.Join(dir, "anchor"), document.Instance, 1<<20, time.Second)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, reopened.Close()) }()
+			active.State = reopened.GenerationStore
+			_, err = active.OpenTrust(t.Context())
+			require.ErrorIs(t, err, truststate.ErrDivergence)
+		})
+	}
 	writeCRL(2, now.Add(30*time.Minute), []x509.RevocationListEntry{{SerialNumber: leaf.SerialNumber, RevocationTime: now.Add(-time.Second)}})
 	updated, err := client.FetchTrustedSubtree(t.Context(), 2)
 	require.NoError(t, err)
@@ -183,4 +369,20 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 	_, err = client.FetchTrustedSubtree(t.Context(), 2)
 	require.Error(t, err, "public acquisition reduced quorum to two")
 	require.ErrorIs(t, updated.Current(t.Context(), time.Now().UTC()), truststate.ErrGenerationChanged)
+}
+
+// The first pass records real checks made by both reads. The second pass
+// cancels the caller without assuming a fixed number of storage operations.
+type voteReadContext struct {
+	context.Context
+	checks atomic.Int64
+	at     int64
+	cancel context.CancelFunc
+}
+
+func (c *voteReadContext) Err() error {
+	if c.checks.Add(1) == c.at {
+		c.cancel()
+	}
+	return c.Context.Err()
 }

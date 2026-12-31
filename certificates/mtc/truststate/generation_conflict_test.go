@@ -22,6 +22,9 @@ type observedGenerationDatabase struct {
 	afterUpdate  func()
 }
 
+func (d *observedGenerationDatabase) TransactionScope() database.TransactionScope {
+	return database.ScopeOf(d.generationDatabase)
+}
 func (d *observedGenerationDatabase) NoSQLDB() database.DB { return d.generationDatabase }
 func (d *observedGenerationDatabase) UpdateContext(ctx context.Context, tx *database.Tx) error {
 	if d.beforeUpdate != nil {
@@ -152,8 +155,8 @@ func exerciseGenerationConflictDiagnostics(t *testing.T, pair generationPair) {
 	}
 }
 
-func TestGenerationBadgerExpiryBetweenWrites(t *testing.T) {
-	for _, driver := range []string{"badgerv1", "badgerv2"} {
+func TestGenerationLocalExpiryBetweenWrites(t *testing.T) {
+	for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 		t.Run(driver, func(t *testing.T) {
 			pair := openGenerationTestPair(t, driver)
 			before, security, payload := initialGenerationPair(t, pair)

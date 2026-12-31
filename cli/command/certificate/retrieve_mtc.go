@@ -92,7 +92,7 @@ func retrieveMTCAction(ctx *cli.Context) (result error) {
 		return errors.New("retrieve-mtc requires five arguments, --root and --trust-policy")
 	}
 	if !ctx.Bool("generation") {
-		if err := rejectMTCOptions(ctx, "requires --generation", "instance-pin", "instance-pin-sha256", "trust-lock-timeout", "crl-file", "log-number"); err != nil {
+		if err := rejectMTCOptions(ctx, "requires --generation", "instance-pin", "instance-pin-sha256", "trust-lock-timeout", "crl-file", "log-number", "source"); err != nil {
 			return err
 		}
 		if err := validateMTCDistributionOptions(ctx); err != nil {

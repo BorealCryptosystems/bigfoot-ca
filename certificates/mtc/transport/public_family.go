@@ -23,12 +23,14 @@ import (
 // PrefixPath is an empty or canonical absolute URL path without a trailing '/'.
 // LDPEnabled enables the existing LDP resource and current-head refresh only.
 type PublicFamilyOptions struct {
-	Limits            DistributionLimits
-	MaxEntriesPerLog  int
-	MaxCheckpointAge  time.Duration
-	PromotionInterval time.Duration
-	PrefixPath        string
-	LDPEnabled        bool
+	Limits                DistributionLimits
+	MaxEntriesPerLog      int
+	MaxCheckpointAge      time.Duration
+	PromotionInterval     time.Duration
+	PrefixPath            string
+	LDPEnabled            bool
+	LDPCheckpointInterval time.Duration
+	LDPRequestTimeout     time.Duration
 }
 
 // PublicFamilyDistribution retains only the current log's refresh state.
@@ -43,6 +45,9 @@ type PublicFamilyDistribution struct {
 	semaphore     chan struct{}
 	promoteMu     sync.Mutex
 	current       *PublicDistribution
+	revisit       uint16
+	lastEligible  uint16
+	common        ldpObjects
 }
 
 // NewPublicFamilyDistribution requires a read-only selector for existing
@@ -120,6 +125,9 @@ func (p *PublicFamilyDistribution) selected(ctx context.Context, number uint16) 
 	}
 	selected.LDPEnabled = p.options.LDPEnabled
 	selected.PromotionInterval = p.options.PromotionInterval
+	selected.LDPCheckpointInterval = p.options.LDPCheckpointInterval
+	selected.LDPRequestTimeout = p.options.LDPRequestTimeout
+	selected.common = &p.common
 	return selected, nil
 }
 
@@ -155,6 +163,9 @@ func (p *PublicFamilyDistribution) Promote(ctx context.Context) error {
 		return errors.Join(currentErr, err)
 	}
 	if uint32(through)+1 >= uint32(number) {
+		if p.options.LDPEnabled && through != 0 {
+			reportLDPFailure(ctx, p.refreshClosedLDP(ctx, through))
+		}
 		return currentErr
 	}
 	closed, err := p.selected(ctx, through+1)
@@ -226,5 +237,88 @@ func (p *PublicFamilyDistribution) promote(ctx context.Context, selected *Public
 		}
 		return p.fencedPromote(ctx, selected, current)
 	}
-	return selected.promoteLocalBounded(ctx, p.options.MaxEntriesPerLog, current)
+	complete, err := selected.promoteLocalBounded(ctx, p.options.MaxEntriesPerLog, current)
+	if err == nil && complete {
+		selected.ScheduleLDP(ctx, nil, !current)
+	}
+	return complete, err
+}
+
+// The final landmark of a closed log can arrive after its C2SP cursor has
+// advanced. With no backlog, revisit at most one closed log per tick. This
+// also renews expired landmark lists without ever re-signing closed trees.
+func (p *PublicFamilyDistribution) refreshClosedLDP(ctx context.Context, through uint16) error {
+	eligible, err := p.family.LatestFinalLDP(ctx, through)
+	if err != nil || eligible == 0 {
+		return err
+	}
+	// A newly allocated final landmark cannot wait for a tour of
+	// historical logs. Resume the bounded rotation on the next tick.
+	advance := p.lastEligible != eligible
+	number := eligible
+	if !advance {
+		if p.revisit == 0 || p.revisit > eligible {
+			p.revisit = eligible
+		}
+		number = p.revisit
+		p.revisit--
+	}
+	markComplete := func() error {
+		if advance {
+			p.lastEligible = eligible
+			p.revisit = eligible - 1
+		}
+		return nil
+	}
+	closed, err := p.selected(ctx, number)
+	if err != nil {
+		return err
+	}
+	if _, _, err := closed.restoreLocalPublic(ctx); err != nil {
+		return err
+	}
+	head := closed.snapshot.Load()
+	now := time.Now().UTC()
+	if head == nil {
+		return errInput
+	}
+	if !head.local.fresh(now, closed.MaxCheckpointAge) {
+		return markComplete()
+	}
+	store, err := ledger.OpenLDPStore(closed.Source.Journal)
+	if err != nil {
+		return err
+	}
+	n, items, err := store.ActiveLandmarks(now, p.options.Limits.MaxActiveLandmarks)
+	if err != nil {
+		return err
+	}
+	if len(items) < 2 {
+		return markComplete()
+	}
+	prior, token, err := store.PromotionBase(ctx)
+	if err != nil {
+		return err
+	}
+	if token != nil && !prior.Retired && prior.State == head.state {
+		number, _, err := ledger.ParseActiveLandmarks(prior.Landmarks, now, p.options.Limits.MaxResponseBytes, p.options.Limits.MaxActiveLandmarks)
+		if err == nil && number == n {
+			return markComplete()
+		}
+	}
+	if _, err = p.promote(ctx, closed, false); err != nil {
+		return err
+	}
+	// C2SP can succeed even though its optional LDP publication failed.
+	// Confirm the envelope, including the exact final boundary, before
+	// relinquishing priority. A transient failure retries on the next poll.
+	current, currentToken, err := store.LDPSelection(ctx)
+	if err != nil || len(currentToken) == 0 || current.Retired || current.State != head.state {
+		return errors.Join(ledger.ErrConflict, err)
+	}
+	latest, _, err := ledger.ParseActiveLandmarks(current.Landmarks, time.Now(), p.options.Limits.MaxResponseBytes, p.options.Limits.MaxActiveLandmarks)
+	if err != nil || latest != n {
+		return errors.Join(ledger.ErrConflict, err)
+	}
+	return markComplete()
 }

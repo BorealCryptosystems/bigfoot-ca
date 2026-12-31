@@ -20,7 +20,7 @@ var (
 
 // GenerationVerifier owns one policy and CRL snapshot, bound to its live
 // store. Its zero value is unusable. Every operation checks that binding before
-// and after verification. It performs no acquisition, writes or repair.
+// and after verification. Read-only verification never repairs or advances the reference.
 // Successful checks retain their supplied validation instant and require the
 // captured security bindings at the final store observation; they do not
 // close already established connections after a later policy transition.
@@ -78,6 +78,25 @@ func (store *GenerationStore) currentDocument(ctx context.Context, now time.Time
 		return before, generationCurrent{}, TrustGenerationV1{}, err
 	}
 	current, err := before.current()
+	// A publisher commits the anchor before the configuration for policy,
+	// head and CRL changes alike. Retry only a validated, incomplete pair;
+	// capture errors (including the NoSQL driver's operation timeout) are
+	// terminal. All observations and waits share the caller's deadline.
+	for attempt := 0; attempt < 8 && errors.Is(err, ErrGenerationIncomplete); attempt++ {
+		select {
+		case <-ctx.Done():
+			return before, current, TrustGenerationV1{}, ctx.Err()
+		case <-time.After((1 << attempt) * time.Millisecond):
+		}
+		before, err = store.pair.capture(ctx)
+		if err != nil {
+			return before, current, TrustGenerationV1{}, err
+		}
+		current, err = before.current()
+	}
+	if ctx.Err() != nil {
+		return before, current, TrustGenerationV1{}, ctx.Err()
+	}
 	if err != nil {
 		return before, current, TrustGenerationV1{}, err
 	}
@@ -100,6 +119,19 @@ func (store *GenerationStore) OpenVerifier(ctx context.Context, logNumber uint16
 	if err != nil {
 		return nil, err
 	}
+	view, err := store.boundVerifier(current, document, logNumber, crlDER, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := view.Current(ctx, now); err != nil {
+		return nil, err
+	}
+	return view, nil
+}
+
+// boundVerifier validates the captured credentials without granting a usable
+// handle. Only OpenVerifier may release one, after the live conflict check.
+func (store *GenerationStore) boundVerifier(current generationCurrent, document TrustGenerationV1, logNumber uint16, crlDER []byte, now time.Time) (*GenerationVerifier, error) {
 	if len(crlDER) > document.MaxCRLBytes {
 		return nil, ErrLimit
 	}
@@ -123,9 +155,6 @@ func (store *GenerationStore) OpenVerifier(ctx context.Context, logNumber uint16
 			return nil, ErrGenerationCRLChanged
 		}
 		view.crlStarts, view.crlExpires = status.ThisUpdate, status.NextUpdate
-	}
-	if err := view.Current(ctx, now); err != nil {
-		return nil, err
 	}
 	return view, nil
 }
@@ -154,13 +183,19 @@ func (view *GenerationVerifier) policyAt(now time.Time) (certificate.GenericTrus
 // Current rejects policy/assurance/revocation changes and a newer CRL that was
 // not used for this verdict. Independently verified monotonic head advances
 // are allowed. The captured policy and fresh CRL must still be unexpired.
-func (view *GenerationVerifier) Current(ctx context.Context, now time.Time) error {
+func (view *GenerationVerifier) validAt(now time.Time) error {
 	if view == nil || view.store == nil {
 		return ErrState
 	}
 	if now.IsZero() || !now.Before(view.expires) ||
 		view.security.Revocation == generationRevocationCRL && (now.Before(view.crlStarts) || !now.Before(view.crlExpires)) {
 		return ErrState
+	}
+	return nil
+}
+func (view *GenerationVerifier) Current(ctx context.Context, now time.Time) error {
+	if err := view.validAt(now); err != nil {
+		return err
 	}
 	_, current, _, err := view.store.currentDocument(ctx, now)
 	if err != nil {
@@ -170,6 +205,14 @@ func (view *GenerationVerifier) Current(ctx context.Context, now time.Time) erro
 }
 
 func (view *GenerationVerifier) checkSecurity(next generationSecurity) error {
+	for _, h := range next.Heads {
+		if h.Log == view.log && h.Conflict.Size != 0 {
+			return ErrDivergence
+		}
+	}
+	return view.checkBindings(next)
+}
+func (view *GenerationVerifier) checkBindings(next generationSecurity) error {
 	old := view.security
 	if old.Identity != next.Identity || old.Version != next.Version || old.Digest != next.Digest ||
 		old.Assurance != next.Assurance || old.Revocation != next.Revocation || !equalGenerationRanges(old.Ranges, next.Ranges) {

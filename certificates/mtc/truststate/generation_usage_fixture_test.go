@@ -112,7 +112,11 @@ func newGenerationUsageFixtureAt(t *testing.T, now time.Time) generationUsageFix
 
 func (f generationUsageFixture) signedEvidence(t *testing.T, log uint16, root merkle.Hash) GenerationLogEvidence {
 	t.Helper()
-	proof := GenerationLogEvidence{Number: log, Size: 1, Root: root,
+	return f.signedSize(t, log, 1, root)
+}
+func (f generationUsageFixture) signedSize(t *testing.T, log uint16, size uint64, root merkle.Hash) GenerationLogEvidence {
+	t.Helper()
+	proof := GenerationLogEvidence{Number: log, Size: size, Root: root,
 		Subtrees: []GenerationSubtreeEvidence{{Landmark: 1, Start: 0, End: 1}}}
 	origin, err := certificate.LogOrigin(f.document.Instance.CAID, log)
 	if err != nil {
@@ -128,11 +132,11 @@ func (f generationUsageFixture) signedEvidence(t *testing.T, log uint16, root me
 		if err != nil {
 			t.Fatal(err)
 		}
-		signature, err := signer.Sign(origin, uint64(f.now.Unix()), 0, 1, root)
+		signature, err := signer.Sign(origin, uint64(f.now.Unix()), 0, size, root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, err := cosign.NoteText(origin, 1, root)
+		text, err := cosign.NoteText(origin, size, root)
 		if err != nil {
 			t.Fatal(err)
 		}

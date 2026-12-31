@@ -78,7 +78,7 @@ func exerciseMTCFamilyConfiguredCA(t *testing.T, x *mtcFamilyConfigurationFixtur
 		accountID: account.ID,
 	}
 	var first *acme.Order
-	var firstDER, firstNote []byte
+	var firstDER, firstNote, firstV3 []byte
 	for number := uint16(1); number <= 2; number++ {
 		order := orders.readyOrder(t)
 		wire, err := client.FetchMTCOrderContext(t.Context(), base+"/order/"+order.ID, 65536)
@@ -111,6 +111,20 @@ func exerciseMTCFamilyConfiguredCA(t *testing.T, x *mtcFamilyConfigurationFixtur
 			return status == http.StatusOK
 		})
 		verifyConfiguredMTCFamilyLDP(t, instance, number, data)
+		waitMTCFamilyService(t, finished, func() bool {
+			require.NoError(t, instance.MTCServiceError())
+			status, response, err := mtcFamilyHTTPRead(x.public, http.MethodGet, uris[0]+"?v=3&st=0&ed=1")
+			require.NoError(t, err)
+			if status != http.StatusOK {
+				return false
+			}
+			data = response
+			return true
+		})
+		verifyPublishedV3(t, x.public, fmt.Sprintf("%s/%d/", x.config.MTC.Public.PrefixURL, number), data)
+		if number == 1 {
+			firstV3 = data
+		}
 		publicCheckpoint := fmt.Sprintf("%s/%d/checkpoint", x.config.MTC.Public.PrefixURL, number)
 		status, note, err := mtcFamilyHTTPRead(x.public, http.MethodGet, publicCheckpoint)
 		require.NoError(t, err)
@@ -169,6 +183,10 @@ func exerciseMTCFamilyConfiguredCA(t *testing.T, x *mtcFamilyConfigurationFixtur
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, firstNote, note)
+	status, restored, err := mtcFamilyHTTPRead(x.public, http.MethodGet, x.config.MTC.Public.PrefixURL+"/1/ldp?v=3&st=0&ed=1")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, firstV3, restored)
 	bundle, err := client.FetchMTCBundleContext(t.Context(), base+"/certificate/"+first.CertificateID, 65536)
 	require.NoError(t, err)
 	require.Equal(t, firstDER, mtcFamilyBundleLeaf(t, bundle))

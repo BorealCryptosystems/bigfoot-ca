@@ -322,6 +322,9 @@ func (ca *CA) attachMTC(ctx context.Context, database acme.DB,
 	}
 	if options.Public != nil {
 		ca.mtc.publicInterval = options.Public.promotionInterval
+		if publicDistribution != nil && publicDistribution.LDPEnabled && options.Public.ldpCheckpointInterval > 0 {
+			ca.mtc.publicInterval = min(ca.mtc.publicInterval, options.Public.ldpCheckpointInterval)
+		}
 	}
 	if ca.config.CRL.IsEnabled() {
 		ca.mtc.crlInterval = ca.config.CRL.TickerDuration()
@@ -641,7 +644,7 @@ func (s *mtcServices) run(parent context.Context) error {
 	if s.publicDistribution != nil || s.publicPromote != nil {
 		group.Go(func() error {
 			interval := s.publicInterval
-			if !s.sqlFenced && s.publicDistribution != nil && s.publicDistribution.LDPEnabled {
+			if s.publicDistribution != nil && s.publicDistribution.LDPEnabled {
 				// Do not wait a full freshness window when an operator configured a slow poll.
 				interval = min(interval, max(time.Second, s.publicDistribution.MaxCheckpointAge/2))
 			}

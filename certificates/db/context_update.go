@@ -14,7 +14,21 @@ import (
 // InitializeContext forwards an explicitly requested local bootstrap. It does
 // not grant DDL to shared runtime handles or bypass a pinned mutation session.
 func (db *DB) InitializeContext(ctx context.Context, tx *database.Tx) (err error) {
-	if err = database.PrepareContextInitialization(ctx, tx); err != nil {
+	return db.initializeLocal(ctx, tx, false)
+}
+
+// InitializeWithClockContext requires both atomic local initialization
+// and an in-transaction freshness check on the same authorized handle.
+func (db *DB) InitializeWithClockContext(ctx context.Context, tx *database.Tx) error {
+	return db.initializeLocal(ctx, tx, true)
+}
+
+func (db *DB) initializeLocal(ctx context.Context, tx *database.Tx, clock bool) error {
+	validate := database.PrepareContextInitialization
+	if clock {
+		validate = database.PrepareClockedInitialization
+	}
+	if err := validate(ctx, tx); err != nil {
 		return err
 	}
 	if db == nil || db.DB == nil {
@@ -26,6 +40,13 @@ func (db *DB) InitializeContext(ctx context.Context, tx *database.Tx) (err error
 	}
 	if scope != database.ExclusiveFileTransactions || db.mutationFence() != nil || db.adminBlocked.Load() {
 		return database.ErrOpNotSupported
+	}
+	if clock {
+		initializer, ok := db.DB.(database.ContextClockedInitializer)
+		if !ok {
+			return database.ErrOpNotSupported
+		}
+		return initializer.InitializeWithClockContext(ctx, tx)
 	}
 	initializer, ok := db.DB.(database.ContextInitializer)
 	if !ok {

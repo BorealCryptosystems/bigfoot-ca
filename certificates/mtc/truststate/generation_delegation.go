@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/smallstep/nosql/database"
@@ -76,8 +77,9 @@ func (store *GenerationStore) PrepareDelegatedGeneration(ctx context.Context, re
 	if response == nil || response.Body == nil {
 		return nil, ErrState
 	}
+	closeBody := sync.OnceValue(response.Body.Close)
 	defer func() {
-		if err := response.Body.Close(); err != nil {
+		if err := closeBody(); err != nil {
 			prepared = nil
 			resultErr = errors.Join(resultErr, err)
 		}
@@ -104,6 +106,8 @@ func (store *GenerationStore) PrepareDelegatedGeneration(ctx context.Context, re
 		sha256.Sum256(connection.PeerCertificates[0].RawSubjectPublicKeyInfo) != approval.ServiceSPKI {
 		return nil, ErrState
 	}
+	stop := context.AfterFunc(ctx, func() { _ = closeBody() })
+	defer stop()
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, errors.Join(err, ctx.Err())
@@ -135,21 +139,18 @@ func (store *GenerationStore) PublicationSnapshot(ctx context.Context, origin st
 	if store == nil {
 		return GenerationWireRecord{}, ErrState
 	}
-	captured, err := store.pair.capture(ctx)
+	_, current, document, err := store.currentDocument(ctx, now)
 	if err != nil {
 		return GenerationWireRecord{}, err
 	}
-	current, err := captured.current()
-	if err != nil {
-		return GenerationWireRecord{}, err
-	}
-	document, err := DecodeTrustGenerationV1(current.policy.Payload, now, store.pair.configuration.maxPolicy)
-	if err != nil {
-		return GenerationWireRecord{}, err
-	}
-	if document.matchesSecurity(current.security) != nil || document.Validation.Mode != "delegated" ||
+	if document.Validation.Mode != "delegated" ||
 		document.Validation.Origin != origin || current.security.Assurance.SPKI != serviceSPKI {
 		return GenerationWireRecord{}, ErrState
+	}
+	for _, h := range current.security.Heads {
+		if h.Conflict.Size != 0 && h.Log >= document.LogRange.First && h.Log <= document.LogRange.Last {
+			return GenerationWireRecord{}, ErrDivergence
+		}
 	}
 	return GenerationWireRecord{Identity: current.security.Identity, Version: current.policy.Version,
 		Digest: current.policy.Digest, Payload: current.policy.Payload}, nil

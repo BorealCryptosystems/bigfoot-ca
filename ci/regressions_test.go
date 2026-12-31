@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -149,5 +150,159 @@ func TestRequiredRegressionSelection(t *testing.T) {
 		if !seen[root] {
 			t.Fatal("missing regression", root)
 		}
+	}
+}
+
+// A software-only profile must retain the same coverage. Only instrumentation
+// depends on CGO. Guard each package, key entry point and leaf inventory.
+func TestCheckpointRegressionSelection(t *testing.T) {
+	expected := map[string]struct {
+		roots, leaves int
+		required      []string
+	}{
+		"github.com/smallstep/nosql": {1, 3, []string{"TestContextLocalWriterLifetime"}},
+		"./mtc/ldp":                  {14, 0, []string{"TestClientV3SignedHTTPS", "TestV3AuthenticatedContinuity"}},
+		"./mtc/truststate": {40, 360, []string{"TestContinuityCompetition", "TestGenerationPostCommitObservation",
+			"TestGenerationApplicationOutcome", "TestGenerationReadBetweenCommits", "TestGenerationDurableIssuer"}},
+		"./mtc/cosign":    {2, 7, []string{"TestCheckpointNoteFraming", "FuzzCheckpointNoteFraming"}},
+		"./mtc/transport": {9, 58, []string{"TestRetryEndpoint", "TestWorkerAcrossMutualTLSBoundaries", "TestC2SPMirrorOverMutualTLS", "TestMirrorFailureClassification"}},
+		"./mtc/mirror":    {2, 2, []string{"TestStageCheckpointJournalUnavailable", "TestMirrorStoredDuplicateAfterRestart"}},
+		"./mtc/ledger":    {4, 3, []string{"TestLDPSelectionAtomicHistory", "TestNoSQLFamilyMirrorReplacement", "TestNoSQLFamilyMirrorReplacementFailure", "TestNoSQLFamilyRotatedCheckpoint"}},
+	}
+	for _, s := range regressionSuites() {
+		want, concurrent := expected[s.pkg]
+		for _, setting := range []string{"CGO_ENABLED=0", "CGO_ENABLED=1"} {
+			args := regressionTestArgs(s, []string{"GOWORK=off", setting}, "test.mod")
+			if slices.Contains(args, "-race") != (concurrent && setting == "CGO_ENABLED=1") {
+				t.Fatalf("%s: incorrect instrumentation for %s", s.pkg, setting)
+			}
+			for _, arg := range []string{"-modfile=test.mod", "-mod=readonly", "-count=1", "-json",
+				"^(" + strings.Join(s.roots, "|") + ")$", s.pkg} {
+				if !slices.Contains(args, arg) {
+					t.Fatalf("%s: missing argument %s", s.pkg, arg)
+				}
+			}
+		}
+		if !concurrent {
+			continue
+		}
+		delete(expected, s.pkg)
+		if len(s.roots) != want.roots || len(s.leaves) != want.leaves {
+			t.Fatalf("%s: unexpected coverage (%d roots, %d required subtests)", s.pkg, len(s.roots), len(s.leaves))
+		}
+		for _, root := range want.required {
+			if !slices.Contains(s.roots, root) {
+				t.Errorf("%s: missing root %s", s.pkg, root)
+			}
+		}
+		seen := make(map[string]bool)
+		for _, path := range s.leaves {
+			root, leaf, ok := strings.Cut(path, "/")
+			if !ok || leaf == "" || !slices.Contains(s.roots, root) || seen[path] {
+				t.Errorf("%s: invalid or duplicate subtest %s", s.pkg, path)
+			}
+			seen[path] = true
+		}
+		if s.pkg == "./mtc/truststate" {
+			for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
+				for _, source := range []string{"private", "ldp-amendment-v3"} {
+					for _, action := range []string{"advanced", "confirmed"} {
+						if !seen["TestGenerationApplicationOutcome/"+driver+"/"+source+"/"+action] {
+							t.Errorf("missing application outcome %s/%s/%s", driver, source, action)
+						}
+					}
+				}
+				for _, scenario := range []string{"alarm-later", "alarm-acquire"} {
+					if !seen["TestContinuityCompetition/"+driver+"/"+scenario] {
+						t.Errorf("missing %s on %s", scenario, driver)
+					}
+				}
+			}
+		}
+	}
+	for pkg := range expected {
+		t.Errorf("missing regression suite %s", pkg)
+	}
+}
+
+func TestRegressionArtifactNames(t *testing.T) {
+	shared, err := sharedRegressionSuites([]string{"BIGFOOT_SQL_TEST_POSTGRES_DSN=configured", "BIGFOOT_SQL_TEST_MYSQL_DSN=configured"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	suites := append(regressionSuites(), shared...)
+	suites = append(suites, regressionSuite{pkg: "./ca", roots: []string{"TestIssuerGuidedPKCS11"}})
+	seen := make(map[string]bool)
+	for _, suite := range suites {
+		name := regressionLogName(suite)
+		if seen[name] || strings.ContainsAny(name, "/\\") || !strings.HasPrefix(name, "required-regressions-") {
+			t.Fatalf("ambiguous artifact name %q", name)
+		}
+		seen[name] = true
+	}
+	if !seen["required-regressions-mtc-truststate-TestGenerationCheckpointContinuity"] {
+		t.Fatal("missing named truststate artifact")
+	}
+}
+
+// Keep this evidence-format check separate from the live gate. The live
+// results still have to come from go test on every required driver.
+func TestCheckpointLeafOmissions(t *testing.T) {
+	shared, err := sharedRegressionSuites([]string{"BIGFOOT_SQL_TEST_POSTGRES_DSN=configured", "BIGFOOT_SQL_TEST_MYSQL_DSN=configured"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suite := range append(regressionSuites(), shared...) {
+		if len(suite.leaves) == 0 {
+			continue
+		}
+		type event struct{ Action, Test string }
+		var result strings.Builder
+		encoder := json.NewEncoder(&result)
+		emit := func(action, name string) {
+			if err := encoder.Encode(event{action, name}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		emit("start", "")
+		for _, name := range append(slices.Clone(suite.roots), suite.leaves...) {
+			emit("run", name)
+			emit("pass", name)
+		}
+		emit("pass", "")
+		if err := checkRegressionResults(result.String(), suite); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range suite.leaves {
+			quoted, err := json.Marshal(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := strings.ReplaceAll(result.String(), string(quoted), "\"other-case\"")
+			if err := checkRegressionResults(other, suite); err == nil || !strings.Contains(err.Error(), "missing required regression "+name) {
+				t.Fatalf("missing %s not rejected: %v", name, err)
+			}
+		}
+		t.Logf("%s: rejected each of %d omissions", regressionLogName(suite), len(suite.leaves))
+	}
+}
+
+func TestCheckpointCLIRequired(t *testing.T) {
+	suite := checkpointCLISuite()
+	if suite.pkg != "./command/certificate" || len(suite.roots) != 4 {
+		t.Fatal("CLI coverage incomplete")
+	}
+	output := "{\"Action\":\"start\",\"Package\":\"cli\"}\n"
+	const end = "{\"Action\":\"pass\",\"Package\":\"cli\"}\n"
+	for _, root := range suite.roots {
+		if checkRegressionResults(output+end, suite) == nil {
+			t.Fatal("missing CLI test accepted")
+		}
+		for _, action := range []string{"run", "pass"} {
+			output += "{\"Package\":\"cli\",\"Action\":\"" + action + "\",\"Test\":\"" + root + "\"}\n"
+		}
+	}
+	if err := checkRegressionResults(output+end, suite); err != nil {
+		t.Fatal(err)
 	}
 }

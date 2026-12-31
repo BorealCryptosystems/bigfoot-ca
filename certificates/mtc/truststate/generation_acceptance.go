@@ -79,13 +79,24 @@ func (live *GenerationLiveSubtree) accept(ctx context.Context, leaf *x509.Certif
 	if err := live.verifier.checkSecurity(current.security); err != nil {
 		return err
 	}
+	if live.olderBound != nil && *live.olderBound != current.security.head(live.verifier.log) {
+		return ErrHeadConflict
+	}
 	policy, err := live.verifier.policyAt(now)
 	if err != nil {
 		return err
 	}
-	start, end, err := certificate.VerificationTimeWindow(leaf, policy.Certificate, allowExpiredLeaf)
+	window, err := live.decisionWindow(leaf, policy, allowExpiredLeaf)
 	if err != nil {
 		return err
+	}
+	return live.verifier.store.pair.anchor.accept(ctx, before.anchor, window)
+}
+
+func (live *GenerationLiveSubtree) decisionWindow(leaf *x509.Certificate, policy certificate.GenericTrust, allowExpiredLeaf bool) (generationTimeWindow, error) {
+	start, end, err := certificate.VerificationTimeWindow(leaf, policy.Certificate, allowExpiredLeaf)
+	if err != nil {
+		return generationTimeWindow{}, err
 	}
 	window := generationTimeWindow{start: live.starts, end: live.expires}
 	window.limitStart(start)
@@ -94,5 +105,5 @@ func (live *GenerationLiveSubtree) accept(ctx context.Context, leaf *x509.Certif
 	window.limitEnd(time.Unix(live.landmark.ExpiresAt, 0))
 	window.limitEnd(live.verifier.expires)
 	window.limitEnd(live.verifier.crlExpires)
-	return live.verifier.store.pair.anchor.accept(ctx, before.anchor, window)
+	return window, nil
 }

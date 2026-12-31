@@ -103,7 +103,7 @@ func AddNoSQLHistoricalMirror(ctx context.Context, tx *database.Tx, store databa
 	}
 	tx.Cmp(noSQLJournalTable, key, old)
 	tx.Set(noSQLJournalTable, key, encoded)
-	return ctx.Err()
+	return retireLDPNote(ctx, tx, store, identity, head)
 }
 
 // HistoricalMirror reads one retired public identity bound to this journal.

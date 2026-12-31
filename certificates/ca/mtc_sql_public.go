@@ -99,6 +99,13 @@ func promoteMTCSQLPublicSelected(ctx context.Context, store *db.DB, public *tran
 	if err != nil {
 		return err
 	}
+	selectLDP := func() error {
+		if err := store.MTCSQLContinuityHealth(); err != nil {
+			return err
+		}
+		public.ScheduleLDP(ctx, effects, !refresh)
+		return errors.Join(ctx.Err(), store.MTCSQLContinuityHealth())
+	}
 	prior, priorFound, err := public.Source.Journal.PublicSnapshot()
 	if err != nil {
 		return err
@@ -133,12 +140,12 @@ func promoteMTCSQLPublicSelected(ctx context.Context, store *db.DB, public *tran
 				return errMTCSQLPublic
 			}
 			if !refresh {
-				return store.MTCSQLContinuityHealth()
+				return selectLDP()
 			}
 			if err := public.RefreshFenced(ctx, effects, prior, status.Result); err != nil {
 				return err
 			}
-			return store.MTCSQLContinuityHealth()
+			return selectLDP()
 		}
 	} else if err := public.PromoteFenced(ctx, effects, proof); err != nil {
 		return err
@@ -172,7 +179,7 @@ func promoteMTCSQLPublicSelected(ctx context.Context, store *db.DB, public *tran
 		public.Source.CAPublic); err != nil {
 		return err
 	}
-	return store.MTCSQLContinuityHealth()
+	return selectLDP()
 }
 
 // restoreMTCSQLPublic only re-exposes a locally persisted CA snapshot when

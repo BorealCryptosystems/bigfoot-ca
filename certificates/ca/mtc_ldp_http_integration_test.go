@@ -57,6 +57,7 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 		t.Fatal(err)
 	}
 	public.LDPEnabled = true
+	public.LDPCheckpointInterval = 24 * time.Hour
 	var promoteErr error
 	if public.Source.Journal.FencedCheckpointsReady() {
 		public.MaxCheckpointAge = 4 * time.Second
@@ -80,6 +81,11 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 	}
 	if err := promoteErr; err != nil {
 		t.Fatalf("promote real MTC checkpoint for LDP: %v", err)
+	}
+	if !t.Run("v3 single-log saturation and recovery", func(t *testing.T) {
+		exerciseSingleLDPAdmission(t, public.Handler())
+	}) {
+		t.FailNow()
 	}
 	server := httptest.NewUnstartedServer(public.Handler())
 	server.TLS = &tls.Config{
@@ -130,9 +136,22 @@ func exerciseRealMTCLDP(t *testing.T, ca *CA, tlsRoot *x509.Certificate,
 	if err := ldp.VerifyChain(parsed, interval, root); err != nil {
 		t.Fatalf("real LDP chain is invalid: %v", err)
 	}
+	checkV3 := func() []byte {
+		t.Helper()
+		status, data, err := mtcFamilyHTTPRead(client, http.MethodGet, server.URL+"/1/ldp?v=3&st=0&ed=1")
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("v3 unavailable: %d %v", status, err)
+		}
+		verifyPublishedV3(t, client, server.URL+"/1/", data)
+		return data
+	}
+	initial := checkV3()
 	if public.Source.Journal.FencedCheckpointsReady() {
 		exerciseSQLCheckpointRefresh(t, ca.auth.GetDatabase().(*db.DB), public, ca.mtc.runtime.Worker,
 			client, server.URL+"/1/ldp?st=0&ed=1", parsed)
+		if bytes.Equal(initial, checkV3()) {
+			t.Fatal("idle SQL refresh did not replace the v3 envelope")
+		}
 	}
 	for _, query := range []string{
 		"st=0&st=0&ed=1", "st=00&ed=1", "st=1&ed=0",
@@ -230,4 +249,43 @@ func exerciseSQLCheckpointRefresh(t *testing.T, store *db.DB, public *transport.
 		t.Fatalf("refresh replaced the original publication receipt: %v", err)
 	}
 	t.Log("SQL idle checkpoint refreshed after expiry with two new signatures and unchanged issuance")
+}
+
+func exerciseSingleLDPAdmission(t *testing.T, handler http.Handler) {
+	t.Helper()
+	makeRequest := func() *http.Request {
+		return httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/1/ldp?v=3&st=0&ed=1", nil)
+	}
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	done := make(chan int, 2)
+	for range 2 {
+		go func() {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(mtcHeldResponse{ResponseWriter: w, entered: entered, release: release}, makeRequest())
+			done <- w.Code
+		}()
+		select {
+		case <-entered:
+		case <-t.Context().Done():
+			close(release)
+			t.Fatal(t.Context().Err())
+		case status := <-done:
+			close(release)
+			t.Fatalf("admitted response not held (status %d)", status)
+		}
+	}
+	full := httptest.NewRecorder()
+	handler.ServeHTTP(full, makeRequest())
+	close(release)
+	for range 2 {
+		if status := <-done; status != http.StatusOK {
+			t.Fatalf("held v3 status %d", status)
+		}
+	}
+	next := httptest.NewRecorder()
+	handler.ServeHTTP(next, makeRequest())
+	if full.Code != http.StatusServiceUnavailable || next.Code != http.StatusOK {
+		t.Fatalf("v3 saturation=%d, released=%d", full.Code, next.Code)
+	}
 }

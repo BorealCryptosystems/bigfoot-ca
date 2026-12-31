@@ -217,7 +217,7 @@ func newMirrorHandler(resolve func(*http.Request) (mirrorOperations, error), rol
 			request.ReferenceSignature, request.Start, request.End,
 			request.Hash, request.Proof)
 		if err != nil {
-			http.Error(w, "subtree unavailable", http.StatusUnprocessableEntity)
+			writeMirrorSubmissionError(w, err, "subtree unavailable")
 			return
 		}
 		writeJSON(w, signatureResponse{
@@ -226,6 +226,16 @@ func newMirrorHandler(resolve func(*http.Request) (mirrorOperations, error), rol
 		})
 	})
 	return mux, nil
+}
+
+// Only a rejected request may be reported as an invalid proof or package.
+// Local integrity and storage failures reveal no driver details.
+func writeMirrorSubmissionError(w http.ResponseWriter, err error, refusal string) {
+	if errors.Is(err, mirror.ErrReplica) && !errors.Is(err, ledger.ErrCorrupt) {
+		http.Error(w, refusal, http.StatusUnprocessableEntity)
+		return
+	}
+	http.Error(w, "mirror unavailable", http.StatusInternalServerError)
 }
 
 func writeMirrorError(w http.ResponseWriter, err error) {

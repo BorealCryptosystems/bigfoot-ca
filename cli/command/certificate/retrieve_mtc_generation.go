@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 func mtcGenerationRetrieveFlags() []cli.Flag {
 	return append(mtcGenerationIdentityFlags(),
 		cli.BoolFlag{Name: "generation", Usage: "Retrieve using an existing pinned trust generation and its explicit acquisition mode; no migration or fallback"},
+		cli.StringFlag{Name: "source", Usage: "Select a source approved by the active trust generation. Defaults to Distribution. Never retries another source"},
 		cli.UintFlag{Name: "log-number", Usage: "Log number under the pinned CA instance (1..65535)"},
 		cli.StringFlag{Name: "crl-file", Usage: "Current DER CRL to validate and anchor; public C2SP instead uses the generation's exact CRL URL"},
 	)
@@ -32,16 +34,17 @@ func mtcGenerationRetrieveFlags() []cli.Flag {
 // Each reader owns its existing pair and optional private transport. Public and
 // LDP transports remain owned by their SDK calls. No legacy state is opened.
 type generationMTCReader struct {
-	files    *truststate.GenerationFiles
-	view     *truststate.GenerationVerifier
-	snapshot truststate.GenerationSnapshot
-	trust    mtccert.Trust
-	crl      []byte
-	log      uint16
-	limit    int
-	timeout  time.Duration
-	limits   transport.GenerationDistributionLimits
-	rpc      *transport.Client
+	files              *truststate.GenerationFiles
+	view               *truststate.GenerationVerifier
+	source             string
+	trust              mtccert.Trust
+	crl                []byte
+	log                uint16
+	limit              int
+	timeout            time.Duration
+	observationTimeout time.Duration
+	limits             transport.GenerationDistributionLimits
+	rpc                *transport.Client
 }
 
 func (reader *generationMTCReader) close() error {
@@ -71,7 +74,7 @@ func openGenerationMTCReader(operation context.Context, ctx *cli.Context, payloa
 	if err != nil {
 		return nil, err
 	}
-	candidate := &generationMTCReader{files: files, log: uint16(log), limit: limit}
+	candidate := &generationMTCReader{files: files, observationTimeout: ctx.Duration("trust-lock-timeout"), log: uint16(log), limit: limit}
 	defer func() {
 		if result != nil {
 			result = errors.Join(result, candidate.close())
@@ -84,8 +87,14 @@ func openGenerationMTCReader(operation context.Context, ctx *cli.Context, payloa
 	if selected.Digest != sha256.Sum256(payload) {
 		return nil, errors.New("supplied generation policy differs from the active durable document")
 	}
-	candidate.snapshot = selected
 	mode := selected.Document.Distribution
+	if ctx.IsSet("source") {
+		mode = ctx.String("source")
+		if mode == "" || mode == "none" || !selected.Document.AllowsSource(mode) {
+			return nil, errors.New("source is not approved by this generation")
+		}
+	}
+	candidate.source = mode
 	if err := candidate.configure(ctx, representation); err != nil {
 		return nil, err
 	}
@@ -93,7 +102,7 @@ func openGenerationMTCReader(operation context.Context, ctx *cli.Context, payloa
 		candidate.view, err = candidate.publicClient().OpenTrust(operation)
 	} else {
 		if selected.Document.Revocation == "crl" {
-			candidate.crl, err = readBoundedMTCFile(ctx.String("crl-file"), int64(selected.Document.MaxCRLBytes))
+			candidate.crl, err = readRequiredGenerationCRL(ctx.String("crl-file"), int64(selected.Document.MaxCRLBytes))
 			if err != nil {
 				return nil, err
 			}
@@ -125,7 +134,7 @@ func openGenerationMTCReader(operation context.Context, ctx *cli.Context, payloa
 }
 
 func (reader *generationMTCReader) configure(ctx *cli.Context, representation string) error {
-	mode := reader.snapshot.Document.Distribution
+	mode := reader.source
 	private := mode == "c2sp-private" && representation == "landmark-relative"
 	public := mode == "c2sp-public"
 	if !private {
@@ -206,7 +215,7 @@ func retrieveMTCGeneration(operation context.Context, ctx *cli.Context, payload 
 		if _, err := reader.view.VerifyStandalone(operation, primaryDER, time.Now().UTC()); err != nil {
 			return err
 		}
-		return reader.writeValidatedCertificate(primaryDER, ctx.Args().Get(4))
+		return reader.writeValidatedCertificate(operation, primaryDER, ctx.Args().Get(4), nil)
 	}
 	alternateURL, err := soleMTCAlternateURL(primary)
 	if err != nil {
@@ -222,7 +231,37 @@ func retrieveMTCGeneration(operation context.Context, ctx *cli.Context, payload 
 	return reader.writeRelative(operation, primaryDER, alternate, ctx.Args().Get(4))
 }
 
-func (reader *generationMTCReader) writeRelative(operation context.Context, primaryDER []byte, alternate ca.MTCBundle, path string) error {
+// Each CLI retrieval holds its exclusive file pair for this operation only.
+// A certificate or output error after acquisition must not suggest that a
+// verified checkpoint was rolled back. Inspect locally, without revealing H,
+// delegating the check, reopening the network or accepting any certificate.
+func (reader *generationMTCReader) relativeResult(operation context.Context, result error) error {
+	if result == nil || errors.Is(result, truststate.ErrHeadAdvanced) {
+		return result
+	}
+	// Cancellation or an expired validation must not mask an already
+	// committed update. The local anchor can still be inspected, even
+	// with incomplete metadata, but cannot authorize any delivery here.
+	observe, cancel := context.WithTimeout(context.WithoutCancel(operation), reader.observationTimeout)
+	defer cancel()
+	heads, err := reader.files.ExportGenerationHeads(observe)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	id, before := reader.view.CapturedHead()
+	if heads.Instance != id {
+		return errors.Join(result, truststate.ErrGenerationChanged)
+	}
+	for _, after := range heads.Heads {
+		if after.Log == before.Log && after.Size > before.Size {
+			return errors.Join(truststate.ErrHeadAdvanced, result)
+		}
+	}
+	return result
+}
+
+func (reader *generationMTCReader) writeRelative(operation context.Context, primaryDER []byte, alternate ca.MTCBundle, path string) (result error) {
+	defer func() { result = reader.relativeResult(operation, result) }()
 	relativeDER, err := decodeMTCRelativeBundle(alternate.PEM, reader.trust)
 	if err != nil {
 		return err
@@ -245,13 +284,13 @@ func (reader *generationMTCReader) writeRelative(operation context.Context, prim
 		operation, cancel = context.WithTimeout(operation, reader.timeout)
 		defer cancel()
 	}
-	switch reader.snapshot.Document.Distribution {
-	case "ldp-amendment-v2":
+	switch reader.source {
+	case "ldp-amendment-v3":
 		acquired, err := (transport.GenerationLDPClient{State: reader.files.GenerationStore, LogNumber: reader.log, MaxPolicyBytes: reader.limit}).Retrieve(operation, relativeDER, reader.crl)
 		if err != nil {
 			return err
 		}
-		live = acquired.Subtrees
+		return reader.writeLDPResult(operation, acquired, primaryDER, relativeDER, path)
 	case "c2sp-private":
 		live, err = (transport.GenerationDistributionClient{State: reader.files.GenerationStore, RPC: reader.rpc, LogNumber: reader.log, Limits: reader.limits}).FetchTrustedSubtree(operation, index, reader.crl)
 	case "c2sp-public":
@@ -266,6 +305,26 @@ func (reader *generationMTCReader) writeRelative(operation context.Context, prim
 	if err != nil {
 		return err
 	}
+	return reader.writeVerifiedPair(operation, primaryDER, relativeDER, path, live)
+}
+
+// The CLI does not provide an older prefix proof. Require the live handle
+// for final freshness checks and bind the verdict to the requested bytes.
+func (reader *generationMTCReader) writeLDPResult(operation context.Context, acquired transport.GenerationLDPResult, primaryDER, relativeDER []byte, path string) error {
+	switch {
+	case len(relativeDER) == 0:
+		return errors.New("empty landmark-relative certificate")
+	case acquired.Certificate == nil:
+		return errors.New("LDP returned no verified certificate")
+	case !bytes.Equal(acquired.Certificate.Raw, relativeDER):
+		return errors.New("LDP verified a different certificate")
+	case acquired.Subtrees == nil:
+		return errors.New("CLI policy requires active LDP subtrees for delivery")
+	}
+	return reader.writeVerifiedPair(operation, primaryDER, relativeDER, path, acquired.Subtrees)
+}
+
+func (reader *generationMTCReader) writeVerifiedPair(operation context.Context, primaryDER, relativeDER []byte, path string, live *truststate.GenerationLiveSubtree) error {
 	if live != nil {
 		if _, err := live.VerifyStandalone(operation, primaryDER, time.Now().UTC()); err != nil {
 			return err
@@ -276,13 +335,10 @@ func (reader *generationMTCReader) writeRelative(operation context.Context, prim
 	} else if _, err := reader.view.VerifyStandalone(operation, primaryDER, time.Now().UTC()); err != nil {
 		return err
 	}
-	if err := reader.view.Current(operation, time.Now().UTC()); err != nil {
-		return err
-	}
-	return reader.writeValidatedCertificate(relativeDER, path)
+	return reader.writeValidatedCertificate(operation, relativeDER, path, live)
 }
 
-func (reader *generationMTCReader) writeValidatedCertificate(der []byte, path string) error {
+func (reader *generationMTCReader) writeValidatedCertificate(operation context.Context, der []byte, path string, live *truststate.GenerationLiveSubtree) error {
 	// A distribution list is not a trust-anchor announcement. Emit only the
 	// validated certificate and configured chain, never copy observed properties.
 	output := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
@@ -291,7 +347,18 @@ func (reader *generationMTCReader) writeValidatedCertificate(der []byte, path st
 			output = append(output, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
 		}
 	}
+	if live != nil {
+		if err := live.Current(operation, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if err := reader.view.Current(operation, time.Now().UTC()); err != nil {
+		return err
+	}
 	if err := writeExclusiveMTCFile(path, output); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("write generation-validated MTC certificate: output already exists: %w", err)
+		}
 		return fmt.Errorf("write generation-validated MTC certificate: %w", err)
 	}
 	return nil

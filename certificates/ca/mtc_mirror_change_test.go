@@ -193,6 +193,18 @@ func TestMTCMirrorChangeLifecycleCLI(t *testing.T) {
 		require.Equal(t, oldNote[:40], newNote[:40], "mirror change retains the exact published head")
 		require.Equal(t, note, newNote[40:], "only the explicitly authenticated replacement note is installed")
 		after["published-checkpoint"] = oldNote
+		require.NotEmpty(t, before["LDP-v3"])
+		require.Equal(t, before["LDP-v3"], before["LDP-v3-receipt"])
+		require.NotEmpty(t, after["LDP-v3"])
+		require.Equal(t, after["LDP-v3"], after["LDP-v3-receipt"])
+		require.NotEqual(t, before["LDP-v3"], after["LDP-v3"])
+		require.NotContains(t, after, "LDP-v3-previous")
+		// Only the obsolete attestations change. Check the envelope itself
+		// through the ledger's authenticated domain when reopening below.
+		for _, k := range []string{"LDP-v3", "LDP-v3-receipt", "LDP-v3-previous"} {
+			delete(before, k)
+			delete(after, k)
+		}
 		require.Equal(t, before, after, "mirror change must preserve all entries, certificates and historical proofs")
 		_, err = ChangeMTCMirror(t.Context(), cfg, next, note)
 		require.Error(t, err, "obsolete configuration must not replay a completed change")
@@ -217,6 +229,14 @@ func proveMTCMirrorChangeRestart(t *testing.T, cfg *config.Config, server tls.Ce
 	reopened, err := New(cfg, WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{server}}))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, reopened.Stop()) }()
+	store, err := ledger.OpenLDPStore(reopened.mtc.runtime.Journal)
+	require.NoError(t, err)
+	retired, token, err := store.LDPSelection(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
+	require.True(t, retired.Retired)
+	require.Empty(t, retired.Note)
+	require.NotEmpty(t, retired.Positions)
 	participant, err := reopened.MTCParticipant()
 	require.NoError(t, err)
 	identity, err := participant.MTCIdentity()

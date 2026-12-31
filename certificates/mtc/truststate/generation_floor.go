@@ -41,8 +41,8 @@ func generationPreservesFloor(previous, next generationSecurity, limits generati
 		for j < len(next.Heads) && next.Heads[j].Log < old.Log {
 			j++
 		}
-		if j == len(next.Heads) || next.Heads[j].Log != old.Log || next.Heads[j].Size < old.Size ||
-			next.Heads[j].Size == old.Size && next.Heads[j].Root != old.Root {
+		localResolution := next.Version > previous.Version && next.Assurance.Mode == generationValidationLocal
+		if j == len(next.Heads) || !old.preservedBy(next.Heads[j], localResolution) {
 			return ErrRollback
 		}
 	}
@@ -73,4 +73,56 @@ func equalGenerationRanges(first, second []generationRange) bool {
 		}
 	}
 	return true
+}
+
+// approvedGenerationFloor additionally permits a verified recovery to
+// advance H. The local approval names exactly one log and R, and all other
+// constraints still pass the ordinary floor check.
+func approvedGenerationFloor(previous, next generationSecurity, limits generationRecordLimits, r *CheckpointResolution) error {
+	if next.Version > previous.Version {
+		// No implicit clearing of a second log in the same approval.
+		j := 0
+		for _, h := range previous.Heads {
+			for j < len(next.Heads) && next.Heads[j].Log < h.Log {
+				j++
+			}
+			if h.Conflict.Size != 0 && j < len(next.Heads) && next.Heads[j].Log == h.Log && next.Heads[j].Conflict.Size == 0 && (r == nil || h.Log != r.Resume.Log) {
+				return ErrRollback
+			}
+		}
+	}
+	if r == nil || next.Version == previous.Version {
+		return generationPreservesFloor(previous, next, limits)
+	}
+	if next.Version < previous.Version || next.Assurance.Mode != generationValidationLocal || next.head(r.Resume.Log) != r.Resume || next.logState(r.Resume.Log).Conflict.Size != 0 {
+		return ErrRollback
+	}
+	for i, h := range previous.Heads {
+		if h.Log != r.Resume.Log {
+			continue
+		}
+		if h.Incomplete || h.Conflict.Size == 0 || !r.matches(h) || r.Resume.Size < h.PMax.Size || r.Resume.Size == h.PMax.Size && h.PMax.Size != 0 && h.PMax.Root != r.Resume.Root {
+			return ErrRollback
+		}
+		previous.Heads = append([]generationHead(nil), previous.Heads...)
+		previous.Heads[i] = generationHead{Log: h.Log, Size: h.Size, Root: h.Root}
+		return generationPreservesFloor(previous, next, limits)
+	}
+	return ErrRollback
+}
+
+// Between the two writes the anchor carries only the digest of the
+// approval. Recognize the incomplete pair without granting any use.
+// Completion still compares the exact digest and the local resolution.
+func interruptedRecovery(previous, next generationSecurity, limits generationRecordLimits) bool {
+	if next.Version <= previous.Version || next.Assurance.Mode != generationValidationLocal {
+		return false
+	}
+	for _, h := range previous.Heads {
+		if h.Conflict.Size != 0 && next.logState(h.Log).Conflict.Size == 0 {
+			r := CheckpointResolution{Resume: next.head(h.Log), Conflict: h.Conflict, Additional: h.Additional, PMax: h.PMax}
+			return approvedGenerationFloor(previous, next, limits, &r) == nil
+		}
+	}
+	return false
 }

@@ -184,12 +184,12 @@ func readState(tx database.ReadTransaction, origin string) (checkpoint.State, er
 	}
 	data := storedState
 	if len(data) != stateBytes {
-		return checkpoint.State{}, ErrReplica
+		return checkpoint.State{}, ledger.ErrCorrupt
 	}
 	result := checkpoint.State{Origin: origin, Size: binary.BigEndian.Uint64(data[:8])}
 	copy(result.Root[:], data[8:])
 	if result.Validate() != nil {
-		return checkpoint.State{}, ErrReplica
+		return checkpoint.State{}, ledger.ErrCorrupt
 	}
 	return result, nil
 }
@@ -243,8 +243,11 @@ func (r *Replica) State() (checkpoint.State, error) {
 		return checkpoint.State{}, err
 	}
 	root, err := r.log.RootAt(state.Size)
-	if err != nil || root != state.Root {
-		return checkpoint.State{}, ErrReplica
+	if err != nil {
+		return checkpoint.State{}, err
+	}
+	if root != state.Root {
+		return checkpoint.State{}, ledger.ErrCorrupt
 	}
 	return state, err
 }

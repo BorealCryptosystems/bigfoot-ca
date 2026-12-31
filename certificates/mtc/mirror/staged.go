@@ -62,8 +62,11 @@ func (r *Replica) StageCheckpoint(c checkpoint.Candidate, proof []merkle.Hash,
 			return nil
 		}
 		logState, err := r.log.State()
-		if err != nil || logState.Size != current.Size || logState.Root != current.Root {
-			return ErrReplica
+		if err != nil {
+			return err
+		}
+		if logState.Size != current.Size || logState.Root != current.Root {
+			return ledger.ErrCorrupt
 		}
 		return tx.Set(meta, pendingKey, pending)
 	})
@@ -97,13 +100,19 @@ func (r *Replica) Pending() (checkpoint.Candidate, uint64, bool, error) {
 		return candidate, 0, found, err
 	}
 	current, err := r.State()
-	if err != nil || current.Size != candidate.PreviousSize ||
+	if err != nil {
+		return checkpoint.Candidate{}, 0, false, err
+	}
+	if current.Size != candidate.PreviousSize ||
 		current.Root != candidate.PreviousRoot {
-		return checkpoint.Candidate{}, 0, false, ErrReplica
+		return checkpoint.Candidate{}, 0, false, ledger.ErrCorrupt
 	}
 	state, err := r.log.State()
-	if err != nil || state.Size > candidate.Size {
-		return checkpoint.Candidate{}, 0, false, ErrReplica
+	if err != nil {
+		return checkpoint.Candidate{}, 0, false, err
+	}
+	if state.Size > candidate.Size {
+		return checkpoint.Candidate{}, 0, false, ledger.ErrCorrupt
 	}
 	return candidate, state.Size, true, nil
 }
@@ -146,17 +155,34 @@ func (r *Replica) AddPackage(uploadEnd, start uint64, entries [][]byte,
 		if storedPendingErr != nil {
 			return storedPendingErr
 		}
+		if storedPending == nil {
+			// A concurrent finalization can remove the pending entry.
+			return ErrReplica
+		}
 		candidate, caSignature, parseErr = decodePending(r.origin, r.caName,
 			storedPending)
-		return parseErr
+		if parseErr != nil {
+			return ledger.ErrCorrupt
+		}
+		return nil
 	})
-	if err != nil || candidate.Size != uploadEnd ||
-		cosign.Verify(r.caPublic, caSignature, r.origin, 0,
-			candidate.Size, candidate.Root) != nil {
+	if err != nil {
+		return cosign.Signature{}, 0, false, err
+	}
+	if candidate.Size != uploadEnd {
 		return cosign.Signature{}, 0, false, ErrReplica
 	}
+	if cosign.Verify(r.caPublic, caSignature, r.origin, 0, candidate.Size, candidate.Root) != nil {
+		return cosign.Signature{}, 0, false, ledger.ErrCorrupt
+	}
 	state, err := r.log.State()
-	if err != nil || state.Size > uploadEnd || start > state.Size {
+	if err != nil {
+		return cosign.Signature{}, 0, false, err
+	}
+	if state.Size > uploadEnd {
+		return cosign.Signature{}, 0, false, ledger.ErrCorrupt
+	}
+	if start > state.Size {
 		return cosign.Signature{}, 0, false, ErrReplica
 	}
 	if len(entries) != 0 {
@@ -170,7 +196,7 @@ func (r *Replica) AddPackage(uploadEnd, start uint64, entries [][]byte,
 		for index := roundedStart; index < start; index++ {
 			entry, readErr := r.log.Entry(index)
 			if readErr != nil {
-				return cosign.Signature{}, state.Size, false, ErrReplica
+				return cosign.Signature{}, state.Size, false, readErr
 			}
 			all = append(all, entry)
 		}
@@ -182,7 +208,10 @@ func (r *Replica) AddPackage(uploadEnd, start uint64, entries [][]byte,
 		}
 		for index := start; index < state.Size && index < end; index++ {
 			old, readErr := r.log.Entry(index)
-			if readErr != nil || !bytes.Equal(old, entries[index-start]) {
+			if readErr != nil {
+				return cosign.Signature{}, state.Size, false, readErr
+			}
+			if !bytes.Equal(old, entries[index-start]) {
 				return cosign.Signature{}, state.Size, false, ErrReplica
 			}
 		}
@@ -209,7 +238,7 @@ func (r *Replica) AddPackage(uploadEnd, start uint64, entries [][]byte,
 		return cosign.Signature{}, state.Size, false, nil
 	}
 	if state.Root != candidate.Root {
-		return cosign.Signature{}, state.Size, false, ErrReplica
+		return cosign.Signature{}, state.Size, false, ledger.ErrCorrupt
 	}
 	signature, err := r.signCheckpoint(candidate)
 	if err != nil {
@@ -241,7 +270,7 @@ func (r *Replica) AddPackage(uploadEnd, start uint64, entries [][]byte,
 		}
 		if oldRoot := storedRoot; oldRoot != nil &&
 			!bytes.Equal(oldRoot, candidate.Root[:]) {
-			return ErrReplica
+			return ledger.ErrCorrupt
 		}
 		if err := tx.Set(checkpoints, key[:], candidate.Root[:]); err != nil {
 			return err

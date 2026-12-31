@@ -95,7 +95,7 @@ func handleSignSubtree(w http.ResponseWriter, r *http.Request,
 	signature, err := replica.SignSubtree(reference, referenceSignature,
 		start, end, subtree, proof)
 	if err != nil {
-		http.Error(w, "invalid subtree proof", http.StatusUnprocessableEntity)
+		writeMirrorSubmissionError(w, err, "invalid subtree proof")
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

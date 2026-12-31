@@ -14,6 +14,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mldsa"
+	"github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
 	"github.com/smallstep/nosql/database"
 )
 
@@ -59,6 +60,8 @@ type TrustGenerationV1 struct {
 	PolicyVersion        uint64
 	ExpiresAt            int64
 	Distribution         string
+	Resolution           *CheckpointResolution `json:",omitempty"`
+	Continuity           *ContinuityPolicy     `json:",omitempty"`
 	Validation           GenerationValidation
 	LogRange             GenerationLogRange
 	Cosigners            []GenerationCosigner
@@ -125,9 +128,17 @@ func (document TrustGenerationV1) validate(now time.Time) error {
 		document.LogRange.First == 0 || document.LogRange.Last < document.LogRange.First || document.Instance.validate() != nil {
 		return ErrState
 	}
+	if r := document.Resolution; r != nil {
+		if document.Validation.Mode != "local" || document.Continuity == nil || !document.AllowsSource("files") || !r.validRecord() || r.Conflict.Size == 0 || r.Resume.Log < document.LogRange.First || r.Resume.Log > document.LogRange.Last || r.Resume.Size > merkle.MaxTreeSize || r.Resume.Size == 0 && r.Resume.Root != merkle.EmptyHash() {
+			return ErrState
+		}
+	}
+	if err := document.validateSources(); err != nil {
+		return err
+	}
 	switch document.Distribution {
 	case "files", "trusted-update":
-	case "none", "c2sp-private", "c2sp-public", "ldp-amendment-v2":
+	case "none", "c2sp-private", "c2sp-public", "ldp-amendment-v3":
 		if len(document.Logs) != 0 {
 			return ErrState
 		}
@@ -152,14 +163,14 @@ func (document TrustGenerationV1) validate(now time.Time) error {
 			return ErrState
 		}
 	}
-	if document.Distribution == "ldp-amendment-v2" {
+	if document.AllowsSource("ldp-amendment-v3") {
 		if document.LDP == nil || document.LDP.Validate() != nil {
 			return ErrState
 		}
 	} else if document.LDP != nil {
 		return ErrState
 	}
-	if document.Distribution == "c2sp-public" {
+	if document.AllowsSource("c2sp-public") {
 		if document.Public == nil || document.Public.validate(document) != nil {
 			return ErrState
 		}
@@ -169,6 +180,11 @@ func (document TrustGenerationV1) validate(now time.Time) error {
 	budget := generationRecordLimits{
 		MaxHeads:  int(document.LogRange.Last) - int(document.LogRange.First) + 1,
 		MaxRanges: document.MaxRevokedRanges,
+	}
+	if document.Continuity != nil {
+		if _, err := budget.viewCapacity(nil); err != nil {
+			return err
+		}
 	}
 	if _, err := budget.maxBytes(); err != nil {
 		return err

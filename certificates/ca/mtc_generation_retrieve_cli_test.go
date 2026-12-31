@@ -96,7 +96,7 @@ func TestGenerationRetrieveCLIRealACMELDP(t *testing.T) {
 	})
 	endpoint := x.config.MTC.Public.PrefixURL + "/1/ldp"
 	waitMTCFamilyService(t, finished, func() bool {
-		status, _, err := mtcFamilyHTTPRead(x.public, http.MethodGet, endpoint+"?v=2&st=0&ed=1")
+		status, _, err := mtcFamilyHTTPRead(x.public, http.MethodGet, endpoint+"?v=3&st=0&ed=1")
 		require.NoError(t, err)
 		return status == http.StatusOK
 	})
@@ -112,7 +112,8 @@ func TestGenerationRetrieveCLIRealACMELDP(t *testing.T) {
 	doc := truststate.TrustGenerationV1{
 		FormatVersion: 1, Instance: truststate.TrustInstancePin{FormatVersion: 1, AuthorityID: x.config.AuthorityConfig.AuthorityID,
 			CAID: m.CAID, CAAlgorithm: "ML-DSA-44", CAPublic: m.CAPublic, MerkleAlgorithm: "RFC9162-SHA256"},
-		PolicyVersion: 1, ExpiresAt: time.Now().Add(time.Hour).Unix(), Distribution: "ldp-amendment-v2",
+		PolicyVersion: 1, ExpiresAt: time.Now().Add(time.Hour).Unix(), Distribution: "ldp-amendment-v3",
+		Continuity: &truststate.ContinuityPolicy{Sources: []string{"ldp-amendment-v3", "files"}, AllowBootstrap: true, MaxAgeSeconds: 3600, FutureSkewSeconds: 0},
 		Validation: truststate.GenerationValidation{Mode: "local"}, LogRange: truststate.GenerationLogRange{First: 1, Last: 3},
 		Cosigners: []truststate.GenerationCosigner{
 			{ID: m.CAID, Role: "issuer", Algorithm: "ML-DSA-44", Public: m.CAPublic, Required: true},
@@ -145,7 +146,12 @@ func TestGenerationRetrieveCLIRealACMELDP(t *testing.T) {
 		relativePath := filepath.Join(t.TempDir(), "relative.pem")
 		read[5] = relativePath
 		relativeArgs := append(append(append([]string(nil), read...), common...), "--representation", "landmark-relative")
+		if attempt == 1 {
+			relativeArgs = append(relativeArgs, "--source", "ldp-amendment-v3")
+		}
+		started := time.Now()
 		runMTCFamilyClientCommand(t, invocation, false, relativeArgs...)
+		t.Logf("relative retrieval attempt=%d elapsed=%s", attempt, time.Since(started))
 		wire, err := os.ReadFile(relativePath)
 		require.NoError(t, err)
 		require.NotContains(t, string(wire), "CERTIFICATE PROPERTIES")
@@ -154,7 +160,12 @@ func TestGenerationRetrieveCLIRealACMELDP(t *testing.T) {
 		leaf, err := x509.ParseCertificate(block.Bytes)
 		require.NoError(t, err)
 		require.True(t, bytes.Equal(leaf.RawTBSCertificate, persisted.Leaf.RawTBSCertificate))
-		runMTCFamilyClientCommand(t, invocation, true, relativeArgs...)
+		failure := runMTCFamilyClientCommand(t, invocation, true, relativeArgs...)
+		require.Contains(t, string(failure), "write generation-validated MTC certificate")
+		require.Contains(t, string(failure), "output already exists")
+		unchanged, err := os.ReadFile(relativePath)
+		require.NoError(t, err)
+		require.Equal(t, wire, unchanged)
 	}
 	files, err := truststate.OpenGenerationFilesForInspection(t.Context(), configuration, anchor, doc.Instance, 1<<20, 300*time.Second)
 	require.NoError(t, err)
@@ -167,7 +178,8 @@ func TestGenerationRetrieveCLIRealACMELDP(t *testing.T) {
 	// Wrong pin fails before network/output; issuance identity remains unchanged.
 	read[5] = filepath.Join(invocation.dir, "refused.pem")
 	rejected := append(append(append([]string(nil), read...), common...), "--instance-pin-sha256", string(bytes.Repeat([]byte("00"), 32)))
-	runMTCFamilyClientCommand(t, invocation, true, rejected...)
+	failure := runMTCFamilyClientCommand(t, invocation, true, rejected...)
+	require.Contains(t, string(failure), "instance pin differs from its independently approved digest")
 	_, err = os.Stat(read[5])
 	require.True(t, os.IsNotExist(err))
 	again, err := instance.acmeDB.GetCertificate(t.Context(), order.CertificateID)

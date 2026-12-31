@@ -100,3 +100,66 @@ func TestLDPIndependentCheckpointAgeLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestLDPVotesV3(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	policy := certificate.GenericTrust{Certificate: certificate.Trust{CAID: []byte{1}, LogNumber: 1, Limits: certificate.DefaultLimits()}, MinimumValid: 2}
+	policy.Certificate.Limits.MaxCosignatures = 4
+	origin, err := certificate.LogOrigin(policy.Certificate.CAID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Checkpoint{Size: 7, Root: merkle.LeafHash([]byte("statement"))}
+	var signers []*cosign.Signer
+	for i := range 3 {
+		id := []byte{byte(i + 1)}
+		key, err := mldsa.GenerateKey(mldsa.MLDSA44())
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, err := certificate.Name(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := cosign.NewSigner(name, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signers = append(signers, s)
+		policy.Cosigners = append(policy.Cosigners, certificate.PolicyCosigner{ID: id, Public: s.Public(), Required: i < 2, Algorithm: "ML-DSA-44"})
+	}
+	vote := func(i int, offset int64) TimedCosignature {
+		ts := uint64(now.Unix() + offset)
+		sig, err := signers[i].Sign(origin, ts, 0, c.Size, c.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return TimedCosignature{ID: policy.Cosigners[i].ID, Timestamp: ts, Signature: sig.Bytes}
+	}
+	a, b, optional := vote(0, 0), vote(1, 0), vote(2, 0)
+	bad := vote(2, 0)
+	bad.Signature[0] ^= 1
+	short := optional
+	short.Signature = short.Signature[:20]
+	zero := optional
+	zero.Timestamp = 0
+	for _, tc := range []struct {
+		name  string
+		votes []TimedCosignature
+		count int
+	}{
+		{"valid", []TimedCosignature{a, b, optional}, 3}, {"old", []TimedCosignature{a, b, vote(2, -61)}, 2},
+		{"future", []TimedCosignature{a, b, vote(2, 1)}, 2}, {"bad", []TimedCosignature{a, b, bad}, 2},
+		{"required", []TimedCosignature{a, optional}, 0}, {"short", []TimedCosignature{a, b, short}, 0},
+		{"duplicate", []TimedCosignature{a, b, b}, 0}, {"order", []TimedCosignature{b, a}, 0},
+		{"zero", []TimedCosignature{a, b, zero}, 0}, {"insufficient", []TimedCosignature{a}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.Signatures = tc.votes
+			times, err := VerifiedVotes(c, policy, now, Freshness{MaxAge: time.Minute})
+			if (err == nil) != (tc.count > 0) || len(times) != tc.count {
+				t.Fatalf("votes %d error %v", len(times), err)
+			}
+		})
+	}
+}

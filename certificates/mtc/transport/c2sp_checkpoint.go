@@ -27,26 +27,26 @@ func canonicalUint(text string) (uint64, bool) {
 }
 
 func readCheckpointRequest(data []byte, replica *mirror.Replica) (
-	checkpoint.Candidate, []merkle.Hash, cosign.Signature, uint64, error,
+	checkpoint.State, []merkle.Hash, cosign.Signature, uint64, error,
 ) {
 	separator := bytes.Index(data, []byte("\n\n"))
 	if separator < 0 {
-		return checkpoint.Candidate{}, nil, cosign.Signature{}, 0, errInput
+		return checkpoint.State{}, nil, cosign.Signature{}, 0, errInput
 	}
 	proofLines := strings.Split(string(data[:separator]), "\n")
 	if len(proofLines) == 0 || len(proofLines) > 64 ||
 		!strings.HasPrefix(proofLines[0], "old ") {
-		return checkpoint.Candidate{}, nil, cosign.Signature{}, 0, errInput
+		return checkpoint.State{}, nil, cosign.Signature{}, 0, errInput
 	}
 	oldSize, ok := canonicalUint(strings.TrimPrefix(proofLines[0], "old "))
 	if !ok {
-		return checkpoint.Candidate{}, nil, cosign.Signature{}, 0, errInput
+		return checkpoint.State{}, nil, cosign.Signature{}, 0, errInput
 	}
 	proof := make([]merkle.Hash, 0, len(proofLines)-1)
 	for _, line := range proofLines[1:] {
 		raw, err := base64.StdEncoding.Strict().DecodeString(line)
 		if err != nil || len(raw) != 32 || base64.StdEncoding.EncodeToString(raw) != line {
-			return checkpoint.Candidate{}, nil, cosign.Signature{}, 0, errInput
+			return checkpoint.State{}, nil, cosign.Signature{}, 0, errInput
 		}
 		var hash merkle.Hash
 		copy(hash[:], raw)
@@ -56,16 +56,9 @@ func readCheckpointRequest(data []byte, replica *mirror.Replica) (
 	state, signature, err := cosign.ParseCheckpointNote(data[separator+2:],
 		origin, caName, caPublic)
 	if err != nil {
-		return checkpoint.Candidate{}, nil, cosign.Signature{}, 0, err
+		return checkpoint.State{}, nil, cosign.Signature{}, 0, err
 	}
-	previous, err := replica.State()
-	if err != nil {
-		return checkpoint.Candidate{}, nil, cosign.Signature{}, 0, err
-	}
-	candidate := checkpoint.Candidate{
-		State: state, PreviousSize: previous.Size, PreviousRoot: previous.Root,
-	}
-	return candidate, proof, signature, oldSize, nil
+	return state, proof, signature, oldSize, nil
 }
 
 func handleAddCheckpoint(w http.ResponseWriter, r *http.Request,
@@ -96,7 +89,7 @@ func handleAddCheckpoint(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
-	candidate, proof, signature, oldSize, err := readCheckpointRequest(data, replica)
+	state, proof, signature, oldSize, err := readCheckpointRequest(data, replica)
 	if err != nil {
 		if errors.Is(err, errInput) {
 			http.Error(w, "invalid checkpoint request", http.StatusBadRequest)
@@ -105,10 +98,18 @@ func handleAddCheckpoint(w http.ResponseWriter, r *http.Request,
 		}
 		return
 	}
-	if oldSize > candidate.Size {
+	if oldSize > state.Size {
 		http.Error(w, "invalid old size", http.StatusBadRequest)
 		return
 	}
+	// The request is authenticated. A local read failure is independent
+	// of the issuer's signature and must not disclose the storage error.
+	previous, err := replica.State()
+	if err != nil {
+		http.Error(w, "mirror unavailable", http.StatusInternalServerError)
+		return
+	}
+	candidate := checkpoint.Candidate{State: state, PreviousSize: previous.Size, PreviousRoot: previous.Root}
 	if oldSize != candidate.PreviousSize {
 		w.Header().Set("Content-Type", "text/x.tlog.size")
 		w.WriteHeader(http.StatusConflict)
@@ -129,11 +130,7 @@ func handleAddCheckpoint(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err := replica.StageCheckpoint(candidate, proof, signature); err != nil {
-		if errors.Is(err, mirror.ErrReplica) {
-			http.Error(w, "inconsistent checkpoint", http.StatusUnprocessableEntity)
-			return
-		}
-		http.Error(w, "mirror unavailable", http.StatusInternalServerError)
+		writeMirrorSubmissionError(w, err, "inconsistent checkpoint")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

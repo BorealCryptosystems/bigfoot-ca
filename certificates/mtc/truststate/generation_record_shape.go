@@ -23,7 +23,7 @@ func decodeGenerationSecurityShape(data []byte) (generationSecurity, error) {
 	}
 	at := 150 + heads*generationHeadBytes
 	ranges := uint64(binary.BigEndian.Uint32(data[at : at+4]))
-	if uint64(len(data)-at-4) != ranges*generationRangeBytes {
+	if !validSecurityTail(data, heads, at+4, ranges) {
 		return generationSecurity{}, ErrState
 	}
 	return decodeGenerationSecurity(data, generationRecordLimits{MaxHeads: max(1, heads), MaxRanges: int(ranges)})

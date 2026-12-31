@@ -44,12 +44,14 @@ func newMTCFamilyPublicDistributionServer(ctx context.Context, family *mtcFamily
 		return result, nil
 	}
 	publicOptions := transport.PublicFamilyOptions{
-		Limits:            public.limits,
-		MaxEntriesPerLog:  family.base.Runtime.MaxBatch,
-		MaxCheckpointAge:  public.checkpointAge,
-		PromotionInterval: public.promotionInterval,
-		PrefixPath:        public.prefixPath,
-		LDPEnabled:        family.ldp != nil,
+		Limits:                public.limits,
+		MaxEntriesPerLog:      family.base.Runtime.MaxBatch,
+		MaxCheckpointAge:      public.checkpointAge,
+		PromotionInterval:     public.promotionInterval,
+		LDPCheckpointInterval: public.ldpCheckpointInterval,
+		LDPRequestTimeout:     public.writeTimeout,
+		PrefixPath:            public.prefixPath,
+		LDPEnabled:            family.ldp != nil,
 	}
 	var distribution *transport.PublicFamilyDistribution
 	var err error

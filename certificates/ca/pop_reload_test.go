@@ -327,10 +327,10 @@ func TestFailedSLHReloadRetainsClassicAndACME(t *testing.T) {
 	liveRoute("/acme/pop-reload-test/directory")
 	signClassic()
 	cfg.ACMEPoP.MaxActiveOrders--
-	// The PoP store requires a stable UUID before the SLH identity check.
+	// All authority stores require a stable UUID before the SLH identity check.
 	cfg.AuthorityConfig.AuthorityID = ""
 	write()
-	if err := instance.Reload(); err == nil || !strings.Contains(err.Error(), "KEM store requires a stable canonical authority UUID") {
+	if err := instance.Reload(); err == nil || !strings.Contains(err.Error(), "authority ID must be a canonical assigned UUID") {
 		t.Fatalf("missing store identity was not rejected: %v", err)
 	}
 	if instance.auth != before || instance.pop != beforeWorker {

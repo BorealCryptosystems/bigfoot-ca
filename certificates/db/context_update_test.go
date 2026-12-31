@@ -46,7 +46,19 @@ func TestAuthorityContextLocal(t *testing.T) {
 			if err := owner.UpdateContext(cancelled, tx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("lost context: %v", err)
 			}
+			clocked := new(database.Tx)
+			clocked.AssertBeforeServerTime(time.Now().Add(-time.Hour))
+			clocked.Set(table, []byte("key"), []byte("expired"))
+			if err := owner.UpdateWithClockContext(t.Context(), clocked); !errors.Is(err, database.ErrTimeConditionFailed) {
+				t.Fatalf("missing atomic local clock check: %v", err)
+			}
+			if err := owner.UpdateContext(t.Context(), clocked); !errors.Is(err, database.ErrOpNotSupported) {
+				t.Fatalf("implicit local clock fallback: %v", err)
+			}
 			owner.DB = contextlessAuthorityStore{raw}
+			if err := owner.UpdateWithClockContext(t.Context(), clocked); !errors.Is(err, database.ErrOpNotSupported) {
+				t.Fatalf("missing clock capability bypassed: %v", err)
+			}
 			if err := owner.UpdateContext(t.Context(), tx); !errors.Is(err, database.ErrOpNotSupported) {
 				t.Fatalf("missing capability bypassed: %v", err)
 			}
@@ -108,6 +120,7 @@ func TestAuthorityContextShared(t *testing.T) {
 							t.Fatal(errors.Join(err, lease.Close()))
 						}
 					}
+					testFencedContextOutputs(t, owner, table, key, expected)
 					tx := new(database.Tx)
 					now := time.Now()
 					tx.AssertBeforeServerTime(now.Add(time.Hour))
@@ -144,6 +157,9 @@ func TestAuthorityContextShared(t *testing.T) {
 					}
 					if mode == "admin" {
 						owner.BlockSQLAdmin()
+						if err := owner.UpdateWithClockContext(t.Context(), tx); err == nil {
+							t.Fatal("blocked administration accepted a timed write")
+						}
 						if err := owner.UpdateContext(t.Context(), tx); err == nil {
 							t.Fatal("blocked administration accepted write")
 						}
@@ -191,5 +207,55 @@ func TestAuthorityContextShared(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func testFencedContextOutputs(t *testing.T, owner *DB, table, key, expected []byte) {
+	t.Helper()
+	for _, clocked := range []bool{false, true} {
+		init, write := owner.InitializeContext, owner.UpdateContext
+		if clocked {
+			init, write = owner.InitializeWithClockContext, owner.UpdateWithClockContext
+		}
+		now := time.Now()
+		bootstrap := new(database.Tx)
+		bootstrap.CreateTable(table)
+		bootstrap.Cmp(table, key, expected)
+		if clocked {
+			bootstrap.AssertServerTimeWindow(now.Add(-time.Hour), now.Add(time.Hour), time.Minute)
+		}
+		bootstrap.Set(table, key, []byte("foreign"))
+		if err := init(t.Context(), bootstrap); !errors.Is(err, database.ErrOpNotSupported) {
+			t.Fatalf("fenced bootstrap accepted or wrong error: %v", err)
+		}
+		data := []byte("context-output")
+		tx := new(database.Tx)
+		if clocked {
+			tx.AssertServerTimeWindow(now.Add(-time.Hour), now.Add(time.Hour), time.Minute)
+		}
+		tx.Get(table, key)
+		tx.Cas(table, data, []byte("value"))
+		get, cas := tx.Operations[len(tx.Operations)-2], tx.Operations[len(tx.Operations)-1]
+		tx.Cmp(table, key, []byte("different"))
+		if err := write(t.Context(), tx); !errors.Is(err, database.ErrCompareFailed) {
+			t.Fatalf("late comparison returned %v", err)
+		}
+		if get.Result != nil || cas.Result != nil || cas.Swapped {
+			t.Fatal("uncommitted outputs escaped")
+		}
+		tx.Operations = tx.Operations[:len(tx.Operations)-1]
+		if err := write(t.Context(), tx); err != nil || !bytes.Equal(get.Result, expected) || !cas.Swapped {
+			t.Fatalf("owner did not propagate committed outputs: %v", err)
+		}
+		tx.Del(table, data)
+		if err := write(t.Context(), tx); err != nil || cas.Swapped {
+			t.Fatalf("stale comparison propagated success: %v", err)
+		}
+		if clocked {
+			tx.AssertBeforeServerTime(now.Add(-time.Hour))
+			if err := write(t.Context(), tx); !errors.Is(err, database.ErrTimeConditionFailed) || get.Result != nil || cas.Swapped {
+				t.Fatalf("failed clock exposed results: %v", err)
+			}
+		}
 	}
 }

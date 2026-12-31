@@ -35,12 +35,15 @@ type PublicDistribution struct {
 	MaxCheckpointAge time.Duration
 	LDPEnabled       bool
 	// PromotionInterval is the supervised cadence, fixed before serving.
-	PromotionInterval time.Duration
-	lastAttempt       time.Time
-	snapshot          atomic.Pointer[publicSnapshot]
-	promoteMu         sync.Mutex
-	semaphore         chan struct{}
-	prefix            string
+	PromotionInterval     time.Duration
+	LDPCheckpointInterval time.Duration
+	LDPRequestTimeout     time.Duration
+	common                *ldpObjects
+	lastAttempt           time.Time
+	snapshot              atomic.Pointer[publicSnapshot]
+	promoteMu             sync.Mutex
+	semaphore             chan struct{}
+	prefix                string
 }
 
 func NewPublicDistribution(source PrivateDistribution,
@@ -58,7 +61,7 @@ func NewPublicDistribution(source PrivateDistribution,
 		return nil, errors.New("public MTC distribution configuration is incomplete")
 	}
 	return &PublicDistribution{
-		Source: source, MaxCheckpointAge: maxCheckpointAge,
+		Source: source, MaxCheckpointAge: maxCheckpointAge, common: new(ldpObjects),
 		semaphore: make(chan struct{}, source.Limits.MaxConcurrent),
 		prefix:    prefixPath + "/" + strconv.FormatUint(uint64(source.LogNumber), 10) + "/",
 	}, nil
@@ -102,7 +105,11 @@ func (public *PublicDistribution) Promote(ctx context.Context) error {
 		}
 	}
 	if public.LDPEnabled {
-		return public.promoteLocal(ctx, state, note, previous)
+		if err := public.promoteLocal(ctx, state, note, previous); err != nil {
+			return err
+		}
+		public.ScheduleLDP(ctx, nil, false)
+		return ctx.Err()
 	}
 	times, err := public.Source.localTimes(note, state, time.Now())
 	if err != nil {
@@ -137,6 +144,10 @@ func (public *PublicDistribution) Handler() http.Handler {
 			return
 		}
 		resource := strings.TrimPrefix(r.URL.Path, public.prefix)
+		if public.LDPEnabled && (strings.HasPrefix(resource, "continuity/") || resource == "ldp" && strings.HasPrefix(r.URL.RawQuery, "v=")) {
+			public.serveLDPV3(w, r, resource)
+			return
+		}
 		snapshot := public.snapshot.Load()
 		// Immutable tiles are bounded by an authenticated published root.
 		// They do not assert that this root is the latest observed tree.
@@ -162,26 +173,12 @@ func (public *PublicDistribution) Handler() http.Handler {
 			cacheControl = "no-cache"
 		case resource == "ldp" && public.LDPEnabled:
 			raw := r.URL.RawQuery
-			if strings.HasPrefix(raw, "v=") || strings.Contains(raw, "&v=") {
-				request, parseErr := ldp.ParseRequestV2(raw)
-				if parseErr != nil {
-					http.Error(w, "invalid LDP v2 request", http.StatusBadRequest)
-					return
-				}
-				data, err = public.ldpResponseV2(r.Context(), snapshot, request)
-				if errors.Is(err, ldp.ErrServerBehind) {
-					w.Header().Set("Cache-Control", "no-store")
-					http.Error(w, ldp.ErrServerBehind.Error(), http.StatusServiceUnavailable)
-					return
-				}
-			} else {
-				interval, parseErr := ldp.ParseRequestRange(raw)
-				if parseErr != nil {
-					http.Error(w, "invalid LDP range", http.StatusBadRequest)
-					return
-				}
-				data, err = public.ldpResponse(r.Context(), snapshot, interval)
+			interval, parseErr := ldp.ParseRequestRange(raw)
+			if parseErr != nil {
+				http.Error(w, "invalid LDP range", http.StatusBadRequest)
+				return
 			}
+			data, err = public.ldpResponse(r.Context(), snapshot, interval)
 			contentType = "application/octet-stream"
 			cacheControl = "no-store"
 		case resource == "landmarks":

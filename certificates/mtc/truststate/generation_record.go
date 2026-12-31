@@ -47,9 +47,13 @@ type generationCRL struct {
 }
 
 type generationHead struct {
-	Log  uint16
-	Size uint64
-	Root merkle.Hash
+	Log        uint16
+	Size       uint64
+	Root       merkle.Hash
+	Conflict   HeadConflict
+	Additional []HeadConflict
+	Incomplete bool
+	PMax       GenerationHead
 }
 
 // The nine-byte exclusive endpoint represents 2^64 without truncation.
@@ -87,7 +91,28 @@ func (limits generationRecordLimits) maxBytes() (int, error) {
 	if limits.MaxRanges > (database.MaxBoundedGetValueBytes-base)/generationRangeBytes {
 		return 0, ErrLimit
 	}
-	return base + generationRangeBytes*limits.MaxRanges, nil
+	return min(database.MaxBoundedGetValueBytes, base+generationRangeBytes*limits.MaxRanges+2+conflictBytes*limits.MaxHeads), nil
+}
+
+// Keep space for one initial pair per log and all approved revocation
+// ranges. Extra views for one log cannot consume another log's alarm slot.
+func (limits generationRecordLimits) viewCapacity(heads []generationHead) (int, error) {
+	if _, err := limits.maxBytes(); err != nil {
+		return 0, err
+	}
+	pairs := limits.MaxHeads
+	prefixes := 0
+	for _, h := range heads {
+		pairs += len(h.Additional)
+		if h.PMax.Size != 0 {
+			prefixes++
+		}
+	}
+	size := generationRecordFixedBytes + generationHeadBytes*limits.MaxHeads + generationRangeBytes*limits.MaxRanges + 2 + pairs*conflictBytes + prefixes*prefixBytes
+	if pairs > math.MaxUint16 || size > database.MaxBoundedGetValueBytes {
+		return 0, ErrLimit
+	}
+	return size, nil
 }
 
 func (record generationSecurity) validate(limits generationRecordLimits) error {
@@ -115,7 +140,7 @@ func (record generationSecurity) validate(limits generationRecordLimits) error {
 		return ErrState
 	}
 	for i, head := range record.Heads {
-		if head.Log == 0 || head.Size > merkle.MaxTreeSize ||
+		if !head.validConflict() || head.Log == 0 || head.Size > merkle.MaxTreeSize ||
 			i > 0 && record.Heads[i-1].Log >= head.Log ||
 			head.Size == 0 && head.Root != merkle.EmptyHash() {
 			return ErrState
@@ -138,6 +163,27 @@ func encodeGenerationSecurity(record generationSecurity, limits generationRecord
 		return nil, err
 	}
 	size := generationRecordFixedBytes + generationHeadBytes*len(record.Heads) + generationRangeBytes*len(record.Ranges)
+	alerts := 0
+	extended, prefixes := false, false
+	for _, h := range record.Heads {
+		if h.Conflict.Size != 0 {
+			alerts += 1 + len(h.Additional)
+			extended = extended || h.Incomplete || len(h.Additional) != 0
+			if h.PMax.Size != 0 {
+				prefixes = true
+				size += prefixBytes
+			}
+		}
+	}
+	if alerts > math.MaxUint16 {
+		return nil, ErrLimit
+	}
+	if alerts != 0 {
+		size += 2 + alerts*conflictBytes
+	}
+	if size > database.MaxBoundedGetValueBytes {
+		return nil, ErrLimit
+	}
 	data := make([]byte, 0, size)
 	data = append(data, generationRecordVersion)
 	data = append(data, record.Identity[:]...)
@@ -164,6 +210,18 @@ func encodeGenerationSecurity(record generationSecurity, limits generationRecord
 		data = binary.BigEndian.AppendUint64(data, interval.Start)
 		data = append(data, interval.End[:]...)
 	}
+	if alerts != 0 {
+		data[0] = generationAlertVersion
+		if prefixes {
+			data[0] = generationPrefixVersion
+		} else if extended {
+			data[0] = generationViewsVersion
+		}
+		data = binary.BigEndian.AppendUint16(data, uint16(alerts))
+		for _, h := range record.Heads {
+			data = appendAlerts(data, h)
+		}
+	}
 	return data, nil
 }
 
@@ -172,7 +230,10 @@ func decodeGenerationSecurity(data []byte, limits generationRecordLimits) (gener
 	if err != nil {
 		return generationSecurity{}, err
 	}
-	if len(data) < generationRecordFixedBytes || len(data) > maximum || data[0] != generationRecordVersion {
+	if len(data) > 0 && (data[0] == generationViewsVersion || data[0] == generationPrefixVersion) {
+		maximum = database.MaxBoundedGetValueBytes
+	}
+	if len(data) < generationRecordFixedBytes || len(data) > maximum || data[0] != generationRecordVersion && data[0] != generationAlertVersion && data[0] != generationViewsVersion && data[0] != generationPrefixVersion {
 		return generationSecurity{}, ErrState
 	}
 	var record generationSecurity
@@ -200,7 +261,7 @@ func decodeGenerationSecurity(data []byte, limits generationRecordLimits) (gener
 	rangesOffset := 150 + generationHeadBytes*heads
 	ranges := uint64(binary.BigEndian.Uint32(data[rangesOffset : rangesOffset+4]))
 	if ranges > uint64(limits.MaxRanges) ||
-		uint64(len(data)-rangesOffset-4) != ranges*generationRangeBytes {
+		!validSecurityTail(data, heads, rangesOffset+4, ranges) {
 		return generationSecurity{}, ErrState
 	}
 	// Lengths and the complete encoding are bounded before list allocation.
@@ -218,8 +279,49 @@ func decodeGenerationSecurity(data []byte, limits generationRecordLimits) (gener
 		record.Ranges[i].Start = binary.BigEndian.Uint64(data[at : at+8])
 		copy(record.Ranges[i].End[:], data[at+8:at+generationRangeBytes])
 	}
+	if data[0] != generationRecordVersion {
+		if err := readAlerts(data, rangesOffset+4+int(ranges)*generationRangeBytes+2, record.Heads); err != nil {
+			return generationSecurity{}, err
+		}
+	}
 	if err := record.validate(limits); err != nil {
 		return generationSecurity{}, err
 	}
 	return record, nil
+}
+
+// A sparse, sorted extension preserves all version-one records byte for
+// byte. Older readers reject the entire record on seeing an alarm.
+const generationAlertVersion = 2
+const conflictBytes = 74
+
+type HeadConflict struct {
+	Size          uint64
+	First, Second merkle.Hash
+}
+
+func (c HeadConflict) valid() bool {
+	return c == (HeadConflict{}) || c.Size > 0 && c.Size <= merkle.MaxTreeSize && c.First != c.Second
+}
+func validSecurityTail(data []byte, heads, offset int, ranges uint64) bool {
+	length := uint64(len(data) - offset)
+	if ranges > length/generationRangeBytes {
+		return false
+	}
+	extra := length - ranges*generationRangeBytes
+	if data[0] == generationRecordVersion {
+		return extra == 0
+	}
+	if extra < 2 {
+		return false
+	}
+	count := int(binary.BigEndian.Uint16(data[len(data)-int(extra):]))
+	base := 2 + uint64(count)*conflictBytes
+	if count == 0 || heads == 0 {
+		return false
+	}
+	if data[0] == generationPrefixVersion {
+		return extra > base && (extra-base)%prefixBytes == 0 && (extra-base)/prefixBytes <= uint64(min(heads, count))
+	}
+	return (count <= heads || data[0] == generationViewsVersion) && extra == base
 }

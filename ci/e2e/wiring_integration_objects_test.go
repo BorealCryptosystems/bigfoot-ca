@@ -28,7 +28,7 @@ func (r *functionReview) reviewIntegrationObjects(t *testing.T) {
 		NoSQLView.RefreshPublicCheckpoint NoSQLView.SignCheckpoint NoSQLView.SignCheckpointFenced
 		NoSQLView.SignDirectCRL NoSQLView.SignDirectCRLFenced NoSQLView.SignSubtree
 		NoSQLView.SignSubtreeFenced NoSQLView.State NoSQLViewTable NoteLine NoteText OpenFencedView
-		OpenLocalNoSQLView OpenNoSQLView OpenView ParseCheckpointNote SignatureDigest Signer.NoteLine
+		OpenLocalNoSQLView OpenNoSQLView OpenView CheckpointSignerPresent ParseCheckpointNote SignatureDigest Signer.NoteLine
 		Signer.Public Signer.PublicName Signer.Sign Verify View.CheckpointSignClaim View.Close
 		View.FencedPublicKeyBytes View.FencedSignature View.LatestSignature View.RefreshLocalCheckpoint
 		View.SignCheckpoint View.SignCheckpointFenced View.SignDirectCRL View.SignDirectCRLFenced

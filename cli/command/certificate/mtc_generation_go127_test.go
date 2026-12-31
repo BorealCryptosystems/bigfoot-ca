@@ -29,6 +29,8 @@ import (
 )
 
 type generationCLIFixture struct {
+	key                                *mldsa.PrivateKey
+	signer                             *cosign.Signer
 	document                           truststate.TrustGenerationV1
 	pin, policy, evidence              string
 	configuration, anchor, certificate string
@@ -86,7 +88,7 @@ func newGenerationCLIFixture(t *testing.T) generationCLIFixture {
 	pin, err := truststate.EncodeTrustInstancePin(document.Instance)
 	require.NoError(t, err)
 	hash := sha256.Sum256(pin)
-	f := generationCLIFixture{document: document, pin: filepath.Join(dir, "pin.json"), policy: filepath.Join(dir, "policy.json"),
+	f := generationCLIFixture{key: key, signer: signer, document: document, pin: filepath.Join(dir, "pin.json"), policy: filepath.Join(dir, "policy.json"),
 		evidence: filepath.Join(dir, "evidence.json"), configuration: filepath.Join(dir, "configuration.db"),
 		anchor: filepath.Join(dir, "anchor.db"), certificate: filepath.Join(dir, "leaf.der"), pinDigest: hex.EncodeToString(hash[:]),
 		proof: truststate.GenerationLogEvidence{Number: 1, Size: 1, Root: root,

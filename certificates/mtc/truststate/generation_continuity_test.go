@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/stretchr/testify/require"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ledger"
@@ -114,6 +116,42 @@ func TestGenerationContinuityFromRealJournal(t *testing.T) {
 		}
 		document.PolicyVersion++
 	}
+
+	// R at four contains Pmax at two and H at
+	// one. Neither an untrusted path nor a source's choice of R survives.
+	f := newGenerationUsageFixtureAt(t, time.Now().UTC().Truncate(time.Second))
+	d := f.document
+	d.Logs = nil
+	d.Continuity = &ContinuityPolicy{Sources: []string{"files"}, MaxAgeSeconds: 120, AllowBootstrap: true}
+	d.PolicyVersion++
+	identity, err := d.Instance.Identity()
+	require.NoError(t, err)
+	expectedOrigin, err := certificate.LogOrigin(d.Instance.CAID, 1)
+	require.NoError(t, err)
+	require.Equal(t, origin, expectedOrigin)
+	h, err := journal.RootAt(1)
+	require.NoError(t, err)
+	pmax, err := journal.RootAt(2)
+	require.NoError(t, err)
+	a, err := journal.RootAt(3)
+	require.NoError(t, err)
+	target, err := journal.RootAt(4)
+	require.NoError(t, err)
+	d.Resolution = &CheckpointResolution{Resume: GenerationHead{Log: 1, Size: 4, Root: target}, Conflict: HeadConflict{Size: 3, First: a, Second: merkle.LeafHash([]byte("alternative"))}, PMax: GenerationHead{Log: 1, Size: 2, Root: pmax}}
+	destination := GenerationHeadsV1{Instance: identity, PolicyVersion: d.PolicyVersion - 1, Heads: []GenerationHead{{Log: 1, Size: 1, Root: h}}}
+	fresh := f.signedSize(t, 1, 4, target)
+	fresh.Partition = &merkle.Partition{}
+	wire, _, _ := localGenerationInput(t, d, nil, f.now)
+	result, err := BuildGenerationContinuity(t.Context(), destination, wire, []GenerationLogEvidence{fresh}, sources, f.now, 1<<20)
+	require.NoError(t, err)
+	refs, err := DecodeGenerationReferences(result, wire, f.now, 1<<20)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	require.NotNil(t, refs[0].Partition)
+	require.NoError(t, refs[0].Partition.Verify(2, pmax, 4, target))
+	require.True(t, merkle.VerifyConsistency(4, 0, 1, refs[0].PreviousConsistency, h, target))
+	_, err = BuildGenerationContinuity(t.Context(), destination, wire, nil, sources, f.now, 1<<20)
+	require.Error(t, err)
 	after, err := journal.State()
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("continuity construction changed journal", err)

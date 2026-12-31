@@ -4,6 +4,7 @@
 package ldp
 
 import (
+	"errors"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/certificate"
@@ -12,7 +13,7 @@ import (
 )
 
 // LocalHead is supplied only from the reader's captured trusted state, never
-// from a server response. Its root is not transmitted by RequestURLV2.
+// from a server response. Its root is not transmitted by RequestURLV3.
 type LocalHead struct {
 	Size uint64
 	Root merkle.Hash
@@ -28,11 +29,11 @@ type LandmarkObservation struct {
 	DeclaredExpiry time.Time
 }
 
-// AuthenticateResponseV2 authenticates the checkpoint before classifying any
+// AuthenticateResponseV3 authenticates the checkpoint before classifying any
 // historical divergence, then checks local continuity and both canonical roots.
 // The returned metadata is explicitly an observation, never an attestation.
 // This stateless check does not install or advance a trust generation.
-func AuthenticateResponseV2(response ResponseV2, source certificate.GenericSource,
+func AuthenticateResponseV3(response ResponseV3, source certificate.GenericSource,
 	policy certificate.GenericTrust, head *LocalHead, now time.Time, freshness Freshness,
 	maxLandmarkBytes, maxActiveLandmarks int,
 ) (LandmarkObservation, error) {
@@ -44,13 +45,17 @@ func AuthenticateResponseV2(response ResponseV2, source certificate.GenericSourc
 	if err != nil || checked.LogNumber != source.LogNumber || checked.Index != source.Index || checked.Interval != source.Interval || checked.Root != source.Root {
 		return LandmarkObservation{}, ErrEncoding
 	}
-	if err := verifyCheckpoint(response.Checkpoint, policy, now, freshness); err != nil {
+	if _, err := VerifiedVotes(response.Checkpoint, policy, now, freshness); err != nil {
 		return LandmarkObservation{}, err
 	}
-	if err := verifyHeadV2(response, head); err != nil {
+	origin, err := certificate.LogOrigin(policy.Certificate.CAID, policy.Certificate.LogNumber)
+	if err != nil || response.Snapshot == ([32]byte{}) || response.Snapshot != SnapshotID(origin, response) {
+		return LandmarkObservation{}, ErrEncoding
+	}
+	if err := verifyHeadV3(response, head); err != nil {
 		return LandmarkObservation{}, err
 	}
-	if response.Certificate.Source != checked.Interval || response.Certificate.SourceRoot != checked.Root || !validBranchV2(response.Certificate, response.Checkpoint) {
+	if response.Certificate.Source != checked.Interval || response.Certificate.SourceRoot != checked.Root || !validBranchV3(response.Certificate, response.Checkpoint) {
 		return LandmarkObservation{}, ErrEncoding
 	}
 	_, items, err := ledger.ParseActiveLandmarks(response.Landmarks, now, maxLandmarkBytes, maxActiveLandmarks)
@@ -84,7 +89,7 @@ func AuthenticateResponseV2(response ResponseV2, source certificate.GenericSourc
 			if response.Companion != nil {
 				return LandmarkObservation{}, ErrEncoding
 			}
-		} else if response.Companion == nil || response.Companion.Source != other || !validBranchV2(*response.Companion, response.Checkpoint) {
+		} else if response.Companion == nil || response.Companion.Source != other || !validBranchV3(*response.Companion, response.Checkpoint) {
 			return LandmarkObservation{}, ErrEncoding
 		}
 		return LandmarkObservation{Number: landmark.Number, PreviousSize: items[i+1].Size,
@@ -93,36 +98,35 @@ func AuthenticateResponseV2(response ResponseV2, source certificate.GenericSourc
 	return LandmarkObservation{}, ErrEncoding
 }
 
-func validBranchV2(proof SubtreeProof, checkpoint Checkpoint) bool {
+func validBranchV3(proof SubtreeProof, checkpoint Checkpoint) bool {
 	return proof.TargetSize == checkpoint.Size && proof.TargetRoot == checkpoint.Root &&
 		len(proof.Consistency) <= 96 && merkle.VerifyConsistency(checkpoint.Size,
 		proof.Source.Start, proof.Source.End, proof.Consistency, proof.SourceRoot, checkpoint.Root)
 }
 
-// Only call after authentication under the full current quorum. A missing
-// proof is not evidence of divergence, and an untrusted HTTP lag declaration
-// never reaches this classification.
-func verifyHeadV2(response ResponseV2, head *LocalHead) error {
+// Verify only the common window here. The caller may obtain another
+// partition for an older cut, then submit it to the durable verifier.
+func verifyHeadV3(response ResponseV3, head *LocalHead) error {
+	c := response.Checkpoint
+	if head != nil && head.Size == c.Size && head.Root != c.Root {
+		return ErrCheckpointDivergence
+	}
+	if response.Window.VerifyTarget(c.Size, c.Root) != nil {
+		return ErrContinuityInvalid
+	}
 	if head == nil {
-		if response.Head != nil {
-			return ErrEncoding
-		}
 		return nil
 	}
 	if head.Size == 0 || head.Size > merkle.MaxTreeSize {
 		return ErrEncoding
 	}
-	if response.Checkpoint.Size < head.Size {
+	if head.Size > c.Size {
 		return ErrCheckpointOlder
 	}
-	if response.Checkpoint.Size == head.Size && response.Checkpoint.Root != head.Root {
-		return ErrCheckpointDivergence
-	}
-	if response.Head == nil {
-		return ErrContinuityMissing
-	}
-	if len(response.Head.Hashes) > 96 || !merkle.VerifyConsistency(response.Checkpoint.Size, 0, head.Size,
-		response.Head.Hashes, head.Root, response.Checkpoint.Root) {
+	if err := response.Window.Verify(head.Size, head.Root, c.Size, c.Root); err != nil {
+		if errors.Is(err, merkle.ErrRange) {
+			return ErrContinuityMissing
+		}
 		return ErrContinuityInvalid
 	}
 	return nil

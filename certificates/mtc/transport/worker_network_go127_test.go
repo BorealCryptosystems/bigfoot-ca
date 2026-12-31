@@ -198,7 +198,8 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	readServer := httptest.NewUnstartedServer(distribution)
+	var privateProbe c2spProbe
+	readServer := httptest.NewUnstartedServer(privateProbe.observe(distribution))
 	readServer.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{serverCert},
@@ -462,7 +463,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := trusted.VerifyForLifecycle(relativeDER); err != nil {
 		t.Fatalf("distributed lifecycle validation: %v", err)
 	}
-	checkGenerationAdvance := checkGenerationPrivateDistribution(t, distributed, trust, relativeDER)
+	checkGenerationAdvance := checkGenerationPrivateDistribution(t, distributed, trust, relativeDER, &privateProbe, caSigner, mirrorSigner)
 	if checkpoint, found, err := state.Checkpoint(); err != nil ||
 		!found || checkpoint.Size != 1 {
 		t.Fatalf("trusted checkpoint: %+v, %v, %v", checkpoint, found, err)
@@ -659,7 +660,7 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 		Journal: journal, View: view, Mirror: mirrorClient, CAID: caID, MirrorID: trust.MirrorID,
 		LogNumber: 1, CAPublic: caSigner.Public(), MirrorPublic: mirrorSigner.Public(),
 		Limits: DistributionLimits{MaxResponseBytes: 1 << 20, MaxConcurrent: 2, MaxActiveLandmarks: 8},
-	}, replica, caKey, secondDER)
+	}, replica, caKey, secondDER, caSigner, mirrorSigner)
 	wrongRootDER, wrongRoot, _ := PKIXRootFixture(t, now)
 	wrongRootPolicy := pkixPolicy
 	wrongRootPolicy.Roots = x509.NewCertPool()
@@ -680,9 +681,9 @@ func TestWorkerAcrossMutualTLSBoundaries(t *testing.T) {
 	if _, err := wrongRootSubtree.Verify(secondDER); err == nil {
 		t.Fatal("certificate accepted through unrelated PKIX root")
 	}
-	t.Run("generation LDP v2", func(t *testing.T) {
+	t.Run("generation LDP v3", func(t *testing.T) {
 		checkGenerationLDP(t, PrivateDistribution{Journal: journal, View: view, Mirror: mirrorClient, CAID: caID, MirrorID: trust.MirrorID,
-			LogNumber: 1, CAPublic: caSigner.Public(), MirrorPublic: mirrorSigner.Public(), Limits: DistributionLimits{MaxResponseBytes: 1 << 20, MaxConcurrent: 2, MaxActiveLandmarks: 16}}, journal, w, trust, spki)
+			LogNumber: 1, CAPublic: caSigner.Public(), MirrorPublic: mirrorSigner.Public(), Limits: DistributionLimits{MaxResponseBytes: 1 << 20, MaxConcurrent: 2, MaxActiveLandmarks: 16}}, journal, w, trust, spki, caKey, caSigner, mirrorSigner)
 	})
 
 }

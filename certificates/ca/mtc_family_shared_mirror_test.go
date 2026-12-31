@@ -29,9 +29,12 @@ import (
 )
 
 func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
-	for _, backend := range []struct{ name, prefix string }{
-		{"postgresql", "BIGFOOT_MTC_SQL_TEST_POSTGRES_"},
-		{"mysql", "BIGFOOT_MTC_SQL_TEST_MYSQL_"},
+	for _, backend := range []struct {
+		name, prefix string
+		damage       []byte
+	}{
+		{"postgresql", "BIGFOOT_MTC_SQL_TEST_POSTGRES_", nil},
+		{"mysql", "BIGFOOT_MTC_SQL_TEST_MYSQL_", []byte{1}},
 	} {
 		t.Run(backend.name, func(t *testing.T) {
 			if os.Getenv(backend.prefix+"INIT_DSN") == "" {
@@ -50,6 +53,19 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			x.reserved = nil
 			finished, stop := runMTCFamilyConfiguredCA(t, instance)
 			certificateID, original, head, oldNote := issueSharedFamilyMirrorCertificate(t, x, instance, finished)
+			waitMTCFamilyService(t, finished, func() bool {
+				status, _, err := mtcFamilyHTTPRead(x.public, http.MethodGet, x.config.MTC.Public.PrefixURL+"/1/ldp?v=3&st=0&ed=1")
+				require.NoError(t, err)
+				return status == http.StatusOK
+			})
+			journal, err := instance.mtc.family.family.Journal(t.Context(), 1, 65535, 65535)
+			require.NoError(t, err)
+			before, err := ledger.OpenLDPStore(journal)
+			require.NoError(t, err)
+			originalSelection, originalToken, err := before.LDPSelection(t.Context())
+			require.NoError(t, err)
+			require.NotEmpty(t, originalToken)
+			require.False(t, originalSelection.Retired)
 			stop()
 			x.stopMirror()
 			key, err := mldsa.GenerateKey(mldsa.MLDSA44())
@@ -69,6 +85,33 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			require.NoError(t, verifyMTCMirrorChangeNote(next.MTC, head, note))
 			_, err = ChangeMTCMirror(t.Context(), x.config, next, oldNote)
 			require.ErrorContains(t, err, "does not authenticate the exact journal head")
+			// Exercise each real engine offline through the existing NoSQL
+			// API. Log 1 has versioned prefix 01 00 01 in the family view.
+			alter := func(field string, data []byte) {
+				t.Helper()
+				store, err := openRoleStore(x.config.DB, false)
+				require.NoError(t, err)
+				defer func() { require.NoError(t, store.Shutdown()) }()
+				table := ledger.NoSQLJournalTable()
+				key := append([]byte{1, 0, 1}, field...)
+				current, err := store.Get(table, key)
+				require.NoError(t, err)
+				require.Equal(t, originalToken, current)
+				if data == nil {
+					require.NoError(t, store.Del(table, key))
+				} else {
+					require.NoError(t, store.Set(table, key, data))
+				}
+			}
+			alter("LDP-v3-receipt", nil)
+			_, err = ChangeMTCMirror(t.Context(), x.config, next, note)
+			require.ErrorIs(t, err, ledger.ErrCorrupt)
+			repair, err := openRoleStore(x.config.DB, false)
+			require.NoError(t, err)
+			restoreErr := repair.Set(ledger.NoSQLJournalTable(), append([]byte{1, 0, 1}, "LDP-v3-receipt"...), originalToken)
+			require.NoError(t, repair.Shutdown())
+			require.NoError(t, restoreErr)
+			alter("LDP-v3", backend.damage)
 			changed, err := ChangeMTCMirror(t.Context(), x.config, next, note)
 			require.NoError(t, err)
 			require.Equal(t, head, changed.Head)
@@ -85,6 +128,15 @@ func TestMTCSharedFamilyMirrorReplacement(t *testing.T) {
 			current, _, err := reopened.mtc.family.current(t.Context())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, current.Close()) }()
+			after, err := ledger.OpenLDPStore(current.Journal)
+			require.NoError(t, err)
+			retired, retiredToken, err := after.LDPSelection(t.Context())
+			require.NoError(t, err)
+			require.NotEqual(t, originalToken, retiredToken)
+			require.True(t, retired.Retired)
+			require.Empty(t, retired.Note)
+			require.Equal(t, originalSelection.Positions, retired.Positions)
+			require.Equal(t, originalSelection.Extended, retired.Extended)
 			retained, err := reopened.acmeDB.GetCertificate(t.Context(), certificateID)
 			require.NoError(t, err)
 			require.Equal(t, original, retained.Leaf.Raw)

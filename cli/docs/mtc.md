@@ -223,7 +223,7 @@ a policy, or repairs an interrupted pair. Initialize separately with
 ```sh
 bigfoot certificate retrieve-mtc "${DIRECTORY_URL:?}" "${ACCOUNT_URL:?}" \
   "${ACCOUNT_KEY_FILE:?}" "${ORDER_URL:?}" "${OUTPUT_FILE:?}" \
-  --generation --instance-pin "${INSTANCE_PIN_FILE:?}" \
+  --generation --source files --instance-pin "${INSTANCE_PIN_FILE:?}" \
   --instance-pin-sha256 "${APPROVED_PIN_SHA256:?}" --log-number 1 \
   --root "${ACME_TLS_ROOT:?}" --trust-policy "${GENERATION_FILE:?}" \
   --trust-state-config "${CONFIG_STATE_FILE:?}" \
@@ -231,7 +231,16 @@ bigfoot certificate retrieve-mtc "${DIRECTORY_URL:?}" "${ACCOUNT_URL:?}" \
   --representation landmark-relative --crl-file "${CURRENT_CRL_DER:?}"
 ```
 
-The generation's `Distribution` selects the mode:
+The generation's `Distribution` selects the source by default. To use a
+different approved source for this request, pass `--source` with its exact name.
+The command above explicitly selects `files`. With `Distribution` set to `files` and the continuity policy
+authorizing both `files` and `ldp-amendment-v3`, use
+`--source ldp-amendment-v3` instead for the relative retrieval above. This does not
+create a second checkpoint history. An unknown or unauthorized source
+fails before retrieval. The value `none` is a policy mode and cannot be selected
+with `--source`. A failed request never changes channels automatically.
+A second request may explicitly select another approved source. This local
+reader choice cannot change the CA's private lifecycle channel.
 
 | Mode | Relative verification and additional settings |
 |---|---|
@@ -239,14 +248,17 @@ The generation's `Distribution` selects the mode:
 | `none` | No retained or acquired roots; standalone verification only. |
 | `c2sp-private` | Use the private mTLS and explicit C2SP limits shown above. |
 | `c2sp-public` | Use endpoints/TLS roots in the generation and explicit C2SP limits; the CRL is fetched from its exact URL, so omit `--crl-file`. |
-| `ldp-amendment-v2` | Use the generation's approved LDP URIs, CIDRs, TLS roots, timeout and bounds; no CLI C2SP overrides. |
+| `ldp-amendment-v3` | Use the generation's approved LDP URIs, CIDRs, TLS roots, timeout and bounds; no CLI C2SP overrides. |
 
 Do not combine `--generation` with `--public`. In CRL mode, all modes other
 than public C2SP require `--crl-file`; its signature, identity, validity and
 monotonic status are checked before use. Omit that option only for an explicitly
 approved `Revocation: not-required` policy. The default file-lock wait is
 300 seconds and can be selected with `--trust-lock-timeout`; it is a maximum
-wait, not a performance commitment. The usual byte limits still apply.
+wait, not a performance commitment. Generation retrieval holds
+exclusive locks on both trust files during ACME and distribution calls.
+Concurrent users of these files can reach their lock deadline while
+a request is in progress. The usual byte limits still apply.
 
 Retrieval reads the existing ACME order with its original account key. The
 relative representation must have the exact TBS and serial of the primary
@@ -256,10 +268,82 @@ unattested distribution metadata into a trust-anchor announcement. A later
 process must validate that relative proof under its own active generation;
 the file alone does not install trust. Standalone retrieval does not require
 a landmark acquisition. Failures retain their SDK diagnostic and leave no
-new certificate output; an existing output is never overwritten.
+new certificate output; an existing output is never overwritten. A
+`HEAD_ADVANCED` diagnostic with a failure means a checkpoint was already
+committed before the certificate or output was rejected. Do not reset the
+reader or replay the submission. This final local diagnostic can run after
+cancellation for up to the configured file-lock timeout. It cannot write
+state or authorize delivery.
 
-The compact v2 LDP profile is experimental and has no automatic protocol
-fallback. See the [wire, continuity and failure contract](../../certificates/mtc/ldp/README.md).
+The experimental LDP v3 mode requires the continuity profile. The same
+profile can be enabled without LDP. It scopes each checkpoint to the existing
+local trust domain, pinned CA instance and log. The CLI never supplies an
+older prefix proof and refuses older LDP checkpoints. The SDK can verify
+an older relative certificate when policy allows it and an independent
+prefix proof binds it to the committed head. That decision applies only to
+the given certificate. Neither path moves the head backwards or installs
+the observed roots as anchors.
+See the [wire, continuity and failure contract](../../certificates/mtc/ldp/README.md).
+
+### Review a trust change
+
+To inspect a policy change, supply the proposed generation, its independent
+digest and version, and the pin of the current instance. For example, to
+compare a local policy with an existing generation, run
+
+```sh
+bigfoot certificate bootstrap-mtc-trust --generation --preview \
+  --instance-pin "${INSTANCE_PIN_FILE:?}" --instance-pin-sha256 "${APPROVED_PIN_SHA256:?}" \
+  --policy-version "${NEXT_VERSION:?}" --policy-sha256 "${NEXT_POLICY_SHA256:?}" \
+  "${NEXT_GENERATION_FILE:?}" "${CONFIG_STATE_FILE:?}" "${ANCHOR_STATE_FILE:?}"
+```
+
+For a delegated proposal include its validation mode, origin and role.
+Comparison checks the structure, instance and approved digest. It lists
+the changed fields, policy digests, cosigner identities and key fingerprints,
+quorum, sources and continuity settings. Compare both approved documents
+for the exact values of any changed field.
+
+Preview opens only an existing coherent pair for inspection. It refuses a
+new or incomplete pair and leaves both files unchanged. It never prepares
+the transition, contacts a service or validates a proof. Omit evidence,
+publication certificates and transport credentials for preview. To apply,
+repeat the command without `--preview` and supply all proof and validation
+options required by the selected mode. Application verifies them independently.
+
+### Check or apply an offline checkpoint
+
+Use an existing generation with continuity enabled and `files` authorized.
+Supply a canonical `GenerationLiveEvidenceV1` JSON packet bound to its instance,
+generation digest, version and log. The packet uses `Source` set to `files`,
+the zero-valued landmark, no subtree proofs, and the signed checkpoint plus
+its required prefix proof. The command reads the previous head locally.
+It cannot install a generation, approve a subtree or refresh a CRL. When
+revocation requires a CRL, add `--crl-file` with the already anchored DER
+to both calls. Use generation retrieval with the same signed CRL before
+submission to anchor it. This standalone import command never refreshes
+revocation and cannot install a new CRL offline. The policy, pin and packet each use the configured
+`--max-policy-bytes` bound.
+
+```sh
+bigfoot certificate mtc-trust-checkpoint --preview --log-number 1 \
+  --instance-pin "${INSTANCE_PIN_FILE:?}" --instance-pin-sha256 "${APPROVED_PIN_SHA256:?}" \
+  "${PACKET:?}" "${CONFIG_STATE_FILE:?}" "${ANCHOR_STATE_FILE:?}"
+bigfoot certificate mtc-trust-checkpoint --apply --log-number 1 \
+  --instance-pin "${INSTANCE_PIN_FILE:?}" --instance-pin-sha256 "${APPROVED_PIN_SHA256:?}" \
+  "${PACKET:?}" "${CONFIG_STATE_FILE:?}" "${ANCHOR_STATE_FILE:?}"
+```
+
+Preview opens both domains read-only. Apply validates again, reports
+whether the head advanced or was confirmed at the same size, and can
+record an authenticated divergence instead of accepting a checkpoint.
+If both writes complete but the final observation fails, the command fails
+with both `HEAD_ADVANCED` and `GENERATION_OBSERVATION_FAILED`. It prints
+no acceptance message. Do not resubmit the packet. Inspect the durable
+state locally before any further action. To explicitly export the binary
+heads for local inspection, use `bigfoot certificate mtc-trust-heads` with
+the same pin options and the two state paths. Treat this export as potentially
+identifying. No checkpoint history is sent to a server by this procedure.
 
 ## Revoke an MTC
 

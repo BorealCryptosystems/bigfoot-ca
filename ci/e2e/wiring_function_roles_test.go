@@ -249,6 +249,10 @@ func (r *functionReview) reviewResponders(t *testing.T) {
 	r.add(t, admin, fullAccess, "delegated EAB management",
 		"acmeAdminResponder.getExternalAccountKeys acmeAdminResponder.createExternalAccountKey acmeAdminResponder.deleteExternalAccountKey")
 	r.add(t, "certificates/scep/api", internalOnly, "SCEP device protocol, no independent operator action", "Get Post writeResponse rejectRequest fail")
+	r.add(t, "certificates/mtc/truststate", localOnly, "the destination reader validates and advances its own head",
+		"GenerationVerifier.SubmitCheckpoint GenerationVerifier.PreviewCheckpoint GenerationVerifier.SubmitCheckpointWithResult GenerationStore.PendingConflict")
+	r.add(t, "certificates/mtc/truststate", sdkOnly, "reader verifies signed opinions and never exposes a remote signing operation",
+		"GenerationVerifier.CheckDistributionTargets GenerationVerifier.CheckLDPTargets GenerationVerifier.VerifyOlderRelative")
 	r.add(t, "certificates/mtc/transport", fullAccess, "MTC distribution for verification of ACME responses",
 		"DistributionClient.FetchTrustedSubtree PublicDistributionClient.OpenTrust PublicDistributionClient.FetchTrustedSubtree")
 	r.add(t, "certificates/mtc/transport", sdkOnly, "dedicated authenticated service clients own synchronization and fencing",

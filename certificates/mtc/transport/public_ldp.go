@@ -94,7 +94,7 @@ func ldpCheckpointFromNote(note []byte, state checkpoint.State,
 // signs or contacts the mirror; the note was verified at promotion and is
 // checked again here with each signature's own production timestamp.
 func (public *PublicDistribution) ldpResponseBase(ctx context.Context,
-	snapshot *publicSnapshot, interval merkle.Interval, now time.Time,
+	snapshot *publicSnapshot, interval merkle.Interval, now time.Time, captured []byte,
 ) (ldp.Response, []ledger.Landmark, error) {
 	if public == nil || ctx == nil || ctx.Err() != nil || snapshot == nil ||
 		interval.Start == interval.End ||
@@ -108,8 +108,13 @@ func (public *PublicDistribution) ldpResponseBase(ctx context.Context,
 	if err != nil {
 		return ldp.Response{}, nil, err
 	}
-	latest, active, err := public.Source.Journal.ActiveLandmarks(now,
-		public.Source.Limits.MaxActiveLandmarks)
+	var latest uint64
+	var active []ledger.Landmark
+	if captured == nil {
+		latest, active, err = public.Source.Journal.ActiveLandmarks(now, public.Source.Limits.MaxActiveLandmarks)
+	} else {
+		latest, active, err = ledger.ParseActiveLandmarks(captured, now, public.Source.Limits.MaxResponseBytes, public.Source.Limits.MaxActiveLandmarks)
+	}
 	if err != nil {
 		return ldp.Response{}, nil, err
 	}
@@ -160,35 +165,25 @@ func (public *PublicDistribution) ldpLimits() ldp.Limits {
 }
 
 func (public *PublicDistribution) ldpResponse(ctx context.Context, snapshot *publicSnapshot, interval merkle.Interval) ([]byte, error) {
-	response, _, err := public.ldpResponseBase(ctx, snapshot, interval, time.Now().UTC())
+	response, _, err := public.ldpResponseBase(ctx, snapshot, interval, time.Now().UTC(), nil)
 	if err != nil {
 		return nil, err
 	}
 	return ldp.MarshalResponse(response, public.ldpLimits())
 }
 
-// ldpResponseV2 reads three distinct proof roles at most. Every role terminates
-// at the same already published checkpoint; this GET never creates a signature.
-func (public *PublicDistribution) ldpResponseV2(ctx context.Context, snapshot *publicSnapshot, request ldp.RequestV2) ([]byte, error) {
-	if snapshot == nil {
-		return nil, errInput
-	}
-	if snapshot.state.Size < request.HeadSize {
+// ldpResponseV3 builds certificate and companion proofs against the same captured list.
+func (public *PublicDistribution) ldpResponseV3(ctx context.Context, s ledger.LDPSelection, request ldp.RequestV3, id [32]byte) ([]byte, error) {
+	snapshot := &publicSnapshot{state: s.State, note: s.Note}
+	if request.Subtree.End > s.State.Size {
 		return nil, ldp.ErrServerBehind
 	}
 	now := time.Now().UTC()
-	base, active, err := public.ldpResponseBase(ctx, snapshot, request.Subtree, now)
+	base, active, err := public.ldpResponseBase(ctx, snapshot, request.Subtree, now, s.Landmarks)
 	if err != nil {
 		return nil, err
 	}
-	result := ldp.ResponseV2{Landmarks: base.Landmarks, Checkpoint: base.Checkpoint, Certificate: base.Proofs[0]}
-	if request.HeadSize != 0 {
-		path, err := public.Source.Journal.SubtreeConsistencyProof(0, request.HeadSize, snapshot.state.Size)
-		if err != nil {
-			return nil, err
-		}
-		result.Head = &ldp.HeadConsistencyProof{Hashes: path}
-	}
+	result := ldp.ResponseV3{Landmarks: base.Landmarks, Checkpoint: base.Checkpoint, Certificate: base.Proofs[0], Window: s.Recent, Snapshot: id}
 	other, err := ldpCompanionInterval(active, now, request.Subtree)
 	if err != nil {
 		return nil, err
@@ -210,7 +205,7 @@ func (public *PublicDistribution) ldpResponseV2(ctx context.Context, snapshot *p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return ldp.MarshalResponseV2(result, public.ldpLimits())
+	return ldp.MarshalResponseV3(result, public.ldpLimits())
 }
 
 func ldpCompanionInterval(active []ledger.Landmark, now time.Time, source merkle.Interval) (merkle.Interval, error) {

@@ -45,16 +45,17 @@ type binaryResult struct {
 }
 
 type report struct {
-	Mode      string          `json:"mode"`
-	Profile   string          `json:"profile"`
-	GoVersion string          `json:"go_version"`
-	HostOS    string          `json:"host_os"`
-	HostArch  string          `json:"host_arch"`
-	Source    string          `json:"source"`
-	Commands  []commandResult `json:"commands"`
-	Binaries  []binaryResult  `json:"binaries"`
-	Result    string          `json:"result"`
-	Error     string          `json:"error,omitempty"`
+	RegressionsOnly bool            `json:"regressions_only,omitempty"`
+	Mode            string          `json:"mode"`
+	Profile         string          `json:"profile"`
+	GoVersion       string          `json:"go_version"`
+	HostOS          string          `json:"host_os"`
+	HostArch        string          `json:"host_arch"`
+	Source          string          `json:"source"`
+	Commands        []commandResult `json:"commands"`
+	Binaries        []binaryResult  `json:"binaries"`
+	Result          string          `json:"result"`
+	Error           string          `json:"error,omitempty"`
 }
 
 func validateCompilerProfile(profile, version string) error {
@@ -68,12 +69,16 @@ func validateCompilerProfile(profile, version string) error {
 }
 
 func main() {
+	regressionsOnly := flag.Bool("regressions-only", false, "build the candidate and run only the required regression suites")
 	full := flag.Bool("full", false, "run retained test packages and profile-specific issuance partitions")
 	mode := flag.String("mode", "modfile", "modfile or isolated")
 	profile := flag.String("profile", "", "pqc or pqc-openssl compiler profile")
 	wantGo := flag.String("go-version", "", "expected exact Go version")
 	out := flag.String("out", "", "absolute output directory")
 	flag.Parse()
+	if *full && *regressionsOnly {
+		fail(errors.New("full and regressions-only cannot be combined"))
+	}
 	if *mode != "modfile" && *mode != "isolated" {
 		fail(errors.New("unknown build mode"))
 	}
@@ -99,7 +104,7 @@ func main() {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		fail(err)
 	}
-	r := report{Mode: *mode, Profile: *profile, HostOS: runtime.GOOS,
+	r := report{RegressionsOnly: *regressionsOnly, Mode: *mode, Profile: *profile, HostOS: runtime.GOOS,
 		HostArch: runtime.GOARCH, Source: root, Result: "FAIL"}
 	stop := func(err error) {
 		r.Error = err.Error()
@@ -245,6 +250,9 @@ func main() {
 		if err != nil {
 			stop(fmt.Errorf("%s build: %w", module, err))
 		}
+		if *regressionsOnly {
+			continue
+		}
 		switch module {
 		case "crypto":
 			_, err = run(&r, *out, module+"-test", dir, env, "go",
@@ -316,6 +324,17 @@ func main() {
 		stepName += ".exe"
 		caName += ".exe"
 	}
+	if *regressionsOnly {
+		if err := runRegressionSuites(&r, *out, root, regressionEnvironment(env, *out, stepName, caName), modFiles["certificates"]); err != nil {
+			stop(err)
+		}
+		r.Result = "PASS"
+		if err := writeReport(*out, r); err != nil {
+			fail(err)
+		}
+		fmt.Println("PASS required regressions only")
+		return
+	}
 	e2eEnv := setEnv(env, "GOWORK", "off")
 	e2eEnv = setEnv(e2eEnv, "GO111MODULE", "off")
 	e2eEnv = setEnv(e2eEnv, "BIGFOOT_CLI_BIN", filepath.Join(*out, stepName))
@@ -335,13 +354,27 @@ func main() {
 	fmt.Printf("PASS %s %s %s: %d binaries\n", runtime.GOOS, *wantGo, *profile, len(r.Binaries))
 }
 
-func softwareTests(r *report, out, root string, env []string, mods map[string]string, cliName, caName string, full bool) error {
+func regressionEnvironment(env []string, out, cliName, caName string) []string {
 	env = setEnv(env, "BIGFOOT_CLI_BIN", filepath.Join(out, cliName))
 	env = setEnv(env, "BIGFOOT_CA_BIN", filepath.Join(out, caName))
 	env = setEnv(env, "BIGFOOT_MTC_SERVICE_BINARY", filepath.Join(out, caName))
 	env = setEnv(env, "BIGFOOT_MTC_CLI_BIN", filepath.Join(out, cliName))
+	return env
+}
+
+func softwareTests(r *report, out, root string, env []string, mods map[string]string, cliName, caName string, full bool) error {
+	env = regressionEnvironment(env, out, cliName, caName)
 	if err := runRegressionSuites(r, out, root, env, mods["certificates"]); err != nil {
 		return err
+	}
+	cliSuite := checkpointCLISuite()
+	cliOutput, err := run(r, out, regressionLogName(cliSuite), filepath.Join(root, "cli"), env, "go",
+		regressionTestArgs(cliSuite, env, mods["cli"])...)
+	if err != nil {
+		return err
+	}
+	if err := checkRegressionResults(cliOutput, cliSuite); err != nil {
+		return fmt.Errorf("CLI checkpoint coverage: %w", err)
 	}
 	// This test requires explicit failure when the backend is absent.
 	if _, err := run(r, out, "brainpool-backend", filepath.Join(root, "crypto"), env, "go", withModfile(mods["crypto"], "test", "-count=1", "-mod=readonly", "./internal/brainpool")...); err != nil {

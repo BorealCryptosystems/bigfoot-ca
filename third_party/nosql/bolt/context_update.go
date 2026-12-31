@@ -51,3 +51,15 @@ func (db *DB) UpdateWithClockContext(ctx context.Context, tx *database.Tx) (err 
 }
 
 var _ database.ContextClockedUpdater = (*DB)(nil)
+
+// InitializeWithClockContext enforces the clock predicate in the native writer.
+func (db *DB) InitializeWithClockContext(ctx context.Context, tx *database.Tx) (err error) {
+	if err = database.PrepareClockedInitialization(ctx, tx); err != nil {
+		return err
+	}
+	if db == nil || db.db == nil {
+		return database.ErrTransactionClosed
+	}
+	defer func() { err = database.FinishContextUpdate(ctx, tx, err) }()
+	return db.update(ctx, tx, true)
+}

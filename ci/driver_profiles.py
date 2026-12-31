@@ -62,6 +62,8 @@ def check_storage_edges(name, imports):
     if under(name, NOSQL) or backend(name):
         return
     for dep in imports:
+        if under(name, PRODUCT) and any(under(dep, NOSQL + "/" + a) for a in ADAPTER.values()):
+            raise ValueError("direct driver import " + name + " -> " + dep)
         if dep == "database/sql" or backend(dep):
             raise ValueError("direct driver import " + name + " -> " + dep)
         if any(under(dep, prefix) for prefix in (
@@ -95,7 +97,7 @@ def check_graph(data, profile, wasm=False):
             "local_keyspace.go", "idle_copy.go", "idle_inventory.go", "inspect_local.go",
         }):
             raise ValueError("native filesystem selected in NoSQL")
-        if under(name, PRODUCT) or name == NOSQL + "/database":
+        if name == NOSQL + "/database":
             for dep in imports.split():
                 if (backend(dep) or any(under(dep, NOSQL + "/" + a) for a in ADAPTER.values())):
                     raise ValueError("direct driver import " + name + " -> " + dep)
@@ -268,6 +270,21 @@ def tests(out, module, env, package, pattern, required):
     out.write_text("\n".join(sorted(passed)) + "\n", encoding="utf-8")
 
 
+def check_storage_tests(out, env):
+    # A qualification fixture must use the same abstraction as the service.
+    # Include test-only imports and the separately tagged in-memory scenarios.
+    for module, paths in (
+        ("certificates", ("./mtc/...", "./db/...", "./ca")),
+        ("cli", ("./command/certificate",)),
+        ("crypto", ("./mtc/...",)),
+    ):
+        data = run(module, env, "list", "-test", "-deps", "-f", GRAPH, *paths)
+        for line in data.splitlines():
+            name, imports, _, _ = line.split("|")
+            check_storage_edges(name, imports.split())
+        (out / (module + "-test.graph")).write_text(data, encoding="utf-8")
+
+
 def build(out, profile):
     wasm = profile == "wasm"
     key = "memory" if wasm else profile
@@ -276,6 +293,8 @@ def build(out, profile):
     if wasm:
         env.update(GOOS="js", GOARCH="wasm")
     print(profile, tags, flush=True)
+    if profile == "full":
+        check_storage_tests(out, dict(env, GOFLAGS=env["GOFLAGS"] + ",nosqlmemory"))
     if wasm:
         run("certificates", env, "build", *PACKAGES, NOSQL + "/memory")
         targets = [("certificates", "./internal/wasmcheck")]

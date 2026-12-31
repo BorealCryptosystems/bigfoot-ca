@@ -132,7 +132,13 @@ func TestNoSQLFamilyLandmarkFinalPriority(t *testing.T) {
 			options := familyLandmarkOptions()
 			options.MaxActive = 3
 			for number := uint16(1); number <= 3; number++ {
+				before, priorityErr := x.family.LatestFinalLDP(t.Context(), 2)
+				require.NoError(t, priorityErr)
+				require.Equal(t, number-1, before)
 				result := allocateFamilyLandmark(t, x, now.Add(time.Duration(number-1)*10*time.Second), options)
+				after, priorityErr := x.family.LatestFinalLDP(t.Context(), 2)
+				require.NoError(t, priorityErr)
+				require.Equal(t, min(uint16(2), number), after)
 				require.Equal(t, number, result.LogNumber)
 				require.Equal(t, uint64(1), result.Landmark.Size)
 				require.Equal(t, uint64(1), result.Landmark.Number)

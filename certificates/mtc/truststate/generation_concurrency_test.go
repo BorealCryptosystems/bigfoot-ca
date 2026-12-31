@@ -76,11 +76,11 @@ func exerciseGenerationConcurrentAcquisition(t *testing.T, pair generationPair) 
 				continue
 			}
 			if !errors.Is(err, ErrHeadConflict) || errors.Is(err, ErrPreparationStale) || errors.Is(err, ErrGenerationIncomplete) {
-				t.Fatal("unclassified conservative refusal", err)
+				t.Fatal("unclassified concurrent refusal", err)
 			}
 		}
-		if success == 0 || !same && success != 1 {
-			t.Fatal("unexpected winners", results)
+		if success != 2 {
+			t.Fatal("bounded retry did not preserve both acquisitions", results)
 		}
 		if _, err := store.ReadGeneration(t.Context(), f.now); err != nil {
 			t.Fatal("concurrent acquisition tore pair", err)
