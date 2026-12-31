@@ -42,10 +42,15 @@ type localWriteCut struct {
 func runLocalCut(t *testing.T) {
 	var in localWriteCut
 	require.NoError(t, json.NewDecoder(os.Stdin).Decode(&in))
+	var allowSigning bool
+	var signatures int
 	racut.ObserveChild(func(p racut.Point) {
 		if in.Verify {
 			if p == "csr-signing" {
-				os.Exit(76)
+				signatures++
+				if !allowSigning {
+					os.Exit(76)
+				}
 			}
 		} else if in.Point == p {
 			os.Exit(75)
@@ -67,6 +72,35 @@ func runLocalCut(t *testing.T) {
 	if in.Verify {
 		if in.Point == "csr-persisted" {
 			require.ErrorIs(t, err, registry.ErrConflict)
+			// A fresh ID, generation and key are still rejected solely because
+			// this name is taken. Changing only the CN reaches the signer.
+			raw, err := os.ReadFile(in.File)
+			require.NoError(t, err)
+			var original IssuerEnrollmentFile
+			require.NoError(t, json.Unmarshal(raw, &original))
+			fresh, _, _ := issuerInitializationFixture(t, in.Configuration.Site.Engine, "local")
+			fresh.Subject = original.Subject
+			next := enrollmentFromInitialization(fresh)
+			path := filepath.Join(t.TempDir(), "fresh.json")
+			writeEnrollment(t, path, next)
+			rejected, err := CreateIssuerCSR(t.Context(), store, path)
+			require.ErrorIs(t, err, registry.ErrConflict)
+			require.Nil(t, rejected)
+			require.Zero(t, signatures)
+			_, _, err = store.EnrollmentCSR(uuid.MustParse(next.ID))
+			require.ErrorIs(t, err, registry.ErrMissing)
+			next.Subject.CommonName = "Available issuer"
+			writeEnrollment(t, path, next)
+			allowSigning = true
+			created, err := CreateIssuerCSR(t.Context(), store, path)
+			require.NoError(t, err)
+			require.Equal(t, 1, signatures)
+			require.Equal(t, next.ID, created.ID.String())
+			require.Equal(t, next.Generation, created.Generation.String())
+			csr, err := x509.ParseCertificateRequest(created.CSR)
+			require.NoError(t, err)
+			require.NoError(t, csr.CheckSignature())
+			require.Equal(t, next.Subject.CommonName, csr.Subject.CommonName)
 		} else {
 			require.ErrorIs(t, err, registry.ErrUncertain)
 		}
@@ -205,9 +239,15 @@ func TestIssuerLocalWriteInterruptions(t *testing.T) {
 				if point != "csr-persisted" {
 					require.ErrorIs(t, err, registry.ErrUncertain)
 					require.Empty(t, der)
+					state, statusErr := store.IssuerState(req.Generation)
+					require.ErrorIs(t, statusErr, registry.ErrStore)
+					require.Zero(t, state)
 					// Start over with a new key and generation, keeping the exact DN.
 					// The interrupted attempt must never acquire a result.
 					checkFreshEnrollmentDN(t, store, f, req, false)
+					state, statusErr = store.IssuerState(req.Generation)
+					require.ErrorIs(t, statusErr, registry.ErrConflict)
+					require.Zero(t, state)
 					// A different issuer must also remain independent.
 					fresh, _, _ := issuerInitializationFixture(t, engine, "local")
 					fresh.Subject.CommonName = "Independent issuer"

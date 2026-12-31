@@ -23,8 +23,10 @@ import (
 // IssuerEnrollmentFile requests a CSR for an existing selected key in a
 // caller-owned registry. ID and Generation are canonical nonzero UUIDs chosen
 // and retained by the operator. Subject, public key and provider fields follow
-// IssuerInitializationFile. A new generation needs distinct key material and
-// DN unless the separately approved continuity procedure admits their reuse.
+// IssuerInitializationFile. Use fresh key material and identifiers for a new
+// attempt. The DN of an interrupted request remains available until a CSR or
+// imported path commits. Reusing a committed DN across generations requires
+// the separately approved continuity procedure.
 type IssuerEnrollmentFile struct {
 	ID            string               `json:"id"`
 	Generation    string               `json:"generation"`

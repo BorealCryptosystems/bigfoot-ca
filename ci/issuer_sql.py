@@ -49,6 +49,13 @@ REGISTRY = ("SharedEnrollmentProcesses", "SharedDecisionProcesses", "SharedCRLPr
             "SharedLateResultSQL", "GuidedPlanSQL", "DatabaseRegistrySQL")
 
 
+def registry_cases():
+    cases = {"Test" + name: () for name in REGISTRY}
+    cases["TestSharedEnrollmentProcesses"] = ("interrupted=false", "interrupted=true",
+                                              "competing-dn", "competing-import", "authority")
+    return cases
+
+
 def require_results(engine, expected, output):
     passed = set()
     for line in output.splitlines():
@@ -165,7 +172,7 @@ def main():
                 check_graph(run(module, env, "list", "-deps", "-f", GRAPH, pkg), engine)
                 env[key] = str(Path(private) / binary)
                 run(module, env, "build", "-o", env[key], pkg)
-            exercise(engine, env, "./db/registry", {"Test" + k: () for k in REGISTRY})
+            exercise(engine, env, "./db/registry", registry_cases())
             exercise(engine, env, "./ca", {"TestIssuer" + k: v for k, v in CA.items()})
             env["GOFLAGS"] += ",bigfoot_ra_faults"
             # Fault scenarios start child services from the Go test executable.

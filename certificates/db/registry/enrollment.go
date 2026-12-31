@@ -98,7 +98,11 @@ func (s *Store) EnrollmentCSR(id uuid.UUID) (Enrollment, []byte, error) {
 }
 
 // EnrollCSR reserves the generation and exact request before calling the
-// local signer without a write lock. Reopening a completed request returns
+// local signer without a write lock. For a fresh ordinary generation, the
+// DN is checked before signing and claimed only when the verified CSR commits.
+// After interruption, a new request with a fresh ID, generation and key may
+// use that unclaimed DN. A concurrent import or request may commit first,
+// in which case the losing CSR is discarded. Reopening a completed request returns
 // the original bytes. Use Site.Attempt as ID to bind the initial public CSR
 // without a new signature. An unresolved signing attempt is never repeated.
 func (s *Store) EnrollCSR(e Enrollment, create func() ([]byte, error)) ([]byte, error) {

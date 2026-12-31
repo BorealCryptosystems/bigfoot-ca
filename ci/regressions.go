@@ -35,7 +35,7 @@ func regressionSuites() []regressionSuite {
 		}
 	}
 	return []regressionSuite{
-		{pkg: "./db/registry", roots: []string{"TestNosqlRegistrySnapshotWalk", "TestGuidedPlanCAS", "TestGuidedPlanProviderBinding", "TestGuidedPlanRetirement", "TestGuidedPlanVectors", "TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
+		{pkg: "./db/registry", roots: []string{"TestEnrollmentDNAuthority", "TestNosqlRegistrySnapshotWalk", "TestGuidedPlanCAS", "TestGuidedPlanProviderBinding", "TestGuidedPlanRetirement", "TestGuidedPlanVectors", "TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
 		{pkg: "./authority/config", roots: []string{"TestMTCPublicDistributionConfigValidation", "TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
 		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigStartupRequirements", "TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
 		{pkg: "./authority/issuers", roots: []string{"TestIssuerPublicIdentity", "TestCompositeIssuerPublicIdentity"}},
@@ -112,6 +112,11 @@ func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
 		for _, root := range suites[i].roots {
 			for _, backend := range []string{"postgresql", "mysql"} {
 				suites[i].leaves = append(suites[i].leaves, root+"/"+backend)
+				if root == "TestSharedEnrollmentProcesses" {
+					for _, scenario := range []string{"interrupted=false", "interrupted=true", "competing-dn", "competing-import", "authority"} {
+						suites[i].leaves = append(suites[i].leaves, root+"/"+backend+"/"+scenario)
+					}
+				}
 				if root == "TestIssuerGuidedRetirementSQL" {
 					suites[i].leaves = append(suites[i].leaves, root+"/"+backend+"/restart")
 				}
@@ -200,11 +205,11 @@ func runRetainedSoftwareTests(r *report, out, root string, env []string, mods ma
 	}
 	registryMemoryOutput, err := run(r, out, "registry-memory-owner", filepath.Join(root, "certificates"), env, "go",
 		withModfile(mods["certificates"], "test", "-mod=readonly", "-count=1", "-json", "-tags=nosqlmemory",
-			"-timeout=300s", "-run", "^(TestMemoryRegistryOwnership|TestMemoryRevisionLifecycle)$", "./db/registry")...)
+			"-timeout=300s", "-run", "^(TestMemoryRegistryOwnership|TestMemoryRevisionLifecycle|TestMemoryEnrollmentDNAuthority)$", "./db/registry")...)
 	if err != nil {
 		return err
 	}
-	if err := checkRegressionResults(registryMemoryOutput, regressionSuite{roots: []string{"TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle"}}); err != nil {
+	if err := checkRegressionResults(registryMemoryOutput, regressionSuite{roots: []string{"TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle", "TestMemoryEnrollmentDNAuthority"}}); err != nil {
 		return fmt.Errorf("registry memory ownership coverage: %w", err)
 	}
 	revocationMemoryOutput, err := run(r, out, "ephemeral-revocation-refusal", filepath.Join(root, "certificates"), env, "go",

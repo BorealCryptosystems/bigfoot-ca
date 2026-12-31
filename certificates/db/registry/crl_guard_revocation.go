@@ -40,8 +40,9 @@ func (s *Store) Issuance(id uuid.UUID) (Reservation, error) {
 }
 
 // IssuerState resolves the activated generation, including an imported
-// revocation-only signer. A registered bootstrap generation is active until
-// the first explicit revision. This alone never grants authority to sign.
+// revocation-only signer. Before the first explicit revision a bootstrap
+// generation must hold DN authority. A key reserved for an interrupted CSR
+// confers no issuer state. This lookup alone never authorizes signing.
 func (s *Store) IssuerState(id uuid.UUID) (decision.IssuerState, error) {
 	if !validID(id) {
 		return 0, ErrInvalid
@@ -72,6 +73,9 @@ func (s *Store) issuerState(tx transaction, id uuid.UUID, rev Revision, p Propos
 	}
 	if len(gen.Key) == 0 || !present(gen.KeyRef) {
 		return 0, ErrStore
+	}
+	if err := s.checkDNAuthority(tx, id); err != nil {
+		return 0, err
 	}
 	if err = s.checkImportedRole(tx, id); err == ErrConflict {
 		return decision.RevocationOnly, nil

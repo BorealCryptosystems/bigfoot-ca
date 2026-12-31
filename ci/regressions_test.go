@@ -26,6 +26,16 @@ func TestSharedRegressionSelection(t *testing.T) {
 	}
 	for _, suite := range suites {
 		expected := 2 * len(suite.roots)
+		if suite.pkg == "./db/registry" {
+			for _, engine := range []string{"postgresql", "mysql"} {
+				for _, scenario := range []string{"interrupted=false", "interrupted=true", "competing-dn", "competing-import", "authority"} {
+					if !slices.Contains(suite.leaves, "TestSharedEnrollmentProcesses/"+engine+"/"+scenario) {
+						t.Fatal("missing enrollment case", engine, scenario)
+					}
+					expected++
+				}
+			}
+		}
 		if suite.pkg == "./ca" {
 			if !slices.Contains(suite.roots, "TestIssuerGuidedSameDNSQL") || !slices.Contains(suite.roots, "TestIssuerGuidedRetirementSQL") {
 				t.Fatal("missing SQL continuity or retirement suite")
@@ -135,7 +145,7 @@ func TestRequiredRegressionSelection(t *testing.T) {
 			}
 		}
 	}
-	for _, root := range []string{"TestIssuerTransitionBetweenPQProfiles", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestMTCFamilyDriverCapabilities", "TestACMEProfilePreviewRestrictions", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestClassicPublicationConcurrentQuota", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMESchemaDiagnostic", "TestMTCRevocationCLI"} {
+	for _, root := range []string{"TestEnrollmentDNAuthority", "TestIssuerTransitionBetweenPQProfiles", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestMTCFamilyDriverCapabilities", "TestACMEProfilePreviewRestrictions", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestClassicPublicationConcurrentQuota", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMESchemaDiagnostic", "TestMTCRevocationCLI"} {
 		if !seen[root] {
 			t.Fatal("missing regression", root)
 		}

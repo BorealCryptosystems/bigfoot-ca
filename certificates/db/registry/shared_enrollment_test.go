@@ -6,6 +6,7 @@ package registry
 import (
 	"bufio"
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -30,6 +31,7 @@ type enrollmentProcessInput struct {
 	PrivateKey  []byte
 	Interrupted bool
 	Competing   bool
+	ImportPath  bool
 }
 
 func TestSharedEnrollmentProcesses(t *testing.T) {
@@ -39,10 +41,10 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 	}
 	for _, target := range testutil.SQLBackends(t) {
 		t.Run(target.Name, func(t *testing.T) {
-			for _, scenario := range []string{"interrupted=false", "interrupted=true", "competing-dn"} {
+			for _, scenario := range []string{"interrupted=false", "interrupted=true", "competing-dn", "competing-import", "authority"} {
 				t.Run(scenario, func(t *testing.T) {
 					interrupted := scenario == "interrupted=true"
-					competing := scenario == "competing-dn"
+					competing := scenario == "competing-dn" || scenario == "competing-import"
 					opened, err := nosql.New(target.Name, target.DSN)
 					must(t, err)
 					t.Cleanup(func() { must(t, opened.Close()) })
@@ -60,6 +62,12 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 					must(t, err)
 					seed, err := OpenDatabase(seedDB.(database.TransactionalDB), f.c)
 					must(t, err)
+					if scenario == "authority" {
+						defer func() { must(t, seed.Close()) }()
+						seed.now = clock
+						exerciseEnrollmentDNAuthority(t, seed, f)
+						return
+					}
 					initial, err := x509.ParseCertificateRequest(f.csr)
 					must(t, err)
 					_, err = seed.EnrollCSR(Enrollment{ID: site.Attempt, Generation: uuid.New(), KeyRef: site.KeyPlan, SubjectDER: initial.RawSubject, SPKI: initial.RawSubjectPublicKeyInfo}, nil)
@@ -78,6 +86,7 @@ func TestSharedEnrollmentProcesses(t *testing.T) {
 					}
 					inputA, inputB := makeInput("process A"), makeInput("process B")
 					inputB.Pending = inputA.Own
+					inputB.ImportPath = scenario == "competing-import"
 					if competing {
 						// A is suspended outside its transaction. Only B may commit this DN.
 						inputB.Own.SubjectDER = inputA.Own.SubjectDER
@@ -168,6 +177,10 @@ func runEnrollmentProcess(t *testing.T, role string) {
 			t.Fatal("pending operation not protected")
 		}
 	}
+	if in.ImportPath {
+		competeWithImport(t, s, in, key.(*ecdsa.PrivateKey), forbidden)
+		return
+	}
 	csr, err := s.EnrollCSR(in.Own, create)
 	if role == "A" && in.Competing {
 		if err != ErrConflict || csr != nil || calls != 1 {
@@ -204,7 +217,13 @@ func runEnrollmentProcess(t *testing.T, role string) {
 		return
 	}
 	if in.Interrupted {
+		if state, err := s.IssuerState(in.Pending.Generation); err != ErrStore || state != 0 {
+			t.Fatal("interrupted attempt is not an issuer", state, err)
+		}
 		checkFreshSharedDN(t, s, in.Pending, false)
+		if state, err := s.IssuerState(in.Pending.Generation); err != ErrConflict || state != 0 {
+			t.Fatal("interrupted attempt gained authority", state, err)
+		}
 		if _, err := s.EnrollCSR(in.Pending, forbidden); err != ErrUncertain {
 			t.Fatal("interrupted reservation retried")
 		}
@@ -223,6 +242,38 @@ func runEnrollmentProcess(t *testing.T, role string) {
 	}
 	checkFreshSharedDN(t, s, in.Pending, true)
 	fmt.Printf("REGISTRY completed %x\n", sha256.Sum256(observed))
+}
+
+// Import a real chain in process B while A is outside its transaction.
+// Once A returns, neither the CSR nor another import can replace the winner.
+func competeWithImport(t *testing.T, s *Store, in enrollmentProcessInput, key *ecdsa.PrivateKey, forbidden func() ([]byte, error)) {
+	t.Helper()
+	parent := ca(t, "Independent parent", newKey(t), nil, 1)
+	winner := ca(t, "process A", key, &parent, 2)
+	if !bytes.Equal(winner.cert.RawSubject, in.Pending.SubjectDER) {
+		t.Fatal("import is not competing for the same DN")
+	}
+	pin := sha256.Sum256(parent.cert.Raw)
+	must(t, s.PinAnchor(parent.cert.Raw, pin, clock()))
+	path, err := s.RegisterPath(in.Own.Generation, in.Own.KeyRef, pin, [][]byte{winner.cert.Raw}, clock())
+	must(t, err)
+	fmt.Println("REGISTRY independent-completed")
+	_, err = bufio.NewReader(os.Stdin).ReadString('\n')
+	must(t, err)
+	if _, err := s.EnrollCSR(in.Pending, forbidden); err != ErrUncertain {
+		t.Fatal("late result changed the original request")
+	}
+	checkFreshSharedDN(t, s, in.Pending, true)
+	other := ca(t, "process A", newKey(t), &parent, 3)
+	if _, err := s.RegisterPath(uuid.New(), digest("other issuer"), pin, [][]byte{other.cert.Raw}, clock()); err != ErrConflict {
+		t.Fatal("competing import did not protect its name")
+	}
+	chain, err := s.LoadPath(path)
+	must(t, err)
+	if chain.KeyRef != in.Own.KeyRef || len(chain.DER) != 2 || !bytes.Equal(chain.DER[1], winner.cert.Raw) {
+		t.Fatal("winning path changed")
+	}
+	fmt.Println("REGISTRY winner-unchanged")
 }
 
 // An explicit, independent request uses a new key and both new identifiers.

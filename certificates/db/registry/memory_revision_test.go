@@ -17,7 +17,8 @@ import (
 	"github.com/smallstep/nosql/database"
 )
 
-func TestMemoryRevisionLifecycle(t *testing.T) {
+func openMemoryRevision(t *testing.T) (*Store, fixture, database.TransactionalDB) {
+	t.Helper()
 	opened, err := nosql.New("memory", "")
 	must(t, err)
 	db := opened.(database.TransactionalDB)
@@ -30,13 +31,22 @@ func TestMemoryRevisionLifecycle(t *testing.T) {
 	must(t, err)
 	s, err := OpenDatabase(db, f.c)
 	must(t, err)
-	closed := false
+	s.now = clock
 	t.Cleanup(func() {
-		if !closed {
-			must(t, s.Close())
+		if err := s.Close(); err != nil && !errors.Is(err, ErrClosed) {
+			t.Error(err)
 		}
 	})
-	s.now = clock
+	return s, f, db
+}
+
+func TestMemoryEnrollmentDNAuthority(t *testing.T) {
+	s, f, _ := openMemoryRevision(t)
+	exerciseEnrollmentDNAuthority(t, s, f)
+}
+
+func TestMemoryRevisionLifecycle(t *testing.T) {
+	s, f, db := openMemoryRevision(t)
 	e := guardIssuer(t, s, f)
 	scope := crlRegister(t, s, e, crlFirstURL)
 	revoke, _ := crlIssue(t, s, e, scope, 110)
@@ -71,7 +81,6 @@ func TestMemoryRevisionLifecycle(t *testing.T) {
 		t.Fatal("prior receipt lost", err)
 	}
 	must(t, s.Close())
-	closed = true
 	if _, err := OpenDatabase(db, f.c); !errors.Is(err, ErrClosed) {
 		t.Fatal("ephemeral registry reopened", err)
 	}

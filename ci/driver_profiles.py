@@ -328,8 +328,8 @@ def build(out, profile):
               [t + "/" + e for e in engines for t in ("TestReopen", "TestResumeBoundaries")])
     if key == "memory":
         tests(out / "ownership.tests", "certificates", env, "./db/registry",
-              "^TestMemory(RegistryOwnership|RevisionLifecycle)$",
-              ["TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle"])
+              "^TestMemory(RegistryOwnership|RevisionLifecycle|EnrollmentDNAuthority)$",
+              ["TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle", "TestMemoryEnrollmentDNAuthority"])
         tests(out / "memory.tests", "certificates", env, NOSQL, "^Test(AtomicContractMemory|Memory.*)$",
               ["TestMemoryDriverBinding", "TestAtomicContractMemory"])
 

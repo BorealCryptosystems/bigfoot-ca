@@ -9,7 +9,7 @@ import json
 import unittest
 
 from issuer_sql import (CA, failure_summary, fault_cases, local_interruptions,
-                        local_required, main, require_results)
+                        local_required, main, registry_cases, require_results)
 
 
 class IssuerSQLResults(unittest.TestCase):
@@ -64,6 +64,22 @@ class IssuerSQLResults(unittest.TestCase):
         run_index = statements.index(ast.dump(executed))
         self.assertLess(statements.index(ast.dump(selected)), run_index)
         self.assertLess(statements.index(ast.dump(checked)), run_index)
+
+    def test_shared_enrollment_evidence(self):
+        root = "TestSharedEnrollmentProcesses"
+        cases = registry_cases()
+        self.assertEqual(set(cases[root]), {"interrupted=false", "interrupted=true",
+                                           "competing-dn", "competing-import", "authority"})
+        self.assertIn('exercise(engine, env, "./db/registry", registry_cases())', inspect.getsource(main))
+        for engine in ("postgresql", "mysql"):
+            required = {root, f"{root}/{engine}"} | {f"{root}/{engine}/{s}" for s in cases[root]}
+            for missing in required:
+                output = "\n".join(json.dumps({"Action": "pass", "Test": t}) for t in required - {missing})
+                with self.assertRaisesRegex(SystemExit, "required SQL results absent"):
+                    require_results(engine, required, output)
+                skipped = json.dumps({"Action": "skip", "Test": missing})
+                with self.assertRaisesRegex(SystemExit, "SQL test skipped"):
+                    require_results(engine, required, output + "\n" + skipped)
 
     def test_required_child(self):
         parent = "TestIssuerPlanInterruptions/mysql"
