@@ -367,8 +367,9 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 	instance, err := New(f.cfg, WithQuiet(true), WithIssuerService(owned.Service()))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, instance.Stop()) })
+	var verifySignatures func(*testing.T)
 	if mode.observeSignatures != nil {
-		mode.observeSignatures(instance)
+		verifySignatures = mode.observeSignatures(instance)
 	}
 	var loss issuerResponseLoss
 	handler := instance.srv.Handler
@@ -730,11 +731,20 @@ func exerciseGuidedTopology(t *testing.T, binary string, engine registry.Engine,
 		require.Equal(t, v.Base, before.Number)
 		native.issue(t, "not-ready.example", false, f.generation, http.StatusCreated)
 	} else if peer != nil {
-		waiting, e := peer.ApplyIssuerPlanWithContext(ctx, v.ID, approval)
+		first := peer
+		if verifySignatures != nil {
+			// A already signed the CSR. Have A prepublish the list on this
+			// proposal before B stages the refreshed version below.
+			first = admin
+		}
+		waiting, e := first.ApplyIssuerPlanWithContext(ctx, v.ID, approval)
 		require.NoError(t, e)
 		require.Equal(t, "waiting-replicas", waiting.State)
 		require.Zero(t, waiting.Revision)
 		require.Equal(t, v.Fingerprint, waiting.Fingerprint)
+		if verifySignatures != nil {
+			verifySignatures(t)
+		}
 		peerNative.issue(t, "during.example", false, f.generation, http.StatusCreated)
 		// Refresh parent evidence while only one replica has staged the candidate.
 		// The earlier consent and readiness must no longer enable a cutover.

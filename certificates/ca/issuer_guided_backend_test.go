@@ -49,7 +49,7 @@ type issuerWriteRequest struct {
 }
 
 type guidedRun struct {
-	observeSignatures func(*CA)
+	observeSignatures func(*CA) func(*testing.T)
 	interrupt         func(*testing.T, **issuerProcess, issuerProcessInput, *AdminClient, issuerWriteRequest)
 	continuous        bool
 	sameDN            bool

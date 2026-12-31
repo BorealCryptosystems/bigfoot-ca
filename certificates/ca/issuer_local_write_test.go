@@ -205,6 +205,26 @@ func TestIssuerLocalWriteInterruptions(t *testing.T) {
 				if point != "csr-persisted" {
 					require.ErrorIs(t, err, registry.ErrUncertain)
 					require.Empty(t, der)
+					// An ambiguous enrollment blocks that generation, not the whole
+					// registry. Exercise a different key on the same reopened site.
+					fresh, _, _ := issuerInitializationFixture(t, engine, "local")
+					fresh.Subject.CommonName = "Independent issuer"
+					file := filepath.Join(t.TempDir(), "independent.json")
+					writeEnrollment(t, file, enrollmentFromInitialization(fresh))
+					result, err := CreateIssuerCSR(t.Context(), store, file)
+					require.NoError(t, err)
+					other, err := x509.ParseCertificateRequest(result.CSR)
+					require.NoError(t, err)
+					require.NoError(t, other.CheckSignature())
+					require.NotEqual(t, req.Generation, result.Generation)
+					require.NotEqual(t, req.SPKI, other.RawSubjectPublicKeyInfo)
+					_, saved, err := store.EnrollmentCSR(result.ID)
+					require.NoError(t, err)
+					require.Equal(t, result.CSR, saved)
+					_, der, err = store.EnrollmentCSR(uuid.MustParse(f.doc.ID))
+					require.ErrorIs(t, err, registry.ErrUncertain)
+					require.Empty(t, der)
+					t.Log("independent CSR verified, prior enrollment still uncertain")
 					return
 				}
 				require.NoError(t, err)

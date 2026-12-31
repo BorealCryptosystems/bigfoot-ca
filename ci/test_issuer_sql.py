@@ -8,7 +8,8 @@ import io
 import json
 import unittest
 
-from issuer_sql import CA, failure_summary, fault_cases, local_required, main, require_results
+from issuer_sql import (CA, failure_summary, fault_cases, local_interruptions,
+                        local_required, main, require_results)
 
 
 class IssuerSQLResults(unittest.TestCase):
@@ -46,6 +47,23 @@ class IssuerSQLResults(unittest.TestCase):
                  and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "local_interruptions"]
         self.assertEqual(len(calls), 1)
         self.assertLess(calls[0], next(i for i, stmt in enumerate(body) if isinstance(stmt, ast.For)))
+
+    def test_local_selection_and_graph_reach_the_runner(self):
+        # Check the actual wiring, not just the inventory returned by the helper.
+        body = ast.parse(inspect.getsource(local_interruptions)).body[0].body
+        selected, checked, executed = (
+            ast.parse(statement).body[0] for statement in (
+                "root, required = local_required()",
+                'check_graph(run("certificates", env, "list", "-deps", "-test", "-f", GRAPH, "./ca"), "full")',
+                'exercise_required("local", env, "./ca", [root], required)',
+            )
+        )
+        statements = [ast.dump(stmt) for stmt in body]
+        for stmt in (selected, checked, executed):
+            self.assertEqual(statements.count(ast.dump(stmt)), 1, ast.unparse(stmt))
+        run_index = statements.index(ast.dump(executed))
+        self.assertLess(statements.index(ast.dump(selected)), run_index)
+        self.assertLess(statements.index(ast.dump(checked)), run_index)
 
     def test_required_child(self):
         parent = "TestIssuerPlanInterruptions/mysql"

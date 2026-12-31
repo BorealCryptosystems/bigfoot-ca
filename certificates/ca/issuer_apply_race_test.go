@@ -28,7 +28,7 @@ var (
 	parentCSR, parentCRL atomic.Uint64
 )
 
-func observeParentSignatures(instance *CA) {
+func observeParentSignatures(instance *CA) func(*testing.T) {
 	parentHook.Do(func() {
 		racut.ObserveChild(func(point racut.Point) {
 			if point == "csr-signing" {
@@ -46,6 +46,13 @@ func observeParentSignatures(instance *CA) {
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+	csr, crl := parentCSR.Load(), parentCRL.Load()
+	return func(t *testing.T) {
+		t.Helper()
+		require.Equal(t, csr+1, parentCSR.Load(), "A must observe the plan CSR signature")
+		require.Equal(t, crl+1, parentCRL.Load(), "A must observe the first CRL prepublication")
+		t.Log("positive-control A csr=1 crl=1")
+	}
 }
 
 func (p *issuerProcess) calls(t *testing.T, point racut.Point) int {
