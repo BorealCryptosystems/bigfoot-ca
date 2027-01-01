@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancecli"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 )
 
@@ -75,6 +77,26 @@ func exerciseIssuerServerCommand(t *testing.T, binary, mode string) {
 		args := []string{configFile, "--issuer-runtime=" + f.filename, "--quiet"}
 		if cycle == 0 {
 			args = append(args, "--initialize-local-store")
+		} else if runtime.GOOS == "windows" {
+			// The file itself has a private ACL, but the issuer endpoint
+			// requires directory ownership checks unavailable on Windows.
+			// Explicit restore must fail. A separate ordinary restart must
+			// still issue from the same revision after this refusal.
+			raw, err := maintenancecli.ReadOwnerOnlyFile(reference, len(projection))
+			require.NoError(t, err)
+			require.Equal(t, projection, raw)
+			require.ErrorIs(t, localEndpoint(reference), ErrIssuerServiceFile)
+			require.ErrorIs(t, checkIndependentReference(reference, f.filename+".revision",
+				confirmedIssuerReference(f.doc, f.doc.Revision)), errIssuerFreshness)
+			restore, cancel := context.WithTimeout(t.Context(), 300*time.Second)
+			cmd := exec.CommandContext(restore, binary, append(args, "--issuer-restore-reference="+reference)...)
+			output, err := cmd.Output()
+			cancel()
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit)
+			require.Equal(t, 1, exit.ExitCode())
+			require.Empty(t, output)
+			require.Equal(t, errIssuerFreshness.Error(), strings.TrimSpace(string(exit.Stderr)))
 		} else {
 			args = append(args, "--issuer-restore-reference="+reference)
 		}
