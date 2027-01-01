@@ -21,18 +21,61 @@ type regressionSuite struct {
 // These regressions run on every build profile, not just an optional full run.
 // A package pass or a skipped child cannot satisfy the required coverage.
 func regressionSuites() []regressionSuite {
-	profiles := []string{"TestIssuerGuidedSDK/existing-target", "TestIssuerGuidedSDK/same-dn", "TestIssuerGuidedSDK/same-dn-shared", "TestIssuerGuidedCLI/same-dn"}
+	return regressionSuitesFor(runtime.GOOS)
+}
+
+func regressionSuitesFor(goos string) []regressionSuite {
+	// Match the ownership and locking backends in ca/issuer_operator_*.go.
+	// Unsupported platforms must demonstrate refusal on all three paths.
+	caRoots := []string{
+		"TestFailedSLHReloadRetainsClassicAndACME",
+		"TestSQLRoleRejectsEmbeddedStoreMigrationMarker",
+		"TestServiceConfigurationBoundaries",
+		"TestUnavailableIssuerCurrent",
+		"TestMTCFamilyRuntimeRealPeers",
+		"TestMTCLDPColdRestart",
+		"TestMTCIndependentLDPSelection",
+		"TestGenerationRetrieveCLIRealACMELDP",
+		"TestIssuerContinuityLocal",
+		"TestIssuerContinuityRefusals",
+		"TestIssuerTransitionBetweenPQProfiles",
+		"TestSharedSignatureProfilePublication",
+		"TestIssuerLiveTwoRevisions",
+		"TestIssuerLiveActivationCompetition",
+		"TestIssuerProviderLeases",
+		"TestIssuerAdminProfileWarningDecoding",
+		"TestIssuerAdminProfilePreviewMatrix",
+		"TestBoundACMEParameterRestrictions",
+		"TestBoundACMEConcurrentFinalize",
+		"TestBoundPoPConcurrentSDK",
+		"TestBoundPoPActiveReservation",
+		"TestBoundACMEFinalizeAbandonmentHTTP",
+		"TestBoundACMEFailedDepartureNotAbandoned",
+		"TestBoundACMESchemaDiagnostic",
+		"TestBoundACMECompletedDiagnostic",
+		"TestMTCRevocationCLI",
+	}
+	var profiles []string
+	switch goos {
+	case "linux", "android", "darwin", "ios", "freebsd", "netbsd", "openbsd", "dragonfly":
+		caRoots = append(caRoots, "TestIssuerGuidedOperatorBoundary", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI")
+		profiles = []string{"TestIssuerGuidedSDK/existing-target", "TestIssuerGuidedSDK/same-dn", "TestIssuerGuidedSDK/same-dn-shared", "TestIssuerGuidedCLI/same-dn"}
+		for _, root := range []string{"TestIssuerGuidedSDK", "TestIssuerGuidedCLI/bbolt", "TestIssuerGuidedCLI/badgerv1", "TestIssuerGuidedCLI/badgerv2"} {
+			profiles = append(profiles, root+"/retirement", root+"/retirement/restart")
+		}
+		for _, api := range []string{"SDK", "CLI"} {
+			for _, engine := range []string{"bbolt", "badgerv1", "badgerv2"} {
+				profiles = append(profiles, "TestIssuerGuided"+api+"/same-dn/"+engine)
+			}
+		}
+	default:
+		const refusal = "TestIssuerGuidedOperatorUnavailable"
+		caRoots = append(caRoots, refusal)
+		profiles = []string{refusal + "/service", refusal + "/SDK", refusal + "/CLI"}
+	}
 	for _, api := range []string{"HTTP", "SDK", "CLI"} {
 		for _, policy := range []string{"implicit", "explicit-denial", "explicit-allow", "curve-denied", "curve-allowed", "size-denied", "size-allowed", "issue-denied", "issue-allowed"} {
 			profiles = append(profiles, "TestIssuerAdminProfilePreviewMatrix/"+api+"/"+policy)
-		}
-	}
-	for _, root := range []string{"TestIssuerGuidedSDK", "TestIssuerGuidedCLI/bbolt", "TestIssuerGuidedCLI/badgerv1", "TestIssuerGuidedCLI/badgerv2"} {
-		profiles = append(profiles, root+"/retirement", root+"/retirement/restart")
-	}
-	for _, api := range []string{"SDK", "CLI"} {
-		for _, engine := range []string{"bbolt", "badgerv1", "badgerv2"} {
-			profiles = append(profiles, "TestIssuerGuided"+api+"/same-dn/"+engine)
 		}
 	}
 	drivers := []string{"bbolt", "badgerv1", "badgerv2"}
@@ -157,7 +200,7 @@ func regressionSuites() []regressionSuite {
 		{pkg: "./authority", roots: []string{"TestDisabledProfileDeletionRevision", "TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
 		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
-		{pkg: "./ca", roots: []string{"TestFailedSLHReloadRetainsClassicAndACME", "TestSQLRoleRejectsEmbeddedStoreMigrationMarker", "TestServiceConfigurationBoundaries", "TestUnavailableIssuerCurrent", "TestMTCFamilyRuntimeRealPeers", "TestMTCLDPColdRestart", "TestMTCIndependentLDPSelection", "TestGenerationRetrieveCLIRealACMELDP", "TestIssuerContinuityLocal", "TestIssuerContinuityRefusals", "TestIssuerTransitionBetweenPQProfiles", "TestIssuerGuidedOperatorBoundary", "TestSharedSignatureProfilePublication", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI", "TestIssuerLiveTwoRevisions", "TestIssuerLiveActivationCompetition", "TestIssuerProviderLeases", "TestIssuerAdminProfileWarningDecoding", "TestIssuerAdminProfilePreviewMatrix", "TestBoundACMEParameterRestrictions", "TestBoundACMEConcurrentFinalize", "TestBoundPoPConcurrentSDK", "TestBoundPoPActiveReservation", "TestBoundACMEFinalizeAbandonmentHTTP", "TestBoundACMEFailedDepartureNotAbandoned", "TestBoundACMESchemaDiagnostic", "TestBoundACMECompletedDiagnostic", "TestMTCRevocationCLI"}, leaves: profiles},
+		{pkg: "./ca", roots: caRoots, leaves: profiles},
 	}
 }
 

@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -141,8 +142,50 @@ func TestRequiredRegressionEvidence(t *testing.T) {
 	}
 }
 
+func TestOperatorRegressionSelection(t *testing.T) {
+	for _, platform := range []string{"linux", "windows"} {
+		var ca regressionSuite
+		for _, suite := range regressionSuitesFor(platform) {
+			if suite.pkg == "./ca" {
+				ca = suite
+			}
+		}
+		// Check the actual build constraints as well as the selector list.
+		target := build.Default
+		target.GOOS = platform
+		for _, backend := range []string{"unix", "other"} {
+			want := backend == "unix" && platform == "linux" || backend == "other" && platform == "windows"
+			for _, file := range []string{"issuer_operator_" + backend + ".go", "issuer_guided_operator_" + backend + "_test.go"} {
+				ok, err := target.MatchFile(filepath.Join("..", "certificates", "ca"), file)
+				if err != nil || ok != want {
+					t.Fatalf("%s %s selected=%v, want %v: %v", platform, file, ok, want, err)
+				}
+			}
+		}
+		const refusal = "TestIssuerGuidedOperatorUnavailable"
+		if slices.Contains(ca.roots, refusal) != (platform == "windows") {
+			t.Fatal(platform, "wrong operator refusal selection")
+		}
+		for _, positive := range []string{"TestIssuerGuidedOperatorBoundary", "TestIssuerGuidedSDK", "TestIssuerGuidedCLI"} {
+			if slices.Contains(ca.roots, positive) != (platform == "linux") {
+				t.Fatal(platform, "wrong operator selection", positive)
+			}
+		}
+		if platform == "windows" {
+			for _, path := range []string{"service", "SDK", "CLI"} {
+				if !slices.Contains(ca.leaves, refusal+"/"+path) {
+					t.Fatal("missing operator refusal", path)
+				}
+			}
+			if len(ca.leaves) != 3+27 {
+				t.Fatal("expected three refusals and all administrative transport cases")
+			}
+		}
+	}
+}
+
 func TestRequiredRegressionSelection(t *testing.T) {
-	suites := regressionSuites()
+	suites := regressionSuitesFor("linux")
 	seen := make(map[string]bool)
 	for _, s := range suites {
 		if len(s.roots) == 0 {
