@@ -164,12 +164,25 @@ func TestV3AuthenticatedContinuity(t *testing.T) {
 	}
 	check(f.r, nil, nil)
 	check(f.r, head(1), ErrContinuityMissing)
+	check(f.r, &LocalHead{Size: 1}, ErrCheckpointDivergence)
+	unbound := f.r
+	unbound.Certificate.SourceRoot[0] ^= 1
+	unbound.Snapshot = SnapshotID(f.origin, unbound)
+	check(unbound, &LocalHead{Size: 1}, ErrContinuityMissing)
 	check(f.r, head(2), nil)
 	check(f.r, head(3), nil)
 	check(f.r, &LocalHead{}, ErrEncoding)
 	check(f.r, &LocalHead{Size: merkle.MaxTreeSize + 1}, ErrEncoding)
 	check(f.r, &LocalHead{Size: 4}, ErrCheckpointOlder)
-	check(f.r, &LocalHead{Size: 2}, ErrContinuityInvalid)
+	check(f.r, &LocalHead{Size: 2}, ErrCheckpointDivergence)
+	expired := f.r
+	expired.Checkpoint.Signatures = []TimedCosignature{f.vote(t, 0, -time.Minute), f.vote(t, 1, 0)}
+	expired.Snapshot = SnapshotID(f.origin, expired)
+	check(expired, head(2), ErrEncoding)
+	check(expired, &LocalHead{Size: 2}, ErrCheckpointDivergence)
+	expired.Window.Hashes = append([]merkle.Hash(nil), expired.Window.Hashes...)
+	expired.Window.Hashes[0][0] ^= 1
+	check(expired, &LocalHead{Size: 2}, ErrEncoding)
 	conflict := &LocalHead{Size: 3}
 	check(f.r, conflict, ErrCheckpointDivergence)
 	mutate := func(change func(*ResponseV3), h *LocalHead, want error) {

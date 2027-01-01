@@ -65,6 +65,9 @@ func newLocalCrossReader(t *testing.T, size uint64, driver string) *crossReader 
 }
 
 func newCrossFixture(t *testing.T, size uint64) *crossReader {
+	return newCrossFixtureCapacity(t, size, 4)
+}
+func newCrossFixtureCapacity(t *testing.T, size, capacity uint64) *crossReader {
 	t.Helper()
 	f := newGenerationUsageFixtureAt(t, time.Now().UTC().Truncate(time.Second))
 	raw, err := x509.ParseCertificate(f.relative)
@@ -103,7 +106,7 @@ func newCrossFixture(t *testing.T, size uint64) *crossReader {
 	require.NoError(t, err)
 	subject, err := certificate.IssuerName(d.Instance.CAID)
 	require.NoError(t, err)
-	capability, err := certificate.EncodeMTCACapability(1, 4)
+	capability, err := certificate.EncodeMTCACapability(1, capacity)
 	require.NoError(t, err)
 	d.Public = &GenerationPublicTransport{CAPrefixURL: "https://ca.example.test/ca", MirrorPrefixURL: "https://mirror.example.test/mtc", CRLURL: "https://ca.example.test/status/current.crl", TransportRootsDER: [][]byte{rootDER}}
 	prefix, err := asn1.MarshalWithParams(d.Public.CAPrefixURL, "ia5")
@@ -532,8 +535,31 @@ func TestContinuityCrossDifferentIntermediate(t *testing.T) {
 	r.entries = branch
 	r.advance(t, sourceFiles, 3, 4)
 	before := r.capture(t)
-	require.ErrorIs(t, r.submit(t, captured, p), ErrContinuityProof)
-	require.Equal(t, before, r.capture(t))
+	for _, mode := range []string{"wrong-target", "missing-cut"} {
+		t.Run(mode, func(t *testing.T) {
+			copyPacket := p
+			bad, err := merkle.BuildPartition([]uint64{0, 3, 4, 5}, complete.SubtreeHash)
+			require.NoError(t, err)
+			if mode == "wrong-target" {
+				bad.Hashes[len(bad.Hashes)-1][0] ^= 1
+			} else {
+				// No available cut at 4 in a tree whose final node spans that boundary.
+				// Omit the partition entirely when the supplier lacks the cut.
+				copyPacket.Log.Partition = nil
+			}
+			if mode == "wrong-target" {
+				copyPacket.Log.Partition = &bad
+			}
+			require.ErrorIs(t, r.submit(t, captured, copyPacket), ErrContinuityProof)
+			require.Equal(t, before, r.capture(t))
+		})
+	}
+	require.ErrorIs(t, r.submit(t, captured, p), ErrDivergence)
 	r.reopen(t, false)
-	r.checkHead(t, 4)
+	alarm := r.pending(t)
+	require.Equal(t, branch.Root(), alarm.Resume.Root)
+	require.Equal(t, uint64(4), alarm.Resume.Size)
+	root, err := complete.SubtreeHash(0, 4)
+	require.NoError(t, err)
+	checkCut(t, alarm.Conflict, 4, 5, branch.Root(), root, complete.Root())
 }

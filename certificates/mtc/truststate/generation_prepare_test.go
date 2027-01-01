@@ -185,8 +185,8 @@ func TestGenerationPreparationBindingRefusals(t *testing.T) {
 
 func TestGenerationLimitChangePublication(t *testing.T) {
 	document, now := generationDocumentFixture(t)
-	document.MaxRevokedRanges = 16
-	for i := uint64(1); i < 32; i += 2 {
+	document.MaxRevokedRanges = 64
+	for i := uint64(1); i < 128; i += 2 {
 		document.RevokedRanges = append(document.RevokedRanges, GenerationSerialRange{Start: i, End: strconv.FormatUint(i+1, 10)})
 	}
 	pair := openGenerationTestPair(t, "bbolt")
@@ -204,7 +204,7 @@ func TestGenerationLimitChangePublication(t *testing.T) {
 	}
 	document.PolicyVersion++
 	document.MaxRevokedRanges = 1
-	document.RevokedRanges = []GenerationSerialRange{{Start: 1, End: "32"}}
+	document.RevokedRanges = []GenerationSerialRange{{Start: 1, End: "128"}}
 	payload, approval, _ = localGenerationInput(t, document, nil, now)
 	prepared, err = store.PrepareLocalGeneration(t.Context(), payload, approval, nil, now)
 	if err != nil {
@@ -222,7 +222,7 @@ func TestGenerationLimitChangePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, err := inspection.ReadGeneration(t.Context(), now)
-	if err != nil || read.Document.MaxRevokedRanges != 1 || read.Document.RevokedRanges[0].End != "32" {
+	if err != nil || read.Document.MaxRevokedRanges != 1 || read.Document.RevokedRanges[0].End != "128" {
 		t.Fatal("new limit/floor not retained", err)
 	}
 	if _, err := inspection.PrepareLocalGeneration(t.Context(), payload, approval, nil, now); err == nil {

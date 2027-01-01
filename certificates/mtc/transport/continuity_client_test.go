@@ -89,7 +89,7 @@ func TestContinuityObjectRetrieval(t *testing.T) {
 		mu.Unlock()
 		previous, err := tree.SubtreeHash(0, h)
 		require.NoError(t, err)
-		p, err := continuityPartition(ctx, rpc, base, r, truststate.GenerationHead{Log: 1, Size: h, Root: previous}, archive)
+		p, err := continuityPartition(ctx, rpc, base, r, truststate.GenerationHead{Log: 1, Size: h, Root: previous}, archive, func(*merkle.Partition) error { return nil })
 		mu.Lock()
 		actual := paths
 		mu.Unlock()

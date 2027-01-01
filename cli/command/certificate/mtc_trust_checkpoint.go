@@ -76,13 +76,17 @@ func mtcTrustCheckpointAction(ctx *cli.Context) (result error) {
 		return errors.New("--crl-file is not applicable to this generation")
 	}
 	view, err := state.OpenVerifier(operation, uint16(log), crl, time.Now().UTC())
-	if err != nil {
+	frozen := ctx.Bool("apply") && errors.Is(err, truststate.ErrDivergence)
+	if err != nil && !frozen {
 		return err
 	}
 	// The verifier captures local trust before the untrusted package is read.
 	packet, err := readBoundedMTCFile(ctx.Args().First(), limit)
 	if err != nil {
 		return err
+	}
+	if frozen {
+		return state.RecordFrozenCheckpoint(operation, uint16(log), crl, packet)
 	}
 	if ctx.Bool("preview") {
 		if err := view.PreviewCheckpoint(operation, packet); err != nil {

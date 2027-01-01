@@ -31,6 +31,11 @@ type GenerationLog struct {
 	ValidatedAt int64
 	Active      []GenerationLandmark
 	Retained    []certificate.GenericLandmark `json:",omitempty"`
+	// ValidatedCheckpointV1 is the exact reference used by a delegated
+	// validator for all retained roots in this log. The independently
+	// approved document digest binds this reference to the log and roots.
+	// A later publisher head must never replace it.
+	ValidatedCheckpointV1 *GenerationHead `json:",omitempty"`
 }
 
 func (document TrustGenerationV1) validateLogs(now time.Time) error {
@@ -43,6 +48,15 @@ func (document TrustGenerationV1) validateLogs(now time.Time) error {
 		if log.Number <= previousLog || log.Number < document.LogRange.First || log.Number > document.LogRange.Last ||
 			log.ValidatedAt <= 0 || log.ValidatedAt > now.Unix() || len(log.Active) == 0 ||
 			len(log.Active) > maxGenerationActiveLandmarks-activeCount || len(log.Retained) > len(log.Active) {
+			return ErrState
+		}
+		if document.Continuity != nil && document.Validation.Mode == "delegated" && len(log.Retained) > 0 {
+			n := log.ValidatedCheckpointV1
+			if n == nil || n.Log != log.Number || n.Size == 0 || n.Size > merkle.MaxTreeSize ||
+				n.Size < log.Retained[len(log.Retained)-1].Size {
+				return ErrContinuityProof
+			}
+		} else if log.ValidatedCheckpointV1 != nil {
 			return ErrState
 		}
 		activeCount += len(log.Active)
@@ -92,6 +106,20 @@ func validateGenerationLandmark(description GenerationLandmark, retained certifi
 		if subtree.Start != expected[i].Start || subtree.End != expected[i].End || len(subtree.Hash) != len(merkle.Hash{}) {
 			return ErrState
 		}
+	}
+	return nil
+}
+
+// The publisher verifies the paths to this target. The recipient checks
+// the same target under its own quorum, history and conflict policy.
+// Ephemeral acquisitions have no Active list and always verify paths locally.
+func (log GenerationLog) checkValidationTarget(document TrustGenerationV1, evidence GenerationLogEvidence) error {
+	if document.Continuity == nil || document.Validation.Mode != "delegated" || len(log.Retained) == 0 || len(log.Active) == 0 {
+		return nil
+	}
+	target := log.ValidatedCheckpointV1
+	if target == nil || target.Log != log.Number || target.Log != evidence.Number || target.Size != evidence.Size || target.Root != evidence.Root {
+		return ErrContinuityProof
 	}
 	return nil
 }

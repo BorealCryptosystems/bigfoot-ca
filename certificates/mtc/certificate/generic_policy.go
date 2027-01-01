@@ -39,6 +39,10 @@ type GenericTrust struct {
 	Cosigners     []PolicyCosigner
 	MinimumValid  int
 	Landmarks     []GenericLandmark
+	// RequireTrustedSubtree disallows standalone quorum fallback. A
+	// continuity verifier sets it from the installed policy. The caller
+	// must still check live generation, conflict and revocation state.
+	RequireTrustedSubtree bool `json:"-"`
 }
 
 // Validate rejects incomplete or ambiguous policies before proof parsing.
@@ -220,6 +224,9 @@ func verifyStandaloneWithPolicy(der []byte, policy GenericTrust,
 				return parsed.Certificate, nil
 			}
 		}
+	}
+	if policy.RequireTrustedSubtree {
+		return nil, ErrCertificate
 	}
 	verified := make(map[string]bool, len(policy.Cosigners))
 	for _, signature := range parsed.Proof.Signatures {

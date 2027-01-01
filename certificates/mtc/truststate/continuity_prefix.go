@@ -57,8 +57,8 @@ func verifyCommonPrefix(h generationHead, n, p GenerationHead, end uint64, paths
 		return ErrContinuityProof
 	}
 	for _, c := range h.pairs() {
-		for _, root := range []merkle.Hash{c.First, c.Second} {
-			if !link(GenerationHead{Log: h.Log, Size: c.Size, Root: root}, false) {
+		for _, end := range c.endpoints(h.Log) {
+			if !link(end, false) {
 				return ErrContinuityProof
 			}
 		}

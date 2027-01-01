@@ -6,6 +6,8 @@ package truststate
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/ldp"
@@ -15,21 +17,28 @@ import (
 // the verifier that checked it. It grants no acceptance or freshness.
 type LDPObservation struct {
 	owner *GenerationVerifier
-	head  GenerationHead
+	seen  *observations
 }
 
 // ObserveLDPTarget compares replies within one retrieval. The caller keeps
-// one opaque observation per size until this retrieval ends. A delayed
+// the last opaque observation until this retrieval ends. A delayed
 // response cannot expire a previously authenticated denial witness.
 func (v *GenerationVerifier) ObserveLDPTarget(ctx context.Context, target ldp.Checkpoint, prior *LDPObservation) (*LDPObservation, error) {
-	if v == nil || prior != nil && (prior.owner != v || prior.head.Size != target.Size) {
+	if v == nil || prior != nil && (prior.owner != v || prior.seen == nil) {
 		return nil, ErrState
 	}
 	evidence := GenerationLogEvidence{Number: v.log, Size: target.Size, Root: target.Root, LDP: &target}
-	if err := v.checkStatements(ctx, "ldp-amendment-v3", &evidence, nil, 0, 0, prior, time.Now().UTC()); err != nil {
+	batch := new(observations)
+	if prior != nil {
+		*batch = *prior.seen
+		batch.views = slices.Clone(batch.views)
+		batch.proofs = slices.Clone(batch.proofs)
+	}
+	err := v.checkStatements(ctx, "ldp-amendment-v3", &evidence, nil, 0, 0, batch, time.Now().UTC(), false)
+	if err != nil {
 		return nil, err
 	}
-	return &LDPObservation{owner: v, head: GenerationHead{Size: target.Size, Root: target.Root}}, nil
+	return &LDPObservation{owner: v, seen: batch}, nil
 }
 
 // CheckLDPTargets compares authenticated statements even when a branch
@@ -42,7 +51,7 @@ func (v *GenerationVerifier) CheckLDPTargets(ctx context.Context, target ldp.Che
 		}
 		return &GenerationLogEvidence{Number: v.log, Size: c.Size, Root: c.Root, LDP: c}
 	}
-	return v.checkStatements(ctx, "ldp-amendment-v3", wrap(&target), wrap(first), 0, 0, nil, time.Now().UTC())
+	return v.checkStatements(ctx, "ldp-amendment-v3", wrap(&target), wrap(first), 0, 0, new(observations), time.Now().UTC(), false)
 }
 
 // CheckDistributionTargets authenticates C2SP opinions before fetching tiles.
@@ -57,41 +66,49 @@ func (v *GenerationVerifier) CheckDistributionTargets(ctx context.Context, sourc
 type DistributionObservation struct {
 	verifier *GenerationVerifier
 	at       time.Time
+	seen     *observations
+	mu       *sync.Mutex
 }
 
 func (v *GenerationVerifier) DistributionObservation() DistributionObservation {
-	return DistributionObservation{verifier: v, at: time.Now().UTC()}
+	return DistributionObservation{verifier: v, at: time.Now().UTC(), seen: new(observations), mu: new(sync.Mutex)}
 }
 
 func (o DistributionObservation) ObservedAt() time.Time { return o.at }
 
 func (o DistributionObservation) Check(ctx context.Context, source string, target GenerationLogEvidence, first *GenerationLogEvidence, age, skew time.Duration) error {
-	if o.at.IsZero() || source != "c2sp-public" && source != "c2sp-private" || age <= 0 || skew < 0 {
+	if o.at.IsZero() || o.mu == nil || source != "c2sp-public" && source != "c2sp-private" || age <= 0 || skew < 0 {
 		return ErrState
 	}
-	return o.verifier.checkStatements(ctx, source, &target, first, age, skew, nil, o.at)
-}
-func (v *GenerationVerifier) checkStatements(ctx context.Context, source string, target, first *GenerationLogEvidence, age, skew time.Duration, prior *LDPObservation, observedAt time.Time) error {
-	if v == nil || v.store == nil || v.store.access != generationUse && v.store.access != generationAdmin {
-		return ErrState
-	}
-	for attempt := 0; ; attempt++ {
-		err := v.checkTargets(ctx, source, target, first, age, skew, attempt, prior, observedAt)
-		if !retryAdmission(err) || attempt+1 >= admissionAttempts {
-			return err
-		}
-	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.verifier.checkStatements(ctx, source, &target, first, age, skew, o.seen, o.at, false)
 }
 
-// Authentication still runs on a frozen log so that a third signed
-// root cannot disappear behind an earlier alarm. This path never admits
-// a certificate or opens a normal verifier.
-func (v *GenerationVerifier) checkTargets(ctx context.Context, source string, target, first *GenerationLogEvidence, age, skew time.Duration, attempt int, prior *LDPObservation, observedAt time.Time) error {
-	now := time.Now().UTC()
-	if err := v.validAt(now); err != nil {
+// Compare retains authenticated statements for this acquisition alone.
+// It can suspend the log. A nil error does not grant any use of a target.
+func (o DistributionObservation) Compare(ctx context.Context, source string, target GenerationLogEvidence, age, skew time.Duration) error {
+	at := time.Now().UTC()
+	if o.mu == nil || (source != "ldp-amendment-v3" && source != "c2sp-public" && source != "c2sp-private") {
+		return ErrState
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if ctx == nil {
+		return ErrState
+	}
+	err := o.verifier.checkStatements(context.WithoutCancel(ctx), source, &target, nil, age, skew, o.seen, at, true)
+	return errors.Join(err, ctx.Err())
+}
+
+func (v *GenerationVerifier) checkStatements(ctx context.Context, source string, target, first *GenerationLogEvidence, age, skew time.Duration, batch *observations, at time.Time, comparison bool) error {
+	if v == nil || v.store == nil || ctx == nil || target == nil || v.store.access != generationUse && v.store.access != generationAdmin {
+		return ErrState
+	}
+	if err := v.validAt(at); err != nil {
 		return err
 	}
-	before, current, d, err := v.store.currentDocument(ctx, now)
+	before, current, d, err := v.store.currentDocument(ctx, at)
 	if err != nil {
 		return err
 	}
@@ -103,48 +120,52 @@ func (v *GenerationVerifier) checkTargets(ctx context.Context, source string, ta
 	}
 	f := d.freshness(source)
 	if source != "ldp-amendment-v3" {
+		if age <= 0 || skew < 0 {
+			return ErrState
+		}
+		f.policyAge = f.maxAge
 		f.maxAge = min(f.maxAge, age)
 		f.futureSkew = min(f.futureSkew, skew)
 	}
-	check := func(c *GenerationLogEvidence) error {
-		if c == nil || c.Number != v.log || (source == "ldp-amendment-v3") != (c.LDP != nil) {
-			return ErrState
+	var failed error
+	for _, e := range []*GenerationLogEvidence{first, target} {
+		if e == nil {
+			continue
 		}
-		return authenticateGenerationTarget(ctx, d, *c, observedAt, &f)
+		if e.Number != v.log || (source == "ldp-amendment-v3") != (e.LDP != nil) {
+			failed = ErrState
+			continue
+		}
+		if err := batch.auxiliary(ctx, d, *e, at, f); err != nil {
+			failed = err
+		}
+		o, err := qualify(ctx, d, *e, at, f)
+		if err != nil {
+			failed = err
+			continue
+		}
+		if err := batch.add(o, *e); err != nil {
+			failed = err
+		}
+		f.starts, f.expires = o.window.starts, o.window.expires
+		if !comparison && o.stale {
+			failed = ErrState
+			if e.LDP != nil {
+				failed = ldp.ErrEncoding
+			}
+		}
 	}
-	if err := check(target); err != nil {
+	h := current.security.logState(v.log)
+	err = batch.compare(h, v.security.logState(v.log), func(c HeadConflict) error {
+		return v.reportConflict(ctx, before, current, d, c, f, 0)
+	})
+	if err != nil {
 		return err
 	}
-	if prior != nil {
-		first = &GenerationLogEvidence{Number: v.log, Size: prior.head.Size, Root: prior.head.Root}
-	}
-	checkFirst := func() error {
-		if prior != nil {
-			return nil
-		}
-		return check(first)
-	}
-	head := current.security.logState(v.log)
-	pair, found := head.conflictsWith(*target, v.security.head(v.log))
-	if found {
-		err := v.reportConflict(ctx, before, current, d, pair, f, attempt)
-		// A second independently authenticated opinion may supply a third
-		// root at this size. Retain it even if H already exposed the fork.
-		if first != nil && first.Size == target.Size && first.Root != pair.First && first.Root != pair.Second && checkFirst() == nil {
-			err = errors.Join(err, v.preserveConflict(ctx, HeadConflict{Size: first.Size, First: target.Root, Second: first.Root}, nil))
-		}
-		return err
-	}
-	if first != nil && first.Size == target.Size && first.Root != target.Root {
-		if err := checkFirst(); err != nil {
-			return err
-		}
-		return v.reportConflict(ctx, before, current, d, HeadConflict{Size: target.Size, First: first.Root, Second: target.Root}, f, attempt)
-	}
-	if head.Conflict.Size != 0 {
+	if h.frozen() {
 		return ErrDivergence
 	}
-	return nil
+	return failed
 }
 
 func (s generationSecurity) logState(log uint16) generationHead {
@@ -154,35 +175,6 @@ func (s generationSecurity) logState(log uint16) generationHead {
 		}
 	}
 	return generationHead{Log: log}
-}
-
-// A root in an existing pair needs no duplicate observation. A new root
-// at any disputed size must be appended, even if H has another size.
-func (h generationHead) conflictsWith(target GenerationLogEvidence, captured GenerationHead) (HeadConflict, bool) {
-	c := HeadConflict{Size: target.Size, Second: target.Root}
-	for _, v := range h.pairs() {
-		if v.Size != target.Size {
-			continue
-		}
-		if target.Root == v.First || target.Root == v.Second {
-			return HeadConflict{}, false
-		}
-		c.First = v.First
-	}
-	if h.Size == target.Size && h.Root != target.Root {
-		c.First = h.Root
-		return c, true
-	}
-	if captured.Size == target.Size && captured.Root != target.Root {
-		c.First = captured.Root
-		return c, true
-	}
-	for _, v := range h.pairs() {
-		if v.Size == target.Size {
-			return c, true
-		}
-	}
-	return HeadConflict{}, false
 }
 
 const admissionAttempts = 3
@@ -243,7 +235,7 @@ func (v *GenerationVerifier) preserveConflict(ctx context.Context, conflict Head
 	return errors.Join(ErrDivergence, errAlarmPending, cause, ctx.Err())
 }
 
-func (v *GenerationVerifier) observeFrozen(ctx context.Context, before capturedGenerationPair, current generationCurrent, d TrustGenerationV1, data []byte, mode admissionMode, age, skew time.Duration, attempt int) error {
+func (v *GenerationVerifier) observeFrozen(ctx context.Context, before capturedGenerationPair, current generationCurrent, d TrustGenerationV1, data []byte, mode admissionMode, age, skew time.Duration, attempt int, received time.Time) error {
 	var p GenerationLiveEvidenceV1
 	if d.Continuity == nil || decodeCanonicalGenerationJSON(data, v.store.pair.configuration.maxPolicy, &p) != nil ||
 		p.FormatVersion != 1 || p.Instance != current.security.Identity || p.Digest != current.security.Digest ||
@@ -251,15 +243,32 @@ func (v *GenerationVerifier) observeFrozen(ctx context.Context, before capturedG
 		(mode == admitReference) != (p.Source == "files") || (p.Source == "ldp-amendment-v3") != (p.Log.LDP != nil) {
 		return ErrDivergence
 	}
-	c, found := current.security.logState(v.log).conflictsWith(p.Log, v.security.head(v.log))
-	if !found {
-		return ErrDivergence
-	}
 	f := d.freshness(p.Source)
+	f.policyAge = f.maxAge
 	f.maxAge = min(f.maxAge, age)
 	f.futureSkew = min(f.futureSkew, skew)
-	if err := authenticateGenerationTarget(ctx, d, p.Log, time.Now().UTC(), &f); err != nil {
+	return errors.Join(ErrDivergence, v.compareOne(ctx, before, current, d, p.Log, received, f, false, attempt))
+}
+
+// RecordFrozenCheckpoint compares a file submission with an already frozen
+// log after reopening the store. It may extend the protected conflict record
+// but never admits a checkpoint or returns a verifier. A frozen log always
+// returns ErrDivergence, including when a new authenticated view is recorded.
+func (store *GenerationStore) RecordFrozenCheckpoint(ctx context.Context, log uint16, crlDER, data []byte) error {
+	if store == nil || (store.access != generationUse && store.access != generationAdmin) {
+		return ErrState
+	}
+	now := time.Now().UTC()
+	before, current, d, err := store.currentDocument(ctx, now)
+	if err != nil {
+		return err
+	}
+	if !current.security.logState(log).frozen() {
+		return ErrHeadConflict
+	}
+	v, err := store.boundVerifier(current, d, log, crlDER, now)
+	if err != nil {
 		return errors.Join(ErrDivergence, err)
 	}
-	return v.reportConflict(ctx, before, current, d, c, f, attempt)
+	return v.observeFrozen(ctx, before, current, d, data, admitReference, 24*time.Hour, time.Hour, 0, now)
 }

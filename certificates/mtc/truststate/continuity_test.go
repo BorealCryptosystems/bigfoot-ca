@@ -95,7 +95,7 @@ func TestGenerationCheckpointContinuity(t *testing.T) {
 			require.NoError(t, err)
 			_, current, _, err := again.currentDocument(ctx, time.Now())
 			require.NoError(t, err)
-			require.Equal(t, HeadConflict{Size: 2, First: full, Second: right}, current.security.Heads[0].Conflict)
+			checkEqualAlarm(t, current.security.Heads[0].Conflict, 2, full, right)
 			d.PolicyVersion++
 			d.Continuity = nil
 			d.LogRange.First = 2
@@ -244,27 +244,30 @@ func checkpointRetrievalPolicy() *ldp.RetrievalPolicy {
 
 func TestDistributionStatementsDivergence(t *testing.T) {
 	for _, source := range []string{sourcePublic, sourcePrivate} {
-		t.Run(source+"-aged-during-comparison", func(t *testing.T) {
-			r := newQuorumReader(t, 2)
-			v := r.verifier(t)
-			a := r.packet(t, v, source, 0, 2, 120*time.Second).Log
-			b := r.f.signedSize(t, 1, 2, merkle.LeafHash([]byte("fork")))
-			// Both sets are well formed. Simulate the last instant of the
-			// initial check; the first note is now too old for a new operation.
-			f := r.f
-			f.now = f.now.Add(-time.Second)
-			b = f.signedSize(t, 1, 2, b.Root)
-			seen := v.DistributionObservation()
-			seen.at = r.f.now.Add(-time.Nanosecond)
-			require.ErrorIs(t, v.CheckDistributionTargets(t.Context(), source, a, &b, 120*time.Second, 0), ErrState)
-			require.NoError(t, v.Current(t.Context(), time.Now()))
-			require.ErrorIs(t, seen.Check(t.Context(), source, a, &b, 120*time.Second, 0), ErrDivergence)
-			r.reopen(t, false)
-			alarm, e := r.store.PendingConflict(t.Context(), 1)
-			require.NoError(t, e)
-			require.Equal(t, a.Root, alarm.Conflict.Second)
-			require.Equal(t, b.Root, alarm.Conflict.First)
-		})
+		for _, scenario := range []string{"aged-during-comparison", "stale-on-arrival"} {
+			t.Run(source+"-"+scenario, func(t *testing.T) {
+				r := newQuorumReader(t, 2)
+				v := r.verifier(t)
+				a := r.packet(t, v, source, 0, 2, 120*time.Second).Log
+				b := r.f.signedSize(t, 1, 2, merkle.LeafHash([]byte("fork")))
+				// Both sets are well formed. Simulate the last instant of the
+				// initial check; the first note is now too old for a new operation.
+				f := r.f
+				f.now = f.now.Add(-time.Second)
+				b = f.signedSize(t, 1, 2, b.Root)
+				seen := v.DistributionObservation()
+				seen.at = r.f.now.Add(-time.Nanosecond)
+				if scenario == "stale-on-arrival" {
+					seen = v.DistributionObservation()
+				}
+				require.ErrorIs(t, seen.Check(t.Context(), source, a, &b, 120*time.Second, 0), ErrDivergence)
+				r.reopen(t, false)
+				alarm, e := r.store.PendingConflict(t.Context(), 1)
+				require.NoError(t, e)
+				require.Equal(t, a.Root, alarm.Conflict.Second)
+				require.Equal(t, b.Root, alarm.Conflict.First)
+			})
+		}
 	}
 	ctx := t.Context()
 	f := newGenerationUsageFixtureAt(t, time.Now().UTC().Truncate(time.Second))

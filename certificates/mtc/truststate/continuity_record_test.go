@@ -18,7 +18,7 @@ func TestConflictRecordPreservesFloor(t *testing.T) {
 	r.Heads = append(r.Heads, second)
 	data, err := encodeGenerationSecurity(r, limits)
 	require.NoError(t, err)
-	require.Equal(t, byte(2), data[0])
+	require.Equal(t, generationSecurityFormat, data[0])
 	for i := range data {
 		_, err = decodeGenerationSecurity(data[:i], limits)
 		require.Error(t, err)
@@ -29,12 +29,13 @@ func TestConflictRecordPreservesFloor(t *testing.T) {
 	decoded.Heads[0].Conflict = HeadConflict{}
 	require.ErrorIs(t, generationPreservesFloor(r, decoded, limits), ErrRollback)
 	decoded.Version++
-	require.NoError(t, generationPreservesFloor(r, decoded, limits))
+	// A newer policy alone cannot clear an unresolved incident.
+	require.ErrorIs(t, generationPreservesFloor(r, decoded, limits), ErrRollback)
 	decoded.Heads[0].Size++
 	require.ErrorIs(t, generationPreservesFloor(r, decoded, limits), ErrRollback)
-	// The sparse alerts must refer to distinct ordered log numbers.
-	start := len(data) - 2*74
-	copy(data[start+74:], data[start:start+74])
+	// Repeating a journal in place is never canonical.
+	start := 150 + journalBytes + conflictBytes
+	copy(data[start:start+2], data[150:152])
 	_, err = decodeGenerationSecurity(data, limits)
 	require.Error(t, err)
 }

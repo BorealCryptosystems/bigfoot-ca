@@ -42,6 +42,14 @@ func singleProofV3(data []byte, limits Limits) (SubtreeProof, error) {
 // ParseResponseV3 parses bounded syntax only, retaining absent versus empty.
 // No signature, hash or landmark metadata gains trust through decoding.
 func ParseResponseV3(data []byte, bounds Limits) (ResponseV3, error) {
+	result, err := parseObservationV3(data, bounds)
+	if err != nil {
+		return ResponseV3{}, err
+	}
+	return result, nil
+}
+
+func parseObservationV3(data []byte, bounds Limits) (ResponseV3, error) {
 	limits, err := limitsV3(bounds)
 	if err != nil || len(data) > limits.MaxResponseBytes {
 		return ResponseV3{}, ErrLimit
@@ -52,7 +60,7 @@ func ParseResponseV3(data []byte, bounds Limits) (ResponseV3, error) {
 		return ResponseV3{}, ErrEncoding
 	}
 	landmarks, err := d.vector(3, limits.MaxLandmarkBytes)
-	if err != nil || len(landmarks) == 0 {
+	if err != nil {
 		return ResponseV3{}, ErrEncoding
 	}
 	wire, err := d.vector(3, limits.MaxCheckpointBytes)
@@ -63,41 +71,45 @@ func ParseResponseV3(data []byte, bounds Limits) (ResponseV3, error) {
 	if err != nil {
 		return ResponseV3{}, err
 	}
+	result := ResponseV3{Checkpoint: checkpoint}
 	wire, err = d.vector(2, 65535)
 	if err != nil {
-		return ResponseV3{}, err
+		return result, err
 	}
-	proof, err := singleProofV3(wire, limits)
-	if err != nil {
-		return ResponseV3{}, err
-	}
-	result := ResponseV3{Landmarks: append([]byte(nil), landmarks...), Checkpoint: checkpoint, Certificate: proof}
-	count := 1
+	// A framed but invalid branch cannot hide independent proofs later in
+	// the response. Preserve the error so no such response can be admitted.
+	var branchErr error
+	result.Certificate, branchErr = singleProofV3(wire, limits)
 	present, err := d.number(1)
 	if err != nil || present > 1 {
-		return ResponseV3{}, ErrEncoding
+		return result, ErrEncoding
 	}
 	if present == 1 {
-		count++
 		wire, err = d.vector(2, 65535)
 		if err != nil {
-			return ResponseV3{}, err
+			return result, err
 		}
-		companion, err := singleProofV3(wire, limits)
-		if err != nil {
-			return ResponseV3{}, err
+		if limits.MaxProofs < 2 {
+			branchErr = ErrEncoding
+		} else if companion, err := singleProofV3(wire, limits); err != nil {
+			branchErr = err
+		} else {
+			result.Companion = &companion
 		}
-		result.Companion = &companion
 	}
 	id, err := d.take(32)
 	if err != nil {
-		return ResponseV3{}, err
+		return result, err
 	}
 	copy(result.Snapshot[:], id)
 	result.Window, err = decodePartition(&d, 6)
-	if err != nil || result.Snapshot == ([32]byte{}) || d.pos != len(data) || count > limits.MaxProofs {
-		return ResponseV3{}, ErrEncoding
+	if branchErr != nil {
+		return result, branchErr
 	}
+	if err != nil || result.Snapshot == ([32]byte{}) || d.pos != len(data) || len(landmarks) == 0 {
+		return result, ErrEncoding
+	}
+	result.Landmarks = append([]byte(nil), landmarks...)
 	return result, nil
 }
 

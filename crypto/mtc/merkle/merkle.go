@@ -198,6 +198,13 @@ func VerifyConsistency(size, start, end uint64, proof []Hash, subtree, full Hash
 	if start == end {
 		return len(proof) == 0 && subtree == EmptyHash()
 	}
+	first, ok := boundSubtree(size, start, end, proof, subtree, full)
+	return ok && first == subtree
+}
+
+// boundSubtree assumes a nonempty valid interval within size and a bounded
+// path. It releases the computed subtree only after reproducing the target.
+func boundSubtree(size, start, end uint64, proof []Hash, subtree, full Hash) (Hash, bool) {
 	fn, sn, tn := start, end-1, size-1
 	if sn == tn {
 		for fn != sn {
@@ -217,14 +224,14 @@ func VerifyConsistency(size, start, end uint64, proof []Hash, subtree, full Hash
 		first, second = subtree, subtree
 	} else {
 		if len(proof) == 0 {
-			return false
+			return Hash{}, false
 		}
 		first, second = proof[0], proof[0]
 		proof = proof[1:]
 	}
 	for _, node := range proof {
 		if tn == 0 {
-			return false
+			return Hash{}, false
 		}
 		if sn&1 != 0 || sn == tn {
 			if fn < sn {
@@ -243,7 +250,10 @@ func VerifyConsistency(size, start, end uint64, proof []Hash, subtree, full Hash
 		sn >>= 1
 		tn >>= 1
 	}
-	return tn == 0 && first == subtree && second == full
+	if tn != 0 || second != full {
+		return Hash{}, false
+	}
+	return first, true
 }
 
 func Cover(start, end uint64) (Interval, Interval, error) {

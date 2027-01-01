@@ -14,9 +14,11 @@ func (d generationDomain) validateMarkers(raw generationRaw, allowEmpty bool) er
 	if allowEmpty && raw[generationIdentityField] == nil && raw[generationRoleField] == nil && raw[generationFormatField] == nil {
 		return nil
 	}
-	if !bytes.Equal(raw[generationIdentityField], d.identity[:]) ||
-		!bytes.Equal(raw[generationRoleField], []byte{byte(d.role)}) ||
-		!bytes.Equal(raw[generationFormatField], []byte{generationRecordVersion}) {
+	if !bytes.Equal(raw[generationFormatField], []byte{generationSecurityFormat}) {
+		return ErrGenerationFormat
+	}
+	if allowEmpty || !bytes.Equal(raw[generationIdentityField], d.identity[:]) ||
+		!bytes.Equal(raw[generationRoleField], []byte{byte(d.role)}) {
 		return ErrState
 	}
 	return nil
@@ -75,7 +77,7 @@ func (d generationDomain) encodeComplete(security generationSecurity, payload []
 	}
 	raw[generationIdentityField] = bytes.Clone(d.identity[:])
 	raw[generationRoleField] = []byte{byte(d.role)}
-	raw[generationFormatField] = []byte{generationRecordVersion}
+	raw[generationFormatField] = []byte{generationSecurityFormat}
 	raw[generationPolicyField] = policy
 	raw[generationSecurityField] = encoded
 	return raw, nil

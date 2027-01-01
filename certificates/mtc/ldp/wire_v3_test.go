@@ -69,6 +69,27 @@ func TestResponseV3ProofPresenceAndLimits(t *testing.T) {
 			t.Fatal("invalid response")
 		}
 	}
+	// Removing the framed proof alone must leave the independently
+	// verifiable window visible for comparison, never for admission.
+	d := decoder{data: wire, pos: len(FormatMarkerV3)}
+	if _, err := d.vector(3, limits.MaxLandmarkBytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.vector(3, limits.MaxCheckpointBytes); err != nil {
+		t.Fatal(err)
+	}
+	offset := d.pos
+	if _, err := d.vector(2, 65535); err != nil {
+		t.Fatal(err)
+	}
+	malformed := append(appendVector(bytes.Clone(wire[:offset]), nil, 2), wire[d.pos:]...)
+	observed, err := parseObservationV3(malformed, limits)
+	if err == nil || observed.Checkpoint.Size != 1 || observed.Window.VerifyTarget(1, root) != nil {
+		t.Fatal("lost independent proof or admitted incomplete response")
+	}
+	if _, err := ParseResponseV3(malformed, limits); err == nil {
+		t.Fatal("accepted incomplete response")
+	}
 	limits.MaxResponseBytes = len(wire) - 1
 	if _, err := ParseResponseV3(wire, limits); err == nil {
 		t.Fatal("oversize")

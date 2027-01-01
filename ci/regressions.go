@@ -83,6 +83,24 @@ func regressionSuitesFor(goos string) []regressionSuite {
 	var checkpoints, writerLifetimes []string
 	for _, driver := range drivers {
 		writerLifetimes = append(writerLifetimes, "TestContextLocalWriterLifetime/"+driver)
+		for _, root := range []string{"TestGenerationSecurityForeignDomains", "TestGenerationSecurityLifecycle", "TestGenerationPairInterruptedPublication", "TestGenerationPostWriteObservationDiagnostics"} {
+			checkpoints = append(checkpoints, root+"/"+driver)
+		}
+		checkpoints = append(checkpoints, "TestGenerationSecurityLifecycle/"+driver+"/reserved-journals")
+		for _, order := range []string{
+			"policy-completion", "pmax-before-resolution", "resolution-before-pmax",
+			"conflict-before-confirmation", "confirmation-before-conflict",
+			"replay-before-renewal", "renewal-before-replay", "revocation-before-validation", "validation-before-revocation",
+		} {
+			checkpoints = append(checkpoints, "TestGenerationSecurityOrders/"+driver+"/"+order)
+		}
+		for _, marker := range []byte{1, 2, 3, 4, 0xff} {
+			for roles := 1; roles <= 3; roles++ {
+				for fields := 1; fields <= 3; fields++ {
+					checkpoints = append(checkpoints, fmt.Sprintf("TestGenerationSecurityForeignDomains/%s/%02x-%d-%d", driver, marker, roles, fields))
+				}
+			}
+		}
 		for _, step := range []string{"sdk-policy", "sdk-exact", "sdk-exact-long", "sdk-pmax", "sdk-new-view", "sdk-third-recovery", "sdk-abort", "sdk-partial", "sdk-observation"} {
 			checkpoints = append(checkpoints, "TestContinuityRecoveryApproval/"+driver+"/"+step)
 		}
@@ -147,20 +165,32 @@ func regressionSuitesFor(goos string) []regressionSuite {
 	for _, cadence := range []string{"5m0s", "15m0s", "1h0m0s"} {
 		checkpoints = append(checkpoints, "TestContinuityDomainsCadences/"+cadence)
 	}
-	for _, scenario := range []string{"count-zero", "count-above-heads", "count-mismatch", "extra-byte", "version-three", "same-roots", "size-zero", "size-overflow", "unknown-log"} {
-		checkpoints = append(checkpoints, "TestContinuityAlertEncodingV2/"+scenario)
+	for _, scenario := range []string{"all-foreign-markers", "count-zero", "count-overflow", "extra-byte", "same-roots", "size-zero", "size-overflow", "second-size-equal", "missing-witness", "derived-without-witness", "oversized-witness", "zero-attestation"} {
+		checkpoints = append(checkpoints, "TestGenerationSecurityFormat/"+scenario)
+	}
+	for _, scenario := range []string{"exact", "extensions", "missing", "late", "wrong-key", "partial", "not-covered", "fresh", "siblings", "prefix", "bad-cutoff", "after-cutoff", "mixed", "stale-after-receipt"} {
+		checkpoints = append(checkpoints, "TestContinuityReplay/"+scenario)
+	}
+	for _, scenario := range []string{"forward", "reverse", "expired", "bad-target", "extra"} {
+		checkpoints = append(checkpoints, "TestContinuityAuthenticatedCut/"+scenario)
+	}
+	for _, scenario := range []string{"standalone", "relative", "lifecycle-landmark", "announcement", "crl"} {
+		checkpoints = append(checkpoints, "TestContinuityReadTime/"+scenario)
 	}
 	for _, source := range []string{"files", "c2sp-private", "c2sp-public", "ldp-amendment-v3"} {
 		checkpoints = append(checkpoints, "TestContinuityAdditionalViews/frozen-"+source)
 	}
 	for _, source := range []string{"c2sp-private", "c2sp-public"} {
-		checkpoints = append(checkpoints, "TestContinuityStrictOptional/"+source+"-exact-age", "TestDistributionStatementsDivergence/"+source+"-aged-during-comparison")
+		checkpoints = append(checkpoints, "TestContinuityStrictOptional/"+source+"-exact-age", "TestDistributionStatementsDivergence/"+source+"-aged-during-comparison", "TestDistributionStatementsDivergence/"+source+"-stale-on-arrival")
 	}
-	for _, reason := range []string{"signature", "expired", "future", "quorum", "source", "digest", "version", "instance", "number"} {
+	checkpoints = append(checkpoints, "TestContinuityAdditionalViews/record-stale")
+	for _, reason := range []string{"signature", "future", "quorum", "source", "digest", "version", "instance", "number"} {
 		checkpoints = append(checkpoints, "TestContinuityAdditionalViews/reject-"+reason)
 	}
 	checkpoints = append(checkpoints, "TestContinuityAdditionalViews/files-reference-only-after-restart", "TestContinuityAdditionalViews/files-policy-after-restart", "TestContinuityIndependentLogs/advance", "TestContinuityIndependentLogs/alarm")
 	transportCases := []string{
+		"TestLongRangeCheckpointComparison/window", "TestLongRangeCheckpointComparison/compact", "TestLongRangeCheckpointComparison/universal",
+		"TestGenerationDelegatedTargetBinding/active", "TestGenerationDelegatedTargetBinding/frozen",
 		"TestC2SPMirrorOverMutualTLS/refused_note/duplicate", "TestC2SPMirrorOverMutualTLS/refused_note/space",
 		"TestC2SPMirrorOverMutualTLS/unavailable_store",
 		"TestGenerationUpdateMutualTLS/SPKI", "TestGenerationUpdateMutualTLS/digest", "TestGenerationUpdateMutualTLS/version",
@@ -177,18 +207,45 @@ func regressionSuitesFor(goos string) []regressionSuite {
 		)
 	}
 	for _, scenario := range []string{"versioned_mirror_trust", "versioned_mirror_trust/no_distribution_permission", "versioned_mirror_trust/higher_quorum", "versioned_mirror_trust/additional_required_signer",
+		"generation_LDP_v3/first-already-expired", "generation_LDP_v3/truncated-after-checkpoint", "generation_LDP_v3/smaller-first", "generation_LDP_v3/larger-first", "generation_LDP_v3/older-proof-disabled",
+		"private_already_expired", "continuity/stale_ca_mirror_unavailable", "continuity/tile_prefix_conflict",
 		"generation_LDP_v3", "generation_LDP_v3/interruption", "generation_LDP_v3/authenticated-fork-bad-proof", "generation_LDP_v3/first-expires-during-fetch", "generation_LDP_v3/evidence-budget", "generation_LDP_v3/policy-deadline", "generation_LDP_v3/revoked-before-network",
 		"generation_LDP_v3/caller-deadline", "generation_LDP_v3/leaf-refusal", "generation_LDP_v3/duplicate", "generation_LDP_v3/skew",
 		"private_witness/no_issuer", "private_signed_fork", "private_optional_fork", "private_age", "private_witness/absent", "private_witness/valid", "private_witness/invalid", "private_witness/duplicate", "private_witness/expired", "private_witness/future", "private_witness/three_vote_limit",
 		"continuity/same_note_fork", "continuity/distinct_fork", "continuity/above_head", "continuity/optional_invalid_fork", "continuity/optional_invalid_ca", "continuity/public_age", "continuity/local_deadline"} {
 		transportCases = append(transportCases, "TestWorkerAcrossMutualTLSBoundaries/"+scenario)
 	}
+	var votes []string
+	for _, name := range []string{"valid", "old", "future", "bad", "required", "short", "duplicate", "order", "required-at-expiry", "required-future", "all-expired", "zero", "insufficient"} {
+		votes = append(votes, "TestLDPVotesV3/"+name)
+	}
 	return []regressionSuite{
 		{pkg: "github.com/smallstep/nosql", roots: []string{"TestContextLocalWriterLifetime"}, leaves: writerLifetimes},
-		{pkg: "./mtc/ldp", roots: []string{"TestRequestV3CanonicalAndBounded", "TestResponseV3ProofPresenceAndLimits", "TestObjectV3IndependentWire", "TestObjectV3EncodingBounds", "TestObjectV3PathsAndRequests", "TestObjectV3SnapshotBinding", "TestObjectV3PartialIndex", "TestObjectV3GeometryBudget", "TestLDPVotesV3", "TestClientV3HTTPS", "TestClientV3BodyCloseFailure", "TestV3AdmissionWindow", "TestV3AuthenticatedContinuity", "TestClientV3SignedHTTPS"}},
-		{pkg: "./mtc/truststate", roots: []string{"TestGenerationCheckpointContinuity", "TestGenerationClockedBootstrap", "TestGenerationWitnessAndPredecessorAreIndependent", "TestGenerationCheckpointConflictAboveHead", "TestContinuityCrossRestart", "TestContinuityCrossChannelPairs", "TestContinuityCrossAnnex", "TestContinuityCrossOlderCertificate", "TestContinuityCrossDifferentIntermediate", "TestGenerationConservativeConcurrentAcquisition", "TestGenerationSubmissionOutcome", "TestContinuityCompetition", "TestContinuityDomainsCadences", "TestContinuityDomainsAliasesAndReplacement", "TestContinuityDomainsLongAbsence", "TestContinuityRestoreOneDomain", "TestDivergenceExpiredAtCommit", "TestDistributionStatementsDivergence", "TestGenerationCaptureRejectsForeignKey", "TestConflictRecordPreservesFloor", "TestContinuityQuorum", "TestContinuityQuorumExpiresBeforeCommit", "TestGenerationLocalExpiryBetweenWrites", "TestContinuityStrictOptional", "TestContinuityIndependentLogs", "TestContinuityAlertEncodingV2", "TestContinuityCaptureInterleaving", "TestContinuityReferenceOnly", "TestContinuityNilFreshness", "TestGenerationPostCommitObservation", "TestGenerationReadBetweenCommits", "TestGenerationApplicationOutcome", "TestGenerationDurableIssuer", "TestContinuityOptIn", "TestContinuityAlarmBudget", "TestContinuityConflictAppendix", "TestContinuityProtectedViews", "TestContinuityAdditionalViews", "TestContinuityRecoveryApproval", "TestGenerationContinuityFromRealJournal"}, leaves: checkpoints},
+		{pkg: "./mtc/ldp", roots: []string{"TestRequestV3CanonicalAndBounded", "TestResponseV3ProofPresenceAndLimits", "TestObjectV3IndependentWire", "TestObjectV3EncodingBounds", "TestObjectV3PathsAndRequests", "TestObjectV3SnapshotBinding", "TestObjectV3PartialIndex", "TestObjectV3GeometryBudget", "TestLDPVotesV3", "TestClientV3HTTPS", "TestClientV3BodyCloseFailure", "TestV3AdmissionWindow", "TestV3AuthenticatedContinuity", "TestClientV3SignedHTTPS"}, leaves: votes},
+		{pkg: "./mtc/truststate", roots: []string{
+			"TestGenerationCheckpointContinuity", "TestGenerationClockedBootstrap", "TestGenerationWitnessAndPredecessorAreIndependent",
+			"TestGenerationCheckpointConflictAboveHead", "TestContinuityCrossRestart", "TestContinuityCrossChannelPairs",
+			"TestContinuityCrossAnnex", "TestContinuityCrossOlderCertificate", "TestContinuityCrossDifferentIntermediate",
+			"TestGenerationConservativeConcurrentAcquisition", "TestGenerationSubmissionOutcome", "TestContinuityCompetition",
+			"TestContinuityDomainsCadences", "TestContinuityDomainsAliasesAndReplacement", "TestContinuityDomainsLongAbsence",
+			"TestContinuityRestoreOneDomain", "TestDivergenceExpiredAtCommit", "TestDistributionStatementsDivergence",
+			"TestGenerationCaptureRejectsForeignKey", "TestConflictRecordPreservesFloor", "TestContinuityQuorum",
+			"TestContinuityQuorumExpiresBeforeCommit", "TestGenerationLocalExpiryBetweenWrites", "TestContinuityStrictOptional",
+			"TestContinuityIndependentLogs", "TestGenerationSecurityFormat", "TestContinuityCaptureInterleaving",
+			"TestContinuityReferenceOnly", "TestContinuityNilFreshness", "TestGenerationPostCommitObservation",
+			"TestGenerationReadBetweenCommits", "TestGenerationApplicationOutcome", "TestGenerationDurableIssuer",
+			"TestContinuityOptIn", "TestContinuityAlarmBudget", "TestContinuityConflictAppendix",
+			"TestContinuityProtectedViews", "TestContinuityAdditionalViews", "TestContinuityRecoveryApproval",
+			"TestGenerationContinuityFromRealJournal", "TestGenerationSecurityForeignDomains", "TestGenerationSecurityLifecycle",
+			"TestGenerationSecurityOrders", "TestGenerationSecurityCapacity", "TestGenerationSecurityWitness", "TestGenerationSecurityEncoding",
+			"TestGenerationSecurityRefusals", "TestGenerationSecurityCanonicalCollections", "TestGenerationSecurityBoundedMutationCorpus",
+			"TestGenerationPairInterruptedPublication", "TestGenerationLimitChangePublication", "TestGenerationPostWriteObservationDiagnostics",
+			"TestContinuityAuthenticatedCut", "TestContinuityReplay", "TestContinuityPowerCut",
+			"TestContinuityCommonPrefixBoundary", "TestContinuityAuxiliaryTarget",
+			"TestContinuityDelegationRequiresTarget", "TestContinuityReadTime", "TestContinuityCachedFifthEntry",
+		}, leaves: checkpoints},
 		{pkg: "./mtc/cosign", roots: []string{"TestCheckpointNoteFraming", "FuzzCheckpointNoteFraming"}, leaves: []string{"TestCheckpointNoteFraming/framing", "TestCheckpointNoteFraming/duplicate_before_key", "FuzzCheckpointNoteFraming/seed#0", "FuzzCheckpointNoteFraming/seed#1", "FuzzCheckpointNoteFraming/seed#2", "FuzzCheckpointNoteFraming/seed#3", "FuzzCheckpointNoteFraming/seed#4"}},
-		{pkg: "./mtc/transport", roots: []string{"TestCheckpointSignatureFreshness", "TestRetryEndpoint", "TestContinuityObjectRetrieval", "TestAcquisitionTime", "TestGenerationUpdateMutualTLS", "TestGenerationUpdateServiceKeyBinding", "TestWorkerAcrossMutualTLSBoundaries", "TestC2SPMirrorOverMutualTLS", "TestMirrorFailureClassification"}, leaves: transportCases},
+		{pkg: "./mtc/transport", roots: []string{"TestCheckpointSignatureFreshness", "TestRetryEndpoint", "TestContinuityObjectRetrieval", "TestLongRangeCheckpointComparison", "TestAcquisitionTime", "TestGenerationUpdateMutualTLS", "TestGenerationUpdateServiceKeyBinding", "TestWorkerAcrossMutualTLSBoundaries", "TestGenerationDelegatedTargetBinding", "TestC2SPMirrorOverMutualTLS", "TestMirrorFailureClassification"}, leaves: transportCases},
 		{pkg: "./mtc/mirror", roots: []string{"TestStageCheckpointJournalUnavailable", "TestMirrorStoredDuplicateAfterRestart"},
 			leaves: []string{"TestMirrorStoredDuplicateAfterRestart/issuer", "TestMirrorStoredDuplicateAfterRestart/mirror"}},
 		{pkg: "./mtc/ledger", roots: []string{"TestLDPSelectionAtomicHistory", "TestNoSQLFamilyMirrorReplacement", "TestNoSQLFamilyMirrorReplacementFailure", "TestNoSQLFamilyRotatedCheckpoint"},
@@ -206,6 +263,13 @@ func regressionSuitesFor(goos string) []regressionSuite {
 
 func runRegressionSuites(r *report, out, root string, env []string, mod string, full bool) error {
 	suites := regressionSuites()
+	if !full {
+		// The quick profile uses the same local crypto module as the CA.
+		// Full runs require these exact cases in the crypto module itself.
+		proof := checkpointMerkleSuite()
+		proof.pkg = "github.com/BorealCryptosystems/bigfoot-ca/crypto/mtc/merkle"
+		suites = append(suites, proof)
+	}
 	if full {
 		// The consumer graph of nosql and race instrumentation remain
 		// independent checks. Other roots are required in the full module.
@@ -231,7 +295,7 @@ func runRegressionSuites(r *report, out, root string, env []string, mod string, 
 func checkpointCLISuite() regressionSuite {
 	return regressionSuite{pkg: "./command/certificate", roots: []string{
 		"TestGenerationPolicyComparison", "TestGenerationSourceSelection",
-		"TestGenerationSourceControls", "TestGenerationCheckpointCLI",
+		"TestGenerationSourceControls", "TestGenerationCheckpointCLI", "TestFrozenCheckpointFile", "TestGenerationOfflineContinuity",
 	}}
 }
 
@@ -494,6 +558,25 @@ func slhSuite(pkg string, roots ...string) regressionSuite {
 	return s
 }
 
+func checkpointMerkleSuite() regressionSuite {
+	s := regressionSuite{pkg: "./mtc/merkle", roots: []string{
+		"TestPartitionPairwiseConsistency", "TestPartitionAnnex", "TestPartitionBounds", "TestPartitionExtendBounds",
+		"TestPrefixComparisonContracts", "TestPrefixVectors", "TestPartitionPrefixProof", "TestPrefixBounds", "TestPrefixSparseTargets",
+	}, leaves: []string{"TestPrefixComparisonContracts/bound", "TestPrefixComparisonContracts/damaged"}}
+	for _, name := range []string{
+		"A1-A3", "A2-damaged", "A4-fork", "A4-reference",
+		"A4-A5-P4-to-N5", "A4-A5-P4-to-B5", "A4-A5-P4-to-D5", "A5-H3-to-R5",
+		"A5-power-of-two-no-witness", "A6-power-of-two-witness", "A6-unequal", "A6-flip",
+		"A6-truncate", "A6-append", "A9-B5-to-B6", "A9-N5-vs-B6",
+		"A9-B5-to-B7", "A9-N5-vs-B7", "A9-B5-to-B8", "A9-N5-vs-B8",
+		"A9-B5-to-Z6", "A9-N5-vs-Z6", "A9-siblings", "A9-current-H",
+		"A9-after-advance",
+	} {
+		s.leaves = append(s.leaves, "TestPrefixVectors/"+name)
+	}
+	return s
+}
+
 func moduleRequirements(module, goos string, env []string) []regressionSuite {
 	switch module {
 	case "crypto":
@@ -504,7 +587,7 @@ func moduleRequirements(module, goos string, env []string) []regressionSuite {
 			slhSuite("./jose", "TestSLHProofV1HeaderAndSignature"),
 			slhSuite("./composite", "TestVerifySLHPathAllProfiles"),
 			{pkg: "./mtctls", roots: []string{"TestProvenanceManifest", "TestProvenanceManifestRejectsDrift"}},
-			{pkg: "./mtc/merkle", roots: []string{"TestPartitionPairwiseConsistency", "TestPartitionAnnex", "TestPartitionBounds", "TestPartitionExtendBounds"}},
+			checkpointMerkleSuite(),
 		}
 	case "certificates":
 		suites := []regressionSuite{

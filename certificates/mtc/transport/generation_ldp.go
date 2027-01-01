@@ -52,7 +52,7 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 	if err != nil {
 		return GenerationLDPResult{}, err
 	}
-	if !selected.Document.AllowsSource("ldp-amendment-v3") || selected.Document.LDP == nil {
+	if !selected.Document.AllowsSource("ldp-amendment-v3") || selected.Document.LDP == nil || selected.Document.Continuity == nil {
 		return GenerationLDPResult{}, errInput
 	}
 	// Charge even the policy read to the single acquisition deadline.
@@ -97,10 +97,15 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 	}
 	defer rpc.Close()
 
-	freshness := ldp.Freshness{MaxAge: time.Duration(retrieval.MaxCheckpointAgeSeconds) * time.Second,
-		MaxFutureSkew: time.Duration(retrieval.MaxFutureSkewSeconds) * time.Second}
+	// Do not request archives for a target already outside the generation's
+	// stricter admission window. It still participates in comparisons.
+	limits := selected.Document.Continuity
+	freshness := ldp.Freshness{
+		MaxAge:        time.Duration(min(limits.MaxAgeSeconds, retrieval.MaxCheckpointAgeSeconds)) * time.Second,
+		MaxFutureSkew: time.Duration(min(limits.FutureSkewSeconds, retrieval.MaxFutureSkewSeconds)) * time.Second,
+	}
 	var failures error
-	seen := map[uint64]*truststate.LDPObservation{}
+	seen := view.DistributionObservation()
 	var archive archiveSelection
 
 	for _, endpoint := range endpoints {
@@ -118,35 +123,53 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 		if err := view.Current(ctx, attemptTime); err != nil {
 			return GenerationLDPResult{}, err
 		}
-		response, err := rpc.FetchV3(ctx, endpoint, ldp.RequestV3{Subtree: source.Interval})
-		if err != nil {
-			failures = errors.Join(failures, err)
+		response, fetchErr := rpc.FetchObservationV3(ctx, endpoint, ldp.RequestV3{Subtree: source.Interval})
+		if fetchErr != nil && response.Checkpoint.Size == 0 {
+			failures = errors.Join(failures, fetchErr)
 			continue
 		}
-		// Authenticate the quorum independently of any companion or proof.
-		// A broken proof must not erase an authenticated fork observation.
-		observation, err := view.ObserveLDPTarget(ctx, response.Checkpoint, seen[response.Checkpoint.Size])
-		if err != nil {
-			if errors.Is(err, ldp.ErrEncoding) {
+		// Observe the checkpoint and all available cuts before signature
+		// age, an invalid companion, or a bad landmark can prevent delivery.
+		compare := func(partition *merkle.Partition) error {
+			evidence := checkpointObservation(client.LogNumber, response, partition)
+			return seen.Compare(ctx, "ldp-amendment-v3", evidence, freshness.MaxAge, freshness.MaxFutureSkew)
+		}
+		if err := compare(&response.Window); err != nil {
+			if retryEndpoint(err) {
 				failures = errors.Join(failures, err)
 				continue
 			}
 			return GenerationLDPResult{}, err
 		}
-		seen[response.Checkpoint.Size] = observation
+		if client.OlderProof != nil && response.Checkpoint.Size < expected.Size {
+			if err := compare(client.OlderProof); err != nil {
+				return GenerationLDPResult{}, err
+			}
+		}
+		if fetchErr != nil {
+			failures = errors.Join(failures, fetchErr)
+			continue
+		}
 		observed, err := ldp.AuthenticateResponseV3(response, source, policy, nil, time.Now().UTC(), freshness,
 			retrieval.MaxLandmarkBytes, retrieval.MaxActiveLandmarks)
 		if err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}
-		partition, err := continuityPartition(ctx, rpc, endpoint, response, expected, &archive)
+		var observationErr error
+		partition, err := continuityPartition(ctx, rpc, endpoint, response, expected, &archive, func(p *merkle.Partition) error {
+			observationErr = compare(p)
+			return observationErr
+		})
+		if observationErr != nil {
+			return GenerationLDPResult{}, observationErr
+		}
 		if err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}
 		if response.Checkpoint.Size < expected.Size {
-			if client.OlderProof == nil || !selected.Document.Continuity.AllowOlderCertificate {
+			if client.OlderProof == nil || !limits.AllowOlderCertificate {
 				failures = errors.Join(failures, truststate.ErrOlderCheckpoint)
 				continue
 			}
@@ -183,6 +206,27 @@ func (client GenerationLDPClient) Retrieve(ctx context.Context, der, crlDER []by
 		return GenerationLDPResult{Subtrees: live, Certificate: leaf, Distribution: observed}, nil
 	}
 	return GenerationLDPResult{}, errors.Join(ldp.ErrRetrieval, failures, ctx.Err())
+}
+
+// Only a branch starting at zero can supply a checkpoint prefix.
+// The reader verifies each link and the window independently of one another.
+func checkpointObservation(log uint16, response ldp.ResponseV3, partition *merkle.Partition) truststate.GenerationLogEvidence {
+	c := response.Checkpoint
+	evidence := truststate.GenerationLogEvidence{Number: log, Size: c.Size, Root: c.Root, LDP: &c, Partition: partition}
+	for _, p := range []*ldp.SubtreeProof{&response.Certificate, response.Companion} {
+		if p != nil && p.Source.Start == 0 && p.Source.End > 0 && p.Source.End < c.Size && p.TargetSize == c.Size && p.TargetRoot == c.Root {
+			evidence.Links = append(evidence.Links, prefixLink(evidence, p.Source.End, p.SourceRoot, p.Consistency))
+		}
+	}
+	return evidence
+}
+
+func prefixLink(target truststate.GenerationLogEvidence, size uint64, root merkle.Hash, path []merkle.Hash) truststate.PrefixEvidence {
+	return truststate.PrefixEvidence{
+		Prefix: truststate.GenerationHead{Log: target.Number, Size: size, Root: root},
+		Target: truststate.GenerationHead{Log: target.Number, Size: target.Size, Root: target.Root},
+		Path:   path,
+	}
 }
 
 func checkAcquisitionTime(leaf *x509.Certificate, now time.Time) error {
@@ -247,7 +291,7 @@ type archiveSelection struct {
 
 // The reader alone selects the archive cohort. A malformed object never
 // authorizes a more precise query or a change of target.
-func continuityPartition(ctx context.Context, rpc *ldp.Client, base string, r ldp.ResponseV3, h truststate.GenerationHead, archive *archiveSelection) (*merkle.Partition, error) {
+func continuityPartition(ctx context.Context, rpc *ldp.Client, base string, r ldp.ResponseV3, h truststate.GenerationHead, archive *archiveSelection, compare func(*merkle.Partition) error) (*merkle.Partition, error) {
 	c := r.Checkpoint
 	if h.Size == 0 || h.Size >= c.Size {
 		return nil, nil
@@ -264,6 +308,9 @@ func continuityPartition(ctx context.Context, rpc *ldp.Client, base string, r ld
 		return nil, err
 	}
 	p := long.Partition
+	if err := compare(&p); err != nil {
+		return nil, err
+	}
 	if p.VerifyTarget(c.Size, c.Root) != nil {
 		return nil, ldp.ErrContinuityInvalid
 	}
@@ -297,6 +344,9 @@ func continuityPartition(ctx context.Context, rpc *ldp.Client, base string, r ld
 	}
 	block, err := rpc.FetchObjectV3(ctx, base, req)
 	if err != nil {
+		return nil, err
+	}
+	if err := compare(&block.Partition); err != nil {
 		return nil, err
 	}
 	if desc.Status != block.Status || desc.Mask != block.Mask || block.Partition.VerifyArchive(h.Size, h.Root, c.Size, c.Root, 0, desc.Mask, compact) != nil {

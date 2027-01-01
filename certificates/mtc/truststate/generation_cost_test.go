@@ -85,7 +85,7 @@ func TestGenerationTransitionCost(t *testing.T) {
 func TestGenerationRecordCost(t *testing.T) {
 	record := generationRecordFixture()
 	limits := generationRecordLimits{MaxHeads: math.MaxUint16}
-	limits.MaxRanges = (database.MaxBoundedGetValueBytes - generationRecordFixedBytes - generationHeadBytes*limits.MaxHeads) / generationRangeBytes
+	limits.MaxRanges = (database.MaxBoundedGetValueBytes - generationRecordFixedBytes - journalBytes*limits.MaxHeads) / generationRangeBytes
 	record.Heads = make([]generationHead, limits.MaxHeads)
 	for i := range record.Heads {
 		record.Heads[i] = generationHead{Log: uint16(i + 1), Size: 1, Root: [32]byte{1}}

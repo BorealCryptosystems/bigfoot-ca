@@ -37,6 +37,7 @@ type generationMTCReader struct {
 	files              *truststate.GenerationFiles
 	view               *truststate.GenerationVerifier
 	source             string
+	continuity         bool
 	trust              mtccert.Trust
 	crl                []byte
 	log                uint16
@@ -95,6 +96,7 @@ func openGenerationMTCReader(operation context.Context, ctx *cli.Context, payloa
 		}
 	}
 	candidate.source = mode
+	candidate.continuity = selected.Document.Continuity != nil
 	if err := candidate.configure(ctx, representation); err != nil {
 		return nil, err
 	}
@@ -135,7 +137,7 @@ func openGenerationMTCReader(operation context.Context, ctx *cli.Context, payloa
 
 func (reader *generationMTCReader) configure(ctx *cli.Context, representation string) error {
 	mode := reader.source
-	private := mode == "c2sp-private" && representation == "landmark-relative"
+	private := mode == "c2sp-private" && (reader.continuity || representation == "landmark-relative")
 	public := mode == "c2sp-public"
 	if !private {
 		if err := rejectMTCOptions(ctx, "private distribution options are not used by this generation/representation", "distribution-url", "distribution-root", "distribution-client-cert", "distribution-client-key"); err != nil {
@@ -212,6 +214,9 @@ func retrieveMTCGeneration(operation context.Context, ctx *cli.Context, payload 
 		return err
 	}
 	if ctx.String("representation") == "standalone" {
+		if reader.continuity {
+			return reader.writeRetrieved(operation, primaryDER, nil, ctx.Args().Get(4))
+		}
 		if _, err := reader.view.VerifyStandalone(operation, primaryDER, time.Now().UTC()); err != nil {
 			return err
 		}
@@ -260,24 +265,36 @@ func (reader *generationMTCReader) relativeResult(operation context.Context, res
 	return result
 }
 
-func (reader *generationMTCReader) writeRelative(operation context.Context, primaryDER []byte, alternate ca.MTCBundle, path string) (result error) {
-	defer func() { result = reader.relativeResult(operation, result) }()
+func (reader *generationMTCReader) writeRelative(operation context.Context, primaryDER []byte, alternate ca.MTCBundle, path string) error {
 	relativeDER, err := decodeMTCRelativeBundle(alternate.PEM, reader.trust)
 	if err != nil {
-		return err
+		return reader.relativeResult(operation, err)
 	}
-	relative, err := x509.ParseCertificate(relativeDER)
-	if err != nil || relative.SerialNumber == nil || relative.SerialNumber.Sign() <= 0 || relative.SerialNumber.BitLen() > 64 || uint16(relative.SerialNumber.Uint64()>>48) != reader.log {
-		return errors.New("invalid landmark-relative MTC serial")
+	return reader.writeRetrieved(operation, primaryDER, relativeDER, path)
+}
+
+// A covered standalone retrieval uses the very same configured evidence
+// source as a relative retrieval. A local source never initiates discovery.
+func (reader *generationMTCReader) writeRetrieved(operation context.Context, primaryDER, relativeDER []byte, path string) (result error) {
+	defer func() { result = reader.relativeResult(operation, result) }()
+	der := primaryDER
+	if relativeDER != nil {
+		der = relativeDER
 	}
-	primary, err := x509.ParseCertificate(primaryDER)
-	if err != nil || !bytes.Equal(primary.RawTBSCertificate, relative.RawTBSCertificate) {
-		return errors.New("MTC representations differ for one ACME order")
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil || leaf.SerialNumber == nil || leaf.SerialNumber.Sign() <= 0 || leaf.SerialNumber.BitLen() > 64 || uint16(leaf.SerialNumber.Uint64()>>48) != reader.log {
+		return errors.New("invalid generation MTC serial")
+	}
+	if relativeDER != nil {
+		primary, err := x509.ParseCertificate(primaryDER)
+		if err != nil || !bytes.Equal(primary.RawTBSCertificate, leaf.RawTBSCertificate) {
+			return errors.New("MTC representations differ for one ACME order")
+		}
 	}
 	if err := reader.view.Current(operation, time.Now().UTC()); err != nil {
 		return err
 	}
-	index := relative.SerialNumber.Uint64() & (1<<48 - 1)
+	index := leaf.SerialNumber.Uint64() & (1<<48 - 1)
 	var live *truststate.GenerationLiveSubtree
 	if reader.timeout > 0 {
 		var cancel context.CancelFunc
@@ -286,24 +303,31 @@ func (reader *generationMTCReader) writeRelative(operation context.Context, prim
 	}
 	switch reader.source {
 	case "ldp-amendment-v3":
-		acquired, err := (transport.GenerationLDPClient{State: reader.files.GenerationStore, LogNumber: reader.log, MaxPolicyBytes: reader.limit}).Retrieve(operation, relativeDER, reader.crl)
+		acquired, err := (transport.GenerationLDPClient{State: reader.files.GenerationStore, LogNumber: reader.log, MaxPolicyBytes: reader.limit}).Retrieve(operation, der, reader.crl)
 		if err != nil {
 			return err
 		}
-		return reader.writeLDPResult(operation, acquired, primaryDER, relativeDER, path)
+		if relativeDER != nil {
+			return reader.writeLDPResult(operation, acquired, primaryDER, relativeDER, path)
+		}
+		if acquired.Certificate == nil || !bytes.Equal(acquired.Certificate.Raw, primaryDER) || acquired.Subtrees == nil {
+			return errors.New("LDP did not bind the standalone certificate to active subtrees")
+		}
+		live = acquired.Subtrees
 	case "c2sp-private":
 		live, err = (transport.GenerationDistributionClient{State: reader.files.GenerationStore, RPC: reader.rpc, LogNumber: reader.log, Limits: reader.limits}).FetchTrustedSubtree(operation, index, reader.crl)
 	case "c2sp-public":
 		live, err = reader.publicClient().FetchTrustedSubtree(operation, index)
 	case "files", "trusted-update", "none":
-		if _, _, err := reader.view.VerifyLandmarkRelative(operation, relativeDER, time.Now().UTC()); err != nil {
-			return err
-		}
+		// The writer checks retained subtrees only, offline.
 	default:
 		return errors.New("unsupported generation distribution mode")
 	}
 	if err != nil {
 		return err
+	}
+	if relativeDER == nil {
+		return reader.writeValidatedCertificate(operation, primaryDER, path, live)
 	}
 	return reader.writeVerifiedPair(operation, primaryDER, relativeDER, path, live)
 }
@@ -329,16 +353,17 @@ func (reader *generationMTCReader) writeVerifiedPair(operation context.Context, 
 		if _, err := live.VerifyStandalone(operation, primaryDER, time.Now().UTC()); err != nil {
 			return err
 		}
-		if _, err := live.VerifyRelative(operation, relativeDER, time.Now().UTC()); err != nil {
-			return err
-		}
 	} else if _, err := reader.view.VerifyStandalone(operation, primaryDER, time.Now().UTC()); err != nil {
 		return err
 	}
-	return reader.writeValidatedCertificate(operation, relativeDER, path, live)
+	return reader.writeCertificate(operation, relativeDER, path, live, true)
 }
 
 func (reader *generationMTCReader) writeValidatedCertificate(operation context.Context, der []byte, path string, live *truststate.GenerationLiveSubtree) error {
+	return reader.writeCertificate(operation, der, path, live, false)
+}
+
+func (reader *generationMTCReader) writeCertificate(operation context.Context, der []byte, path string, live *truststate.GenerationLiveSubtree, relative bool) error {
 	// A distribution list is not a trust-anchor announcement. Emit only the
 	// validated certificate and configured chain, never copy observed properties.
 	output := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
@@ -353,6 +378,21 @@ func (reader *generationMTCReader) writeValidatedCertificate(operation context.C
 		}
 	}
 	if err := reader.view.Current(operation, time.Now().UTC()); err != nil {
+		return err
+	}
+	var err error
+	now := time.Now().UTC()
+	switch {
+	case relative && live != nil:
+		_, err = live.VerifyRelative(operation, der, now)
+	case relative:
+		_, _, err = reader.view.VerifyLandmarkRelative(operation, der, now)
+	case reader.continuity && live != nil:
+		_, err = live.VerifyStandalone(operation, der, now)
+	case reader.continuity:
+		_, err = reader.view.VerifyStandalone(operation, der, now)
+	}
+	if err != nil {
 		return err
 	}
 	if err := writeExclusiveMTCFile(path, output); err != nil {

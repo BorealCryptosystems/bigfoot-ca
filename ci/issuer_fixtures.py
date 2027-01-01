@@ -116,7 +116,12 @@ def checkpoint_suites():
                    "readback-crl", "readback-policy", "readback-alarm",
                    "clock-crl", "clock-policy", "clock-alarm", "unchanged", "successor-clock")
     cases = {
-        "TestGenerationSharedCheckpointProcesses": ("pmax-restart",),
+        "TestGenerationSharedCheckpointProcesses": (
+            "pmax-restart", "policy-completion",
+            "pmax-before-resolution", "resolution-before-pmax",
+            "conflict-before-confirmation", "confirmation-before-conflict",
+            "replay-before-renewal", "renewal-before-replay",
+            "revocation-before-validation", "validation-before-revocation"),
         "TestGenerationSharedApplicationOutcome": (
             "private/advanced", "private/confirmed",
             "ldp-amendment-v3/advanced", "ldp-amendment-v3/confirmed"),

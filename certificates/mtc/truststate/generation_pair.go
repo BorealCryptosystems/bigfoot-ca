@@ -90,9 +90,11 @@ func (pair generationPair) capture(ctx context.Context) (capturedGenerationPair,
 	captured.configuration, captured.anchor = config, anchor
 	configEmpty := config[generationPolicyField] == nil && config[generationSecurityField] == nil
 	anchorEmpty := anchor[generationPolicyField] == nil && anchor[generationSecurityField] == nil
-	if configEmpty && pair.configuration.validateMarkers(config, true) != nil ||
-		anchorEmpty && pair.anchor.validateMarkers(anchor, true) != nil {
-		return capturedGenerationPair{}, ErrState
+	if err := pair.configuration.validateMarkers(config, configEmpty); err != nil {
+		return capturedGenerationPair{}, err
+	}
+	if err := pair.anchor.validateMarkers(anchor, anchorEmpty); err != nil {
+		return capturedGenerationPair{}, err
 	}
 	if anchorEmpty {
 		if !configEmpty {

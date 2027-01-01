@@ -216,6 +216,7 @@ func TestGenerationCheckpointCLI(t *testing.T) {
 	failedOutput := filepath.Join(t.TempDir(), "failed.pem")
 	err = reader.writeRelative(t.Context(), nil, ca.MTCBundle{}, failedOutput)
 	require.ErrorIs(t, err, truststate.ErrHeadAdvanced)
+	require.ErrorContains(t, err, "empty MTC certificate")
 	require.NoFileExists(t, failedOutput)
 	require.NoError(t, reader.close())
 	// Restore only the previous metadata to reproduce an interrupted pair.
@@ -256,23 +257,35 @@ func TestGenerationSourceSelection(t *testing.T) {
 	reader, err := open("--representation=landmark-relative")
 	require.NoError(t, err)
 	require.Equal(t, "files", reader.source)
-	deliver(reader)
-	require.NoError(t, reader.close())
-	reader, err = open("--source=c2sp-private")
-	require.NoError(t, err)
-	require.Equal(t, "c2sp-private", reader.source)
 	require.Nil(t, reader.rpc)
+	deliver(reader)
 	require.NoError(t, reader.close())
 	for _, source := range []string{"ldp-amendment-v2", "ldp-amendment-v3", "c2sp-public", "none", "", "Files"} {
 		reader, err = open("--source=" + source)
 		require.ErrorContains(t, err, "source is not approved by this generation")
 		require.Nil(t, reader)
 	}
-	// Missing mTLS credentials must not make relative retrieval use files.
-	bounds := []string{"--representation=landmark-relative", "--distribution-timeout=10s", "--max-checkpoint-age=1h", "--max-future-skew=1s", "--max-checkpoint-bytes=8192", "--max-landmark-bytes=8192", "--max-active-landmarks=8", "--max-tile-requests=10"}
-	reader, err = open(append(bounds, "--source=c2sp-private")...)
-	require.ErrorContains(t, err, "read MTC distribution root")
-	require.Nil(t, reader)
+	// Under continuity both representations require the selected private
+	// source. Missing credentials must never silently select files.
+	bounds := []string{"--source=c2sp-private", "--distribution-timeout=10s", "--max-checkpoint-age=1h", "--max-future-skew=1s", "--max-checkpoint-bytes=8192", "--max-landmark-bytes=8192", "--max-active-landmarks=8", "--max-tile-requests=10"}
+	dir := t.TempDir()
+	_, _, client, root, key := generationCLITLS(t)
+	for name, b := range map[string][]byte{"client": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: client.Certificate[0]}), "root": root, "key": key} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), b, 0600))
+	}
+	for _, representation := range []string{"standalone", "landmark-relative"} {
+		options := append(bounds, "--representation="+representation)
+		reader, err = open(options...)
+		require.ErrorContains(t, err, "read MTC distribution root")
+		require.Nil(t, reader)
+		reader, err = open(append(options, "--distribution-url=https://127.0.0.1",
+			"--distribution-root="+filepath.Join(dir, "root"), "--distribution-client-cert="+filepath.Join(dir, "client"),
+			"--distribution-client-key="+filepath.Join(dir, "key"))...)
+		require.NoError(t, err)
+		require.Equal(t, "c2sp-private", reader.source)
+		require.NotNil(t, reader.rpc)
+		require.NoError(t, reader.close())
+	}
 	reader, err = open("--representation=landmark-relative", "--source=files")
 	require.NoError(t, err)
 	deliver(reader)

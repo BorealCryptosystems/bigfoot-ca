@@ -129,9 +129,16 @@ func (v *mtcGenerationLifecycleValidator) VerifyPrevious(ctx context.Context, de
 	if err != nil || captured.Version != snapshot.Version || captured.Digest != snapshot.Digest {
 		return nil, errors.Join(truststate.ErrGenerationChanged, err)
 	}
-	verified, standaloneErr := view.VerifyStandaloneForLifecycle(ctx, der, time.Now().UTC())
-	if standaloneErr == nil {
-		return verified, nil
+	// This generation uses private distribution and retains no roots.
+	// Under continuity, both encodings require the same live interval.
+	// Never let the syntactic presence of cosignatures select a weaker path.
+	var standaloneErr error
+	if snapshot.Document.Continuity == nil {
+		var verified *x509.Certificate
+		verified, standaloneErr = view.VerifyStandaloneForLifecycle(ctx, der, time.Now().UTC())
+		if standaloneErr == nil {
+			return verified, nil
+		}
 	}
 	parsed, err := x509.ParseCertificate(der)
 	if err != nil || parsed.SerialNumber == nil || parsed.SerialNumber.Sign() <= 0 ||

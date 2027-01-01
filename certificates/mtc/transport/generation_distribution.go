@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"strconv"
 	"time"
 
@@ -107,7 +108,14 @@ func (client GenerationDistributionClient) fetchObserved(ctx context.Context, in
 	if err != nil {
 		return nil, err
 	}
-	return fetchGenerationSubtree(ctx, reader, client.State, view, snapshot, note, index, client.Limits, observe(view))
+	seen := observe(view)
+	limits := client.Limits
+	limits.restrict(snapshot.Document.Continuity)
+	evidence, err := observeNote(ctx, reader, view, note, limits, seen, "c2sp-private", snapshot.Document.Continuity != nil, seen.ObservedAt())
+	if err != nil {
+		return nil, err
+	}
+	return fetchGenerationSubtree(ctx, reader, view, snapshot, evidence, index, limits, seen)
 }
 
 func generationResourceReader(rpc *Client, log uint16, limits GenerationDistributionLimits) DistributionClient {
@@ -120,25 +128,36 @@ func generationResourceReader(rpc *Client, log uint16, limits GenerationDistribu
 	}
 }
 
-// Capture the receipt time once, at the boundary where the complete
-// response set is available. It is never the clock for acceptance.
+// The receipt time is local to an observation. Admission rechecks the clock.
 type observeDistribution func(*truststate.GenerationVerifier) truststate.DistributionObservation
 
-func fetchGenerationSubtree(ctx context.Context, reader DistributionClient, state *truststate.GenerationStore,
-	view *truststate.GenerationVerifier, snapshot truststate.GenerationSnapshot, note []byte, index uint64, limits GenerationDistributionLimits, seen truststate.DistributionObservation,
-) (*truststate.GenerationLiveSubtree, error) {
-	evidence, err := readCheckpointVotesAt(ctx, reader, view, note, limits, seen.ObservedAt())
-	if err != nil {
-		return nil, err
+func (limits *GenerationDistributionLimits) restrict(p *truststate.ContinuityPolicy) {
+	if p != nil {
+		limits.MaxCheckpointAge = min(limits.MaxCheckpointAge, time.Duration(p.MaxAgeSeconds)*time.Second)
+		limits.MaxFutureSkew = min(limits.MaxFutureSkew, time.Duration(p.FutureSkewSeconds)*time.Second)
 	}
+}
+
+// An expired, authenticated note can prove a contradiction even though
+// readCheckpointVotesAt refuses it for delivery.
+func observeNote(ctx context.Context, reader DistributionClient, view *truststate.GenerationVerifier, note []byte,
+	limits GenerationDistributionLimits, seen truststate.DistributionObservation, channel string, covered bool, at time.Time,
+) (truststate.GenerationLogEvidence, error) {
+	evidence, err := readCheckpointVotesAt(ctx, reader, view, note, limits, at)
+	if covered && evidence.Size != 0 {
+		if checkErr := seen.Compare(ctx, channel, evidence, limits.MaxCheckpointAge, limits.MaxFutureSkew); checkErr != nil {
+			return truststate.GenerationLogEvidence{}, checkErr
+		}
+	}
+	return evidence, err
+}
+
+func fetchGenerationSubtree(ctx context.Context, reader DistributionClient,
+	view *truststate.GenerationVerifier, snapshot truststate.GenerationSnapshot, evidence truststate.GenerationLogEvidence, index uint64, limits GenerationDistributionLimits, seen truststate.DistributionObservation,
+) (*truststate.GenerationLiveSubtree, error) {
 	channel := "c2sp-private"
 	if reader.MirrorRPC != nil {
 		channel = "c2sp-public"
-	}
-	if snapshot.Document.Continuity != nil {
-		if err := seen.Check(ctx, channel, evidence, nil, limits.MaxCheckpointAge, limits.MaxFutureSkew); err != nil {
-			return nil, err
-		}
 	}
 	instance, head := view.CapturedHead()
 	if head.Size > evidence.Size {
@@ -151,6 +170,22 @@ func fetchGenerationSubtree(ctx context.Context, reader DistributionClient, stat
 	root := tlog.Hash(evidence.Root)
 	tiles := &verifiedTileReader{client: reader, ctx: ctx, remaining: limits.MaxTileRequests, cache: make(map[tlog.Tile][]byte)}
 	source := tlog.TileHashReader(tlog.Tree{N: int64(evidence.Size), Hash: root}, tiles)
+	covered := snapshot.Document.Continuity != nil
+	if covered && head.Size > 0 && head.Size < evidence.Size {
+		evidence.PreviousConsistency, err = remoteConsistencyPath(source, 0, evidence.Size, 0, head.Size, true)
+		if err != nil {
+			return nil, err
+		}
+		// At a power of two the ordinary path needs a seed. Use one
+		// already authenticated in a tile, without any additional query.
+		candidate := evidence
+		if root, ok := tiles.cachedPrefix(head.Size); ok {
+			candidate.Links = []truststate.PrefixEvidence{prefixLink(evidence, head.Size, root, evidence.PreviousConsistency)}
+		}
+		if err := seen.Compare(ctx, channel, candidate, limits.MaxCheckpointAge, limits.MaxFutureSkew); err != nil {
+			return nil, err
+		}
+	}
 	left, right, err := merkle.Cover(landmark.PreviousSize, landmark.Size)
 	if err != nil {
 		return nil, err
@@ -168,13 +203,20 @@ func fetchGenerationSubtree(ctx context.Context, reader DistributionClient, stat
 		if err != nil {
 			return nil, err
 		}
+		if covered && interval.Start == 0 && interval.End < evidence.Size {
+			candidate := evidence
+			candidate.Links = []truststate.PrefixEvidence{prefixLink(evidence, interval.End, hash, path)}
+			if err := seen.Compare(ctx, channel, candidate, limits.MaxCheckpointAge, limits.MaxFutureSkew); err != nil {
+				return nil, err
+			}
+		}
 		landmark.Subtrees = append(landmark.Subtrees, certificate.GenericTrustedSubtree{Start: interval.Start, End: interval.End, Hash: hash[:]})
 		evidence.Subtrees = append(evidence.Subtrees, truststate.GenerationSubtreeEvidence{
 			Landmark: landmark.Number, Start: interval.Start, End: interval.End, Consistency: path,
 		})
 	}
 
-	if head.Size > 0 && head.Size < evidence.Size {
+	if !covered && head.Size > 0 && head.Size < evidence.Size {
 		evidence.PreviousConsistency, err = remoteConsistencyPath(source, 0, evidence.Size, 0, head.Size, true)
 		if err != nil {
 			return nil, err
@@ -193,6 +235,23 @@ func fetchGenerationSubtree(ctx context.Context, reader DistributionClient, stat
 		return nil, errInput
 	}
 	return view.AcquireSubtreeAtHead(ctx, encoded, head, limits.MaxCheckpointAge, limits.MaxFutureSkew, time.Now().UTC())
+}
+
+func (tiles *verifiedTileReader) cachedPrefix(size uint64) (merkle.Hash, bool) {
+	if bits.OnesCount64(size) != 1 || size > merkle.MaxTreeSize {
+		return merkle.Hash{}, false
+	}
+	at := tlog.StoredHashIndex(bits.TrailingZeros64(size), 0)
+	want := tlog.TileForIndex(tiles.Height(), at)
+	for tile, data := range tiles.cache {
+		if tile.L == want.L && tile.N == want.N && tile.W >= want.W {
+			hash, err := tlog.HashFromTile(tile, data, at)
+			if err == nil {
+				return merkle.Hash(hash), true
+			}
+		}
+	}
+	return merkle.Hash{}, false
 }
 
 // Generation-bound acceptance uses a half-open time window, including
@@ -249,7 +308,8 @@ func readCheckpointVotesAt(ctx context.Context, reader DistributionClient, view 
 		return truststate.GenerationLogEvidence{}, fmt.Errorf("%w: checkpoint evidence exceeds budget", ErrRemote)
 	}
 	evidence := truststate.GenerationLogEvidence{Number: reader.LogNumber}
-	valid := 0
+	valid, fresh := 0, 0
+	requiredExpired := false
 	for _, v := range present {
 		if err := ctx.Err(); err != nil {
 			return truststate.GenerationLogEvidence{}, err
@@ -259,9 +319,14 @@ func readCheckpointVotesAt(ctx context.Context, reader DistributionClient, view 
 		if err != nil && (signer.Required || !errors.Is(err, cosign.ErrRejectedVote)) {
 			return truststate.GenerationLogEvidence{}, fmt.Errorf("%w: invalid checkpoint signature", ErrRemote)
 		}
-		if err == nil && freshGenerationVote(signature.Timestamp, now, limits.MaxCheckpointAge, limits.MaxFutureSkew) {
+		if err == nil && signature.Timestamp > 0 && signature.Timestamp <= math.MaxInt64 && signature.Timestamp <= uint64(now.Add(limits.MaxFutureSkew).Unix()) {
 			valid++
 			evidence.Size, evidence.Root = signed.Size, signed.Root
+			if freshGenerationVote(signature.Timestamp, now, limits.MaxCheckpointAge, limits.MaxFutureSkew) {
+				fresh++
+			} else if signer.Required {
+				requiredExpired = true
+			}
 		} else if signer.Required {
 			return truststate.GenerationLogEvidence{}, fmt.Errorf("%w: checkpoint signature outside freshness window", ErrRemote)
 		}
@@ -271,6 +336,9 @@ func readCheckpointVotesAt(ctx context.Context, reader DistributionClient, view 
 	}
 	if valid < policy.MinimumValid {
 		return truststate.GenerationLogEvidence{}, fmt.Errorf("%w: insufficient valid checkpoint votes", ErrRemote)
+	}
+	if requiredExpired || fresh < policy.MinimumValid {
+		return evidence, fmt.Errorf("%w: checkpoint signature outside freshness window", ErrRemote)
 	}
 	return evidence, ctx.Err()
 }

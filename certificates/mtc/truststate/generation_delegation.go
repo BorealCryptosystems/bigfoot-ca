@@ -70,7 +70,8 @@ func validGenerationServiceApproval(approval TrustTransitionApproval) bool {
 // fabricate response/TLS state from serialized input. The product transport
 // supplies its own pinned, redirect-free mTLS client's response directly.
 // The peer SPKI is checked before reading or decoding JSON, including on reused
-// connections and resumed TLS sessions. This method performs no store writes.
+// connections and resumed TLS sessions. Invalid delegated input cannot install trust.
+// Authenticated contradictions can still freeze an installed log.
 func (store *GenerationStore) PrepareDelegatedGeneration(ctx context.Context, response *http.Response,
 	approval TrustTransitionApproval, evidence []byte, now time.Time, maxResponseBytes int64,
 ) (prepared *PreparedGeneration, resultErr error) {
@@ -134,7 +135,8 @@ func (store *GenerationStore) PrepareDelegatedGeneration(ctx context.Context, re
 // PublicationSnapshot reads a coherent generation certified by this exact
 // configured update authority. A changed service key or origin cannot silently
 // publish the old authority's results. The HTTP handler passes its configured
-// TLS identity; recipients independently verify the real connection as well.
+// TLS identity. Recipients independently verify the real connection and,
+// for continuity, the validation target in each approved log with retained roots.
 func (store *GenerationStore) PublicationSnapshot(ctx context.Context, origin string, serviceSPKI [32]byte, now time.Time) (GenerationWireRecord, error) {
 	if store == nil {
 		return GenerationWireRecord{}, ErrState
@@ -148,7 +150,7 @@ func (store *GenerationStore) PublicationSnapshot(ctx context.Context, origin st
 		return GenerationWireRecord{}, ErrState
 	}
 	for _, h := range current.security.Heads {
-		if h.Conflict.Size != 0 && h.Log >= document.LogRange.First && h.Log <= document.LogRange.Last {
+		if h.frozen() && h.Log >= document.LogRange.First && h.Log <= document.LogRange.Last {
 			return GenerationWireRecord{}, ErrDivergence
 		}
 	}

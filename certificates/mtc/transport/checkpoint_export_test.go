@@ -5,13 +5,20 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/truststate"
 	"time"
 )
 
 // Observe real vote validation and mismatch classification separately.
 func CompareCheckpointResponsesForTest(ctx context.Context, reader DistributionClient, view *truststate.GenerationVerifier, note, mirrorNote []byte, limits GenerationDistributionLimits) error {
-	return compareCheckpointResponses(ctx, reader, view, note, mirrorNote, limits, view.DistributionObservation())
+	seen := view.DistributionObservation()
+	_, a := observeNote(ctx, reader, view, note, limits, seen, "c2sp-public", true, seen.ObservedAt())
+	if a != nil && !errors.Is(a, ErrRemote) {
+		return a
+	}
+	_, b := observeNote(ctx, reader, view, mirrorNote, limits, seen, "c2sp-public", true, time.Now().UTC())
+	return mismatchedNotes(ctx, a, b)
 }
 
 var ReadVotesAtForTest = readCheckpointVotesAt

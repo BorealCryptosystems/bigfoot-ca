@@ -132,13 +132,17 @@ func (p Partition) Verify(h uint64, old Hash, n uint64, target Hash) error {
 	return err
 }
 
+func (p Partition) validShape(n uint64) bool {
+	count, err := PartitionHashCount(p.Cuts)
+	return err == nil && p.Version == 1 && p.Cuts[len(p.Cuts)-1] == n && count == len(p.Hashes)
+}
+
 // FrontierAt verifies both roots and returns an owned CR(0,h), suitable
 // for a local cache bound by the caller to origin, generation, size and root.
 // A cut inside a perfect subtree cannot be inferred from its root.
 // For archival objects the caller must check VerifyArchive first.
 func (p Partition) FrontierAt(h uint64, old Hash, n uint64, target Hash) ([]Hash, error) {
-	count, err := PartitionHashCount(p.Cuts)
-	if err != nil || p.Version != 1 || p.Cuts[len(p.Cuts)-1] != n || count != len(p.Hashes) {
+	if !p.validShape(n) {
 		return nil, ErrProof
 	}
 	var f, cut frontier

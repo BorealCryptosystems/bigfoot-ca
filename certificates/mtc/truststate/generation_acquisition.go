@@ -32,11 +32,15 @@ type GenerationLiveEvidenceV1 struct {
 }
 
 type generationCheckpointFreshness struct {
-	older      bool
-	maxAge     time.Duration
-	futureSkew time.Duration
-	expires    time.Time
-	starts     time.Time
+	policyAge          time.Duration
+	policyStale        bool
+	compareOnly, stale bool
+	id                 [32]byte
+	older              bool
+	maxAge             time.Duration
+	futureSkew         time.Duration
+	expires            time.Time
+	starts             time.Time
 }
 
 func (fresh *generationCheckpointFreshness) include(timestamp uint64, now time.Time) error {
@@ -94,8 +98,9 @@ const (
 )
 
 func (view *GenerationVerifier) acquireSubtree(ctx context.Context, data []byte, expected *GenerationHead, age, skew time.Duration, now time.Time) (*GenerationLiveSubtree, error) {
+	received := time.Now().UTC()
 	for attempt := 0; ; attempt++ {
-		live, err := view.admit(ctx, data, expected, age, skew, now, admitSubtree, nil, attempt)
+		live, err := view.admit(ctx, data, expected, age, skew, now, admitSubtree, nil, attempt, received)
 		if !retryAdmission(err) || attempt+1 >= admissionAttempts {
 			return live, err
 		}
@@ -103,7 +108,7 @@ func (view *GenerationVerifier) acquireSubtree(ctx context.Context, data []byte,
 }
 
 func (view *GenerationVerifier) admit(ctx context.Context, evidenceBytes []byte,
-	expected *GenerationHead, maxAge, futureSkew time.Duration, now time.Time, mode admissionMode, outcome *CheckpointSubmission, attempt int,
+	expected *GenerationHead, maxAge, futureSkew time.Duration, now time.Time, mode admissionMode, outcome *CheckpointSubmission, attempt int, received time.Time,
 ) (*GenerationLiveSubtree, error) {
 	if mode == admitReference && outcome == nil || view == nil || view.store == nil || maxAge <= 0 || futureSkew < 0 ||
 		view.store.access != generationUse && view.store.access != generationAdmin && (mode != previewReference || view.store.access != generationInspect) {
@@ -122,13 +127,11 @@ func (view *GenerationVerifier) admit(ctx context.Context, evidenceBytes []byte,
 	if err := view.checkBindings(current.security); err != nil {
 		return nil, err
 	}
-	if current.security.logState(view.log).Conflict.Size != 0 {
-		// The freeze prevents acceptance, but an already delivered and
-		// authenticated third opinion must constrain independent recovery.
+	if current.security.logState(view.log).frozen() {
 		if mode == previewReference {
 			return nil, ErrDivergence
 		}
-		return nil, view.observeFrozen(ctx, before, current, document, evidenceBytes, mode, maxAge, futureSkew, attempt)
+		return nil, view.observeFrozen(ctx, before, current, document, evidenceBytes, mode, maxAge, futureSkew, attempt, received)
 	}
 	var proof GenerationLiveEvidenceV1
 	if err := decodeCanonicalGenerationJSON(evidenceBytes, view.store.pair.configuration.maxPolicy, &proof); err != nil {
@@ -142,7 +145,7 @@ func (view *GenerationVerifier) admit(ctx context.Context, evidenceBytes []byte,
 	}
 	referenceOnly := mode == admitReference || mode == previewReference
 	if referenceOnly {
-		if document.Continuity == nil || proof.Source != "files" || !reflect.DeepEqual(proof.Landmark, certificate.GenericLandmark{}) || len(proof.Log.Subtrees) > 0 {
+		if document.Continuity == nil || proof.Source != "files" {
 			return nil, ErrState
 		}
 	} else if proof.Source != "c2sp-private" && proof.Source != "c2sp-public" && proof.Source != "ldp-amendment-v3" {
@@ -155,18 +158,16 @@ func (view *GenerationVerifier) admit(ctx context.Context, evidenceBytes []byte,
 	// A malformed landmark or a bad proof cannot conceal an authenticated
 	// conflicting root. Inspect the opinion before any subtree decision.
 	if document.Continuity != nil {
-		if c, found := current.security.logState(view.log).conflictsWith(proof.Log, view.security.head(view.log)); found {
-			bounds := document.freshness(proof.Source)
-			bounds.maxAge = min(maxAge, bounds.maxAge)
-			bounds.futureSkew = min(futureSkew, bounds.futureSkew)
-			if err := authenticateGenerationTarget(ctx, document, proof.Log, now, &bounds); err != nil {
-				return nil, err
-			}
-			if mode == previewReference {
-				return nil, ErrDivergence
-			}
-			return nil, view.reportConflict(ctx, before, current, document, c, bounds, attempt)
+		bounds := document.freshness(proof.Source)
+		bounds.policyAge = bounds.maxAge
+		bounds.maxAge = min(maxAge, bounds.maxAge)
+		bounds.futureSkew = min(futureSkew, bounds.futureSkew)
+		if err := view.compareOne(ctx, before, current, document, proof.Log, received, bounds, mode == previewReference, attempt); err != nil {
+			return nil, err
 		}
+	}
+	if referenceOnly && (!reflect.DeepEqual(proof.Landmark, certificate.GenericLandmark{}) || len(proof.Log.Subtrees) > 0) {
+		return nil, ErrState
 	}
 	if !referenceOnly && !now.Before(time.Unix(proof.Landmark.ExpiresAt, 0)) {
 		return nil, ErrState
@@ -224,9 +225,6 @@ func (view *GenerationVerifier) admit(ctx context.Context, evidenceBytes []byte,
 	head, err := verifyGenerationLogEvidenceAt(ctx, document,
 		log,
 		proof.Log, previous, now, false, &freshness)
-	if errors.Is(err, ErrDivergence) && previous != nil && mode != previewReference {
-		return nil, view.reportConflict(ctx, before, current, document, HeadConflict{Size: previous.Size, First: previous.Root, Second: proof.Log.Root}, freshness, attempt)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -308,14 +306,14 @@ func (view *GenerationVerifier) admit(ctx context.Context, evidenceBytes []byte,
 // PreviewCheckpoint validates a file package without modifying either store.
 // Submission repeats all checks against current durable state.
 func (view *GenerationVerifier) PreviewCheckpoint(ctx context.Context, data []byte) error {
-	_, err := view.admit(ctx, data, nil, 24*time.Hour, time.Hour, time.Now().UTC(), previewReference, nil, 0)
+	_, err := view.admit(ctx, data, nil, 24*time.Hour, time.Hour, time.Now().UTC(), previewReference, nil, 0, time.Now().UTC())
 	return err
 }
 
 // VerifyOlderRelative discards the temporary roots after checking this leaf.
 // It cannot return an acquisition handle or announce new trusted material.
 func (view *GenerationVerifier) VerifyOlderRelative(ctx context.Context, data, der []byte) (*x509.Certificate, error) {
-	live, err := view.admit(ctx, data, nil, 24*time.Hour, time.Hour, time.Now().UTC(), admitOlder, nil, 0)
+	live, err := view.admit(ctx, data, nil, 24*time.Hour, time.Hour, time.Now().UTC(), admitOlder, nil, 0, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}

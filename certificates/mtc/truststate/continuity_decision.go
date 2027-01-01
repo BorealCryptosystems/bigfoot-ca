@@ -93,11 +93,17 @@ func (v *GenerationVerifier) checkConflictLeaf(ctx context.Context, before captu
 		return nil, ErrState
 	}
 	f := d.freshness(proof.Source)
-	if err := authenticateGenerationTarget(ctx, d, proof.Log, now, &f); err != nil {
+	o, err := qualify(ctx, d, proof.Log, now, f)
+	if err != nil {
 		return nil, err
 	}
-	if c, found := h.conflictsWith(proof.Log, current.security.head(v.log)); found {
-		return nil, v.reportConflict(ctx, before, current, d, c, f, 0)
+	if !h.containsPosition(o.GenerationHead) || o.stale {
+		if err := v.compareOne(ctx, before, current, d, proof.Log, now, f, false, 0); err != nil {
+			return nil, err
+		}
+	}
+	if err := authenticateGenerationTarget(ctx, d, proof.Log, now, &f); err != nil {
+		return nil, err
 	}
 	if f.expires.IsZero() || !now.Before(f.expires) || !now.Before(time.Unix(proof.Landmark.ExpiresAt, 0)) ||
 		len(proof.Log.PreviousConsistency) != 0 || proof.Log.Partition != nil || proof.Landmark.Size > proof.Log.Size {

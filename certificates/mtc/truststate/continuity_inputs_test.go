@@ -70,6 +70,8 @@ func TestContinuityIndependentLogs(t *testing.T) {
 			if action == "alarm" {
 				resolution, err := r.store.PendingConflict(ctx, 1)
 				require.NoError(t, err)
+				checkEqualAlarm(t, resolution.Conflict, head.Size, head.Root, other.Root)
+				pending.Conflict = resolution.Conflict
 				require.Equal(t, pending, resolution)
 				_, err = r.store.OpenVerifier(ctx, 1, r.crl, time.Now())
 				require.ErrorIs(t, err, ErrDivergence)
@@ -132,6 +134,23 @@ func TestContinuityReferenceOnly(t *testing.T) {
 	reject("trust-anchor-list", list)
 	reject("standalone-certificate", r.f.standalone)
 	leaf, err := v.VerifyStandalone(ctx, r.f.standalone, time.Now())
+	require.Error(t, err, "a quorum does not establish the missing link to the checkpoint")
+	require.Nil(t, leaf)
+	_, err = v.VerifyStandaloneForLifecycle(ctx, r.f.standalone, time.Now())
+	require.Error(t, err)
+	// An independent, generic MTC check accepts this quorum without a
+	// retained subtree. It conveys no local continuity assurance.
+	outside, err := r.f.document.policyForLog(1, time.Now())
+	require.NoError(t, err)
+	outside.Landmarks = nil
+	leaf, err = certificate.VerifyStandaloneWithPolicy(r.f.standalone, outside)
+	require.NoError(t, err)
+	require.Equal(t, r.f.standalone, leaf.Raw)
+	// A fresh acquisition authenticates the exact [0,1) root against H3.
+	bound := r.packet(t, v, sourcePrivate, 0, 3, 0)
+	live, err := v.AcquireSubtree(ctx, crossBytes(t, bound), time.Minute, 0, time.Now())
+	require.NoError(t, err)
+	leaf, err = live.VerifyStandalone(ctx, r.f.standalone, time.Now())
 	require.NoError(t, err)
 	require.Equal(t, r.f.standalone, leaf.Raw)
 	require.Equal(t, before, r.capture(t))
@@ -157,7 +176,11 @@ func TestContinuityNilFreshness(t *testing.T) {
 // authenticated views survive the operation, the policy change and reopen.
 func TestContinuityAdditionalViews(t *testing.T) {
 	for _, reason := range []string{"signature", "expired", "future", "quorum", "source", "digest", "version", "instance", "number"} {
-		t.Run("reject-"+reason, func(t *testing.T) {
+		name := "reject-" + reason
+		if reason == "expired" {
+			name = "record-stale"
+		}
+		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			r := newCrossReader(t, 8)
 			v, _ := r.conflictProof(t)
@@ -191,6 +214,16 @@ func TestContinuityAdditionalViews(t *testing.T) {
 				p.Log.Number++
 			}
 			require.ErrorIs(t, v.SubmitCheckpoint(ctx, crossBytes(t, p)), ErrDivergence)
+			if reason == "expired" {
+				r.reopen(t, false)
+				updated := r.pending(t)
+				require.False(t, initial.matches(generationHead{Conflict: updated.Conflict, Additional: updated.Additional}))
+				require.Equal(t, initial.Resume, updated.Resume)
+				require.Equal(t, initial.Conflict, updated.Conflict)
+				require.Len(t, updated.Additional, 1)
+				require.Equal(t, p.Log.Root, updated.Additional[0].Second)
+				return
+			}
 			require.Equal(t, before, r.capture(t))
 			r.reopen(t, false)
 			unchanged, e := r.store.PendingConflict(ctx, 1)
@@ -232,7 +265,7 @@ func TestContinuityAdditionalViews(t *testing.T) {
 		choice.Resume = GenerationHead{Log: 1, Size: 5, Root: root}
 		r.doc.Resolution = &choice
 		r.rejectUnauthenticatedPreparation(t, root)
-		// The proposal cannot add an opinion that only it accepts.
+		// An expired but otherwise qualified third opinion invalidates the approval.
 		before := r.capture(t)
 		f := r.f
 		f.now = f.now.Add(-5 * time.Minute)
@@ -240,13 +273,13 @@ func TestContinuityAdditionalViews(t *testing.T) {
 		item.Subtrees = nil
 		r.doc.Continuity.MaxAgeSeconds = 600
 		e = attempt()
-		require.Error(t, e)
-		require.NotErrorIs(t, e, ErrDivergence)
-		require.Equal(t, before, r.capture(t))
+		require.ErrorIs(t, e, ErrDivergence)
 		r.reopen(t, false)
-		require.Equal(t, before, r.capture(t))
+		require.Len(t, r.pending(t).Additional, 1)
 		// A contradiction valid under the installed policy must survive
 		// even if the proposed recovery window would reject the opinion.
+		root = merkle.LeafHash([]byte("another contradictory reference"))
+		choice.Resume.Root = root
 		f = r.f
 		f.now = f.now.Add(-time.Minute)
 		item = f.signedSize(t, 1, 5, root)
@@ -264,8 +297,9 @@ func TestContinuityAdditionalViews(t *testing.T) {
 		require.NoError(t, e)
 		require.Equal(t, old.Resume, after.Resume)
 		require.Equal(t, old.Conflict, after.Conflict)
-		require.Len(t, after.Additional, 1)
-		require.Equal(t, root, after.Additional[0].Second)
+		require.Len(t, after.Additional, 2)
+		require.NotEqual(t, after.Additional[0].SecondID, after.Additional[1].SecondID)
+		require.Equal(t, root, after.Additional[1].Second)
 	})
 
 	t.Run("files-policy-after-restart", func(t *testing.T) {
@@ -286,8 +320,7 @@ func TestContinuityAdditionalViews(t *testing.T) {
 		r.doc.Logs = r.f.document.Logs[:1]
 		root := merkle.LeafHash([]byte("policy update third root"))
 		r.rejectUnauthenticatedPreparation(t, root)
-		// Only the proposed policy accepts a five-minute-old opinion.
-		// No policy change or alarm extension is allowed.
+		// An expired but otherwise qualified third opinion invalidates the approval.
 		before := r.capture(t)
 		r.doc.Continuity.MaxAgeSeconds = 600
 		f := r.f
@@ -297,11 +330,9 @@ func TestContinuityAdditionalViews(t *testing.T) {
 		payload, approval, raw := localGenerationInput(t, r.doc, []GenerationLogEvidence{older}, r.f.now)
 		prepared, e := r.store.PrepareLocalGeneration(ctx, payload, approval, raw, time.Now())
 		require.Nil(t, prepared)
-		require.Error(t, e)
-		require.NotErrorIs(t, e, ErrDivergence)
-		require.Equal(t, before, r.capture(t))
+		require.ErrorIs(t, e, ErrDivergence)
 		r.reopen(t, false)
-		require.Equal(t, before, r.capture(t))
+		require.Len(t, r.pending(t).Additional, 1)
 		// Only the installed policy accepts this one-minute-old opinion.
 		// Preserve it without advancing H or activating the proposal.
 		r.doc.Continuity.MaxAgeSeconds = 15
@@ -320,7 +351,8 @@ func TestContinuityAdditionalViews(t *testing.T) {
 		require.NoError(t, e)
 		require.Equal(t, old.Resume, current.Resume)
 		require.Equal(t, old.Conflict, current.Conflict)
-		require.Len(t, current.Additional, 1)
+		require.Len(t, current.Additional, 2)
+		require.NotEqual(t, current.Additional[0].SecondID, current.Additional[1].SecondID)
 		require.Equal(t, root, current.Additional[0].Second)
 		prev, e := before.current()
 		require.NoError(t, e)
@@ -387,7 +419,9 @@ func TestContinuityAdditionalViews(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, stale.Conflict, stored.Conflict)
 	require.Equal(t, stale.Resume, stored.Resume)
-	require.Equal(t, []HeadConflict{{Size: 5, First: first.Root, Second: third.Root}, {Size: 7, First: nextA.Root, Second: nextB.Root}}, stored.Additional)
+	require.Len(t, stored.Additional, 2)
+	checkEqualAlarm(t, stored.Additional[0], 5, first.Root, third.Root)
+	checkEqualAlarm(t, stored.Additional[1], 7, nextA.Root, nextB.Root)
 	r.doc.PolicyVersion++
 	r.doc.Continuity.Sources = []string{sourceFiles}
 	r.doc.Public = nil
@@ -416,12 +450,10 @@ func (r *crossReader) rejectUnauthenticatedPreparation(t *testing.T, root merkle
 	before := r.capture(t)
 	old, err := r.store.PendingConflict(ctx, 1)
 	require.NoError(t, err)
-	for _, reason := range []string{"signature", "expired", "future", "quorum"} {
+	for _, reason := range []string{"signature", "future", "quorum"} {
 		t.Run(reason, func(t *testing.T) {
 			f := r.f
 			switch reason {
-			case "expired":
-				f.now = f.now.Add(-time.Hour)
 			case "future":
 				f.now = f.now.Add(time.Hour)
 			}

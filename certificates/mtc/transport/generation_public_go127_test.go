@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/json"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -157,7 +158,7 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 		_, err = bad.FetchTrustedSubtree(t.Context(), 2)
 		require.Error(t, err)
 	}
-	for _, scenario := range []string{"same_note_fork", "distinct_fork", "above_head", "optional_invalid_fork", "optional_invalid_ca", "public_age", "local_deadline"} {
+	for _, scenario := range []string{"same_note_fork", "distinct_fork", "above_head", "optional_invalid_fork", "optional_invalid_ca", "public_age", "local_deadline", "stale_ca_mirror_unavailable", "tile_prefix_conflict"} {
 		t.Run("continuity/"+scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			generation, err := truststate.OpenGenerationFilesForBootstrap(t.Context(), filepath.Join(dir, "configuration"), filepath.Join(dir, "anchor"), document.Instance, 1<<20, time.Second)
@@ -182,6 +183,9 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 				policy.Limits.MaxCosignatures = 3
 			}
 			policy.Continuity = &truststate.ContinuityPolicy{Sources: []string{"c2sp-public"}, AllowBootstrap: true, MaxAgeSeconds: 3600, FutureSkewSeconds: 60}
+			if scenario == "tile_prefix_conflict" {
+				policy.Continuity.Sources = append(policy.Continuity.Sources, "files")
+			}
 			wire, err := truststate.EncodeTrustGenerationV1(policy, time.Now(), 1<<20)
 			require.NoError(t, err)
 			prepared, err := generation.PrepareLocalGeneration(t.Context(), wire, truststate.TrustTransitionApproval{PolicyVersion: 1, Digest: sha256.Sum256(wire), Validation: policy.Validation}, nil, time.Now())
@@ -190,6 +194,40 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 			require.NoError(t, err)
 			active := client
 			active.State = generation.GenerationStore
+			if scenario == "tile_prefix_conflict" {
+				// The input head is a power of two. Its path alone cannot
+				// establish the honest prefix. The authenticated tile can.
+				view, e := active.OpenTrust(t.Context())
+				require.NoError(t, e)
+				badRoot := merkle.LeafHash([]byte("other prefix"))
+				note := signedC2SPTarget(t, source.CAID, 2, badRoot, signers...)
+				evidence, e := ReadCheckpointVotesForTest(t.Context(), DistributionClient{LogNumber: 1}, view, note, active.Limits)
+				require.NoError(t, e)
+				instance, _ := view.CapturedHead()
+				payload, e := json.Marshal(truststate.GenerationLiveEvidenceV1{
+					FormatVersion: 1, Source: "files", Instance: instance, PolicyVersion: policy.PolicyVersion,
+					Digest: sha256.Sum256(wire), Log: evidence,
+				})
+				require.NoError(t, e)
+				require.NoError(t, view.SubmitCheckpoint(t.Context(), payload))
+				active.Limits.MaxEntryBundleBytes = 1
+				refused, e := active.FetchTrustedSubtree(t.Context(), 2)
+				require.ErrorIs(t, e, truststate.ErrDivergence)
+				require.Nil(t, refused)
+				conflict, e := generation.PendingConflict(t.Context(), 1)
+				require.NoError(t, e)
+				require.Equal(t, truststate.GenerationHead{Log: 1, Size: 2, Root: badRoot}, conflict.Resume)
+				c := conflict.Conflict
+				require.Equal(t, uint64(2), c.Size)
+				require.Equal(t, uint64(3), c.SecondSize)
+				require.Equal(t, badRoot, c.First)
+				require.NotEqual(t, badRoot, c.Derived)
+				require.Equal(t, heads.Heads[0].Root, c.Second)
+				path, e := c.PrefixPath()
+				require.NoError(t, e)
+				require.True(t, merkle.VerifyConsistency(c.SecondSize, 0, c.Size, path, c.Derived, c.Second))
+				return
+			}
 			live, err := active.FetchTrustedSubtree(t.Context(), 2)
 			require.NoError(t, err)
 			_, err = live.VerifyRelative(t.Context(), relativeDER, time.Now())
@@ -207,7 +245,11 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 				_, err := active.FetchTrustedSubtree(t.Context(), 0)
 				require.ErrorIs(t, err, want)
 				require.Greater(t, caProbe.checkpoints.Load(), caBefore)
-				require.Greater(t, mirrorProbe.checkpoints.Load(), mirrorBefore)
+				if scenario == "same_note_fork" || scenario == "stale_ca_mirror_unavailable" {
+					require.Equal(t, mirrorBefore, mirrorProbe.checkpoints.Load(), "a CA contradiction must stop before contacting the mirror")
+				} else {
+					require.Greater(t, mirrorProbe.checkpoints.Load(), mirrorBefore)
+				}
 				require.Equal(t, caReads, caProbe.data.Load())
 				require.Equal(t, mirrorReads, mirrorProbe.data.Load())
 			}
@@ -284,6 +326,11 @@ func checkGenerationPublicDistribution(t *testing.T, source PrivateDistribution,
 				require.NoError(t, live.Current(t.Context(), time.Now()))
 				caProbe.note.Store(nil)
 				mirrorProbe.note.Store(&fork)
+			} else if scenario == "stale_ca_mirror_unavailable" {
+				expiredFork := signedAtC2SP(t, uint64(time.Now().Unix()-7200), source.CAID, 3, merkle.LeafHash([]byte("stale CA root")), signers...)
+				caProbe.note.Store(&expiredFork)
+				mirrorProbe.unavailable.Store(true)
+				defer mirrorProbe.unavailable.Store(false)
 			} else if scenario == "same_note_fork" {
 				caProbe.note.Store(&fork)
 				mirrorProbe.note.Store(&fork)

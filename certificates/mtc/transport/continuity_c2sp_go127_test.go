@@ -26,6 +26,7 @@ import (
 type c2spProbe struct {
 	note        atomic.Pointer[[]byte]
 	checkpoints atomic.Int32
+	unavailable atomic.Bool
 	data        atomic.Int32
 }
 
@@ -33,6 +34,10 @@ func (p *c2spProbe) observe(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/checkpoint") {
 			p.checkpoints.Add(1)
+			if p.unavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if note := p.note.Load(); note != nil {
 				w = c2spReplacement{w, *note}
 			}

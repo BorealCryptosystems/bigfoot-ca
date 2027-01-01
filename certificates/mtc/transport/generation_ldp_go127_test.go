@@ -481,17 +481,37 @@ func checkGenerationLDP(t *testing.T, source PrivateDistribution, journal *ledge
 				defer cached.Store(nil)
 				checkLeafAcceptanceFailure(t, document, wire, der, &served, &contacts)
 			})
-			for _, scenario := range []string{"authenticated-fork-bad-proof", "first-expires-during-fetch"} {
+			for _, scenario := range []string{"authenticated-fork-bad-proof", "first-expires-during-fetch",
+				"first-already-expired", "truncated-after-checkpoint", "smaller-first", "larger-first", "older-proof-disabled"} {
 				t.Run(scenario, func(t *testing.T) {
 					// Both statements are signed by the real pair. The first statement
 					// cannot validate its companion, but its opinion must survive that failure.
 					fork := response
 					fork.Checkpoint.Signatures = append([]ldp.TimedCosignature(nil), response.Checkpoint.Signatures...)
 					fork.Checkpoint.Root[0] ^= 1
+					switch scenario {
+					case "smaller-first", "older-proof-disabled":
+						previous, e := ldp.ParseResponseV3(olderBytes, ldp.Limits{MaxResponseBytes: retrieval.MaxResponseBytes, MaxLandmarkBytes: retrieval.MaxLandmarkBytes, MaxCheckpointBytes: retrieval.MaxResponseBytes, MaxProofs: retrieval.MaxProofs, MaxHashesPerProof: retrieval.MaxHashesPerProof, MaxSignatures: retrieval.MaxSignatures})
+						require.NoError(t, e)
+						fork = previous
+						fork.Checkpoint.Root[0] ^= 1
+					case "larger-first":
+						tree, e := merkle.NewTree([][]byte{{1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}}, 8)
+						require.NoError(t, e)
+						fork.Checkpoint.Root = tree.Root()
+						fork.Checkpoint.Size = 8
+						fork.Window, e = merkle.BuildPartition([]uint64{0, 7, 8}, tree.SubtreeHash)
+						require.NoError(t, e)
+					}
 					origin, err := certificate.LogOrigin(source.CAID, 1)
 					require.NoError(t, err)
 					// Delay only the second endpoint. The first signed statement
 					// is fresh when authenticated and expired when its peer arrives.
+					if scenario == "first-already-expired" {
+						for i := range fork.Checkpoint.Signatures {
+							fork.Checkpoint.Signatures[i].Timestamp = uint64(time.Now().Unix() - 7200)
+						}
+					}
 					if scenario == "first-expires-during-fetch" {
 						until := time.Now().Unix() + 3
 						notBefore.Store(until)
@@ -511,26 +531,83 @@ func checkGenerationLDP(t *testing.T, source PrivateDistribution, journal *ledge
 							}
 						}
 					}
+					policyData := wire
 					forkBytes := encode(fork)
+					if scenario == "truncated-after-checkpoint" {
+						forkBytes = forkBytes[:len(forkBytes)-1]
+					}
+					if scenario == "older-proof-disabled" {
+						cfg := document
+						flags := *document.Continuity
+						flags.AllowOlderCertificate = false
+						cfg.Continuity = &flags
+						wireCopy, e := truststate.EncodeTrustGenerationV1(cfg, time.Now(), 1<<20)
+						require.NoError(t, e)
+						policyData = wireCopy
+					}
 					fresh := t.TempDir()
 					config, anchor := filepath.Join(fresh, "state"), filepath.Join(fresh, "anchor")
 					files, e := truststate.OpenGenerationFilesForBootstrap(t.Context(), config, anchor, document.Instance, 1<<20, time.Second)
 					require.NoError(t, e)
-					prep, e := files.PrepareLocalGeneration(t.Context(), wire, truststate.TrustTransitionApproval{PolicyVersion: 1, Digest: sha256.Sum256(wire), Validation: document.Validation}, nil, time.Now())
+					defer func() {
+						if files != nil {
+							require.NoError(t, files.Close())
+						}
+					}()
+					prep, e := files.PrepareLocalGeneration(t.Context(), policyData, truststate.TrustTransitionApproval{PolicyVersion: 1, Digest: sha256.Sum256(policyData), Validation: document.Validation}, nil, time.Now())
 					require.NoError(t, e)
 					_, e = files.ApplyGeneration(t.Context(), prep, time.Now())
 					require.NoError(t, e)
 					isolated := client
 					isolated.State = files.GenerationStore
+					var retained uint64
+					if scenario == "older-proof-disabled" {
+						base := encode(response)
+						cached.Store(&base)
+						_, e = isolated.Retrieve(t.Context(), der, nil)
+						require.NoError(t, e)
+						retained = response.Checkpoint.Size
+						isolated.OlderProof = &response.Window
+					}
+					before := contacts.Load()
 					cached.Store(&forkBytes)
+					defer cached.Store(nil)
 					_, e = isolated.Retrieve(t.Context(), der, nil)
 					require.ErrorIs(t, e, truststate.ErrDivergence)
-					cached.Store(nil)
+					if retained != 0 {
+						require.Equal(t, before, contacts.Load(), "a proven contradiction must stop fallback")
+					} else {
+						require.Equal(t, before+1, contacts.Load(), "the second signed view is needed without a local head")
+					}
 					conflict, e := files.PendingConflict(t.Context(), 1)
 					require.NoError(t, e)
-					require.Equal(t, uint64(0), conflict.Resume.Size)
-					require.Equal(t, response.Checkpoint.Size, conflict.Conflict.Size)
+					require.Equal(t, retained, conflict.Resume.Size)
+					if retained != 0 {
+						require.Equal(t, response.Checkpoint.Root, conflict.Resume.Root)
+					}
+					c := conflict.Conflict
+					require.Equal(t, min(fork.Checkpoint.Size, response.Checkpoint.Size), c.Size)
+					if fork.Checkpoint.Size != response.Checkpoint.Size {
+						small, large := fork.Checkpoint, response.Checkpoint
+						if small.Size > large.Size {
+							small, large = large, small
+						}
+						require.Equal(t, small.Root, c.First)
+						require.Equal(t, large.Root, c.Second)
+						require.Equal(t, large.Size, c.SecondSize)
+						require.NotEqual(t, small.Root, c.Derived)
+						path, e := c.PrefixPath()
+						require.NoError(t, e)
+						require.True(t, merkle.VerifyConsistency(large.Size, 0, small.Size, path, c.Derived, large.Root))
+					}
 					require.NoError(t, files.Close())
+					files = nil
+					inspected, e := truststate.OpenGenerationFilesForUpdate(t.Context(), config, anchor, document.Instance, 1<<20, time.Second)
+					require.NoError(t, e)
+					after, e := inspected.PendingConflict(t.Context(), 1)
+					require.NoError(t, inspected.Close())
+					require.NoError(t, e)
+					require.Equal(t, conflict, after)
 					reopened, e := truststate.OpenGenerationFilesForUse(t.Context(), config, anchor, document.Instance, 1<<20, time.Second)
 					require.NoError(t, e)
 					defer reopened.Close()

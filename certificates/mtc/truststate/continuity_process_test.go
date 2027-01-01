@@ -21,6 +21,7 @@ import (
 )
 
 type childCheckpoint struct {
+	Step           *journalStep
 	Pin            TrustInstancePin
 	Engine, Prefix string
 	Packet         []byte
@@ -44,6 +45,12 @@ func runCheckpointChild(t *testing.T) {
 		}
 		defer handle.Close()
 		db[i] = handle
+	}
+	if p.Step != nil {
+		store, err := OpenGenerationForUpdate(t.Context(), db[0], db[1], p.Pin, 1<<20)
+		require.NoError(t, err)
+		p.Step.apply(t, store)
+		return
 	}
 	store, err := OpenGenerationForUse(t.Context(), db[0], db[1], p.Pin, 1<<20)
 	require.NoError(t, err)
@@ -127,13 +134,30 @@ func TestGenerationSharedCheckpointProcesses(t *testing.T) {
 	for _, engine := range []struct{ name, prefix string }{{"postgresql", "BIGFOOT_GENERATION_PG_"}, {"mysql", "BIGFOOT_GENERATION_MY_"}} {
 		t.Run(engine.name, func(t *testing.T) {
 			pair := openSharedGenerationDiagnosticPair(t, engine.name, engine.prefix)
-			for order := range 5 {
+			for order := range 5 + len(journalOrders) {
 				if order != 0 {
 					for _, d := range []generationDomain{pair.configuration, pair.anchor} {
 						require.NoError(t, d.db.DeleteTable(generationTable))
 						require.NoError(t, d.db.CreateTable(generationTable))
 						require.NoError(t, d.db.(database.ValueCapacity).EnsureValueCapacity(generationTable, (1<<20)+40, true))
 					}
+				}
+				if order >= 5 {
+					name := journalOrders[order-5]
+					t.Run(name, func(t *testing.T) {
+						r := newBackendCrossReader(t, 8, pair)
+						exerciseJournalOrder(t, r, name, func(step journalStep) {
+							ctx, cancel := context.WithTimeout(t.Context(), 300*time.Second)
+							defer cancel()
+							in, err := json.Marshal(childCheckpoint{Pin: r.doc.Instance, Engine: engine.name, Prefix: engine.prefix, Step: &step})
+							require.NoError(t, err)
+							child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGenerationSharedCheckpointProcesses$")
+							child.Env = append(os.Environ(), "BIGFOOT_CHECKPOINT_CHILD=1")
+							child.Stdin = bytes.NewReader(in)
+							require.NoError(t, child.Run(), step.Action)
+						})
+					})
+					continue
 				}
 				if order == 4 {
 					t.Run("pmax-restart", func(t *testing.T) {

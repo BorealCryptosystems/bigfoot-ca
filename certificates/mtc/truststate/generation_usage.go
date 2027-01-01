@@ -21,9 +21,8 @@ var (
 // GenerationVerifier owns one policy and CRL snapshot, bound to its live
 // store. Its zero value is unusable. Every operation checks that binding before
 // and after verification. Read-only verification never repairs or advances the reference.
-// Successful checks retain their supplied validation instant and require the
-// captured security bindings at the final store observation; they do not
-// close already established connections after a later policy transition.
+// Continuity decisions also check the local clock at the final store
+// observation. A later policy transition does not close existing connections.
 type GenerationVerifier struct {
 	store      *GenerationStore
 	security   generationSecurity
@@ -33,6 +32,7 @@ type GenerationVerifier struct {
 	expires    time.Time
 	crlStarts  time.Time
 	crlExpires time.Time
+	continuity bool
 }
 
 // Snapshot returns owned metadata of the exact captured generation for
@@ -54,7 +54,8 @@ func (view *GenerationVerifier) Snapshot(ctx context.Context, now time.Time) (Ge
 
 // CurrentPolicy supplies owned parameters for bounded parsing and integration
 // with stateless SDK consumers. The returned value has no continuing binding
-// on its own: acceptance must use this verifier or recheck Current afterwards.
+// on its own. A covered certificate decision must use this verifier or
+// a live subtree. Rechecking Current alone does not bind a certificate.
 func (view *GenerationVerifier) CurrentPolicy(ctx context.Context, now time.Time) (certificate.GenericTrust, error) {
 	if err := view.Current(ctx, now); err != nil {
 		return certificate.GenericTrust{}, err
@@ -65,6 +66,9 @@ func (view *GenerationVerifier) CurrentPolicy(ctx context.Context, now time.Time
 	}
 	if err := view.Current(ctx, now); err != nil {
 		return certificate.GenericTrust{}, err
+	}
+	if view.continuity {
+		trimExpiredLandmarks(&policy, time.Now())
 	}
 	return policy, nil
 }
@@ -111,9 +115,10 @@ func (store *GenerationStore) currentDocument(ctx context.Context, now time.Time
 // acquired CRL. In CRL mode the exact number/hash must already be anchored by
 // RefreshGenerationCRL; inspection never advances or completes that record.
 // now is the caller's trusted validation instant, never a field supplied by a
-// peer. Read-only verification uses that same instant throughout the operation;
-// its final check rereads policy/status bindings, not a wall clock. Callers
-// requiring acceptance at the current native clock use a live acquisition.
+// peer. Without continuity this may be an explicit historical instant.
+// For a covered operation it is only the starting time. Read-only acceptance
+// also checks the local time after observing the current policy and status.
+// No network access, repair, or write is needed for this final check.
 func (store *GenerationStore) OpenVerifier(ctx context.Context, logNumber uint16, crlDER []byte, now time.Time) (*GenerationVerifier, error) {
 	_, current, document, err := store.currentDocument(ctx, now)
 	if err != nil {
@@ -137,7 +142,8 @@ func (store *GenerationStore) boundVerifier(current generationCurrent, document 
 	}
 	view := &GenerationVerifier{
 		store: store, security: current.security, payload: current.policy.Payload,
-		crl: bytes.Clone(crlDER), log: logNumber, expires: time.Unix(document.ExpiresAt, 0),
+		continuity: document.Continuity != nil,
+		crl:        bytes.Clone(crlDER), log: logNumber, expires: time.Unix(document.ExpiresAt, 0),
 	}
 	policy, err := view.policyAt(now)
 	if err != nil {
@@ -172,17 +178,19 @@ func (view *GenerationVerifier) policyAt(now time.Time) (certificate.GenericTrus
 		return policy, err
 	}
 	policy.Certificate.CRLDER = bytes.Clone(view.crl)
-	// Discard the expired prefix of the already validated retained set.
-	// No later landmark is inferred from a checkpoint or certificate.
-	for len(policy.Landmarks) != 0 && !now.Before(time.Unix(policy.Landmarks[0].ExpiresAt, 0)) {
-		policy.Landmarks = policy.Landmarks[1:]
-	}
+	policy.RequireTrustedSubtree = document.Continuity != nil
+	trimExpiredLandmarks(&policy, now)
 	return policy, nil
 }
 
-// Current rejects policy/assurance/revocation changes and a newer CRL that was
-// not used for this verdict. Independently verified monotonic head advances
-// are allowed. The captured policy and fresh CRL must still be unexpired.
+// Expiry is monotonic in a validated list. Dropping the expired prefix
+// neither changes durable trust nor infers any new landmark.
+func trimExpiredLandmarks(policy *certificate.GenericTrust, now time.Time) {
+	for len(policy.Landmarks) != 0 && !now.Before(time.Unix(policy.Landmarks[0].ExpiresAt, 0)) {
+		policy.Landmarks = policy.Landmarks[1:]
+	}
+}
+
 func (view *GenerationVerifier) validAt(now time.Time) error {
 	if view == nil || view.store == nil {
 		return ErrState
@@ -193,6 +201,9 @@ func (view *GenerationVerifier) validAt(now time.Time) error {
 	}
 	return nil
 }
+
+// Current rejects changes to policy, assurance, revocation or conflict
+// state. A monotonic extension of the same history remains admissible.
 func (view *GenerationVerifier) Current(ctx context.Context, now time.Time) error {
 	if err := view.validAt(now); err != nil {
 		return err
@@ -201,12 +212,18 @@ func (view *GenerationVerifier) Current(ctx context.Context, now time.Time) erro
 	if err != nil {
 		return err
 	}
-	return view.checkSecurity(current.security)
+	if err := view.checkSecurity(current.security); err != nil {
+		return err
+	}
+	if view.continuity && view.validAt(time.Now()) != nil {
+		return ErrValidationExpired
+	}
+	return ctx.Err()
 }
 
 func (view *GenerationVerifier) checkSecurity(next generationSecurity) error {
 	for _, h := range next.Heads {
-		if h.Log == view.log && h.Conflict.Size != 0 {
+		if h.Log == view.log && h.frozen() {
 			return ErrDivergence
 		}
 	}
@@ -227,8 +244,9 @@ func (view *GenerationVerifier) checkBindings(next generationSecurity) error {
 	return nil
 }
 
-// VerifyStandalone accepts either a matching retained subtree or the full
-// current cosigner quorum, while preserving X.509 and revocation checks.
+// VerifyStandalone requires an exact active subtree match under continuity.
+// Without that profile a current cosigner quorum can also establish trust.
+// Neither mode fetches missing evidence or changes the durable reference.
 func (view *GenerationVerifier) VerifyStandalone(ctx context.Context, der []byte, now time.Time) (*x509.Certificate, error) {
 	return view.verifyStandalone(ctx, der, now, false)
 }
@@ -256,7 +274,7 @@ func (view *GenerationVerifier) verifyStandalone(ctx context.Context, der []byte
 	if err != nil {
 		return nil, err
 	}
-	if err := view.Current(ctx, now); err != nil {
+	if err := view.finishCertificate(ctx, policy, result, allowExpired); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -276,24 +294,43 @@ func (view *GenerationVerifier) VerifyLandmarkRelative(ctx context.Context, der 
 	if err != nil {
 		return nil, certificate.GenericLandmarkSelection{}, err
 	}
-	if err := view.Current(ctx, now); err != nil {
+	if err := view.finishCertificate(ctx, policy, result, false); err != nil {
 		return nil, certificate.GenericLandmarkSelection{}, err
 	}
 	return result, landmark, nil
+}
+
+// All source evidence has already been verified. Collect the time bounds
+// before the final reread so a wait for storage cannot extend their validity.
+func (view *GenerationVerifier) finishCertificate(ctx context.Context, policy certificate.GenericTrust, leaf *x509.Certificate, allowExpired bool) error {
+	now := policy.Certificate.Now
+	if !view.continuity {
+		return view.Current(ctx, now)
+	}
+	selected, err := policy.SelectLandmark(leaf.SerialNumber.Uint64() & ((1 << 48) - 1))
+	if err != nil {
+		return err
+	}
+	start, end, err := certificate.VerificationTimeWindow(leaf, policy.Certificate, allowExpired)
+	if err != nil {
+		return err
+	}
+	if err := view.Current(ctx, now); err != nil {
+		return err
+	}
+	final := time.Now()
+	if final.Before(start) || !end.IsZero() && !final.Before(end) || !final.Before(selected.ExpiresAt) || view.validAt(final) != nil {
+		return ErrValidationExpired
+	}
+	return nil
 }
 
 // RetainedLandmarks returns owned, unexpired metadata for announcements.
 // Ephemeral acquisitions are not added to this set. Callers must recheck
 // Current before using an announcement retained across other work.
 func (view *GenerationVerifier) RetainedLandmarks(ctx context.Context, now time.Time) ([]certificate.GenericLandmark, error) {
-	if err := view.Current(ctx, now); err != nil {
-		return nil, err
-	}
-	policy, err := view.policyAt(now)
+	policy, err := view.CurrentPolicy(ctx, now)
 	if err != nil {
-		return nil, err
-	}
-	if err := view.Current(ctx, now); err != nil {
 		return nil, err
 	}
 	return policy.Landmarks, nil

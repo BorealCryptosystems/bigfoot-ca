@@ -8,3 +8,7 @@
 | `large_consistency_proofs.json` | `7FCC6D9D0283ECF7D19E221049F477964DFBF048EF43601A640A8C5A62E47D9F` |
 
 The test reads these files offline and skips the draft's general-purpose vectors above the MTC limit of `2^48-1` entries. No vector is modified to make the product pass.
+
+## Checkpoint prefix comparisons
+
+`prefix-vectors-r4.json` contains the 25 independent comparison vectors supplied by the author of the individual checkpoint continuity proposal. SHA-256 of the input file is `113bc7ad4285e6469d422ced69614d1cc079ed6395e799ab11047cf4f6b7b54c`. The embedded XML digest identifies the exact text. These are unsigned tree inputs only. They carry no authorizations, log attestations or archive receipts.

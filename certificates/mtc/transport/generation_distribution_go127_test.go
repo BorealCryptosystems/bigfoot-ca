@@ -118,7 +118,7 @@ func checkGenerationPrivateDistribution(t *testing.T, transport DistributionClie
 		require.Equal(t, before, probe.data.Load(), "requested tiles or landmarks for an older target")
 		probe.note.Store(nil)
 		require.NoError(t, second.Current(t.Context(), time.Now().UTC()))
-		for _, forkScenario := range []string{"private_signed_fork", "private_optional_fork", "private_age"} {
+		for _, forkScenario := range []string{"private_signed_fork", "private_optional_fork", "private_age", "private_already_expired"} {
 			t.Run(forkScenario, func(t *testing.T) {
 				dir := t.TempDir()
 				config, anchor := filepath.Join(dir, "configuration"), filepath.Join(dir, "anchor")
@@ -156,6 +156,10 @@ func checkGenerationPrivateDistribution(t *testing.T, transport DistributionClie
 				require.Equal(t, head.Heads, heads.Heads)
 				forkRoot := merkle.LeafHash([]byte("conflicting private target"))
 				fork := signedC2SPTarget(t, trust.CAID, 3, forkRoot, signers...)
+				if forkScenario == "private_already_expired" {
+					stamp := uint64(time.Now().Unix() - 7200)
+					fork = signedAtC2SP(t, stamp, trust.CAID, 3, forkRoot, signers...)
+				}
 				if optional != nil {
 					origin, e := certificate.LogOrigin(trust.CAID, 1)
 					require.NoError(t, e)

@@ -39,17 +39,17 @@ func TestGenerationSecurityEncoding(t *testing.T) {
 	record := generationRecordFixture()
 	// Independent wire fixture: format, identity, policy, revocation, CRL,
 	// assurance, one head, and the last possible serial interval [2^64-1,2^64).
-	wire := "01" + strings.Repeat("11", 32) + "0000000000000001" +
+	wire := "4d" + strings.Repeat("11", 32) + "0000000000000001" +
 		strings.Repeat("22", 32) + "02010000000000000009" +
 		strings.Repeat("33", 32) + "01" + strings.Repeat("00", 32) +
 		"000100070000000000000001" + strings.Repeat("44", 32) +
-		"00000001ffffffffffffffff010000000000000000"
+		"00000000000000" + "00000001ffffffffffffffff010000000000000000"
 	expected, err := hex.DecodeString(wire)
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded, err := encodeGenerationSecurity(record, limits)
-	if err != nil || !bytes.Equal(encoded, expected) || len(encoded) != 213 {
+	if err != nil || !bytes.Equal(encoded, expected) || len(encoded) != 220 {
 		t.Fatalf("wire contract: bytes=%x err=%v", encoded, err)
 	}
 	decoded, err := decodeGenerationSecurity(expected, limits)
@@ -79,24 +79,29 @@ func TestGenerationSecurityRefusals(t *testing.T) {
 		}
 	}
 	mutations := map[string]func([]byte){
-		"format":              func(v []byte) { v[0] = 2 },
-		"version-zero":        func(v []byte) { clear(v[33:41]) },
-		"revocation":          func(v []byte) { v[73] = 0 },
-		"crl-tag":             func(v []byte) { v[74] = 2 },
-		"crl-absent-nonzero":  func(v []byte) { v[74] = 0 },
-		"crl-number-overflow": func(v []byte) { v[75] = 0x80 },
-		"assurance":           func(v []byte) { v[115] = 0 },
-		"local-with-spki":     func(v []byte) { v[116] = 1 },
-		"too-many-heads":      func(v []byte) { v[148] = 0xff },
-		"log-zero":            func(v []byte) { clear(v[150:152]) },
-		"tree-overflow":       func(v []byte) { v[152] = 1 },
-		"empty-wrong-root":    func(v []byte) { clear(v[152:160]) },
-		"too-many-ranges":     func(v []byte) { v[192] = 0xff },
-		"range-end-overflow":  func(v []byte) { v[204] = 2 },
-		"noncanonical-2pow64": func(v []byte) { v[212] = 1 },
+		"format":               func(v []byte) { v[0] = 2 },
+		"version-zero":         func(v []byte) { clear(v[33:41]) },
+		"revocation":           func(v []byte) { v[73] = 0 },
+		"crl-tag":              func(v []byte) { v[74] = 2 },
+		"crl-absent-nonzero":   func(v []byte) { v[74] = 0 },
+		"crl-number-overflow":  func(v []byte) { v[75] = 0x80 },
+		"assurance":            func(v []byte) { v[115] = 0 },
+		"local-with-spki":      func(v []byte) { v[116] = 1 },
+		"too-many-heads":       func(v []byte) { v[148] = 0xff },
+		"log-zero":             func(v []byte) { clear(v[150:152]) },
+		"tree-overflow":        func(v []byte) { v[152] = 1 },
+		"empty-wrong-root":     func(v []byte) { clear(v[152:160]) },
+		"attestation-tag":      func(v []byte) { v[192] = 2 },
+		"incomplete-tag":       func(v []byte) { v[193] = 2 },
+		"prefix-tag":           func(v []byte) { v[194] = 2 },
+		"pairs-overflow":       func(v []byte) { v[195] = 0xff },
+		"resolutions-overflow": func(v []byte) { v[197] = 0xff },
+		"too-many-ranges":      func(v []byte) { v[199] = 0xff },
+		"range-end-overflow":   func(v []byte) { v[211] = 2 },
+		"noncanonical-2pow64":  func(v []byte) { v[219] = 1 },
 		"empty-range": func(v []byte) {
-			v[204] = 0
-			for i := 205; i < 213; i++ {
+			v[211] = 0
+			for i := 212; i < 220; i++ {
 				v[i] = 0xff
 			}
 		},
@@ -115,13 +120,13 @@ func TestGenerationSecurityRefusals(t *testing.T) {
 	}
 	for _, invalid := range []generationRecordLimits{
 		{MaxHeads: 0}, {MaxHeads: 65536}, {MaxHeads: 1, MaxRanges: -1},
-		{MaxHeads: 65535, MaxRanges: 84805}, {MaxHeads: 1, MaxRanges: math.MaxInt},
+		{MaxHeads: 65535, MaxRanges: 57820}, {MaxHeads: 1, MaxRanges: math.MaxInt},
 	} {
 		if _, err := decodeGenerationSecurity(valid, invalid); !errors.Is(err, ErrLimit) {
 			t.Fatalf("invalid budget accepted: %+v, %v", invalid, err)
 		}
 	}
-	if _, err := (generationRecordLimits{MaxHeads: 65535, MaxRanges: 84804}).maxBytes(); err != nil {
+	if _, err := (generationRecordLimits{MaxHeads: 65535, MaxRanges: 57819}).maxBytes(); err != nil {
 		t.Fatal("admitted maximum budget refused", err)
 	}
 }
@@ -176,7 +181,7 @@ func TestGenerationSecurityBoundedMutationCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A bounded deterministic corpus: every bit of the 213-byte wire fixture.
+	// A bounded deterministic corpus: every bit of the 220-byte wire fixture.
 	// Mutations that still parse must preserve exactly one canonical encoding.
 	for i := range valid {
 		for bit := byte(1); bit != 0; bit <<= 1 {

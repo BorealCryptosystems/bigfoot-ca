@@ -86,17 +86,11 @@ func TestContinuityProtectedViews(t *testing.T) {
 	require.False(t, h.preservedBy(prev, true))
 	encoded, err := encodeGenerationSecurity(base, limits)
 	require.NoError(t, err)
-	require.Equal(t, byte(generationPrefixVersion), encoded[0])
+	require.Equal(t, generationSecurityFormat, encoded[0])
 	record, err := decodeGenerationSecurityShape(encoded)
 	require.NoError(t, err)
 	require.Equal(t, base, record)
-	// Neither a truncated prefix nor the obsolete rootless V3 marker can
-	// drop an obligation. Disallow an equal-size replacement even on approval.
-	old := append([]byte(nil), encoded[:len(encoded)-2*conflictBytes-prefixBytes]...)
-	old = append(old, encoded[len(encoded)-2*conflictBytes:]...)
-	old[0] = generationViewsVersion
-	_, err = decodeGenerationSecurityShape(old)
-	require.Error(t, err)
+	// No truncation may drop a prefix obligation, even on approval.
 	swapped := *h
 	swapped.PMax.Root[0] ^= 1
 	require.False(t, h.preservedBy(swapped, true))
@@ -106,16 +100,16 @@ func TestContinuityProtectedViews(t *testing.T) {
 		swapped.PMax = v
 		require.False(t, swapped.validConflict())
 	}
-	// Additional alerts without Pmax still have the V3 encoding.
-	legacy := base
-	legacy.Heads = []generationHead{*h}
-	legacy.Heads[0].PMax = GenerationHead{}
-	raw, err := encodeGenerationSecurity(legacy, limits)
+	// Removing PMax from an independent fixture leaves the format unchanged.
+	withoutPrefix := base
+	withoutPrefix.Heads = []generationHead{*h}
+	withoutPrefix.Heads[0].PMax = GenerationHead{}
+	raw, err := encodeGenerationSecurity(withoutPrefix, limits)
 	require.NoError(t, err)
-	require.Equal(t, byte(generationViewsVersion), raw[0])
+	require.Equal(t, generationSecurityFormat, raw[0])
 	got, err := decodeGenerationSecurityShape(raw)
 	require.NoError(t, err)
-	require.Equal(t, legacy, got)
+	require.Equal(t, withoutPrefix, got)
 	for i := range encoded {
 		_, err := decodeGenerationSecurityShape(encoded[:i])
 		require.Error(t, err)
@@ -127,10 +121,9 @@ func TestContinuityProtectedViews(t *testing.T) {
 	stale.PMax = h.PMax
 	require.True(t, h.preservedBy(stale, false))
 	require.False(t, stale.preservedBy(*h, true))
-	// Repeated views, flags outside the first pair and reversed log order
-	// cannot represent a new protected state.
-	pos := len(encoded) - conflictBytes
-	encoded[pos+2] |= 0x80
+	// Out-of-range sizes and repeated pairs are both invalid.
+	pos := len(encoded) - conflictBytes - 2 - 4 - generationRangeBytes
+	encoded[pos] |= 0x80
 	_, err = decodeGenerationSecurityShape(encoded)
 	require.Error(t, err)
 	copy(encoded[pos:], encoded[pos-conflictBytes:pos])
@@ -142,7 +135,7 @@ func TestContinuityAlarmBudget(t *testing.T) {
 	limits := generationRecordLimits{MaxHeads: 2, MaxRanges: 3}
 	first, err := limits.viewCapacity(nil)
 	require.NoError(t, err)
-	require.Equal(t, generationRecordFixedBytes+2*generationHeadBytes+3*generationRangeBytes+2+2*conflictBytes, first)
+	require.Equal(t, generationRecordFixedBytes+2*(journalBytes+statementBytes+conflictBytes)+3*generationRangeBytes, first)
 	next, err := limits.viewCapacity([]generationHead{{Log: 1, Additional: make([]HeadConflict, 3)}})
 	require.NoError(t, err)
 	require.Equal(t, first+3*conflictBytes, next)
@@ -152,7 +145,7 @@ func TestContinuityAlarmBudget(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.Equal(t, next+40, withPrefix)
-	_, err = limits.viewCapacity([]generationHead{{Log: 1, Additional: make([]HeadConflict, 65534)}})
+	_, err = limits.viewCapacity([]generationHead{{Log: 1, Additional: make([]HeadConflict, 65535)}})
 	require.ErrorIs(t, err, ErrLimit)
 	_, err = (generationRecordLimits{MaxHeads: 65535}).viewCapacity(nil)
 	require.ErrorIs(t, err, ErrLimit)

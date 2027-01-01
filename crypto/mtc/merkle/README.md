@@ -14,6 +14,14 @@ Indices and interval endpoints are unsigned 64-bit integers. Every interval is h
 
 `EvaluateInclusion` returns the reconstructed subtree hash or `ErrProof`; `VerifyInclusion` compares it to a caller-supplied expected subtree hash. `VerifyConsistency` compares a subtree hash and a full-root hash against a proof. It returns false for malformed or mismatched nonempty proofs. An empty subtree's proof is empty and **does not bind or authenticate the full root**; callers must authenticate that root separately. These functions verify only Merkle mathematics, not the provenance or trust of a root or signature. `Cover(start,end)` returns the two valid subtrees specified by the draft or `ErrRange` on an invalid interval. For an interval of zero or one entry, the second subtree is empty.
 
+## Checkpoint prefixes
+
+For sizes in entries `0 < s < t <= MaxTreeSize`, `PrefixRoot(s,t,path,seed,target)` consumes the entire RFC 9162 consistency path. It returns a root at `s` only if it reproduces the larger root `target` at `t`. A power-of-two prefix uses `seed` as the omitted first root. A caller can supply its own root or a candidate at that size. At other sizes, the path supplies its starting hash. Invalid bounds, incomplete or extra nodes and a mismatched target return `ErrProof`. At equal sizes, compare the authenticated roots directly.
+
+`partition.PrefixProof(s,t,target)` extracts that root and a caller-owned consistency path from a complete partition. The reader can retain the path with the derived root and later verify them without the partition. A malformed partition or a wrong target returns `ErrProof`. A valid partition without the exact nonempty, strict prefix returns `ErrRange`. The reader must also check archive selection and the public partition layout where applicable.
+
+Neither error establishes a conflict. Compare a successful result with the original smaller root only after authenticating both endpoints for the same log. A difference then proves conflicting histories. The derived root has no separate signature.
+
 ## Wire API
 
 `ParseLogEntry` and `MarshalLogEntry` handle the MTC -09 TLS presentation format for a complete log entry, capped by the draft at 65,535 bytes. They enforce extension ordering and uniqueness. `null_entry` (type 0) has no payload; `tbs_cert_entry` (type 1) requires nonempty contents octets. Unknown types remain opaque for future extensions. The package does **not** parse the ASN.1 TBS contents or authorize their use; the issuer and validator must do that.

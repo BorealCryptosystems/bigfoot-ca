@@ -152,11 +152,31 @@ func TestLDPVotesV3(t *testing.T) {
 		{"future", []TimedCosignature{a, b, vote(2, 1)}, 2}, {"bad", []TimedCosignature{a, b, bad}, 2},
 		{"required", []TimedCosignature{a, optional}, 0}, {"short", []TimedCosignature{a, b, short}, 0},
 		{"duplicate", []TimedCosignature{a, b, b}, 0}, {"order", []TimedCosignature{b, a}, 0},
+		{"required-at-expiry", []TimedCosignature{a, vote(1, -60), optional}, 0},
+		{"required-future", []TimedCosignature{a, vote(1, 1), optional}, 0},
+		{"all-expired", []TimedCosignature{vote(0, -60), vote(1, -61)}, 0},
 		{"zero", []TimedCosignature{a, b, zero}, 0}, {"insufficient", []TimedCosignature{a}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c.Signatures = tc.votes
-			times, err := VerifiedVotes(c, policy, now, Freshness{MaxAge: time.Minute})
+			f := Freshness{MaxAge: time.Minute}
+			count := tc.count
+			switch tc.name {
+			case "old", "required-at-expiry":
+				count = 3
+			case "all-expired":
+				count = 2
+			}
+			indices, err := ComparisonVotes(c, policy, now, f)
+			if (err == nil) != (count > 0) || len(indices) != count {
+				t.Fatalf("comparison votes %v error %v", indices, err)
+			}
+			for i, index := range indices {
+				if index != i {
+					t.Fatalf("comparison index %d at %d", index, i)
+				}
+			}
+			times, err := VerifiedVotes(c, policy, now, f)
 			if (err == nil) != (tc.count > 0) || len(times) != tc.count {
 				t.Fatalf("votes %d error %v", len(times), err)
 			}

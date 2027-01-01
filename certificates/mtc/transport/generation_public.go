@@ -89,49 +89,48 @@ func (client GenerationPublicClient) fetchObserved(ctx context.Context, index ui
 	if err != nil {
 		return nil, err
 	}
+	seen := observe(prepared.view)
+	continuity := prepared.snapshot.Document.Continuity
+	limits := client.Limits
+	limits.restrict(continuity)
+	var evidence truststate.GenerationLogEvidence
+	var caErr error
+	if continuity != nil {
+		// The CA note stands on its own even when the mirror is down.
+		evidence, caErr = observeNote(ctx, reader, prepared.view, note, limits, seen, "c2sp-public", true, seen.ObservedAt())
+		if caErr != nil && !errors.Is(caErr, ErrRemote) {
+			return nil, caErr
+		}
+	}
 	mirrorReader := reader
 	mirrorReader.RPC = reader.MirrorRPC
 	mirrorNote, err := mirrorReader.read(ctx, reader.MirrorLogPath+"/checkpoint", client.Limits.MaxCheckpointBytes, "text/plain; charset=utf-8")
 	if err != nil {
 		return nil, err
 	}
-	seen := observe(prepared.view)
 	if !bytes.Equal(note, mirrorNote) {
-		if prepared.snapshot.Document.Continuity != nil {
-			return nil, compareCheckpointResponses(ctx, reader, prepared.view, note, mirrorNote, client.Limits, seen)
+		if continuity == nil {
+			return nil, ErrRemote
 		}
-		return nil, ErrRemote
+		_, mirrorErr := observeNote(ctx, reader, prepared.view, mirrorNote, limits, seen, "c2sp-public", true, time.Now().UTC())
+		return nil, mismatchedNotes(ctx, caErr, mirrorErr)
 	}
-	return fetchGenerationSubtree(ctx, reader, client.State, prepared.view, prepared.snapshot, note, index, client.Limits, seen)
+	if continuity == nil {
+		evidence, caErr = readCheckpointVotesAt(ctx, reader, prepared.view, note, limits, time.Now().UTC())
+	}
+	if caErr != nil {
+		return nil, caErr
+	}
+	return fetchGenerationSubtree(ctx, reader, prepared.view, prepared.snapshot, evidence, index, limits, seen)
 }
 
-// Different bytes always prevent delivery. Distinguish authenticated
-// forks from ordinary disagreement and from failures of local verification.
-func compareCheckpointResponses(ctx context.Context, reader DistributionClient, view *truststate.GenerationVerifier, note, mirrorNote []byte, limits GenerationDistributionLimits, seen truststate.DistributionObservation) error {
-	a, errA := readCheckpointVotesAt(ctx, reader, view, note, limits, seen.ObservedAt())
+// Distinct notes preclude delivery even when the disagreement is unsigned.
+func mismatchedNotes(ctx context.Context, errA, errB error) error {
 	if errA != nil && !errors.Is(errA, ErrRemote) {
 		return errA
 	}
-	b, errB := readCheckpointVotesAt(ctx, reader, view, mirrorNote, limits, seen.ObservedAt())
 	if errB != nil && !errors.Is(errB, ErrRemote) {
 		return errB
-	}
-	check := func(target truststate.GenerationLogEvidence, other *truststate.GenerationLogEvidence) error {
-		return seen.Check(ctx, "c2sp-public", target, other, limits.MaxCheckpointAge, limits.MaxFutureSkew)
-	}
-	if errA == nil {
-		var previous *truststate.GenerationLogEvidence
-		if errB == nil {
-			previous = &b
-		}
-		if err := check(a, previous); err != nil {
-			return err
-		}
-	}
-	if errB == nil {
-		if err := check(b, nil); err != nil {
-			return err
-		}
 	}
 	// Local cancellation takes precedence even if both notes were rejected.
 	if err := ctx.Err(); err != nil {

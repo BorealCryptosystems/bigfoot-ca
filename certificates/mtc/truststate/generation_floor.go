@@ -101,11 +101,16 @@ func approvedGenerationFloor(previous, next generationSecurity, limits generatio
 		if h.Log != r.Resume.Log {
 			continue
 		}
-		if h.Incomplete || h.Conflict.Size == 0 || !r.matches(h) || r.Resume.Size < h.PMax.Size || r.Resume.Size == h.PMax.Size && h.PMax.Size != 0 && h.PMax.Root != r.Resume.Root {
+		if r.Resume.Size < h.Size || r.Resume.Size == h.Size && r.Resume.Root != h.Root || h.Incomplete || h.Conflict.Size == 0 || !r.matches(h) || r.Resume.Size < h.PMax.Size || r.Resume.Size == h.PMax.Size && h.PMax.Size != 0 && h.PMax.Root != r.Resume.Root {
 			return ErrRollback
 		}
 		previous.Heads = append([]generationHead(nil), previous.Heads...)
-		previous.Heads[i] = generationHead{Log: h.Log, Size: h.Size, Root: h.Root}
+		result := next.logState(h.Log)
+		expected := h.resolvedHead(*r, next.Digest, result.Attestation)
+		if !result.same(expected) {
+			return ErrRollback
+		}
+		previous.Heads[i] = expected
 		return generationPreservesFloor(previous, next, limits)
 	}
 	return ErrRollback
@@ -121,6 +126,11 @@ func interruptedRecovery(previous, next generationSecurity, limits generationRec
 	for _, h := range previous.Heads {
 		if h.Conflict.Size != 0 && next.logState(h.Log).Conflict.Size == 0 {
 			r := CheckpointResolution{Resume: next.head(h.Log), Conflict: h.Conflict, Additional: h.Additional, PMax: h.PMax}
+			history := next.logState(h.Log).Resolved
+			if len(history) == 0 {
+				return false
+			}
+			r.Scope = history[len(history)-1].Scope
 			return approvedGenerationFloor(previous, next, limits, &r) == nil
 		}
 	}

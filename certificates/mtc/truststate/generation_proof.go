@@ -48,6 +48,8 @@ type GenerationLogEvidence struct {
 	Partition           *merkle.Partition           `json:",omitempty"`
 	Subtrees            []GenerationSubtreeEvidence `json:",omitempty"`
 	PreviousConsistency []merkle.Hash               `json:",omitempty"`
+	Links               []PrefixEvidence            `json:",omitempty"`
+	Receipt             *ArchiveReceipt             `json:",omitempty"`
 }
 
 func verifyGenerationLogEvidence(ctx context.Context, document TrustGenerationV1, log GenerationLog,
@@ -75,7 +77,7 @@ func verifyGenerationLogEvidenceAt(ctx context.Context, document TrustGeneration
 		return generationHead{}, err
 	}
 	if freshness != nil && freshness.older {
-		if previous == nil || previous.Log != log.Number || previous.Size <= evidence.Size || previous.Conflict.Size != 0 {
+		if previous == nil || previous.Log != log.Number || previous.Size <= evidence.Size || previous.frozen() {
 			return generationHead{}, ErrState
 		}
 		if evidence.Partition != nil {
@@ -91,6 +93,9 @@ func verifyGenerationLogEvidenceAt(ctx context.Context, document TrustGeneration
 	if len(log.Retained) > 0 && evidence.Size < log.Retained[len(log.Retained)-1].Size {
 		return generationHead{}, errors.Join(ErrState, ErrRetention)
 	}
+	if err := log.checkValidationTarget(document, evidence); err != nil {
+		return generationHead{}, err
+	}
 	if delegated {
 		// Only the subtree validation is delegated. The independent local
 		// reference/quorum and destination continuity checks above still run.
@@ -100,7 +105,17 @@ func verifyGenerationLogEvidenceAt(ctx context.Context, document TrustGeneration
 	} else if err := verifyGenerationSubtreePaths(log, evidence); err != nil {
 		return generationHead{}, err
 	}
-	return generationHead{Log: log.Number, Size: evidence.Size, Root: evidence.Root}, ctx.Err()
+	head := generationHead{Log: log.Number, Size: evidence.Size, Root: evidence.Root}
+	if freshness != nil {
+		head.Attestation = freshness.id
+	}
+	if previous != nil {
+		head.Resolved = previous.Resolved
+		if previous.Size == head.Size {
+			head.Attestation = previous.Attestation
+		}
+	}
+	return head, ctx.Err()
 }
 
 func verifyGenerationSubtreePaths(log GenerationLog, evidence GenerationLogEvidence) error {
@@ -132,7 +147,7 @@ func verifyGenerationSubtreePaths(log GenerationLog, evidence GenerationLogEvide
 // checkExtension receives only authenticated targets. It never substitutes a
 // cosigner witness size, a landmark boundary or a transport cursor for N.
 func checkExtension(d TrustGenerationV1, log uint16, h *generationHead, e GenerationLogEvidence) error {
-	if h != nil && (h.Log != log || h.Conflict.Size != 0) {
+	if h != nil && (h.Log != log || h.frozen()) {
 		return ErrState
 	}
 	if h != nil && h.Size == e.Size && h.Root != e.Root {
@@ -177,17 +192,41 @@ func authenticateGenerationTarget(ctx context.Context, document TrustGenerationV
 	if err != nil {
 		return err
 	}
+	votes := make(map[string]bool)
+	policyVotes := make(map[string]bool)
+	var stamps [][32]byte
+	add := func(signer certificate.PolicyCosigner, size uint64, root merkle.Hash, timestamp uint64, signature []byte) bool {
+		if freshness != nil {
+			if timestamp == 0 || timestamp > uint64(now.Add(freshness.futureSkew).Unix()) {
+				return false
+			}
+			if time.Unix(int64(timestamp), 0).After(now.Add(-max(freshness.policyAge, freshness.maxAge))) {
+				policyVotes[string(signer.ID)] = true
+			}
+			if freshness.include(timestamp, now) == nil {
+				votes[string(signer.ID)] = true
+			}
+		}
+		stamps = append(stamps, statementDigest(signer, size, root, timestamp, signature))
+		return true
+	}
 	if evidence.LDP != nil {
 		if document.Continuity == nil || !document.AllowsSource("ldp-amendment-v3") || freshness == nil || evidence.LDP.Size != evidence.Size || evidence.LDP.Root != evidence.Root {
 			return ErrState
 		}
-		times, err := ldp.VerifiedVotes(*evidence.LDP, policy, now, ldp.Freshness{MaxAge: freshness.maxAge, MaxFutureSkew: freshness.futureSkew})
+		indices, err := ldp.ComparisonVotes(*evidence.LDP, policy, now, ldp.Freshness{MaxAge: freshness.maxAge, MaxFutureSkew: freshness.futureSkew})
 		if err != nil {
 			return err
 		}
-		for _, ts := range times {
-			if err := freshness.include(ts, now); err != nil {
-				return err
+		for _, i := range indices {
+			sig := evidence.LDP.Signatures[i]
+			for _, p := range policy.Cosigners {
+				if bytes.Equal(sig.ID, p.ID) {
+					if !add(p, evidence.Size, evidence.Root, sig.Timestamp, sig.Signature) {
+						return ErrState
+					}
+					break
+				}
 			}
 		}
 	} else {
@@ -248,13 +287,11 @@ func authenticateGenerationTarget(ctx context.Context, document TrustGenerationV
 				!merkle.VerifyConsistency(checkpoint.Size, 0, evidence.Size, item.Consistency, evidence.Root, checkpoint.Root) {
 				return ErrState
 			}
-			if freshness != nil {
-				if err := freshness.include(signature.Timestamp, now); err != nil {
-					if optional {
-						continue
-					}
-					return err
+			if !add(*approved, checkpoint.Size, checkpoint.Root, signature.Timestamp, signature.Bytes) {
+				if optional {
+					continue
 				}
+				return ErrState
 			}
 			verified[string(item.ID)] = true
 		}
@@ -268,5 +305,28 @@ func authenticateGenerationTarget(ctx context.Context, document TrustGenerationV
 		}
 	}
 
+	if freshness != nil {
+		id, err := document.Instance.Identity()
+		if err != nil {
+			return err
+		}
+		freshness.id = attestationDigest(id, evidence, stamps)
+		freshness.stale = len(votes) < policy.MinimumValid
+		freshness.policyStale = len(policyVotes) < policy.MinimumValid
+		for _, p := range policy.Cosigners {
+			if p.Required && !policyVotes[string(p.ID)] {
+				freshness.policyStale = true
+			}
+			if p.Required && !votes[string(p.ID)] {
+				freshness.stale = true
+			}
+		}
+		if freshness.stale && !freshness.compareOnly {
+			if evidence.LDP != nil {
+				return ldp.ErrEncoding
+			}
+			return ErrState
+		}
+	}
 	return ctx.Err()
 }

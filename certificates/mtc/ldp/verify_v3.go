@@ -38,22 +38,33 @@ func AuthenticateResponseV3(response ResponseV3, source certificate.GenericSourc
 	maxLandmarkBytes, maxActiveLandmarks int,
 ) (LandmarkObservation, error) {
 	policy.Certificate.Now = now
-	if source.Leaf == nil || now.IsZero() || policy.Validate() != nil || maxLandmarkBytes <= 0 || maxActiveLandmarks <= 0 {
+	if now.IsZero() || policy.Validate() != nil || maxLandmarkBytes <= 0 || maxActiveLandmarks <= 0 {
+		return LandmarkObservation{}, ErrEncoding
+	}
+	indices, err := ComparisonVotes(response.Checkpoint, policy, now, freshness)
+	if err != nil {
+		return LandmarkObservation{}, err
+	}
+	continuity := verifyHeadV3(response, head)
+	if errors.Is(continuity, ErrCheckpointDivergence) {
+		return LandmarkObservation{}, continuity
+	}
+	if _, err := freshVoteTimes(response.Checkpoint, policy, now, freshness, indices); err != nil {
+		return LandmarkObservation{}, err
+	}
+	if source.Leaf == nil {
 		return LandmarkObservation{}, ErrEncoding
 	}
 	checked, err := certificate.ParseGenericSource(source.Leaf.Raw, policy)
 	if err != nil || checked.LogNumber != source.LogNumber || checked.Index != source.Index || checked.Interval != source.Interval || checked.Root != source.Root {
 		return LandmarkObservation{}, ErrEncoding
 	}
-	if _, err := VerifiedVotes(response.Checkpoint, policy, now, freshness); err != nil {
-		return LandmarkObservation{}, err
-	}
 	origin, err := certificate.LogOrigin(policy.Certificate.CAID, policy.Certificate.LogNumber)
 	if err != nil || response.Snapshot == ([32]byte{}) || response.Snapshot != SnapshotID(origin, response) {
 		return LandmarkObservation{}, ErrEncoding
 	}
-	if err := verifyHeadV3(response, head); err != nil {
-		return LandmarkObservation{}, err
+	if continuity != nil {
+		return LandmarkObservation{}, continuity
 	}
 	if response.Certificate.Source != checked.Interval || response.Certificate.SourceRoot != checked.Root || !validBranchV3(response.Certificate, response.Checkpoint) {
 		return LandmarkObservation{}, ErrEncoding
@@ -104,12 +115,25 @@ func validBranchV3(proof SubtreeProof, checkpoint Checkpoint) bool {
 		proof.Source.Start, proof.Source.End, proof.Consistency, proof.SourceRoot, checkpoint.Root)
 }
 
-// Verify only the common window here. The caller may obtain another
-// partition for an older cut, then submit it to the durable verifier.
+// An authenticated prefix mismatch is conclusive even when the supplied
+// window is incomplete. Admission still requires a valid window or another
+// partition for the durable verifier.
 func verifyHeadV3(response ResponseV3, head *LocalHead) error {
 	c := response.Checkpoint
 	if head != nil && head.Size == c.Size && head.Root != c.Root {
 		return ErrCheckpointDivergence
+	}
+	if head != nil && head.Size > 0 && head.Size < c.Size {
+		for _, branch := range []*SubtreeProof{&response.Certificate, response.Companion} {
+			if branch == nil || branch.Source.Start != 0 || branch.Source.End != head.Size ||
+				branch.TargetSize != c.Size || branch.TargetRoot != c.Root {
+				continue
+			}
+			root, err := merkle.PrefixRoot(head.Size, c.Size, branch.Consistency, branch.SourceRoot, c.Root)
+			if err == nil && root != head.Root {
+				return ErrCheckpointDivergence
+			}
+		}
 	}
 	if response.Window.VerifyTarget(c.Size, c.Root) != nil {
 		return ErrContinuityInvalid
@@ -123,11 +147,18 @@ func verifyHeadV3(response ResponseV3, head *LocalHead) error {
 	if head.Size > c.Size {
 		return ErrCheckpointOlder
 	}
-	if err := response.Window.Verify(head.Size, head.Root, c.Size, c.Root); err != nil {
+	if head.Size == c.Size {
+		return nil
+	}
+	root, _, err := response.Window.PrefixProof(head.Size, c.Size, c.Root)
+	if err != nil {
 		if errors.Is(err, merkle.ErrRange) {
 			return ErrContinuityMissing
 		}
 		return ErrContinuityInvalid
+	}
+	if root != head.Root {
+		return ErrCheckpointDivergence
 	}
 	return nil
 }

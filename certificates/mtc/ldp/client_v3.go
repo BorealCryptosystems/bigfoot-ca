@@ -15,6 +15,18 @@ import (
 // A 503 lag declaration is unauthenticated; it never advances the local head.
 // The method neither signs nor retries, follows redirects or probes version 1.
 func (client *Client) FetchV3(ctx context.Context, baseURI string, query RequestV3) (result ResponseV3, err error) {
+	result, err = client.FetchObservationV3(ctx, baseURI, query)
+	if err != nil {
+		return ResponseV3{}, err
+	}
+	return result, nil
+}
+
+// FetchObservationV3 performs the same bounded read as FetchV3. If a later
+// field is malformed, a completely decoded checkpoint may still be available
+// for independent signature and conflict checks. Never admit a response that
+// returned an error, even when the checkpoint itself authenticates.
+func (client *Client) FetchObservationV3(ctx context.Context, baseURI string, query RequestV3) (result ResponseV3, err error) {
 	if client == nil || ctx == nil {
 		return result, ErrRetrieval
 	}
@@ -32,7 +44,7 @@ func (client *Client) FetchV3(ctx context.Context, baseURI string, query Request
 	if err != nil {
 		return result, err
 	}
-	return ParseResponseV3(body, Limits{MaxResponseBytes: client.policy.MaxResponseBytes,
+	return parseObservationV3(body, Limits{MaxResponseBytes: client.policy.MaxResponseBytes,
 		MaxLandmarkBytes: client.policy.MaxLandmarkBytes, MaxCheckpointBytes: client.policy.MaxResponseBytes,
 		MaxProofs: client.policy.MaxProofs, MaxHashesPerProof: client.policy.MaxHashesPerProof, MaxSignatures: client.policy.MaxSignatures})
 }

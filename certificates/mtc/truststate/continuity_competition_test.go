@@ -355,7 +355,7 @@ func checkRecordedFork(t *testing.T, r *crossReader, disputed, resume uint64, ot
 	require.NoError(t, err)
 	conflict, err := r.store.PendingConflict(t.Context(), 1)
 	require.NoError(t, err)
-	require.Equal(t, HeadConflict{Size: disputed, First: first, Second: other}, conflict.Conflict)
+	checkEqualAlarm(t, conflict.Conflict, disputed, first, other)
 	require.Equal(t, GenerationHead{Log: 1, Size: resume, Root: head}, conflict.Resume)
 	pair := r.store.pair
 	use, err := OpenGenerationForUse(t.Context(), pair.configuration.db, pair.anchor.db, r.doc.Instance, 1<<20)

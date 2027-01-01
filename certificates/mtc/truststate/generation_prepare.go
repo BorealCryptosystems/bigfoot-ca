@@ -188,6 +188,11 @@ func (store *GenerationStore) prepare(ctx context.Context, payload []byte, appro
 	if document.Continuity != nil && proofValidation == generationProofsDelegated && len(evidence.Logs) == 0 {
 		return nil, ErrContinuityProof
 	}
+	if previous != nil && len(evidence.Logs) != 0 {
+		if err := prepared.compareUpdate(ctx, *previous, document, evidence.Logs, now, assurance.Mode); err != nil {
+			return nil, err
+		}
+	}
 	used := 0
 	if document.Resolution != nil {
 		if previous == nil || proofValidation != generationProofsLocal || assurance.Mode != generationValidationLocal {
@@ -217,33 +222,6 @@ func (store *GenerationStore) prepare(ctx context.Context, payload []byte, appro
 			}
 			f := document.freshness(document.Distribution)
 			freshness = &f
-		}
-		// Invalid subtree material or a previously frozen log cannot
-		// conceal an authenticated fork in a policy update.
-		if old != nil && freshness != nil && evidence.Logs[used].Number == log.Number {
-			opinion := evidence.Logs[used]
-			if c, found := old.conflictsWith(opinion, GenerationHead{}); found {
-				// This writes an alarm against the installed head. An uncommitted
-				// change cannot authorize a new view or hide one that is already
-				// authentic. No part of the proposed update is accepted here.
-				source := "files"
-				if assurance.Mode == generationValidationDelegated {
-					source = "trusted-update"
-				}
-				current, err := prepared.installedTargetPolicy(source, now)
-				if err != nil {
-					return nil, err
-				}
-				if current.Validation != document.Validation {
-					return nil, ErrState
-				}
-				prior := current.freshness(source)
-				if err := authenticateGenerationTarget(ctx, current, opinion, now, &prior); err != nil {
-					return nil, err
-				}
-				view := GenerationVerifier{store: store, security: *previous, log: log.Number}
-				return nil, view.preserveConflict(ctx, c, nil)
-			}
 		}
 		head, err := verifyGenerationLogEvidenceAt(ctx, document, log, evidence.Logs[used], old, now,
 			proofValidation == generationProofsDelegated, freshness)

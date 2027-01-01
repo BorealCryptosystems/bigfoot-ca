@@ -242,10 +242,19 @@ with `--source`. A failed request never changes channels automatically.
 A second request may explicitly select another approved source. This local
 reader choice cannot change the CA's private lifecycle channel.
 
-| Mode | Relative verification and additional settings |
+When continuity is enabled, both representations need the exact interval
+and root from an authorized subtree. The requested representation never
+changes this rule. A standalone certificate's own quorum is insufficient.
+When the evidence is absent or expired, retrieval fails without trying a
+different source. The same restriction applies to an ordinary cached
+verification while a log is frozen. `verify-mtc --generation` reads local
+state only. It requires an active retained match for a covered certificate
+and checks the current time and trust state again before returning.
+
+| Mode | Relative verification and covered standalone retrieval |
 |---|---|
 | `files`, `trusted-update` | Use the already validated retained roots; no distribution request. |
-| `none` | No retained or acquired roots; standalone verification only. |
+| `none` | Standalone verification outside the continuity profile only. |
 | `c2sp-private` | Use the private mTLS and explicit C2SP limits shown above. |
 | `c2sp-public` | Use endpoints/TLS roots in the generation and explicit C2SP limits; the CRL is fetched from its exact URL, so omit `--crl-file`. |
 | `ldp-amendment-v3` | Use the generation's approved LDP URIs, CIDRs, TLS roots, timeout and bounds; no CLI C2SP overrides. |
@@ -266,9 +275,12 @@ issuance. Generation-relative output contains only the verified certificate
 and configured chain; it does not copy `CERTIFICATE PROPERTIES` from the
 unattested distribution metadata into a trust-anchor announcement. A later
 process must validate that relative proof under its own active generation;
-the file alone does not install trust. Standalone retrieval does not require
-a landmark acquisition. Failures retain their SDK diagnostic and leave no
-new certificate output; an existing output is never overwritten. A
+the file alone does not install trust. Standalone retrieval without the
+continuity profile needs no landmark acquisition. With the profile enabled,
+`c2sp-private` requires the same mTLS connection options for either representation.
+The public C2SP and LDP modes use the same distribution settings for both.
+Failures retain their SDK diagnostic and leave no new certificate output.
+The command never overwrites an existing file. A
 `HEAD_ADVANCED` diagnostic with a failure means a checkpoint was already
 committed before the certificate or output was rejected. Do not reset the
 reader or replay the submission. This final local diagnostic can run after
@@ -337,6 +349,11 @@ bigfoot certificate mtc-trust-checkpoint --apply --log-number 1 \
 Preview opens both domains read-only. Apply validates again, reports
 whether the head advanced or was confirmed at the same size, and can
 record an authenticated divergence instead of accepting a checkpoint.
+If the journal is already frozen, apply can add evidence for another
+contradiction after reopening. It still reports a refusal and never releases
+the journal. A covered replay also denies acceptance. Inspect the pending
+conflict locally before approving any resolution. See the
+[reader recovery example](../../docs/mtc-continuity/reader.md#recovery-and-historical-evidence).
 If both writes complete but the final observation fails, the command fails
 with both `HEAD_ADVANCED` and `GENERATION_OBSERVATION_FAILED`. It prints
 no acceptance message. Do not resubmit the packet. Inspect the durable
@@ -477,6 +494,14 @@ The service operator can use `bootstrap-mtc-trust --generation` with
 `--publication-certificate <public-TLS-leaf>` to prepare the source generation
 locally. Supply the same explicit policy version/digest, instance pin and
 continuity/checkpoint evidence required for a generation transition.
+
+For a delegated continuity policy, each log with retained subtrees requires
+`ValidatedCheckpointV1` in the canonical generation document. Set `Log`,
+`Size` and `Root` to the exact checkpoint used for subtree validation before
+approving the digest. The publisher and recipient must supply evidence for
+that same checkpoint. An advance at the publisher leaves the approved target
+unchanged. Omit the field for logs without retained subtrees, local validation
+and policies without continuity.
 
 `--publication-certificate` accepts DER or a single PEM public TLS certificate.
 It does not load a private TLS key or make a network request. The command checks

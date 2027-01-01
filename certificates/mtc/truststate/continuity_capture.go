@@ -54,9 +54,10 @@ func (view *GenerationVerifier) SubmitCheckpoint(ctx context.Context, data []byt
 // subsequent validation failed. The caller must withhold application use.
 // With a zero status, inspect the pair before any further submission.
 func (view *GenerationVerifier) SubmitCheckpointWithResult(ctx context.Context, data []byte) (CheckpointSubmission, error) {
+	received := time.Now().UTC()
 	for attempt := 0; ; attempt++ {
 		var outcome CheckpointSubmission
-		_, err := view.admit(ctx, data, nil, 24*time.Hour, time.Hour, time.Now().UTC(), admitReference, &outcome, attempt)
+		_, err := view.admit(ctx, data, nil, 24*time.Hour, time.Hour, time.Now().UTC(), admitReference, &outcome, attempt, received)
 		if !retryAdmission(err) || attempt+1 >= admissionAttempts {
 			return outcome, err
 		}
@@ -84,13 +85,16 @@ func (view *GenerationVerifier) suspend(ctx context.Context, before capturedGene
 	}
 	// Additional views share the existing NoSQL value budget. Preserve the
 	// initial pair and durably disable exceptions rather than dropping a view.
-	if len(next.Heads[i].Additional) > 0 {
+	{
 		limits := d.recordLimits(next.Heads)
 		required, err := limits.viewCapacity(next.Heads)
 		minimum, _ := limits.maxBytes()
 		if err != nil || required > max(minimum, view.store.pair.anchor.maxPolicy) {
 			h := &next.Heads[i]
-			h.Additional = h.Additional[:len(h.Additional)-1]
+			*h = current.security.logState(view.log)
+			if h.Size == 0 {
+				h.Root = merkle.EmptyHash()
+			}
 			h.Incomplete = true
 		}
 	}
@@ -118,6 +122,7 @@ func (view *GenerationVerifier) suspend(ctx context.Context, before capturedGene
 // digest. Resume identifies R. PendingConflict initially proposes H.
 // A new approval needs fresh checkpoint evidence for the selected R.
 type CheckpointResolution struct {
+	Scope      HistoricalScope `json:",omitzero"`
 	Resume     GenerationHead
 	Conflict   HeadConflict
 	Additional []HeadConflict `json:",omitempty"`
@@ -127,7 +132,7 @@ type CheckpointResolution struct {
 
 func (r CheckpointResolution) validRecord() bool {
 	h := generationHead{Log: r.Resume.Log, Conflict: r.Conflict, Additional: r.Additional, Incomplete: r.Incomplete}
-	return h.validConflict() && (r.PMax == (GenerationHead{}) || (r.PMax.Log == r.Resume.Log && r.PMax.Size > 1 && r.PMax.Size < r.Conflict.Size))
+	return h.validConflict() && r.Scope.valid(r.Resume, h.pairs()) && (r.PMax == (GenerationHead{}) || (r.PMax.Log == r.Resume.Log && r.PMax.Size > 1 && r.PMax.Size < r.Conflict.Size))
 }
 
 func (r CheckpointResolution) matches(h generationHead) bool {
@@ -145,7 +150,7 @@ func (store *GenerationStore) PendingConflict(ctx context.Context, log uint16) (
 		return CheckpointResolution{}, err
 	}
 	for _, h := range current.security.Heads {
-		if h.Log == log && h.Conflict.Size != 0 {
+		if h.Log == log && h.frozen() {
 			return CheckpointResolution{Resume: current.security.head(log), Conflict: h.Conflict, Additional: slices.Clone(h.Additional), Incomplete: h.Incomplete, PMax: h.PMax}, nil
 		}
 	}

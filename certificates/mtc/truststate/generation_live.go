@@ -48,7 +48,16 @@ func (live *GenerationLiveSubtree) current(ctx context.Context, now time.Time) e
 	if now.Before(live.starts) || !now.Before(live.expires) || !now.Before(time.Unix(live.landmark.ExpiresAt, 0)) {
 		return ErrValidationExpired
 	}
-	return live.verifier.Current(ctx, now)
+	if err := live.verifier.Current(ctx, now); err != nil {
+		return err
+	}
+	if live.verifier.continuity {
+		final := time.Now()
+		if final.Before(live.starts) || !final.Before(live.expires) || !final.Before(time.Unix(live.landmark.ExpiresAt, 0)) {
+			return ErrValidationExpired
+		}
+	}
+	return nil
 }
 
 // Landmark returns the selected number and effective expiry for this live
@@ -82,7 +91,7 @@ func (live *GenerationLiveSubtree) policy(ctx context.Context, now time.Time) (c
 }
 
 // VerifyStandalone checks the complete certificate under the captured policy,
-// using the acquired roots when the interval matches. Status is rechecked
+// requiring the exact acquired interval and root under continuity. Status is rechecked
 // before returning, with no acquisition or replay on an error. The supplied
 // now is a preliminary validation instant. Final live acceptance additionally
 // samples the current local/native store clocks, so a historical now cannot

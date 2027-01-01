@@ -46,10 +46,8 @@ func (prepared *PreparedGeneration) prepareRecovery(ctx context.Context, d Trust
 	if err := authenticateGenerationTarget(ctx, current, e, now, &prior); err != nil {
 		return 0, err
 	}
-	if c, found := h.conflictsWith(e, GenerationHead{}); found {
-		// A newly authenticated opinion changes the basis of the approval.
-		v := GenerationVerifier{store: prepared.owner, security: prepared.security, log: h.Log}
-		return 0, v.preserveConflict(ctx, c, nil)
+	if r.Scope.Cutoff > time.Now().Unix() || r.Scope.Cutoff > now.Unix() {
+		return 0, ErrState
 	}
 	f := d.freshness("files")
 	if err := authenticateGenerationTarget(ctx, d, e, now, &f); err != nil {
@@ -65,7 +63,7 @@ func (prepared *PreparedGeneration) prepareRecovery(ctx context.Context, d Trust
 	prepared.window.limitEnd(time.Unix(current.ExpiresAt, 0))
 	for i := range prepared.security.Heads {
 		if prepared.security.Heads[i].Log == h.Log {
-			prepared.security.Heads[i] = generationHead{Log: h.Log, Size: e.Size, Root: e.Root}
+			prepared.security.Heads[i] = h.resolvedHead(*r, prepared.security.Digest, prior.id)
 			return 1, nil
 		}
 	}

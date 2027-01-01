@@ -33,6 +33,11 @@ func TestRequiredRegressionDeclarations(t *testing.T) {
 		}
 		checkTestDeclarations(t, dir, suite.roots)
 	}
+	merkle := checkpointMerkleSuite()
+	checkTestDeclarations(t, filepath.Join("..", "crypto", merkle.pkg), merkle.roots)
+	if len(merkle.roots) != 9 || len(merkle.leaves) != 27 {
+		t.Fatalf("incomplete Merkle coverage (%d roots, %d subtests)", len(merkle.roots), len(merkle.leaves))
+	}
 	cli := checkpointCLISuite()
 	checkTestDeclarations(t, filepath.Join("..", "cli", cli.pkg), cli.roots)
 }
@@ -255,11 +260,11 @@ func TestCheckpointRegressionSelection(t *testing.T) {
 		required      []string
 	}{
 		"github.com/smallstep/nosql": {1, 3, []string{"TestContextLocalWriterLifetime"}},
-		"./mtc/ldp":                  {14, 0, []string{"TestClientV3SignedHTTPS", "TestV3AuthenticatedContinuity"}},
-		"./mtc/truststate": {40, 360, []string{"TestContinuityCompetition", "TestGenerationPostCommitObservation",
+		"./mtc/ldp":                  {14, 13, []string{"TestClientV3SignedHTTPS", "TestV3AuthenticatedContinuity"}},
+		"./mtc/truststate": {60, 566, []string{"TestContinuityCommonPrefixBoundary", "TestContinuityAuxiliaryTarget", "TestContinuityCompetition", "TestGenerationSecurityFormat", "TestContinuityAuthenticatedCut", "TestContinuityReplay", "TestContinuityPowerCut", "TestGenerationPostCommitObservation",
 			"TestGenerationApplicationOutcome", "TestGenerationReadBetweenCommits", "TestGenerationDurableIssuer"}},
 		"./mtc/cosign":    {2, 7, []string{"TestCheckpointNoteFraming", "FuzzCheckpointNoteFraming"}},
-		"./mtc/transport": {9, 58, []string{"TestRetryEndpoint", "TestWorkerAcrossMutualTLSBoundaries", "TestC2SPMirrorOverMutualTLS", "TestMirrorFailureClassification"}},
+		"./mtc/transport": {11, 71, []string{"TestRetryEndpoint", "TestWorkerAcrossMutualTLSBoundaries", "TestC2SPMirrorOverMutualTLS", "TestMirrorFailureClassification"}},
 		"./mtc/mirror":    {2, 2, []string{"TestStageCheckpointJournalUnavailable", "TestMirrorStoredDuplicateAfterRestart"}},
 		"./mtc/ledger":    {4, 3, []string{"TestLDPSelectionAtomicHistory", "TestNoSQLFamilyMirrorReplacement", "TestNoSQLFamilyMirrorReplacementFailure", "TestNoSQLFamilyRotatedCheckpoint"}},
 	}
@@ -298,6 +303,11 @@ func TestCheckpointRegressionSelection(t *testing.T) {
 			seen[path] = true
 		}
 		if s.pkg == "./mtc/truststate" {
+			for _, required := range []string{"TestContinuityAdditionalViews/record-stale", "TestGenerationSecurityFormat/all-foreign-markers", "TestDistributionStatementsDivergence/c2sp-public-stale-on-arrival", "TestDistributionStatementsDivergence/c2sp-private-stale-on-arrival"} {
+				if !seen[required] {
+					t.Errorf("missing checkpoint case %s", required)
+				}
+			}
 			for _, driver := range []string{"bbolt", "badgerv1", "badgerv2"} {
 				for _, source := range []string{"private", "ldp-amendment-v3"} {
 					for _, action := range []string{"advanced", "confirmed"} {
@@ -346,7 +356,7 @@ func TestCheckpointLeafOmissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suite := range append(regressionSuites(), shared...) {
+	for _, suite := range append(append(regressionSuites(), shared...), checkpointMerkleSuite()) {
 		if len(suite.leaves) == 0 {
 			continue
 		}
@@ -383,7 +393,7 @@ func TestCheckpointLeafOmissions(t *testing.T) {
 
 func TestCheckpointCLIRequired(t *testing.T) {
 	suite := checkpointCLISuite()
-	if suite.pkg != "./command/certificate" || len(suite.roots) != 4 {
+	if suite.pkg != "./command/certificate" || len(suite.roots) != 5 || !slices.Contains(suite.roots, "TestGenerationOfflineContinuity") {
 		t.Fatal("CLI coverage incomplete")
 	}
 	output := "{\"Action\":\"start\",\"Package\":\"cli\"}\n"

@@ -12,10 +12,17 @@ func (r *functionReview) reviewMTCGenerations(t *testing.T) {
 	r.add(t, "certificates/mtc/transport", internalOnly, "restore an already durable publication without replaying issuance", "PublicDistribution.restoreLocalPublic familyMirrorPublication.restoreFenced")
 	r.add(t, "certificates/mtc/transport", internalOnly, "the publication supervisor selects a completed checkpoint without a remote trigger",
 		"PublicDistribution.ScheduleLDP PublicDistribution.SelectLDP")
+	r.add(t, "certificates/mtc/truststate", localOnly, "a local file submission can add evidence after suspension without opening a verifier", "GenerationStore.RecordFrozenCheckpoint")
 	r.add(t, "certificates/mtc/truststate", sdkOnly, "the embedding verifier owns the conflict evidence and must inspect the restricted result",
 		"GenerationStore.VerifyConflictRelative")
 	r.add(t, "certificates/mtc/truststate", sdkOnly, "the reader keeps observations and their reference time within one retrieval",
-		"GenerationVerifier.ObserveLDPTarget GenerationVerifier.DistributionObservation DistributionObservation.ObservedAt DistributionObservation.Check")
+		"GenerationVerifier.ObserveLDPTarget GenerationVerifier.DistributionObservation DistributionObservation.ObservedAt DistributionObservation.Check DistributionObservation.Compare")
+	r.add(t, "certificates/mtc/truststate", sdkOnly, "the independent local archive authority signs observed statements and the operator checks a stored witness",
+		"GenerationStore.IssueArchiveReceipt HeadConflict.PrefixPath")
+	r.add(t, "certificates/mtc/ldp", sdkOnly, "a retrieval can inspect authenticated opinions before a complete envelope is usable",
+		"Client.FetchObservationV3 ComparisonVotes")
+	r.add(t, "crypto/mtc/merkle", localOnly, "the reader derives an authenticated prefix from an exact cut or path",
+		"PrefixRoot Partition.PrefixProof")
 	r.add(t, "certificates/mtc/truststate", localOnly, "inspect the installed policy and the verifier's captured predecessor locally",
 		"ContinuityPolicy.PermitsConflictCertificate TrustGenerationV1.AllowsSource GenerationVerifier.CapturedHead")
 	r.add(t, "certificates/mtc/truststate", localOnly, "local trust inspection via mtc-trust-anchors; an embedded TLS caller retains its live verifier, no remote mutation", "GenerationVerifier.Announcement GenerationVerifier.RetainedLandmarks")

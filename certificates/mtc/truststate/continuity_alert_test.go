@@ -6,34 +6,26 @@ package truststate
 import (
 	"bytes"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
 )
 
-func TestContinuityAlertEncodingV2(t *testing.T) {
-	// Independent bytes, including the last serial interval, a uint16
-	// count of one and the single alarm on log seven at size three.
-	const wire = "02" +
-		"1111111111111111111111111111111111111111111111111111111111111111" +
-		"0000000000000001" +
-		"2222222222222222222222222222222222222222222222222222222222222222" +
-		"02010000000000000009" +
-		"3333333333333333333333333333333333333333333333333333333333333333" +
-		"01" +
-		"0000000000000000000000000000000000000000000000000000000000000000" +
-		"000100070000000000000001" +
-		"4444444444444444444444444444444444444444444444444444444444444444" +
-		"00000001ffffffffffffffff010000000000000000" +
-		"000100070000000000000003" +
-		"5555555555555555555555555555555555555555555555555555555555555555" +
-		"6666666666666666666666666666666666666666666666666666666666666666"
+func TestGenerationSecurityFormat(t *testing.T) {
+	// Independent bytes with an unbound attestation, no prefix, one pair
+	// on log seven and the last possible serial interval.
+	wire := "4d" + strings.Repeat("11", 32) + "0000000000000001" +
+		strings.Repeat("22", 32) + "02010000000000000009" +
+		strings.Repeat("33", 32) + "01" + strings.Repeat("00", 32) +
+		"000100070000000000000001" + strings.Repeat("44", 32) +
+		"0000000001" + "0000000000000003" + strings.Repeat("55", 32) +
+		"0000000000000000" + strings.Repeat("66", 32) +
+		strings.Repeat("00", 97) + "0000" + "00000001ffffffffffffffff010000000000000000"
 	data, err := hex.DecodeString(wire)
 	require.NoError(t, err)
-	const count = 213
-	const alert = count + 2
-	require.Len(t, data, 289)
+	require.Len(t, data, 397)
 	record := generationRecordFixture()
 	c := HeadConflict{Size: 3}
 	for i := range c.First {
@@ -44,47 +36,55 @@ func TestContinuityAlertEncodingV2(t *testing.T) {
 	limits := generationRecordLimits{MaxHeads: 1, MaxRanges: 1}
 	maximum, err := limits.maxBytes()
 	require.NoError(t, err)
-	require.Equal(t, 289, maximum)
+	require.Equal(t, 429, maximum)
 	encoded, err := encodeGenerationSecurity(record, limits)
 	require.NoError(t, err)
 	require.Equal(t, data, encoded)
 	decoded, err := decodeGenerationSecurity(data, limits)
 	require.NoError(t, err)
 	require.Equal(t, record, decoded)
-
-	// An extra byte is within the configured budget here. It must be
-	// rejected by the tail grammar rather than the outer size limit.
-	roomy := generationRecordLimits{MaxHeads: 3, MaxRanges: 1}
+	t.Run("all-foreign-markers", func(t *testing.T) {
+		bad := bytes.Clone(data)
+		for i := range 256 {
+			if byte(i) == generationSecurityFormat {
+				continue
+			}
+			bad[0] = byte(i)
+			_, err := decodeGenerationSecurity(bad, limits)
+			require.ErrorIs(t, err, ErrGenerationFormat)
+			_, err = decodeGenerationSecurityShape(bad)
+			require.ErrorIs(t, err, ErrGenerationFormat)
+		}
+	})
+	const count = 195
+	const alert = count + 2
 	for _, tc := range []struct {
 		name   string
 		change func([]byte) []byte
 	}{
-		{"count-zero", func(b []byte) []byte { b[count+1] = 0; return b[:alert] }},
-		{"count-above-heads", func(b []byte) []byte { b[count+1] = 2; return append(b, b[alert:]...) }},
-		{"count-mismatch", func(b []byte) []byte { return append(b, b[alert:]...) }},
+		{"count-zero", func(b []byte) []byte { b[count+1] = 0; return b }},
+		{"count-overflow", func(b []byte) []byte { b[count] = 0xff; return b }},
 		{"extra-byte", func(b []byte) []byte { return append(b, 0) }},
-		{"version-three", func(b []byte) []byte { b[0] = 3; return b }},
-		{"same-roots", func(b []byte) []byte { copy(b[alert+42:], b[alert+10:alert+42]); return b }},
-		{"size-zero", func(b []byte) []byte { clear(b[alert+2 : alert+10]); return b }},
-		{"size-overflow", func(b []byte) []byte { b[alert+2] = 1; return b }},
-		{"unknown-log", func(b []byte) []byte { b[alert+1] = 8; return b }},
+		{"same-roots", func(b []byte) []byte { copy(b[alert+48:], b[alert+8:alert+40]); return b }},
+		{"size-zero", func(b []byte) []byte { clear(b[alert : alert+8]); return b }},
+		{"size-overflow", func(b []byte) []byte { b[alert] = 1; return b }},
+		{"second-size-equal", func(b []byte) []byte { b[alert+47] = 3; return b }},
+		{"missing-witness", func(b []byte) []byte { b[alert+47] = 4; return b }},
+		{"derived-without-witness", func(b []byte) []byte { b[alert+144] = 1; return b }},
+		{"oversized-witness", func(b []byte) []byte { b[alert+176] = 97; return b }},
+		{"zero-attestation", func(b []byte) []byte { b[192] = 1; return append(append(b[:193:193], make([]byte, 32)...), b[193:]...) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := tc.change(bytes.Clone(data))
-			if tc.name == "count-zero" || tc.name == "count-above-heads" || tc.name == "count-mismatch" || tc.name == "extra-byte" {
-				// Check the pre-allocation guard independently of subsequent
-				// duplicate or foreign log checks in the full decoder.
-				require.False(t, validSecurityTail(bad, 1, 196, 1))
-			}
-			_, err := decodeGenerationSecurity(bad, roomy)
+			_, err := decodeGenerationSecurity(bad, limits)
 			require.ErrorIs(t, err, ErrState)
 		})
 	}
-	capped := generationRecordLimits{MaxHeads: 1, MaxRanges: (database.MaxBoundedGetValueBytes - 196) / 17}
-	maximum, err = capped.maxBytes()
+	capped := generationRecordLimits{MaxHeads: 4, MaxRanges: 246654}
+	maximum, err = capped.viewCapacity(nil)
 	require.NoError(t, err)
 	require.Equal(t, database.MaxBoundedGetValueBytes, maximum)
 	capped.MaxRanges++
-	_, err = capped.maxBytes()
+	_, err = capped.viewCapacity(nil)
 	require.ErrorIs(t, err, ErrLimit)
 }
