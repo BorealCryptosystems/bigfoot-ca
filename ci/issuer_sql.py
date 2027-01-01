@@ -87,6 +87,13 @@ def failure_summary(expected, output, sources):
         text = event.get("Output")
         if event.get("Action") == "output" and isinstance(text, str):
             match = re.match(r"^\s*(?:Error Trace:\s+(?:[^:\r\n]*/)?)?([a-z0-9_]+_test\.go):([1-9][0-9]{0,5})(?:[:\s]|$)", text)
+            if not match:
+                # The process harness reports child assertions through the
+                # parent's event comparison. Never forward the event itself.
+                match = re.fullmatch(
+                    r'\s*actual\s*:\s*"child-test-failure:([a-z0-9_]+_test\.go):([1-9][0-9]{0,5})"\s*',
+                    text,
+                )
             if match and match[1] in sources:
                 locations.setdefault(name, set()).add(f"{match[1]}:{match[2]}")
     details = []

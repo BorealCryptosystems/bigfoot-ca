@@ -27,6 +27,20 @@ class IssuerSQLResults(unittest.TestCase):
                          name + " @issuer_test.go:71,issuer_test.go:99")
         self.assertEqual(failure_summary({name}, b"private\n[]\n{}", set()), "no named test failure")
 
+    def test_child_failure_keeps_only_a_known_source_location(self):
+        name = "TestIssuerSharedTransport/postgresql/lost-result"
+        messages = [
+            '   actual  : "child-test-failure:issuer_test.go:42"\n',
+            '   actual  : "child-test-failure:unknown_test.go:41"',
+            '   actual  : "child-test-failure:issuer_test.go:40" private',
+            '   actual  : "child-test-failure:/private/issuer_test.go:39"',
+        ]
+        events = [{"Action": "output", "Test": name, "Output": msg} for msg in messages]
+        events.append({"Action": "fail", "Test": name})
+        raw = b"\n".join(json.dumps(event).encode() for event in events)
+        self.assertEqual(failure_summary({name}, raw, {"issuer_test.go"}),
+                         name + " @issuer_test.go:42")
+
     def test_guided_sql_cases(self):
         self.assertEqual(CA["GuidedSameDNSQL"], ())
         self.assertEqual(CA["GuidedRetirementSQL"], ("restart",))
