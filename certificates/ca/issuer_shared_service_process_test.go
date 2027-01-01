@@ -71,7 +71,7 @@ func startIssuerProcessUntil(t, lifetime *testing.T, input issuerProcessInput) *
 	ctx, cancel := context.WithTimeout(lifetime.Context(), 240*time.Second)
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestIssuerServiceProcessChild$", "-test.timeout=235s")
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestIssuerSharedServiceProcesses$", "-test.timeout=235s")
 	cmd.Env = append(os.Environ(), "BIGFOOT_ISSUER_PROCESS="+file)
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
@@ -105,7 +105,7 @@ func startIssuerProcessUntil(t, lifetime *testing.T, input issuerProcessInput) *
 	}()
 	lifetime.Cleanup(func() { cancel(); _ = stdin.Close(); <-done })
 	p := &issuerProcess{process: cmd.Process, input: stdin, events: events, exit: exit}
-	require.Equal(t, "ready", p.event(t))
+	require.Equal(t, fmt.Sprintf("ready %d", cmd.Process.Pid), p.event(t))
 	return p
 }
 
@@ -129,11 +129,9 @@ func (p *issuerProcess) stop(t *testing.T) {
 	require.NoError(t, <-p.exit)
 }
 
-func TestIssuerServiceProcessChild(t *testing.T) {
-	file := os.Getenv("BIGFOOT_ISSUER_PROCESS")
-	if file == "" {
-		t.Skip("independent process helper")
-	}
+func runIssuerServiceProcess(t *testing.T, file string) {
+	t.Helper()
+	require.NotEmpty(t, file)
 	raw, err := os.ReadFile(file)
 	require.NoError(t, err)
 	var in issuerProcessInput
@@ -195,7 +193,7 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 			serveBudgetListener(t, instance, instance.acmeSrv, listener)
 		}
 	}
-	fmt.Println("ISSUER ready")
+	fmt.Println("ISSUER ready", os.Getpid())
 	input := bufio.NewScanner(os.Stdin)
 	for input.Scan() {
 		command := input.Text()

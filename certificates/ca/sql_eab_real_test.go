@@ -108,7 +108,7 @@ func TestClassicSQLEABMarkerOnRealPostgres(t *testing.T) {
 	}
 	cfg.AuthorityConfig.AuthorityID = ""
 	if err := ensureAuthorityRole(store, cfg, &options{}); err == nil ||
-		!strings.Contains(err.Error(), "SQL classic authority ID must be") {
+		err.Error() != "authority ID must be a canonical assigned UUID" {
 		t.Fatalf("absent authority UUID was accepted: %v", err)
 	}
 	cfg.AuthorityConfig.AuthorityID = "22222222-2222-4222-8222-222222222222"

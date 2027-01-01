@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"sync"
@@ -74,6 +75,11 @@ func sharedServiceSource(t *testing.T, target testutil.SQLBackend, token bool) (
 // authority/order storage both use actual SQL through NoSQL. No proxy, mock
 // signer, shared-memory guard or direct SQL connection participates.
 func TestIssuerSharedServiceProcesses(t *testing.T) {
+	// Only the re-executed test process has a private input file.
+	if file, child := os.LookupEnv("BIGFOOT_ISSUER_PROCESS"); child {
+		runIssuerServiceProcess(t, file)
+		return
+	}
 	for _, target := range testutil.SQLBackends(t) {
 		t.Run(target.Name, func(t *testing.T) {
 			f, service := sharedServiceSetup(t, target)
@@ -90,6 +96,8 @@ func TestIssuerSharedServiceProcesses(t *testing.T) {
 			otherService := secondReplicaFiles(t, service, f.doc.Policies.Certificates[0].Scope.Signer)
 			otherService.ReplicaID = f.doc.Replicas.Members[1]
 			b := startIssuerProcess(t, issuerProcessInput{Config: &otherConfig, Service: otherService, Engine: target.Name, Next: &next, Candidate: candidate})
+			require.NotEqual(t, a.process.Pid, b.process.Pid)
+			t.Log("two independent issuer processes confirmed their listener readiness and process identities")
 			root, err := authority.LoadServiceTLSRoot(f.cfg.ServiceTLS.Root)
 			require.NoError(t, err)
 			roots := x509.NewCertPool()

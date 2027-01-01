@@ -52,26 +52,34 @@ func TestIssuerRegistryDatabase(t *testing.T) {
 			published, err := registry.Published(directory)
 			require.NoError(t, err)
 			require.Equal(t, result.Configuration, published)
-			for range 2 {
+			checkInitialState := func() {
+				t.Helper()
 				store, err := openIssuerRegistry(directory, published, doc.RegistryDatabase)
 				require.NoError(t, err)
 				stored, err := store.InitialCSR()
 				require.NoError(t, err)
 				require.Equal(t, result.CSR, stored)
+				head, err := store.CurrentRevision()
+				require.NoError(t, err)
+				require.Equal(t, registry.Revision{Number: published.Revision}, head)
 				require.NoError(t, store.Close())
 			}
+			checkInitialState()
 			_, err = InitializeIssuerRegistry(t.Context(), directory, manifest)
 			require.ErrorIs(t, err, registry.ErrConflict)
-			// Exercise public JSON loading and the shared-store refusal before
-			// opening any provider. The existing local configuration is valid.
+			// The service loader rejects an active service file bound to a
+			// different, unactivated authority before opening any provider.
 			service := issuerFileSetup(t, false)
+			require.NotEqual(t, published.Site.Authority.String(), service.cfg.AuthorityConfig.AuthorityID)
+			require.Greater(t, service.doc.Revision.Number, published.Revision)
 			service.doc.RegistryDirectory = directory
 			service.doc.RegistryConfiguration = published
 			service.doc.RegistryDatabase = doc.RegistryDatabase
 			writeIssuerDocument(t, service.filename, service.doc)
 			loaded, err := LoadIssuerService(t.Context(), service.cfg, service.filename)
-			require.ErrorIs(t, err, registry.ErrInvalid)
+			require.ErrorIs(t, err, ErrIssuerServiceFile)
 			require.Nil(t, loaded)
+			checkInitialState()
 			for _, listener := range service.listeners {
 				require.NoError(t, listener.Close())
 			}
