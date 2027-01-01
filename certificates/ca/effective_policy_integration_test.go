@@ -71,6 +71,7 @@ func TestEffectivePolicyCLI(t *testing.T) {
 	path, root := file("config/ca.json"), file("certs/root_ca.crt")
 	cfg, err := config.LoadConfiguration(path)
 	check(err)
+	configurePolicyRestartStore(cfg, home)
 	var orders *provisioner.ACME
 	var holder *provisioner.JWK
 	for _, p := range cfg.AuthorityConfig.Provisioners {

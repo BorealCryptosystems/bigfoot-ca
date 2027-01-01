@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,16 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/jose"
 	"github.com/BorealCryptosystems/bigfoot-ca/crypto/pemutil"
 )
+
+// Policy tests kill and reopen the real server. Windows Badger can
+// require log truncation after Kill. Use a single durable NoSQL store
+// across the forced restarts without authorizing destructive recovery.
+func configurePolicyRestartStore(cfg *config.Config, home string) {
+	if runtime.GOOS == "windows" {
+		cfg.DB.Type = "bbolt"
+		cfg.DB.DataSource = filepath.Join(home, "policy.db")
+	}
+}
 
 func TestProfileAdminLifecycleIntegration(t *testing.T) {
 	cli, server := os.Getenv("BIGFOOT_CLI_BIN"), os.Getenv("BIGFOOT_CA_BIN")
@@ -72,6 +83,7 @@ func TestProfileAdminLifecycleIntegration(t *testing.T) {
 		"--password-file="+pw, "--provisioner-password-file="+pw, "--acme")
 	cfg, err := config.LoadConfiguration(configFile)
 	check("load configuration", err)
+	configurePolicyRestartStore(cfg, home)
 	cfg.AuthorityConfig.EnableAdmin = true
 	cfg.AuthorityConfig.Claims = &provisioner.Claims{DisableRenewal: new(true)}
 	cfg.AuthorityConfig.AuthorityID = uuid.NewString()
