@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/acme"
@@ -319,7 +320,14 @@ func (db *DB) UnregisterClassicSQLFinalizer(ctx context.Context,
 		return errors.New("classic SQL owner retirement is unavailable")
 	}
 	state, prior, err := db.readClassicSQLState()
-	if err != nil || state.Mode != "normal" ||
+	// After a transport interruption the first bounded read can encounter a
+	// closed pooled connection. Refresh only this precondition, before any
+	// write. Never resubmit an uncertain retirement transaction.
+	if (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		state, prior, err = db.readClassicSQLState()
+	}
+	if err != nil || ctx.Err() != nil || state.Mode != "normal" ||
 		state.Generation == math.MaxUint64 || state.OwnerCount == 0 {
 		return errors.New("classic SQL owner retirement is blocked")
 	}

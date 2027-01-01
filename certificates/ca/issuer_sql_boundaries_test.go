@@ -226,6 +226,9 @@ func testLostSignature(t *testing.T, target testutil.SQLBackend, token bool) {
 		done <- p.right.issue(t, "lost.example", false, p.f.generation, http.StatusServiceUnavailable)
 	}()
 	require.Equal(t, "blocked "+string(point), p.b.event(t))
+	// Include an active ACME store connection in the partition. Shutdown
+	// must still retire its finalizer after connectivity returns.
+	p.b.expect(t, "check-acme", "read-ok")
 	disconnect(true)
 	p.left.issue(t, "independent.example", false, p.f.generation, http.StatusCreated)
 	p.b.expect(t, "resume", "resumed")

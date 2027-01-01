@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,85 @@ func (store *classicBarrierCommitLost) Update(tx *database.Tx) error {
 		return err
 	}
 	return errors.New("commit response lost")
+}
+
+// Interrupt a bounded read on a real NoSQL store, without replacing its
+// transaction implementation. Count submissions even when the reply is lost.
+type interruptedRetirement struct {
+	nosql.DB
+	readError error
+	failures  int
+	reads     int
+	writes    int
+	loseReply bool
+}
+
+func (s *interruptedRetirement) GetBounded(bucket, key []byte, limit int) ([]byte, error) {
+	if bytes.Equal(bucket, classicFinalizationBarrierTable) {
+		s.reads++
+		if s.reads <= s.failures {
+			return nil, s.readError
+		}
+	}
+	return s.DB.(boundedPointGetter).GetBounded(bucket, key, limit)
+}
+
+func (s *interruptedRetirement) Update(tx *database.Tx) error {
+	s.writes++
+	if err := s.DB.Update(tx); err != nil {
+		return err
+	}
+	if s.loseReply {
+		return io.EOF
+	}
+	return nil
+}
+
+func TestClassicSQLBarrierRetirementInterruption(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readError error
+		failures  int
+		loseReply bool
+		reads     int
+		writes    int
+	}{
+		{"closed", io.EOF, 1, false, 2, 1},
+		{"truncated", io.ErrUnexpectedEOF, 1, false, 2, 1},
+		{"persistent", io.EOF, 2, false, 2, 0},
+		{"unrelated", database.ErrNotFound, 1, false, 1, 0},
+		{"timeout", errors.Join(io.EOF, context.DeadlineExceeded), 1, false, 1, 0},
+		{"cancelled", errors.Join(io.EOF, context.Canceled), 1, false, 1, 0},
+		{"lost-commit", nil, 0, true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newClassicBarrierTestDB(t)
+			token, err := db.RegisterClassicSQLFinalizer(t.Context(), "operator")
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := &interruptedRetirement{
+				DB:        db.db,
+				readError: tc.readError,
+				failures:  tc.failures,
+				loseReply: tc.loseReply,
+			}
+			db.db = store
+			err = db.UnregisterClassicSQLFinalizer(t.Context(), token)
+			db.db = store.DB
+			if tc.loseReply && !errors.Is(err, io.EOF) {
+				t.Fatalf("missing uncertain commit: %v", err)
+			}
+			wantSuccess := tc.writes == 1 && !tc.loseReply
+			if (err == nil) != wantSuccess || store.reads != tc.reads || store.writes != tc.writes {
+				t.Fatalf("reads=%d writes=%d err=%v", store.reads, store.writes, err)
+			}
+			state, _, err := db.readClassicSQLState()
+			if err != nil || int(state.OwnerCount) != 1-tc.writes {
+				t.Fatalf("durable owner count=%d err=%v", state.OwnerCount, err)
+			}
+		})
+	}
 }
 
 func newClassicBarrierTestDB(t *testing.T) *DB {

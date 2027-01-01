@@ -207,6 +207,14 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 		}
 		management := owned.Service().Runtime()
 		switch command {
+		case "check-acme":
+			require.True(t, in.Partition)
+			store, ok := instance.acmeDB.(interface {
+				CheckClassicSQLBarrier(context.Context) error
+			})
+			require.True(t, ok)
+			require.NoError(t, store.CheckClassicSQLBarrier(t.Context()))
+			fmt.Println("ISSUER read-ok")
 		case "stage":
 			require.NotNil(t, in.Next)
 			next := *in.Next
