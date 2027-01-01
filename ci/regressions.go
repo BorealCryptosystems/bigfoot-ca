@@ -171,6 +171,9 @@ func regressionSuitesFor(goos string) []regressionSuite {
 	for _, scenario := range []string{"exact", "extensions", "missing", "late", "wrong-key", "partial", "not-covered", "fresh", "siblings", "prefix", "bad-cutoff", "after-cutoff", "mixed", "stale-after-receipt"} {
 		checkpoints = append(checkpoints, "TestContinuityReplay/"+scenario)
 	}
+	for _, scenario := range []string{"missing-cut", "wrong-target", "absent-partition"} {
+		checkpoints = append(checkpoints, "TestContinuityCrossDifferentIntermediate/"+scenario)
+	}
 	for _, scenario := range []string{"forward", "reverse", "expired", "bad-target", "extra"} {
 		checkpoints = append(checkpoints, "TestContinuityAuthenticatedCut/"+scenario)
 	}

@@ -261,7 +261,7 @@ func TestCheckpointRegressionSelection(t *testing.T) {
 	}{
 		"github.com/smallstep/nosql": {1, 3, []string{"TestContextLocalWriterLifetime"}},
 		"./mtc/ldp":                  {14, 13, []string{"TestClientV3SignedHTTPS", "TestV3AuthenticatedContinuity"}},
-		"./mtc/truststate": {60, 566, []string{"TestContinuityCommonPrefixBoundary", "TestContinuityAuxiliaryTarget", "TestContinuityCompetition", "TestGenerationSecurityFormat", "TestContinuityAuthenticatedCut", "TestContinuityReplay", "TestContinuityPowerCut", "TestGenerationPostCommitObservation",
+		"./mtc/truststate": {60, 569, []string{"TestContinuityCommonPrefixBoundary", "TestContinuityAuxiliaryTarget", "TestContinuityCompetition", "TestGenerationSecurityFormat", "TestContinuityAuthenticatedCut", "TestContinuityReplay", "TestContinuityPowerCut", "TestGenerationPostCommitObservation",
 			"TestGenerationApplicationOutcome", "TestGenerationReadBetweenCommits", "TestGenerationDurableIssuer"}},
 		"./mtc/cosign":    {2, 7, []string{"TestCheckpointNoteFraming", "FuzzCheckpointNoteFraming"}},
 		"./mtc/transport": {11, 71, []string{"TestRetryEndpoint", "TestWorkerAcrossMutualTLSBoundaries", "TestC2SPMirrorOverMutualTLS", "TestMirrorFailureClassification"}},
@@ -393,7 +393,8 @@ func TestCheckpointLeafOmissions(t *testing.T) {
 
 func TestCheckpointCLIRequired(t *testing.T) {
 	suite := checkpointCLISuite()
-	if suite.pkg != "./command/certificate" || len(suite.roots) != 5 || !slices.Contains(suite.roots, "TestGenerationOfflineContinuity") {
+	if suite.pkg != "./command/certificate" || len(suite.roots) != 6 ||
+		!slices.Contains(suite.roots, "TestFrozenCheckpointFile") || !slices.Contains(suite.roots, "TestGenerationOfflineContinuity") {
 		t.Fatal("CLI coverage incomplete")
 	}
 	output := "{\"Action\":\"start\",\"Package\":\"cli\"}\n"

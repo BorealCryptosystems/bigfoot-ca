@@ -532,22 +532,31 @@ func TestContinuityCrossDifferentIntermediate(t *testing.T) {
 	require.NoError(t, err)
 	p.Log.Partition = &proof
 	require.NoError(t, captured.PreviewCheckpoint(t.Context(), crossBytes(t, p)))
+	t.Run("missing-cut", func(t *testing.T) {
+		// This complete, authenticated partition reveals [0,4) as one
+		// opaque hash. It cannot prove the captured prefix ending at 3.
+		coarse, err := merkle.BuildPartition([]uint64{0, 5}, complete.SubtreeHash)
+		require.NoError(t, err)
+		require.NoError(t, coarse.VerifyTarget(5, complete.Root()))
+		_, _, err = coarse.PrefixProof(3, 5, complete.Root())
+		require.ErrorIs(t, err, merkle.ErrRange)
+		copyPacket := p
+		copyPacket.Log.Partition = &coarse
+		before := r.capture(t)
+		require.ErrorIs(t, r.submit(t, captured, copyPacket), ErrContinuityProof)
+		require.Equal(t, before, r.capture(t))
+	})
 	r.entries = branch
 	r.advance(t, sourceFiles, 3, 4)
 	before := r.capture(t)
-	for _, mode := range []string{"wrong-target", "missing-cut"} {
+	for _, mode := range []string{"wrong-target", "absent-partition"} {
 		t.Run(mode, func(t *testing.T) {
 			copyPacket := p
-			bad, err := merkle.BuildPartition([]uint64{0, 3, 4, 5}, complete.SubtreeHash)
-			require.NoError(t, err)
+			copyPacket.Log.Partition = nil
 			if mode == "wrong-target" {
+				bad, err := merkle.BuildPartition([]uint64{0, 3, 4, 5}, complete.SubtreeHash)
+				require.NoError(t, err)
 				bad.Hashes[len(bad.Hashes)-1][0] ^= 1
-			} else {
-				// No available cut at 4 in a tree whose final node spans that boundary.
-				// Omit the partition entirely when the supplier lacks the cut.
-				copyPacket.Log.Partition = nil
-			}
-			if mode == "wrong-target" {
 				copyPacket.Log.Partition = &bad
 			}
 			require.ErrorIs(t, r.submit(t, captured, copyPacket), ErrContinuityProof)
