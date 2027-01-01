@@ -196,7 +196,7 @@ func TestBrainpoolSelection(t *testing.T) {
 func TestIssuanceSelectionPartition(t *testing.T) {
 	seen := make(map[string]bool)
 	logs := make(map[string]bool)
-	var signed, kem, binary, eku, handshakes, managedKeys, managedCLI int
+	var signed, kem, binary, eku, handshakes, managedKeys, managedCLI, brainpool int
 	for _, group := range issuanceSelections() {
 		if logs[group.name] || len(group.expected) == 0 {
 			t.Fatalf("duplicate or empty group %q", group.name)
@@ -222,6 +222,9 @@ func TestIssuanceSelectionPartition(t *testing.T) {
 				signed++
 			case "TestKEMIssuerMatrix":
 				kem++
+				if strings.Contains(path[1], "brainpool") && strings.Contains(path[2], "brainpool") {
+					brainpool++
+				}
 			case "TestACMEKEMSimpleIssuerBinary", "TestACMEKEMCompositeIssuerBinary":
 				binary++
 			case "TestKMSSoftKMSRoundTripAllProfiles":
@@ -238,6 +241,9 @@ func TestIssuanceSelectionPartition(t *testing.T) {
 				t.Fatalf("unclassified leaf %s", name)
 			}
 		}
+	}
+	if len(logs) != 76 || brainpool != 4 {
+		t.Fatalf("incomplete selection: groups=%d Brainpool pairs=%d", len(logs), brainpool)
 	}
 	if managedKeys != 18 || managedCLI != 18 {
 		t.Fatalf("incomplete SoftKMS coverage: provider=%d lifecycle=%d", managedKeys, managedCLI)

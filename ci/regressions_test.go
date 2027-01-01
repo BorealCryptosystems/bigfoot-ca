@@ -400,3 +400,89 @@ func TestCheckpointCLIRequired(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestModuleEvidenceBoundToPackageAndChildren(t *testing.T) {
+	suites := []regressionSuite{{pkg: "./api", roots: []string{"TestRenew"}, leaves: []string{"TestRenew/required"}}}
+	const pkg = "github.com/BorealCryptosystems/bigfoot-ca/certificates/api "
+	const leaf = "pass " + pkg + "TestRenew/required\n"
+	const root = "pass " + pkg + "TestRenew\n"
+	const done = "pass " + pkg + "\n"
+	const valid = leaf + root + done
+	if err := checkModuleResults("certificates", "skip "+pkg+"TestOptional\n"+valid, suites); err != nil {
+		t.Fatal(err)
+	}
+	for name, log := range map[string]string{
+		"missing leaf":           root + done,
+		"missing root":           leaf + done,
+		"missing package":        leaf + root,
+		"wrong package":          strings.Replace(valid, "/api ", "/ca ", 1),
+		"duplicate":              leaf + valid,
+		"duplicate package":      valid + done,
+		"skipped leaf":           strings.Replace(valid, "pass", "skip", 1),
+		"unlisted skipped child": "skip " + pkg + "TestRenew/other\n" + valid,
+		"failed":                 strings.Replace(valid, "pass", "fail", 1),
+	} {
+		if checkModuleResults("certificates", log, suites) == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func TestFullRegressionPartition(t *testing.T) {
+	for _, profile := range []struct{ os, cgo string }{{"linux", "1"}, {"linux", "0"}, {"windows", "0"}} {
+		env := []string{"CGO_ENABLED=" + profile.cgo}
+		covered := make(map[string]int)
+		for _, s := range moduleRequirements("certificates", profile.os, env) {
+			for _, name := range slices.Concat(s.roots, s.leaves) {
+				covered[s.pkg+" "+name]++
+			}
+		}
+		for _, s := range regressionSuitesFor(profile.os) {
+			independent := s.pkg == "github.com/smallstep/nosql" || slices.Contains(regressionTestArgs(s, env, ""), "-race")
+			if coveredByModule(s, env) == independent {
+				t.Fatalf("wrong execution for %s on %v", s.pkg, profile)
+			}
+			want := 1
+			if independent {
+				want = 0
+			}
+			for _, name := range slices.Concat(s.roots, s.leaves) {
+				if got := covered[s.pkg+" "+name]; got != want {
+					t.Errorf("%v %s %s: got %d full requirements, want %d", profile, s.pkg, name, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestFullSLHCoverage(t *testing.T) {
+	paths := make(map[string]bool)
+	var real []string
+	for _, module := range []string{"crypto", "certificates", "cli"} {
+		for _, s := range moduleRequirements(module, "linux", []string{"CGO_ENABLED=1"}) {
+			if s.pkg == "./integration/slhdsa" {
+				real = append(real, s.leaves...)
+				continue
+			}
+			for _, root := range s.roots {
+				profiles := make(map[string]bool)
+				for _, leaf := range s.leaves {
+					if profile, ok := strings.CutPrefix(leaf, root+"/"); ok && (strings.HasPrefix(profile, "SLH-DSA-") || strings.HasPrefix(profile, "HashSLH-DSA-")) {
+						profiles[profile] = true
+					}
+				}
+				if len(profiles) == 0 {
+					continue
+				}
+				path := module + " " + s.pkg + " " + root
+				if paths[path] || len(profiles) != 24 {
+					t.Fatalf("incomplete or repeated path %s (%d variants)", path, len(profiles))
+				}
+				paths[path] = true
+			}
+		}
+	}
+	if len(paths) != 12 || !slices.Equal(real, []string{"TestSLHRealCAProcessAndCLI/SLH-DSA-SHA2-128s", "TestSLHRealCAProcessAndCLI/HashSLH-DSA-SHA2-128s"}) {
+		t.Fatalf("SLH coverage: %d paths, real processes %v", len(paths), real)
+	}
+}

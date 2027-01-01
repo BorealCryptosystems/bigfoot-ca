@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 var modules = []string{"crypto", "cli-utils", "certificates", "cli"}
@@ -30,12 +31,13 @@ var forbidden = []string{
 }
 
 type commandResult struct {
-	Name     string   `json:"name"`
-	Command  string   `json:"command"`
-	Dir      string   `json:"dir"`
-	ExitCode int      `json:"exit_code"`
-	Log      string   `json:"log"`
-	Skipped  []string `json:"skipped,omitempty"`
+	Name      string   `json:"name"`
+	Command   string   `json:"command"`
+	Dir       string   `json:"dir"`
+	ExitCode  int      `json:"exit_code"`
+	ElapsedMS int64    `json:"elapsed_ms"`
+	Log       string   `json:"log"`
+	Skipped   []string `json:"skipped,omitempty"`
 }
 
 type binaryResult struct {
@@ -253,6 +255,20 @@ func main() {
 		if *regressionsOnly {
 			continue
 		}
+		// Full runs discover these packages with the same toolchain and
+		// binaries. cli-utils has no later pass. The short composite HTTP
+		// case exercises a distinct root selection before full issuance.
+		if *full && module != "cli-utils" {
+			if module == "certificates" && *profile == "pqc-openssl" {
+				_, err = run(&r, *out, "composite-http-default", dir, env, "go",
+					withModfile(modFile, "test", "-mod=readonly", "-count=1",
+						"-timeout=45m", "-parallel=4", "-run", "^TestCompositeHTTPSignRenewRekeyRevoke$", "./api")...)
+				if err != nil {
+					stop(err)
+				}
+			}
+			continue
+		}
 		switch module {
 		case "crypto":
 			_, err = run(&r, *out, module+"-test", dir, env, "go",
@@ -325,7 +341,7 @@ func main() {
 		caName += ".exe"
 	}
 	if *regressionsOnly {
-		if err := runRegressionSuites(&r, *out, root, regressionEnvironment(env, *out, stepName, caName), modFiles["certificates"]); err != nil {
+		if err := runRegressionSuites(&r, *out, root, regressionEnvironment(env, *out, stepName, caName), modFiles["certificates"], false); err != nil {
 			stop(err)
 		}
 		r.Result = "PASS"
@@ -364,36 +380,40 @@ func regressionEnvironment(env []string, out, cliName, caName string) []string {
 
 func softwareTests(r *report, out, root string, env []string, mods map[string]string, cliName, caName string, full bool) error {
 	env = regressionEnvironment(env, out, cliName, caName)
-	if err := runRegressionSuites(r, out, root, env, mods["certificates"]); err != nil {
+	if err := runRegressionSuites(r, out, root, env, mods["certificates"], full); err != nil {
 		return err
 	}
-	cliSuite := checkpointCLISuite()
-	cliOutput, err := run(r, out, regressionLogName(cliSuite), filepath.Join(root, "cli"), env, "go",
-		regressionTestArgs(cliSuite, env, mods["cli"])...)
-	if err != nil {
-		return err
-	}
-	if err := checkRegressionResults(cliOutput, cliSuite); err != nil {
-		return fmt.Errorf("CLI checkpoint coverage: %w", err)
-	}
-	// This test requires explicit failure when the backend is absent.
-	if _, err := run(r, out, "brainpool-backend", filepath.Join(root, "crypto"), env, "go", withModfile(mods["crypto"], "test", "-count=1", "-mod=readonly", "./internal/brainpool")...); err != nil {
-		return err
-	}
-	// Go accepts a filter matching no tests. Verify the actual named
-	// issuer/subject pairs, including in the quick selection.
 	portable := r.Profile != "pqc-openssl"
-	pattern := "^TestSoftwareIssuerInventory$"
-	if !portable {
-		pattern += "|^TestKEMIssuerMatrix$/.*brainpool.*/.*brainpool.*"
+	if !full {
+		cliSuite := checkpointCLISuite()
+		cliOutput, err := run(r, out, regressionLogName(cliSuite), filepath.Join(root, "cli"), env, "go",
+			regressionTestArgs(cliSuite, env, mods["cli"])...)
+		if err != nil {
+			return err
+		}
+		if err := checkRegressionResults(cliOutput, cliSuite); err != nil {
+			return fmt.Errorf("CLI checkpoint coverage: %w", err)
+		}
 	}
-	inventory, err := run(r, out, "brainpool-coverage", filepath.Join(root, "certificates"), env, "go",
-		withModfile(mods["certificates"], "test", "-count=1", "-mod=readonly", "-json", "-run", pattern, "./cas/softcas")...)
-	if err != nil {
-		return err
-	}
-	if err := checkBrainpoolCoverage(inventory, portable); err != nil {
-		return err
+	if !full || portable {
+		// This test requires explicit failure when the backend is absent.
+		if _, err := run(r, out, "brainpool-backend", filepath.Join(root, "crypto"), env, "go", withModfile(mods["crypto"], "test", "-count=1", "-mod=readonly", "./internal/brainpool")...); err != nil {
+			return err
+		}
+		// Go accepts a filter matching no tests. Verify the actual named
+		// issuer/subject pairs, including in the quick selection.
+		pattern := "^TestSoftwareIssuerInventory$"
+		if !portable {
+			pattern += "|^TestKEMIssuerMatrix$/.*brainpool.*/.*brainpool.*"
+		}
+		inventory, err := run(r, out, "brainpool-coverage", filepath.Join(root, "certificates"), env, "go",
+			withModfile(mods["certificates"], "test", "-count=1", "-mod=readonly", "-json", "-run", pattern, "./cas/softcas")...)
+		if err != nil {
+			return err
+		}
+		if err := checkBrainpoolCoverage(inventory, portable); err != nil {
+			return err
+		}
 	}
 	if portable {
 		if full {
@@ -456,6 +476,9 @@ func writeReport(out string, r report) error {
 }
 
 func run(r *report, out, name, dir string, env []string, program string, args ...string) (string, error) {
+	// Names come from the static catalogue. Keep subprocess output private.
+	started := time.Now()
+	fmt.Printf("START %s\n", name)
 	command := exec.Command(program, args...)
 	command.Dir = dir
 	command.Env = env
@@ -471,7 +494,7 @@ func run(r *report, out, name, dir string, env []string, program string, args ..
 	}
 	var skipped []string
 	logData := data
-	if (strings.HasPrefix(name, "openssl-") || strings.HasPrefix(name, "required-regressions-")) && slices.Contains(args, "-json") {
+	if program == "go" && len(args) > 0 && args[0] == "test" && slices.Contains(args, "-json") {
 		// General suites include optional fixtures. Keep skips visible even
 		// when their parent passes. Required leaves are checked separately.
 		var evidenceErr error
@@ -493,7 +516,9 @@ func run(r *report, out, name, dir string, env []string, program string, args ..
 			exitCode = exit.ExitCode()
 		}
 	}
-	r.Commands = append(r.Commands, commandResult{Name: name, Command: program + " " + strings.Join(args, " "),
+	elapsed := time.Since(started)
+	fmt.Printf("END %s exit=%d elapsed=%s\n", name, exitCode, elapsed.Round(time.Millisecond))
+	r.Commands = append(r.Commands, commandResult{Name: name, ElapsedMS: elapsed.Milliseconds(), Command: program + " " + strings.Join(args, " "),
 		Dir: dir, ExitCode: exitCode, Log: log, Skipped: skipped})
 	if err != nil {
 		return string(data), fmt.Errorf("%s exited %d: %w", name, exitCode, err)

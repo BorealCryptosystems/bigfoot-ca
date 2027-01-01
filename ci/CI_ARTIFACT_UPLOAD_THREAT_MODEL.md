@@ -16,7 +16,7 @@ This model does not attest the generated binaries or replace signed release chec
 
 ## Retained and required test suites
 
-The `required-regressions-*` and `openssl-retained-*` Go test logs pass through
+All `go test -json` logs, including the issuance partitions, pass through
 `suiteOutcomes`. Uploaded logs contain terminal test/package results, bounded
 source locations and elapsed times, not arbitrary test output. Go stderr is not
 mixed into the JSON event stream or uploaded. A compiler failure before events
@@ -24,8 +24,14 @@ can therefore have only an exit status, with no compiler message; local diagnosi
 is required in that case. This deliberate disclosure limit must not be presented
 as a successful or fully diagnosed build.
 
-Mandatory regressions additionally require their named roots and administrative
-leaves. Missing tests, skipped children, duplicate results, failures and incomplete
+Full campaigns check mandatory package, root and leaf results in the same
+invocation that discovers the tests. They require all 24 SLH-DSA and HashSLH-DSA
+variants in each of 12 paths and the two real CA/CLI scenarios. Quick campaigns
+keep the separate regression selection. Different instrumentation, dependency
+graphs, external fixtures and issuer selections keep separate runs. Only static
+command labels, exit status and duration are added to progress output.
+The report records elapsed milliseconds for each executed command.
+Mandatory regressions require their named roots and administrative leaves. Missing tests, skipped children, duplicate results, failures and incomplete
 streams fail that gate. Optional SQL, hardware and external-peer prerequisites
 remain visible as skips in the retained suite. A skipped case is not qualified.
 `ci/matrix_test.go` and `ci/regressions_test.go` exercise the evidence parser and

@@ -204,8 +204,15 @@ func regressionSuitesFor(goos string) []regressionSuite {
 	}
 }
 
-func runRegressionSuites(r *report, out, root string, env []string, mod string) error {
+func runRegressionSuites(r *report, out, root string, env []string, mod string, full bool) error {
 	suites := regressionSuites()
+	if full {
+		// The consumer graph of nosql and race instrumentation remain
+		// independent checks. Other roots are required in the full module.
+		suites = slices.DeleteFunc(suites, func(s regressionSuite) bool {
+			return coveredByModule(s, env)
+		})
+	}
 	shared, err := sharedRegressionSuites(env)
 	if err != nil {
 		return err
@@ -368,6 +375,10 @@ func checkRegressionResults(output string, suite regressionSuite) error {
 func runRetainedSoftwareTests(r *report, out, root string, env []string, mods map[string]string) error {
 	for _, module := range []string{"crypto", "certificates", "cli", "third_party/linkedca", "third_party/nosql", "third_party/xcrypto"} {
 		args := []string{"test", "-mod=readonly", "-count=1", "-json", "-parallel=4", "-timeout=45m"}
+		if module == "crypto" && r.Profile == "pqc-openssl" {
+			// This complete provider matrix has its own checked partition.
+			args = append(args, "-skip", "^TestKMSSoftKMSRoundTripAllProfiles$")
+		}
 		if module == "certificates" {
 			// This real-binary suite has a profile and an external TLS peer;
 			// run it explicitly below instead of losing its prerequisites.
@@ -383,7 +394,11 @@ func runRetainedSoftwareTests(r *report, out, root string, env []string, mods ma
 		}
 		args = append(args, "./...")
 		name := "openssl-retained-" + strings.ReplaceAll(module, "/", "-")
-		if _, err := run(r, out, name, filepath.Join(root, module), env, "go", withModfile(mods[module], args...)...); err != nil {
+		log, err := run(r, out, name, filepath.Join(root, module), env, "go", withModfile(mods[module], args...)...)
+		if err != nil {
+			return err
+		}
+		if err := checkModuleResults(module, log, moduleRequirements(module, runtime.GOOS, env)); err != nil {
 			return err
 		}
 	}
@@ -457,6 +472,114 @@ func runMLDSAIntegration(r *report, out, root string, env []string, mod string) 
 		if err := checkRegressionResults(output, regressionSuite{roots: []string{"TestRealMLDSAStartupTLS"}}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// A race-instrumented test is a distinct execution. Keep the nosql consumer
+// graph separate from the driver's standalone module.
+func coveredByModule(s regressionSuite, env []string) bool {
+	return strings.HasPrefix(s.pkg, "./") && !slices.Contains(regressionTestArgs(s, env, ""), "-race")
+}
+
+func slhSuite(pkg string, roots ...string) regressionSuite {
+	s := regressionSuite{pkg: pkg, roots: roots}
+	for _, profile := range simpleIssuers() {
+		if strings.Contains(profile, "SLH-DSA-") {
+			for _, root := range roots {
+				s.leaves = append(s.leaves, root+"/"+profile)
+			}
+		}
+	}
+	return s
+}
+
+func moduleRequirements(module, goos string, env []string) []regressionSuite {
+	switch module {
+	case "crypto":
+		return []regressionSuite{
+			slhSuite("./slhdsa", "TestAllProfilesSignAndFormats", "TestPrivateKeyConsistencyAllProfiles"),
+			slhSuite("./identity", "TestPublicKeySLHProfiles"),
+			{pkg: "./internal/brainpool", roots: []string{"TestBackend"}, leaves: []string{"TestBackend/256", "TestBackend/384"}},
+			slhSuite("./jose", "TestSLHProofV1HeaderAndSignature"),
+			slhSuite("./composite", "TestVerifySLHPathAllProfiles"),
+			{pkg: "./mtctls", roots: []string{"TestProvenanceManifest", "TestProvenanceManifestRejectsDrift"}},
+			{pkg: "./mtc/merkle", roots: []string{"TestPartitionPairwiseConsistency", "TestPartitionAnnex", "TestPartitionBounds", "TestPartitionExtendBounds"}},
+		}
+	case "certificates":
+		suites := []regressionSuite{
+			slhSuite("./acme/api", "TestFinalizeSLHRequestProfiles"),
+			slhSuite("./api", "TestSLHProofV1HTTPRenewAllProfiles", "TestSLHProofV1ClientToParserAllProfiles"),
+			slhSuite("./ca", "TestBoundACMESignatureProfiles"),
+			slhSuite("./cas/softcas", "TestSoftCASSLHAllProfiles"),
+			{pkg: "./cas/softcas", roots: []string{"TestSoftwareIssuerInventory"}},
+			{pkg: "./api", roots: []string{"TestCompositeHTTPSignRenewRekeyRevoke"}},
+			{pkg: "./integration/slhdsa", roots: []string{"TestSLHRealCAProcessAndCLI"}, leaves: []string{
+				"TestSLHRealCAProcessAndCLI/SLH-DSA-SHA2-128s",
+				"TestSLHRealCAProcessAndCLI/HashSLH-DSA-SHA2-128s",
+			}},
+		}
+		for _, s := range regressionSuitesFor(goos) {
+			if coveredByModule(s, env) {
+				suites = append(suites, s)
+			}
+		}
+		return suites
+	case "cli":
+		return []regressionSuite{
+			checkpointCLISuite(),
+			{pkg: "./command/certificate", roots: []string{
+				"TestGenerationStaleOutput", "TestGenerationPublicSourceAndCRL",
+				"TestGenerationCLIDelegatedBootstrapOverMutualTLS",
+				"TestGenerationCLIInitialReplacementAndReadOnlyVerification",
+				"TestGenerationRetrieveLocalAndRefusals",
+			}},
+			slhSuite("./command/certificate", "TestCreateSLHOfflineHierarchy"),
+			slhSuite("./command/ca", "TestSLHCLIInit"),
+			{pkg: "./integration", roots: []string{"TestCertificateSignCommand", "TestCertificateVerifyCommand"}},
+		}
+	}
+	return nil
+}
+
+// Only consume this command's terminal records after suiteOutcomes has
+// validated the entire JSON stream. Never use an artifact from another run.
+// A same-named test in a different package cannot satisfy a requirement.
+func checkModuleResults(module, log string, suites []regressionSuite) error {
+	if len(suites) == 0 {
+		return nil
+	}
+	roots := make(map[string]bool)
+	pending := make(map[string]bool)
+	for _, s := range suites {
+		pkg := "github.com/BorealCryptosystems/bigfoot-ca/" + module + "/" + strings.TrimPrefix(s.pkg, "./")
+		pending[pkg+" "] = true
+		for _, root := range s.roots {
+			roots[pkg+" "+root] = true
+		}
+		for _, name := range slices.Concat(s.roots, s.leaves) {
+			pending[pkg+" "+name] = true
+		}
+	}
+	seen := make(map[string]bool)
+	for line := range strings.SplitSeq(log, "\n") {
+		action, key, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		pkg, name, _ := strings.Cut(key, " ")
+		root, _, _ := strings.Cut(name, "/")
+		if !roots[pkg+" "+root] && !pending[key] && !seen[key] {
+			continue
+		}
+		if action != "pass" || seen[key] {
+			return fmt.Errorf("required result skipped, failed or duplicated: %s %s", pkg, root)
+		}
+		seen[key] = true
+		delete(pending, key)
+	}
+	for key := range pending {
+		return fmt.Errorf("missing required module result %s", key)
 	}
 	return nil
 }
