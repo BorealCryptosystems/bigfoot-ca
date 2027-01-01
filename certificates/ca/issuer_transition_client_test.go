@@ -100,7 +100,13 @@ func (c transitionClient) post(t *testing.T, op, sub string, claims, body map[st
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	require.NoError(t, err)
 	require.False(t, bytes.Contains(data, []byte(token)))
-	require.Equal(t, want, resp.StatusCode, "%s: %s", op, data)
+	if resp.StatusCode != want {
+		phase := "response"
+		if resp.StatusCode == http.StatusServiceUnavailable && string(data) == "issuer revision unavailable\n" {
+			phase = "synchronize"
+		}
+		t.Fatalf("issuer HTTP expected=%d got=%d phase=%s", want, resp.StatusCode, phase)
+	}
 	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 	return data
 }

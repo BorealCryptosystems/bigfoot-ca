@@ -250,6 +250,16 @@ func TestIssuerServiceProcessChild(t *testing.T) {
 		case "withdraw":
 			require.NoError(t, owned.administration.Withdraw())
 			fmt.Println("ISSUER withdrawn")
+		case "observe-lag":
+			// A transport switch does not prove this replica can see the
+			// committed revision. Observe it without synchronizing or signing.
+			require.True(t, in.Partition)
+			head, err := owned.store.CurrentRevision()
+			require.NoError(t, err)
+			require.Equal(t, in.Candidate, head.Candidate)
+			_, err = management.Current()
+			require.ErrorIs(t, err, registry.ErrConflict)
+			fmt.Println("ISSUER lagging")
 		case "current":
 			current, err := management.Current()
 			require.NoError(t, err)

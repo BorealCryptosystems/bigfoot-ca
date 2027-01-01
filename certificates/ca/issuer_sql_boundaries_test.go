@@ -228,6 +228,7 @@ func TestIssuerSharedTransport(t *testing.T) {
 				require.Equal(t, uuid.Nil, refused.id)
 				pair.b.expect(t, "count "+string(racut.NativeSigning), "calls 0")
 				disconnect(false)
+				pair.b.expect(t, "observe-lag", "lagging")
 				pair.right.issue(t, "reconnected.example", false, pair.f.generation, http.StatusForbidden)
 				pair.b.expect(t, "current", "current")
 				pair.b.expect(t, "count "+string(racut.NativeSigning), "calls 0")

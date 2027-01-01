@@ -27,6 +27,19 @@ class IssuerSQLResults(unittest.TestCase):
                          name + " @issuer_test.go:71,issuer_test.go:99")
         self.assertEqual(failure_summary({name}, b"private\n[]\n{}", set()), "no named test failure")
 
+    def test_http_failure_reports_only_bounded_status_fields(self):
+        name = "TestIssuerSharedTransport/postgresql/lag"
+        source = "issuer_transition_client_test.go"
+        prefix = f"    {source}:105: issuer HTTP "
+        status = "expected=403 got=503 phase=synchronize"
+        for message, suffix in [(status + "\n", " " + status), (status + " private", ""),
+                                ("expected=403 got=999 phase=response", ""),
+                                ("expected=403 got=503 phase=private", "")]:
+            events = [{"Action": "output", "Test": name, "Output": prefix + message},
+                      {"Action": "fail", "Test": name}]
+            raw = b"\n".join(json.dumps(event).encode() for event in events)
+            self.assertEqual(failure_summary({name}, raw, {source}), name + f" @{source}:105" + suffix)
+
     def test_child_failure_keeps_only_a_known_source_location(self):
         name = "TestIssuerSharedTransport/postgresql/lost-result"
         messages = [

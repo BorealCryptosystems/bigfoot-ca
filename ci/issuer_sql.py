@@ -70,8 +70,8 @@ def require_results(engine, expected, output):
 
 
 def failure_summary(expected, output, sources):
-    """Return only expected test names and source locations from this checkout."""
-    failed, locations = set(), {}
+    """Report expected tests, known source locations and bounded HTTP diagnostics."""
+    failed, locations, statuses = set(), {}, {}
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -87,6 +87,14 @@ def failure_summary(expected, output, sources):
         text = event.get("Output")
         if event.get("Action") == "output" and isinstance(text, str):
             match = re.match(r"^\s*(?:Error Trace:\s+(?:[^:\r\n]*/)?)?([a-z0-9_]+_test\.go):([1-9][0-9]{0,5})(?:[:\s]|$)", text)
+            if match and match[1] in sources:
+                status = re.fullmatch(
+                    r"\s*[a-z0-9_]+_test\.go:[1-9][0-9]{0,5}: issuer HTTP "
+                    r"expected=([1-5][0-9]{2}) got=([1-5][0-9]{2}) phase=(synchronize|response)\s*",
+                    text,
+                )
+                if status:
+                    statuses[name] = " expected={} got={} phase={}".format(*status.groups())
             if not match:
                 # The process harness reports child assertions through the
                 # parent's event comparison. Never forward the event itself.
@@ -99,7 +107,7 @@ def failure_summary(expected, output, sources):
     details = []
     for name in sorted(failed):
         sites = sorted(locations.get(name, ()))[:5]
-        details.append(name + (" @" + ",".join(sites) if sites else ""))
+        details.append(name + (" @" + ",".join(sites) if sites else "") + statuses.get(name, ""))
     return " | ".join(details) or "no named test failure"
 
 
