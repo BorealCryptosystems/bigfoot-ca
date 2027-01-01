@@ -10,6 +10,14 @@ import "testing"
 func (r *functionReview) reviewMTCGenerations(t *testing.T) {
 	r.add(t, "certificates/ca", internalOnly, "existing checkpoint rotation and stored publication observation, owned by the MTC runtime", "mtcFamilyCheckpoint.rotate restoreMTCSQLPublicSelected")
 	r.add(t, "certificates/mtc/transport", internalOnly, "restore an already durable publication without replaying issuance", "PublicDistribution.restoreLocalPublic familyMirrorPublication.restoreFenced")
+	r.add(t, "certificates/mtc/transport", internalOnly, "the publication supervisor selects a completed checkpoint without a remote trigger",
+		"PublicDistribution.ScheduleLDP PublicDistribution.SelectLDP")
+	r.add(t, "certificates/mtc/truststate", sdkOnly, "the embedding verifier owns the conflict evidence and must inspect the restricted result",
+		"GenerationStore.VerifyConflictRelative")
+	r.add(t, "certificates/mtc/truststate", sdkOnly, "the reader keeps observations and their reference time within one retrieval",
+		"GenerationVerifier.ObserveLDPTarget GenerationVerifier.DistributionObservation DistributionObservation.ObservedAt DistributionObservation.Check")
+	r.add(t, "certificates/mtc/truststate", localOnly, "inspect the installed policy and the verifier's captured predecessor locally",
+		"ContinuityPolicy.PermitsConflictCertificate TrustGenerationV1.AllowsSource GenerationVerifier.CapturedHead")
 	r.add(t, "certificates/mtc/truststate", localOnly, "local trust inspection via mtc-trust-anchors; an embedded TLS caller retains its live verifier, no remote mutation", "GenerationVerifier.Announcement GenerationVerifier.RetainedLandmarks")
 	r.add(t, "certificates/ca", localOnly, "operator-owned inventory, continuity and mirror changes; CLI ca inventory and server mtc commands",
 		"BuildConfiguredMTCGenerationContinuity BindLegacyMTCIdentity InspectMTCInventory ChangeMTCMirror PrepareMTCMirrorChange ReadPreparedMTCMirrorCheckpoint")

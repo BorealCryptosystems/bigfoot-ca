@@ -5,10 +5,61 @@ package main
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// Check the sources before building the binaries. The evidence reader alone
+// cannot detect a stale selector when its own tests generate events from that
+// same selector. Build tags and subtests still require actual execution.
+func TestRequiredRegressionDeclarations(t *testing.T) {
+	shared, err := sharedRegressionSuites([]string{
+		"BIGFOOT_SQL_TEST_POSTGRES_DSN=configured",
+		"BIGFOOT_SQL_TEST_MYSQL_DSN=configured",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suite := range append(regressionSuites(), shared...) {
+		dir := filepath.Join("..", "certificates", suite.pkg)
+		if suite.pkg == "github.com/smallstep/nosql" {
+			dir = filepath.Join("..", "third_party", "nosql")
+		}
+		checkTestDeclarations(t, dir, suite.roots)
+	}
+	cli := checkpointCLISuite()
+	checkTestDeclarations(t, filepath.Join("..", "cli", cli.pkg), cli.roots)
+}
+
+func checkTestDeclarations(t *testing.T, dir string, roots []string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := make(map[string]bool)
+	for _, path := range paths {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+				declared[fn.Name.Name] = true
+			}
+		}
+	}
+	for _, root := range roots {
+		if !declared[root] {
+			t.Errorf("%s: required test %s has no declaration", dir, root)
+		}
+	}
+}
 
 func TestSharedRegressionSelection(t *testing.T) {
 	if suites, err := sharedRegressionSuites(nil); err != nil || len(suites) != 0 {

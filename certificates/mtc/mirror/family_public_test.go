@@ -4,12 +4,14 @@
 package mirror
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/mtc/cosign"
 	"github.com/smallstep/nosql/database"
 	"github.com/stretchr/testify/require"
 )
@@ -197,4 +199,57 @@ func TestMirrorFamilyPublicCorruption(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.True(t, again.PromotedAt.After(time.Now()))
+}
+
+func TestMirrorStoredDuplicateAfterRestart(t *testing.T) {
+	for _, role := range []string{"issuer", "mirror"} {
+		t.Run(role, func(t *testing.T) {
+			x := newFamilyFixture(t)
+			applyFamilyPublicLog(t, x, 1)
+			require.NoError(t, x.family.PromotePublic(t.Context(), time.Hour))
+			reader, err := x.family.Reader(1)
+			require.NoError(t, err)
+			prefix, found, err := reader.PublicPrefix()
+			require.NoError(t, err)
+			require.True(t, found)
+
+			// Duplicate one genuine signature without changing the other vote,
+			// the checkpoint body or the publication timestamp.
+			name := x.ca.PublicName()
+			if role == "mirror" {
+				name = x.signer.PublicName()
+			}
+			_, votes, ok := bytes.Cut(prefix.Note, []byte("\n\n"))
+			require.True(t, ok)
+			var duplicate []byte
+			for line := range bytes.SplitAfterSeq(votes, []byte("\n")) {
+				if bytes.HasPrefix(line, []byte("— "+name+" ")) {
+					require.Nil(t, duplicate)
+					duplicate = line
+				}
+			}
+			require.NotEmpty(t, duplicate)
+			note := append(bytes.Clone(prefix.Note), duplicate...)
+			damaged, err := encodePublicPrefix(note, prefix.Refreshed, prefix.PromotedAt)
+			require.NoError(t, err)
+			require.NoError(t, x.family.state.Modify(t.Context(), mirrorFamilyLimits(), func(tx database.WriteTransaction) error {
+				return x.family.scope(x.family.state, tx, tx, 1, mirrorFamilyTables(), func(_ database.ReadTransaction, write database.WriteTransaction) error {
+					return write.Set(metaBucket, familyPublicPrefixKey, damaged)
+				})
+			}))
+
+			x.close(t)
+			x.reopen(t)
+			reader, err = x.family.Reader(1)
+			require.NoError(t, err)
+			got, found, err := reader.PublicPrefix()
+			require.ErrorIs(t, err, ErrReplica)
+			require.ErrorIs(t, err, cosign.ErrInvalid)
+			require.False(t, found)
+			require.Zero(t, got)
+			original, err := reader.CheckpointNote()
+			require.NoError(t, err)
+			require.Equal(t, prefix.Note, original)
+		})
+	}
 }
