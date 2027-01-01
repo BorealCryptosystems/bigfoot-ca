@@ -18,9 +18,10 @@ import (
 
 // Dialect supplies syntax and native whole-transaction abort classification.
 type Dialect struct {
-	PostgreSQL bool
-	Quote      func(string) string
-	Aborted    func(error) bool
+	PostgreSQL       bool
+	Quote            func(string) string
+	Aborted          func(error) bool
+	ClosedConnection error
 }
 
 // Run invokes action once, with a consistent snapshot and serializable writes.
@@ -38,7 +39,14 @@ func Run(ctx context.Context, db *sql.DB, d Dialect, timeout time.Duration, l da
 	if write {
 		level = sql.LevelSerializable
 	}
-	native, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: level, ReadOnly: !write})
+	options := &sql.TxOptions{Isolation: level, ReadOnly: !write}
+	native, err := db.BeginTx(ctx, options)
+	// A pooled connection can close before the driver checks its liveness.
+	// Replace it at most once, before a read callback and under the original
+	// deadline. Never repeat a write, callback or commit.
+	if !write && err != nil && d.ClosedConnection != nil && errors.Is(err, d.ClosedConnection) && ctx.Err() == nil {
+		native, err = db.BeginTx(ctx, options)
+	}
 	if err != nil {
 		return errors.Join(database.ErrTransactionNotStarted, err)
 	}

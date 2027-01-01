@@ -26,7 +26,11 @@ func (db *DB) View(ctx context.Context, l database.TransactionLimits, f func(dat
 	if db == nil || f == nil {
 		return database.ErrInvalidTransaction
 	}
-	return sqlatomic.Run(ctx, db.db, sqlatomic.Dialect{PostgreSQL: true, Quote: quoteIdentifier, Aborted: transactionAborted}, db.operationTimeout, l, false, func(t *sqlatomic.Transaction) error { return f(t) })
+	dialect := sqlatomic.Dialect{
+		PostgreSQL: true, Quote: quoteIdentifier, Aborted: transactionAborted,
+		ClosedConnection: pgconn.ErrConnClosed,
+	}
+	return sqlatomic.Run(ctx, db.db, dialect, db.operationTimeout, l, false, func(t *sqlatomic.Transaction) error { return f(t) })
 }
 func (db *DB) Modify(ctx context.Context, l database.TransactionLimits, f func(database.WriteTransaction) error) error {
 	if db == nil || f == nil {

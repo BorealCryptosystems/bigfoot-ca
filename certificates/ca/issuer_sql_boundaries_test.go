@@ -23,6 +23,8 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/maintenancetest"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/internal/racut"
 	"github.com/google/uuid"
+	"github.com/smallstep/nosql"
+	"github.com/smallstep/nosql/database"
 	"github.com/smallstep/nosql/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -176,9 +178,44 @@ func startPairWithSource(t *testing.T, target testutil.SQLBackend, via *testutil
 }
 func (p activePair) close(t *testing.T) { p.b.stop(t); p.a.stop(t) }
 
+// A restored transport can still have a closed idle connection in the pool.
+// Only the read may start on a new connection. Never repeat its callback.
+func testIdleRegistryRead(t *testing.T, target testutil.SQLBackend) {
+	via, disconnect := testutil.PartitionableSQL(t, target)
+	db, err := nosql.New(target.Name, via.DSN, nosql.WithMaxOpenConns(1))
+	if err != nil {
+		t.Fatal("opening isolated NoSQL store failed")
+	}
+	defer func() { require.NoError(t, db.Close()) }()
+	store := db.(database.AtomicStore)
+	limits := database.TransactionLimits{MaxKeyBytes: 1024, MaxValueBytes: 1024}
+	calls := 0
+	read := func(tx database.ReadTransaction) error {
+		calls++
+		_, err := tx.TableExists([]byte("bigfoot_registry_probe"))
+		return err
+	}
+	require.NoError(t, store.View(t.Context(), limits, read))
+	disconnect(true)
+	disconnect(false)
+	require.NoError(t, store.View(t.Context(), limits, read))
+	require.Equal(t, 2, calls)
+
+	err = store.View(t.Context(), limits, func(database.ReadTransaction) error {
+		calls++
+		return io.EOF
+	})
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, 3, calls)
+	disconnect(true)
+	require.Error(t, store.View(t.Context(), limits, read))
+	require.Equal(t, 3, calls)
+}
+
 func TestIssuerSharedTransport(t *testing.T) {
 	for _, target := range testutil.SQLBackends(t) {
 		t.Run(target.Name, func(t *testing.T) {
+			t.Run("idle-read", func(t *testing.T) { testIdleRegistryRead(t, target) })
 			t.Run("lag", func(t *testing.T) {
 				via, disconnect := testutil.PartitionableSQL(t, target)
 				pair := startPairWithTransport(t, target, &via)
@@ -193,6 +230,7 @@ func TestIssuerSharedTransport(t *testing.T) {
 				disconnect(false)
 				pair.right.issue(t, "reconnected.example", false, pair.f.generation, http.StatusForbidden)
 				pair.b.expect(t, "current", "current")
+				pair.b.expect(t, "count "+string(racut.NativeSigning), "calls 0")
 				pair.close(t)
 			})
 			t.Run("lost-result", func(t *testing.T) { testLostSignature(t, target, false) })
