@@ -94,6 +94,10 @@ func TestGenerationLiveAcquisitionFullQuorumAndHeads(t *testing.T) {
 	if err != nil || len(snapshot.Document.Logs) != 0 || snapshot.Digest != approval.Digest {
 		t.Fatal("live acquisition rewrote policy", err)
 	}
+	_, committed, _, err := store.currentDocument(t.Context(), f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Another log can advance without invalidating an otherwise current
 	// verdict. Both advances are validated by the real signatures and paths.
 	second, err := store.OpenVerifier(t.Context(), 2, nil, f.now)
@@ -106,6 +110,19 @@ func TestGenerationLiveAcquisitionFullQuorumAndHeads(t *testing.T) {
 	}
 	if err := live.Current(t.Context(), f.now); err != nil {
 		t.Fatal("independent head advance invalidated live verifier", err)
+	}
+	// Force the final comparison after the independent advance, even when
+	// the concurrent test happens to finish the first reader's checks early.
+	window := generationTimeWindow{start: f.now.Add(-time.Minute), end: f.now.Add(time.Minute)}
+	if err := view.acceptSuccessor(t.Context(), committed.security, window); err != nil {
+		t.Errorf("compatible successor with two heads: %v", err)
+	}
+	window.end = f.now.Add(-time.Second)
+	if err := view.acceptSuccessor(t.Context(), committed.security, window); !errors.Is(err, ErrValidationExpired) {
+		t.Errorf("successor clock check: %v", err)
+	}
+	if _, err := live.VerifyRelative(t.Context(), f.relative, f.now); err != nil {
+		t.Errorf("relative certificate after independent advance: %v", err)
 	}
 	head, err := store.ExportGenerationHeads(t.Context())
 	if err != nil || len(head.Heads) != 2 {

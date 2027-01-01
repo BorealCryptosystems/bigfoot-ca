@@ -325,7 +325,7 @@ func (view *GenerationVerifier) VerifyOlderRelative(ctx context.Context, data, d
 // acceptSuccessor only observes the pair and checks its native clock.
 // Never resubmit the evidence after a known successful publication.
 func (view *GenerationVerifier) acceptSuccessor(ctx context.Context, committed generationSecurity, window generationTimeWindow) error {
-	before, current, _, err := view.store.currentDocument(ctx, time.Now())
+	before, current, document, err := view.store.currentDocument(ctx, time.Now())
 	if err != nil {
 		return err
 	}
@@ -334,5 +334,5 @@ func (view *GenerationVerifier) acceptSuccessor(ctx context.Context, committed g
 	if err := bound.checkSecurity(current.security); err != nil {
 		return err
 	}
-	return view.store.pair.anchor.accept(ctx, before.anchor, window)
+	return view.store.acceptCurrentAnchor(ctx, before, document, window)
 }

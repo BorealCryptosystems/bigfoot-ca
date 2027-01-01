@@ -64,6 +64,19 @@ func (domain generationDomain) accept(ctx context.Context, expected generationRa
 	return err
 }
 
+// acceptCurrentAnchor uses the document validated by currentDocument for
+// this capture. The shared anchor's bootstrap limits do not describe the
+// installed log range, historical heads or revocation ranges.
+func (store *GenerationStore) acceptCurrentAnchor(ctx context.Context, before capturedGenerationPair, document TrustGenerationV1, window generationTimeWindow) error {
+	current, err := before.current()
+	if err != nil {
+		return err
+	}
+	anchor := store.pair.anchor
+	anchor.limits = document.recordLimits(current.security.Heads)
+	return anchor.accept(ctx, before.anchor, window)
+}
+
 // accept rechecks the complete current security record and the live bounds in
 // one conditional native transaction. Another log may advance independently;
 // any change after this capture is a conflict, not an automatic retry.
@@ -72,7 +85,7 @@ func (live *GenerationLiveSubtree) accept(ctx context.Context, leaf *x509.Certif
 	if err := live.Current(ctx, now); err != nil {
 		return err
 	}
-	before, current, _, err := live.verifier.store.currentDocument(ctx, now)
+	before, current, document, err := live.verifier.store.currentDocument(ctx, now)
 	if err != nil {
 		return err
 	}
@@ -90,7 +103,7 @@ func (live *GenerationLiveSubtree) accept(ctx context.Context, leaf *x509.Certif
 	if err != nil {
 		return err
 	}
-	return live.verifier.store.pair.anchor.accept(ctx, before.anchor, window)
+	return live.verifier.store.acceptCurrentAnchor(ctx, before, document, window)
 }
 
 func (live *GenerationLiveSubtree) decisionWindow(leaf *x509.Certificate, policy certificate.GenericTrust, allowExpiredLeaf bool) (generationTimeWindow, error) {

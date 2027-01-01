@@ -161,7 +161,7 @@ func (v *GenerationVerifier) checkConflictLeaf(ctx context.Context, before captu
 		if err := prepared.pair.publishWithWindow(ctx, before, next, current.policy.Payload, &window); err != nil {
 			return nil, err
 		}
-	} else if err := v.store.pair.anchor.accept(ctx, before.anchor, window); err != nil {
+	} else if err := v.store.acceptCurrentAnchor(ctx, before, d, window); err != nil {
 		return nil, err
 	}
 	return &ConflictCertificateResult{Certificate: leaf, Conflict: true, Prefix: chosen.Prefix}, nil
