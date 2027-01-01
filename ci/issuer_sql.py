@@ -150,14 +150,14 @@ def nosql_contracts(env):
     exercise_required("nosql", isolated, ".", cases, set(cases), module="third_party/nosql")
 
 
-def exercise_required(engine, env, package, cases, required, *, race=False, module="certificates"):
+def exercise_required(engine, env, package, cases, required, *, race=False, module="certificates", timeout="45m"):
     pattern = "^(" + "|".join(cases) + ")$"
     # Do not forward raw test output, even on failure. Fixture secrets may
     # occur in diagnostics from dependencies.
     command = ["go", "test"]
     if race:
         command.append("-race")
-    command.extend(["-count=1", "-timeout=45m", "-json", package, "-run", pattern])
+    command.extend(["-count=1", "-timeout=" + timeout, "-json", package, "-run", pattern])
     proc = subprocess.run(command, cwd=ROOT / module, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode:

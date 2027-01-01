@@ -76,24 +76,28 @@ def checkpoint_fixtures(stack):
 # Provision only empty databases and a locked service identity during the
 # image's private initialization phase. No CI connection, schema, data or
 # grant here. NoSQL testutil owns all subsequent access and service grants.
-def service_fixtures(stack):
+def service_fixtures(stack, *, authority=False):
+    # The authority and its view share a service identity with the two
+    # lifecycle domains. Only the disposable image creates databases.
+    extra = "CREATE DATABASE mtc_ca; CREATE DATABASE mtc_view; " if authority else ""
     pg_admin, pg_service = secrets.token_hex(32), secrets.token_hex(32)
     my_admin, my_service = secrets.token_hex(32), secrets.token_hex(32)
-    # Each pair must share its account namespace. The test enables the
-    # service on STATE only, after both independently named domains are ready.
+    # The test enables the shared service identity only after all of its
+    # independently named domains are ready.
     postgres = start(stack, POSTGRES, {
         "POSTGRES_DB": "mtc_state", "POSTGRES_PASSWORD": pg_admin,
-        "MTC_INIT": "CREATE DATABASE mtc_anchor; "
+        "MTC_INIT": "CREATE DATABASE mtc_anchor; " + extra +
                     f"CREATE ROLE mtc_service NOLOGIN PASSWORD '{pg_service}';",
     }, 5432)
     mysql = start(stack, MYSQL, {
         "MYSQL_DATABASE": "mtc_state", "MYSQL_ROOT_PASSWORD": my_admin,
         "MYSQL_ROOT_HOST": "%",
-        "MTC_INIT": "CREATE DATABASE mtc_anchor; "
+        "MTC_INIT": "CREATE DATABASE mtc_anchor; " + extra +
                     f"CREATE USER 'mtc_service'@'%' IDENTIFIED BY '{my_service}' ACCOUNT LOCK;",
     }, 3306)
     result = {}
-    for role in ("STATE", "ANCHOR"):
+    roles = ("STATE", "ANCHOR", "CA", "VIEW") if authority else ("STATE", "ANCHOR")
+    for role in roles:
         name = "mtc_" + role.lower()
         pg = f"@{postgres}:5432/{name}?sslmode=disable"
         my = f"@tcp({mysql}:3306)/{name}?parseTime=true"
