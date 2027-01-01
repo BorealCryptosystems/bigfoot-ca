@@ -10,6 +10,7 @@ import (
 
 	"github.com/smallstep/assert"
 	"github.com/smallstep/nosql/database"
+	"github.com/smallstep/nosql/testutil"
 )
 
 type testUser struct {
@@ -291,52 +292,38 @@ func TestMain(m *testing.M) {
 }
 
 func TestMySQL(t *testing.T) {
-	var (
-		uname = "user"
-		pwd   = "password"
-		proto = "tcp"
-		addr  = "127.0.0.1:3306"
-		//path   = "/tmp/mysql.sock"
-		testDB = "test"
-	)
-
-	isCITest := os.Getenv("CI")
-	if isCITest == "" {
-		fmt.Printf("Not running MySql integration tests\n")
-		return
-	}
-
-	db, err := New("mysql",
-		fmt.Sprintf("%s:%s@%s(%s)/", uname, pwd, proto, addr),
-		WithDatabase(testDB))
-	assert.FatalError(t, err)
-	defer db.Close()
-
-	run(t, db)
+	runSQLFixture(t, "mysql")
 }
 
 func TestPostgreSQL(t *testing.T) {
-	var (
-		uname = "user"
-		pwd   = "password"
-		addr  = "127.0.0.1:5432"
-		//path   = "/tmp/postgresql.sock"
-		testDB = "test"
-	)
+	runSQLFixture(t, "postgresql")
+}
 
-	isCITest := os.Getenv("CI")
-	if isCITest == "" {
-		fmt.Printf("Not running PostgreSQL integration tests\n")
+// The contract creates and drops test tables. Only use the explicitly
+// configured, disposable test database, never an implicit local service.
+func runSQLFixture(t *testing.T, engine string) {
+	t.Helper()
+	name := os.Getenv("BIGFOOT_FIXTURE_DATABASE")
+	if name == "" {
+		t.Skip("disposable database not configured")
+	}
+	for _, fixture := range testutil.SQLBackends(t) {
+		if fixture.Name != engine {
+			continue
+		}
+		db, err := New(engine, fixture.DSN, WithDatabase(name))
+		if err != nil {
+			t.Fatalf("cannot open %s test fixture (%T)", engine, err)
+		}
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Errorf("cannot close %s test fixture (%T)", engine, err)
+			}
+		})
+		run(t, db)
 		return
 	}
-
-	db, err := New("postgresql",
-		fmt.Sprintf("postgresql://%s:%s@%s/", uname, pwd, addr),
-		WithDatabase(testDB))
-	assert.FatalError(t, err)
-	defer db.Close()
-
-	run(t, db)
+	t.Skipf("disposable %s fixture not configured", engine)
 }
 
 func TestBadger(t *testing.T) {

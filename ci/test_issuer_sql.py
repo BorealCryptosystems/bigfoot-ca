@@ -41,6 +41,17 @@ class IssuerSQLResults(unittest.TestCase):
         self.assertEqual(failure_summary({name}, raw, {"issuer_test.go"}),
                          name + " @issuer_test.go:42")
 
+    def test_nosql_contracts_require_both_live_drivers(self):
+        tests = {"TestMySQL", "TestPostgreSQL"}
+        for name in tests:
+            other = (tests - {name}).pop()
+            one = json.dumps({"Action": "pass", "Test": other})
+            with self.assertRaisesRegex(SystemExit, "required SQL results absent"):
+                require_results("nosql", tests, one)
+            skipped = json.dumps({"Action": "skip", "Test": name})
+            with self.assertRaisesRegex(SystemExit, "SQL test skipped"):
+                require_results("nosql", tests, one + "\n" + skipped)
+
     def test_guided_sql_cases(self):
         self.assertEqual(CA["GuidedSameDNSQL"], ())
         self.assertEqual(CA["GuidedRetirementSQL"], ("restart",))

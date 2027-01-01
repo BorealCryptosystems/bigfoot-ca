@@ -165,9 +165,12 @@ def fixtures(stack):
 
 
 if __name__ == "__main__":
+    from issuer_sql import nosql_contracts
+
     with ExitStack() as resources:
         child = {k: v for k, v in os.environ.items() if not k.startswith("BIGFOOT_SQL_TEST_")}
         child.update(fixtures(resources))
+        nosql_contracts(child)
         subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("issuer_sql.py"))],
                        check=True, env=child, timeout=6600)
 

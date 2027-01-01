@@ -133,7 +133,16 @@ def local_interruptions():
     exercise_required("local", env, "./ca", [root], required)
 
 
-def exercise_required(engine, env, package, cases, required, *, race=False):
+def nosql_contracts(env):
+    # Run inside the lifetime of the disposable issuer fixtures. A package
+    # exit code alone cannot show that both database contracts ran.
+    cases = ["TestMySQL", "TestPostgreSQL"]
+    isolated = dict(env, GOWORK="off", GOFLAGS="-mod=readonly -tags=noyubikey",
+                    BIGFOOT_FIXTURE_DATABASE="issuer")
+    exercise_required("nosql", isolated, ".", cases, set(cases), module="third_party/nosql")
+
+
+def exercise_required(engine, env, package, cases, required, *, race=False, module="certificates"):
     pattern = "^(" + "|".join(cases) + ")$"
     # Do not forward raw test output, even on failure. Fixture secrets may
     # occur in diagnostics from dependencies.
@@ -141,10 +150,10 @@ def exercise_required(engine, env, package, cases, required, *, race=False):
     if race:
         command.append("-race")
     command.extend(["-count=1", "-timeout=45m", "-json", package, "-run", pattern])
-    proc = subprocess.run(command, cwd=ROOT / "certificates", env=env,
+    proc = subprocess.run(command, cwd=ROOT / module, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode:
-        sources = {p.name for p in (ROOT / "certificates" / package).glob("*_test.go")}
+        sources = {p.name for p in (ROOT / module / package).glob("*_test.go")}
         details = failure_summary(required, proc.stdout, sources)
         raise SystemExit(f"{engine}: required test failed in {package} ({pattern}): {details}")
     require_results(engine, required, proc.stdout)
