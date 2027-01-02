@@ -118,13 +118,14 @@ func (s *Store) WalkInventory(ctx context.Context, base PopulationRevision, visi
 		if err != nil {
 			return err
 		}
+		publications := make(map[Digest]inventoryPublication)
 		var n uint64
 		err = s.walkMembers(ctx, tx, head, Digest{}, func(m CertificateMembership) error {
 			n++
 			if m.Historical {
 				return nil
 			}
-			row, err := s.inventoryRow(tx, m, c, p)
+			row, err := s.inventoryRow(tx, m, c, p, publications)
 			if err != nil {
 				return err
 			}
@@ -137,7 +138,7 @@ func (s *Store) WalkInventory(ctx context.Context, base PopulationRevision, visi
 	})
 }
 
-func (s *Store) inventoryRow(tx transaction, m CertificateMembership, c PopulationCatalog, p Proposal) (decision.InventoryRow, error) {
+func (s *Store) inventoryRow(tx transaction, m CertificateMembership, c PopulationCatalog, p Proposal, publications map[Digest]inventoryPublication) (decision.InventoryRow, error) {
 	var row decision.InventoryRow
 	v, err := s.reservation(tx, m.Issuance)
 	if err != nil {
@@ -222,18 +223,83 @@ func (s *Store) inventoryRow(tx transaction, m CertificateMembership, c Populati
 		return row, err
 	}
 	row.Revoked = err == nil
-	for _, issuer := range p.Spec.Issuers {
-		if issuer.Path.Generation != req.Path.Generation || !present(issuer.CRLScope) {
-			continue
+	ownerScope, err := read[Digest](tx, s.config.index("crl-owner", req.Path.Generation[:]))
+	if err == ErrMissing {
+		if requireAbsent(tx, s.config.index("crl-head", req.Publication[:])) != nil {
+			return row, ErrStore
 		}
-		h, err := s.crlHead(tx, issuer.CRLScope)
+		return row, nil
+	}
+	if err != nil || ownerScope != req.Publication {
+		return row, ErrStore
+	}
+	pub, ok := publications[req.Publication]
+	if !ok {
+		pub, err = s.inventoryCRL(tx, req.Publication)
 		if err != nil {
 			return row, err
 		}
-		if present(h.Published.Fingerprint) {
-			row.CRLIdentifier = hex.EncodeToString(h.Published.Fingerprint[:])
-			row.Uses = append(row.Uses, decision.CryptoUse{Role: decision.CRLSignature, Algorithm: issuer.Profile, Generation: h.Published.Owner.Generation.String()})
-		}
+		publications[req.Publication] = pub
+	}
+	if pub.fingerprint != "" {
+		row.CRLIdentifier = pub.fingerprint
+		row.Uses = append(row.Uses, pub.use)
 	}
 	return row, nil
+}
+
+// Cache only confirmed public metadata, once per scope and read snapshot.
+// A shared CRL can be signed by a successor of the original leaf issuer.
+type inventoryPublication struct {
+	fingerprint string
+	use         decision.CryptoUse
+}
+
+// inventoryCRL identifies the last confirmed publication. Its presence
+// describes a dependency, not freshness or proof of revocation coverage.
+func (s *Store) inventoryCRL(tx transaction, scope Digest) (inventoryPublication, error) {
+	var empty inventoryPublication
+	h, err := s.crlHead(tx, scope)
+	if err != nil {
+		return empty, ErrStore
+	}
+	pub := h.Published
+	if !present(pub.Fingerprint) {
+		return empty, nil
+	}
+	proof, err := read[CRLProof](tx, s.config.index("crl-proof", scope[:], []byte(pub.Number)))
+	if err != nil || proof != pub {
+		return empty, ErrStore
+	}
+	chain, err := s.chain(tx, pub.Owner)
+	if err != nil || len(chain.DER) == 0 {
+		return empty, ErrStore
+	}
+	signer, err := x509.ParseCertificate(chain.DER[len(chain.DER)-1])
+	if err != nil {
+		return empty, ErrStore
+	}
+	profile, err := subjectAlgorithm(signer.RawSubjectPublicKeyInfo)
+	if err != nil {
+		return empty, ErrStore
+	}
+	der, err := s.loadList(tx, pub.Fingerprint)
+	if err != nil {
+		return empty, ErrStore
+	}
+	list, err := x509.ParseRevocationList(der)
+	if err != nil || list.Number == nil || list.Number.String() != pub.Number || !list.ThisUpdate.Equal(pub.ThisUpdate) || !list.NextUpdate.Equal(pub.NextUpdate) {
+		return empty, ErrStore
+	}
+	hash := signatureHash(list.SignatureAlgorithm)
+	if hash == "" && publicationHash(profile) == "none" {
+		hash = "none"
+	}
+	return inventoryPublication{
+		fingerprint: hex.EncodeToString(pub.Fingerprint[:]),
+		use: decision.CryptoUse{
+			Role: decision.CRLSignature, Algorithm: profile,
+			Hash: hash, Generation: pub.Owner.Generation.String(),
+		},
+	}, nil
 }

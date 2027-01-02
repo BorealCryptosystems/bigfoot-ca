@@ -4,7 +4,9 @@
 package ca
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -85,7 +87,30 @@ func TestRoutedPopulationCRL(t *testing.T) {
 		require.Equal(t, before, after)
 		require.Equal(t, old, client.readList(t, issuer))
 	}
+	checkInventory := func(published []byte, affected int) {
+		t.Helper()
+		head, _, err := f.store.CertificateGroups()
+		require.NoError(t, err)
+		report := decision.NewExposureReport(time.Now().UTC())
+		fp := sha256.Sum256(published)
+		require.NoError(t, f.store.WalkInventory(ctx, head, func(_ registry.CertificateMembership, row decision.InventoryRow) error {
+			require.Equal(t, hex.EncodeToString(fp[:]), row.CRLIdentifier)
+			require.Contains(t, row.Uses, decision.CryptoUse{
+				Role: decision.CRLSignature, Algorithm: issuer.spec.Profile, Hash: "SHA-256", Generation: issuer.spec.Path.Generation.String(),
+			})
+			return report.Add(row)
+		}))
+		summary := report.Result(true)
+		require.True(t, summary.Complete)
+		require.Equal(t, 2, summary.Total)
+		require.Equal(t, 1, summary.DistinctCRLs)
+		require.Equal(t, affected, summary.Exposed)
+		require.Equal(t, affected, summary.ByCause[rule.ID])
+		require.Equal(t, 1, summary.ByStatus["revoked"])
+		require.Equal(t, affected-1, summary.ValidExposed)
+	}
 	checkDenied("ALGORITHM_PROHIBITED")
+	checkInventory(old, 1)
 	// A targeted exception for one group cannot override a restriction
 	// applying to all groups sharing this publication scope.
 	rule.Version++
@@ -111,4 +136,6 @@ func TestRoutedPopulationCRL(t *testing.T) {
 	require.Equal(t, x509.ECDSAWithSHA256, crl.SignatureAlgorithm)
 	require.Len(t, crl.RevokedCertificateEntries, 1)
 	require.Zero(t, crl.RevokedCertificateEntries[0].SerialNumber.Cmp(leaf.cert.SerialNumber))
+	require.NotEqual(t, old, der)
+	checkInventory(der, 2)
 }
