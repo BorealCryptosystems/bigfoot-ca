@@ -42,3 +42,22 @@ it has been removed. Local attestation checks, certificate validity checks and
 their fixtures remain covered by the retained cloud KMS test package.
 The permanently skipped SKAE example has been replaced with an executed check
 of the existing API's explicit refusal. This does not implement SKAE support.
+
+## Certificate populations
+
+The mandatory selection includes the registry and decision suites, real
+population administration, CLI, ACME, migration, recovery-independent
+lifecycle, exposure and CRL cases. The retained full software run also
+checks 4,097 issued leaves, page integrity, large group changes and policy
+documents, and logical revisions of 2,097,151, 2,097,152, 2,097,153 and
+4,194,305 bytes. The physical limit applies to each encoded store value.
+The full run requires terminal results for the named volume tests and
+their selected children. Fuzz seed execution is a finite regression check.
+
+Use [the three scenarios](population-scenarios.md) to inspect individual
+decisions and signed leaves. The [environment guide](test-environment.md)
+covers interrupted delivery, the real CLI and optional storage services.
+An issued result after a lost response must be read back without another
+signing invocation. Compare the receipt and certificate fingerprints,
+not only the HTTP status. See the [threat model](population-threat-model.md)
+for the failure cases that these tests cover.

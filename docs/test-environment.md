@@ -22,3 +22,30 @@ no longer read. Update local test scripts to the names above. These variables
 are test controls; this change does not alter CA configuration or protocol
 identifiers. Internal child-process variables have likewise been renamed and
 should not be set by users.
+
+## Population administration and lifecycle tests
+
+Start at the root of a fresh checkout with the repository Go workspace.
+Use a private temporary directory. Tests create synthetic identities,
+independent CA keys and real registries. Use the host's executable suffix
+when building for Windows. For example, on Linux with a POSIX shell:
+
+```sh
+out=$(mktemp -d)
+go build -o "$out/bigfoot" ./cli/cmd/bigfoot
+export BIGFOOT_CLI_BIN="$out/bigfoot"
+go test -count=1 -timeout=300s -run '^TestPopulationAdministration(CLI)?$' ./certificates/ca
+```
+
+Use the [scenario commands](population-scenarios.md) for scheduled changes,
+incident analysis and post-rekey return. On a race-detector platform with
+CGO, use `-race` and the test-only `bigfoot_ra_faults` tag for the
+interrupted-delivery case. The isolated issuer fixture suite also exercises
+this case, along with the PostgreSQL and MySQL tests. Use disposable
+databases and test credentials. Avoid parallel jobs on the same tables.
+Use `ci/driver_profiles.py` for build profiles and the in-memory issuance
+check. The WebAssembly link check does not execute a browser.
+
+Restrict access to inventories and test output. Retain the source revision,
+build flags, driver, test names, timings and sanitized outcomes. Never retain
+private keys, bearer tokens, credential files or database URLs in CI logs.

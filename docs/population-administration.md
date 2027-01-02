@@ -1,0 +1,159 @@
+# Certificate population administration
+
+A group belongs to one authority. A local certificate has an original assignment, a current group and a return destination inherited from its lineage. Renaming a group preserves its UUID. Moving one certificate changes its current group without changing its bytes, serial, issuer, validity, predecessor, historical authorization or revocation obligations. Two certificates held by the same person can therefore follow different calendars.
+
+This interface requires an issuer registry and its administration service. The protected `default` group belongs to the authority. **An empty access list has opposite effects for a named group and for `default`.** A named group with no entries accepts no issuer binding through the group access check. For `default`, an empty list accepts every otherwise authorized binding. Passing an explicit empty array `[]` on update clears the list and restores this implicit access on `default`. Omitting `--access` on update leaves the list unchanged. Inspect the reviewed access changes before approval. Use a current group name or its canonical UUID when selecting an existing group. Do not use a UUID or the reserved binding `all` as a new group name. A provisioner's preexisting population binding and certificate membership have different roles. In particular, `ca issuer plan --population` still identifies a binding in the issuer plan.
+
+## Access and transport
+
+Use a super administrator bound to the correct authority, administrative identity and login provisioner. The server checks local grants on every request. Grant only the actions required.
+
+| Grant in the issuer administrator configuration | Scope |
+| --- | --- |
+| `readPopulations` | Required throughout. Inspect groups, membership, history, plans, policies and exceptions in this authority. |
+| `simulatePopulations` | Also required for evaluation, audit and cryptographic inventory. |
+| `proposePopulations` | Prepare a reviewed change without installing it. |
+| `approvePopulations` | Approve the fingerprint of an existing plan. |
+| `activatePopulations` | Apply a separately approved plan. |
+| `movePopulations` | Additional permission for movements, splits and merges. |
+| `emergencyPopulations` | Additional permission for an emergency restriction. |
+| `exemptPopulations` | Additional permission for exception changes. |
+
+Movement, emergency and exception permissions apply to approval and activation too. None of these actions grants a holder the right to issue or sign. The group assignment is checked independently of the holder's authorization and proof of possession.
+
+The CLI sends a single administrative request through the Go SDK. The SDK entry point is `(*ca.AdminClient).PopulationWithContext(ctx, authority.PopulationRequest)`, returning a `*authority.PopulationView` and an error. The wire endpoint is `POST /admin/issuer-populations` with a JSON object and no query. The `action` value is the dotted command, e.g. `group.list`, `policy.evaluate`, `crypto.impact`, `plan.show`, `restriction.set` or `exception.revoke`. The [request and response types](../certificates/authority/population_types.go) define the fields. Reject duplicate or unknown members and use the exact JSON spelling. Each request is bound to the authenticated authority. Never submit private keys or passwords in the action body.
+
+The examples use Bash from the repository root. Use an **isolated test CA** with an existing ECDSA P-256 leaf and an administrator explicitly granted the appropriate rights. Point the environment variables at the test server, its trusted root and the test administrator's certificate, encrypted key and protected password file. Do not put a password on the command line.
+
+```bash
+pop() {
+  bigfoot ca "$@" --ca-url="$CA_URL" --root="$ROOT" \
+    --admin-cert="$ADMIN_CERT" --admin-key="$ADMIN_KEY" \
+    --admin-password-file="$ADMIN_PASSWORD_FILE" --json
+}
+pop group list
+pop crypto impact --algorithm ECDSA-P256
+```
+
+Record the desired certificate's `exposure[].thumbprint` as `SHA256`. The helper requests machine-readable output. Omit `--json` for the readable summary with full details. Protect both forms of output as administrative data. Local files default to an 8 MiB limit each, adjustable with `--max-input-bytes` in bytes. The administrator transport enforces its own [request limit](../certificates/authority/issuer_plans.go).
+
+For many results use `--limit` (1 to 1,000, default 100) and pass the returned `cursor` unchanged via `--cursor` to the same command. Keep all other parameters and the authority unchanged. An empty or missing cursor ends a listing. On a stale cursor discard the partial listing and start a fresh read. Certificate inventories bind the revision, instant, selection and observed receipt state. A plan review uses the exact plan fingerprint. History pages bind the revision and filter. The plan listing also checks the complete set of plan fingerprints on each page, so another draft invalidates the cursor even without activation.
+
+## Preview, approve and activate
+
+```bash
+pop group create remediation --preview
+```
+
+Record the returned `fingerprint` as `PLAN`. This is the lowercase SHA-256 identifier of the prepared change. A certificate fingerprint cannot replace it. Inspect every page, the `before` catalog, target groups, constraints, findings and member changes. The plan is stored for review. No membership or policy changes until application. `--preview` makes this behavior explicit. Omitting the flag still prepares only a plan.
+
+```bash
+pop group plan list
+pop group plan show --fingerprint="$PLAN"
+pop group plan approve --fingerprint="$PLAN"
+pop group plan apply --fingerprint="$PLAN"
+pop group show remediation
+```
+
+An approval alone installs nothing. Check `activation.revision` after applying and read the effective state. If a review, approval or application conflicts, inspect the current state and prepare a new plan for a changed base or selection. Never authorize an unreviewed replacement. After a lost response, inspect the recorded outcome using the original fingerprint or list of plans before taking further action. No plan signs, installs, renews, replaces or revokes certificates.
+
+**Every change below uses this same review sequence.** Review and apply each required step before preparing a dependent one. Examples of alternative selection methods are independent.
+
+## Membership
+
+```bash
+pop group move --thumbprint="$SHA256" --to=remediation --reason="Review key exposure"
+# After review and activation
+pop group search --filter='group = "remediation" AND family = "ECDSA"'
+pop group history --thumbprint="$SHA256"
+```
+
+The search returns the certificate's `assigned`, `current` and `origin` UUIDs. The last is the lineage return reference. The corresponding filter fields are `origin`, `group` and `returnOrigin` respectively. See [selection syntax](population-filters.md) for CSV, expressions, dates, exact identifiers and unknown values. An eligible movement requires a currently valid, unrevoked local certificate and a different active destination.
+
+| Command after `pop` | Required options and result |
+| --- | --- |
+| `group create NAME` | Optional `--description`, `--access` and `--reason`. The new active group is empty. |
+| `group list`, `group show NAME` | Catalog with counts, or one group and its policy details. |
+| `group update NAME` | `--description` or `--access`, and `--reason`. Access is a JSON array of exact `protocol`, `provisioner` and `binding` strings referencing existing assignments. |
+| `group rename NAME` | `--name NEW --reason TEXT`. Keep the UUID. |
+| `group clone NAME` | `--name NEW --reason TEXT`. Copy the policy into a disabled group, without members or access grants. |
+| `group disable NAME`, `group enable NAME` | `--reason TEXT`. Suspend or restore admission of new members. Existing holders retain their lifecycle controls. |
+| `group archive NAME`, `group delete NAME` | `--reason TEXT`. Archive an unused group. Delete only an unprotected empty group without outstanding policies, access or protected references. |
+| `group move` | `--to NAME`, a selector and `--reason TEXT`. Optional `--from NAME`. |
+| `group split` | `--from NAME --to NAME`, a selector and `--reason TEXT`. The shorthand `--key-algorithm ECDSA` selects a family. For RSA, `--key-size` adds a bit count. |
+| `group merge` | `--from transition,second --to remediation --reason Consolidate`. List distinct sources in one comma-separated option. Sources remain. The existing destination policy applies without copying source rights or exceptions. |
+| `group search`, `group history` | Optional `--group`. Search accepts any one selector and an optional `--at`. History can filter by `--thumbprint`. |
+
+## Calendars, restrictions and exceptions
+
+Each operation has an independent calendar. No active group policy leaves ordinary issuer selection and shared restrictions in force. In an active policy a missing window denies that operation. Windows do not overlap within an operation. The start is inclusive and the end exclusive. Use RFC 3339 whole seconds and an explicit zone. `deadline` caps the certificate's expiration independently of the window's end. `maxSeconds` limits lifetime from the certificate's NotBefore. Omit unspecified bounds. A duration must be positive when present. An allowed window identifies a canonical issuer generation UUID, or `predecessor` for renewal and rekey, and an exact list of subject profiles. See the [rule types](../certificates/authority/provisioner/decision/population.go).
+
+The examples below use the certificate moved into `remediation`. After each change use the approval and activation steps above. Inspect the result before continuing.
+
+1. Set the [calendar with a gap](examples/population-gap.json).
+
+   ```bash
+   pop policy set --group=remediation --file=docs/examples/population-gap.json --reason="Set renewal window"
+   # After activation
+   pop policy show --group=remediation
+   pop policy timeline --group=remediation --at=2029-04-01T00:00:00Z
+   pop policy audit --group=remediation
+   pop policy evaluate --group=remediation --operation=renew --thumbprint="$SHA256" --at=2029-04-01T00:00:00Z
+   ```
+
+   Expect `NO_ACTIVE_WINDOW` at the exact end of the first renewal window. The timeline lists configured windows and gaps by operation. `nextChange` marks the next relevant time boundary. `SUBJECT_REQUIRED` or `PREDECESSOR_REQUIRED` means a concrete request is needed. Inspect the restrictions, exceptions and audit findings alongside the configured calendar. The audit also reports upcoming exception expiry, unavailable issuers and missing successor windows. Use `policy audit` without a group for the whole authority.
+
+2. Prepare an [emergency restriction](examples/population-emergency.json), then a [finite exception](examples/population-temporary.json). The restriction covers P-256 holder keys for issue and renew. Emergency changes still require a reason and explicit approval. The exception permits only the designated group's P-256 renewals during March 1–30, 2029 UTC and caps certificate validity. The test fixture uses one authorized administrator for all three stages. If an exception specifies a separate approver, the recorded actor must match.
+
+   ```bash
+   pop policy restriction set --file=docs/examples/population-emergency.json --emergency --reason="Check holder keys"
+   # After activation, expect ALGORITHM_RESTRICTED at the following instant
+   pop policy evaluate --group=remediation --operation=renew --thumbprint="$SHA256" --at=2029-03-01T00:00:00Z
+   pop policy restriction list
+   pop policy exception set --file=docs/examples/population-temporary.json
+   # After activation, compare the first permitted instant and the excluded end
+   pop policy exception list --group=remediation
+   pop policy evaluate --group=remediation --operation=renew --thumbprint="$SHA256" --at=2029-03-01T00:00:00Z
+   pop policy evaluate --group=remediation --operation=renew --thumbprint="$SHA256" --at=2029-03-31T00:00:00Z
+   pop crypto impact --filter='restriction = "subject-p256"' --at=2029-03-01T00:00:00Z
+   ```
+
+   The first simulation after activation records the exception. At its end expect `ALGORITHM_RESTRICTED`. An exception does not remove an exposure. Use `--name` or `--group` on either list to narrow it. `exception list --thumbprint` selects grants explicitly bound to that predecessor. A restriction can be `allowed`, `watch`, `deprecated` (optional `blockAt`), `restricted` or `prohibited`. A prohibited use admits no exception. A window exception can add a specified profile only to a window allowing it. Any change to a targeted version requires review of the exceptions.
+
+3. Close the exception and withdraw the restriction as separate changes. Install the [rekey and return policy](examples/population-return.json).
+
+   ```bash
+   pop policy exception revoke --name=short-grace --reason="Close grace"
+   # After activation
+   pop policy restriction remove --name=subject-p256 --reason="Complete exercise"
+   # After activation
+   pop policy set --group=remediation --file=docs/examples/population-return.json --reason="Require new key"
+   # After activation
+   pop policy evaluate --group=remediation --operation=rekey --algorithm=ML-DSA-44 --thumbprint="$SHA256"
+   ```
+
+   The test authority permits this simulation under the current and original group rules. Only a successfully authorized rekey can return its successor. Exceptions are not inherited and the predecessor remains in its group until an explicit administrative change. Revoke the predecessor separately when needed.
+
+4. Remove a profile across selected current and future windows. Specify distinct groups in one comma-separated `--groups` argument. Removing the final profile converts its window to explicit denial. To return to no active group policy, use the [clear action](examples/population-inactive.json).
+
+   ```bash
+   pop policy remove-profile --groups=remediation --algorithm=ML-DSA-44 --reason="Close rekey"
+   # After activation, the same rekey evaluation reports OPERATION_DENIED
+   pop policy clear --group=remediation --reason="Resume default routing under shared restrictions"
+   ```
+
+### Interpreting simulation and exposure
+
+`policy evaluate` uses the current configuration at the requested reference instant, including when the instant is past or future. It does not recreate a historical database snapshot. For a thumbprint, the service projects the existing lifetime starting at the chosen instant. A rekey may specify a new `--algorithm`. For `policy.evaluate` the CLI converts this option into the typed `subject` field. The HTTP API rejects the `algorithm` inventory filter on this action. Alternatively, supply public [PopulationFacts](../certificates/authority/provisioner/decision/population.go) with `--facts FILE` to evaluate a hypothetical requested validity, operation and subject. Generation fields in facts and decisions are 16-byte JSON arrays. Supply the previous generation for renewal or rekey. The authority resolves the target signer, public path, group and time against the captured issuer plan. A simulated decision never demonstrates possession, final certificate validity, base authorization, private key availability or an actual return. It reserves nothing and triggers no signature. Check `assumptions` and `decision.reason` even when the command succeeded.
+
+`crypto summary` provides counts by group, generation, role and algorithm. `crypto impact` adds paginated affected or uncertain rows, with optional `--algorithm` for exact profile or component matches. Both accept `--group`, `--at` and [certificate selectors](population-filters.md). With an algorithm focus, inventory counts include all selected certificates and exposure counts include matches. One DER contributes once per applicable category, so counts across causes need not add up to the unique total. Distinct keys refer to holder keys. Matching one component does not establish compromise of a composite signature.
+
+`currentUntil` bounds the latest expiration of current or future affected certificates still on record. `futureUntil` is a policy-based upper bound for further exposure. It does not predict deployment or trust outside the CA. Treat `indeterminate` as no established end date and `complete=false` as incomplete coverage. A missing field is never evidence that an external issuer, alternative path or deployment is unaffected.
+
+A malformed request, missing privilege, unknown object, or conflict with the current revision fails the command. A denied **simulation** instead returns a decision, e.g. `REKEY_REQUIRED`, `ALGORITHM_PROHIBITED`, `ISSUER_UNAVAILABLE`, `VALIDITY_EXHAUSTED` or `RETURN_TARGET_DENIED`. Inspect the reported issuer, limiting bound and next transition before preparing another change.
+
+The real CLI exercise `TestPopulationAdministrationCLI` uses an isolated server and these example files. Run it from `certificates/` with `BIGFOOT_CLI_BIN` set to the absolute path of the locally built CLI.
+
+```sh
+go test -count=1 -timeout=300s -run '^TestPopulationAdministrationCLI$' ./ca
+```

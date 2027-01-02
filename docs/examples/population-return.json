@@ -1,0 +1,29 @@
+{
+  "group": "remediation",
+  "version": 2,
+  "returnToOriginOnCompliantRekey": true,
+  "windows": [
+    {
+      "id": "no-issue",
+      "operation": "issue",
+      "allow": false
+    },
+    {
+      "id": "no-renew",
+      "operation": "renew",
+      "allow": false
+    },
+    {
+      "id": "recover",
+      "operation": "rekey",
+      "allow": true,
+      "generation": "predecessor",
+      "profiles": [
+        {
+          "Name": "ML-DSA-44"
+        }
+      ],
+      "maxSeconds": 2592000
+    }
+  ]
+}

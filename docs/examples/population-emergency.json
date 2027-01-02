@@ -1,0 +1,18 @@
+{
+  "id": "subject-p256",
+  "version": 1,
+  "state": "restricted",
+  "reason": "Review P-256 holder profiles",
+  "operations": [
+    "issue",
+    "renew"
+  ],
+  "roles": [
+    "subject"
+  ],
+  "profile": {
+    "Name": "ECDSA",
+    "Curve": "P-256"
+  },
+  "allowException": true
+}

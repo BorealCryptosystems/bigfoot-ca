@@ -118,3 +118,17 @@ transaction. Preparation may have completed before an error is returned. The
 commands make no network calls and accept no automatic retry or recovery mode.
 Full deployment interoperability still requires exercising the actual clients,
 chains and publication endpoints; a local dossier check does not certify them.
+
+## Changing a group's issuer
+
+Use [per-certificate routing](issuer-service.md#per-certificate-routing)
+when both generations must continue issuing. Keep an authorized signer
+and a valid publication scope for each active generation. A scheduled
+renewal can retain the holder SPKI and select another signing generation.
+Check the returned chain and distribution point against that target. A
+group movement changes neither the leaf nor the original scope.
+
+A transfer of a common CRL places the former issuer in revocation-only
+service. Such a transfer cannot demonstrate continued classical issuance.
+Check the original population, key status, continuity dossier and all
+unexpired obligations before retirement.

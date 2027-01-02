@@ -1,0 +1,26 @@
+{
+  "group": "remediation",
+  "version": 1,
+  "windows": [
+    {
+      "id": "renew-before",
+      "operation": "renew",
+      "allow": true,
+      "generation": "predecessor",
+      "profiles": [
+        {
+          "Name": "ECDSA",
+          "Curve": "P-256"
+        }
+      ],
+      "end": "2029-04-01T00:00:00Z",
+      "maxSeconds": 2592000
+    },
+    {
+      "id": "renew-after",
+      "operation": "renew",
+      "allow": false,
+      "start": "2029-05-01T00:00:00Z"
+    }
+  ]
+}

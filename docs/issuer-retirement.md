@@ -182,3 +182,14 @@ must never trigger a second signature.
 For suspected compromise of either component, stop using the pair, including
 for ordinary CRL signing. Follow the CA compromise procedure with the parent
 issuer or trust administrators. Planned retirement cannot repair compromise.
+
+## Check group dependencies before retirement
+
+Review `bigfoot ca policy audit` and `bigfoot ca crypto summary`, then
+inspect affected leaves with `bigfoot ca crypto impact`. Include scheduled
+windows, prior issuers needed to verify a predecessor, outstanding CRLs,
+temporary exemptions and each remediation return target. A successful
+rekey leaves the previous certificate valid until its own expiry or
+explicit revocation. Confirm both the recorded revocation and signed CRL
+before dropping an old publication path. A group activation cannot retire
+an issuer or override a compromise block.

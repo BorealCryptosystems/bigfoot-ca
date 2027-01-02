@@ -170,3 +170,37 @@ or reference syntax. `POP_UNAVAILABLE` means the store or requested record
 could not be verified, including a foreign provisioner. `POP_OUTPUT` means
 the report could not be written. Discard any incomplete output. Never infer
 that an uncertain operation failed or replay it from these diagnostics.
+
+## Certificate group records
+
+The prepared issuer registry owns group state separately from the local
+authority database. Keep both stores and the issuer configuration together
+when taking a maintenance snapshot. The authority UUID identifies the
+protected default. Group names are administrative labels. Renaming one
+does not rewrite a leaf, key, path or CRL. Named groups must be initialized
+before use.
+
+The registry stores the immutable initial assignment beside the verified
+issuance receipt. Current membership is reconstructed by looking up the
+certificate DER fingerprint in approved movement manifests. The latest
+applicable move wins. A new compliant key may return to its lineage's
+original group. That decision belongs to the successor's receipt, while
+the old certificate retains its own state. Only historical data without an
+explicit group can use the historical projection described in
+[issuer conversion](issuer-conversion.md#opening-existing-issuer-data).
+There is no facility to regenerate a lost registry from the leaf database.
+
+An individual value is bounded to 2 MiB. The ordered object pages, manifest,
+count and digest must agree before an approval can take effect. Small existing
+records retain their original encoding. Published pages are immutable.
+A staged object does not become authoritative just because bytes exist on
+disk. Use the supported backup and restore operations, never a partial copy
+of a live store. The offline check verifies the movement sequence, initial
+assignments, approvals, active catalog and issued count. An inconsistent
+snapshot must be replaced by a verified one. Restore the associated key
+material and revocation publication state separately.
+
+Each issuance adds a receipt and an index entry without appending the
+certificate to a policy. Inventory is a scan of the relevant receipts.
+Checking a history or validating a backup also reads prior revisions.
+Size transaction budgets and offline storage for the actual population.

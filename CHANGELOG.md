@@ -4,6 +4,16 @@ This is the changelog for the Bigfoot CA repository as a product. The historical
 
 ## 0.4.0 — independent issuer and subject profiles
 
+- Add [certificate groups](docs/population-administration.md), independent
+  issuance, renewal and rekey schedules, explicit migration between permitted
+  issuers, algorithm restrictions, expiring exemptions and audited return to
+  the original group on compliant rekey. Omitted policies retain the existing
+  issuer checks. A gap in an active schedule denies the operation.
+- Store large issuer revisions, policy documents and movement manifests in
+  verified pages. Configure `maxPopulationPrincipals` per explicit identity
+  list. The default remains 4,096. Group membership is recorded per issued
+  certificate outside those lists. Upgrade all readers before activation.
+
 - Add [portable Linux server and CLI archives](INSTALL.md#portable-linux-archives) for 386, ARMv6, ARMv7, ARM64, MIPS, MIPS64 and PPC64LE. These builds omit CGO, PKCS #11, the YubiKey KMS and the four Brainpool profiles. Configure Badger v2 with `FileIO` before first start on 32-bit MIPS. DEB and RPM packages remain Linux amd64 only.
 
 - Include curve, RSA-size and issuance-operation restrictions in ACME previews; run the associated regressions on every CI build profile and reject missing or skipped evidence.

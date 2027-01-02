@@ -271,3 +271,27 @@ fresh proof. POST, PUT, PATCH and DELETE are never retried by the SDK, even
 with a retry callback. After interruption read the affected resource and
 verify its state before deciding what to do. A lost creation response may
 require replacing the credential if its secret cannot be recovered.
+
+## Certificate groups on a prepared issuer service
+
+The authenticated `POST /admin/issuer-populations` endpoint uses the same
+authority and administrator checks as issuer administration, with separate
+[population grants and JSON commands](population-administration.md).
+The Go SDK uses `AdminClient.PopulationWithContext`. A proposed change
+returns a plan fingerprint. Use that fingerprint for independent review,
+approval and activation. After response loss, inspect `plan.show`. An accepted
+activation can be observed again without applying the movements twice.
+
+The handler rejects unknown or duplicate members, query parameters and
+incompatible selectors. Expect HTTP 400 for malformed requests, 403 for
+insufficient rights, 404 for a missing record, 409 for a stale or conflicting
+decision and 413 for an oversized request. A 503 or interrupted response
+can leave the outcome unknown. Successful simulations can describe
+a denied operation. Read the decision reason before using the projection.
+The response contains administrative data and must not be cached.
+
+For native JWK issuance, bind the group to the token and exact CSR.
+See [signature subjects](signature-subjects.md). Existing ACME wire fields
+are unchanged. The server validates the order assignment and current rights
+at finalization. Use compatible clients to consume new administrative fields
+and any successor chain issued by a different generation.

@@ -1,0 +1,17 @@
+{
+  "id": "short-grace",
+  "version": 1,
+  "restrictionId": "subject-p256",
+  "targetVersion": 1,
+  "group": "remediation",
+  "operation": "renew",
+  "profile": {
+    "Name": "ECDSA",
+    "Curve": "P-256"
+  },
+  "reason": "Bounded renewal for the transition group",
+  "start": "2029-03-01T00:00:00Z",
+  "end": "2029-03-31T00:00:00Z",
+  "maxSeconds": 2592000,
+  "deadline": "2029-04-01T00:00:00Z"
+}

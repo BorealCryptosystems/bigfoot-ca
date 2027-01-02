@@ -68,6 +68,19 @@ The issuer's signing profile and the subject's key profile are separate.
 Where the issuance workflow permits it, a classical or ML-DSA authority
 can issue a certificate containing an SLH-DSA subject key.
 
+### Certificate groups and cryptographic agility
+
+A prepared X.509 issuer registry can issue different certificates for one
+authenticated principal into different groups. Keep a classical service on
+one issuer while another group changes its signing generation or holder key.
+An approved schedule can permit renewal with the original key or require
+a rekey. Revocation follows the original certificate and its CRL scope.
+
+Start with [population administration](docs/population-administration.md),
+[validated examples](docs/population-scenarios.md) and
+[exposure filters](docs/population-filters.md). Experimental MTC logs and
+SSH certificates have separate lifecycles.
+
 ## Standards and protocol maturity
 
 | Technology | Reference | Specification status |

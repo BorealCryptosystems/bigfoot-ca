@@ -1,0 +1,5 @@
+{
+  "action": "policy.clear",
+  "group": "remediation",
+  "reason": "Resume default routing under shared restrictions"
+}

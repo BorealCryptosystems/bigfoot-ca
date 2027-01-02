@@ -45,7 +45,12 @@ It compares all three affected SHA-256 fingerprints, groups and reasons
 with the issued DER. A further alert on one group becomes effective a
 minute later. It adds a reason without increasing the count. The ML-DSA-65
 leaf stays outside both restrictions. New classical and composite requests
-are refused and the inventory remains unchanged.
+are refused and the inventory remains unchanged at that step.
+
+A temporary exception for one existing fingerprint permits renewal.
+The test checks the signed certificate's 30-day lifetime against the
+original 60-day lifetime. The successor does not inherit the exception.
+An absolute prohibition then blocks the operation.
 
 An administrator can inspect possible dependencies with
 `pop crypto impact --algorithm ECDSA-P256`. That broader search can also
@@ -65,7 +70,9 @@ before signing. Two compatible rekeys each return the new leaf to its
 own origin. The registry retains both decisions. The predecessors stay
 in remediation and remain valid until explicitly revoked. The test
 verifies the two old serial numbers in the signed CRL and checks the
-successors again.
+successors again. Seven receipts remain visible. Of the five P-256
+predecessors, the number still valid drops from five to three and the
+number revoked rises from zero to two.
 
 For each interruption, expect one POST and one signing invocation.
 After durable issuance but before delivery, the result is issued with

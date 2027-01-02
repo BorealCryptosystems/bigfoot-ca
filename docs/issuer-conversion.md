@@ -132,3 +132,22 @@ a completion-time guarantee. SDK equivalents are `conversion.SourceSeal`,
 `ca.InspectIssuerConversion` and `ca.ConvertIssuerRegistry`; embedding callers
 own durable output persistence. `conversion.Inspect`, `InspectOrders` and
 `Convert` remain available for local integrations.
+
+## Opening existing issuer data
+
+No conversion of existing issuer receipts is required to use
+[certificate groups](population-administration.md). An older receipt in
+the `all` scope projects to the protected default. A provable named binding
+has a stable identifier scoped by authority, protocol, provisioner digest
+and original name. A name collision, reserved name or UUID spelling is
+disambiguated with `legacy-<uuid>`. Review the binding in `ca group list`.
+Historical groups start disabled for new assignments. Explicitly review and
+enable each destination before relying on it for new memberships.
+
+New certificates without an explicit group go to the default subject to
+authorization, even for a principal in a named access list. Imported
+certificates keep their historical revocation obligations and are excluded
+from group movement. Preserve a verified backup before the first change.
+Use readers that understand paged objects and group decisions throughout.
+Rolling back the executable alone after activation is unsafe. Do not restore
+an older snapshot over newer issuance, revocation or compromise evidence.

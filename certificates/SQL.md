@@ -502,3 +502,20 @@ The transaction tests use the database server clock. They run once per
 configured engine and skip when neither connection string is set. Check for
 both `postgresql` and `mysql` subtests before claiming coverage of both engines.
 Discard the test databases after the run.
+
+## Certificate population revisions
+
+Access the registry through the configured NoSQL adapter. SQL connection
+settings for the authority database alone do not relocate a local issuer
+registry. Where the shared registry is enabled, independent database sessions
+validate the base catalog and issuer revision inside the decision transaction.
+One of two competing activations on a common base can win. Inspect the
+durable activation by fingerprint before submitting another change. A stale
+plan must be prepared and approved again.
+
+The PostgreSQL and MySQL integration tests use separate sessions and a
+replica readiness check for issuer activation. Catalog changes do not add
+a distributed scheduler. Apply identical operator grants, supported software
+and time settings on each node. Storage and transaction limits, statement
+timeouts and disk capacity still apply to each deployment. A lost connection
+is never a reason to repeat a signing operation.

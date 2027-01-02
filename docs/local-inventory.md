@@ -236,3 +236,18 @@ inventory. `--as-of` selects the time used for landmark metadata; it does not
 change any record or confer freshness. The default supervision and file-lock
 bound is 300 seconds. X.509 registry, observation and retirement options cannot
 be combined with `--mtc-config`. No remote inventory/admin route is added.
+
+## Online certificate inventory
+
+The local report and the [certificate group inventory](population-filters.md)
+have different inputs. Authorized administrators can query the latter with
+`bigfoot ca group search` and `bigfoot ca crypto impact`. The inventory reads
+verified results in the selected authority. It excludes pending work, uncertain
+effects without a receipt, third-party leaves and fleet discovery. A key shared
+by multiple certificates can yield multiple rows. Deduplication uses the
+SHA-256 of each complete DER certificate. Check `complete`, `uncertain` and
+`indeterminate` before interpreting totals or projecting an end date.
+
+Use the returned cursor with the same query. Start a fresh observation on
+a conflict. Retain reports under the same access controls as certificate
+identifiers and membership records.

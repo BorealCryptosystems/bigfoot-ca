@@ -876,6 +876,30 @@ bounds are refused before creating the target and identify the issuer and
 field in the diagnostic.
 
 
+## Per-certificate routing
+
+The stable ID of the default group is derived from the logical authority UUID.
+Key rotation, renaming another group, and a different authority using the same
+DN cannot transfer that identity. Only an administrator can create a named
+group. See [administrative grants, actions and examples](population-administration.md)
+and [tested transition scenarios](population-scenarios.md).
+
+Use an authorized group name when preparing a native JWK token and when
+submitting its exact CSR. An omitted choice uses the protected default.
+Native successors inherit the predecessor's current group. The signed
+holder proof, old certificate receipt and original authorization stay in
+force. A policy chooses only an available generation allowed for that
+operation. Renewal preserves the SPKI. Rekey requires a new, independently
+authorized key. No operation falls back to a different group on refusal.
+
+Windows are evaluated per operation in UTC with an inclusive start and
+exclusive end. A deadline caps the actual DER validity, independently of
+the last instant at which the operation can start. The shorter of the
+request, issuer, authorization, policy and applicable exception limits wins.
+A restriction on a subject algorithm is distinct from one on its issuer or
+the signature on a CRL. Revocation recording remains available when a new
+CRL signature cannot be authorized. Inspect the publication separately.
+
 ## Authenticated populations within a provisioner
 
 An issuer binding may specify `population` and `principals` in the configuration
@@ -890,8 +914,19 @@ binding is allowed per protocol and provisioner. An authenticated principal
 listed in a named binding uses that binding exclusively: a refused named policy
 never falls back to the default policy. Duplicate population names, duplicate
 principals across bindings, ambiguous defaults and oversized lists are refused.
-Each list is limited to 4,096 principals and the complete proposal must fit the
-registry's bounded record size. The management of fleet membership is external.
+Set `maxPopulationPrincipals` at the top level of `ca.json` alongside
+`issuerBindings`. Omission uses 4,096. An explicit value must be an integer
+from 1 through 2,147,483,647. The limit applies to each list separately.
+Reducing it preserves existing records and prevents approval of a proposed
+over-limit list. Resolve the reported overage without truncating historical
+lists. A certificate group can contain more leaves than this limit.
+
+An individual registry value is limited to 2 MiB. Large logical proposals,
+policy documents and movement manifests use immutable ordered pages. The
+registry verifies lengths, counts, ordering and digests before publishing
+the reference. Readers reject incomplete content. Plan for available memory,
+transaction budgets, storage and independent request and file limits. See
+[registry storage and recovery](local-authority-store.md#certificate-group-records).
 
 The identity is derived only after the provisioner has authenticated the
 credential. Native JWK uses the verified token subject; OIDC and K8sSA use the

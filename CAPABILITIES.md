@@ -23,6 +23,23 @@ contact a service, and this summary does not authorize an operation. The
 existing `entries`, their meanings and schema version remain unchanged so
 schema 1 readers can ignore the new array.
 
+## Certificate populations in a prepared X.509 registry
+
+| Surface | Available control | Boundary |
+| --- | --- | --- |
+| Native JWK | Select a preconfigured group during issuance with `--population` and a signed CSR binding | The provisioner must authorize both the binding and group. A malformed or conflicting selector fails. |
+| Native renewal | Keep the holder key and select an authorized signing generation by time window | Identity, usages, predecessor checks, original and current grants still apply. |
+| Native rekey | Change the key and, with explicit policy, its profile and signing generation | Prove possession of the new key. A return to origin requires both decisions before signing. |
+| ACME | Preserve the account and original order assignment, then check current permissions at finalization | No group extension on the wire. A replacement link grants no issuance right. |
+| RA and fixed adapters | Apply the applicable default and authenticated binding within the existing adapter | No unverified group choice or issuer substitution. The RA operation identifier still governs duplicate effects. |
+| Inventory and publication | Report classical, ML-DSA, SLH-DSA, composite and KEM dependencies on supported paths | A component match describes exposure. It does not prove compromise. Signing a CRL requires separate authority. |
+| Administration | [HTTP, Go SDK and CLI](docs/population-administration.md) for proposals, review, application, timelines and exposure | Local grants and a super administrator for the same authority are required. |
+
+Issuer and subject capabilities remain subject to the algorithm, provider and
+build restrictions below. Enabling a population cannot add a missing adapter,
+signer or algorithm. These controls do not change MTC, SSH or the deployment
+topology.
+
 ## Portable Linux builds
 
 The [seven portable archive targets](INSTALL.md#portable-linux-archives) use
