@@ -52,6 +52,8 @@ var roots = []any{
 	(*authority.Authority).SignWithContext, (*authority.Authority).Revoke,
 	(*authority.Authority).PreviewIssuerRevision,
 	(*ca.AdminClient).ActivateIssuerRevisionWithContext,
+	(*ca.AdminClient).PopulationWithContext,
+	(*registry.Guard).ActivatePopulation,
 }
 
 func main() { runtime.KeepAlive(roots) }

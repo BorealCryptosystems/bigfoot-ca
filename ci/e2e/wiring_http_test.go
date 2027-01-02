@@ -105,6 +105,7 @@ func operationHandler(route string) string {
 func TestOperationHandlerKeepsFactoryArgument(t *testing.T) {
 	for suffix, want := range map[string]string{
 		`authnz(issuerHandler(issuerPlans("plan")))`: `issuerPlans("plan")`,
+		`authnz(issuerHandler(issuerPopulations))`:   "issuerPopulations",
 		`authnz(issuerHandler(issuerCurrent))`:       "issuerCurrent",
 		`authnz(issuerHandler(issuerChange(false)))`: "issuerChange(false)",
 		`authnz(issuerHandler(issuerChange(true)))`:  "issuerChange(true)",

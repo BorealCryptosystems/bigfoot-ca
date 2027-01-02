@@ -28,6 +28,14 @@ func regressionSuitesFor(goos string) []regressionSuite {
 	// Match the ownership and locking backends in ca/issuer_operator_*.go.
 	// Unsupported platforms must demonstrate refusal on all three paths.
 	caRoots := []string{
+		"TestPopulationAdministration",
+		"TestPopulationAdministrationCLI",
+		"TestRoutedPopulationSchedule",
+		"TestRoutedPopulationACME",
+		"TestRoutedPopulationCRL",
+		"TestRoutedPopulationIncident",
+		"TestRoutedPopulationLifecycle",
+		"TestRoutedPopulationCLI",
 		"TestFailedSLHReloadRetainsClassicAndACME",
 		"TestSQLRoleRejectsEmbeddedStoreMigrationMarker",
 		"TestServiceConfigurationBoundaries",
@@ -253,11 +261,14 @@ func regressionSuitesFor(goos string) []regressionSuite {
 			leaves: []string{"TestMirrorStoredDuplicateAfterRestart/issuer", "TestMirrorStoredDuplicateAfterRestart/mirror"}},
 		{pkg: "./mtc/ledger", roots: []string{"TestLDPSelectionAtomicHistory", "TestNoSQLFamilyMirrorReplacement", "TestNoSQLFamilyMirrorReplacementFailure", "TestNoSQLFamilyRotatedCheckpoint"},
 			leaves: []string{"TestNoSQLFamilyRotatedCheckpoint/bbolt", "TestNoSQLFamilyRotatedCheckpoint/badger", "TestNoSQLFamilyRotatedCheckpoint/badgerv2"}},
+		populationRegistrySuite(),
+		populationDecisionSuite(),
+		{pkg: "./acme/api", roots: []string{"TestBoundOrderNoClientSelection"}},
 		{pkg: "./db/registry", roots: []string{"TestEnrollmentDNAuthority", "TestNosqlRegistrySnapshotWalk", "TestGuidedPlanCAS", "TestGuidedPlanProviderBinding", "TestGuidedPlanRetirement", "TestGuidedPlanVectors", "TestReplicaPreparationActivation", "TestReplicaRequirementBinding", "TestDecisionRetryBoundaries", "TestGuardDispatchCurrentAuthorization"}},
-		{pkg: "./authority/config", roots: []string{"TestMTCPublicDistributionConfigValidation", "TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
+		{pkg: "./authority/config", roots: []string{"TestIssuerPrincipalLimits", "TestMTCPublicDistributionConfigValidation", "TestMTCFamilyConfiguration", "TestMTCFamilyDriverCapabilities", "TestMTCFamilyLDPSelection"}},
 		{pkg: "./cmd/bigfoot-ca", roots: []string{"TestCheckConfigStartupRequirements", "TestCheckConfigMTCAuthorityIdentity", "TestCheckConfigMTCFamilyDiagnostics"}},
 		{pkg: "./authority/issuers", roots: []string{"TestIssuerPublicIdentity", "TestCompositeIssuerPublicIdentity"}},
-		{pkg: "./authority", roots: []string{"TestDisabledProfileDeletionRevision", "TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
+		{pkg: "./authority", roots: []string{"TestPopulationClaimsBinding", "TestPopulationRefusalProjection", "TestDisabledProfileDeletionRevision", "TestACMEProfilePreview", "TestACMEProfilePreviewRestrictions", "TestGuidedIssuerAssignments", "TestGuidedIssuerExceptions", "TestGuidedIssuerLifecycle", "TestGuidedIssuerResidualExceptions"}},
 		{pkg: "./authority/provisioner", roots: []string{"TestX509Decision", "TestSignatureRestrictions", "TestSignatureSelectionForRecovery", "TestSignatureSelectionAndIssuanceAgree", "TestSignatureSelectionExpectedPolicy"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestClassicPublicationConcurrentQuota"}},
 		{pkg: "./ca", roots: caRoots, leaves: profiles},
@@ -376,7 +387,7 @@ func sharedRegressionSuites(env []string) ([]regressionSuite, error) {
 	// its own tables. Run it before journal tests that retain ACME test records.
 	suites := []regressionSuite{
 		{pkg: "github.com/smallstep/nosql", roots: []string{"TestAtomicSQLConfirmedAbort", "TestAtomicSQLTransactionClock"}},
-		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedCRLCleanupScale", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL", "TestGuidedPlanSQL"}},
+		{pkg: "./db/registry", roots: []string{"TestSharedEnrollmentProcesses", "TestSharedDecisionProcesses", "TestSharedCRLProcesses", "TestSharedCRLCleanupScale", "TestSharedGuardActivationSQL", "TestSharedGuardIndependentEffectsSQL", "TestSharedLateResultSQL", "TestGuidedPlanSQL", "TestIssuerLargeRevisionSQL"}},
 		{pkg: "./ca", roots: []string{"TestIssuerGuidedSQL", "TestIssuerGuidedSameDNSQL", "TestIssuerGuidedRetirementSQL", "TestIssuerGuidedSharedSQL", "TestIssuerGuidedCatchupSQL", "TestIssuerGuidedTrafficSQL", "TestIssuerSharedServiceProcesses"}},
 		{pkg: "./acme/db/nosql", roots: []string{"TestBoundSQLJournalAuthority", "TestBoundSQLServerDeadline"}},
 	}
@@ -485,11 +496,11 @@ func runRetainedSoftwareTests(r *report, out, root string, env []string, mods ma
 	}
 	registryMemoryOutput, err := run(r, out, "registry-memory-owner", filepath.Join(root, "certificates"), env, "go",
 		withModfile(mods["certificates"], "test", "-mod=readonly", "-count=1", "-json", "-tags=nosqlmemory",
-			"-timeout=300s", "-run", "^(TestMemoryRegistryOwnership|TestMemoryRevisionLifecycle|TestMemoryEnrollmentDNAuthority)$", "./db/registry")...)
+			"-timeout=300s", "-run", "^(TestMemoryRegistryOwnership|TestMemoryRevisionLifecycle|TestMemoryEnrollmentDNAuthority|TestMemoryCertificateGroup)$", "./db/registry")...)
 	if err != nil {
 		return err
 	}
-	if err := checkRegressionResults(registryMemoryOutput, regressionSuite{roots: []string{"TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle", "TestMemoryEnrollmentDNAuthority"}}); err != nil {
+	if err := checkRegressionResults(registryMemoryOutput, regressionSuite{roots: []string{"TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle", "TestMemoryEnrollmentDNAuthority", "TestMemoryCertificateGroup"}}); err != nil {
 		return fmt.Errorf("registry memory ownership coverage: %w", err)
 	}
 	revocationMemoryOutput, err := run(r, out, "ephemeral-revocation-refusal", filepath.Join(root, "certificates"), env, "go",
@@ -605,6 +616,7 @@ func moduleRequirements(module, goos string, env []string) []regressionSuite {
 				"TestSLHRealCAProcessAndCLI/HashSLH-DSA-SHA2-128s",
 			}},
 		}
+		suites = append(suites, populationVolumeSuites()...)
 		for _, s := range regressionSuitesFor(goos) {
 			if coveredByModule(s, env) {
 				suites = append(suites, s)
@@ -612,7 +624,7 @@ func moduleRequirements(module, goos string, env []string) []regressionSuite {
 		}
 		return suites
 	case "cli":
-		return []regressionSuite{
+		return append(populationCLISuites(), []regressionSuite{
 			checkpointCLISuite(),
 			{pkg: "./command/certificate", roots: []string{
 				"TestGenerationStaleOutput", "TestGenerationPublicSourceAndCRL",
@@ -623,7 +635,7 @@ func moduleRequirements(module, goos string, env []string) []regressionSuite {
 			slhSuite("./command/certificate", "TestCreateSLHOfflineHierarchy"),
 			slhSuite("./command/ca", "TestSLHCLIInit"),
 			{pkg: "./integration", roots: []string{"TestCertificateSignCommand", "TestCertificateVerifyCommand"}},
-		}
+		}...)
 	}
 	return nil
 }
@@ -668,4 +680,105 @@ func checkModuleResults(module, log string, suites []regressionSuite) error {
 		return fmt.Errorf("missing required module result %s", key)
 	}
 	return nil
+}
+
+// The quick set covers decision, integrity and live routing on every build.
+// Volume proofs are required from the full module results only, so none of
+// the large fixtures is repeated by the quick selection on the same build.
+func populationRegistrySuite() regressionSuite {
+	s := regressionSuite{pkg: "./db/registry", roots: []string{
+		"TestCertificateGroupIsolation", "TestCertificateGroupMovement", "TestCertificateGroupDispatchBoundary",
+		"TestPopulationSelection", "TestPopulationBindingsRefuseAmbiguity", "TestPopulationHistoricalEncoding",
+		"TestLogicalRevisionIntegrity", "TestLogicalRevisionInterrupted", "TestMovementPageIntegrity", "FuzzRevisionManifest",
+	}}
+	for _, engine := range []string{"bbolt", "badgerv1", "badgerv2"} {
+		s.leaves = append(s.leaves, "TestCertificateGroupIsolation/"+engine, "TestCertificateGroupMovement/"+engine, "TestCertificateGroupDispatchBoundary/"+engine)
+	}
+	for _, failure := range []string{"changed", "missing", "duplicate", "reordered"} {
+		s.leaves = append(s.leaves, "TestLogicalRevisionIntegrity/"+failure, "TestMovementPageIntegrity/"+failure)
+	}
+	for n := range 4 {
+		s.leaves = append(s.leaves, fmt.Sprintf("FuzzRevisionManifest/seed#%d", n))
+	}
+	s.leaves = append(s.leaves, "TestLogicalRevisionIntegrity/extra", "TestLogicalRevisionIntegrity/wrong-manifest")
+	return s
+}
+
+func populationDecisionSuite() regressionSuite {
+	s := regressionSuite{pkg: "./authority/provisioner/decision", roots: []string{
+		"TestPopulationPolicyActivation", "TestPopulationCalendarBoundaries", "TestPopulationInvalidCalendars",
+		"TestPopulationValidity", "TestPopulationTransitionCalendar", "TestPopulationDiagnostics",
+		"TestPopulationRestrictions", "TestPopulationRoleSeparation", "TestPopulationChainRestrictions",
+		"TestPopulationCompositeComponents", "TestPopulationExemptionLifetime", "TestPopulationNoExemptionEscalation",
+		"TestPopulationWindowException", "TestPopulationReturnEligibility", "TestPopulationStrictJSON",
+		"TestPopulationExemptionOverlap", "TestPopulationNoBlockedRekeyAdvice", "FuzzPopulationExpression",
+		"TestPopulationFilters", "TestPopulationCSV", "TestPopulationFilterInvalid", "TestPopulationExposure",
+		"TestPopulationExemptionVisible", "TestPopulationProjectionAndAudit",
+		"TestPopulationProjectionWithExemption", "TestPopulationProfileExposurePages", "TestPopulationWindowDiagnostics",
+	}}
+	for n := range 5 {
+		s.leaves = append(s.leaves, fmt.Sprintf("FuzzPopulationExpression/seed#%d", n))
+	}
+	return s
+}
+
+func populationVolumeSuites() []regressionSuite {
+	return []regressionSuite{
+		{pkg: "./db/registry", roots: []string{
+			"TestCertificateGroupCapacity", "TestIssuerLargeRevision", "TestIssuerLargeMovement",
+			"TestIssuerLargeAggregate", "TestLogicalRevisionBounds",
+		}, leaves: []string{
+			"TestIssuerLargeRevision/bbolt", "TestIssuerLargeRevision/badgerv1", "TestIssuerLargeRevision/badgerv2",
+			"TestLogicalRevisionBounds/2097151", "TestLogicalRevisionBounds/2097152",
+			"TestLogicalRevisionBounds/2097153", "TestLogicalRevisionBounds/4194305",
+		}},
+		{pkg: "./ca", roots: []string{"TestIssuerLargeAdministrationCLI", "TestIssuerLargePolicyDocument"}},
+	}
+}
+
+func populationCLISuites() []regressionSuite {
+	return []regressionSuite{
+		{pkg: "./command/ca", roots: []string{"TestPopulationCommands", "TestPopulationCommandValidation", "TestPopulationOutput"}, leaves: []string{
+			"TestPopulationCommands/group_create",
+			"TestPopulationCommands/group_list",
+			"TestPopulationCommands/group_show",
+			"TestPopulationCommands/group_update",
+			"TestPopulationCommands/group_rename",
+			"TestPopulationCommands/group_clone",
+			"TestPopulationCommands/group_disable",
+			"TestPopulationCommands/group_enable",
+			"TestPopulationCommands/group_archive",
+			"TestPopulationCommands/group_delete",
+			"TestPopulationCommands/group_move",
+			"TestPopulationCommands/group_split",
+			"TestPopulationCommands/group_merge",
+			"TestPopulationCommands/group_search",
+			"TestPopulationCommands/group_history",
+			"TestPopulationCommands/group_plan_list",
+			"TestPopulationCommands/group_plan_show",
+			"TestPopulationCommands/group_plan_approve",
+			"TestPopulationCommands/group_plan_apply",
+			"TestPopulationCommands/policy_show",
+			"TestPopulationCommands/policy_timeline",
+			"TestPopulationCommands/policy_evaluate",
+			"TestPopulationCommands/policy_audit",
+			"TestPopulationCommands/policy_set",
+			"TestPopulationCommands/policy_clear",
+			"TestPopulationCommands/policy_remove-profile",
+			"TestPopulationCommands/policy_restriction_list",
+			"TestPopulationCommands/policy_restriction_set",
+			"TestPopulationCommands/policy_restriction_remove",
+			"TestPopulationCommands/policy_exception_list",
+			"TestPopulationCommands/policy_exception_set",
+			"TestPopulationCommands/policy_exception_revoke",
+			"TestPopulationCommands/crypto_summary",
+			"TestPopulationCommands/crypto_impact",
+			"TestPopulationCommands/issuer_plan",
+			"TestPopulationCommands/policy_authority",
+			"TestPopulationCommands/policy_provisioner",
+			"TestPopulationCommands/policy_acme",
+		}},
+		{pkg: "./flags", roots: []string{"TestCertificatePopulationFlag"}},
+		{pkg: "./utils/cautils", roots: []string{"TestSelectedTokenOptions", "TestOfflineIssuerSelectionRefused"}},
+	}
 }

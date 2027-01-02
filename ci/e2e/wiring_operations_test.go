@@ -26,7 +26,7 @@ type operationEvidence struct {
 // further. SSH and issuance require the classic role. See TestRetiredRoutes,
 // TestRouteMTCExcludesClassicAndSSHOperations and TestStrictClientAuthOnBothListeners.
 var apiEvidence = map[string]operationEvidence{
-	"ScopedCRL":        {"CheckCRLPublicationWithContext", "exact registered distribution point, signed DER and publication evidence", "TestScopedHTTPDistribution"},
+	"ScopedCRL":        {"CheckCRLPublicationWithContext", "exact registered distribution point, signed DER and publication evidence", "TestScopedHTTPDistribution TestRoutedPopulationCRL"},
 	"Version":          {"VersionWithContext", "SDK discovery, version and client identity requirement", "TestCAHTTPSRouteSurfaces"},
 	"Health":           {"HealthWithContext", "ca health, JSON readiness", "TestListenerContracts"},
 	"Root":             {"RootWithContext", "ca root, match trust bootstrap digest", "TestListenerContracts"},
@@ -38,7 +38,7 @@ var apiEvidence = map[string]operationEvidence{
 	"Provisioners":     {"ProvisionersWithContext", "ca provisioner list, cursor and published profiles", "TestPublicRouteContracts"},
 	"ProvisionerKey":   {"ProvisionerKeyWithContext", "ca provisioner jwe-key, encrypted key by kid", "TestPublicRouteContracts"},
 	"CRL":              {"CRLWithContext", "X.509 clients, signed current CRL also available over configured HTTP", "TestListenerContracts"},
-	"Sign":             {"SignWithContext", "ca certificate/sign, provisioner grant to CAS and stored chain", "TestClassicCAAndCLI"},
+	"Sign":             {"SignWithContext", "ca certificate/sign, provisioner grant to CAS and stored chain", "TestClassicCAAndCLI TestRoutedPopulationLifecycle TestRoutedPopulationCLI TestRoutedPopulationSchedule TestRoutedPopulationIncident"},
 	"Renew":            {"RenewWithContext", "ca renew, authenticated prior identity to new serial", "TestClassicCAAndCLI"},
 	"Rekey":            {"RekeyWithContext", "ca rekey, authenticated prior identity to new SPKI", "TestClassicCAAndCLI"},
 	"Revoke":           {"RevokeWithContext", "ca revoke, scoped authorization to durable revocation and renewal denial", "TestClassicCAAndCLI"},
@@ -65,7 +65,7 @@ var acmeEvidence = map[string]operationEvidence{
 	"KeyChange":              {"RotateAccountKeyWithKeyContext", "ca acme account rotate-key, nested JWS and new account key", "TestKeyChangeHandlerBBolt"},
 	"OrdersByAccount":        {"GetAccountOrdersContext", "ca acme order list, signed pagination only, GET refused", "TestAccountOrdersPageLinkAndRefusals"},
 	"Order":                  {"ReadManagedOrderContext", "ca acme order show, selected order and links", "TestHandler_GetOrder"},
-	"NewOrder":               {"NewOrderContext", "ACME issuance, order store and authorization links", "TestHandler_NewOrder"},
+	"NewOrder":               {"NewOrderContext", "ACME issuance, order store and authorization links", "TestHandler_NewOrder TestRoutedPopulationACME"},
 	"Authz":                  {"GetGenericAuthorizationContext DeactivateGenericAuthorizationContext", "ca acme authorization, identifier and authorization state", "TestHandler_GetAuthorization"},
 	"Challenge":              {"GetChallengeContext ValidateChallengeContext ValidateWithPayloadContext", "X.509 validation and challenge state", "TestHandler_GetChallenge"},
 	"Finalize":               {"FinalizeOrderContext", "X.509 authorized CSR and certificate link", "TestHandler_FinalizeOrder"},
@@ -83,7 +83,8 @@ func adminEvidence() map[string]operationEvidence {
 		`issuerPlans("read")`:      {"GetIssuerPlanWithContext", "read an authorized plan using only public references", "TestIssuerGuidedCLI"},
 		`issuerPlans("import")`:    {"ImportIssuerPlanWithContext", "import an authorized plan using only public references", "TestIssuerGuidedCLI"},
 		`issuerPlans("apply")`:     {"ApplyIssuerPlanWithContext", "apply an authorized plan using only public references", "TestIssuerGuidedCLI"},
-		"issuerCurrent":            {"GetIssuerRevisionWithContext", "exact revision, public issuer paths and enrollment directions", "TestIssuerAdminSDK"},
+		"issuerPopulations":        {"PopulationWithContext", "inspect population exposure and apply an explicitly approved proposal", "TestPopulationAdministration TestPopulationAdministrationCLI"},
+		"issuerCurrent":            {"GetIssuerRevisionWithContext", "exact revision, public issuer paths and enrollment directions", "TestIssuerAdminSDK TestIssuerLargeAdministrationCLI TestIssuerLargePolicyDocument"},
 		"issuerChange(false)":      {"ValidateIssuerRevisionWithContext", "validate the exact staged candidate without activation", "TestIssuerPendingRevisionSDK"},
 		"issuerChange(true)":       {"ActivateIssuerRevisionWithContext", "activate the exact staged candidate and retain uncertain outcomes", "TestIssuerPendingRevisionCLI"},
 		"keyImpact":                {"GetKeyImpactsWithContext", "one authorized impact page and explicit cursor", "TestIssuerAdminSDK"},
@@ -191,7 +192,12 @@ func checkOperations(t *testing.T, routes []string, sdk map[string]bool) {
 	for group, ops := range groups {
 		for key, ref := range ops {
 			id := group + "." + key
-			if !covered[id] || ref.use == "" || ref.sdk == "" || !tests[ref.test] {
+			scenarios := strings.Fields(ref.test)
+			checked := len(scenarios) > 0
+			for _, scenario := range scenarios {
+				checked = checked && tests[scenario]
+			}
+			if !covered[id] || ref.use == "" || ref.sdk == "" || !checked {
 				t.Errorf("%s missing route, consumer or test %s", id, ref.test)
 			}
 			for _, name := range strings.Fields(ref.sdk) {

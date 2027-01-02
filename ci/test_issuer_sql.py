@@ -93,7 +93,7 @@ class IssuerSQLResults(unittest.TestCase):
             ast.parse(statement).body[0] for statement in (
                 "root, required = local_required()",
                 'check_graph(run("certificates", env, "list", "-deps", "-test", "-f", GRAPH, "./ca"), "full")',
-                'exercise_required("local", env, "./ca", [root], required)',
+                'exercise_required("local", env, "./ca", [root, "TestRoutedPopulationRecovery"], required | {"TestRoutedPopulationRecovery"})',
             )
         )
         statements = [ast.dump(stmt) for stmt in body]
@@ -106,6 +106,7 @@ class IssuerSQLResults(unittest.TestCase):
     def test_shared_enrollment_evidence(self):
         root = "TestSharedEnrollmentProcesses"
         cases = registry_cases()
+        self.assertIn("TestIssuerLargeRevisionSQL", cases)
         self.assertEqual(set(cases[root]), {"interrupted=false", "interrupted=true",
                                            "competing-dn", "competing-import", "authority", "simultaneous-csr"})
         self.assertIn('exercise(engine, env, "./db/registry", registry_cases())', inspect.getsource(main))

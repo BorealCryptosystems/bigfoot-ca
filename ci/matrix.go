@@ -385,14 +385,15 @@ func softwareTests(r *report, out, root string, env []string, mods map[string]st
 	}
 	portable := r.Profile != "pqc-openssl"
 	if !full {
-		cliSuite := checkpointCLISuite()
-		cliOutput, err := run(r, out, regressionLogName(cliSuite), filepath.Join(root, "cli"), env, "go",
-			regressionTestArgs(cliSuite, env, mods["cli"])...)
-		if err != nil {
-			return err
-		}
-		if err := checkRegressionResults(cliOutput, cliSuite); err != nil {
-			return fmt.Errorf("CLI checkpoint coverage: %w", err)
+		for _, cliSuite := range append(populationCLISuites(), checkpointCLISuite()) {
+			cliOutput, err := run(r, out, regressionLogName(cliSuite), filepath.Join(root, "cli"), env, "go",
+				regressionTestArgs(cliSuite, env, mods["cli"])...)
+			if err != nil {
+				return err
+			}
+			if err := checkRegressionResults(cliOutput, cliSuite); err != nil {
+				return fmt.Errorf("CLI %s coverage: %w", cliSuite.pkg, err)
+			}
 		}
 	}
 	if !full || portable {

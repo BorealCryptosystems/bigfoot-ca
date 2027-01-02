@@ -26,7 +26,7 @@ func TestRequiredRegressionDeclarations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suite := range append(regressionSuites(), shared...) {
+	for _, suite := range slices.Concat(regressionSuites(), shared, populationVolumeSuites()) {
 		dir := filepath.Join("..", "certificates", suite.pkg)
 		if suite.pkg == "github.com/smallstep/nosql" {
 			dir = filepath.Join("..", "third_party", "nosql")
@@ -38,8 +38,9 @@ func TestRequiredRegressionDeclarations(t *testing.T) {
 	if len(merkle.roots) != 9 || len(merkle.leaves) != 27 {
 		t.Fatalf("incomplete Merkle coverage (%d roots, %d subtests)", len(merkle.roots), len(merkle.leaves))
 	}
-	cli := checkpointCLISuite()
-	checkTestDeclarations(t, filepath.Join("..", "cli", cli.pkg), cli.roots)
+	for _, cli := range append(populationCLISuites(), checkpointCLISuite()) {
+		checkTestDeclarations(t, filepath.Join("..", "cli", cli.pkg), cli.roots)
+	}
 }
 
 func checkTestDeclarations(t *testing.T, dir string, roots []string) {
@@ -356,7 +357,7 @@ func TestCheckpointLeafOmissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suite := range append(append(regressionSuites(), shared...), checkpointMerkleSuite()) {
+	for _, suite := range append(slices.Concat(regressionSuites(), shared, populationVolumeSuites()), checkpointMerkleSuite()) {
 		if len(suite.leaves) == 0 {
 			continue
 		}

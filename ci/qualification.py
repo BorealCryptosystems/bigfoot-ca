@@ -13,6 +13,7 @@ import sys
 ROOT = "github.com/BorealCryptosystems/bigfoot-ca/"
 CA = "certificates/ca"
 SQL = {
+    (CA, "TestMTCSharedGenerationAndInventory"): ("postgresql", "mysql"),
     (CA, "TestCAStartsMTCSQLFromConfigurationWithRealServices"): ("postgresql", "mysql"),
     (CA, "TestRAOperations"): ("bbolt", "postgresql", "mysql"),
 }

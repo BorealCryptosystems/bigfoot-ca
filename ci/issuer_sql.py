@@ -46,7 +46,7 @@ INTERRUPTIONS = {
 }
 REGISTRY = ("SharedEnrollmentProcesses", "SharedDecisionProcesses", "SharedCRLProcesses", "SharedCRLCleanupScale",
             "SharedGuardActivationSQL", "SharedGuardIndependentEffectsSQL",
-            "SharedLateResultSQL", "GuidedPlanSQL", "DatabaseRegistrySQL")
+            "SharedLateResultSQL", "GuidedPlanSQL", "IssuerLargeRevisionSQL", "DatabaseRegistrySQL")
 
 
 def registry_cases():
@@ -138,7 +138,7 @@ def local_interruptions():
     for key in (*FIXTURES.values(), "BIGFOOT_SQL_TEST_MYSQL_ADMIN_DSN"):
         env.pop(key, None)
     check_graph(run("certificates", env, "list", "-deps", "-test", "-f", GRAPH, "./ca"), "full")
-    exercise_required("local", env, "./ca", [root], required)
+    exercise_required("local", env, "./ca", [root, "TestRoutedPopulationRecovery"], required | {"TestRoutedPopulationRecovery"})
 
 
 def nosql_contracts(env):

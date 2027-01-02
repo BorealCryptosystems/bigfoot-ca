@@ -202,6 +202,7 @@ def check_link(data):
         "authority_issuers.__Catalog_.Activate", "authority_issuers.__Catalog_.SignCRL",
         "authority.__Authority_.SignWithContext", "authority.__Authority_.Revoke",
         "authority.__Authority_.PreviewIssuerRevision", "ca.__AdminClient_.ActivateIssuerRevisionWithContext",
+        "ca.__AdminClient_.PopulationWithContext", "db_registry.__Guard_.ActivatePopulation",
     ))
     if required - names:
         raise ValueError("unlinked operations: " + str(sorted(required - names)))
@@ -240,7 +241,7 @@ def negative_checks(graph, data, symbols):
                 "github.com/redis/go-redis/v9", "go.etcd.io/etcd/client/v3", "github.com/nats-io/nats.go"):
         reject("indirect " + dep, check_storage_edges, "example.org/helper", [dep])
 
-    if len(symbols) != 14:
+    if len(symbols) != 16:
         raise ValueError("unexpected link coverage")
     for symbol in symbols:
         damaged = data.replace(symbol.encode(), b"_" * len(symbol))
@@ -347,8 +348,9 @@ def build(out, profile):
               [t + "/" + e for e in engines for t in ("TestReopen", "TestResumeBoundaries")])
     if key == "memory":
         tests(out / "ownership.tests", "certificates", env, "./db/registry",
-              "^TestMemory(RegistryOwnership|RevisionLifecycle|EnrollmentDNAuthority)$",
-              ["TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle", "TestMemoryEnrollmentDNAuthority"])
+              "^TestMemory(RegistryOwnership|RevisionLifecycle|EnrollmentDNAuthority|CertificateGroup)$",
+              ["TestMemoryRegistryOwnership", "TestMemoryRevisionLifecycle", "TestMemoryEnrollmentDNAuthority",
+               "TestMemoryCertificateGroup"])
         tests(out / "memory.tests", "certificates", env, NOSQL, "^Test(AtomicContractMemory|Memory.*)$",
               ["TestMemoryDriverBinding", "TestAtomicContractMemory"])
 

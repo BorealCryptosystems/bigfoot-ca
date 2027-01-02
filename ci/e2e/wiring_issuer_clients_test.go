@@ -24,6 +24,7 @@ var guidedBindings = map[string]struct{ sdk, verb, route, expression string }{
 }
 
 var issuerClientBindings = map[string]issuerClientBinding{
+	"issuerPopulations":   {"PopulationWithContext", "POST", "/issuer-populations", `"issuer-populations"`, "nil", "in"},
 	"issuerCurrent":       {"GetIssuerRevisionWithContext", "GET", "/issuer-revisions/current", `"issuer-revisions/current"`, "q", "nil"},
 	"issuerChange(false)": {"ValidateIssuerRevisionWithContext", "POST", "/issuer-revisions/validate", `"issuer-revisions/validate"`, "nil", "in"},
 	"issuerChange(true)":  {"ActivateIssuerRevisionWithContext", "POST", "/issuer-revisions/activate", `"issuer-revisions/activate"`, "nil", "in"},

@@ -85,6 +85,7 @@ authority/admin/api/handler.go Route r.MethodFunc("POST", "/auth/proof", require
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-plans", authnz(issuerHandler(issuerPlans("plan"))))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-plans/{id}/import", authnz(issuerHandler(issuerPlans("import"))))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-plans/{id}/apply", authnz(issuerHandler(issuerPlans("apply"))))
+authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-populations", authnz(issuerHandler(issuerPopulations)))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-revisions/activate", authnz(issuerHandler(issuerChange(true))))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/issuer-revisions/validate", authnz(issuerHandler(issuerChange(false))))
 authority/admin/api/handler.go Route r.MethodFunc("POST", "/policy", authorityPolicyMiddleware(router.policyResponder.CreateAuthorityPolicy))

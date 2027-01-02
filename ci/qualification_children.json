@@ -240,6 +240,11 @@
   },
   {
     "package": "certificates/api",
+    "test": "TestScopedHTTPDistribution",
+    "children": []
+  },
+  {
+    "package": "certificates/api",
     "test": "Test_SSHBastion",
     "children": [
       "bad_json",
@@ -714,6 +719,64 @@
   },
   {
     "package": "certificates/ca",
+    "test": "TestIssuerAdminCLI",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestIssuerAdminSDK",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestIssuerGuidedCLI",
+    "children": [
+      "badgerv1",
+      "badgerv1/retirement",
+      "badgerv1/retirement/restart",
+      "badgerv2",
+      "badgerv2/retirement",
+      "badgerv2/retirement/restart",
+      "bbolt",
+      "bbolt/retirement",
+      "bbolt/retirement/restart",
+      "same-dn",
+      "same-dn/badgerv1",
+      "same-dn/badgerv2",
+      "same-dn/bbolt"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestIssuerLargeAdministrationCLI",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestIssuerLargePolicyDocument",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestIssuerPendingRevisionCLI",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestIssuerPendingRevisionSDK",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestMTCConfiguredGenerationUpdate",
+    "children": [
+      "badger",
+      "badgerv2",
+      "bbolt"
+    ]
+  },
+  {
+    "package": "certificates/ca",
     "test": "TestMTCMutationContext",
     "children": []
   },
@@ -765,6 +828,29 @@
   },
   {
     "package": "certificates/ca",
+    "test": "TestMTCSharedGenerationAndInventory",
+    "children": [
+      "mysql",
+      "postgresql"
+    ]
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestMTCSingleConfiguredGenerationUpdate",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestPopulationAdministration",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestPopulationAdministrationCLI",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
     "test": "TestRAOperations",
     "children": [
       "bbolt",
@@ -780,6 +866,36 @@
   {
     "package": "certificates/ca",
     "test": "TestRevocationStatusRejectsContradictoryResponse",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRoutedPopulationACME",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRoutedPopulationCLI",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRoutedPopulationCRL",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRoutedPopulationIncident",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRoutedPopulationLifecycle",
+    "children": []
+  },
+  {
+    "package": "certificates/ca",
+    "test": "TestRoutedPopulationSchedule",
     "children": []
   },
   {

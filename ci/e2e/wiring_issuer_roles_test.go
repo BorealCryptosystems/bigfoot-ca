@@ -21,6 +21,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, "certificates/internal/mandate", internalOnly, "verified provisioner identity is bound after authentication; never accepted from the request's CSR or population field",
 		"WithPrincipal")
 	const ca = "certificates/ca"
+	r.reviewPopulationInterfaces(t)
 	const authority = "certificates/authority"
 	r.add(t, "certificates/db/registry", internalOnly, "guided same-name preparation, retry, CRL readback and sealed predecessor checks inside the authorized plan flow", "Store.CheckHistoricalScope Store.PreviewContinuity Store.MatchPlanTransfer Store.CheckPlanContinuity Store.MatchContinuity Store.ContinuityDraft")
 	r.add(t, ca, internalOnly, "same-name guided plan validation behind the authenticated import and activation operations", "decodeGuidedEvidence guidedEvidence planService.priorSubject planService.importContinuity")

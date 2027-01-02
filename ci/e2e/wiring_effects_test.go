@@ -135,6 +135,8 @@ func adminAction(name string) string {
 		return "ca/issuer/import"
 	case `issuerPlans("apply")`:
 		return "ca/issuer/apply"
+	case "issuerPopulations":
+		return strings.Join(populationCommands, " ")
 	case "issuerCurrent":
 		return "ca/admin/issuer/current"
 	case "issuerChange(false)":
@@ -231,6 +233,14 @@ func (m *operationMatrix) endpoint(t *testing.T, binding, group, name string, re
 		auth = "listener TLS and scoped administrator"
 		if name == "issueSLHProofAdminHandle" {
 			auth = "SLH proof exchange, no mutation grant"
+		}
+		if name == "issuerPopulations" {
+			// Keep one evidence row per action so each scenario remains a
+			// complete go test JSON output event on all supported platforms.
+			for _, command := range populationCommands {
+				m.record(t, binding, listener, auth, name, ref.sdk, command, ref.use, test)
+			}
+			return
 		}
 		cmd = adminAction(name)
 		if strings.HasSuffix(name, "Webhook") || name == "getRevocationStatus" {

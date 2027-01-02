@@ -74,7 +74,7 @@ func (i *commandInputs) issuerFactoryFlags(c commandCode, name string, found map
 func (i *commandInputs) issuerActions(t *testing.T, c commandCode, base actionOptions) []actionOptions {
 	t.Helper()
 	owner := ""
-	for _, name := range []string{"issuerOperation", "issuerLocalCommand", "issuerBootstrapCommand", "issuerGuidedCommand"} {
+	for _, name := range []string{"issuerOperation", "issuerLocalCommand", "issuerBootstrapCommand", "issuerGuidedCommand", "populationCommand"} {
 		fn, ok := i.symbols[c.pkg+"."+name]
 		if !ok {
 			continue
@@ -122,6 +122,9 @@ func (i *commandInputs) issuerActions(t *testing.T, c commandCode, base actionOp
 			}
 			action := ""
 			switch owner {
+			case "populationCommand":
+				action = owner
+				name = i.populationOptions(t, c.pkg, call, name, flags, reads)
 			case "issuerGuidedCommand":
 				action = "guidedAction"
 				i.guidedOptions(t, c.pkg+".issuerGuidedCommand", name, flags, reads)
