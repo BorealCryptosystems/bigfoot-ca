@@ -93,6 +93,7 @@ var (
 type Config struct {
 	Root                     multiString            `json:"root"`
 	Issuers                  json.RawMessage        `json:"issuers,omitempty"`
+	MaxPopulationPrincipals  int                    `json:"maxPopulationPrincipals,omitempty"`
 	IssuerBindings           json.RawMessage        `json:"issuerBindings,omitempty"`
 	FederatedRoots           []string               `json:"federatedRoots"`
 	IntermediateCert         string                 `json:"crt,omitempty"`

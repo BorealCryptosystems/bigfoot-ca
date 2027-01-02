@@ -266,6 +266,7 @@ func loadIssuerService(ctx context.Context, cfg *config.Config, filename string,
 	}
 	if selected.Issuers != nil {
 		cfg.Issuers, cfg.IssuerBindings = selected.Issuers, selected.Bindings
+		cfg.MaxPopulationPrincipals = selected.MaxPopulationPrincipals
 	}
 	return owned, nil
 }

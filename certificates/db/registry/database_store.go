@@ -233,6 +233,12 @@ func databaseTransaction(tx database.ReadTransaction, writer database.WriteTrans
 			}
 			return writer.Set(table, key, value)
 		},
+		del: func(key []byte) error {
+			if writer == nil {
+				return database.ErrTransactionReadOnly
+			}
+			return writer.Del(table, key)
+		},
 		walk: func(visit func([]byte, []byte) error) error { return walkTransaction(tx, table, nil, visit) },
 		walkPrefix: func(prefix []byte, visit func([]byte, []byte) error) error {
 			return walkTransaction(tx, table, prefix, visit)

@@ -4,12 +4,15 @@
 package registry
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -43,10 +46,15 @@ type coveragePolicies struct {
 	Revocation   []coverageGrant
 }
 
-func decodeCoverage(p Proposal, raw []byte) (coveragePolicies, error) {
+// Read the exact immutable policy once, without joining its pages into a
+// second, contiguous copy under the activation transaction.
+func decodeCoverage(p Proposal, input io.Reader) (coveragePolicies, error) {
 	var policies coveragePolicies
-	digest, err := PolicyDocumentDigest(raw)
-	if err != nil || digest != p.Policy || json.Unmarshal(raw, &policies) != nil ||
+	h := sha256.New()
+	h.Write([]byte(policyDomain))
+	r := bufio.NewReader(io.TeeReader(input, h))
+	first, err := r.Peek(1)
+	if err != nil || first[0] != '{' || jsonv2.UnmarshalRead(r, &policies, json.DefaultOptionsV1()) != nil || Digest(h.Sum(nil)) != p.Policy ||
 		len(policies.Certificates) > MaxPlanBindings || len(policies.Revocation) > MaxPlanBindings {
 		return policies, ErrConflict
 	}
@@ -57,7 +65,7 @@ func decodeCoverage(p Proposal, raw []byte) (coveragePolicies, error) {
 // obligations. The activation guard repeats this check under its revision
 // fence and transaction; this read alone never authorizes a transition.
 func (s *Store) CheckRevocationCoverage(ctx context.Context, candidate Digest, raw []byte) error {
-	if ctx == nil || s == nil || len(raw) == 0 || len(raw) > MaxRevisionBytes {
+	if ctx == nil || s == nil || len(raw) == 0 {
 		return ErrInvalid
 	}
 	return s.run(false, func(tx transaction) error {
@@ -124,7 +132,11 @@ func policyNeedsRevocation(p decision.Policy, state decision.IssuerState, now ti
 }
 
 func (s *Store) revocationCoverage(ctx context.Context, tx transaction, p Proposal, raw []byte, now time.Time) error {
-	policies, err := decodeCoverage(p, raw)
+	return s.coverageFromReader(ctx, tx, p, bytes.NewReader(raw), now)
+}
+
+func (s *Store) coverageFromReader(ctx context.Context, tx transaction, p Proposal, input io.Reader, now time.Time) error {
+	policies, err := decodeCoverage(p, input)
 	if err != nil {
 		return err
 	}
@@ -271,7 +283,7 @@ func (s *Store) obligationProfile(tx transaction, v Reservation, now time.Time) 
 	if !assignment.Valid() {
 		return decision.Profile{}, false, ErrStore
 	}
-	raw, err := tx.get(s.config.index("policy-document", assignment.Policy[:]))
+	raw, _, err := openObject(tx, s.config.index("policy-document", assignment.Policy[:]))
 	if err != nil {
 		return decision.Profile{}, false, err
 	}

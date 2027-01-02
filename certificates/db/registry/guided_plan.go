@@ -57,7 +57,7 @@ type GuidedPlan struct {
 }
 
 func (r PlanRequest) validPayload() bool {
-	return r.Payload == "" || len(r.Payload) <= MaxRevisionBytes && json.Valid([]byte(r.Payload)) && sha256.Sum256([]byte(r.Payload)) == r.Intent
+	return r.Payload == "" || json.Valid([]byte(r.Payload)) && sha256.Sum256([]byte(r.Payload)) == r.Intent
 }
 
 // PlanPolicy returns the exact public policy reviewed for this plan version.
@@ -71,7 +71,7 @@ func (s *Store) PlanPolicy(plan GuidedPlan) ([]byte, error) {
 		if v.Reference != plan.Reference || v.Fingerprint != plan.Fingerprint || !present(v.Fingerprint) {
 			return ErrConflict
 		}
-		raw, err = tx.get(s.config.index("plan-policy", v.Proposal.Policy[:]))
+		raw, err = objectBytes(tx, s.config.index("plan-policy", v.Proposal.Policy[:]))
 		if err != nil {
 			return err
 		}
@@ -79,7 +79,6 @@ func (s *Store) PlanPolicy(plan GuidedPlan) ([]byte, error) {
 		if err != nil || hash != v.Proposal.Policy {
 			return ErrStore
 		}
-		raw = slices.Clone(raw)
 		return nil
 	})
 	return raw, err
@@ -140,6 +139,10 @@ func (s *Store) ReservePlan(ctx context.Context, req PlanRequest, actor Digest) 
 	if err != nil {
 		return GuidedPlan{}, ErrStore
 	}
+	reservation, err := s.stageJSON(ctx, planReservation{id, req, actor})
+	if err != nil {
+		return GuidedPlan{}, err
+	}
 	var plan GuidedPlan
 	err = s.decision(ctx, func(tx transaction) error {
 		key := s.config.index("plan-alias", []byte(req.Alias))
@@ -163,7 +166,7 @@ func (s *Store) ReservePlan(ctx context.Context, req PlanRequest, actor Digest) 
 		if err = insert(tx, key, id); err != nil {
 			return err
 		}
-		if err = insert(tx, s.config.index("plan-request", id[:]), planReservation{id, req, actor}); err != nil {
+		if err = reservation.publish(tx, s.config.index("plan-request", id[:])); err != nil {
 			return err
 		}
 		if err = insert(tx, s.config.index("plan-head", id[:]), uint64(0)); err != nil {
@@ -236,14 +239,10 @@ func (v planContent) fingerprint() (Digest, error) {
 	}
 	// Validate the proposal structurally without making a placeholder
 	// authorization part of its encoding or persisting it.
-	if _, err := q.encodeProposal(false); err != nil {
+	if err := q.validate(false); err != nil {
 		return Digest{}, err
 	}
-	raw, err := json.Marshal(v)
-	if err != nil || len(raw) > maxRecord {
-		return Digest{}, ErrInvalid
-	}
-	return sha256.Sum256(append([]byte("bigfoot/issuer-plan/v1\x00"), raw...)), nil
+	return hashJSON("bigfoot/issuer-plan/v1\x00", v)
 }
 
 func planApproval(fingerprint, actor Digest) Digest {
@@ -256,7 +255,7 @@ func (s *Store) guidedPlan(tx transaction, id uuid.UUID) (GuidedPlan, error) {
 		return GuidedPlan{}, ErrInvalid
 	}
 	idx := s.config.index
-	reservation, err := read[planReservation](tx, idx("plan-request", id[:]))
+	reservation, err := readObject[planReservation](tx, idx("plan-request", id[:]))
 	if err != nil {
 		return GuidedPlan{}, err
 	}
@@ -279,7 +278,7 @@ func (s *Store) guidedPlan(tx transaction, id uuid.UUID) (GuidedPlan, error) {
 	if version == 0 {
 		return result, nil
 	}
-	content, err := read[planContent](tx, idx("plan-content", id[:], number(version)))
+	content, err := readObject[planContent](tx, idx("plan-content", id[:], number(version)))
 	if err != nil || content.Request != req || content.Proposed.Plan == nil || *content.Proposed.Plan != result.Reference {
 		return GuidedPlan{}, ErrStore
 	}
@@ -341,8 +340,42 @@ func (s *Store) FinalizePlanDocument(ctx context.Context, expected PlanReference
 	if s == nil || ctx == nil || proposal.Plan != nil || present(proposal.Approval) || !validCounter(expected.Version+1) {
 		return GuidedPlan{}, ErrInvalid
 	}
+	// Prepare immutable pages outside the decision. The transaction
+	// checks the request, version and exact fingerprint a second time.
+	var inspected planContent
+	next := PlanReference{expected.ID, expected.Version + 1}
+	err := s.run(false, func(tx transaction) error {
+		current, err := s.guidedPlan(tx, expected.ID)
+		if err != nil {
+			return err
+		}
+		if current.Reference.Version != expected.Version && current.Reference.Version != next.Version {
+			return ErrConflict
+		}
+		inspected = planContent{Request: current.Request, Evidence: evidence, Proposed: reviewProposalV1(proposal.clone())}
+		inspected.Proposed.Plan = &next
+		return nil
+	})
+	if err != nil {
+		return GuidedPlan{}, err
+	}
+	fingerprint, err := inspected.fingerprint()
+	if err != nil {
+		return GuidedPlan{}, err
+	}
+	content, err := s.stageJSON(ctx, inspected)
+	if err != nil {
+		return GuidedPlan{}, err
+	}
+	var policy *preparedObject
+	if raw != nil {
+		policy, err = s.stageBytes(ctx, raw)
+		if err != nil {
+			return GuidedPlan{}, content.finish(err)
+		}
+	}
 	var result GuidedPlan
-	err := s.decision(ctx, func(tx transaction) error {
+	err = s.decision(ctx, func(tx transaction) error {
 		current, err := s.guidedPlan(tx, expected.ID)
 		if err != nil {
 			return err
@@ -369,10 +402,10 @@ func (s *Store) FinalizePlanDocument(ctx context.Context, expected PlanReference
 		if err != nil {
 			return err
 		}
-		next := PlanReference{expected.ID, expected.Version + 1}
 		v.Proposed.Plan = &next
-		if _, err = v.fingerprint(); err != nil {
-			return err
+		check, err := v.fingerprint()
+		if err != nil || check != fingerprint {
+			return ErrConflict
 		}
 		if !slices.Contains(proposal.Participants, s.config.Site.Domain) || proposal.transition(prior) != nil {
 			return ErrConflict
@@ -381,11 +414,15 @@ func (s *Store) FinalizePlanDocument(ctx context.Context, expected PlanReference
 			return ErrInvalid
 		}
 		if raw != nil {
-			if err = immutableBytes(tx, s.config.index("plan-policy", proposal.Policy[:]), raw); err != nil {
+			if err = policy.publish(tx, s.config.index("plan-policy", proposal.Policy[:])); err != nil {
 				return err
 			}
 		}
-		if err = insert(tx, s.config.index("plan-content", next.ID[:], number(next.Version)), v); err != nil {
+		key := s.config.index("plan-content", next.ID[:], number(next.Version))
+		if err = requireAbsent(tx, key); err != nil {
+			return err
+		}
+		if err = content.publish(tx, key); err != nil {
 			return err
 		}
 		if err = write(tx, s.config.index("plan-head", next.ID[:]), next.Version); err != nil {

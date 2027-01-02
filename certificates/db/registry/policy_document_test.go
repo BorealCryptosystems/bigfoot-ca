@@ -72,10 +72,10 @@ func TestPolicyDocumentEnvelope(t *testing.T) {
 	}
 	for _, raw := range [][]byte{
 		nil, {}, []byte("null"), []byte("[]"), []byte("{"),
-		bytes.Repeat([]byte(" "), MaxRevisionBytes+1),
+		bytes.Repeat([]byte(" "), maxRecord+1),
 	} {
 		if ref, err := PolicyDocumentDigest(raw); !errors.Is(err, ErrInvalid) || present(ref) {
-			t.Fatal("invalid or oversized document accepted", len(raw), err)
+			t.Fatal("invalid document accepted", len(raw), err)
 		}
 	}
 	var s *Store

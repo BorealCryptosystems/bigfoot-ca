@@ -3,11 +3,27 @@
 
 package registry
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+)
+
+// ErrPopulationLimit reports an explicit identity assignment over its current
+// limit, without revealing any of the affected principals.
+var ErrPopulationLimit = fmt.Errorf("%w: maxPopulationPrincipals exceeded", ErrInvalid)
 
 // Membership is operator configuration, never a caller-supplied policy choice.
 // Digests use the authenticated principal representation of each adapter.
-const MaxPopulationPrincipals = 4096
+const DefaultPopulationPrincipals = 4096
+
+// PrincipalLimit is per explicit identity assignment. A zero Go value
+// preserves the old wire format, where the parameter was absent.
+func (s RevisionSpec) PrincipalLimit() int {
+	if s.MaxPopulationPrincipals == 0 {
+		return DefaultPopulationPrincipals
+	}
+	return s.MaxPopulationPrincipals
+}
 
 func population(name string) string {
 	if name == "" {
@@ -21,7 +37,7 @@ func validPopulation(name string) bool { return name == "" || validProvisioner(n
 // EffectivePopulation returns the policy scope selected by this binding.
 func (b IssuerBinding) EffectivePopulation() string { return population(b.Population) }
 
-func validatePopulationBindings(bindings []IssuerBinding) error {
+func validatePopulationBindings(bindings []IssuerBinding, limit int) error {
 	type key struct {
 		protocol    Protocol
 		provisioner string
@@ -29,13 +45,17 @@ func validatePopulationBindings(bindings []IssuerBinding) error {
 	populations := make(map[key]map[string]bool)
 	members := make(map[key]map[Digest]bool)
 	defaults := make(map[key]bool)
-	budget := MaxRevisionBytes / 66
+	if limit < 1 || limit > 2147483647 {
+		return ErrInvalid
+	}
 	for _, b := range bindings {
 		k := key{b.Protocol, b.Provisioner}
-		if !validPopulation(b.Population) || len(b.Principals) > MaxPopulationPrincipals || len(b.Principals) > budget {
+		if len(b.Principals) > limit {
+			return ErrPopulationLimit
+		}
+		if !validPopulation(b.Population) {
 			return ErrInvalid
 		}
-		budget -= len(b.Principals)
 		if populations[k] == nil {
 			populations[k] = make(map[string]bool)
 			members[k] = make(map[Digest]bool)

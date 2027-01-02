@@ -72,14 +72,14 @@ func TestPopulationBindingsRefuseAmbiguity(t *testing.T) {
 	} {
 		other := base
 		mutate(&other)
-		if validatePopulationBindings([]IssuerBinding{base, other}) == nil {
+		if validatePopulationBindings([]IssuerBinding{base, other}, DefaultPopulationPrincipals) == nil {
 			t.Fatal("ambiguous membership or population accepted")
 		}
 	}
-	if validatePopulationBindings([]IssuerBinding{{Protocol: Native, Provisioner: "p"}, {Protocol: Native, Provisioner: "p", Population: "other"}}) == nil {
+	if validatePopulationBindings([]IssuerBinding{{Protocol: Native, Provisioner: "p"}, {Protocol: Native, Provisioner: "p", Population: "other"}}, DefaultPopulationPrincipals) == nil {
 		t.Fatal("multiple defaults accepted")
 	}
-	if validatePopulationBindings([]IssuerBinding{{Protocol: Native, Provisioner: "p", Population: "\n"}}) == nil {
+	if validatePopulationBindings([]IssuerBinding{{Protocol: Native, Provisioner: "p", Population: "\n"}}, DefaultPopulationPrincipals) == nil {
 		t.Fatal("invalid population accepted")
 	}
 }

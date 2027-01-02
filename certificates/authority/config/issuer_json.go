@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -61,6 +62,9 @@ func issuerObject(data []byte, strict bool, fields ...string) (issuerFields, err
 	return out, nil
 }
 
+var errListFull = fmt.Errorf("%w: too many entries", ErrIssuerPlan)
+var errPrincipalLimit = fmt.Errorf("%w: %w", ErrIssuerPlan, registry.ErrPopulationLimit)
+
 func issuerList[T any](raw []byte, limit int, decode func([]byte) (T, error)) ([]T, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if v, err := d.Token(); err != nil || v != json.Delim('[') {
@@ -69,10 +73,16 @@ func issuerList[T any](raw []byte, limit int, decode func([]byte) (T, error)) ([
 	var out []T
 	for d.More() {
 		var item json.RawMessage
-		if len(out) >= limit || d.Decode(&item) != nil {
+		if len(out) >= limit {
+			return nil, errListFull
+		}
+		if d.Decode(&item) != nil {
 			return nil, ErrIssuerPlan
 		}
 		value, err := decode(item)
+		if err == errPrincipalLimit {
+			return nil, err
+		}
 		if err != nil {
 			return nil, ErrIssuerPlan
 		}
@@ -225,7 +235,15 @@ func issuerSpec(raw []byte) (registry.IssuerSpec, error) {
 	return spec, nil
 }
 
-func issuerBinding(raw []byte) (registry.IssuerBinding, error) {
+func populationLimit(raw []byte) (int, error) {
+	var limit int
+	if json.Unmarshal(raw, &limit) != nil || limit < 1 || limit > 2147483647 {
+		return 0, ErrIssuerPlan
+	}
+	return limit, nil
+}
+
+func issuerBinding(raw []byte, limit int) (registry.IssuerBinding, error) {
 	var binding registry.IssuerBinding
 	f, err := issuerObject(raw, true, "protocol", "provisioner", "fixed", "native", "population", "principals")
 	if err != nil || (f["fixed"] == nil) == (f["native"] == nil) {
@@ -240,9 +258,12 @@ func issuerBinding(raw []byte) (registry.IssuerBinding, error) {
 		}
 	}
 	if f["principals"] != nil {
-		binding.Principals, err = issuerList(f["principals"], registry.MaxPopulationPrincipals, func(raw []byte) (registry.Digest, error) {
+		binding.Principals, err = issuerList(f["principals"], limit, func(raw []byte) (registry.Digest, error) {
 			return (issuerFields{"principal": raw}).digest("principal")
 		})
+		if err == errListFull {
+			return binding, errPrincipalLimit
+		}
 		if err != nil || len(binding.Principals) == 0 {
 			return binding, ErrIssuerPlan
 		}

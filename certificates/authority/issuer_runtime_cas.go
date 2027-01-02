@@ -4,9 +4,6 @@
 package authority
 
 import (
-	"bytes"
-	"encoding/json"
-
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/softcas"
@@ -79,12 +76,7 @@ func (r *IssuerRuntime) CheckConfiguration(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	selected, err := json.Marshal(plan.Spec())
-	if err != nil {
-		return ErrRevisionRequired
-	}
-	committed, err := json.Marshal(proposal.Spec)
-	if err != nil || !bytes.Equal(selected, committed) {
+	if !plan.Spec().Equal(proposal.Spec) {
 		return ErrRevisionRequired
 	}
 	return nil

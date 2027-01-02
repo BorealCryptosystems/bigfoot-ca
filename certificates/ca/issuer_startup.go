@@ -72,12 +72,7 @@ func openIssuerService(ctx context.Context, cfg *config.Config, store *registry.
 	}
 	// The proposal's order and every public field participate in its digest.
 	// Compare before opening providers, including bindings and parent policy.
-	selected, err := json.Marshal(input.Plan.Spec())
-	if err != nil {
-		return nil, registry.ErrInvalid
-	}
-	committed, err := json.Marshal(proposal.Spec)
-	if err != nil || !bytes.Equal(selected, committed) {
+	if !input.Plan.Spec().Equal(proposal.Spec) {
 		return nil, registry.ErrConflict
 	}
 	policies, err := storedIssuerPolicies(store, head.Candidate, time.Now().UTC())

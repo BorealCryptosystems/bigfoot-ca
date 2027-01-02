@@ -4,7 +4,8 @@
 package registry
 
 import (
-	"bytes"
+	"crypto/sha256"
+	"io"
 	"slices"
 
 	"github.com/google/uuid"
@@ -16,7 +17,7 @@ import (
 func (g *Guard) observeActivation(s *Store, a Activation) (Revision, error) {
 	if a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() || !present(a.Candidate) ||
 		a.Signers == nil || a.OtherRoles == nil || len(a.Signers) > MaxPlanIssuers ||
-		len(a.OtherRoles) > MaxPlanBindings || len(a.PolicyDocument) > MaxRevisionBytes || !validCounter(a.Expected.Number+1) {
+		len(a.OtherRoles) > MaxPlanBindings || !validCounter(a.Expected.Number+1) {
 		return Revision{}, ErrInvalid
 	}
 	var head Revision
@@ -56,8 +57,11 @@ func (g *Guard) observeActivation(s *Store, a Activation) (Revision, error) {
 			return ErrConflict
 		}
 		if len(a.PolicyDocument) > 0 {
-			raw, err := tx.get(s.config.index("policy-document", q.Policy[:]))
-			if err != nil || !bytes.Equal(raw, a.PolicyDocument) {
+			input, digest, err := openObject(tx, s.config.index("policy-document", q.Policy[:]))
+			if err != nil || digest != sha256.Sum256(a.PolicyDocument) {
+				return ErrConflict
+			}
+			if _, err = io.Copy(io.Discard, input); err != nil {
 				return ErrConflict
 			}
 		}

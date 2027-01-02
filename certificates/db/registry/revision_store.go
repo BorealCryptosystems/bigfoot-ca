@@ -5,6 +5,7 @@ package registry
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"slices"
@@ -30,14 +31,12 @@ func (s *Store) proposal(tx transaction, ref Digest) (Proposal, error) {
 	if !present(ref) {
 		return p, ErrInvalid
 	}
-	raw, err := tx.get(s.config.index("proposal", ref[:]))
+	p, err := readObject[Proposal](tx, s.config.index("proposal", ref[:]))
 	if err != nil {
-		return p, err
+		return Proposal{}, err
 	}
-	if revisionDigest(raw) != ref || canonical(raw, &p) != nil {
-		return Proposal{}, ErrStore
-	}
-	if _, err = p.encoded(); err != nil || p.Authority != s.config.Site.Authority || !slices.Contains(p.Participants, s.config.Site.Domain) {
+	digest, err := p.Digest()
+	if err != nil || digest != ref || p.Authority != s.config.Site.Authority || !slices.Contains(p.Participants, s.config.Site.Domain) {
 		return Proposal{}, ErrStore
 	}
 	return p, nil
@@ -324,23 +323,27 @@ func (s *Store) PrepareRevision(p Proposal, at time.Time) (Digest, error) {
 	if s.importing || at.IsZero() {
 		return Digest{}, ErrInvalid
 	}
-	raw, err := p.encoded()
+	ref, err := p.Digest()
 	if err != nil {
 		return Digest{}, err
 	}
 	if p.Authority != s.config.Site.Authority || p.Epoch != s.config.Epoch || !slices.Contains(p.Participants, s.config.Site.Domain) {
 		return Digest{}, ErrConflict
 	}
-	ref := revisionDigest(raw)
-	var fixed Proposal
-	if err = canonical(raw, &fixed); err != nil {
-		return Digest{}, err
+	fixed := p.clone()
+	checkedDigest, err := fixed.Digest()
+	if err != nil || checkedDigest != ref {
+		return Digest{}, ErrInvalid
 	}
 	started, err := s.referenceTime(at)
 	if err != nil {
 		return Digest{}, err
 	}
 	checked, err := s.inspectPlan(fixed, started)
+	if err != nil {
+		return Digest{}, err
+	}
+	obj, err := s.stageJSON(context.Background(), fixed)
 	if err != nil {
 		return Digest{}, err
 	}
@@ -352,9 +355,9 @@ func (s *Store) PrepareRevision(p Proposal, at time.Time) (Digest, error) {
 		if err := s.checkRevision(tx, fixed, ref, checked, now); err != nil {
 			return err
 		}
-		return immutableBytes(tx, s.config.index("proposal", ref[:]), raw)
+		return obj.publish(tx, s.config.index("proposal", ref[:]))
 	})
-	if err != nil {
+	if err = obj.finish(err); err != nil {
 		return Digest{}, err
 	}
 	return ref, nil
@@ -536,7 +539,7 @@ func (s *Store) ComparePaths(old, next Path) (PathChange, error) {
 // It provides no lock or authorization. PrepareRevision repeats the check
 // under the store's writer lock.
 func (s *Store) CheckRevisionBase(p Proposal) error {
-	if _, err := p.encoded(); err != nil {
+	if err := p.validate(true); err != nil {
 		return err
 	}
 	if s.importing || p.Authority != s.config.Site.Authority || p.Epoch != s.config.Epoch ||

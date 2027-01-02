@@ -36,7 +36,7 @@ func (p *IssuerPlan) WithSelection(spec registry.RevisionSpec, anchors []string)
 // transfers the prepared catalog to the caller, which must close it. The
 // digest identifies an inactive candidate. No service pointer is changed.
 func (p *IssuerPlan) PrepareRevision(store *registry.Store, proposal registry.Proposal, sources map[registry.Digest]issuers.Source, otherRoles []identity.PublicKey, at time.Time) (*issuers.Catalog, registry.Digest, error) {
-	if p == nil || store == nil || proposal.Spec.Issuers != nil || proposal.Spec.Bindings != nil ||
+	if p == nil || store == nil || proposal.Spec.Issuers != nil || proposal.Spec.Bindings != nil || proposal.Spec.MaxPopulationPrincipals != 0 ||
 		p.authority != uuid.Nil && p.authority != proposal.Authority {
 		return nil, registry.Digest{}, ErrIssuerPlan
 	}

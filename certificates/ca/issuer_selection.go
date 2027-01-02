@@ -4,7 +4,6 @@
 package ca
 
 import (
-	"bytes"
 	"encoding/json"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -12,11 +11,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// Only the two public selections are overlaid on the operator's CA file.
+// Only the public selection and identity limit overlay the CA file.
 // In particular, issuer anchors must not become authentication roots.
 type issuerSelection struct {
-	Issuers  json.RawMessage
-	Bindings json.RawMessage
+	Issuers                 json.RawMessage
+	Bindings                json.RawMessage
+	MaxPopulationPrincipals int `json:"maxPopulationPrincipals,omitempty"`
 }
 
 func encodeIssuerSelection(spec registry.RevisionSpec) (issuerSelection, error) {
@@ -67,22 +67,18 @@ func encodeIssuerSelection(spec registry.RevisionSpec) (issuerSelection, error) 
 		return issuerSelection{}, err
 	}
 	b, err := json.Marshal(bindings)
-	return issuerSelection{a, b}, err
+	return issuerSelection{Issuers: a, Bindings: b, MaxPopulationPrincipals: spec.MaxPopulationPrincipals}, err
 }
 
 func (s issuerSelection) checked(cfg *config.Config, spec registry.RevisionSpec) (*config.IssuerPlan, error) {
 	copy := *cfg
+	copy.MaxPopulationPrincipals = s.MaxPopulationPrincipals
 	copy.Issuers, copy.IssuerBindings = s.Issuers, s.Bindings
 	plan, err := copy.ConfiguredIssuerPlan()
 	if err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(plan.Spec())
-	if err != nil {
-		return nil, err
-	}
-	want, err := json.Marshal(spec)
-	if err != nil || !bytes.Equal(raw, want) {
+	if !plan.Spec().Equal(spec) {
 		return nil, registry.ErrConflict
 	}
 	return plan, nil

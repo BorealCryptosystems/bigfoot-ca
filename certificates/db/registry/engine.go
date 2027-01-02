@@ -45,6 +45,7 @@ type transaction struct {
 	walkPrefix func([]byte, func([]byte, []byte) error) error
 	get        func([]byte) ([]byte, error)
 	set        func([]byte, []byte) error
+	del        func([]byte) error
 }
 type backend struct {
 	view, update func(func(transaction) error) error

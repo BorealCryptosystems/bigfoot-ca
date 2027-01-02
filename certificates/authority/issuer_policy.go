@@ -4,7 +4,6 @@
 package authority
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -58,11 +57,7 @@ func (p IssuerPolicies) Digest(at time.Time) (registry.Digest, error) {
 			return zero, registry.ErrInvalid
 		}
 	}
-	raw, err := json.Marshal(p)
-	if err != nil || len(raw) > registry.MaxRevisionBytes {
-		return zero, registry.ErrInvalid
-	}
-	return registry.PolicyDocumentDigest(raw)
+	return registry.PolicyValueDigest(p)
 }
 
 // checkIssuerPolicies requires a separate usable publication policy for

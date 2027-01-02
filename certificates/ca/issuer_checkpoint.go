@@ -250,7 +250,7 @@ func (w *issuerWitness) checkAdvance(ctx context.Context, s *registry.Store, hea
 					return registry.ErrConflict
 				}
 				encoded, e := encodeIssuerSelection(plan.Proposal.Spec)
-				if e != nil || !bytes.Equal(n.Selection.Issuers, encoded.Issuers) || !bytes.Equal(n.Selection.Bindings, encoded.Bindings) {
+				if e != nil || n.Selection.MaxPopulationPrincipals != encoded.MaxPopulationPrincipals || !bytes.Equal(n.Selection.Issuers, encoded.Issuers) || !bytes.Equal(n.Selection.Bindings, encoded.Bindings) {
 					return registry.ErrConflict
 				}
 			} else if doc.RegistryDatabase == nil {
@@ -268,7 +268,7 @@ func (w *issuerWitness) checkAdvance(ctx context.Context, s *registry.Store, hea
 		return registry.ErrConflict
 	}
 	expected, err := encodeIssuerSelection(last.Proposal.Spec)
-	if err != nil || !bytes.Equal(selection.Issuers, expected.Issuers) || !bytes.Equal(selection.Bindings, expected.Bindings) {
+	if err != nil || selection.MaxPopulationPrincipals != expected.MaxPopulationPrincipals || !bytes.Equal(selection.Issuers, expected.Issuers) || !bytes.Equal(selection.Bindings, expected.Bindings) {
 		return registry.ErrConflict
 	}
 	return nil

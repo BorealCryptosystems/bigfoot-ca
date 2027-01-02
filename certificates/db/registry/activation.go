@@ -140,7 +140,7 @@ func (g *Guard) activatePlan(ctx context.Context, s *Store, a Activation, mode a
 
 func (g *Guard) executeActivation(ctx context.Context, s *Store, a Activation, mode activationMode, replica *Replica) (Revision, error) {
 	if ctx == nil || !g.registered(s) || s.importing || !present(a.Candidate) || a.Authority != s.AuthorityID() || a.Epoch != s.Epoch() ||
-		a.Signers == nil || a.OtherRoles == nil || len(a.Signers) > MaxPlanIssuers || len(a.OtherRoles) > MaxPlanBindings || len(a.Continuity) > MaxPlanIssuers || len(a.PolicyDocument) > MaxRevisionBytes {
+		a.Signers == nil || a.OtherRoles == nil || len(a.Signers) > MaxPlanIssuers || len(a.OtherRoles) > MaxPlanBindings || len(a.Continuity) > MaxPlanIssuers {
 		return Revision{}, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {

@@ -197,12 +197,12 @@ func openIssuerBootstrap(ctx context.Context, cfg *config.Config, filename strin
 			return nil, err
 		}
 		proposal.Spec = plan.Spec()
-		want, err := json.Marshal(proposal)
+		want, err := proposal.Digest()
 		if err != nil {
 			return nil, registry.ErrInvalid
 		}
-		got, err := json.Marshal(stored)
-		if err != nil || !bytes.Equal(want, got) {
+		got, err := stored.Digest()
+		if err != nil || want != got {
 			return nil, registry.ErrConflict
 		}
 		proposal.Spec = registry.RevisionSpec{}

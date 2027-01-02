@@ -43,6 +43,15 @@ func checkProfileJSON(input io.Reader) error {
 		}
 		// Selection fields are validated as a complete issuer plan after this
 		// envelope check. Never let duplicate or case aliases collapse here.
+		if strings.EqualFold(field, "maxPopulationPrincipals") {
+			if field != "maxPopulationPrincipals" || issuerFields[field] {
+				return ErrIssuerPlan
+			}
+			if _, err := populationLimit(value); err != nil {
+				return err
+			}
+			issuerFields[field] = true
+		}
 		if strings.EqualFold(field, "issuers") || strings.EqualFold(field, "issuerBindings") {
 			if (field != "issuers" && field != "issuerBindings") || issuerFields[field] || bytes.Equal(value, []byte("null")) {
 				return ErrIssuerPlan

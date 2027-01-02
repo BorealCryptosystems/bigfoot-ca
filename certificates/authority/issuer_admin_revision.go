@@ -38,20 +38,21 @@ type PublicIssuer struct {
 // material and attribution. Paths are ordered from anchor to issuer.
 // DER is available for a single selected generation per read.
 type RevisionView struct {
-	ACMEProfileWarnings []ACMEProfileWarning      `json:"acmeProfileWarnings,omitempty"`
-	Admissible          *bool                     `json:"admissible,omitempty"`
-	RevocationLosses    []registry.RevocationLoss `json:"revocationLosses,omitempty"`
-	Revocation          []RevocationGrant         `json:"revocation"`
-	ACME                []ACMEAdminSetting        `json:"acme"`
-	Renewal             []RenewalChange           `json:"renewal"`
-	Authority           uuid.UUID                 `json:"authority"`
-	Epoch               uint64                    `json:"epoch"`
-	Revision            uint64                    `json:"revision"`
-	Candidate           string                    `json:"candidate"`
-	Policy              string                    `json:"policySHA256"`
-	Issuers             []PublicIssuer            `json:"issuers"`
-	Bindings            []registry.IssuerBinding  `json:"bindings"`
-	Policies            []decision.Policy         `json:"policies"`
+	MaxPopulationPrincipals int                       `json:"maxPopulationPrincipals,omitempty"`
+	ACMEProfileWarnings     []ACMEProfileWarning      `json:"acmeProfileWarnings,omitempty"`
+	Admissible              *bool                     `json:"admissible,omitempty"`
+	RevocationLosses        []registry.RevocationLoss `json:"revocationLosses,omitempty"`
+	Revocation              []RevocationGrant         `json:"revocation"`
+	ACME                    []ACMEAdminSetting        `json:"acme"`
+	Renewal                 []RenewalChange           `json:"renewal"`
+	Authority               uuid.UUID                 `json:"authority"`
+	Epoch                   uint64                    `json:"epoch"`
+	Revision                uint64                    `json:"revision"`
+	Candidate               string                    `json:"candidate"`
+	Policy                  string                    `json:"policySHA256"`
+	Issuers                 []PublicIssuer            `json:"issuers"`
+	Bindings                []registry.IssuerBinding  `json:"bindings"`
+	Policies                []decision.Policy         `json:"policies"`
 }
 
 func visiblePolicies(in IssuerPolicies) []decision.Policy {
@@ -81,7 +82,7 @@ func (m *IssuerAdministration) view(ctx context.Context, rev registry.Revision, 
 	result := RevisionView{
 		Authority: s.AuthorityID(), Epoch: s.Epoch(), Revision: rev.Number,
 		Candidate: fingerprintText(rev.Candidate), Policy: fingerprintText(plan.Policy),
-		Bindings: plan.Spec.Bindings, Policies: slices.Clone(rows), Revocation: visibleRevocations(grants),
+		MaxPopulationPrincipals: plan.Spec.PrincipalLimit(), Bindings: plan.Spec.Bindings, Policies: slices.Clone(rows), Revocation: visibleRevocations(grants),
 	}
 	for i, row := range result.Policies {
 		result.Policies[i] = copyListPolicy(row)

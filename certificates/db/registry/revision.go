@@ -4,9 +4,9 @@
 package registry
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -20,8 +20,15 @@ import (
 // RevisionSpec describes a complete local selection. Order is significant
 // in the fingerprint, even for lists whose membership is used as a set.
 type RevisionSpec struct {
-	Issuers  []IssuerSpec
-	Bindings []IssuerBinding
+	Issuers                 []IssuerSpec
+	Bindings                []IssuerBinding
+	MaxPopulationPrincipals int `json:"maxPopulationPrincipals,omitempty"`
+}
+
+// Equal compares all dimensions including ordering and absent slices without
+// constructing two complete wire documents.
+func (s RevisionSpec) Equal(other RevisionSpec) bool {
+	return reflect.DeepEqual(s, other)
 }
 
 // IssuerSpec references public identities registered in the same authority.
@@ -59,19 +66,16 @@ func usableForBinding(s decision.IssuerState) bool {
 	return s == decision.Active || s == decision.Restricted
 }
 
-// Maximum accepted plan dimensions. An encoded proposal (including
-// bindings, participants and closure evidence) must also fit a single
-// atomic record on every supported local engine.
+// Each physical value retains this independent storage protection.
 const (
-	MaxRevisionBytes    = maxRecord
+	MaxRecordBytes      = maxRecord
 	MaxPlanIssuers      = 256
 	MaxPlanBindings     = 1024
 	MaxProvisionerBytes = 256
 )
 
 // ValidateRevisionSpec checks structural invariants before opening keys.
-// Bounds are upper limits, and the final encoded proposal must also fit
-// one registry record. No authorization follows from a successful check.
+// Authorization and membership capacity are independent of byte length.
 func ValidateRevisionSpec(spec RevisionSpec) error {
 	if len(spec.Issuers) == 0 || len(spec.Issuers) > MaxPlanIssuers || len(spec.Bindings) > MaxPlanBindings {
 		return ErrInvalid
@@ -90,16 +94,7 @@ func ValidateRevisionSpec(spec RevisionSpec) error {
 		states[id] = v.State
 		keys[v.KeyRef] = true
 	}
-	// Even compact JSON may expand into large UUID lists. Reject plans
-	// that cannot possibly fit before constructing their wire encoding.
-	budget := MaxRevisionBytes / 38
-	for _, b := range spec.Bindings {
-		if len(b.Allowed) > budget {
-			return ErrInvalid
-		}
-		budget -= len(b.Allowed)
-	}
-	if err := validatePopulationBindings(spec.Bindings); err != nil {
+	if err := validatePopulationBindings(spec.Bindings, spec.PrincipalLimit()); err != nil {
 		return err
 	}
 	for _, v := range spec.Bindings {
@@ -163,62 +158,77 @@ type Proposal struct {
 	Closures     []Closure
 }
 
-func (p Proposal) encoded() ([]byte, error) { return p.encodeProposal(true) }
+// Freeze slices before any callback. Historical digests remain those of
+// the canonical proposal, independently of its physical representation.
+func (p Proposal) clone() Proposal {
+	if p.Plan != nil {
+		plan := *p.Plan
+		p.Plan = &plan
+	}
+	if p.Replicas != nil {
+		replicas := *p.Replicas
+		replicas.Members = slices.Clone(replicas.Members)
+		p.Replicas = &replicas
+	}
+	p.Participants = slices.Clone(p.Participants)
+	p.Reversible = slices.Clone(p.Reversible)
+	p.Closures = slices.Clone(p.Closures)
+	p.Spec.Issuers = slices.Clone(p.Spec.Issuers)
+	p.Spec.Bindings = slices.Clone(p.Spec.Bindings)
+	for i, b := range p.Spec.Bindings {
+		p.Spec.Bindings[i].Allowed = slices.Clone(b.Allowed)
+		p.Spec.Bindings[i].Principals = slices.Clone(b.Principals)
+	}
+	return p
+}
 
-func (p Proposal) encodeProposal(approved bool) ([]byte, error) {
+func (p Proposal) validate(approved bool) error {
 	if p.Plan != nil && (!validID(p.Plan.ID) || !validCounter(p.Plan.Version)) {
-		return nil, ErrInvalid
+		return ErrInvalid
 	}
 	if p.Replicas != nil && !p.Replicas.valid() {
-		return nil, ErrInvalid
+		return ErrInvalid
 	}
 	if !validID(p.Authority) || !validCounter(p.Epoch) || !validCounter(p.Expected) ||
 		!validCounter(p.Expected+1) || present(p.Approval) != approved || !present(p.Policy) ||
 		len(p.Participants) == 0 || len(p.Participants) > MaxPlanIssuers ||
-		len(p.Closures) > len(p.Spec.Issuers) || len(p.Reversible) > len(p.Spec.Issuers) ||
-		ValidateRevisionSpec(p.Spec) != nil {
-		return nil, ErrInvalid
+		len(p.Closures) > len(p.Spec.Issuers) || len(p.Reversible) > len(p.Spec.Issuers) {
+		return ErrInvalid
+	}
+	if err := ValidateRevisionSpec(p.Spec); err != nil {
+		return err
 	}
 	domains := make(map[uuid.UUID]bool)
 	for _, id := range p.Participants {
 		if !validID(id) || domains[id] {
-			return nil, ErrInvalid
+			return ErrInvalid
 		}
 		domains[id] = true
 	}
 	seen := make(map[uuid.UUID]bool)
 	for _, id := range p.Reversible {
 		if seen[id] || p.issuer(id).State != decision.RevocationOnly {
-			return nil, ErrInvalid
+			return ErrInvalid
 		}
 		seen[id] = true
 	}
 	for _, cl := range p.Closures {
 		if seen[cl.Generation] || p.issuer(cl.Generation).State != decision.Retired ||
 			!present(cl.Certificates) || !present(cl.Commitments) || !present(cl.Publication) {
-			return nil, ErrInvalid
+			return ErrInvalid
 		}
 		seen[cl.Generation] = true
 	}
-	b, err := json.Marshal(p)
-	if err != nil || len(b) > MaxRevisionBytes {
-		return nil, ErrInvalid
-	}
-	return b, nil
+	return nil
 }
 
 // Digest identifies the exact typed candidate before any continuity dossier
 // is attached. A changed scope, approval or expected revision invalidates it.
 func (p Proposal) Digest() (Digest, error) {
-	b, err := p.encoded()
-	if err != nil {
+	if err := p.validate(true); err != nil {
 		return Digest{}, err
 	}
-	return revisionDigest(b), nil
-}
-
-func revisionDigest(b []byte) Digest {
-	return sha256.Sum256(append([]byte("bigfoot/issuer-revision/v1\x00"), b...))
+	return hashJSON("bigfoot/issuer-revision/v1\x00", p)
 }
 
 func (p Proposal) issuer(id uuid.UUID) IssuerSpec {

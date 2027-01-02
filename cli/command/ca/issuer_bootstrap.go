@@ -165,7 +165,7 @@ func issuerRevisionConfiguration(filename string) (*config.Config, error) {
 }
 
 func issuerScopeAction(ctx *cli.Context) (err error) {
-	raw, err := issuerReadFile(ctx.Args().First(), registry.MaxRevisionBytes)
+	raw, err := issuerReadFile(ctx.Args().First(), registry.MaxRecordBytes)
 	if err != nil {
 		return err
 	}

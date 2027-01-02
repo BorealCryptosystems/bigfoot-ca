@@ -55,8 +55,9 @@ func (p *IssuerPlan) Spec() registry.RevisionSpec {
 		return registry.RevisionSpec{}
 	}
 	out := registry.RevisionSpec{
-		Issuers:  slices.Clone(p.spec.Issuers),
-		Bindings: slices.Clone(p.spec.Bindings),
+		MaxPopulationPrincipals: p.spec.MaxPopulationPrincipals,
+		Issuers:                 slices.Clone(p.spec.Issuers),
+		Bindings:                slices.Clone(p.spec.Bindings),
 	}
 	for i := range out.Bindings {
 		out.Bindings[i].Allowed = slices.Clone(out.Bindings[i].Allowed)
@@ -73,7 +74,7 @@ func ParseIssuerPlan(data []byte, filename string, inputs IssuerInputs) (*Issuer
 	if len(data) > MaxConfigurationFileSize || !utf8.Valid(data) {
 		return nil, ErrIssuerPlan
 	}
-	top, err := issuerObject(data, false, "root", "crt", "key", "kms", "authority", "issuers", "issuerBindings", "raOperations")
+	top, err := issuerObject(data, false, "root", "crt", "key", "kms", "authority", "issuers", "issuerBindings", "maxPopulationPrincipals", "raOperations")
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +104,11 @@ func ParseIssuerPlan(data []byte, filename string, inputs IssuerInputs) (*Issuer
 		}
 	}
 	p := new(IssuerPlan)
+	if raw := top["maxPopulationPrincipals"]; raw != nil {
+		if p.spec.MaxPopulationPrincipals, err = populationLimit(raw); err != nil {
+			return nil, err
+		}
+	}
 	if auth["authorityId"] != nil {
 		if p.authority, err = issuerUUID(auth["authorityId"]); err != nil {
 			return nil, err
@@ -121,6 +127,9 @@ func ParseIssuerPlan(data []byte, filename string, inputs IssuerInputs) (*Issuer
 			err = p.legacy(cfg, inputs)
 		}
 	}
+	if err == errPrincipalLimit {
+		return nil, err
+	}
 	if err != nil || cfg.Root.HasEmpties() || len(cfg.Root) > composite.MaxTransportCertificates ||
 		cfg.MTC != nil || !cfg.AuthorityConfig.Options.Is(cas.SoftCAS) ||
 		len(cfg.AuthorityConfig.Provisioners) != count || registry.ValidateRevisionSpec(p.spec) != nil {
@@ -134,15 +143,14 @@ func ParseIssuerPlan(data []byte, filename string, inputs IssuerInputs) (*Issuer
 }
 
 func (p *IssuerPlan) explicit(top issuerFields) (*Config, error) {
-	if len(top["issuers"])+len(top["issuerBindings"]) > registry.MaxRevisionBytes {
-		return nil, ErrIssuerPlan
-	}
 	var err error
 	p.spec.Issuers, err = issuerList(top["issuers"], registry.MaxPlanIssuers, issuerSpec)
 	if err != nil {
 		return nil, err
 	}
-	p.spec.Bindings, err = issuerList(top["issuerBindings"], registry.MaxPlanBindings, issuerBinding)
+	p.spec.Bindings, err = issuerList(top["issuerBindings"], registry.MaxPlanBindings, func(raw []byte) (registry.IssuerBinding, error) {
+		return issuerBinding(raw, p.spec.PrincipalLimit())
+	})
 	if err != nil {
 		return nil, err
 	}

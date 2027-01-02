@@ -7,6 +7,7 @@ package registry
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -429,6 +430,11 @@ func openSite(dir string, c Config, importing bool) (*Store, error) {
 		db.close()
 		return nil, ErrStore
 	}
+	s := &Store{owner: owner, db: db, config: c, importing: importing, now: time.Now}
+	if err = s.cleanObjectStages(context.Background(), true); err != nil {
+		db.close()
+		return nil, err
+	}
 	ok = true
-	return &Store{owner: owner, db: db, config: c, importing: importing, now: time.Now}, nil
+	return s, nil
 }

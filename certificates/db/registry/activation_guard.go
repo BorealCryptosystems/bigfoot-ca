@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"io"
 	"reflect"
 	"slices"
 	"time"
@@ -233,7 +234,17 @@ func (p *activationPlan) checkPeer(peer *Store, tx transaction, want stamp) erro
 // After all slow work has finished, pin the other owners' short mutations
 // while checking their snapshots. Never wait for an engine writer with the
 // guard held. The sole write transaction belongs to the target authority.
-func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
+func (p *activationPlan) finish(ctx context.Context) (headResult Revision, outErr error) {
+	var document *preparedObject
+	if p.mode == activatePlan && len(p.input.PolicyDocument) > 0 {
+		var err error
+		document, err = p.s.stageBytes(ctx, p.input.PolicyDocument)
+		if err != nil {
+			return Revision{}, err
+		}
+		defer func() { outErr = document.finish(outErr) }()
+	}
+
 	t, err := p.g.acquire(ctx, p.claims(true).ordered(), false)
 	if err != nil {
 		return Revision{}, err
@@ -278,10 +289,12 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 		} else if err := p.checkPeer(p.s, tx, local); err != nil {
 			return err
 		}
-		raw := p.input.PolicyDocument
-		if len(raw) == 0 {
+		var input io.Reader
+		if len(p.input.PolicyDocument) > 0 {
+			input = bytes.NewReader(p.input.PolicyDocument)
+		} else {
 			var err error
-			raw, err = tx.get(p.s.config.index("policy-document", p.proposal.Policy[:]))
+			input, _, err = openObject(tx, p.s.config.index("policy-document", p.proposal.Policy[:]))
 			if err != nil && err != ErrMissing {
 				return err
 			}
@@ -295,12 +308,12 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 				}
 			}
 		}
-		if len(raw) != 0 {
+		if input != nil {
 			at, err := p.s.referenceTime(p.started)
 			if err != nil {
 				return err
 			}
-			if err := p.s.revocationCoverage(ctx, tx, p.proposal, raw, at); err != nil {
+			if err := p.s.coverageFromReader(ctx, tx, p.proposal, input, at); err != nil {
 				return err
 			}
 		}
@@ -316,8 +329,8 @@ func (p *activationPlan) finish(ctx context.Context) (Revision, error) {
 		if err := p.checkReplicas(tx); err != nil {
 			return err
 		}
-		if len(raw) != 0 {
-			if err := immutableBytes(tx, p.s.config.index("policy-document", p.proposal.Policy[:]), raw); err != nil {
+		if document != nil {
+			if err := document.publish(tx, p.s.config.index("policy-document", p.proposal.Policy[:])); err != nil {
 				return err
 			}
 		}

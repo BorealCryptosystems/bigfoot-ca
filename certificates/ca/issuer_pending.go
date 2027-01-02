@@ -76,6 +76,7 @@ func issuerServiceSettings(cfg *config.Config) (registry.Digest, error) {
 	}
 	copy := *cfg
 	copy.Root, copy.Issuers, copy.IssuerBindings = nil, nil, nil
+	copy.MaxPopulationPrincipals = 0
 	raw, err := json.Marshal(copy)
 	defer clear(raw)
 	if err != nil {
@@ -173,12 +174,12 @@ func (s *LocalIssuerService) loadRevisionCandidate(ctx context.Context, current,
 			return nil, err
 		}
 		proposal.Spec = plan.Spec()
-		want, err := json.Marshal(proposal)
+		want, err := proposal.Digest()
 		if err != nil {
 			return nil, registry.ErrInvalid
 		}
-		got, err := json.Marshal(stored)
-		if err != nil || !bytes.Equal(want, got) {
+		got, err := stored.Digest()
+		if err != nil || want != got {
 			return nil, registry.ErrConflict
 		}
 		proposal.Spec = registry.RevisionSpec{}

@@ -4,19 +4,31 @@
 package registry
 
 import (
-	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 )
 
-// PolicyDocumentDigest binds the bounded policy document to a prepared
+const policyDomain = "issuer-policies/v1\x00"
+
+// PolicyValueDigest hashes a locally validated policy value using its
+// canonical v1 encoding without materializing a second serialized document.
+// Incoming bytes require PolicyDocumentDigest and typed validation instead.
+func PolicyValueDigest(value any) (Digest, error) {
+	return hashJSON(policyDomain, value)
+}
+
+// PolicyDocumentDigest binds the exact policy document to a prepared
 // proposal. The trusted authority validates the typed contents. This function
 // checks only the encoding envelope; it does not authorize any operation.
 func PolicyDocumentDigest(raw []byte) (Digest, error) {
-	if len(raw) == 0 || len(raw) > MaxRevisionBytes || raw[0] != '{' || !json.Valid(raw) {
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
 		return Digest{}, ErrInvalid
 	}
-	return sha256.Sum256(append([]byte("issuer-policies/v1\x00"), raw...)), nil
+	h := sha256.New()
+	h.Write([]byte(policyDomain))
+	h.Write(raw)
+	return Digest(h.Sum(nil)), nil
 }
 
 // StorePolicyDocument preserves the exact, immutable policy contents before
@@ -25,15 +37,18 @@ func PolicyDocumentDigest(raw []byte) (Digest, error) {
 // Repeating a completed write is harmless. On an uncertain write, reload the
 // document before deciding whether the runtime may proceed.
 func (s *Store) StorePolicyDocument(candidate Digest, raw []byte) error {
-	if s == nil || len(raw) == 0 || len(raw) > MaxRevisionBytes {
+	if s == nil || len(raw) == 0 {
 		return ErrInvalid
 	}
-	raw = bytes.Clone(raw)
 	digest, err := PolicyDocumentDigest(raw)
 	if err != nil {
 		return err
 	}
-	return s.run(true, func(tx transaction) error {
+	obj, err := s.stageBytes(context.Background(), raw)
+	if err != nil {
+		return err
+	}
+	err = s.run(true, func(tx transaction) error {
 		p, err := s.proposal(tx, candidate)
 		if err != nil {
 			return err
@@ -41,8 +56,9 @@ func (s *Store) StorePolicyDocument(candidate Digest, raw []byte) error {
 		if p.Policy != digest {
 			return ErrConflict
 		}
-		return immutableBytes(tx, s.config.index("policy-document", digest[:]), raw)
+		return obj.publish(tx, s.config.index("policy-document", digest[:]))
 	})
+	return obj.finish(err)
 }
 
 // LoadPolicyDocument returns a private copy checked against the immutable
@@ -58,7 +74,7 @@ func (s *Store) LoadPolicyDocument(candidate Digest) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		raw, err := tx.get(s.config.index("policy-document", p.Policy[:]))
+		raw, err := objectBytes(tx, s.config.index("policy-document", p.Policy[:]))
 		if err != nil {
 			return err
 		}
@@ -66,7 +82,7 @@ func (s *Store) LoadPolicyDocument(candidate Digest) ([]byte, error) {
 		if err != nil || digest != p.Policy {
 			return ErrStore
 		}
-		result = bytes.Clone(raw)
+		result = raw
 		return nil
 	})
 	return result, err

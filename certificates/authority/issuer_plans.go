@@ -56,7 +56,7 @@ type IssuerPlanApproval struct {
 
 // The transfer contains reports only. Allow for Base64 framing of a
 // registry record without admitting chain-sized payloads on apply.
-const IssuerPlanApplyLimit = 2 * registry.MaxRevisionBytes
+const IssuerPlanApplyLimit = 2 * registry.MaxRecordBytes
 
 const IssuerPlanImportLimit = 2 * (composite.MaxTransportPEMBundleBytes + composite.MaxCompositeCRLDERBytes)
 
@@ -143,7 +143,7 @@ func (a *Authority) ManageIssuerPlan(ctx context.Context, call IssuerPlanCall) (
 // ProjectPlan presents the same sanitized policy rows as the revision endpoint.
 // An unapproved revision has no candidate digest.
 func (m *IssuerAdministration) ProjectPlan(q registry.Proposal, policies IssuerPolicies) (RevisionView, error) {
-	v := RevisionView{Authority: q.Authority, Epoch: q.Epoch, Revision: q.Expected + 1, Policy: fingerprintText(q.Policy), Bindings: q.Spec.Bindings, Policies: visiblePolicies(policies), Revocation: visibleRevocations(policies.Revocation)}
+	v := RevisionView{Authority: q.Authority, Epoch: q.Epoch, Revision: q.Expected + 1, Policy: fingerprintText(q.Policy), MaxPopulationPrincipals: q.Spec.PrincipalLimit(), Bindings: q.Spec.Bindings, Policies: visiblePolicies(policies), Revocation: visibleRevocations(policies.Revocation)}
 	for _, i := range q.Spec.Issuers {
 		chain, err := m.runtime.owner.store.LoadPath(i.Path)
 		if err != nil {
