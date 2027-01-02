@@ -86,7 +86,7 @@ func AuditPopulation(rules PopulationRules, at time.Time, availableGenerations [
 			emit("VALIDITY_EXHAUSTED", "", start)
 			continue
 		}
-		blocked := map[Algorithm]bool{}
+		available := false
 		for _, r := range rules.Restrictions {
 			if !relevantRule(r, p.Group, w, at) {
 				continue
@@ -95,7 +95,7 @@ func AuditPopulation(rules PopulationRules, at time.Time, availableGenerations [
 			if r.State == Deprecated && !r.BlockAt.IsZero() {
 				begins = later(begins, r.BlockAt)
 			}
-			if !intersects(begins, w.End) {
+			if !intersects(begins, earlier(w.End, w.Deadline)) {
 				continue
 			}
 			seen := false
@@ -104,11 +104,7 @@ func AuditPopulation(rules PopulationRules, at time.Time, availableGenerations [
 					continue
 				}
 				seen = true
-				if r.State == Prohibit && !begins.After(start) &&
-					(r.End.IsZero() || !w.End.IsZero() && !r.End.Before(w.End)) &&
-					(r.Generation == "" || r.Generation == w.Generation) {
-					blocked[profile] = true
-				}
+				break
 			}
 			if seen {
 				code := "PROFILE_RESTRICTION"
@@ -118,7 +114,23 @@ func AuditPopulation(rules PopulationRules, at time.Time, availableGenerations [
 				emit(code, r.ID, begins)
 			}
 		}
-		if len(blocked) == len(w.Profiles) {
+		for _, profile := range w.Profiles {
+			if _, ok := rules.firstSubjectTime(w, profile, at, true); ok {
+				available = true
+				break
+			}
+		}
+		if !available {
+			for _, e := range rules.Exceptions {
+				if e.WindowID == w.ID {
+					if _, ok := rules.firstSubjectTime(intersectGrant(w, e), e.Profile, at, true); ok {
+						available = true
+						break
+					}
+				}
+			}
+		}
+		if !available {
 			emit("NO_ALLOWED_PROFILE", "", start)
 		} else {
 			operationAvailable[w.Operation] = true
@@ -167,7 +179,11 @@ func (r *ExposureReport) observeGroup(group string, rules PopulationRules) {
 			continue
 		}
 		for _, w := range rules.Policy.Windows {
-			if !w.Allow || !relevantRule(restriction, group, w, s.At) {
+			// A leaf can outlive the operation window which authorized it.
+			// Do not require the window to overlap the start of the restriction.
+			if !w.Allow || !intersects(s.At, w.End) || !intersects(w.Start, restriction.End) ||
+				!slices.Contains(restriction.Operations, w.Operation) ||
+				restriction.Generation != "" && w.Generation != PredecessorGeneration && restriction.Generation != w.Generation {
 				continue
 			}
 			for _, role := range restriction.Roles {
@@ -200,15 +216,26 @@ func intersectGrant(w Window, e Exemption) Window {
 }
 
 func (s *ExposureSummary) projectProfile(group string, w Window, profile Algorithm, r Restriction, exceptions []Exemption) {
-	if r.State == Prohibit || !subjectTarget(r, w, profile) {
+	if !subjectTarget(r, w, profile) {
 		return
 	}
-	w.Start = later(s.At, later(w.Start, r.Start))
+	w.Start = later(s.At, w.Start)
+	if w.Start.Before(r.Start) {
+		// Operations are allowed until the cutover. Only the deadline and
+		// maximum lifetime limit the validity of certificates already signed.
+		before := w
+		before.End = earlier(w.End, r.Start)
+		s.projectWindowUntil(before, r.Start)
+	}
+	if r.State == Prohibit {
+		return
+	}
+	w.Start = later(w.Start, r.Start)
 	w.End = earlier(w.End, r.End)
 	if r.State != Restrict {
 		unrestricted := w
 		unrestricted.End = earlier(w.End, r.BlockAt)
-		s.projectWindow(unrestricted)
+		s.projectWindowUntil(unrestricted, r.Start)
 	}
 	if r.State != Restrict && r.BlockAt.IsZero() {
 		return
@@ -219,11 +246,11 @@ func (s *ExposureSummary) projectProfile(group string, w Window, profile Algorit
 			e.Group != "" && e.Group != group || e.Generation != "" && w.Generation != PredecessorGeneration && e.Generation != w.Generation {
 			continue
 		}
-		s.projectWindow(intersectGrant(w, e))
+		s.projectWindowUntil(intersectGrant(w, e), r.Start)
 	}
 }
 
-func (s *ExposureSummary) projectWindow(w Window) {
+func (s *ExposureSummary) projectWindowUntil(w Window, exposureStart time.Time) {
 	if !intersects(w.Start, w.End) || !intersects(w.Start, w.Deadline) {
 		return
 	}
@@ -233,7 +260,7 @@ func (s *ExposureSummary) projectWindow(w Window) {
 	}
 	if bound.IsZero() {
 		s.Indeterminate = true
-	} else {
+	} else if !bound.Before(exposureStart) {
 		s.FutureUntil = later(s.FutureUntil, bound.UTC())
 	}
 }

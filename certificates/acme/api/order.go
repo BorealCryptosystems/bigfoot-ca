@@ -276,7 +276,12 @@ type orderSelector interface {
 	AssignAuthenticatedACMEOrder(context.Context, string, string, func(registry.Assignment) error) error
 }
 
+type replacementOrderSelector interface {
+	AssignAuthenticatedACMEReplacement(context.Context, string, string, []byte, func(registry.Assignment) error) error
+}
+
 var _ orderSelector = (*authority.Authority)(nil)
+var _ replacementOrderSelector = (*authority.Authority)(nil)
 
 type boundOrderStore interface {
 	CreateBoundOrder(context.Context, *acme.Order, []*acme.Authorization) error
@@ -419,9 +424,11 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var replacesID string
+	var predecessor *acme.Certificate
 	if nor.Replaces != nil {
-		replacesID, err = validateReplacement(ctx, db, acc, prov,
-			nor.Identifiers, *nor.Replaces)
+		replacesID = *nor.Replaces
+		predecessor, err = validateReplacement(ctx, db, acc, prov,
+			nor.Identifiers, replacesID)
 		if err != nil {
 			render.Error(w, r, err)
 			return
@@ -591,7 +598,16 @@ func NewOrder(w http.ResponseWriter, r *http.Request) {
 		return db.CreateOrder(ctx, o)
 	}
 	if bound {
-		err = selector.AssignAuthenticatedACMEOrder(ctx, o.ProvisionerID, o.AccountID, create)
+		if predecessor != nil {
+			replacement, ok := ca.(replacementOrderSelector)
+			if !ok {
+				render.Error(w, r, acme.NewErrorISE("ACME replacement selection is unavailable"))
+				return
+			}
+			err = replacement.AssignAuthenticatedACMEReplacement(ctx, o.ProvisionerID, o.AccountID, predecessor.Leaf.Raw, create)
+		} else {
+			err = selector.AssignAuthenticatedACMEOrder(ctx, o.ProvisionerID, o.AccountID, create)
+		}
 		// Only the pre-insertion refusal is definitive. Storage failures
 		// after the callback starts retain their original semantics.
 		if o.Assignment == nil && renderOrderSelectionError(w, r, err) {

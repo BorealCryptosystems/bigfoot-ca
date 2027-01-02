@@ -967,6 +967,19 @@ rights over an old leaf. An ACME order keeps its original fixed assignment;
 finalization also checks current authorization. Older assignments without the
 population field still denote `all` and are not rewritten.
 
+A managed ACME order without `replaces` selects the default certificate group.
+For `replaces`, the CA uses the exact predecessor verified for the same
+account and provisioner. A new order follows that certificate's current group
+after an administrative move. The order pins the group revision and the
+account's fixed issuer. Changing the group revision before signing prevents
+finalization of that order. Clients cannot select or redirect a group.
+
+At finalization, the CA classifies the replacement using the verified request,
+predecessor and target issuer. Renewals and rekeys use the current group's
+lifecycle rules. A replacement classified as fresh issuance, including a
+change of issuer generation, requires both admission to that group and
+`issue` permission. An order alone confers neither permission.
+
 ## Revocation coverage during policy changes
 
 A candidate must retain at least one explicit, usable recording permission for
@@ -1049,6 +1062,14 @@ is checked during traversal; no background index or coordination service is adde
 A managed ACME SDK adapter must expose `AssignAuthenticatedACMEOrder`. An older
 adapter exposing only `AssignACMEOrder` is refused at order creation; the server
 never substitutes a provisioner-wide population for an authenticated selection.
+For managed `replaces` orders the adapter must also expose
+`AssignAuthenticatedACMEReplacement`. Pass the authenticated provisioner and
+account IDs, the verified predecessor leaf DER and the same atomic insertion
+callback. The registry guard's `AssignAuthenticatedReplacement` takes the
+SHA-256 digest of the account ID in place of its text. Neither method retains
+the DER. A missing selector, mismatched owner or unresolved certificate
+prevents insertion. No fallback to the default group is attempted.
+
 The historical single `Exception` field retains its snapshot expiry bound.
 The `Exceptions` collection evaluates certificate-operation expiry independently;
 publication exceptions continue to bound the snapshot.

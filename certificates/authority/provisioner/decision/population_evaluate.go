@@ -163,47 +163,67 @@ func (d *PopulationDecision) restrictions(f PopulationFacts, restrictions []Rest
 	return reason
 }
 
-// nextRekey reports configured profiles only when they pass restrictions
-// at the prospective window start. It never claims provider availability.
+// nextRekey considers the first eligible instant for each profile. A
+// general recommendation never depends on a holder-specific exemption.
 func (d *PopulationDecision) nextRekey(f PopulationFacts, rules PopulationRules) {
-	var next *Window
-	for i := range rules.Policy.Windows {
-		w := &rules.Policy.Windows[i]
-		at := later(f.Now, w.Start)
-		if w.Operation != Rekey || !w.Allow || !intersects(at, w.End) || !intersects(at, w.Deadline) ||
-			next != nil && !w.Start.Before(next.Start) {
+	var first time.Time
+	for _, w := range rules.Policy.Windows {
+		if w.Operation != Rekey || !w.Allow {
 			continue
 		}
-		target, reason := generationFor(w, f.PreviousGeneration)
+		target, reason := generationFor(&w, f.PreviousGeneration)
 		if reason != "" {
 			continue
 		}
-		candidate := f
-		candidate.Operation = Rekey
-		candidate.Now = at
-		candidate.Generation = target
-		var profiles []Algorithm
-		for _, a := range w.Profiles {
-			candidate.Subject = a
-			uses, ok := candidate.uses()
-			if !ok {
+		w.Generation = uuid.UUID(target).String()
+		for _, profile := range w.Profiles {
+			at, ok := rules.firstSubjectTime(w, profile, f.Now, false)
+			if !ok || !first.IsZero() && at.After(first) {
 				continue
 			}
-			if target != f.Generation && len(rules.Restrictions) > 0 {
-				// The new issuer key and path are not yet authenticated.
+			if !rules.rekeyCandidate(f, target, profile, at) {
 				continue
 			}
-			probe := PopulationDecision{At: at}
-			if probe.restrictions(candidate, rules.Restrictions, uses, exemptions{}) == "" {
-				profiles = append(profiles, a)
+			if first.IsZero() || at.Before(first) {
+				first = at
+				d.RekeyStart = w.Start.UTC()
+				if at.After(f.Now) {
+					d.RekeyStart = at.UTC()
+				}
+				d.RekeyProfiles = nil
 			}
-		}
-		if len(profiles) > 0 {
-			next = w
-			d.RekeyStart = w.Start.UTC()
-			d.RekeyProfiles = profiles
+			d.RekeyProfiles = append(d.RekeyProfiles, profile)
 		}
 	}
+}
+
+// Routing may run before the issuer and path are known. Do not use
+// evidence about the renewal issuer for a different replacement issuer.
+func (rules PopulationRules) rekeyCandidate(f PopulationFacts, target [16]byte, profile Algorithm, at time.Time) bool {
+	if target != f.Generation {
+		for _, r := range rules.Restrictions {
+			if r.Group != "" && r.Group != f.Group || !slices.Contains(r.Operations, Rekey) ||
+				!inInterval(at, r.Start, r.End) || r.State == Unrestricted {
+				continue
+			}
+			for _, role := range r.Roles {
+				if role != SubjectKey && role != ReplacementKey {
+					return false
+				}
+			}
+		}
+		f.Uses = nil
+	}
+	f.Operation = Rekey
+	f.Now = at
+	f.Subject = profile
+	f.Generation = target
+	uses, ok := f.uses()
+	if !ok {
+		return false
+	}
+	probe := PopulationDecision{At: at}
+	return probe.restrictions(f, rules.Restrictions, uses, exemptions{}) == ""
 }
 
 func (d *PopulationDecision) window(f PopulationFacts, p *PopulationPolicy, grants exemptions) string {
@@ -291,7 +311,7 @@ func EvaluatePopulation(f PopulationFacts, rules PopulationRules) PopulationDeci
 		return d.denied(reason)
 	}
 	if reason := d.window(f, rules.Policy, grants); reason != "" {
-		if reason == "REKEY_REQUIRED" {
+		if f.Operation == Renew && rules.Policy != nil {
 			d.nextRekey(f, rules)
 		}
 		return d.denied(reason)
@@ -357,6 +377,13 @@ func EvaluateRekeyReturn(f PopulationFacts, current, destination PopulationRules
 // RekeyProfiles here are configured candidates only. EvaluatePopulation
 // additionally checks restrictions on the actual facts.
 func PopulationWindow(p *PopulationPolicy, op Operation, at time.Time, previous [16]byte) PopulationDecision {
+	return (PopulationRules{Policy: p}).RoutingWindow(op, at, previous)
+}
+
+// RoutingWindow resolves the same routing decision with the approved
+// restrictions. Its rekey suggestions grant no base rights.
+func (rules PopulationRules) RoutingWindow(op Operation, at time.Time, previous [16]byte) PopulationDecision {
+	p := rules.Policy
 	gen, reason := PopulationGeneration(p, op, at, previous)
 	d := PopulationDecision{Operation: op, At: at.UTC(), Generation: gen, Reason: reason}
 	if p == nil || reason == "INVALID_POLICY" || !leafOperation(op) || !validTime(at) {
@@ -364,7 +391,7 @@ func PopulationWindow(p *PopulationPolicy, op Operation, at time.Time, previous 
 	}
 	d.Group = p.Group
 	d.PolicyVersion = p.Version
-	var rekey *Window
+
 	for i := range p.Windows {
 		w := &p.Windows[i]
 		if w.Operation == op {
@@ -374,14 +401,12 @@ func PopulationWindow(p *PopulationPolicy, op Operation, at time.Time, previous 
 				d.Profiles = slices.Clone(w.Profiles)
 			}
 		}
-		if op == Renew && w.Operation == Rekey && w.Allow && intersects(at, w.End) && intersects(at, w.Deadline) &&
-			(rekey == nil || w.Start.Before(rekey.Start)) {
-			rekey = w
-		}
 	}
-	if rekey != nil {
-		d.RekeyStart = rekey.Start.UTC()
-		d.RekeyProfiles = slices.Clone(rekey.Profiles)
+	if op == Renew {
+		if ValidatePopulationRules(rules) != nil {
+			return d.denied("INVALID_POLICY")
+		}
+		d.nextRekey(PopulationFacts{Group: p.Group, Now: at, PreviousGeneration: previous}, rules)
 	}
 	return d
 }

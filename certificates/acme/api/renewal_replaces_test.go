@@ -81,13 +81,13 @@ func TestValidateReplacement(t *testing.T) {
 					return tc.order, nil
 				},
 			}
-			id, err := validateReplacement(context.Background(), db,
+			checked, err := validateReplacement(context.Background(), db,
 				tc.account, prov, tc.identifiers, identifier)
 			if (err != nil) != tc.wantError {
-				t.Fatalf("validateReplacement() = %q, %v; want error %t", id, err, tc.wantError)
+				t.Fatalf("validateReplacement() error = %v; want error %t", err, tc.wantError)
 			}
-			if !tc.wantError && id != identifier {
-				t.Fatalf("ARI identifier = %q, want %q", id, identifier)
+			if !tc.wantError && checked != certificate {
+				t.Fatal("replacement did not return the validated certificate")
 			}
 		})
 	}

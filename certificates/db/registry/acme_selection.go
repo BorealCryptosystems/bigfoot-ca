@@ -14,6 +14,27 @@ import (
 	"github.com/google/uuid"
 )
 
+// acmeReplacementGroup resolves the predecessor independently at selection
+// and signing. An order cannot supply a group or change the receipt owner.
+func (s *Store) acmeReplacementGroup(tx transaction, c PopulationCatalog, revision Digest, previous uuid.UUID, account, provisioner Digest) (CertificateGroup, error) {
+	prior, err := s.reservation(tx, previous)
+	if err != nil {
+		return CertificateGroup{}, err
+	}
+	r := prior.Request
+	if r.Protocol != ACME || r.Provisioner != provisioner || r.Account != account {
+		return CertificateGroup{}, ErrNoOrderBinding
+	}
+	if !present(revision) {
+		return c.group(DefaultGroupID(c.Authority))
+	}
+	member, err := s.memberAt(tx, previous, revision)
+	if err != nil {
+		return CertificateGroup{}, err
+	}
+	return c.group(member.Current)
+}
+
 // ClassifyACME derives the operation for a verified order proof. The ACME
 // adapter supplies the authenticated account, assignment, exact final profile
 // and proven identity relation. Initial and Current must come from the trusted

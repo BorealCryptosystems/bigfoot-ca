@@ -106,7 +106,9 @@ func (s *Store) groupRoute(tx transaction, rev Revision, p Proposal, k routingKe
 	group, err := c.named(k.GroupName)
 	op := decision.Issue
 	var previous uuid.UUID
-	if validID(k.Previous) {
+	if k.Protocol == ACME && validID(k.Previous) {
+		group, err = s.acmeReplacementGroup(tx, c, head.Digest, k.Previous, k.Principal, sha256.Sum256([]byte(k.Provisioner)))
+	} else if validID(k.Previous) {
 		if historicalOnly && (!present(head.Digest) || b.EffectivePopulation() != population(k.Population)) {
 			return empty, IssuerSpec{}, ErrConflict
 		}
@@ -137,7 +139,12 @@ func (s *Store) groupRoute(tx transaction, rev Revision, p Proposal, k routingKe
 	}
 	a.Group = group.ID
 	a.GroupRevision = head.Digest
-	window := decision.PopulationWindow(group.Policy, op, at, previous)
+	if k.Protocol == ACME && validID(k.Previous) {
+		// The CSR determines the operation. Keep the fixed issuer and
+		// defer the operation window to the guarded finalization.
+		return a, original, nil
+	}
+	window := c.rules(group).RoutingWindow(op, at, previous)
 	if window.Reason != "" {
 		return empty, IssuerSpec{}, &PopulationError{Code: window.Reason, Decision: window}
 	}

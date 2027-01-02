@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+// MergeExclusions counts members retained in their source groups when
+// a merge is prepared. A revocation takes precedence over validity dates.
+type MergeExclusions struct {
+	Revoked uint64 `json:"revoked"`
+	Expired uint64 `json:"expired"`
+	Future  uint64 `json:"future"`
+}
+
 // PopulationPlan is the immutable commitment shared by preview, approval
 // and activation. Catalog and MovementRoot bind content, not storage paths.
 type PopulationPlan struct {
@@ -26,6 +34,7 @@ type PopulationPlan struct {
 	MovementRoot     Digest             `json:"movementRoot"`
 	PreviousMovement Digest             `json:"previousMovement"`
 	Count            uint64             `json:"count"`
+	MergeExclusions  MergeExclusions    `json:"mergeExclusions,omitzero"`
 	Emergency        bool               `json:"emergency,omitempty"`
 	Dependencies     Digest             `json:"dependencies"`
 }

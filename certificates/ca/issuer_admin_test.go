@@ -204,7 +204,7 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	auditor.AdminID = fourth.Id
 	grant.RotateJWK = true
 	grant.AllowException = option.largePolicy
-	if option.population != nil {
+	if option.population != nil || option.merge != nil {
 		grant.ReadPopulations = true
 		grant.ProposePopulations = true
 		grant.ApprovePopulations = true
@@ -251,6 +251,10 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	actor.root, other.root = cfg.Root[0], cfg.Root[0]
 	actor.requests, other.requests = &requests, &requests
 	actor.loss, other.loss = loss, loss
+	if option.merge != nil {
+		option.merge(actor, native, leaf)
+		return
+	}
 	if option.population != nil {
 		option.population(actor, other)
 		return

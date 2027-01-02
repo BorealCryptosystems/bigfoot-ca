@@ -4,6 +4,7 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -92,41 +93,56 @@ func checkVersions(current, next PopulationCatalog) error {
 	return nil
 }
 
-func (s *Store) groupMove(tx transaction, base PopulationRevision, c PopulationCatalog, fp Digest, target uuid.UUID, at time.Time) (GroupMove, error) {
+type moveEligibility uint8
+
+const (
+	moveEligible moveEligibility = iota + 1
+	moveRevoked
+	moveExpired
+	moveFuture
+)
+
+func (s *Store) groupMove(tx transaction, base PopulationRevision, c PopulationCatalog, fp Digest, target uuid.UUID, at time.Time) (GroupMove, moveEligibility, error) {
 	var empty GroupMove
 	if !present(fp) {
-		return empty, ErrInvalid
+		return empty, 0, ErrInvalid
 	}
 	dest, err := c.group(target)
 	if err != nil || dest.State != GroupActive {
-		return empty, ErrConflict
+		return empty, 0, ErrConflict
 	}
 	id, err := read[uuid.UUID](tx, s.config.index("issued-der", fp[:]))
 	if err != nil {
-		return empty, err
+		return empty, 0, err
 	}
 	m, err := s.memberAt(tx, id, base.Digest)
 	if err != nil {
-		return empty, err
+		return empty, 0, err
 	}
 	if m.Historical || m.Current == target || m.Fingerprint != fp {
-		return empty, ErrConflict
+		return empty, 0, ErrConflict
 	}
 	if _, err = s.crlDecision(tx, id); err != ErrMissing {
 		if err == nil {
-			return empty, ErrConflict
+			return empty, moveRevoked, nil
 		}
-		return empty, err
+		return empty, 0, err
 	}
 	result, err := s.result(tx, id)
 	if err != nil {
-		return empty, err
+		return empty, 0, err
 	}
 	leaf, err := x509.ParseCertificate(result.Leaf)
-	if err != nil || !at.Before(leaf.NotAfter) || at.Before(leaf.NotBefore) {
-		return empty, ErrConflict
+	if err != nil {
+		return empty, 0, ErrConflict
 	}
-	return GroupMove{Fingerprint: fp, From: m.Current, To: target, Origin: m.Origin, Facts: publicHash(m)}, nil
+	if !at.Before(leaf.NotAfter) {
+		return empty, moveExpired, nil
+	}
+	if at.Before(leaf.NotBefore) {
+		return empty, moveFuture, nil
+	}
+	return GroupMove{Fingerprint: fp, From: m.Current, To: target, Origin: m.Origin, Facts: publicHash(m)}, moveEligible, nil
 }
 
 // prepare is side-effect free with respect to active policy and signing.
@@ -164,7 +180,19 @@ func (s *Store) PreparePopulation(ctx context.Context, d PopulationDraft) (Popul
 		Action: d.Action, Reason: d.Reason, Emergency: d.Emergency, Catalog: id,
 		Command: d.Command, Parameters: d.Parameters, ReferenceTime: d.ReferenceTime,
 	}
-	moves := make([]GroupMove, 0, len(d.Fingerprints))
+	if err := ctx.Err(); err != nil {
+		return PopulationPlan{}, err
+	}
+	// Reject duplicates even among members excluded from a merge. Sorting
+	// a copy also keeps the committed movements in fingerprint order.
+	fingerprints := slices.Clone(d.Fingerprints)
+	slices.SortFunc(fingerprints, func(a, b Digest) int { return bytes.Compare(a[:], b[:]) })
+	for i := 1; i < len(fingerprints); i++ {
+		if fingerprints[i-1] == fingerprints[i] {
+			return PopulationPlan{}, ErrInvalid
+		}
+	}
+	moves := make([]GroupMove, 0, len(fingerprints))
 	err = s.run(false, func(tx transaction) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -201,26 +229,39 @@ func (s *Store) PreparePopulation(ctx context.Context, d PopulationDraft) (Popul
 				plan.PreviousMovement = plan.Base.Digest
 			}
 		}
-		for _, fp := range d.Fingerprints {
+		for _, fp := range fingerprints {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			move, err := s.groupMove(tx, d.Base, d.Catalog, fp, d.Target, plan.At)
+			move, status, err := s.groupMove(tx, d.Base, d.Catalog, fp, d.Target, plan.At)
 			if err != nil {
 				return err
 			}
-			moves = append(moves, move)
+			// Only a new merge selects the eligible members of whole groups.
+			// Explicit selections and approved commitments remain all-or-nothing.
+			if status != moveEligible && d.Action != "merge" {
+				return ErrConflict
+			}
+			switch status {
+			case moveEligible:
+				moves = append(moves, move)
+			case moveRevoked:
+				plan.MergeExclusions.Revoked++
+			case moveExpired:
+				plan.MergeExclusions.Expired++
+			case moveFuture:
+				plan.MergeExclusions.Future++
+			default:
+				return ErrStore
+			}
+		}
+		if d.Action == "merge" && len(moves) == 0 {
+			return ErrMissing
 		}
 		return s.checkGroupDependencies(ctx, tx, current, d.Catalog, d.Base)
 	})
 	if err != nil {
 		return PopulationPlan{}, err
-	}
-	slices.SortFunc(moves, compareMove)
-	for i := 1; i < len(moves); i++ {
-		if moves[i-1].Fingerprint == moves[i].Fingerprint {
-			return PopulationPlan{}, ErrInvalid
-		}
 	}
 	plan.Count = uint64(len(moves))
 	movement, err := s.stageMoves(ctx, moves)
@@ -400,11 +441,11 @@ func (g *Guard) ActivatePopulation(ctx context.Context, s *Store, ref Digest, ac
 				if n >= plan.Count || n > 0 && compareMove(last, move) >= 0 {
 					return ErrStore
 				}
-				fresh, err := s.groupMove(tx, plan.Base, next, move.Fingerprint, move.To, at)
+				fresh, status, err := s.groupMove(tx, plan.Base, next, move.Fingerprint, move.To, at)
 				if err != nil {
 					return err
 				}
-				if fresh != move {
+				if status != moveEligible || fresh != move {
 					return ErrConflict
 				}
 				n++

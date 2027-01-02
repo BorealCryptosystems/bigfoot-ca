@@ -30,7 +30,7 @@ func (a *Authority) UsesIssuerRuntime() bool { return a != nil && a.issuerRuntim
 // AssignACMEOrder keeps the revision stable through durable order creation.
 // An empty assignment is reserved for installations without a registry.
 func (a *Authority) AssignACMEOrder(ctx context.Context, provisioner string, create func(registry.Assignment) error) error {
-	return a.assignACMEOrder(ctx, provisioner, registry.Digest{}, create)
+	return a.assignACMEOrder(ctx, provisioner, registry.Digest{}, nil, create)
 }
 
 // AssignAuthenticatedACMEOrder selects the fixed population binding of the
@@ -39,10 +39,20 @@ func (a *Authority) AssignAuthenticatedACMEOrder(ctx context.Context, provisione
 	if account == "" {
 		return registry.ErrInvalid
 	}
-	return a.assignACMEOrder(ctx, provisioner, sha256.Sum256([]byte(account)), create)
+	return a.assignACMEOrder(ctx, provisioner, sha256.Sum256([]byte(account)), nil, create)
 }
 
-func (a *Authority) assignACMEOrder(ctx context.Context, provisioner string, principal registry.Digest, create func(registry.Assignment) error) error {
+// AssignAuthenticatedACMEReplacement binds a managed replacement order to
+// the exact leaf validated for the authenticated account and provisioner.
+// Its signing rights and operation are determined only at finalization.
+func (a *Authority) AssignAuthenticatedACMEReplacement(ctx context.Context, provisioner, account string, leaf []byte, create func(registry.Assignment) error) error {
+	if !a.UsesIssuerRuntime() || account == "" || len(leaf) == 0 {
+		return registry.ErrInvalid
+	}
+	return a.assignACMEOrder(ctx, provisioner, sha256.Sum256([]byte(account)), leaf, create)
+}
+
+func (a *Authority) assignACMEOrder(ctx context.Context, provisioner string, principal registry.Digest, leaf []byte, create func(registry.Assignment) error) error {
 	if a == nil || ctx == nil || create == nil || provisioner == "" {
 		return registry.ErrInvalid
 	}
@@ -57,6 +67,9 @@ func (a *Authority) assignACMEOrder(ctx context.Context, provisioner string, pri
 		return ErrRevisionRequired
 	}
 	x := snap.lists
+	if leaf != nil {
+		return x.guard.AssignAuthenticatedReplacement(ctx, x.store, snap.revision, provisioner, principal, leaf, create)
+	}
 	return x.guard.AssignAuthenticatedOrder(ctx, x.store, snap.revision, provisioner, principal, create)
 }
 

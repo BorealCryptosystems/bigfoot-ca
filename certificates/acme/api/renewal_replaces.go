@@ -11,13 +11,10 @@ import (
 
 func validateReplacement(ctx context.Context, db acme.DB, acc *acme.Account,
 	prov acme.Provisioner, requested []acme.Identifier, identifier string,
-) (string, error) {
+) (*acme.Certificate, error) {
 	if acc == nil {
-		return "", acme.NewError(acme.ErrorMalformedType, "replacement certificate unavailable")
+		return nil, acme.NewError(acme.ErrorMalformedType, "replacement certificate unavailable")
 	}
-	_, _, err := acme.CheckReplacement(ctx, db, acc.ID, prov, requested, identifier, acme.ReplacementOverlapAllowed(prov))
-	if err != nil {
-		return "", err
-	}
-	return identifier, nil
+	cert, _, err := acme.CheckReplacement(ctx, db, acc.ID, prov, requested, identifier, acme.ReplacementOverlapAllowed(prov))
+	return cert, err
 }

@@ -131,8 +131,18 @@ func (s *Store) evaluateGroups(tx transaction, a Authorization, before, after, n
 		if err != nil {
 			return empty, empty, err
 		}
-		if member.Current != group.ID && r.Operation != Issue {
+		if member.Current != group.ID && (r.Operation != Issue || r.Protocol == ACME) {
 			return empty, empty, ErrConflict
+		}
+		if r.Protocol == ACME && r.Operation == Issue {
+			// A change of generation or profile may turn replaces into
+			// issuance. Check admission before consuming the order claim.
+			binding := IssuerBinding{
+				Protocol: ACME, Provisioner: req.Scope.Provisioner, Population: req.Scope.Population,
+			}
+			if !group.permits(binding, DefaultGroupID(c.Authority)) {
+				return empty, empty, populationDenied("GROUP_DENIED")
+			}
 		}
 		facts.PredecessorSHA256 = hex.EncodeToString(member.Fingerprint[:])
 		facts.PreviousGeneration = req.Previous.Generation

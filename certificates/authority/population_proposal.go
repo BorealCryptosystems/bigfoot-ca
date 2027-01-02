@@ -45,7 +45,12 @@ func populationProposal(ctx context.Context, s *registry.Store, c registry.Popul
 		return empty, err
 	}
 	d.Catalog = c
-	return s.PreparePopulation(ctx, d)
+	plan, err := s.PreparePopulation(ctx, d)
+	if err == nil && d.Action == "merge" {
+		// Count is bounded by the draft fingerprint slice.
+		v.Selection = &decision.SelectionReport{Matched: int(plan.Count)}
+	}
+	return plan, err
 }
 
 func editPopulationGroup(c *registry.PopulationCatalog, in PopulationRequest, d *registry.PopulationDraft) error {
@@ -243,7 +248,7 @@ func selectPopulationMoves(ctx context.Context, s *registry.Store, c registry.Po
 		if len(names) < 2 || in.From != "" || in.Select != (decision.SelectionFilter{}) {
 			return registry.ErrInvalid
 		}
-		v.Assumptions = append(v.Assumptions, "Existing target policy retained. Source groups remain. Access grants and exceptions are not copied.")
+		v.Assumptions = append(v.Assumptions, "Existing target policy retained. Source groups, excluded members and return origins remain unchanged. Access grants and exceptions are not copied.")
 	} else {
 		if len(names) != 0 {
 			return registry.ErrInvalid

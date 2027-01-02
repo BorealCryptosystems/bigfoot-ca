@@ -175,6 +175,41 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		approveAndApply(call(true, "policy", "set", scope, "--file="+file("return"), "--reason=Require new key"))
 		response := call(true, "policy", "evaluate", scope, "--operation=rekey", "--algorithm=ML-DSA-44", thumb)
 		require.True(t, response.Decision.Allowed(), response.Decision.Reason)
+
+		// Check the same cutover through inventory, audit and renewal
+		// diagnostics with a real CLI, before editing the window itself.
+		banFile := filepath.Join(t.TempDir(), "retire.json")
+		cutover := time.Date(2029, 4, 1, 0, 0, 0, 0, time.UTC)
+		ban, err := json.Marshal(decision.Restriction{
+			ID: "retire-new-key", Version: 1, State: decision.Prohibit,
+			Reason: "Retire replacement profile", Start: cutover,
+			Operations: []decision.Operation{decision.Rekey},
+			Roles:      []decision.CryptoRole{decision.ReplacementKey},
+			Profile:    decision.Algorithm{Name: "ML-DSA-44"},
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(banFile, ban, 0600))
+		approveAndApply(call(true, "policy", "restriction", "set", "--file="+banFile, "--reason=Schedule retirement"))
+		projection := call(true, "crypto", "summary", scope, grace).Summary
+		require.NotNil(t, projection)
+		require.False(t, projection.Indeterminate)
+		require.True(t, projection.FutureUntil.Equal(cutover.Add(30*24*time.Hour)), projection)
+		beforeCutover := call(true, "policy", "evaluate", scope, "--operation=renew", thumb, grace).Decision
+		require.Equal(t, []decision.Algorithm{{Name: "ML-DSA-44"}}, beforeCutover.RekeyProfiles)
+		atCutover := call(true, "policy", "evaluate", scope, "--operation=renew", thumb, gap).Decision
+		require.Equal(t, "OPERATION_DENIED", atCutover.Reason)
+		require.Empty(t, atCutover.RekeyProfiles)
+		findings := call(true, "policy", "audit", scope, gap).Findings
+		var rekeyCodes []string
+		for _, finding := range findings {
+			if finding.Operation == decision.Rekey {
+				rekeyCodes = append(rekeyCodes, finding.Code)
+			}
+		}
+		require.Contains(t, rekeyCodes, "NO_ALLOWED_PROFILE")
+		require.Contains(t, rekeyCodes, "NO_SUCCESSOR_WINDOW")
+		approveAndApply(call(true, "policy", "restriction", "remove", "--name=retire-new-key", "--reason=End exercise"))
+
 		approveAndApply(call(true, "policy", "remove-profile", "--groups=remediation", "--algorithm=ML-DSA-44", "--reason=Close rekey"))
 		require.Equal(t, "OPERATION_DENIED", call(true, "policy", "evaluate", scope, "--operation=rekey", "--algorithm=ML-DSA-44", thumb).Decision.Reason)
 		raw, err := os.ReadFile(file("inactive"))

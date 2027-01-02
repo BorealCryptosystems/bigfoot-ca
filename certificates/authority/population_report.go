@@ -396,7 +396,8 @@ func (p *populationPage) simulate(ctx context.Context, s *registry.Store, c regi
 		v.Decision = &decision.PopulationDecision{Group: facts.Group, Operation: in.Operation, At: v.At, Reason: "GROUP_DENIED"}
 		return nil
 	}
-	window := decision.PopulationWindow(g.Policy, in.Operation, v.At, facts.PreviousGeneration)
+	rules := c.Rules(g)
+	window := rules.RoutingWindow(in.Operation, v.At, facts.PreviousGeneration)
 	window.Subject = facts.Subject
 	if window.Reason != "" {
 		v.Decision = &window
@@ -423,7 +424,6 @@ func (p *populationPage) simulate(ctx context.Context, s *registry.Store, c regi
 	facts.Uses = append(slices.DeleteFunc(slices.Clone(facts.Uses), func(u decision.CryptoUse) bool {
 		return u.Role == decision.ChainSignature || u.Role == decision.TrustAnchor
 	}), targetPath...)
-	rules := c.Rules(g)
 	result := decision.EvaluatePopulation(facts, rules)
 	if result.Allowed() && in.Operation == decision.Rekey && g.Policy != nil && g.Policy.ReturnToOriginOnCompliantRekey {
 		if member.Origin == uuid.Nil {

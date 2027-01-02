@@ -69,8 +69,9 @@ func (k routingKey) resolve(p Proposal) (IssuerSpec, error) {
 	if err != nil {
 		return IssuerSpec{}, err
 	}
+	// ACME replaces binds the group, never the previous issuer.
 	target := b.Fixed
-	if validID(k.Previous) {
+	if validID(k.Previous) && k.Protocol != ACME {
 		if b.EffectivePopulation() != population(k.Population) || k.Protocol != Native || !validID(k.Explicit) || (k.Operation != Renew && k.Operation != Rekey) {
 			return IssuerSpec{}, ErrConflict
 		}
@@ -193,6 +194,25 @@ func (g *Guard) AssignOrder(ctx context.Context, s *Store, expected Revision, pr
 		return ErrInvalid
 	}
 	return g.AssignAuthenticatedOrder(ctx, s, expected, provisioner, Digest{}, create)
+}
+
+// AssignAuthenticatedReplacement selects the current group of the exact
+// ACME leaf. The account and DER must come from the authenticated replacement
+// check. The callback follows the same insertion contract as AssignOrder.
+func (g *Guard) AssignAuthenticatedReplacement(ctx context.Context, s *Store, expected Revision, provisioner string, account Digest, der []byte, create func(Assignment) error) error {
+	if ctx == nil || !g.registered(s) || s.importing || !validProvisioner(provisioner) || !present(account) || create == nil {
+		return ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	prior, err := s.ByLeaf(der)
+	if err != nil {
+		return err
+	}
+	k := routingKey{Protocol: ACME, Provisioner: provisioner, Principal: account, Previous: prior.ID}
+	_, err = g.assign(ctx, s, expected, k, create)
+	return err
 }
 
 // AssignAuthenticatedOrder selects a fixed binding for the verified ACME account.

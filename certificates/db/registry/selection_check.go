@@ -134,8 +134,19 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 			if err != nil {
 				return err
 			}
-			group, err := catalog.group(a.Group)
-			if err != nil || group.ID != DefaultGroupID(a.Authority) || !group.permits(originalBinding, DefaultGroupID(a.Authority)) {
+			def := DefaultGroupID(a.Authority)
+			var group CertificateGroup
+			if validID(r.Previous) {
+				group, err = s.acmeReplacementGroup(tx, catalog, a.GroupRevision, r.Previous, r.Account, r.Provisioner)
+			} else {
+				group, err = catalog.group(def)
+			}
+			if err != nil || group.ID != a.Group || group.State == GroupArchived || r.Principal != r.Account {
+				return ErrConflict
+			}
+			// Existing members retain lifecycle controls. A replacement
+			// classified as fresh issuance also needs admission rights.
+			if r.Operation == Issue && !group.permits(originalBinding, def) {
 				return ErrConflict
 			}
 		}

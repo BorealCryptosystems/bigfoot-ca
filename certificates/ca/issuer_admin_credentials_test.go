@@ -27,6 +27,7 @@ import (
 
 type issuerAdminTestOptions struct {
 	population    func(operator, observer issuerAPIClient)
+	merge         func(issuerAPIClient, transitionClient, observedLeaf)
 	largeRevision bool
 	largePolicy   bool
 	profile       string
