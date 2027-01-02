@@ -49,7 +49,7 @@ func applyCatalog(t *testing.T, d *selectionSite, base PopulationRevision, c Pop
 	return head
 }
 
-func issueGroupLeaf(t *testing.T, d *selectionSite, n uint64, group string) Result {
+func groupLeafFootprint(t *testing.T, d *selectionSite, n uint64, group string) (Footprint, []byte) {
 	t.Helper()
 	ctx := t.Context()
 	r, body := continuityLeafPlan(t, d.e3, n, crlNextURL)
@@ -79,6 +79,14 @@ func issueGroupLeaf(t *testing.T, d *selectionSite, n uint64, group string) Resu
 	auth.Current = auth.Initial
 	f, err := d.g.Describe(d.s, id, d.head, guardBinding(d.s), auth)
 	must(t, err)
+	return f, body
+}
+
+func issueGroupLeaf(t *testing.T, d *selectionSite, n uint64, group string) Result {
+	t.Helper()
+	ctx := t.Context()
+	f, body := groupLeafFootprint(t, d, n, group)
+	id, r := f.reserved.ID, f.reserved.Request
 	v, err := d.g.Commit(ctx, f, func() ([]byte, error) {
 		if err := f.RecheckPopulation(ctx); err != nil {
 			return nil, err
@@ -92,6 +100,75 @@ func issueGroupLeaf(t *testing.T, d *selectionSite, n uint64, group string) Resu
 		t.Fatal("invalid receipt")
 	}
 	return v
+}
+
+// Crossing a window or exemption boundary must not sign under a decision
+// different from the one durably recorded, even with an identical lifetime.
+func TestCertificateGroupDispatchBoundary(t *testing.T) {
+	engines(t, func(t *testing.T, engine Engine) {
+		d := selectionPair(t, engine)
+		base, c := populationFixture(t, d)
+		first := clock().Add(2 * time.Second)
+		second := first.Add(time.Second)
+		group := &c.Groups[1]
+		profile := decision.Algorithm{Name: "ECDSA", Curve: "P-256"}
+		before := decision.Window{
+			ID: "before", Operation: decision.Issue, Allow: true, Generation: d.e3.path.Generation.String(),
+			Profiles: []decision.Algorithm{profile}, End: second,
+		}
+		after := before
+		after.ID, after.Start, after.End = "after", second, time.Time{}
+		group.Policy = &decision.PopulationPolicy{Group: group.ID.String(), Version: 1, Windows: []decision.Window{before, after}}
+		c.Restrictions = []decision.Restriction{{
+			ID: "limit", Version: 1, Author: "operator", Reason: "transition", State: decision.Restrict,
+			Operations: []decision.Operation{decision.Issue}, Roles: []decision.CryptoRole{decision.SubjectKey},
+			Profile: profile, AllowException: true,
+		}}
+		ex := decision.Exemption{
+			ID: "first", Version: 1, TargetVersion: 1, RestrictionID: "limit", Operation: decision.Issue,
+			Author: "operator", Approver: "reviewer", Reason: "short grace", Group: group.ID.String(),
+			Start: clock().Add(-time.Second), End: first,
+		}
+		next := ex
+		next.ID, next.Start, next.End = "second", first, first.Add(time.Hour)
+		c.Exceptions = []decision.Exemption{ex, next}
+		applyCatalog(t, d, base, c)
+		ctx := t.Context()
+		boundaries := []time.Time{clock(), first, second}
+		for i, at := range boundaries[:2] {
+			boundary := boundaries[i+1]
+			d.s.now = func() time.Time { return at }
+			f, body := groupLeafFootprint(t, d, uint64(101+i), group.Name)
+			called := false
+			_, err := d.g.Commit(ctx, f, func() ([]byte, error) {
+				d.s.now = func() time.Time { return at.Add(time.Millisecond) }
+				must(t, f.RecheckPopulation(ctx))
+				// Confirm the inverse clock change is rejected as well.
+				d.s.now = func() time.Time { return at.Add(-time.Millisecond) }
+				if err := f.RecheckPopulation(ctx); err != ErrConflict {
+					t.Fatalf("clock rollback: %v", err)
+				}
+				// The new conditions still grant the exact same lifetime.
+				end, err := d.s.CheckPopulation(f.authorization, f.reserved.Request.PopulationNotBefore, f.reserved.Request.PopulationNotAfter, boundary)
+				must(t, err)
+				if !end.Equal(f.reserved.Request.PopulationNotAfter) {
+					t.Fatal("unexpected lifetime change")
+				}
+				d.s.now = func() time.Time { return boundary }
+				if err := f.RecheckPopulation(ctx); err != nil {
+					if err != ErrConflict {
+						t.Fatal(err)
+					}
+					return nil, err
+				}
+				called = true
+				return guardSign(d.e3, body)
+			})
+			if err != ErrUncertain || called {
+				t.Errorf("transition %d: stale dispatch reached signer, signed=%t err=%v", i, called, err)
+			}
+		}
+	})
 }
 
 func TestCertificateGroupIsolation(t *testing.T) {

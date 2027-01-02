@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"reflect"
 	"time"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
@@ -187,10 +188,49 @@ func (f Footprint) RecheckPopulation(ctx context.Context) error {
 		if rev.Number != f.reserved.Request.Revision {
 			return ErrConflict
 		}
+		var dispatched *PopulationDecisions
+		if validID(f.reserved.Request.Assignment.Group) {
+			e, err := f.store.effect(tx, f.reserved)
+			if err != nil {
+				return err
+			}
+			if e.State != EffectUncertain || !e.Dispatched || e.Commitment != publicHash(f.plan) || e.GroupDecisions == nil {
+				return ErrConflict
+			}
+			dispatched = e.GroupDecisions
+			f.issuedDecisions = &PopulationDecisions{Revision: f.reserved.Request.Assignment.GroupRevision}
+		}
 		now, err := f.store.confirmationTime(tx)
 		if err != nil {
 			return err
 		}
-		return f.permit(tx, active, now)
+		if err := f.permit(tx, active, now); err != nil {
+			return err
+		}
+		if dispatched != nil && !dispatched.stillApplies(f.issuedDecisions) {
+			return ErrConflict
+		}
+		return ctx.Err()
 	})
+}
+
+// The clock may advance while waiting for a signer. Every other recorded
+// fact must still match, including the exact window and any exceptions
+// consumed in either group. Never overwrite the original dispatch evidence.
+func (d *PopulationDecisions) stillApplies(current *PopulationDecisions) bool {
+	if d.Revision != current.Revision || !sameAuthorization(d.Current, current.Current) {
+		return false
+	}
+	if d.Destination == nil || current.Destination == nil {
+		return d.Destination == current.Destination
+	}
+	return sameAuthorization(*d.Destination, *current.Destination)
+}
+
+func sameAuthorization(before, after decision.PopulationDecision) bool {
+	if after.At.Before(before.At) {
+		return false
+	}
+	after.At = before.At
+	return reflect.DeepEqual(before, after)
 }
