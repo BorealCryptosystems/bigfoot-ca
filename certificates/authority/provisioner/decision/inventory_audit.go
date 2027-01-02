@@ -152,6 +152,11 @@ func (r *ExposureReport) observeGroup(group string, rules PopulationRules) {
 	}
 	r.groups[group] = true
 	s := &r.summary
+	if r.focus != (Algorithm{}) {
+		// A future issuer, ancestor or publication key cannot be inferred
+		// from a leaf profile and group calendar alone.
+		s.Indeterminate = true
+	}
 	for _, restriction := range rules.Restrictions {
 		if restriction.Group != "" && restriction.Group != group || restriction.State == Unrestricted ||
 			!intersects(s.At, restriction.End) {
@@ -165,45 +170,70 @@ func (r *ExposureReport) observeGroup(group string, rules PopulationRules) {
 			if !w.Allow || !relevantRule(restriction, group, w, s.At) {
 				continue
 			}
-			for _, profile := range w.Profiles {
-				if !subjectTarget(restriction, w, profile) {
-					for _, role := range restriction.Roles {
-						if role != SubjectKey && role != ReplacementKey {
-							s.Indeterminate = true
-						}
-					}
-					continue
-				}
-				start := later(s.At, later(w.Start, restriction.Start))
-				end := earlier(w.End, restriction.End)
-				if restriction.State == Prohibit {
-					continue
-				}
-				if restriction.State == Restrict || restriction.State == Deprecated && !restriction.BlockAt.IsZero() {
-					end = earlier(end, restriction.BlockAt)
-					if restriction.State == Restrict {
-						end = start
-					}
-					for _, g := range rules.Exceptions {
-						if g.RestrictionID == restriction.ID && g.Operation == w.Operation &&
-							(g.Profile == (Algorithm{}) || g.Profile == profile) && (g.Group == "" || g.Group == group) {
-							end = later(end, earlier(g.End, earlier(w.End, restriction.End)))
-						}
-					}
-				}
-				if !intersects(start, end) {
-					continue
-				}
-				bound := w.Deadline
-				if w.MaxSeconds > 0 && !end.IsZero() && w.MaxSeconds <= 253402300799-end.Unix() {
-					bound = earlier(bound, time.Unix(end.Unix()+w.MaxSeconds, 0).UTC())
-				}
-				if bound.IsZero() {
+			for _, role := range restriction.Roles {
+				if role != SubjectKey && role != ReplacementKey {
 					s.Indeterminate = true
-				} else if bound.After(start) {
-					s.FutureUntil = later(s.FutureUntil, bound.UTC())
+				}
+			}
+			for _, profile := range w.Profiles {
+				s.projectProfile(group, w, profile, restriction, rules.Exceptions)
+			}
+			for _, extra := range rules.Exceptions {
+				if extra.WindowID == w.ID {
+					s.projectProfile(group, intersectGrant(w, extra), extra.Profile, restriction, rules.Exceptions)
 				}
 			}
 		}
+	}
+}
+
+// An exception has two independent effects. It limits when the operation
+// can take place and may impose a shorter lifetime on its result.
+func intersectGrant(w Window, e Exemption) Window {
+	w.Start = later(w.Start, e.Start)
+	w.End = earlier(w.End, e.End)
+	w.Deadline = earlier(w.Deadline, e.Deadline)
+	if e.MaxSeconds > 0 && (w.MaxSeconds == 0 || e.MaxSeconds < w.MaxSeconds) {
+		w.MaxSeconds = e.MaxSeconds
+	}
+	return w
+}
+
+func (s *ExposureSummary) projectProfile(group string, w Window, profile Algorithm, r Restriction, exceptions []Exemption) {
+	if r.State == Prohibit || !subjectTarget(r, w, profile) {
+		return
+	}
+	w.Start = later(s.At, later(w.Start, r.Start))
+	w.End = earlier(w.End, r.End)
+	if r.State != Restrict {
+		unrestricted := w
+		unrestricted.End = earlier(w.End, r.BlockAt)
+		s.projectWindow(unrestricted)
+	}
+	if r.State != Restrict && r.BlockAt.IsZero() {
+		return
+	}
+	w.Start = later(w.Start, r.BlockAt)
+	for _, e := range exceptions {
+		if e.RestrictionID != r.ID || e.Operation != w.Operation || e.Profile != (Algorithm{}) && e.Profile != profile ||
+			e.Group != "" && e.Group != group || e.Generation != "" && w.Generation != PredecessorGeneration && e.Generation != w.Generation {
+			continue
+		}
+		s.projectWindow(intersectGrant(w, e))
+	}
+}
+
+func (s *ExposureSummary) projectWindow(w Window) {
+	if !intersects(w.Start, w.End) || !intersects(w.Start, w.Deadline) {
+		return
+	}
+	bound := w.Deadline
+	if w.MaxSeconds > 0 && !w.End.IsZero() && w.MaxSeconds <= 253402300799-w.End.Unix() {
+		bound = earlier(bound, time.Unix(w.End.Unix()+w.MaxSeconds, 0).UTC())
+	}
+	if bound.IsZero() {
+		s.Indeterminate = true
+	} else {
+		s.FutureUntil = later(s.FutureUntil, bound.UTC())
 	}
 }

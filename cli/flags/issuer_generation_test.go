@@ -11,6 +11,34 @@ import (
 	"github.com/urfave/cli"
 )
 
+func TestCertificatePopulationFlag(t *testing.T) {
+	for _, tc := range []struct {
+		values []string
+		ok     bool
+	}{
+		{nil, true}, {[]string{"default"}, true}, {[]string{"Sites Montréal"}, true},
+		{[]string{"all"}, false}, {[]string{" a"}, false}, {[]string{"a "}, false},
+		{[]string{"x\n"}, false}, {[]string{""}, false}, {[]string{"", "a"}, false},
+		{[]string{"a", "a"}, false}, {[]string{"a", "b"}, false},
+		{[]string{"\ufffd"}, false}, {[]string{"d7a6fa32-b2f4-4408-923c-e901d8123a94"}, false},
+	} {
+		set := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
+		CertificatePopulation.Apply(set)
+		for _, value := range tc.values {
+			require.NoError(t, set.Set("population", value))
+		}
+		gen, group, err := ParseIssuerSelection(cli.NewContext(cli.NewApp(), set, nil))
+		require.Nil(t, gen)
+		require.Equal(t, tc.ok, err == nil, "%q", tc.values)
+		if tc.ok && tc.values != nil {
+			require.NotNil(t, group)
+			require.Equal(t, tc.values[0], *group)
+		} else {
+			require.Nil(t, group)
+		}
+	}
+}
+
 func TestParseIssuerGeneration(t *testing.T) {
 	const valid = "d7a6fa32-b2f4-4408-923c-e901d8123a94"
 	for _, tc := range []struct {

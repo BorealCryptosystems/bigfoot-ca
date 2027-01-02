@@ -23,6 +23,9 @@ func (s *Store) inventory(ctx context.Context, tx transaction, l RecoveryLimits,
 		return FrozenInventory{}, ErrStore
 	}
 	var err error
+	if err = s.verifyGroupSnapshot(ctx, tx); err != nil {
+		return FrozenInventory{}, err
+	}
 	f.Revision, _, err = s.active(tx)
 	if err != nil {
 		return FrozenInventory{}, err

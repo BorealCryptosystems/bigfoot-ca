@@ -93,7 +93,7 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 				if validID(key.Previous) || validID(r.Previous) || key.Operation != "" {
 					return ErrConflict
 				}
-			} else if key.Previous != r.Previous || key.Operation != r.Operation || key.Explicit != r.Path.Generation {
+			} else if key.Previous != r.Previous || key.Operation != r.Operation || key.Explicit != r.Path.Generation && !validID(a.Group) {
 				return ErrConflict
 			}
 		}
@@ -105,9 +105,40 @@ func (s *Store) checkAssignment(tx transaction, head Revision, current Proposal,
 	if err != nil || originalBinding.EffectivePopulation() != a.EffectivePopulation() {
 		return ErrConflict
 	}
-	original, err := key.resolve(initial)
-	if err != nil || original.Path != r.Path {
-		return ErrConflict
+	if !validID(a.Group) {
+		original, err := key.resolve(initial)
+		if err != nil || original.Path != r.Path || key.GroupName != "" {
+			return ErrConflict
+		}
+	} else {
+		// The route, stored by the guard, fixes both the predecessor's
+		// generation and the separate policy-selected signing generation.
+		// A change must be permitted by both issuer bindings. The group
+		// authorization itself is evaluated again by the signing guard.
+		if !successor || key.Explicit != r.Path.Generation {
+			for _, binding := range []IssuerBinding{originalBinding, row} {
+				if validID(binding.Fixed) {
+					if binding.Fixed != r.Path.Generation && (r.Protocol != ACME || binding.Fixed == originalBinding.Fixed) {
+						return ErrConflict
+					}
+				} else if !slices.Contains(binding.Allowed, r.Path.Generation) {
+					return ErrConflict
+				}
+			}
+		}
+		if !successor && validID(key.Explicit) && key.Explicit != r.Path.Generation {
+			return ErrConflict
+		}
+		if r.Protocol == ACME {
+			catalog, err := s.catalogAt(tx, a.GroupRevision)
+			if err != nil {
+				return err
+			}
+			group, err := catalog.group(a.Group)
+			if err != nil || group.ID != DefaultGroupID(a.Authority) || !group.permits(originalBinding, DefaultGroupID(a.Authority)) {
+				return ErrConflict
+			}
+		}
 	}
 	// Selection and lifecycle conflicts apply independently of a live
 	// signer. Only an otherwise eligible request needs an attached guard.

@@ -310,6 +310,9 @@ func (g *Guard) SignCRL(ctx context.Context, s *Store, a PublicationAuthorizatio
 	}
 	r := a.Reservation
 	t, err := p.admit(ctx, true, true, func(tx transaction) error {
+		if err := s.evaluatePublication(ctx, tx, a); err != nil {
+			return err
+		}
 		if p.continuity {
 			if err := s.reserveContinuityCRL(tx, r, p.auth.Candidate); err != nil {
 				return err

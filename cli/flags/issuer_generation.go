@@ -8,7 +8,33 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/urfave/cli"
+
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
+
+// CertificatePopulation selects an existing group for initial X.509 issuance.
+var CertificatePopulation = cli.StringSliceFlag{
+	Name:  "population",
+	Usage: "Choose an authorized certificate group by exact name. Requires a JWK token bound to that group and the exact CSR. Omit for the CA default.",
+}
+
+// ParseIssuerSelection keeps generation and group independent. A present
+// option cannot be empty or repeated, even when the other option is absent.
+func ParseIssuerSelection(ctx *cli.Context) (generation, group *string, err error) {
+	generation, err = ParseIssuerGeneration(ctx)
+	if err != nil || !ctx.IsSet("population") {
+		return generation, nil, err
+	}
+	input, ok := ctx.Generic("population").(*cli.StringSlice)
+	if !ok || input == nil || len(input.Value()) != 1 {
+		return nil, nil, errors.New("--population must be provided exactly once")
+	}
+	name := input.Value()[0]
+	if !registry.ValidGroupName(name) {
+		return nil, nil, errors.New("--population requires a valid certificate group name")
+	}
+	return generation, &name, nil
+}
 
 // IssuerGeneration selects a generation for an initial native issuance.
 var IssuerGeneration = cli.StringSliceFlag{

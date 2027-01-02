@@ -195,8 +195,8 @@ func (c *OfflineCA) Version() (*api.VersionResponse, error) {
 // returns an api.SignResponse with the requested certificate and the
 // intermediate.
 func (c *OfflineCA) Sign(req *api.SignRequest) (*api.SignResponse, error) {
-	if req != nil && req.IssuerGeneration != nil {
-		return nil, errors.New("issuer generation selection requires an online managed authority")
+	if req != nil && (req.IssuerGeneration != nil || req.Population != nil) {
+		return nil, errors.New("issuer or population selection requires an online managed authority")
 	}
 	ctx := provisioner.NewContextWithMethod(context.Background(), provisioner.SignMethod)
 	opts, err := c.authority.Authorize(ctx, req.OTT)

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/urfave/cli"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/api"
@@ -30,6 +31,10 @@ import (
 )
 
 func verifiedNativeResponse(ctx *cli.Context, response *api.SignResponse, spki []byte, maxBytes int64, at time.Time) (*x509.Certificate, error) {
+	return verifiedNativeResponseWithAnchor(ctx, response, spki, maxBytes, at, nil)
+}
+
+func verifiedNativeResponseWithAnchor(ctx *cli.Context, response *api.SignResponse, spki []byte, maxBytes int64, at time.Time, root []byte) (*x509.Certificate, error) {
 	if response == nil || len(response.CertChainPEM) < 2 || len(response.CertChainPEM) > maxCompositeCLIChainCertificates ||
 		response.ServerPEM.Certificate == nil || response.CaPEM.Certificate == nil || len(spki) == 0 {
 		return nil, errors.New("incomplete signature certificate response")
@@ -46,9 +51,12 @@ func verifiedNativeResponse(ctx *cli.Context, response *api.SignResponse, spki [
 		return nil, errors.New("inconsistent certificate response")
 	}
 	limits := utils.SLHDERLimits(maxBytes)
-	root, err := signingAnchor(ctx, maxBytes, limits, at)
-	if err != nil {
-		return nil, err
+	if len(root) == 0 {
+		var err error
+		root, err = signingAnchor(ctx, maxBytes, limits, at)
+		if err != nil {
+			return nil, err
+		}
 	}
 	leaf, err := verifySigningChain(ctx, root, chain, limits, at)
 	if err != nil {
@@ -63,8 +71,12 @@ func verifiedNativeResponse(ctx *cli.Context, response *api.SignResponse, spki [
 // The caller has verified the new path and SPKI. Compare the signed DER
 // of both leaves, including SAN forms absent from the Go projection.
 func checkMixedRenewalIdentity(old *x509.Certificate, issuer []byte, response *api.SignResponse) error {
+	return checkSuccessorIdentity(old, issuer, response, false)
+}
+
+func checkSuccessorIdentity(old *x509.Certificate, issuer []byte, response *api.SignResponse, migration bool) error {
 	if old == nil || response == nil || response.ServerPEM.Certificate == nil ||
-		response.CaPEM.Certificate == nil || len(issuer) == 0 || !bytes.Equal(issuer, response.CaPEM.Raw) {
+		response.CaPEM.Certificate == nil || len(issuer) == 0 || (!migration && !bytes.Equal(issuer, response.CaPEM.Raw)) {
 		return errors.New("renewal issuer is missing or changed")
 	}
 	before, err := x509.ParseCertificate(old.Raw)
@@ -72,7 +84,7 @@ func checkMixedRenewalIdentity(old *x509.Certificate, issuer []byte, response *a
 		return errors.New("invalid previous certificate")
 	}
 	leaf, err := x509.ParseCertificate(response.ServerPEM.Raw)
-	if err != nil || leaf.IsCA || !bytes.Equal(before.RawIssuer, leaf.RawIssuer) ||
+	if err != nil || leaf.IsCA || (!migration && !bytes.Equal(before.RawIssuer, leaf.RawIssuer)) ||
 		leaf.SerialNumber.Cmp(before.SerialNumber) == 0 || !sameCompositeSubject(before.RawSubject, before.Extensions, leaf) ||
 		before.KeyUsage != leaf.KeyUsage || !sameCompositeExtension(before.Extensions, leaf.Extensions, compositeEKU) {
 		return errors.New("renewal reused a serial or changed the certified identity")
@@ -81,16 +93,27 @@ func checkMixedRenewalIdentity(old *x509.Certificate, issuer []byte, response *a
 }
 
 func (r *renewer) verifyIssuedSignature(resp *api.SignResponse, spki []byte) error {
-	if err := validateSLHResponseSPKI(r.signingContext, spki, resp); err != nil {
+	limit, err := utils.SLHMaxBytes(r.signingContext)
+	if err != nil {
 		return err
 	}
-	return checkMixedRenewalIdentity(r.cert.Leaf, r.cert.Certificate[1], resp)
+	if _, err := verifiedNativeResponseWithAnchor(r.signingContext, resp, spki, limit, time.Now(), r.successorRoot); err != nil {
+		return err
+	}
+	// The chain is authenticated above. The issuance ID distinguishes a
+	// managed response, and does not serve as proof of issuer identity.
+	id, err := uuid.Parse(resp.IssuanceID)
+	managed := err == nil && id != uuid.Nil && id.String() == resp.IssuanceID && !r.offline
+	if !managed && len(r.successorRoot) != 0 {
+		return errors.New("missing managed issuance ID")
+	}
+	return checkSuccessorIdentity(r.cert.Leaf, r.cert.Certificate[1], resp, managed)
 }
 
 // A CA signing anchor is distinct from the HTTPS trust bundle. Keep the
 // inherited non-mixed path for operators who did not request an anchor.
 func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott string, csr api.CertificateRequest, out string) (*api.SignResponse, error) {
-	selected, err := flags.ParseIssuerGeneration(ctx)
+	selected, group, err := flags.ParseIssuerSelection(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +166,7 @@ func signNativeWithAnchor(ctx *cli.Context, flow *cautils.CertificateFlow, ott s
 	}
 	resp, err := client.SignSLHWithLimit(context.Background(), &api.SignRequest{
 		IssuerGeneration: selected,
+		Population:       group,
 		CsrPEM:           csr, OTT: ott, NotBefore: before, NotAfter: after, TemplateData: data,
 	}, maxBytes)
 	if err != nil {

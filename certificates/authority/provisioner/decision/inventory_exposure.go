@@ -37,6 +37,7 @@ type ExposureItem struct {
 // bound for policy-permitted exposure, if known. It never predicts client
 // deployment or external trust. Incomplete input suppresses projections.
 type ExposureSummary struct {
+	Rows            int            `json:"rows"`
 	At              time.Time      `json:"at"`
 	Complete        bool           `json:"complete"`
 	Total           int            `json:"total"`
@@ -65,11 +66,14 @@ type ExposureSummary struct {
 // ExposureReport scans one fixed, already authorized snapshot. Only public
 // display rows for matches or uncertain facts are retained, never leaf DER.
 type ExposureReport struct {
+	focus                     Algorithm
 	authority                 string
 	failed                    bool
 	summary                   ExposureSummary
 	seen, keys, issuers, crls map[string]bool
 	rows                      []ExposureItem
+	pageOnly                  bool
+	first, limit              int
 	groups                    map[string]bool
 }
 
@@ -134,7 +138,8 @@ func (e inventoryEntry) action(at time.Time) string {
 		return "check-target-generation"
 	}
 	for _, a := range w.Profiles {
-		uses := append(slices.Clone(e.row.Uses), CryptoUse{Role: HolderProof, Algorithm: e.row.Subject, Generation: e.row.Generation})
+		uses := slices.DeleteFunc(slices.Clone(e.row.Uses), func(u CryptoUse) bool { return u.Role == CRLSignature })
+		uses = append(uses, CryptoUse{Role: HolderProof, Algorithm: e.row.Subject, Generation: e.row.Generation})
 		f := PopulationFacts{
 			Group: e.row.Group, Operation: Rekey, Now: at, Generation: target, PreviousGeneration: target,
 			PredecessorSHA256: e.fingerprint, Subject: a, Signer: e.row.Signer, Uses: uses,
@@ -146,6 +151,17 @@ func (e inventoryEntry) action(at time.Time) string {
 		}
 	}
 	return "inspect-restrictions"
+}
+
+// RetainPage bounds the displayed rows kept during a full inventory scan.
+// A zero limit collects totals only. Call it before adding any certificate.
+// The report still retains distinct public identifiers for deduplication.
+func (r *ExposureReport) RetainPage(offset, limit int) error {
+	if r == nil || r.failed || r.seen == nil || r.summary.Total != 0 || offset < 0 || limit < 0 || limit > 1000 {
+		return ErrSelection
+	}
+	r.pageOnly, r.first, r.limit = true, offset, limit
+	return nil
 }
 
 // Add processes a single certificate. A rejected row invalidates any claim
@@ -181,6 +197,19 @@ func (r *ExposureReport) Add(row InventoryRow) error {
 	s.countUses(uses)
 	r.observeGroup(row.Group, row.Rules)
 	causes, grants, partial := e.exposures(s.At)
+	var focusRoles []CryptoRole
+	if r.focus != (Algorithm{}) {
+		for _, u := range uses {
+			if (u.Algorithm == r.focus || slices.Contains(AlgorithmComponents(u.Algorithm), r.focus)) && !slices.Contains(focusRoles, u.Role) {
+				focusRoles = append(focusRoles, u.Role)
+			}
+		}
+		if len(focusRoles) == 0 {
+			causes = nil
+		} else {
+			causes = append(causes, "profile:"+algorithmLabel(r.focus))
+		}
+	}
 	if partial {
 		s.Uncertain++
 	}
@@ -188,6 +217,7 @@ func (r *ExposureReport) Add(row InventoryRow) error {
 		return nil
 	}
 	item := ExposureItem{
+		Roles:      focusRoles,
 		Thumbprint: e.fingerprint, Serial: e.cert.SerialNumber.String(), Issuer: row.Issuer, Generation: row.Generation,
 		Group: row.Group, Origin: row.Origin, ReturnOrigin: row.ReturnOrigin, Expires: e.cert.NotAfter.UTC(), Status: e.status,
 		Reasons: causes, Exceptions: grants, Incomplete: partial,
@@ -220,15 +250,24 @@ func (r *ExposureReport) Add(row InventoryRow) error {
 			}
 		}
 	}
-	r.rows = append(r.rows, item)
+	if !r.pageOnly || s.Rows >= r.first && s.Rows-r.first < r.limit {
+		r.rows = append(r.rows, item)
+	}
+	s.Rows++
 	return nil
 }
 
 // Page returns a detached page of exposed or uncertain certificates in
 // snapshot order. Pagination does not change counts or projections.
 func (r *ExposureReport) Page(offset, limit int) ([]ExposureItem, error) {
-	if r == nil || offset < 0 || limit < 1 || limit > 1000 || offset > len(r.rows) {
+	if r == nil || offset < 0 || limit < 1 || limit > 1000 || offset > r.summary.Rows {
 		return nil, ErrSelection
+	}
+	if r.pageOnly {
+		if offset != r.first || limit != r.limit {
+			return nil, ErrSelection
+		}
+		offset = 0
 	}
 	page := slices.Clone(r.rows[offset : offset+min(len(r.rows)-offset, limit)])
 	for i := range page {
@@ -269,4 +308,16 @@ func (r *ExposureReport) Result(complete bool) ExposureSummary {
 		s.FutureUntil = time.Time{}
 	}
 	return s
+}
+
+// NewProfileExposureReport selects an exact profile in any public role or
+// component without changing the active rules. Totals still cover all rows.
+// Exposure in this view means a match, never an assertion of compromise.
+func NewProfileExposureReport(at time.Time, a Algorithm) (*ExposureReport, error) {
+	if !validKeyAlgorithm(a) {
+		return nil, ErrSelection
+	}
+	r := NewExposureReport(at)
+	r.focus = a
+	return r, nil
 }

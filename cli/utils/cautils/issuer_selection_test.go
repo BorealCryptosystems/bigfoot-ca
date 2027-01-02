@@ -41,8 +41,9 @@ func TestSelectedTokenOptions(t *testing.T) {
 	clear(encoded)
 	set := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
 	flags.IssuerGeneration.Apply(set)
+	flags.CertificatePopulation.Apply(set)
 	set.String("key", "", "")
-	require.NoError(t, set.Parse([]string{"--issuer-generation=" + selected, "--key=" + keyPath}))
+	require.NoError(t, set.Parse([]string{"--issuer-generation=" + selected, "--population=routers", "--key=" + keyPath}))
 	ctx := cli.NewContext(cli.NewApp(), set, nil)
 	options, err := selectedTokenOptions(ctx, SignType, flowContext{CertificateRequest: csr})
 	require.NoError(t, err)
@@ -58,12 +59,14 @@ func TestSelectedTokenOptions(t *testing.T) {
 	require.NoError(t, err)
 	var claims struct {
 		Generation string            `json:"issuerGeneration"`
+		Population string            `json:"population"`
 		CNF        map[string]string `json:"cnf"`
 		SANs       []string          `json:"sans"`
 	}
 	require.NoError(t, parsed.Claims(public, &claims))
 	digest := sha256.Sum256(der)
 	require.Equal(t, selected, claims.Generation)
+	require.Equal(t, "routers", claims.Population)
 	require.Equal(t, base64.RawURLEncoding.EncodeToString(digest[:]), claims.CNF["x5rt#S256"])
 	require.Equal(t, []string{"bound.example"}, claims.SANs)
 	_, err = selectedTokenOptions(ctx, SignType, flowContext{})
@@ -71,6 +74,8 @@ func TestSelectedTokenOptions(t *testing.T) {
 	_, err = selectedTokenOptions(ctx, SignType, flowContext{CertificateRequest: csr, ConfirmationFingerprint: "duplicate"})
 	require.ErrorContains(t, err, "exactly one")
 	_, err = selectedTokenOptions(ctx, SignType, flowContext{ConfirmationFingerprint: "invalid"})
+	require.ErrorContains(t, err, "canonical SHA-256")
+	_, err = selectedTokenOptions(ctx, SignType, flowContext{ConfirmationFingerprint: claims.CNF["x5rt#S256"] + "\r\n"})
 	require.ErrorContains(t, err, "canonical SHA-256")
 	_, err = selectedTokenOptions(ctx, SignType, flowContext{ConfirmationFingerprint: base64.RawURLEncoding.EncodeToString(digest[:])})
 	require.NoError(t, err)

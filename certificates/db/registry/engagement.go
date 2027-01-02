@@ -56,10 +56,11 @@ type Observation struct {
 
 type effectRecord struct {
 	Observation
-	Plan       intent
-	At         time.Time
-	Dispatched bool
-	Recovery   Digest
+	GroupDecisions *PopulationDecisions `json:",omitempty"`
+	Plan           intent
+	At             time.Time
+	Dispatched     bool
+	Recovery       Digest
 }
 
 func (s *Store) effect(tx transaction, v Reservation) (effectRecord, error) {
@@ -229,6 +230,9 @@ func (f Footprint) reserveConflicts(tx transaction) error {
 func (f Footprint) dispatch(ctx context.Context) error {
 	s := f.store
 	return s.decision(ctx, func(tx transaction) error {
+		if validID(f.reserved.Request.Assignment.Group) {
+			f.issuedDecisions = &PopulationDecisions{Revision: f.reserved.Request.Assignment.GroupRevision}
+		}
 		// Engagement reserves an effect, not an enduring authorization.
 		// Recheck the current facts in the transaction that permits dispatch.
 		if err := f.local(tx); err != nil {
@@ -245,6 +249,7 @@ func (f Footprint) dispatch(ctx context.Context) error {
 			return err
 		}
 		e.Dispatched = true
+		e.GroupDecisions = f.issuedDecisions
 		return s.saveEffect(tx, e)
 	})
 }

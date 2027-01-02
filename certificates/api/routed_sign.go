@@ -17,6 +17,7 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/config"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/errs"
 )
 
@@ -41,10 +42,10 @@ func signRouted(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	var body SignRequest
-	var raw json.RawMessage
+	var raw, population json.RawMessage
 	var encoded string
 	r.Body = http.MaxBytesReader(w, r.Body, config.MaxConfigurationFileSize)
-	if readSignEnvelope(r.Body, &body, &encoded, &raw) != nil || body.OTT == "" {
+	if readSignEnvelope(r.Body, &body, &encoded, &raw, &population) != nil || body.OTT == "" {
 		render.Error(w, r, errs.BadRequest("invalid signing envelope"))
 		return true
 	}
@@ -67,7 +68,16 @@ func signRouted(w http.ResponseWriter, r *http.Request) bool {
 		NotAfter:     body.NotAfter,
 		TemplateData: body.TemplateData,
 	}
-	chain, id, err := a.SignRouted(r.Context(), csr, opts, body.OTT, selector)
+	var group []string
+	if population != nil {
+		var name string
+		if json.Unmarshal(population, &name) != nil || !registry.ValidGroupName(name) {
+			render.Error(w, r, errs.BadRequest("invalid certificate population"))
+			return true
+		}
+		group = []string{name}
+	}
+	chain, id, err := a.SignRoutedWithPopulation(r.Context(), csr, opts, body.OTT, selector, group)
 	if err != nil {
 		writeRoutedError(w, r, id, err)
 		return true

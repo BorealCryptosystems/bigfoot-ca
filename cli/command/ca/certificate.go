@@ -39,7 +39,7 @@ func certificateCommand() cli.Command {
 [**--kty**=<type>] [**--curve**=<curve>] [**--size**=<size>] [**--console**]
 [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--k8ssa-token-path**=<file>]
 [**--offline**] [**--password-file**] [**--ca-url**=<uri>] [**--root**=<file>]
-[**--issuer-generation**=<uuid>]
+[**--issuer-generation**=<uuid>] [**--population**=<name>]
 [**--context**=<name>]`,
 		Description: `**bigfoot ca certificate** command generates a new certificate pair
 
@@ -212,6 +212,7 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 			flags.CaConfig,
 			flags.CaURL,
 			flags.IssuerGeneration,
+			flags.CertificatePopulation,
 			flags.Root,
 			cli.StringFlag{
 				Name:  "ca-root",
@@ -258,15 +259,15 @@ multiple SANs. The '--san' flag and the '--token' flag are mutually exclusive.`,
 }
 
 func certificateAction(ctx *cli.Context) (result error) {
-	selected, err := flags.ParseIssuerGeneration(ctx)
+	selected, group, err := flags.ParseIssuerSelection(ctx)
 	if err != nil {
 		return err
 	}
-	if selected != nil {
+	if selected != nil || group != nil {
 		_, kem := certificateKEMProfile(ctx.String("kty"))
 		if ctx.Bool("offline") || ctx.IsSet("acme") || hasSignedACMEFiles(ctx) || ctx.String("x5c-cert") != "" ||
 			ctx.Bool("retrieve-order") || kem {
-			return errors.New("--issuer-generation requires online native signing with a JWK token")
+			return errors.New("--issuer-generation or --population requires online native signing with a JWK token")
 		}
 	}
 	if _, err := utils.ExpectedEKUs(ctx); err != nil {

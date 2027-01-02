@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -95,8 +94,16 @@ func (r *nativeRoute) distributionPoint(leaf *x509.Certificate) error {
 // The returned chain starts with the committed leaf. A nonzero ID on error
 // means a reservation exists and must be reconciled before further action.
 func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest, opts provisioner.SignOptions, ott string, selector []string) ([]*x509.Certificate, uuid.UUID, error) {
+	return a.SignRoutedWithPopulation(ctx, csr, opts, ott, selector, nil)
+}
+
+// SignRoutedWithPopulation binds a group name and an optional generation to an
+// authorized JWK request. Pass nil to omit either selection. An explicit group
+// must appear exactly once in both the request and the signed claims. The CA
+// resolves its stable ID and checks the exact CSR before consuming the token.
+func (a *Authority) SignRoutedWithPopulation(ctx context.Context, csr *x509.CertificateRequest, opts provisioner.SignOptions, ott string, selector, group []string) ([]*x509.Certificate, uuid.UUID, error) {
 	if !a.UsesIssuerRuntime() || ctx == nil || a.mtcRole || a.db == nil || csr == nil || len(csr.Raw) > config.MaxConfigurationFileSize ||
-		len(ott) == 0 || len(ott) > config.MaxConfigurationFileSize || len(selector) > 1 || len(opts.TemplateData) > config.MaxConfigurationFileSize {
+		len(ott) == 0 || len(ott) > config.MaxConfigurationFileSize || (selector != nil && len(selector) != 1) || (group != nil && len(group) != 1) || len(opts.TemplateData) > config.MaxConfigurationFileSize {
 		return nil, uuid.Nil, errs.BadRequest("invalid routed signing request")
 	}
 	if err := ctx.Err(); err != nil {
@@ -116,6 +123,9 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 		return nil, uuid.Nil, errs.Unauthorized("invalid signing credential")
 	}
 	if raw.GetType() == provisioner.TypeX5C || raw.GetType() == provisioner.TypeOIDC || raw.GetType() == provisioner.TypeK8sSA {
+		if group != nil {
+			return nil, uuid.Nil, errs.Forbidden("credential requires a fixed population binding")
+		}
 		return a.signRoutedFixedJWT(ctx, raw, request, parsed, opts, ott, selector)
 	}
 	p, ok := raw.(*provisioner.JWK)
@@ -131,7 +141,7 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 			return nil, uuid.Nil, errs.Forbidden("indirect signing is unavailable")
 		}
 	}
-	req, jti, err := nativeSelection(p, ott, selector, parsed.Raw, opts)
+	req, jti, err := nativeSelection(p, ott, selector, group, parsed.Raw, opts)
 	if err != nil {
 		return nil, uuid.Nil, errs.Forbidden("invalid signed request binding")
 	}
@@ -141,7 +151,7 @@ func (a *Authority) SignRouted(ctx context.Context, csr *x509.CertificateRequest
 	}
 	route, err := snap.selectNative(ctx, req, opts)
 	if err != nil {
-		return nil, uuid.Nil, errs.Forbidden("issuer assignment refused")
+		return nil, uuid.Nil, routedRefusal(err, errs.Forbidden("issuer assignment refused"))
 	}
 	route.request = request
 	if err := a.useVerifiedTokenID("consumed", jti); err != nil {
@@ -173,7 +183,7 @@ func (a *Authority) issueRouted(ctx context.Context, route *nativeRoute, req reg
 	}
 	chain, prov, err := a.renderX509(ctx, parsed, opts, route, issue, options...)
 	if err != nil {
-		err = errs.Forbidden("certificate issuance refused")
+		err = routedRefusal(err, errs.Forbidden("certificate issuance refused"))
 		if result.ID != uuid.Nil || issuanceUnavailable(issuanceErr) {
 			err = errs.New(http.StatusServiceUnavailable, "issuance outcome requires reconciliation")
 		}
@@ -193,13 +203,17 @@ func (s *issuerSnapshot) selectNative(ctx context.Context, req registry.Selectio
 		return nil, err
 	}
 	// The CSR confirmation does not cover caller-controlled template or
-	// lifetime overrides. Only fixed bindings retain those legacy options.
+	// lifetime overrides. Fixed bindings retain them only without a selector.
 	binding, err := q.ResolveBinding(req.Protocol, req.Provisioner, req.Principal)
 	if err != nil {
 		return nil, err
 	}
-	if binding.Fixed == uuid.Nil && (opts.TemplateData != nil || !opts.NotBefore.IsZero() || !opts.NotAfter.IsZero()) {
+	if (binding.Fixed == uuid.Nil || req.GroupSelector != nil) && (opts.TemplateData != nil || !opts.NotBefore.IsZero() || !opts.NotAfter.IsZero()) {
 		return nil, registry.ErrInvalid
+	}
+	expected, err := x.store.PreviewIssuer(s.revision, req)
+	if err != nil {
+		return nil, err
 	}
 	as, err := x.guard.AssignIssuer(ctx, x.store, s.revision, req)
 	if err != nil {
@@ -207,7 +221,7 @@ func (s *issuerSnapshot) selectNative(ctx context.Context, req registry.Selectio
 	}
 	// This adapter cannot reconstruct a prior certificate policy from its
 	// digest alone. Preserve the assignment and never substitute a new one.
-	if as.Revision != s.revision {
+	if as.Revision != s.revision || as != expected {
 		return nil, registry.ErrConflict
 	}
 	return s.nativeRoute(q, as)
@@ -258,7 +272,7 @@ func (r *nativeRoute) authorize(req registry.Selection, csr *x509.CertificateReq
 	facts := decision.Request{
 		Scope: scope, Intent: decision.Issue, Proof: decision.SignedRequest,
 		Authorized: true, State: r.spec.State, SigningReady: true, LeafReady: true,
-		SignerKey: decision.Clear, Key: decision.Clear, Now: time.Now().UTC(),
+		SignerKey: decision.Clear, Key: decision.Clear, Now: r.snap.lists.store.PopulationTime(),
 	}
 	if !decision.Evaluate(facts, policy).Allowed() {
 		return empty, registry.ErrConflict

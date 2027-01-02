@@ -16,12 +16,16 @@ type Assignment struct {
 	Path       Path
 	Policy     Digest
 	Population string `json:",omitempty"`
+	// Group is the stable certificate policy identity. Population is the
+	// original authenticated binding, which remains independently enforced.
+	Group         uuid.UUID `json:",omitzero"`
+	GroupRevision Digest    `json:",omitzero"`
 }
 
 // Valid checks only structural completeness. The store independently checks
 // the active history, policy and protocol assignment before any effect.
 func (a Assignment) Valid() bool {
-	return validID(a.Authority) && validCounter(a.Epoch) && validCounter(a.Revision.Number) &&
+	return validID(a.Group) == present(a.GroupRevision) && validID(a.Authority) && validCounter(a.Epoch) && validCounter(a.Revision.Number) &&
 		present(a.Revision.Candidate) && validID(a.Path.Generation) && present(a.Path.Version) &&
 		present(a.Path.Chain) && present(a.Policy) && validPopulation(a.Population)
 }
@@ -35,9 +39,10 @@ func (a Assignment) EffectivePopulation() string { return population(a.Populatio
 // DER, SignedCSRHash the verified confirmation claim. A nil list means the
 // field was absent. Preserve all occurrences, including empty ones.
 type Selection struct {
-	Protocol                       Protocol
-	Provisioner                    string
-	Intent, Principal, RequestHash Digest
-	CSRHash, SignedCSRHash         Digest
-	Selector, SignedSelector       []string
+	Protocol                           Protocol
+	Provisioner                        string
+	Intent, Principal, RequestHash     Digest
+	CSRHash, SignedCSRHash             Digest
+	Selector, SignedSelector           []string
+	GroupSelector, SignedGroupSelector []string
 }

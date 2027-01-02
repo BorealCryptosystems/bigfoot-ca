@@ -49,25 +49,27 @@ type Request struct {
 	// Managed operations carry their original assignment independently
 	// of the revision used for the final commitment. CSRHash is SHA-256
 	// of the exact request DER when that proof is used.
-	Assignment  Assignment `json:",omitzero"`
-	CSRHash     Digest     `json:",omitzero"`
-	Protocol    Protocol
-	Operation   Operation
-	Intent      Digest
-	Principal   Digest
-	Provisioner Digest
-	Account     Digest
-	Order       Digest
-	RequestHash Digest
-	TBSHash     Digest
-	Profile     Digest
-	Proof       Digest
-	Publication Digest
-	Revision    uint64
-	Previous    uuid.UUID
-	Path        Path
-	Serial      string
-	SPKI        []byte
+	Assignment          Assignment `json:",omitzero"`
+	CSRHash             Digest     `json:",omitzero"`
+	Protocol            Protocol
+	Operation           Operation
+	Intent              Digest
+	Principal           Digest
+	Provisioner         Digest
+	Account             Digest
+	Order               Digest
+	RequestHash         Digest
+	TBSHash             Digest
+	Profile             Digest
+	Proof               Digest
+	Publication         Digest
+	Revision            uint64
+	Previous            uuid.UUID
+	Path                Path
+	Serial              string
+	SPKI                []byte
+	PopulationNotBefore time.Time `json:",omitzero"`
+	PopulationNotAfter  time.Time `json:",omitzero"`
 }
 
 // Reservation always refers to a consumed serial, even when no answer
@@ -184,7 +186,12 @@ func (s *Store) reserve(tx transaction, v Reservation, subject identity.PublicKe
 			return ErrConflict
 		}
 		if r.Operation != Issue && (prev.Path.Generation != r.Path.Generation || r.Profile != prev.Profile) {
-			return ErrConflict
+			if v.Historical || r.Protocol != Native || !validID(r.Assignment.Group) {
+				return ErrConflict
+			}
+			if err := s.checkMigration(tx, r, prior); err != nil {
+				return err
+			}
 		}
 		original, err := identity.ParseSPKI(prev.SPKI)
 		if err != nil {
@@ -417,6 +424,9 @@ func verifyResult(r Request, chain Chain, der []byte, at time.Time) error {
 	if _, err := composite.VerifyRevocationTarget(set, []*x509.Certificate{{Raw: path[0]}}, at); err != nil {
 		return ErrInvalid
 	}
+	if validID(r.Assignment.Group) && (!cert.NotBefore.Equal(r.PopulationNotBefore) || !cert.NotAfter.Equal(r.PopulationNotAfter)) {
+		return ErrConflict
+	}
 	if cert.IsCA || cert.SerialNumber == nil || cert.SerialNumber.String() != r.Serial ||
 		!bytes.Equal(cert.RawSubjectPublicKeyInfo, r.SPKI) || sha256.Sum256(cert.RawTBSCertificate) != r.TBSHash {
 		return ErrConflict
@@ -430,6 +440,9 @@ func (s *Store) saveReceipt(tx transaction, id uuid.UUID, der []byte) error {
 		return err
 	}
 	if err := insert(tx, s.config.index("receipt", id[:]), Result{ID: id, Leaf: der, Fingerprint: fingerprint}); err != nil {
+		return err
+	}
+	if err := s.bindMember(tx, id, fingerprint); err != nil {
 		return err
 	}
 	return s.fulfillObligation(tx, id, der)

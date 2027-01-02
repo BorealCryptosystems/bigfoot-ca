@@ -19,12 +19,16 @@ type SignRequest struct {
 	// issuerGeneration claim and its confirmation of the exact CSR DER.
 	// The server enforces selection rights. Fixed and local authorities refuse
 	// this field, including an explicitly empty value.
-	IssuerGeneration *string            `json:"issuerGeneration,omitempty"`
-	CsrPEM           CertificateRequest `json:"csr"`
-	OTT              string             `json:"ott"`
-	NotAfter         TimeDuration       `json:"notAfter"`
-	NotBefore        TimeDuration       `json:"notBefore"`
-	TemplateData     json.RawMessage    `json:"templateData,omitempty"`
+	IssuerGeneration *string `json:"issuerGeneration,omitempty"`
+	// Population selects a pre-existing certificate group within this CA.
+	// Omission asks for the authorized default. A selection requires an
+	// online JWK proof binding this exact name and the original CSR.
+	Population   *string            `json:"population,omitempty"`
+	CsrPEM       CertificateRequest `json:"csr"`
+	OTT          string             `json:"ott"`
+	NotAfter     TimeDuration       `json:"notAfter"`
+	NotBefore    TimeDuration       `json:"notBefore"`
+	TemplateData json.RawMessage    `json:"templateData,omitempty"`
 }
 
 // Validate checks the fields of the SignRequest and returns nil if they are ok
@@ -57,10 +61,10 @@ type SignResponse struct {
 // selector could consume an OTT and sign the supplied fallback CSR instead.
 // The SLH path needs the PEM string before choosing its CSR parser.
 func readSignRequest(r io.Reader, dst *SignRequest, csr any) error {
-	return readSignEnvelope(r, dst, csr, nil)
+	return readSignEnvelope(r, dst, csr, nil, nil)
 }
 
-func readSignEnvelope(r io.Reader, dst *SignRequest, csr any, selector *json.RawMessage) error {
+func readSignEnvelope(r io.Reader, dst *SignRequest, csr any, selector, population *json.RawMessage) error {
 	fields := map[string]any{
 		"csr":          csr,
 		"ott":          &dst.OTT,
@@ -70,6 +74,9 @@ func readSignEnvelope(r io.Reader, dst *SignRequest, csr any, selector *json.Raw
 	}
 	if selector != nil {
 		fields["issuerGeneration"] = selector
+	}
+	if population != nil {
+		fields["population"] = population
 	}
 	return readExactFields(r, fields)
 }
@@ -105,8 +112,8 @@ func readExactFields(r io.Reader, fields map[string]any) error {
 // one-time-token (ott) from the body and creates a new certificate with the
 // information in the certificate request.
 func Sign(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Has("issuerGeneration") {
-		render.Error(w, r, errs.BadRequest("issuer generation belongs in the signing envelope"))
+	if r.URL.Query().Has("issuerGeneration") || r.URL.Query().Has("population") {
+		render.Error(w, r, errs.BadRequest("issuer generation and population belong in the signing envelope"))
 		return
 	}
 	if signRouted(w, r) {

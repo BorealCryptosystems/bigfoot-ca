@@ -25,7 +25,7 @@ import (
 
 // RenewRoutedPeer renews the actual holder from the server's verified TLS
 // state. A nil CSR means renewal. A non-nil CSR must prove a fresh key of
-// the same profile. No client selector or default can redirect this call.
+// an authorized profile. Only the CA policy can redirect this operation.
 // The caller must pass the unmodified state of this request's connection.
 // A nonzero ID on failure requires reconciliation, never a second signature.
 func (a *Authority) RenewRoutedPeer(ctx context.Context, state *tls.ConnectionState, csr []byte) ([]*x509.Certificate, uuid.UUID, error) {
@@ -64,24 +64,41 @@ func (a *Authority) renewRouted(ctx context.Context, old *x509.Certificate, csr 
 	if err != nil || prior.Request.Protocol != registry.Native {
 		return nil, uuid.Nil, denied
 	}
-	profile, err := x.store.IssuedProfile(prior.ID)
+	profile, signer, err := x.store.IssuedProfiles(prior.ID)
 	if err != nil {
 		return nil, uuid.Nil, denied
 	}
 	if _, err = x.store.Revocation(prior.ID); !errors.Is(err, registry.ErrMissing) {
 		return nil, uuid.Nil, denied
 	}
-	route, prov, err := a.successorRoute(snap, prior)
-	if err != nil || prov.AuthorizeRenew(ctx, old) != nil || a.authorizeSignatureSubject(route.profile, old.PublicKey, prov) != nil {
+	q, prov, err := a.successorProvisioner(snap, prior)
+	if err != nil || prov.AuthorizeRenew(ctx, old) != nil {
 		return nil, uuid.Nil, denied
 	}
-	now := time.Now().UTC()
+	originalScope := decision.Scope{
+		Generation: prior.Request.Path.Generation, Protocol: decision.Native, Provisioner: prov.GetID(),
+		Population: prior.Request.Assignment.EffectivePopulation(), Subject: profile, Signer: signer,
+	}
+	originalID, err := nativeDigest("profile", originalScope)
+	if err != nil || originalID != prior.Request.Profile {
+		return nil, uuid.Nil, denied
+	}
+	op := registry.Renew
+	if csr != nil {
+		op = registry.Rekey
+	}
+	expected, err := x.store.PreviewSuccessor(snap.revision, prior.ID, op)
+	if err != nil {
+		return nil, uuid.Nil, routedRefusal(err, denied)
+	}
+	route, err := snap.nativeRoute(q, expected)
+	if err != nil {
+		return nil, uuid.Nil, denied
+	}
+	now := x.store.PopulationTime()
 	leaf, auth, err := a.successorRequest(route, prov, prior, old, profile, csr, proofKind, now)
 	if err != nil {
-		if errors.Is(err, errExplicitIssue) {
-			return nil, uuid.Nil, errs.Forbidden("profile change requires explicit issuance")
-		}
-		return nil, uuid.Nil, denied
+		return nil, uuid.Nil, routedRefusal(err, denied)
 	}
 	if !a.activeX509Provisioner(prov) {
 		return nil, uuid.Nil, denied
@@ -109,44 +126,37 @@ func (a *Authority) renewRouted(ctx context.Context, old *x509.Certificate, csr 
 		if result.ID != uuid.Nil || issuanceUnavailable(err) {
 			return nil, result.ID, errs.New(http.StatusServiceUnavailable, "issuance outcome requires reconciliation")
 		}
-		return nil, uuid.Nil, denied
+		return nil, uuid.Nil, routedRefusal(err, denied)
 	}
 	return chain, result.ID, nil
 }
 
-func (a *Authority) successorRoute(s *issuerSnapshot, prior registry.Reservation) (*nativeRoute, provisioner.Interface, error) {
+// The credential is resolved independently of the proposed successor. Its
+// historical certificate and issuer remain authoritative for holder checks.
+func (a *Authority) successorProvisioner(s *issuerSnapshot, prior registry.Reservation) (registry.Proposal, provisioner.Interface, error) {
 	store := s.lists.store
 	q, err := store.LoadProposal(s.revision.Candidate)
 	if err != nil {
-		return nil, nil, err
+		return registry.Proposal{}, nil, err
 	}
 	var name string
 	for _, b := range q.Spec.Bindings {
 		if b.Protocol == registry.Native && sha256.Sum256([]byte(b.Provisioner)) == prior.Request.Provisioner {
 			if name != "" && name != b.Provisioner {
-				return nil, nil, registry.ErrConflict
+				return registry.Proposal{}, nil, registry.ErrConflict
 			}
 			name = b.Provisioner
 		}
 	}
 	if name == "" {
-		return nil, nil, registry.ErrConflict
+		return registry.Proposal{}, nil, registry.ErrConflict
 	}
 	prov, err := a.LoadProvisionerByID(name)
 	if err != nil || !a.activeX509Provisioner(prov) {
-		return nil, nil, registry.ErrConflict
+		return registry.Proposal{}, nil, registry.ErrConflict
 	}
-	for _, issuer := range q.Spec.Issuers {
-		if issuer.Path.Generation == prior.Request.Path.Generation {
-			assignment := registry.Assignment{Population: prior.Request.Assignment.Population, Authority: store.AuthorityID(), Epoch: store.Epoch(), Revision: s.revision, Policy: q.Policy, Path: issuer.Path}
-			route, err := s.nativeRoute(q, assignment)
-			return route, prov, err
-		}
-	}
-	return nil, nil, registry.ErrConflict
+	return q, prov, nil
 }
-
-var errExplicitIssue = errors.New("explicit issuance required")
 
 func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interface, previous registry.Reservation, old *x509.Certificate,
 	profile decision.Profile, csr []byte, proofKind string, now time.Time) (*x509.Certificate, registry.Authorization, error) {
@@ -156,6 +166,7 @@ func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interf
 	op, proof := decision.Renew, decision.Holder
 	var csrHash registry.Digest
 	public := old.PublicKey
+	algorithm := old.PublicKeyAlgorithm
 	if csr != nil {
 		req, err := casapi.ParseSignatureRequest(csr, issuerDERLimits)
 		if err != nil {
@@ -166,6 +177,7 @@ func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interf
 			return nil, empty, registry.ErrInvalid
 		}
 		target, public = parsed.RawSubjectPublicKeyInfo, parsed.PublicKey
+		algorithm = parsed.PublicKeyAlgorithm
 		op, proof = decision.Rekey, decision.HolderAndNewKey
 		csrHash = sha256.Sum256(csr)
 	}
@@ -173,8 +185,8 @@ func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interf
 	if err != nil {
 		return nil, empty, registry.ErrInvalid
 	}
-	if alg != profile.Algorithm {
-		return nil, empty, errExplicitIssue
+	if a.authorizeSignatureSubject(route.profile, public, prov) != nil {
+		return nil, empty, registry.ErrConflict
 	}
 	previousKey, err := identity.ParseSPKI(initial.SPKI)
 	if err != nil {
@@ -188,16 +200,18 @@ func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interf
 	if err != nil {
 		return nil, empty, err
 	}
+	targetProfile := profile
+	targetProfile.Algorithm = alg
 	scope := decision.Scope{
-		Generation: initial.Path.Generation, Protocol: decision.Native, Provisioner: prov.GetID(),
-		Population: initial.Assignment.EffectivePopulation(), Subject: profile, Signer: route.spec.Profile,
+		Generation: route.spec.Path.Generation, Protocol: decision.Native, Provisioner: prov.GetID(),
+		Population: route.assignment.EffectivePopulation(), Subject: targetProfile, Signer: route.spec.Profile,
 	}
 	policy, ok := route.snap.certificates[scope]
 	if !ok {
 		return nil, empty, registry.ErrConflict
 	}
 	profileID, err := nativeDigest("profile", scope)
-	if err != nil || profileID != initial.Profile {
+	if err != nil {
 		return nil, empty, registry.ErrConflict
 	}
 	facts := decision.Request{
@@ -209,14 +223,12 @@ func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interf
 			NotBefore: old.NotBefore, NotAfter: old.NotAfter,
 		},
 	}
-	if !decision.Evaluate(facts, policy).Allowed() {
-		return nil, empty, registry.ErrConflict
-	}
 	leaf, err := a.successorTemplate(old, route, now)
 	if err != nil {
 		return nil, empty, err
 	}
 	leaf.PublicKey = public
+	leaf.PublicKeyAlgorithm = algorithm
 	if a.isAllowedToSignX509Certificate(leaf) != nil || a.checkRenderedProfile(route.profile, prov, renewalOperation(csr != nil), leaf, true) != nil {
 		return nil, empty, registry.ErrConflict
 	}
@@ -241,7 +253,12 @@ func (a *Authority) successorRequest(route *nativeRoute, prov provisioner.Interf
 		RequestHash: request, CSRHash: csrHash, Profile: profileID, Proof: binding,
 		Previous: previous.ID, Path: route.spec.Path, Revision: route.snap.revision.Number, Publication: publication,
 	}
-	return leaf, registry.Authorization{Original: r, Facts: facts, Initial: policy, Current: policy}, nil
+	auth := registry.Authorization{Original: r, Facts: facts, Initial: policy, Current: policy}
+	leaf.NotAfter, err = route.snap.lists.store.CheckPopulation(auth, leaf.NotBefore, leaf.NotAfter, now)
+	if err != nil {
+		return nil, empty, err
+	}
+	return leaf, auth, nil
 }
 
 func (a *Authority) successorTemplate(old *x509.Certificate, route *nativeRoute, now time.Time) (*x509.Certificate, error) {

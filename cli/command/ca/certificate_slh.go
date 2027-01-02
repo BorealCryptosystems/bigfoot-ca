@@ -178,12 +178,13 @@ func issueSLHCertificate(ctx *cli.Context, authorization cautils.CertificateAuth
 	if err != nil {
 		return err
 	}
-	selected, err := flags.ParseIssuerGeneration(ctx)
+	selected, group, err := flags.ParseIssuerSelection(ctx)
 	if err != nil {
 		return err
 	}
 	signRequest := &api.SignRequest{
 		IssuerGeneration: selected,
+		Population:       group,
 		CsrPEM:           api.CertificateRequest{CertificateRequest: &x509.CertificateRequest{Raw: csrDER}},
 		OTT:              ott, NotBefore: notBefore, NotAfter: notAfter,
 		TemplateData: templateData,

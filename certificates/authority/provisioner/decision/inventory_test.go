@@ -307,3 +307,95 @@ func TestPopulationProjectionAndAudit(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPopulationProjectionWithExemption(t *testing.T) {
+	f := exampleFacts()
+	rules := exampleRules(f)
+	rules.Restrictions = []Restriction{exampleRestriction(f)}
+	g := exampleExemption(f)
+	g.Deadline = g.End.Add(time.Hour)
+	rules.Exceptions = []Exemption{g}
+	report := NewExposureReport(f.Now)
+	if err := report.ObserveGroup(f.Group, rules); err != nil {
+		t.Fatal(err)
+	}
+	if s := report.Result(true); s.Indeterminate || !s.FutureUntil.Equal(g.Deadline) {
+		t.Fatal(s)
+	}
+	report = NewExposureReport(g.End)
+	if err := report.ObserveGroup(f.Group, rules); err != nil {
+		t.Fatal(err)
+	}
+	if s := report.Result(true); s.Indeterminate || !s.FutureUntil.IsZero() {
+		t.Fatal(s)
+	}
+}
+
+func TestPopulationProfileExposurePages(t *testing.T) {
+	a, b, at := inventorySample(t)
+	for _, test := range []struct {
+		name  string
+		valid bool
+	}{
+		{"ECDSA-P256", true}, {"ECDSA-P-256", true}, {"ML-DSA-44", true}, {"RSA-2048", true},
+		{"ECDSA", false}, {"RSA-02048", false}, {"RSA", false}, {"ML-DSA", false},
+	} {
+		if _, err := ParsePopulationAlgorithm(test.name); (err == nil) != test.valid {
+			t.Fatal(test.name, err)
+		}
+	}
+	if _, err := NewProfileExposureReport(at, Algorithm{}); err == nil {
+		t.Fatal("accepted empty focus")
+	}
+	r, err := NewProfileExposureReport(at, a.Subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.RetainPage(-1, 1) == nil || r.RetainPage(1, 1001) == nil {
+		t.Fatal("invalid bounds")
+	}
+	if err := r.RetainPage(1, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []InventoryRow{a, b, b} {
+		if err := r.Add(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.RetainPage(0, 0) == nil {
+		t.Fatal("allowed resetting a running scan")
+	}
+	if _, err := r.Page(0, 1); err == nil {
+		t.Fatal("returned an uncaptured page")
+	}
+	if s := r.Result(true); s.Total != 2 || s.Exposed != 2 || s.Rows != 2 || len(r.rows) != 1 || !s.Indeterminate {
+		t.Fatal(s)
+	}
+	if p, err := r.Page(1, 1); err != nil || len(p) != 1 || p[0].Thumbprint != thumb(b) {
+		t.Fatal(err, p)
+	}
+	summary, err := NewProfileExposureReport(at, a.Subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := summary.RetainPage(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := summary.Add(a); err != nil {
+		t.Fatal(err)
+	}
+	if s := summary.Result(true); s.Rows != 1 || len(summary.rows) != 0 {
+		t.Fatal(s)
+	}
+	a.Uses = []CryptoUse{{Role: CRLSignature, Algorithm: a.Signer}}
+	if d, err := a.LifetimeSeconds(at); err != nil || d <= 0 {
+		t.Fatal(d, err)
+	}
+	m, err := CompileSelection(SelectionFilter{Expression: `conforms = "true"`}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := m.Match(a); err != nil || !ok {
+		t.Fatal("published CRL changed the leaf decision", err)
+	}
+}

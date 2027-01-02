@@ -46,8 +46,10 @@ to disk - either overwriting <crt-file> and <key-file> positional arguments
 or using new files when the **--out-cert**=<file> and **--out-key**=<file>
 flags are used.
 
-Rekey preserves the signature subject profile, including the curve or RSA
-modulus size. Use a new issuance to change the profile. An explicit
+Rekey preserves the signature subject profile by default. For an online
+native rekey with **--ca-root**, an explicit key choice may change the
+profile if the CA permits it. Use **--successor-ca-root** to pin a different
+root for the new chain. The original chain still uses **--ca-root**. An explicit
 **--password-file** also protects the generated replacement key.
 
 Only the SLH proof lifecycle with a local key and a non-composite issuer
@@ -62,7 +64,7 @@ rekeying across different KMS instances.
 
 For an ML-DSA certificate, a newly generated key uses the certificate's
 ML-DSA-44, ML-DSA-65, or ML-DSA-87 parameter set by default. An explicit
-different key type, a different parameter set, or reuse of the old key is
+profile change requires an authorized online rekey. Reuse of the old key is
 refused before the rekey request. The returned chain must validate against
 the selected root before either output is replaced. The **--daemon** flag is
 not supported for ML-DSA certificates.
@@ -244,6 +246,7 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeHTTPListenFlag,
 			acmeChallengeFlag,
 			acmeTLSALPNListenFlag,
+			successorRootFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for verifying the old and replacement chains."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},
@@ -282,6 +285,9 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if selected, err := kemLifecycleInput(certFile); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("successor-ca-root") {
+			return errors.New("--successor-ca-root is unavailable for ML-KEM")
+		}
 		if ctx.IsSet("expected-eku") {
 			return errors.New("--expected-eku applies to signing certificates only")
 		}
@@ -300,6 +306,9 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if _, _, selected, err := compositeInputWithLimit(certFile, maxCompositeBytes); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("successor-ca-root") {
+			return errors.New("--successor-ca-root is unavailable for composite proofs")
+		}
 		return compositeRekey(ctx, certFile, keyFile)
 	}
 	maxSLHBytes, err := utils.SLHMaxBytes(ctx)
@@ -309,6 +318,9 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 	if _, leaf, selected, err := slhLifecycleInput(certFile, maxSLHBytes); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("successor-ca-root") {
+			return errors.New("--successor-ca-root is unavailable for SLH proofs")
+		}
 		if ctx.Bool("daemon") {
 			metadata, err := leaf.Metadata()
 			if err != nil {
@@ -398,9 +410,14 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 		return err
 	}
 	leaf := cert.Leaf
-	mlDSAKeyType, err := selectRekeyMLDSAKeyType(ctx, leaf)
-	if err != nil {
-		return err
+	newProfile := ctx.String("ca-root") != "" && !ctx.Bool("offline") &&
+		(ctx.IsSet("kty") || ctx.IsSet("size") || ctx.IsSet("curve") || givenPrivate != "")
+	var mlDSAKeyType string
+	if !newProfile {
+		mlDSAKeyType, err = selectRekeyMLDSAKeyType(ctx, leaf)
+		if err != nil {
+			return err
+		}
 	}
 	if err := validateRekeyMLDSAExistingSigner(leaf, cert.PrivateKey); err != nil {
 		return err
@@ -449,11 +466,17 @@ func rekeyCertificateAction(ctx *cli.Context) error {
 			return err
 		}
 	}
-	if err := validateRekeyMLDSASigner(leaf, signer); err != nil {
-		return err
-	}
-	if err := provisioner.ValidateSignatureReplacement(leaf.PublicKey, signer.Public()); err != nil {
-		return err
+	if newProfile {
+		if err := checkNewNativeKey(leaf, signer); err != nil {
+			return err
+		}
+	} else {
+		if err := validateRekeyMLDSASigner(leaf, signer); err != nil {
+			return err
+		}
+		if err := provisioner.ValidateSignatureReplacement(leaf.PublicKey, signer.Public()); err != nil {
+			return err
+		}
 	}
 	writeKey := ctx.IsSet("out-key") || givenPrivate == ""
 	var staged *signatureKey

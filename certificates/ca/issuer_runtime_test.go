@@ -38,6 +38,7 @@ import (
 )
 
 type issuerListenerFixture struct {
+	listLifetime          time.Duration
 	revocationSubjects    []decision.Algorithm
 	population            string
 	guard                 *registry.Guard

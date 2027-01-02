@@ -62,7 +62,7 @@ func (s *Store) ByFingerprint(fingerprint Digest) (Reservation, []byte, error) {
 func (g *Guard) AssignSuccessor(ctx context.Context, s *Store, expected Revision, prior uuid.UUID, op Operation, req Selection) (Assignment, error) {
 	if ctx == nil || !g.registered(s) || s.importing || !validID(prior) ||
 		req.Protocol != Native || !validProvisioner(req.Provisioner) || !present(req.Intent) || !present(req.Principal) ||
-		!present(req.RequestHash) || req.Selector != nil || req.SignedSelector != nil || present(req.SignedCSRHash) ||
+		!present(req.RequestHash) || req.Selector != nil || req.SignedSelector != nil || req.GroupSelector != nil || req.SignedGroupSelector != nil || present(req.SignedCSRHash) ||
 		(op != Renew && op != Rekey) || (op == Rekey) != present(req.CSRHash) {
 		return Assignment{}, ErrInvalid
 	}

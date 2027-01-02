@@ -35,7 +35,7 @@ func signedObject(data []byte) (map[string]json.RawMessage, error) {
 		if err != nil || !ok || seen[folded] {
 			return nil, registry.ErrInvalid
 		}
-		for _, key := range []string{"issuerGeneration", "cnf", "x5rt#S256", "sub", "iss", "jti", "step", "aud", "exp", "iat", "nbf", "operation", "csr_sha256", "alg", "x5cInsecure"} {
+		for _, key := range []string{"issuerGeneration", "population", "cnf", "x5rt#S256", "sub", "iss", "jti", "step", "aud", "exp", "iat", "nbf", "operation", "csr_sha256", "alg", "x5cInsecure"} {
 			if strings.EqualFold(key, name) && key != name {
 				return nil, registry.ErrInvalid
 			}
@@ -81,13 +81,13 @@ func validateFixedX5CClaims(token string) error {
 	if err != nil {
 		return err
 	}
-	if _, selected := fields["issuerGeneration"]; selected {
+	if fields["issuerGeneration"] != nil || fields["population"] != nil {
 		return registry.ErrInvalid
 	}
 	return nil
 }
 
-func nativeSelection(p *provisioner.JWK, token string, selector []string, csr []byte, opts provisioner.SignOptions) (registry.Selection, string, error) {
+func nativeSelection(p *provisioner.JWK, token string, selector, group []string, csr []byte, opts provisioner.SignOptions) (registry.Selection, string, error) {
 	var empty registry.Selection
 	_, rest, ok := strings.Cut(token, ".")
 	payload, sig, last := strings.Cut(rest, ".")
@@ -110,7 +110,7 @@ func nativeSelection(p *provisioner.JWK, token string, selector []string, csr []
 	}
 	req := registry.Selection{
 		Protocol: registry.Native, Provisioner: p.GetID(),
-		CSRHash: sha256.Sum256(csr), Selector: selector,
+		CSRHash: sha256.Sum256(csr), Selector: selector, GroupSelector: group,
 	}
 	if raw, ok := fields["issuerGeneration"]; ok {
 		var id string
@@ -118,6 +118,13 @@ func nativeSelection(p *provisioner.JWK, token string, selector []string, csr []
 			return empty, "", registry.ErrInvalid
 		}
 		req.SignedSelector = []string{id}
+	}
+	if raw, ok := fields["population"]; ok {
+		var name string
+		if json.Unmarshal(raw, &name) != nil || !registry.ValidGroupName(name) {
+			return empty, "", registry.ErrInvalid
+		}
+		req.SignedGroupSelector = []string{name}
 	}
 	if raw, ok := fields["cnf"]; ok {
 		cnf, err := signedObject(raw)
@@ -136,6 +143,15 @@ func nativeSelection(p *provisioner.JWK, token string, selector []string, csr []
 	if err != nil {
 		return empty, "", err
 	}
-	req.RequestHash, err = nativeDigest("request", req.Principal, selector, req.CSRHash, opts.NotBefore, opts.NotAfter, opts.TemplateData)
+	if group != nil || req.SignedGroupSelector != nil {
+		if len(group) != 1 || len(req.SignedGroupSelector) != 1 || group[0] != req.SignedGroupSelector[0] ||
+			req.SignedCSRHash != req.CSRHash {
+			return empty, "", registry.ErrConflict
+		}
+		req.RequestHash, err = nativeDigest("group-request", req.Principal, selector, group, req.CSRHash, opts.NotBefore, opts.NotAfter, opts.TemplateData)
+	} else {
+		// Keep the original request digest when no group is selected.
+		req.RequestHash, err = nativeDigest("request", req.Principal, selector, req.CSRHash, opts.NotBefore, opts.NotAfter, opts.TemplateData)
+	}
 	return req, jti, err
 }

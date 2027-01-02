@@ -146,6 +146,16 @@ func readEntry(row InventoryRow, at time.Time) (inventoryEntry, error) {
 	}, nil
 }
 
+// LifetimeSeconds returns the public certificate interval in whole
+// seconds, even for lifetimes beyond the range of a Go duration.
+func (row InventoryRow) LifetimeSeconds(at time.Time) (int64, error) {
+	e, err := readEntry(row, at)
+	if err != nil {
+		return 0, err
+	}
+	return e.cert.NotAfter.Unix() - e.cert.NotBefore.Unix(), nil
+}
+
 // CompileSelection validates a privileged selector. CSV consists of one
 // certificate SHA-256 per record, optionally headed by "thumbprint".
 func CompileSelection(q SelectionFilter, at time.Time) (*SelectionMatcher, error) {

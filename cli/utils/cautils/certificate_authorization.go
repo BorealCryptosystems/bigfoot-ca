@@ -71,6 +71,7 @@ type deferredJWKCertificateToken struct {
 	provisioner *provisioner.JWK
 	attributes  tokenAttrs
 	generation  *string
+	population  *string
 }
 
 func (deferredJWKCertificateToken) certificateAuthorization() {}
@@ -99,6 +100,9 @@ func (a deferredJWKCertificateToken) Token(ctx *cli.Context, csr *x509.Certifica
 	if a.generation != nil {
 		attributes.signingOptions = append(attributes.signingOptions, token.WithClaim("issuerGeneration", *a.generation))
 	}
+	if a.population != nil {
+		attributes.signingOptions = append(attributes.signingOptions, token.WithClaim("population", *a.population))
+	}
 	return generateJWKToken(ctx, a.provisioner, SignType, attributes)
 }
 
@@ -109,12 +113,12 @@ func (a deferredJWKCertificateToken) Token(ctx *cli.Context, csr *x509.Certifica
 // It uses the configured CA and existing provisioner endpoints, performs no
 // issuance or retry, and keeps no subject or provisioner private key here.
 func (f *CertificateFlow) PrepareCertificateAuthorization(ctx *cli.Context, supplied, subject string, sans []string) (CertificateAuthorization, error) {
-	selected, err := flags.ParseIssuerGeneration(ctx)
+	selected, group, err := flags.ParseIssuerSelection(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if selected != nil && f.offline {
-		return nil, errors.New("issuer generation selection requires an online managed authority")
+	if (selected != nil || group != nil) && f.offline {
+		return nil, errors.New("issuer or population selection requires an online managed authority")
 	}
 	sans = slices.Clone(sans)
 	if supplied != "" || f.offline {
@@ -177,10 +181,11 @@ func (f *CertificateFlow) PrepareCertificateAuthorization(ctx *cli.Context, supp
 			provisioner: jwk,
 			attributes:  attributes,
 			generation:  selected,
+			population:  group,
 		}, nil
 	}
-	if selected != nil {
-		return nil, errors.New("issuer generation selection requires a JWK provisioner")
+	if selected != nil || group != nil {
+		return nil, errors.New("issuer or population selection requires a JWK provisioner")
 	}
 	value, err := tokenForProvisioner(ctx, p, SignType, attributes)
 	if err != nil {
@@ -213,7 +218,7 @@ func (f *CertificateFlow) CreateAuthorizedSignRequest(ctx *cli.Context, authoriz
 	if err != nil {
 		return nil, nil, err
 	}
-	request.IssuerGeneration, err = flags.ParseIssuerGeneration(ctx)
+	request.IssuerGeneration, request.Population, err = flags.ParseIssuerSelection(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

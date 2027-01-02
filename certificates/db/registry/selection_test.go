@@ -28,6 +28,11 @@ func selectionPair(t *testing.T, engine Engine) *selectionSite {
 	t.Helper()
 	f := initFixture(t, engine)
 	s := f.open(t)
+	return pairOnStore(t, s, f)
+}
+
+func pairOnStore(t *testing.T, s *Store, f fixture) *selectionSite {
+	t.Helper()
 	e1, e3 := guardIssuer(t, s, f), crlSecond(t, s)
 	first, second := crlRegister(t, s, e1, crlFirstURL), crlRegister(t, s, e3, crlNextURL)
 	g := guardOpen(t, s)

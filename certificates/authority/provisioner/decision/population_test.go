@@ -323,3 +323,25 @@ func TestPopulationDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestPopulationWindowDiagnostics(t *testing.T) {
+	f := exampleFacts()
+	p := exampleRules(f).Policy
+	w := p.Windows[0]
+	w.ID = "new-key"
+	w.Operation = Rekey
+	w.Start = f.Now.Add(time.Hour)
+	p.Windows = append(p.Windows, w)
+	d := PopulationWindow(p, Renew, f.Now, f.Generation)
+	if d.Reason != "NO_ACTIVE_WINDOW" || !d.RekeyStart.Equal(w.Start) || !slices.Equal(d.RekeyProfiles, w.Profiles) {
+		t.Fatal(d)
+	}
+	d.RekeyProfiles[0] = Algorithm{}
+	if w.Profiles[0] != f.Subject {
+		t.Fatal("borrowed mutable policy")
+	}
+	d = PopulationWindow(p, Issue, f.Now, [16]byte{})
+	if d.Reason != "" || d.WindowID != "normal" || d.Generation != f.Generation || d.PolicyVersion != p.Version {
+		t.Fatal(d)
+	}
+}

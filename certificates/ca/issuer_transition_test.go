@@ -65,13 +65,18 @@ func makeTransitionIssuer(t *testing.T, name, addr string, pq bool) transitionIs
 
 func transitionIssuerWithKeys(t *testing.T, name, addr string, parent, key crypto.Signer) transitionIssuer {
 	t.Helper()
+	return transitionIssuerWithValidity(t, name, addr, parent, key, 72*time.Hour, time.Hour)
+}
+
+func transitionIssuerWithValidity(t *testing.T, name, addr string, parent, key crypto.Signer, lifetime, parentEvidence time.Duration) transitionIssuer {
+	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	issue := func(cn string, n int64, issuer *x509.Certificate, subject crypto.Signer) *x509.Certificate {
 		t.Helper()
 		tmpl := &x509.Certificate{
 			SerialNumber: big.NewInt(n), Subject: pkix.Name{CommonName: cn},
 			IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(72 * time.Hour),
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(lifetime),
 		}
 		if issuer == nil {
 			issuer = tmpl
@@ -86,7 +91,7 @@ func transitionIssuerWithKeys(t *testing.T, name, addr string, parent, key crypt
 	cert := issue(name, 2, root, key)
 	require.NoError(t, cert.CheckSignatureFrom(root))
 	crl, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
-		Number: big.NewInt(1), ThisUpdate: now, NextUpdate: now.Add(time.Hour),
+		Number: big.NewInt(1), ThisUpdate: now, NextUpdate: now.Add(parentEvidence),
 	}, root, parent)
 	require.NoError(t, err)
 	_, alg, err := decision.ParseSingleSigner(cert.RawSubjectPublicKeyInfo)
@@ -105,14 +110,19 @@ func transitionIssuerWithKeys(t *testing.T, name, addr string, parent, key crypt
 
 func (e *transitionIssuer) register(t *testing.T, s *registry.Store) {
 	t.Helper()
+	e.registerWithFreshness(t, s, 3600)
+}
+
+func (e *transitionIssuer) registerWithFreshness(t *testing.T, s *registry.Store, seconds uint64) {
+	t.Helper()
 	pin := sha256.Sum256(e.parent.Raw)
 	require.NoError(t, s.PinAnchor(e.parent.Raw, pin, time.Now()))
 	path, err := s.RegisterPath(uuid.New(), e.source.Reference(), pin, [][]byte{e.cert.Raw}, time.Now())
 	require.NoError(t, err)
-	require.NoError(t, s.RecordParent(path, e.parentCRL, time.Now(), 3600))
+	require.NoError(t, s.RecordParent(path, e.parentCRL, time.Now(), seconds))
 	ref, err := s.RegisterCRLScope(registry.CRLScope{Owner: path, IDP: e.url})
 	require.NoError(t, err)
-	e.spec.MaxAgeSeconds = 3600
+	e.spec.MaxAgeSeconds = seconds
 	e.spec.Path = path
 	e.spec.CRLScope = ref
 }
@@ -155,11 +165,14 @@ func (f *issuerListenerFixture) openTransition(t *testing.T, cfg *config.Config,
 	t.Cleanup(f.closeTransition)
 	guard, err := registry.NewGuard([]*registry.Store{s}, 300*time.Second, 32)
 	require.NoError(t, err)
-	service, err := NewIssuerService(cfg, s, guard, time.Hour)
+	if f.listLifetime == 0 {
+		f.listLifetime = time.Hour
+	}
+	service, err := NewIssuerService(cfg, s, guard, f.listLifetime)
 	require.NoError(t, err)
 	if cut != nil {
 		require.NoError(t, service.Runtime().Close())
-		service.runtime, err = authority.NewIssuerRuntime(s, guard, time.Hour, func(x *authority.ScopedLists, urls []string) (authority.ReadList, error) {
+		service.runtime, err = authority.NewIssuerRuntime(s, guard, f.listLifetime, func(x *authority.ScopedLists, urls []string) (authority.ReadList, error) {
 			read, err := service.bind(x, urls)
 			if err != nil {
 				return nil, err
@@ -220,6 +233,9 @@ func (f issuerListenerFixture) transitionPolicy(t *testing.T, active []transitio
 	}
 	spec.Bindings[0].Population = f.population
 	rules := listenerRules(spec.Issuers)
+	if f.listLifetime != 0 {
+		rules.LifetimeSeconds = uint64(f.listLifetime / time.Second)
+	}
 	mask, ok := decision.ExtendedUsages([]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	require.True(t, ok)
 	for _, e := range active {

@@ -32,6 +32,11 @@ import (
 
 func sdkSelectionToken(t *testing.T, signer gojose.Signer, subject string, der []byte, selector *string) string {
 	t.Helper()
+	return sdkGroupToken(t, signer, subject, der, selector, nil)
+}
+
+func sdkGroupToken(t *testing.T, signer gojose.Signer, subject string, der []byte, selector, group *string) string {
+	t.Helper()
 	now := time.Now().Unix()
 	digest := sha256.Sum256(der)
 	claims := map[string]any{
@@ -42,6 +47,9 @@ func sdkSelectionToken(t *testing.T, signer gojose.Signer, subject string, der [
 	}
 	if selector != nil {
 		claims["issuerGeneration"] = *selector
+	}
+	if group != nil {
+		claims["population"] = *group
 	}
 	payload, err := json.Marshal(claims)
 	require.NoError(t, err)

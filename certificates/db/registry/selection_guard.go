@@ -47,20 +47,8 @@ func (g *Guard) assign(ctx context.Context, s *Store, expected Revision, k routi
 		if !present(rev.Candidate) {
 			return ErrConflict
 		}
-		p.issuer, err = k.resolve(current)
-		if err != nil {
-			return err
-		}
-		binding, err := current.binding(k.Protocol, k.Provisioner, k.Principal)
-		if err != nil {
-			return err
-		}
-		selectedPopulation := binding.Population
-		if selectedPopulation == "all" {
-			selectedPopulation = ""
-		}
-		p.binding = Assignment{Population: selectedPopulation, Authority: s.AuthorityID(), Epoch: s.Epoch(), Revision: rev, Path: p.issuer.Path, Policy: current.Policy}
-		return nil
+		p.binding, p.issuer, err = s.groupRoute(tx, rev, current, k, p.started)
+		return err
 	})
 	if err != nil {
 		return Assignment{}, err
@@ -195,7 +183,11 @@ func (p routePlan) local(s *Store, tx transaction) error {
 	if head != p.binding.Revision {
 		return p.key.staleRevision()
 	}
-	if current.Policy != p.binding.Policy {
+	again, _, err := s.groupRoute(tx, head, current, p.key, s.PopulationTime())
+	if err != nil {
+		return err
+	}
+	if current.Policy != p.binding.Policy || again != p.binding {
 		return ErrConflict
 	}
 	if _, err = s.activationRecord(tx, head); err != nil {

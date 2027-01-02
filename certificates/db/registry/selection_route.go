@@ -20,6 +20,7 @@ type routingKey struct {
 	Previous                                               uuid.UUID `json:",omitzero"`
 	Operation                                              Operation `json:",omitzero"`
 	Population                                             string    `json:",omitempty"`
+	GroupName                                              string    `json:",omitempty"`
 }
 
 func (r Selection) normalize() (routingKey, error) {
@@ -32,6 +33,16 @@ func (r Selection) normalize() (routingKey, error) {
 	k := routingKey{
 		Protocol: r.Protocol, Provisioner: r.Provisioner, Intent: r.Intent, Principal: r.Principal,
 		RequestHash: r.RequestHash, CSRHash: r.CSRHash, SignedCSRHash: r.SignedCSRHash,
+	}
+	if r.GroupSelector != nil || r.SignedGroupSelector != nil {
+		if r.Protocol != Native || len(r.GroupSelector) != 1 || len(r.SignedGroupSelector) != 1 ||
+			!ValidGroupName(r.GroupSelector[0]) {
+			return routingKey{}, ErrInvalid
+		}
+		if r.SignedGroupSelector[0] != r.GroupSelector[0] || !present(r.SignedCSRHash) {
+			return routingKey{}, ErrConflict
+		}
+		k.GroupName = r.GroupSelector[0]
 	}
 	if r.Selector == nil && r.SignedSelector == nil {
 		return k, nil

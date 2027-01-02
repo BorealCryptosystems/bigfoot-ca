@@ -137,10 +137,23 @@ func (p *PreparedPreauthorizedSign) BindRA(ctx context.Context, intent, principa
 	r := p.ra.route
 	x := r.snap.lists
 	b := RABinding{Intent: intent, Principal: principal, Request: request, CSR: csr, Assignment: r.assignment}
-	as, err := x.guard.AssignIssuer(ctx, x.store, r.snap.revision, b.selection(p.authority.config.RAOperations.Provisioner))
-	if err != nil || as != r.assignment {
+	selection := b.selection(p.authority.config.RAOperations.Provisioner)
+	expected, err := x.store.PreviewIssuer(r.snap.revision, selection)
+	if err != nil {
+		return nil, err
+	}
+	// The authenticated RA principal becomes known at binding. The fixed
+	// generation, path and historical authorization must remain unchanged.
+	prepared := r.assignment
+	prepared.Group, prepared.GroupRevision = expected.Group, expected.GroupRevision
+	if prepared != expected {
 		return nil, registry.ErrConflict
 	}
+	as, err := x.guard.AssignIssuer(ctx, x.store, r.snap.revision, selection)
+	if err != nil || as != expected {
+		return nil, registry.ErrConflict
+	}
+	b.Assignment = as
 	pinned := b
 	if !p.ra.binding.CompareAndSwap(nil, &pinned) {
 		return nil, registry.ErrConflict
@@ -164,6 +177,7 @@ func (p *PreparedPreauthorizedSign) signRA(ctx context.Context, csr *x509.Certif
 	}
 	a := p.authority
 	route := prepared.route
+	route.assignment = b.Assignment
 	request, err := casapi.ParseSignatureRequest(bytes.Clone(csr.Raw), issuerDERLimits)
 	if err != nil {
 		return nil, err

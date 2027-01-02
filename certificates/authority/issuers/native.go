@@ -15,6 +15,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	casapi "github.com/BorealCryptosystems/bigfoot-ca/certificates/cas/apiv1"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
@@ -93,7 +95,7 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 	if b.store != s || b.path != r.Path {
 		return empty, ErrSource
 	}
-	now := time.Now().UTC()
+	now := s.PopulationTime()
 	current, err := s.CurrentRevision()
 	if err != nil {
 		return empty, err
@@ -109,7 +111,7 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 	if r.Protocol == registry.ACME {
 		spec, err = b.acmeSpec(proposal, auth, now)
 	} else {
-		spec, err = b.nativeSpec(proposal, auth, now)
+		spec, err = b.nativeSpec(proposal, auth, template.NotBefore, template.NotAfter, now)
 	}
 	if err != nil {
 		return empty, err
@@ -152,6 +154,29 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 		}
 		r = auth.Original
 	}
+	// ACME derives the operation and predecessor only after checking the
+	// final order. Clamp the resulting certificate before any reservation,
+	// and bind the final TBS without invoking the classification twice.
+	until, err := s.CheckPopulation(auth, leaf.NotBefore, leaf.NotAfter, s.PopulationTime())
+	if err != nil {
+		return empty, err
+	}
+	if until.Before(leaf.NotAfter) {
+		leaf.NotAfter = until
+		plan, err = source.prepare(&leaf, chain.DER[len(chain.DER)-1], spki)
+		if err != nil {
+			return empty, err
+		}
+		if composite.CheckTransportChain(append(slices.Clone(chain.DER), make([]byte, plan.MaxDERSize()))) != nil {
+			return empty, ErrPath
+		}
+		r.TBSHash = plan.TBSHash()
+	}
+	if r.Assignment.Group != uuid.Nil {
+		r.PopulationNotBefore = leaf.NotBefore.UTC().Truncate(time.Second)
+		r.PopulationNotAfter = leaf.NotAfter.UTC().Truncate(time.Second)
+	}
+	auth.Original = r
 	if err = ctx.Err(); err != nil {
 		return empty, err
 	}
@@ -220,6 +245,11 @@ func (c *Catalog) issueSubject(ctx context.Context, guard *registry.Guard, s *re
 				return nil, err
 			}
 		}
+		// Taking the signer lock can cross a policy boundary. Do not carry
+		// the earlier dispatch decision through that wait.
+		if err := footprint.RecheckPopulation(ctx); err != nil {
+			return nil, err
+		}
 		switch key := b.key.(type) {
 		case singleKey:
 			signed, err := plan.Sign(key.signer)
@@ -287,7 +317,7 @@ func nativeSubject(s *registry.Store, r registry.Request, der []byte) ([]byte, e
 	}
 }
 
-func (b *bound) nativeSpec(p registry.Proposal, a registry.Authorization, now time.Time) (registry.IssuerSpec, error) {
+func (b *bound) nativeSpec(p registry.Proposal, a registry.Authorization, before, after, now time.Time) (registry.IssuerSpec, error) {
 	var zero registry.IssuerSpec
 	f := a.Facts
 	f.Now = now
@@ -296,8 +326,11 @@ func (b *bound) nativeSpec(p registry.Proposal, a registry.Authorization, now ti
 		(f.Previous == nil) != (a.Original.Operation == registry.Issue) || f.Account != "" || sha256.Sum256([]byte(f.Scope.Provisioner)) != a.Original.Provisioner {
 		return zero, registry.ErrConflict
 	}
-	grant := decision.EvaluateBoth(f, a.Initial, a.Current)
-	if !grant.Allowed() || grant.Operation != f.Intent {
+	operation, err := b.store.EvaluateAssignment(a, before, after, now)
+	if err != nil {
+		return zero, err
+	}
+	if operation != f.Intent {
 		return zero, registry.ErrConflict
 	}
 	fresh, err := b.ready(now)

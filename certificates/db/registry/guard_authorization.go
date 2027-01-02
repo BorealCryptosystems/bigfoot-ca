@@ -159,10 +159,22 @@ func (f Footprint) permit(tx transaction, p Proposal, now time.Time) error {
 			return ErrConflict
 		}
 	}
-	facts.Now = now
-	outcome := decision.EvaluateBoth(facts, a.Initial, a.Current)
+	outcome, destination, err := f.store.evaluateGroups(tx, a, r.PopulationNotBefore, r.PopulationNotAfter, now)
+	if err != nil {
+		return err
+	}
+	if validID(r.Assignment.Group) && !outcome.NotAfter.Equal(r.PopulationNotAfter) {
+		return ErrConflict
+	}
 	if !outcome.Allowed() || Operation(outcome.Operation) != r.Operation {
 		return ErrConflict
+	}
+	if f.issuedDecisions != nil {
+		f.issuedDecisions.Current = recordedDecision(outcome)
+		if destination.Allowed() {
+			d := recordedDecision(destination)
+			f.issuedDecisions.Destination = &d
+		}
 	}
 	return nil
 }

@@ -86,6 +86,7 @@ func TestSharedGuardActivationSQL(t *testing.T) {
 			}
 			input.Expected = head
 			must(t, gb.CheckCurrent(t.Context(), b, input))
+			testSharedPopulationActivation(t, a, b, ga, gb)
 			// Invalid setup must not replace the running incarnation.
 			invalid := sharedPeer(t, target, f.c)
 			if _, err := NewSharedGuard([]*Store{invalid, invalid}, time.Second, 8, idA); err != ErrConflict {
@@ -157,5 +158,55 @@ func TestSharedGuardIndependentEffectsSQL(t *testing.T) {
 				t.Fatal("committed effect replayed")
 			}
 		})
+	}
+}
+
+// Independent database sessions must serialize different approvals for a
+// single catalog version. No process-local guard can decide this conflict.
+func testSharedPopulationActivation(t *testing.T, a, b *Store, ga, gb *Guard) {
+	t.Helper()
+	ctx := t.Context()
+	refs := make([]Digest, 2)
+	for i, store := range []*Store{a, b} {
+		base, c, err := store.CertificateGroups()
+		must(t, err)
+		c.Groups = append(c.Groups, CertificateGroup{ID: uuid.New(), Name: []string{"alpha", "beta"}[i], State: GroupActive})
+		proposal, err := store.PreparePopulation(ctx, PopulationDraft{Base: base, Catalog: c, Action: "configure", Author: "owner", Reason: "shared activation"})
+		must(t, err)
+		refs[i] = proposal.Fingerprint()
+		must(t, store.ApprovePopulation(ctx, refs[i], "reviewer"))
+	}
+	start := make(chan struct{})
+	type result struct {
+		rev PopulationRevision
+		err error
+	}
+	results := make(chan result, 2)
+	for i, store := range []*Store{a, b} {
+		go func() {
+			<-start
+			head, err := []*Guard{ga, gb}[i].ActivatePopulation(ctx, store, refs[i], "publisher")
+			results <- result{head, err}
+		}()
+	}
+	close(start)
+	x, y := <-results, <-results
+	if x.err != nil {
+		x, y = y, x
+	}
+	if x.err != nil || y.err != ErrConflict || x.rev.Number != 1 {
+		t.Fatalf("expected one decision and one conflict: %v / %v", x.err, y.err)
+	}
+	for _, store := range []*Store{a, b} {
+		base, c, err := store.CertificateGroups()
+		must(t, err)
+		if base != x.rev || len(c.Groups) != 2 {
+			t.Fatal("inconsistent group revision")
+		}
+	}
+	again, err := gb.ActivatePopulation(ctx, b, x.rev.Digest, "publisher")
+	must(t, err)
+	if again != x.rev {
+		t.Fatal("duplicate activation")
 	}
 }

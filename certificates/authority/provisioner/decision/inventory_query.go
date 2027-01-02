@@ -491,3 +491,25 @@ func (n *predicate) trackSerials(out map[string]string) {
 	n.left.trackSerials(out)
 	n.right.trackSerials(out)
 }
+
+// ParsePopulationAlgorithm parses an exact algorithm selector, independently
+// of provider availability. Ambiguous family names require a family query.
+func ParsePopulationAlgorithm(name string) (Algorithm, error) {
+	a := Algorithm{Name: name}
+	switch {
+	case strings.HasPrefix(name, "ECDSA-P"):
+		curve := strings.TrimPrefix(name, "ECDSA-P")
+		a = Algorithm{Name: "ECDSA", Curve: "P-" + strings.TrimPrefix(curve, "-")}
+	case strings.HasPrefix(name, "RSA"):
+		value := strings.TrimPrefix(strings.TrimPrefix(name, "RSA"), "-")
+		n, err := strconv.ParseUint(value, 10, 32)
+		if err != nil || strconv.FormatUint(n, 10) != value {
+			return Algorithm{}, ErrSelection
+		}
+		a = Algorithm{Name: "RSA", Bits: uint32(n)}
+	}
+	if !validKeyAlgorithm(a) {
+		return Algorithm{}, ErrSelection
+	}
+	return a, nil
+}

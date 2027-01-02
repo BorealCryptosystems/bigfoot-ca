@@ -111,7 +111,7 @@ func (e inventoryEntry) conforms(at time.Time) truth {
 	f := PopulationFacts{
 		Group: r.Group, Now: at, Operation: Issue, Generation: id,
 		Subject: r.Subject, Signer: r.Signer, NotBefore: e.cert.NotBefore, NotAfter: e.cert.NotAfter,
-		Uses: r.Uses,
+		Uses: slices.DeleteFunc(slices.Clone(r.Uses), func(u CryptoUse) bool { return u.Role == CRLSignature }),
 	}
 	d := EvaluatePopulation(f, r.Rules)
 	switch d.Reason {

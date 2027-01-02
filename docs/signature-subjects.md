@@ -93,6 +93,87 @@ for example `"allowedOperations":{"values":["issue"]}` inside
 `signaturePolicy`. A stale revision or omission of an existing restriction
 on replacement is a conflict. Read the current configuration before retrying.
 
+## Select a certificate group
+
+A managed X.509 authority applies the current certificate group policy
+in addition to the provisioner's grants and the issuer's lifecycle and
+key restrictions. The administrative group belongs to the certificate
+within that authority. Two leaves for the same subject, even with the same
+public key, can have different policies. Use the SHA-256 digest of the
+complete DER certificate to distinguish them.
+
+For initial online JWK issuance, `ca certificate`, `ca sign` and `ca token`
+accept one `--population` with the exact group name. Names are case
+sensitive UTF-8, up to 256 bytes, without leading or trailing whitespace,
+control characters or the replacement character. UUIDs are reserved
+for stable internal identifiers. `default` identifies
+the default group. `all` is reserved for authorization bindings. Omitting
+the option keeps the authority's default selection. This option has a
+different purpose from `ca issuer plan --population`, which configures a
+provisioner binding.
+
+```sh
+bigfoot ca certificate --ca-url "$CA_URL" --root service.pem \
+  --ca-root classic.pem --provisioner "$JWK" --population moving \
+  --provisioner-password-file provisioner.pass --password-file leaf.pass \
+  --kty EC same.example old.crt old.key
+```
+
+The service verifies the JWK signature, the group name, any requested
+issuer generation and the SHA-256 confirmation of the exact CSR DER.
+With a separate token, specify the same group and generation choices on
+both commands and bind the token using `--cnf-file` or `--cnf`.
+For `POST /sign`, include the exact `population` string in the JSON body
+and in the signed token, with `cnf.x5rt#S256` in the token. The SDK uses
+`api.SignRequest.Population` (a string pointer, nil when omitted) with
+`SignWithContext`, `SignCompositeWithLimit` or `SignSLHWithLimit`.
+Callers embedding the authority use `SignRoutedWithPopulation` with nil
+or a single name. A policy can select another authorized generation when
+none was requested. A contradictory explicit generation is refused.
+Omit caller-controlled template data and validity overrides when selecting
+a population. They are outside the CSR confirmation, including when the
+provisioner has one fixed issuer.
+
+Renewal and rekey use the stored predecessor and current membership.
+A holder cannot pick another group in either request. Each operation
+checks its own permission at the time of use. The new validity ends at
+the earliest applicable limit. An approved return after remediation can
+shorten it further and applies only to a compliant rekey. The previous
+certificate retains its own validity, revocation state and original issuer.
+
+For online native lifecycle commands, supply `--ca-root` for the old
+chain. A managed response must verify under that signing anchor unless
+you explicitly pin another one with `--successor-ca-root`. The latter
+option applies to single-run native signing-key operations only, excluding
+composite proofs, SLH proofs and ML-KEM enrollment. `--root` independently
+authenticates the HTTPS server. Use the next commands as **alternatives**.
+The first preserves the public key. The second requests a new ML-DSA-65
+key and requires an active rekey grant.
+
+```sh
+bigfoot ca renew --ca-url "$CA_URL" --root service.pem --ca-root classic.pem \
+  --successor-ca-root pq.pem --password-file leaf.pass --out renewed.crt old.crt old.key
+
+bigfoot ca rekey --ca-url "$CA_URL" --root service.pem --ca-root classic.pem \
+  --successor-ca-root pq.pem --password-file leaf.pass --kty ML-DSA-65 \
+  --out-cert new.crt --out-key new.key old.crt old.key
+```
+
+For native policy refusals, inspect the optional JSON `code` and
+`message` (SDK `errs.Error.Code` and `Message()`). An unknown or
+unauthorized group returns `GROUP_UNKNOWN`. A rejected key can return
+`SUBJECT_ALGORITHM_DENIED` or `REKEY_REQUIRED`. The latter never starts a
+rekey. `NO_ACTIVE_WINDOW` and `OPERATION_DENIED` describe a missing grant
+at this instant. A reported profile or future UTC boundary is guidance,
+not permission to sign or retry. When an issuance ID accompanies an
+uncertain result, preserve the key and resolve that issuance before taking
+any further action.
+
+ACME orders keep their server-selected assignment and authenticated
+account. The ACME payload does not accept a group name. The current policy
+also applies at finalization. A change may prevent a pending order from
+being signed. The `replaces` link alone does not grant issuance rights.
+
 ## Renewal overrides
 
 A provisioner inherits the authority's `disableRenewal` setting when the
@@ -308,10 +389,11 @@ options, a lone `--password-file` continues to supply the provisioner
 password on the historical unpinned path. The resulting key on that path
 is unencrypted. Use a signing anchor and a distinct password for each role.
 
-Rekey requires a fresh key in the same subject profile, including the same
-curve or RSA modulus size. For a composite subject both components change.
-Use a new issuance authorization to change profiles. Supplying
-`--password-file` at rekey also protects the new local key.
+Rekey requires a fresh key. The default preserves the subject profile,
+including the curve or RSA modulus size. Online native rekey with a
+signing anchor can request a different key explicitly when the group
+policy and issuer permit it. For a composite subject both components
+change. Supplying `--password-file` at rekey protects the new local key.
 
 Use single-run rekey unless using the local-key SLH proof loop with a
 non-composite issuer. The ordinary renewal daemon retains its key. Its

@@ -4,6 +4,26 @@
 
 Bigfoot CA 0.4.0 includes this opt-in API. A registration authority (RA) submits one decision, then reads its outcome even if it never received the response. The RA must persist a unique association between its business decision and a random operation ID **before** sending. Mark the decision submitted before entering the transport. Disable redirects, automatic retries and proxy replay. Never submit a second POST or assign a new ID to an uncertain decision.
 
+## Certificate groups and revocation lists
+
+The managed RA profile keeps its fixed issuer and its authenticated
+provisioner binding. The server resolves group membership when binding
+the RA operation and checks the active rules again at issuance. A group
+policy cannot select another RA signing path or expand the provisioner's
+rights. The RA request format has no caller-selected group field.
+After losing a response, observe the original operation even if a policy
+has changed in the meantime.
+
+A restriction on signing a new CRL can delay publication without blocking
+the durable revocation decision. For a shared list, the signer must pass
+the applicable restrictions for every group represented by an issued
+certificate in that scope. A group-specific exception does not authorize
+the same signature on behalf of the other groups. Existing published
+lists retain their own coverage and validity. Verify the receipt's
+publication status and the signed list independently. If signing is
+blocked, restore an authorized publication path before the current list
+expires. Do not submit the revocation again.
+
 ## Preparing a stopped authority
 
 The RA profile is `classic`. Only RSA, ECDSA and Ed25519 signing requests are accepted. Use the separate ACME enrollment flow for KEM keys.

@@ -31,7 +31,7 @@ func (a *Authority) holderPath(fingerprint registry.Digest, presented []byte, pa
 	if err != nil {
 		return nil, nil, err
 	}
-	_, prov, err := a.successorRoute(snap, prior)
+	_, prov, err := a.successorProvisioner(snap, prior)
 	if err != nil {
 		return nil, nil, registry.ErrInvalid
 	}
@@ -240,7 +240,7 @@ func holderReplayKey(token, jti string) (string, error) {
 			return "", registry.ErrInvalid
 		}
 		obj, err := signedObject(raw)
-		if err != nil || obj["issuerGeneration"] != nil {
+		if err != nil || obj["issuerGeneration"] != nil || obj["population"] != nil {
 			return "", registry.ErrInvalid
 		}
 	}

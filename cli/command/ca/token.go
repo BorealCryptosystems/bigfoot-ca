@@ -34,7 +34,7 @@ func tokenCommand() cli.Command {
 [**--output-file**=<file>] [**--kms**=uri] [**--key**=<file>] [**--san**=<SAN>] [**--offline**]
 [**--revoke**] [**--x5c-cert**=<file>] [**--x5c-key**=<file>] [**--x5c-insecure**]
 [**--sshpop-cert**=<file>] [**--sshpop-key**=<file>]
-[**--cnf**=<fingerprint>] [**--cnf-file**=<file>] [**--issuer-generation**=<uuid>]
+[**--cnf**=<fingerprint>] [**--cnf-file**=<file>] [**--issuer-generation**=<uuid>] [**--population**=<name>]
 [**--ssh**] [**--host**] [**--principal**=<name>] [**--k8ssa-token-path**=<file>]
 [**--ca-url**=<uri>] [**--root**=<file>] [**--context**=<name>]
 [**--set**=<key=value>] [**--set-file**=<file>]`,
@@ -250,6 +250,7 @@ multiple principals.`,
 			flags.Confirmation,
 			flags.ConfirmationFile,
 			flags.IssuerGeneration,
+			flags.CertificatePopulation,
 			cli.StringFlag{
 				Name: "key",
 				Usage: `The private key <file> used to sign the JWT. This is usually downloaded from
@@ -290,16 +291,16 @@ be invalid for any other API request.`,
 }
 
 func tokenAction(ctx *cli.Context) error {
-	selected, err := flags.ParseIssuerGeneration(ctx)
+	selected, group, err := flags.ParseIssuerSelection(ctx)
 	if err != nil {
 		return err
 	}
-	if selected != nil {
+	if selected != nil || group != nil {
 		if ctx.Bool("offline") || ctx.Bool("ssh") || ctx.Bool("revoke") || ctx.Bool("renew") || ctx.Bool("rekey") || ctx.String("x5c-cert") != "" {
-			return errors.New("--issuer-generation requires an online JWK token for initial X.509 issuance")
+			return errors.New("--issuer-generation or --population requires an online JWK token for initial X.509 issuance")
 		}
 		if ctx.String("cnf") == "" && ctx.String("cnf-file") == "" {
-			return errors.New("--issuer-generation requires --cnf-file or --cnf for the exact CSR")
+			return errors.New("--issuer-generation or --population requires --cnf-file or --cnf for the exact CSR")
 		}
 	}
 	if err := errs.NumberOfArguments(ctx, 1); err != nil {
@@ -381,7 +382,7 @@ func tokenAction(ctx *cli.Context) error {
 	// Add options to create a confirmation claim if a CSR or SSH public key is
 	// passed.
 	var tokenOpts []cautils.Option
-	if cnfFile != "" && selected != nil {
+	if cnfFile != "" && (selected != nil || group != nil) {
 		csr, err := readSelectedTokenCSR(ctx, cnfFile)
 		if err != nil {
 			return err

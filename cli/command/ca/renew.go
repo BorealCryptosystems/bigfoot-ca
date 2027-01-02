@@ -262,6 +262,7 @@ Valid time units are "ns", "us" (or "µs"), "ms", "s", "m", "h".`,
 			acmeHTTPListenFlag,
 			acmeChallengeFlag,
 			acmeTLSALPNListenFlag,
+			successorRootFlag,
 			cli.StringFlag{Name: "ca-root", Usage: "Trusted signing root PEM for verifying the old and renewed chains."},
 			cli.StringFlag{Name: "authority-id", Usage: "Stable logical CA ID for an online v1 proof."},
 			cli.StringFlag{Name: "provisioner-id", Usage: "Stable authorizing provisioner ID for an online v1 proof."},
@@ -299,6 +300,9 @@ func renewCertificateAction(ctx *cli.Context) error {
 	if selected, err := kemLifecycleInput(certFile); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("successor-ca-root") {
+			return errors.New("--successor-ca-root is unavailable for ML-KEM")
+		}
 		if ctx.IsSet("expected-eku") {
 			return errors.New("--expected-eku applies to signing certificates only")
 		}
@@ -316,6 +320,9 @@ func renewCertificateAction(ctx *cli.Context) error {
 	if _, _, selected, err := compositeInputWithLimit(certFile, maxCompositeBytes); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("successor-ca-root") {
+			return errors.New("--successor-ca-root is unavailable for composite proofs")
+		}
 		return compositeRenew(ctx, certFile, keyFile)
 	}
 	maxSLHBytes, err := utils.SLHMaxBytes(ctx)
@@ -325,6 +332,9 @@ func renewCertificateAction(ctx *cli.Context) error {
 	if _, _, selected, err := slhLifecycleInput(certFile, maxSLHBytes); err != nil {
 		return err
 	} else if selected {
+		if ctx.IsSet("successor-ca-root") {
+			return errors.New("--successor-ca-root is unavailable for SLH proofs")
+		}
 		return slhRenew(ctx, certFile, keyFile)
 	}
 	passFile := ctx.String("password-file")
@@ -503,6 +513,7 @@ func runExecCmd(execCmd string) error {
 type renewer struct {
 	resultWriter   io.Writer
 	signingContext *cli.Context
+	successorRoot  []byte
 	expectedUsages []x509.ExtKeyUsage
 	client         cautils.CaClient
 	transport      *http.Transport
@@ -522,6 +533,10 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 		return nil, err
 	}
 	expectedUsages, err := utils.ExpectedEKUs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	successorRoot, err := requestedSuccessorRoot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -597,6 +612,7 @@ func newRenewer(ctx *cli.Context, caURL string, cert tls.Certificate, rootFile s
 	return &renewer{
 		resultWriter:   ctx.App.Writer,
 		signingContext: signingContext,
+		successorRoot:  successorRoot,
 		expectedUsages: expectedUsages,
 		client:         client,
 		transport:      tr,

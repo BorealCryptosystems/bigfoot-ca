@@ -16,6 +16,7 @@ func TestBoundOrderNoClientSelection(t *testing.T) {
 		`"issuerGeneration":null`, `"issuerGeneration":""`, `"issuerGeneration":"target"`,
 		`"IssuerGeneration":"target"`, `"issuerGeneration":"target","issuerGeneration":"target"`,
 		`"issuer\u0047eneration":"target"`, `"assignment":{}`,
+		`"population":"a"`, `"Population":null`, `"popul\u0061tion":""`, `"population":"a","population":"a"`,
 	} {
 		_, err := DecodeNewOrderRequest([]byte(`{"identifiers":[{"type":"dns","value":"example.test"}],` + member + `}`))
 		require.Error(t, err)

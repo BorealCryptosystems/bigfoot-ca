@@ -85,3 +85,18 @@ func TestMemoryRevisionLifecycle(t *testing.T) {
 		t.Fatal("ephemeral registry reopened", err)
 	}
 }
+
+func TestMemoryCertificateGroup(t *testing.T) {
+	s, site, _ := openMemoryRevision(t)
+	d := pairOnStore(t, s, site)
+	head, c := populationFixture(t, d)
+	leaf := issueGroupLeaf(t, d, 302, "application")
+	m, err := s.Membership(leaf.Fingerprint)
+	must(t, err)
+	if m.Current != c.Groups[1].ID || m.Revision != head {
+		t.Fatal("incorrect membership")
+	}
+	if _, err := s.Membership(digest("unknown")); !errors.Is(err, ErrMissing) {
+		t.Fatal("missing fingerprint accepted")
+	}
+}

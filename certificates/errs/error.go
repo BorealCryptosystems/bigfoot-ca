@@ -72,6 +72,8 @@ func WithKeyVal(key string, val any) Option {
 
 // Error represents the CA API errors.
 type Error struct {
+	// Code is an optional stable, public reason. Never infer retry permission from it.
+	Code      string
 	Status    int
 	Err       error
 	Msg       string
@@ -81,6 +83,7 @@ type Error struct {
 
 // ErrorResponse represents an error in JSON format.
 type ErrorResponse struct {
+	Code    string `json:"code,omitempty"`
 	Status  int    `json:"status"`
 	Message string `json:"message"`
 }
@@ -156,7 +159,7 @@ func (e *Error) MarshalJSON() ([]byte, error) {
 	} else {
 		msg = http.StatusText(e.Status)
 	}
-	return json.Marshal(&ErrorResponse{Status: e.Status, Message: msg})
+	return json.Marshal(&ErrorResponse{Code: e.Code, Status: e.Status, Message: msg})
 }
 
 // UnmarshalJSON implements json.Unmarshaler interface for the Error struct.
@@ -165,6 +168,7 @@ func (e *Error) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &er); err != nil {
 		return err
 	}
+	e.Code = er.Code
 	e.Status = er.Status
 	e.Err = fmt.Errorf("%s", er.Message)
 	return nil

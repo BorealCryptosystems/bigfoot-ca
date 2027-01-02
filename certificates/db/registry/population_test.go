@@ -18,6 +18,16 @@ func TestPopulationSelection(t *testing.T) {
 			IssuerBinding{Protocol: ACME, Provisioner: "provisioner", Fixed: d.e1.path.Generation, Population: "vpn", Principals: []Digest{member}},
 		)
 		d.activate(t)
+		_, catalog, err := d.s.CertificateGroups()
+		must(t, err)
+		if len(catalog.Groups) != 3 || catalog.Groups[1].Name == catalog.Groups[2].Name || catalog.Groups[1].ID == catalog.Groups[2].ID {
+			t.Fatal("legacy scopes collapsed")
+		}
+		for _, g := range catalog.Groups[1:] {
+			if g.State != GroupDisabled || len(g.Access) != 1 || g.Access[0].Binding != "vpn" {
+				t.Fatal("legacy projection changed admission")
+			}
+		}
 		a := choice("A")
 		a.Principal = member
 		b := choice("B")

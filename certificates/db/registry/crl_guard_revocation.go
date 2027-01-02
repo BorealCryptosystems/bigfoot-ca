@@ -88,12 +88,20 @@ func (s *Store) issuerState(tx transaction, id uuid.UUID, rev Revision, p Propos
 // IssuedProfile revalidates the exact leaf, serial, TBS and archived signing
 // path at a common validity instant, independently of present-day expiry.
 func (s *Store) IssuedProfile(id uuid.UUID) (decision.Profile, error) {
+	profile, _, err := s.IssuedProfiles(id)
+	return profile, err
+}
+
+// IssuedProfiles verifies the archived leaf and returns both subject and
+// issuer profiles. The caller can authenticate the old scope independently
+// from the generation chosen for a renewal or rekey.
+func (s *Store) IssuedProfiles(id uuid.UUID) (decision.Profile, decision.Algorithm, error) {
 	v, err := s.Issuance(id)
 	if err != nil {
-		return decision.Profile{}, err
+		return decision.Profile{}, decision.Algorithm{}, err
 	}
-	profile, _, _, err := s.issuedIdentity(v)
-	return profile, err
+	profile, signer, _, err := s.issuedIdentity(v)
+	return profile, signer, err
 }
 
 func (s *Store) issuedIdentity(v Reservation) (decision.Profile, decision.Algorithm, Digest, error) {

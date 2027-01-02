@@ -55,18 +55,19 @@ type intent struct {
 // Footprint is an immutable, owner-bound plan. A copied value cannot
 // transfer signing rights or outlive the local store session.
 type Footprint struct {
-	started       time.Time
-	authorization Authorization
-	delivery      bool
-	owner         *Guard
-	store         *Store
-	plan          intent
-	reserved      Reservation
-	chain         Chain
-	parent        ParentEvidence
-	keys          []identity.PublicKey
-	subject       int
-	expiry        time.Time
+	issuedDecisions *PopulationDecisions
+	started         time.Time
+	authorization   Authorization
+	delivery        bool
+	owner           *Guard
+	store           *Store
+	plan            intent
+	reserved        Reservation
+	chain           Chain
+	parent          ParentEvidence
+	keys            []identity.PublicKey
+	subject         int
+	expiry          time.Time
 }
 
 func publicHash(value any) Digest {

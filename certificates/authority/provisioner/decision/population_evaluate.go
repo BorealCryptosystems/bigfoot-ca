@@ -351,3 +351,37 @@ func EvaluateRekeyReturn(f PopulationFacts, current, destination PopulationRules
 	d.observe(target.NextChange)
 	return d, target
 }
+
+// PopulationWindow describes the routing decision, without validating the
+// subject, path, exceptions or proof. It cannot authorize a signature.
+// RekeyProfiles here are configured candidates only. EvaluatePopulation
+// additionally checks restrictions on the actual facts.
+func PopulationWindow(p *PopulationPolicy, op Operation, at time.Time, previous [16]byte) PopulationDecision {
+	gen, reason := PopulationGeneration(p, op, at, previous)
+	d := PopulationDecision{Operation: op, At: at.UTC(), Generation: gen, Reason: reason}
+	if p == nil || reason == "INVALID_POLICY" || !leafOperation(op) || !validTime(at) {
+		return d
+	}
+	d.Group = p.Group
+	d.PolicyVersion = p.Version
+	var rekey *Window
+	for i := range p.Windows {
+		w := &p.Windows[i]
+		if w.Operation == op {
+			d.observe(w.Start, w.End)
+			if inInterval(at, w.Start, w.End) {
+				d.WindowID = w.ID
+				d.Profiles = slices.Clone(w.Profiles)
+			}
+		}
+		if op == Renew && w.Operation == Rekey && w.Allow && intersects(at, w.End) && intersects(at, w.Deadline) &&
+			(rekey == nil || w.Start.Before(rekey.Start)) {
+			rekey = w
+		}
+	}
+	if rekey != nil {
+		d.RekeyStart = rekey.Start.UTC()
+		d.RekeyProfiles = slices.Clone(rekey.Profiles)
+	}
+	return d
+}

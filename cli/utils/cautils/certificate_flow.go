@@ -313,7 +313,7 @@ func (f *CertificateFlow) Sign(ctx *cli.Context, tok string, csr api.Certificate
 // Once received, the response accompanies local validation or storage errors;
 // its reference grants no authority to resubmit. Earlier errors have no response.
 func (f *CertificateFlow) SignWithResult(ctx *cli.Context, tok string, csr api.CertificateRequest, crtFile string) (*api.SignResponse, error) {
-	selected, err := flags.ParseIssuerGeneration(ctx)
+	selected, group, err := flags.ParseIssuerSelection(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -336,6 +336,7 @@ func (f *CertificateFlow) SignWithResult(ctx *cli.Context, tok string, csr api.C
 
 	req := &api.SignRequest{
 		IssuerGeneration: selected,
+		Population:       group,
 		CsrPEM:           csr,
 		OTT:              tok,
 		NotBefore:        notBefore,

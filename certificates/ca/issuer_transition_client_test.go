@@ -125,6 +125,11 @@ func (c transitionClient) issue(t *testing.T, name string, pq bool, selected uui
 
 func (c transitionClient) issueWithKey(t *testing.T, name string, key crypto.Signer, selected uuid.UUID, want int) observedLeaf {
 	t.Helper()
+	return c.issueInGroup(t, name, key, selected, "", want)
+}
+
+func (c transitionClient) issueInGroup(t *testing.T, name string, key crypto.Signer, selected uuid.UUID, group string, want int) observedLeaf {
+	t.Helper()
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
 	}, key)
@@ -134,6 +139,10 @@ func (c transitionClient) issueWithKey(t *testing.T, name string, key crypto.Sig
 	h := sha256.Sum256(der)
 	claims := map[string]any{"cnf": map[string]string{"x5rt#S256": base64.RawURLEncoding.EncodeToString(h[:])}}
 	body := map[string]any{"csr": api.NewCertificateRequest(csr)}
+	if group != "" {
+		claims["population"] = group
+		body["population"] = group
+	}
 	if selected != uuid.Nil {
 		claims["issuerGeneration"] = selected.String()
 		body["issuerGeneration"] = selected.String()

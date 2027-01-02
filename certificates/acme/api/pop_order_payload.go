@@ -31,7 +31,7 @@ func DecodeNewOrderRequest(payload []byte) (*NewOrderRequest, error) {
 }
 
 func unsupportedEnrollmentField(name string) bool {
-	return strings.EqualFold(name, "issuerGeneration") || strings.EqualFold(name, "assignment") ||
+	return strings.EqualFold(name, "issuerGeneration") || strings.EqualFold(name, "population") || strings.EqualFold(name, "assignment") ||
 		strings.EqualFold(name, "pop") || strings.EqualFold(name, "kemEnrollment") || strings.EqualFold(name, "kemMethod")
 }
 

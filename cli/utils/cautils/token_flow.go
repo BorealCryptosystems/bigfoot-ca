@@ -130,7 +130,7 @@ func NewTokenFlow(ctx *cli.Context, tokType int, subject string, sans []string, 
 		return "", err
 	}
 	if selection != nil && p.GetType() != provisioner.TypeJWK {
-		return "", errors.New("issuer generation selection requires a JWK provisioner")
+		return "", errors.New("issuer or population selection requires a JWK provisioner")
 	}
 
 	if subject == "" {

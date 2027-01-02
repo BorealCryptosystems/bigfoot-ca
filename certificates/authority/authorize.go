@@ -78,14 +78,15 @@ func (a *Authority) getProvisionerFromToken(token string) (provisioner.Interface
 	// before we can look up the provisioner.
 	var envelope struct {
 		Claims
-		Selector json.RawMessage `json:"issuerGeneration"`
+		Selector   json.RawMessage `json:"issuerGeneration"`
+		Population json.RawMessage `json:"population"`
 	}
 	if err := tok.UnsafeClaimsWithoutVerification(&envelope); err != nil {
 		return nil, nil, fmt.Errorf("error unmarshaling token: %w", err)
 	}
 
 	// A signed selection must never be silently ignored by a standalone signer.
-	if envelope.Selector != nil && !a.UsesIssuerRuntime() {
+	if (envelope.Selector != nil || envelope.Population != nil) && !a.UsesIssuerRuntime() {
 		return nil, nil, ErrRevisionRequired
 	}
 	claims := envelope.Claims

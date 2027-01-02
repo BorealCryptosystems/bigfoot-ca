@@ -115,6 +115,10 @@ func (c *Catalog) SignCRL(ctx context.Context, guard *registry.Guard, s *registr
 		if err := racut.Check(ctx, racut.CRLSigning); err != nil {
 			return nil, err
 		}
+		// A wait for the provider may cross an activation or a cutoff.
+		if err := s.RecheckPublication(ctx, a); err != nil {
+			return nil, err
+		}
 		return b.signList(issuer, list)
 	})
 	return a.Reservation, fingerprint, err
