@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -164,6 +165,46 @@ func TestRoutedPopulationRecovery(t *testing.T) {
 		t.Logf("origin=%s old=%x current=%s successor=%x returned=%s", tc.origin, sha256.Sum256(tc.old.cert.Raw), remedy.ID, sha256.Sum256(out.cert.Raw), tc.origin)
 	}
 	require.Equal(t, int64(2), signatures.Load())
+	// A compliant successor does not remove the exposure of a predecessor.
+	// All five P-256 leaves remain visible. Only revocation changes status.
+	checkExposure := func(valid int) {
+		t.Helper()
+		head, c, err := f.store.CertificateGroups()
+		require.NoError(t, err)
+		report, err := decision.NewProfileExposureReport(f.store.PopulationTime(), first.spec.Profile)
+		require.NoError(t, err)
+		for _, group := range c.Groups {
+			require.NoError(t, report.ObserveGroup(group.ID.String(), c.Rules(group)))
+		}
+		require.NoError(t, f.store.WalkInventory(ctx, head, func(_ registry.CertificateMembership, row decision.InventoryRow) error {
+			return report.Add(row)
+		}))
+		summary := report.Result(true)
+		require.True(t, summary.Complete)
+		require.Equal(t, 7, summary.Total)
+		require.Equal(t, 5, summary.Exposed)
+		require.Equal(t, valid, summary.ValidExposed)
+		rows, err := report.Page(0, 10)
+		require.NoError(t, err)
+		want := map[string]string{}
+		for _, old := range []observedLeaf{left, right, wrong, after, before} {
+			status := "valid"
+			if valid == 3 && (old.id == left.id || old.id == right.id) {
+				status = "revoked"
+			}
+			want[fmt.Sprintf("%x", sha256.Sum256(old.cert.Raw))] = status
+		}
+		require.Len(t, rows, len(want))
+		for _, row := range rows {
+			require.Equal(t, remedy.ID.String(), row.Group)
+			require.Equal(t, want[row.Thumbprint], row.Status)
+			delete(want, row.Thumbprint)
+		}
+		require.Empty(t, want)
+		t.Logf("issued=%d returned=%d exposed=%d validExposed=%d revoked=%d",
+			summary.Total, len(successors), summary.Exposed, summary.ValidExposed, summary.ByStatus["revoked"])
+	}
+	checkExposure(5)
 	client.revoke(t, left)
 	client.revoke(t, right)
 	require.NoError(t, instance.auth.ScopedLists().Publish(ctx, first.spec.CRLScope))
@@ -175,6 +216,7 @@ func TestRoutedPopulationRecovery(t *testing.T) {
 		serials = append(serials, entry.SerialNumber.String())
 	}
 	require.ElementsMatch(t, []string{left.cert.SerialNumber.String(), right.cert.SerialNumber.String()}, serials)
+	checkExposure(3)
 	for _, l := range successors {
 		l.check(t, client, next, first, false)
 	}

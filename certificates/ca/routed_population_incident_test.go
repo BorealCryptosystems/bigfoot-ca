@@ -7,7 +7,10 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,12 +42,20 @@ func TestRoutedPopulationIncident(t *testing.T) {
 	ps := cfg.AuthorityConfig.Provisioners
 	p := ps[len(ps)-1].(*provisioner.JWK)
 	p.SignaturePolicy.AllowedProfiles = append(p.SignaturePolicy.AllowedProfiles, pairName)
-	issuer := makeTransitionIssuer(t, "source", cfg.InsecureAddress, false)
+	const day = 24 * time.Hour
+	p.Claims = &provisioner.Claims{
+		DefaultTLSDur: &provisioner.Duration{Duration: 60 * day},
+		MaxTLSDur:     &provisioner.Duration{Duration: 61 * day},
+	}
+	issuer := transitionIssuerWithValidity(t, "source", cfg.InsecureAddress, transitionKey(t, false), transitionKey(t, false), 120*day, time.Hour)
+	root := filepath.Join(t.TempDir(), "holder.pem")
+	require.NoError(t, os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.parent.Raw}), 0600))
+	cfg.Root = append(cfg.Root, root)
 	f := transitionSite(t, issuer)
 	guard := f.openTransition(t, cfg, nil)
 	issuer.register(t, f.store)
 	pq, pair := decision.Algorithm{Name: "ML-DSA-65"}, decision.Algorithm{Name: pairName}
-	f.transitionPolicy(t, []transitionIssuer{issuer}, issuer.spec.CRLScope, decision.Rights{Issue: decision.Allow}, true, 0, pq, pair)
+	f.transitionPolicy(t, []transitionIssuer{issuer}, issuer.spec.CRLScope, decision.Rights{Issue: decision.Allow, Renew: decision.Allow}, true, 0, pq, pair)
 	instance, err := New(cfg, WithQuiet(true), WithLocalStoreInitialization(true), WithIssuerService(f.service))
 	require.NoError(t, err)
 	roots := serveBudgetListener(t, instance, instance.srv, native)
@@ -58,10 +69,12 @@ func TestRoutedPopulationIncident(t *testing.T) {
 	group := func(name string) registry.CertificateGroup {
 		g := migrationGroup(name, issuer, issuer, classic, pq)
 		g.Policy.Windows[0].Profiles = []decision.Algorithm{classic, pq, pair}
+		g.Policy.Windows[0].MaxSeconds = 60 * 86400
+		g.Policy.Windows[1].MaxSeconds = 60 * 86400
 		return g
 	}
 	a, b := group("alpha"), group("beta")
-	configure := func(rules ...decision.Restriction) {
+	configure := func(grants []decision.Exemption, rules ...decision.Restriction) {
 		t.Helper()
 		head, c, err := f.store.CertificateGroups()
 		require.NoError(t, err)
@@ -69,9 +82,10 @@ func TestRoutedPopulationIncident(t *testing.T) {
 			c.Groups = append(c.Groups, a, b)
 		}
 		c.Restrictions = rules
+		c.Exceptions = grants
 		applyGroupChange(t, f.store, guard, registry.PopulationDraft{Action: "configure", Base: head, Catalog: c})
 	}
-	configure()
+	configure(nil)
 	fp := func(der []byte) string { return fmt.Sprintf("%x", sha256.Sum256(der)) }
 	const subject = "incident.example"
 	key := transitionKey(t, false)
@@ -122,7 +136,7 @@ func TestRoutedPopulationIncident(t *testing.T) {
 		}))
 		summary := report.Result(true)
 		require.True(t, summary.Complete)
-		require.Equal(t, 4, summary.Total)
+		require.Equal(t, len(expectedGroups)+1, summary.Total)
 		require.Equal(t, 3, summary.DistinctKeys)
 		require.Equal(t, len(want), summary.Exposed)
 		rows, err := report.Page(0, 10)
@@ -155,7 +169,9 @@ func TestRoutedPopulationIncident(t *testing.T) {
 	second.Group = a.ID.String()
 	second.State = decision.Watch
 	second.Start = at.Add(time.Minute)
-	configure(rule, component, second)
+	rule.Operations = []decision.Operation{decision.Issue, decision.Renew}
+	rule.AllowException = true
+	configure(nil, rule, component, second)
 	expected := map[string][]string{
 		fp(left.cert.Raw): {rule.ID}, fp(right.cert.Raw): {rule.ID}, fp(issued.ServerPEM.Raw): {component.ID},
 	}
@@ -170,4 +186,40 @@ func TestRoutedPopulationIncident(t *testing.T) {
 	require.Equal(t, 403, forbidden.StatusCode())
 	require.Equal(t, "ALGORITHM_RESTRICTED", forbidden.Code)
 	scan(second.Start, expected)
+
+	// The same subject and key as an authorized certificate do not confer
+	// its grace period. Only the predecessor fingerprint can select it.
+	holder := transport.holder(t, left, key)
+	holder.deniedRenewal(t, "ALGORITHM_RESTRICTED")
+	grant := decision.Exemption{
+		ID: "short-grace", Version: 1, RestrictionID: rule.ID, TargetVersion: rule.Version,
+		Author: "operator", Approver: "approver", Reason: "Limited holder renewal",
+		Group: a.ID.String(), Generation: issuer.spec.Path.Generation.String(),
+		PredecessorSHA256: fp(left.cert.Raw), Profile: classic, Operation: decision.Renew,
+		Start: at, End: at.Add(30 * day), MaxSeconds: 30 * 86400,
+	}
+	configure([]decision.Exemption{grant}, rule, component, second)
+	transport.holder(t, right, key).deniedRenewal(t, "ALGORITHM_RESTRICTED")
+	renewed := holder.successor(t, "renew", nil, nil, 201)
+	renewed.receipt(t, f.store, issuer)
+	require.NoError(t, renewed.cert.CheckSignatureFrom(issuer.cert))
+	require.Equal(t, left.cert.RawSubjectPublicKeyInfo, renewed.cert.RawSubjectPublicKeyInfo)
+	require.Equal(t, 60*day, left.cert.NotAfter.Sub(left.cert.NotBefore))
+	require.Equal(t, 30*day, renewed.cert.NotAfter.Sub(renewed.cert.NotBefore))
+	member, err := f.store.Membership(sha256.Sum256(renewed.cert.Raw))
+	require.NoError(t, err)
+	require.NotNil(t, member.Decisions)
+	require.Equal(t, []decision.RuleReference{{ID: grant.ID, Version: grant.Version}}, member.Decisions.Current.Exceptions)
+	transport.holder(t, renewed, key).deniedRenewal(t, "ALGORITHM_RESTRICTED")
+	expectedGroups[fp(renewed.cert.Raw)] = a.ID.String()
+	expected[fp(renewed.cert.Raw)] = []string{rule.ID, second.ID}
+	scan(grant.End, expected)
+	rule.Version++
+	rule.State = decision.Prohibit
+	rule.AllowException = false
+	configure(nil, rule, component, second)
+	holder.deniedRenewal(t, "ALGORITHM_PROHIBITED")
+	scan(grant.End, expected)
+	t.Logf("renewal=%s previous=60d granted=30d end=%s notAfter=%s next=ALGORITHM_PROHIBITED",
+		fp(renewed.cert.Raw), grant.End.Format(time.RFC3339), renewed.cert.NotAfter.Format(time.RFC3339))
 }

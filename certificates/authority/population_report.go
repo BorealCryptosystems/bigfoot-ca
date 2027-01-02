@@ -80,15 +80,20 @@ func (p *populationPage) bounds(total int) (int, int, error) {
 }
 
 func (p *populationPage) finish(v *PopulationView, total int) error {
-	sum := hex.EncodeToString(p.sum.Sum(nil))
-	if p.expected != "" && p.expected != sum {
-		return registry.ErrConflict
-	}
 	_, end, err := p.bounds(total)
 	if err != nil {
 		return err
 	}
-	if end < total {
+	return p.advance(v, end < total)
+}
+
+func (p *populationPage) advance(v *PopulationView, more bool) error {
+	sum := hex.EncodeToString(p.sum.Sum(nil))
+	if p.expected != "" && p.expected != sum {
+		return registry.ErrConflict
+	}
+	if more {
+		end := p.offset + p.limit
 		v.Cursor = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end) + "|" + v.At.Format(time.RFC3339Nano) + "|" + sum))
 	}
 	return nil

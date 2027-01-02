@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
@@ -103,14 +102,11 @@ func (m *IssuerAdministration) Population(ctx context.Context, in PopulationRequ
 
 func (m *IssuerAdministration) populationPlanAction(ctx context.Context, c registry.PopulationCatalog, in PopulationRequest, v *PopulationView, actor string, g IssuerAdminGrant) error {
 	s := m.runtime.owner.store
-	offset := 0
-	if in.Cursor != "" {
-		n, err := strconv.ParseUint(in.Cursor, 10, 30)
-		if err != nil || n == 0 || in.Action == "plan.approve" || in.Action == "plan.apply" {
-			return registry.ErrInvalid
-		}
-		offset = int(n)
+	page, err := newPopulationPage(in, v)
+	if err != nil {
+		return err
 	}
+	offset := page.offset
 	if in.Action == "group.history" || in.Action == "plan.list" {
 		var group uuid.UUID
 		var fp registry.Digest
@@ -128,15 +124,15 @@ func (m *IssuerAdministration) populationPlanAction(ctx context.Context, c regis
 				return err
 			}
 		}
-		records, moves, more, err := s.PopulationHistory(ctx, v.Revision, in.Action == "plan.list", group, fp, offset, in.Limit)
+		history, err := s.PopulationHistory(ctx, v.Revision, in.Action == "plan.list", group, fp, offset, in.Limit)
 		if err != nil {
 			return err
 		}
-		v.Plans, v.Moves = records, moves
-		if more {
-			v.Cursor = strconv.Itoa(offset + in.Limit)
+		v.Plans, v.Moves = history.Plans, history.Moves
+		if err := page.include(history.PlanSet); err != nil {
+			return err
 		}
-		return nil
+		return page.advance(v, history.More)
 	}
 	ref, err := populationDigest(in.Fingerprint)
 	if err != nil {
@@ -176,10 +172,10 @@ func (m *IssuerAdministration) populationPlanAction(ctx context.Context, c regis
 	v.Exceptions = review.After.Exceptions
 	v.Approval, v.Activation = review.Approved, review.Activated
 	v.Moves = review.Moves
-	if review.More {
-		v.Cursor = strconv.Itoa(offset + in.Limit)
-	}
 	if in.Action == "plan.show" {
+		if err := page.advance(v, review.More); err != nil {
+			return err
+		}
 		available, err := s.PopulationGenerations(v.Revision)
 		if err != nil {
 			return err
@@ -230,7 +226,7 @@ func validPopulationFields(in PopulationRequest) bool {
 	case "policy.remove-profile":
 		allowed = "Groups Algorithm Subject Reason"
 	case "policy.evaluate":
-		allowed = "Group At Operation Facts Select Algorithm Subject"
+		allowed = "Group At Operation Facts Select Subject"
 	case "restriction.list", "exception.list":
 		allowed = "Group Name At Cursor"
 		if in.Action == "exception.list" {

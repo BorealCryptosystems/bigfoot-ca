@@ -62,12 +62,30 @@ func TestPopulationAdministration(t *testing.T) {
 		require.Equal(t, target, call(request{Action: "group.show", Group: "remediation"}).Groups[0].ID)
 		stale := call(request{Action: "group.create", Name: "stale"})
 		require.Len(t, call(request{Action: "plan.list"}).Plans, 2)
+		first := call(request{Action: "plan.list", Limit: 1})
+		require.NotEmpty(t, first.Cursor)
+		more := request{Action: "plan.list", Limit: 1, Cursor: first.Cursor}
+		second := call(more)
+		require.Empty(t, second.Cursor)
+		require.NotEqual(t, first.Plans[0].Fingerprint(), second.Plans[0].Fingerprint())
+		preview := call(request{Action: "group.create", Name: "another-preview"})
+		require.Equal(t, first.Revision, preview.Revision)
+		operator.call(t, http.MethodPost, path, more, http.StatusConflict)
 		impact := call(request{Action: "crypto.impact", Algorithm: "ECDSA-P256"})
 		require.Len(t, impact.Exposure, 1)
 		item := impact.Exposure[0]
 		require.Equal(t, direct.Groups[0].ID.String(), item.Group)
 		require.Greater(t, len(item.Roles), 1)
 		selector := decision.SelectionFilter{Thumbprint: item.Thumbprint}
+		// Simulations take the typed subject. An inventory algorithm filter
+		// must not silently simulate rekey with the predecessor's profile.
+		wrongField := request{Action: "policy.evaluate", Group: "default", Operation: decision.Rekey, Select: selector, Algorithm: "ML-DSA-44"}
+		operator.call(t, http.MethodPost, path, wrongField, http.StatusBadRequest)
+		nextSubject, err := decision.ParsePopulationAlgorithm("ML-DSA-44")
+		require.NoError(t, err)
+		projected := call(request{Action: "policy.evaluate", Group: "default", Operation: decision.Rekey, Select: selector, Subject: nextSubject})
+		require.NotNil(t, projected.Decision)
+		require.Equal(t, nextSubject, projected.Decision.Subject)
 		movement := call(request{Action: "group.move", To: "remediation", Select: selector, Reason: "Affected key"})
 		require.Len(t, movement.Moves, 1)
 		require.Equal(t, target, movement.Moves[0].To)

@@ -5,6 +5,7 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 
 	"github.com/google/uuid"
@@ -99,14 +100,23 @@ func (s *Store) PopulationReview(ctx context.Context, ref Digest, offset, limit 
 	return v, nil
 }
 
+// PopulationHistoryPage binds a plan listing to the complete set of drafts.
+// Committed movement history is already bound by the active revision.
+type PopulationHistoryPage struct {
+	Plans   []PopulationPlan
+	Moves   []GroupMove
+	PlanSet Digest
+	More    bool
+}
+
 // PopulationHistory reads only committed movement events, in revision order.
 // A plan listing instead includes unapproved and stale drafts in digest order.
-func (s *Store) PopulationHistory(ctx context.Context, base PopulationRevision, plans bool, group uuid.UUID, fp Digest, offset, limit int) ([]PopulationPlan, []GroupMove, bool, error) {
+func (s *Store) PopulationHistory(ctx context.Context, base PopulationRevision, plans bool, group uuid.UUID, fp Digest, offset, limit int) (PopulationHistoryPage, error) {
 	if ctx == nil || offset < 0 || limit < 1 || limit > 1000 {
-		return nil, nil, false, ErrInvalid
+		return PopulationHistoryPage{}, ErrInvalid
 	}
-	var records []PopulationPlan
-	var moves []GroupMove
+	var page PopulationHistoryPage
+	keys := sha256.New()
 	full := errors.New("end of history page")
 	err := s.run(false, func(tx transaction) error {
 		head, err := s.populationHead(tx)
@@ -125,18 +135,22 @@ func (s *Store) PopulationHistory(ctx context.Context, base PopulationRevision, 
 				if err != nil || len(parts[3]) != 32 {
 					return ErrStore
 				}
+				// Drafts may be inserted anywhere without a new active revision.
+				// Bind every cursor to all ordered fixed-width plan digests.
+				keys.Write(parts[3])
 				if offset > 0 {
 					offset--
 					return nil
 				}
-				if len(records) == limit {
-					return full
+				if len(page.Plans) == limit {
+					page.More = true
+					return nil
 				}
 				p, err := s.populationPlan(tx, Digest(parts[3]))
 				if err != nil {
 					return err
 				}
-				records = append(records, p)
+				page.Plans = append(page.Plans, p)
 				return nil
 			})
 		}
@@ -164,14 +178,14 @@ func (s *Store) PopulationHistory(ctx context.Context, base PopulationRevision, 
 					offset--
 					return nil
 				}
-				if len(moves) >= limit {
+				if len(page.Moves) >= limit {
 					return full
 				}
 				if !included {
-					records = append(records, p)
+					page.Plans = append(page.Plans, p)
 					included = true
 				}
-				moves = append(moves, m)
+				page.Moves = append(page.Moves, m)
 				return nil
 			})
 			if err != nil {
@@ -181,12 +195,16 @@ func (s *Store) PopulationHistory(ctx context.Context, base PopulationRevision, 
 		return nil
 	})
 	if errors.Is(err, full) {
-		return records, moves, true, nil
+		page.More = true
+		return page, nil
 	}
 	if err != nil {
-		return nil, nil, false, err
+		return PopulationHistoryPage{}, err
 	}
-	return records, moves, false, nil
+	if plans {
+		copy(page.PlanSet[:], keys.Sum(nil))
+	}
+	return page, nil
 }
 
 // A sealed snapshot must never bless missing catalog pages or a movement
