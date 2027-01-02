@@ -221,7 +221,9 @@ func TestIssuerSharedTransport(t *testing.T) {
 				pair := startPairWithTransport(t, target, &via)
 				pair.b.expect(t, "stage", "staged")
 				pair.a.expect(t, "stage", "staged")
+				pair.b.expect(t, "check-acme", "read-ok")
 				disconnect(true)
+				pair.b.expect(t, "check-acme-offline", "read-offline")
 				pair.left.issue(t, "available.example", false, pair.f.generation, http.StatusCreated)
 				pair.a.expect(t, "activate", "activated")
 				refused := pair.right.issue(t, "unreachable.example", false, pair.f.generation, http.StatusServiceUnavailable)
@@ -232,7 +234,7 @@ func TestIssuerSharedTransport(t *testing.T) {
 				// The issuer registry and authorization backend have separate
 				// connection pools. Establish read readiness on both before
 				// testing policy denial with the single-use credential.
-				pair.b.expect(t, "check-acme", "read-ok")
+				pair.b.expect(t, "await-acme", "read-ok")
 				pair.right.issue(t, "reconnected.example", false, pair.f.generation, http.StatusForbidden)
 				pair.b.expect(t, "current", "current")
 				pair.b.expect(t, "count "+string(racut.NativeSigning), "calls 0")

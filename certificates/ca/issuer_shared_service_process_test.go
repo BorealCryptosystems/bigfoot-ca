@@ -205,14 +205,28 @@ func runIssuerServiceProcess(t *testing.T, file string) {
 		}
 		management := owned.Service().Runtime()
 		switch command {
-		case "check-acme":
+		case "check-acme", "await-acme", "check-acme-offline":
 			require.True(t, in.Partition)
 			store, ok := instance.acmeDB.(interface {
 				CheckClassicSQLBarrier(context.Context) error
 			})
 			require.True(t, ok)
-			require.NoError(t, store.CheckClassicSQLBarrier(t.Context()))
-			fmt.Println("ISSUER read-ok")
+			switch command {
+			case "check-acme-offline":
+				require.Error(t, store.CheckClassicSQLBarrier(t.Context()))
+				fmt.Println("ISSUER read-offline")
+			case "await-acme":
+				// A reconnected registry does not refresh idle connections in
+				// the authority pool. Poll only its read-only barrier within
+				// the parent process event deadline, never the signing POST.
+				require.Eventually(t, func() bool {
+					return store.CheckClassicSQLBarrier(t.Context()) == nil
+				}, 75*time.Second, 250*time.Millisecond)
+				fmt.Println("ISSUER read-ok")
+			default:
+				require.NoError(t, store.CheckClassicSQLBarrier(t.Context()))
+				fmt.Println("ISSUER read-ok")
+			}
 		case "stage":
 			require.NotNil(t, in.Next)
 			next := *in.Next
