@@ -9,6 +9,13 @@ cd cli
 go build -o bigfoot ./cmd/bigfoot
 ```
 
+The portable Linux archive contains `bigfoot` in a versioned directory.
+Check `bigfoot capabilities` and compare it with `bigfoot-ca capabilities`
+on the server. Portable builds omit PKCS #11, the YubiKey KMS and the
+four OpenSSL-backed Brainpool profiles. If the server runs on **32-bit MIPS**
+with Badger v2, set `db.badgerFileLoadingMode` to `FileIO` in the generated `ca.json` before
+its first start. See the [Linux target matrix](../INSTALL.md#portable-linux-archives).
+
 See the [root README](../README.md) and [capability matrix](../CAPABILITIES.md)
 for project status, profiles and restrictions. The [executable naming guide](../BINARY_NAMES.md)
 describes migration from upstream commands. Detailed guides cover

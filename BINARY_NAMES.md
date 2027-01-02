@@ -8,6 +8,11 @@ commands. The primary public executables are:
 | `certificates/cmd/bigfoot-ca` | `bigfoot-ca` | `bigfoot-ca` |
 | `cli/cmd/bigfoot` | `bigfoot` | `bigfoot-cli` |
 
+Each [portable Linux archive](INSTALL.md#portable-linux-archives) contains
+one product executable. The server archive carries `bigfoot-ca` and the CLI
+archive carries `bigfoot` inside its versioned directory. The CLI archive
+uses the prefix `bigfoot_linux_`, while the DEB and RPM use `bigfoot-cli`.
+
 The Linux amd64 `bigfoot-ca` package also installs five offline maintenance
 commands: `bigfoot-sql-init`, `bigfoot-acme-orders-v3-index`,
 `bigfoot-acme-slh-index`, `bigfoot-acme-external-reconcile`, and

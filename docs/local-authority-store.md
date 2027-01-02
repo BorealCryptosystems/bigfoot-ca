@@ -16,6 +16,12 @@ links to the operating identity and trusted administrators. Only the CA
 process may write to the database. Keep the same identity, working directory
 and mounts for all subsequent starts.
 
+On a **32-bit MIPS server** using Badger v2, set
+[`db.badgerFileLoadingMode` to `FileIO`](../INSTALL.md#mips-32-bit-with-badger-v2)
+in the generated `ca.json` before the first start. Keep the configured
+database path. Choose this setting for the server even if the CLI that
+created the configuration runs on a different CPU.
+
 For a new standalone authority with static administration, the first start
 initializes the database and starts the service. Keep listeners isolated until
 verification is complete.

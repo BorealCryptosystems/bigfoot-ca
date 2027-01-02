@@ -1,4 +1,6 @@
-# Linux amd64 packages
+# Linux packages and portable archives
+
+## Linux amd64 packages
 
 The 0.4.0 binary distribution has two packages: `bigfoot-ca` for the server
 and its five offline maintenance commands, and `bigfoot-cli` for the `bigfoot`
@@ -43,6 +45,30 @@ have strict offline and confirmation requirements described in
 Run `--help` before invoking any of them and make a consistent backup before
 an offline repair.
 
+## Portable Linux archives
+
+The [target matrix](INSTALL.md#portable-linux-archives) lists the seven
+Linux CPU variants, archive suffixes and the 32-bit MIPS storage setting.
+The `bigfoot-ca-portable` server build and `portable` CLI build use
+`CGO_ENABLED=0`. Each archive contains one Go binary and the corresponding
+notices. The server archive also includes service examples. Package-managed
+setup and the five offline utilities remain specific to amd64.
+
+For a binary-only check, use Go 1.27.5 and GoReleaser OSS 2.20.6 in a clean
+checkout with the local Go modules available. From the repository root run
+
+```sh
+export GOWORK=off
+(cd certificates && goreleaser check && goreleaser build --snapshot --id bigfoot-ca-portable)
+(cd cli && goreleaser check && goreleaser build --snapshot --id portable)
+```
+
+Each command builds seven binaries. Inspect the results with
+`go version -m` and compare the CPU options with the target matrix.
+The `bigfoot-ca-portable-check` and `portable-check` IDs retain the other
+compilation targets and are excluded from archives, DEB and RPM packages.
+The binary-only commands above do not create distribution archives.
+
 ## Building
 
 Build from a clean, exact Git commit with Go 1.27.5, a C compiler,
@@ -54,10 +80,12 @@ The two `.goreleaser.yml` files live in `certificates` and `cli`.
 Run `ci/check-release-notices.sh` from the repository root and
 `goreleaser check` from each module before any release build. The notice
 check ensures the archive copies match their original source files. GoReleaser
-builds the Linux amd64 CGO binaries, archives, DEB and RPM packages, and SPDX
-JSON SBOMs for the archives and packages. It also compiles the historical
-portable targets with CGO disabled to preserve their build coverage; those
-portable binaries are not included in the 0.4.0 distribution artifacts.
+selects Linux amd64 CGO binaries for the amd64 archives, DEB and RPM packages.
+It also selects seven portable server archives and seven matching CLI archives.
+Verify that each archive name is unique, ARMv6, ARMv7 and ARM64 are present, and
+both MIPS variants identify the hard-float ABI. Check the executable, notices
+and SPDX JSON SBOM for each archive and package. Include the portable archives
+and their SBOMs in the signed release manifest.
 The package configurations leave DEB and RPM unsigned. The release operator
 transfers the exact build output to the dedicated signing VM, checks its input
 hashes, adds an OpenPGP `origin` signature inside each DEB and a native OpenPGP
@@ -75,7 +103,7 @@ Builds launched separately from the two modules create distinct
 `bigfoot-ca_checksums.txt` and `bigfoot-cli_checksums.txt`, so their checksum
 files can coexist. Verify every artifact against its named checksum file and
 inspect the executable with `go version -m` to confirm the source revision,
-Go toolchain, target architecture, CGO setting, and dependencies. Confirm the
+Go toolchain, target architecture, CGO setting, and dependencies. For the CGO builds, confirm the
 required GLIBC symbol versions with `readelf --version-info` on the final
 binary, and install the exact generated package in each supported distro
 before publishing it. The release version and signing key are controlled by

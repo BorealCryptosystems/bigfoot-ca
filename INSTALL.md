@@ -1,14 +1,96 @@
 # Install and operate Bigfoot CA on Linux
 
-This guide describes the Linux amd64 package layout for Bigfoot CA 0.4.0. The example filenames do not indicate release or qualification status. Before using a published artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
+This guide covers Bigfoot CA 0.4.0 on Linux, including [portable archives](#portable-linux-archives) and the amd64 packages. The example filenames do not indicate release or qualification status. Before using a published artifact, confirm its exact version, checksum, signature and qualification record. The [package build guide](LINUX_PACKAGES.md) describes how the artifacts are produced; [capabilities](CAPABILITIES.md) distinguishes implemented, conditional and qualified operations.
 
 ## Platforms, artifacts and dependencies
 
-The 0.4.0 package target is Linux x86-64 (`amd64`) with CGO enabled. The `bigfoot-ca` DEB or RPM contains the server and five offline tools: `bigfoot-sql-init`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, `bigfoot-acme-external-reconcile` and `bigfoot-pop-repair`. The separate `bigfoot-cli` package contains `bigfoot`. GoReleaser also configures archives and compiles portable CGO-disabled targets for build coverage; those portable binaries are not the 0.4.0 Linux package distribution. No distribution beyond Linux amd64 is qualified by the package definition alone.
+The 0.4.0 package target is Linux x86-64 (`amd64`) with CGO enabled. The `bigfoot-ca` DEB or RPM contains the server and five offline tools: `bigfoot-sql-init`, `bigfoot-acme-orders-v3-index`, `bigfoot-acme-slh-index`, `bigfoot-acme-external-reconcile` and `bigfoot-pop-repair`. The separate `bigfoot-cli` package contains `bigfoot`. The amd64 archives use the same CGO builds. The seven additional Linux targets use separate server and CLI archives without CGO.
 
 The DEB requires `libpcsclite1` and `libssl3` (3.0 or later). The RPM requires `pcsc-lite-libs` and `openssl-libs` (3.0 or later). The Brainpool profiles use `libcrypto.so.3`. The server package also requires systemd, account management tools (`passwd` on DEB, `shadow-utils` on RPM) and the external `/bin/kill` for service reloads (`procps` on DEB, `util-linux-core` on RPM). Use a package manager that resolves dependencies. A PC/SC library does not supply a PKCS#11 module, token, PIN, database server or HSM. A conventional local CA needs writable persistent storage and protected certificate/key material. SQL deployments need a provisioned PostgreSQL or MySQL server and separate initialization and runtime identities. PKCS#11 deployments need the provider's compatible module, token, mechanisms and operational procedures. The package does not install those services.
 
 Packages install executables under `/usr/bin` and notices under `/usr/share/doc`. The server package creates the non-login `bigfoot` user and group, private directories under `/etc/bigfoot-ca`, durable `/var/lib/bigfoot-ca/db`, a link from `/etc/bigfoot-ca/db` on a fresh installation, and a vendor `bigfoot-ca.service` unit. It ships a secret-free `ca.json.example` as a protected conffile at `/etc/bigfoot-ca/config/ca.json.example` and a documentation copy under `/usr/share/doc/bigfoot-ca/examples`, but does **not** generate an active CA configuration, password, key, or database content. The unit is disabled and inactive until the operator initializes the CA and explicitly starts it. The CLI renewal units in [`cli/systemd`](cli/systemd/README.md) remain optional operator-managed files. Installation runs no offline repair.
+
+## Portable Linux archives
+
+Choose the server and CLI from the same release. On a split installation,
+select the CPU of the host that runs each binary. The archive names use
+`bigfoot-ca_linux_<version>_<target>.tar.gz` for the server and
+`bigfoot_linux_<version>_<target>.tar.gz` for the CLI. For example, an
+ARMv7 pair uses `bigfoot-ca_linux_0.4.0_armv7.tar.gz` and
+`bigfoot_linux_0.4.0_armv7.tar.gz`. Check the actual file list against the
+signed manifest before extracting either archive.
+
+| Linux CPU | Archive target | Go build settings | ML-DSA-44 scenario |
+| --- | --- | --- | --- |
+| x86 32-bit | `386` | `GOARCH=386 GO386=sse2` | Native on x86-64 WSL2 |
+| ARMv6 | `armv6` | `GOARCH=arm GOARM=6` | QEMU arm1176 |
+| ARMv7 | `armv7` | `GOARCH=arm GOARM=7` | QEMU cortex-a7 |
+| AArch64 | `arm64` | `GOARCH=arm64 GOARM64=v8.0` | QEMU cortex-a53 |
+| MIPS 32-bit, big-endian | `mips_hardfloat` | `GOARCH=mips GOMIPS=hardfloat` | QEMU 24Kf with FileIO |
+| MIPS 64-bit, big-endian | `mips64_hardfloat` | `GOARCH=mips64 GOMIPS64=hardfloat` | QEMU MIPS64R2-generic |
+| PowerPC 64-bit, little-endian | `ppc64le` | `GOARCH=ppc64le GOPPC64=power8` | QEMU power8 |
+
+Both MIPS targets require hardware floating-point support. Little-endian
+MIPS and soft-float binaries are outside this selection. The ARMv6 and ARMv7
+targets require the floating-point instructions of the selected Go ARM level.
+
+The [tested source revision](https://github.com/BorealCryptosystems/bigfoot-ca/commit/ed0e8983a4b4d93b2d193ea869ae749e2813f079)
+used Go 1.27.5 with `CGO_ENABLED=0` and QEMU user mode 10.2.1 where indicated.
+On each target, the local CLI created an ML-DSA-44 root and intermediate,
+obtained and verified a leaf, and repeated issuance and verification after
+the server restarted on the same store. OpenSSL 3.5.10 independently verified
+both chains. Each CLI rejected an unrelated root. The 386 CLI also verified
+the second leaf from the six emulated targets. These results cover this local
+X.509 scenario. Hardware-specific behavior, other protocols and the contents
+of any distributed archive require their own evidence.
+
+### Install and configure a portable pair
+
+1. [Verify the signed manifest](#verify-an-artifact-before-installation) and the hashes of both
+   archives. Extract each into an empty private directory. Install the
+   `bigfoot-ca` executable and the `bigfoot` executable from the CLI's
+   versioned directory on the intended hosts.
+2. Check `bigfoot-ca version`, `bigfoot version` and the
+   [capability reports](CAPABILITIES.md#portable-linux-builds). Portable builds
+   omit PKCS #11, the YubiKey KMS and the four OpenSSL-backed Brainpool profiles.
+3. Provision a dedicated unprivileged service identity, a private persistent
+   `BIGFOOTPATH`, passwords and logging. The server archive includes example
+   systemd files that assume the package paths and user. Extracting an archive
+   does not provision accounts, create state directories or install a unit.
+   The five offline maintenance tools are confined to the amd64 distribution.
+4. Run `bigfoot ca init` for a fresh authority under the service identity.
+   Review the generated configuration, including the store location and
+   listener addresses. Apply the MIPS setting below if needed. Follow the
+   [first-start instructions](docs/local-authority-store.md#first-start-with-bbolt-or-badger)
+   for a standalone authority with static administration. Use
+   `--initialize-local-store` once and omit it on every restart.
+
+### MIPS 32-bit with Badger v2
+
+Before the **first server start**, set `db.badgerFileLoadingMode` to
+`FileIO` in `$BIGFOOTPATH/config/ca.json`. Keep the generated database
+type, actual path and all other settings. This fragment illustrates the
+location of the option with an example path.
+
+```json
+{
+  "db": {
+    "type": "badgerv2",
+    "dataSource": "/var/lib/bigfoot-ca/db",
+    "badgerFileLoadingMode": "FileIO"
+  }
+}
+```
+
+On 32-bit MIPS the default value-log mapping failed at startup with
+`Mmap value log file` and `cannot allocate memory`. Badger v2 requests
+nearly 2 GiB of contiguous virtual address space for this mapping. FileIO
+uses file operations for the value log. Bigfoot passes the setting through
+NoSQL and never switches modes automatically. This setting depends on the
+server CPU even when another machine generates the configuration. MIPS64
+completed the same scenario with the default settings. If initialization
+already failed, follow the [store guidance](docs/local-authority-store.md)
+before any further action.
 
 ## Storage and client compatibility
 
@@ -39,7 +121,7 @@ credentials.
 
 ## Verify an artifact before installation
 
-Match the exact package filename and SHA-256 digest in the signed release `SHA256SUMS` manifest. The build also emits `bigfoot-ca_checksums.txt` and `bigfoot-cli_checksums.txt` for the respective package families; an unsigned checksum downloaded beside an artifact checks transfer integrity but does not authenticate its publisher. Inspect package metadata and installed file lists with `dpkg-deb --info` and `dpkg-deb --contents` for DEB, or `rpm -qip` and `rpm -qlp` for RPM. Compare the version and architecture with the intended deployment.
+Match the exact archive or package filename and SHA-256 digest in the signed release `SHA256SUMS` manifest. The build also emits `bigfoot-ca_checksums.txt` and `bigfoot-cli_checksums.txt` for the respective package families; an unsigned checksum downloaded beside an artifact checks transfer integrity but does not authenticate its publisher. For a portable archive, verify its entry in the signed manifest and inspect the file list with `tar -tzf` before extraction. For a DEB or RPM, inspect package metadata and installed file lists with `dpkg-deb --info` and `dpkg-deb --contents` for DEB, or `rpm -qip` and `rpm -qlp` for RPM. Compare the version and architecture with the intended deployment.
 
 The approved release procedure signs each DEB internally with an OpenPGP `origin` signature and each RPM with its native OpenPGP signature on the dedicated signing VM, after checking the hashes received from the build. It then creates `SHA256SUMS` from the final signed packages and other distributed files, and signs that manifest as `SHA256SUMS.asc`. There are no separate `.deb.asc` or `.rpm.asc` files. The release public key is [included here](release-keys/bigfoot-ca-packages-2026.asc); its full fingerprint is `710D179E7EE55DBCF58B76834BD0897750C259BC` and its identity is `Boreal Cryptosystems Bigfoot CA Package Signing <boreal@borealcryptosystems.com>`. Authenticate that fingerprint through an independent maintainer channel before trusting the key. Verify the exact DEB with `debsig-verify` and a policy bound to this key, or the RPM with `rpmkeys --checksig` after importing this key into a trusted RPM keyring. Verify the manifest with `gpg --verify SHA256SUMS.asc SHA256SUMS`, then check every listed hash with `sha256sum -c SHA256SUMS` from the artifact directory. A DEB installation does not itself establish that its embedded signature was checked; set up the `debsig-verify` policy before installation. GitHub display of a signing key is not a substitute for independently checking its fingerprint. This guide does not establish that any particular release artifact has already been signed or verified.
 

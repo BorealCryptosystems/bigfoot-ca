@@ -11,6 +11,15 @@ cd certificates
 go build -o bigfoot-ca ./cmd/bigfoot-ca
 ```
 
+The portable Linux server archive contains `bigfoot-ca` and service
+examples. Set up the unprivileged service account and private directories
+before starting the server. On **32-bit MIPS**, add
+`"badgerFileLoadingMode": "FileIO"` inside the existing `db` object of
+`ca.json` before the first Badger v2 start. Preserve the actual store path.
+Check `bigfoot-ca capabilities` on the target. Portable builds omit PKCS #11,
+the YubiKey KMS and the four OpenSSL-backed Brainpool profiles. See the
+[Linux target matrix](../INSTALL.md#portable-linux-archives).
+
 The [root README](../README.md) describes the project and its current
 qualification status. Consult the [capability matrix](../CAPABILITIES.md)
 for profiles and restrictions, [SQL storage behavior](SQL.md) for PostgreSQL

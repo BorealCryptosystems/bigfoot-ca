@@ -23,6 +23,21 @@ contact a service, and this summary does not authorize an operation. The
 existing `entries`, their meanings and schema version remain unchanged so
 schema 1 readers can ignore the new array.
 
+## Portable Linux builds
+
+The [seven portable archive targets](INSTALL.md#portable-linux-archives) use
+`CGO_ENABLED=0`. PKCS #11 is unavailable, including software tokens accessed
+through that interface. The built-in YubiKey PIV manager also requires CGO.
+The OpenSSL backend is absent, so the two composite
+signature profiles and two composite KEM profiles using Brainpool P256r1
+or P384r1 are unavailable. Installing OpenSSL on the target cannot enable
+these paths in a binary built without CGO. No weaker algorithm is substituted.
+
+Compare `bigfoot capabilities` and `bigfoot-ca capabilities` on the actual
+hosts. The portable ML-DSA-44 scenario exercised local software keys and
+Badger v2, with [FileIO on 32-bit MIPS](INSTALL.md#mips-32-bit-with-badger-v2).
+The reports describe build capabilities independently of that execution scope.
+
 ## Multi-instance X.509 deployment
 
 The multi-instance scope is the step-ca topology: the same CA and fixed issuing

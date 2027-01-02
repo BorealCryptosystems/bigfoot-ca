@@ -4,6 +4,8 @@ This is the changelog for the Bigfoot CA repository as a product. The historical
 
 ## 0.4.0 — independent issuer and subject profiles
 
+- Add [portable Linux server and CLI archives](INSTALL.md#portable-linux-archives) for 386, ARMv6, ARMv7, ARM64, MIPS, MIPS64 and PPC64LE. These builds omit CGO, PKCS #11, the YubiKey KMS and the four Brainpool profiles. Configure Badger v2 with `FileIO` before first start on 32-bit MIPS. DEB and RPM packages remain Linux amd64 only.
+
 - Include curve, RSA-size and issuance-operation restrictions in ACME previews; run the associated regressions on every CI build profile and reject missing or skipped evidence.
 - Confirm an already published ACME result when concurrent finalization changes the quota during transaction preparation; preserve failures for incomplete results and inconsistent quotas.
 - Report ACME subject-profile conflicts in [issuer revision previews](docs/issuer-service.md), without changing provisioner permissions or finalization checks. Update the SDK and CLI with the server to decode the additional diagnostic.

@@ -15,7 +15,11 @@ Bigfoot subtree.
 
 ## Project status and maturity
 
-Bigfoot CA 0.4.0 supports Linux amd64. Check the signed release record before deploying a build. This version establishes a new storage and client compatibility baseline. Start with a [fresh authority](INSTALL.md#storage-and-client-compatibility).
+Bigfoot CA 0.4.0 targets Linux amd64 with CGO and seven additional Linux
+architectures through [portable archives](INSTALL.md#portable-linux-archives).
+Check the signed release record before deploying a build.
+
+This version establishes a new storage and client compatibility baseline. Start with a [fresh authority](INSTALL.md#storage-and-client-compatibility).
 
 Maturity is assessed individually for each capability. Published standards, emerging specifications and project-specific protocol extensions are explicitly distinguished. A published standard does not, by itself, establish the production readiness of its implementation. Similarly, inherited functionality remains subject to regression testing in Bigfoot CA.
 
@@ -212,6 +216,13 @@ For a new standalone CA on Bigfoot CA 0.4.0, use matching `bigfoot-ca` and `bigf
 ```sh
 bigfoot capabilities
 bigfoot ca init --x509-profile=ML-DSA-44
+```
+
+Review the generated `ca.json` before starting the server. On 32-bit MIPS
+with Badger v2, [set `db.badgerFileLoadingMode` to `FileIO`](INSTALL.md#mips-32-bit-with-badger-v2)
+first. For the initial start of this new local CA, run
+
+```sh
 bigfoot-ca "$(bigfoot path)/config/ca.json" --initialize-local-store
 ```
 
@@ -241,11 +252,20 @@ Both executables expose their capabilities in JSON. The [capability matrix](CAPA
 
 The 0.4.0 build comprises the `bigfoot-ca` server and the `bigfoot` CLI. Select matching release versions and platform builds, and check their advertised capabilities before configuring a profile.
 
-The package target is Linux amd64. The release-specific qualification
-record and signed manifest identify which artifacts have been admitted.
-Windows builds remain part of compatibility testing. The Linux server package
-creates a dedicated non-login identity and private directories, and installs
-an inactive systemd unit and secret-free configuration example. Operators
+| Linux distribution | Architectures | Capabilities |
+| --- | --- | --- |
+| DEB, RPM and archives with CGO | amd64 | OpenSSL 3 Brainpool profiles and conditional PKCS #11 support |
+| [Portable archives](INSTALL.md#portable-linux-archives) without CGO | 386, ARMv6, ARMv7, ARM64, MIPS, MIPS64, PPC64LE | Software keys without the four Brainpool profiles, PKCS #11 or the YubiKey KMS |
+
+On **32-bit MIPS**, set [`db.badgerFileLoadingMode` to `FileIO`](INSTALL.md#mips-32-bit-with-badger-v2)
+before starting a new Badger v2 authority. The portable ML-DSA-44 issuance
+and restart scenario ran natively for 386 and under QEMU for the other six targets.
+
+The release-specific qualification record and signed manifest identify which
+artifacts have been admitted. Windows remains a compatibility test target.
+The Linux amd64 server package creates a dedicated non-login identity and
+private directories, and installs an inactive systemd unit and a secret-free
+configuration example. Operators
 must initialize their CA and secrets and start the service explicitly; API
 and ACME listeners, storage and logs are covered in the installation guide.
 
