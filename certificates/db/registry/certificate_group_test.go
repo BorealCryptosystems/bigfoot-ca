@@ -15,6 +15,18 @@ import (
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 )
 
+// The backup API requires absolute, canonical paths. Windows runners
+// can supply an abbreviated or differently cased temporary directory.
+// Resolve only the test-owned paths and keep the production check intact.
+func populationBackupPaths(t *testing.T, source string) (string, string, string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(source)
+	must(t, err)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	return dir, filepath.Join(parent, "archive"), filepath.Join(parent, "restored")
+}
+
 func populationFixture(t *testing.T, d *selectionSite) (PopulationRevision, PopulationCatalog) {
 	t.Helper()
 	head, c, err := d.s.CertificateGroups()
@@ -269,10 +281,9 @@ func TestCertificateGroupMovement(t *testing.T) {
 			t.Fatal("orphaned a return target")
 		}
 		must(t, d.s.Close())
-		archive := filepath.Join(t.TempDir(), "archive")
-		dst := filepath.Join(t.TempDir(), "restored")
+		source, archive, dst := populationBackupPaths(t, d.site.dir)
 		limits := backupLimits()
-		frozen, err := FreezeBackup(ctx, d.site.dir, archive, d.site.c, limits)
+		frozen, err := FreezeBackup(ctx, source, archive, d.site.c, limits)
 		must(t, err)
 		config, err := RestoreBackup(ctx, archive, dst, frozen, frozen.Digest(), limits)
 		must(t, err)

@@ -140,6 +140,7 @@ class IssuerSQLResults(unittest.TestCase):
         with_token = fault_cases("mysql", {"BIGFOOT_PKCS11_TEST_MODULE": "enabled"})
         self.assertEqual(with_token, {**ordinary, "TestIssuerTokenLostResult": ()})
         self.assertNotIn("TestIssuerTokenLostResult", ordinary)
+        self.assertIn("lost-before-signature", ordinary["TestIssuerSharedTransport"])
         self.assertIn("lost-result", ordinary["TestIssuerSharedTransport"])
         self.assertEqual(ordinary["TestIssuerConcurrentApplySQL"], ("restart", "rollback"))
         cuts = ordinary["TestIssuerWriteInterruptionsSQL"]

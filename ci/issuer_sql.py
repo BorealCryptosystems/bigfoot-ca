@@ -40,7 +40,7 @@ INTERRUPTIONS = {
     "SQLBoundaries": ("concurrent", "withdraw", "compromised", "native-before-reservation",
                       "native-registry-reserved", "native-before-signature",
                       "native-issued-before-delivery"),
-    "SharedTransport": ("idle-read", "lag", "lost-result"),
+    "SharedTransport": ("idle-read", "lag", "lost-before-signature", "lost-result"),
     "PlanInterruptions": ("plan-before-activation", "plan-committed-before-pin",
                           "plan-pinned-before-response"),
 }

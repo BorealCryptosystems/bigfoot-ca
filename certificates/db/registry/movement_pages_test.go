@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -99,10 +98,9 @@ func TestIssuerLargeMovement(t *testing.T) {
 	s = f.open(t)
 	verify(s)
 	must(t, s.Close())
-	archive := filepath.Join(t.TempDir(), "archive")
-	restored := filepath.Join(t.TempDir(), "restored")
+	source, archive, restored := populationBackupPaths(t, f.dir)
 	limits := backupLimits()
-	freeze, err := FreezeBackup(t.Context(), f.dir, archive, f.c, limits)
+	freeze, err := FreezeBackup(t.Context(), source, archive, f.c, limits)
 	must(t, err)
 	cfg, err := RestoreBackup(t.Context(), archive, restored, freeze, freeze.Digest(), limits)
 	must(t, err)

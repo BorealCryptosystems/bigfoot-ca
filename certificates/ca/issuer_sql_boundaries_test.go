@@ -229,12 +229,17 @@ func TestIssuerSharedTransport(t *testing.T) {
 				pair.b.expect(t, "count "+string(racut.NativeSigning), "calls 0")
 				disconnect(false)
 				pair.b.expect(t, "observe-lag", "lagging")
+				// The issuer registry and authorization backend have separate
+				// connection pools. Establish read readiness on both before
+				// testing policy denial with the single-use credential.
+				pair.b.expect(t, "check-acme", "read-ok")
 				pair.right.issue(t, "reconnected.example", false, pair.f.generation, http.StatusForbidden)
 				pair.b.expect(t, "current", "current")
 				pair.b.expect(t, "count "+string(racut.NativeSigning), "calls 0")
 				pair.close(t)
 			})
-			t.Run("lost-result", func(t *testing.T) { testLostSignature(t, target, false) })
+			t.Run("lost-before-signature", func(t *testing.T) { testLostSignature(t, target, false, racut.NativeSigning) })
+			t.Run("lost-result", func(t *testing.T) { testLostSignature(t, target, false, racut.NativeSigned) })
 		})
 	}
 }
@@ -244,16 +249,12 @@ func TestIssuerTokenLostResult(t *testing.T) {
 		t.Skip("isolated PKCS#11 fixture required")
 	}
 	for _, target := range testutil.SQLBackends(t) {
-		t.Run(target.Name, func(t *testing.T) { testLostSignature(t, target, true) })
+		t.Run(target.Name, func(t *testing.T) { testLostSignature(t, target, true, racut.NativeSigned) })
 	}
 }
 
-func testLostSignature(t *testing.T, target testutil.SQLBackend, token bool) {
+func testLostSignature(t *testing.T, target testutil.SQLBackend, token bool, point racut.Point) {
 	t.Helper()
-	point := racut.NativeSigning
-	if token {
-		point = racut.NativeSigned
-	}
 	via, disconnect := testutil.PartitionableSQL(t, target)
 	p := startPairWithSource(t, target, &via, token)
 	p.a.expect(t, "stage", "staged")
@@ -284,7 +285,13 @@ func testLostSignature(t *testing.T, target testutil.SQLBackend, token bool) {
 	p.b.expect(t, "busy", "busy")
 	p.a.expect(t, "count "+string(racut.NativeSigning), "calls 1")
 	p.b.expect(t, "count "+string(racut.NativeSigning), "calls 1")
-	p.b.expect(t, "count "+string(racut.NativeSigned), "calls 1")
+	// NativeSigning is before the final NoSQL authorization read.
+	// Only a cut at NativeSigned may lose an actual signature.
+	signed := "calls 0"
+	if point == racut.NativeSigned {
+		signed = "calls 1"
+	}
+	p.b.expect(t, "count "+string(racut.NativeSigned), signed)
 	p.close(t)
 }
 
