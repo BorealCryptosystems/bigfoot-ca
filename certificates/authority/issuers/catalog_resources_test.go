@@ -40,7 +40,9 @@ func TestCatalogResourceOwnership(t *testing.T) {
 				must(t, err)
 			}
 		}
-		if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		// On Windows Stat may report ERROR_INVALID_HANDLE for a closed file.
+		// An empty but open lease would return EOF instead of ErrClosed.
+		if _, err := file.Read(make([]byte, 1)); !errors.Is(err, os.ErrClosed) {
 			t.Fatal("resource leaked", err)
 		}
 		if err := c.OwnResources(file); !errors.Is(err, ErrConflict) {
