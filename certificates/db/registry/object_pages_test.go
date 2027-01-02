@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,11 +65,70 @@ func checkObjectSize(t *testing.T, s *Store, k []byte, data []byte) {
 	}))
 }
 
+// Reach the exact canonical size with real identities and a valid population
+// name. The one extra identity proves the configured limit on the same input.
+func checkRevisionAtSize(t *testing.T, size int) {
+	t.Helper()
+	f := initFixture(t, Bolt)
+	s := f.open(t)
+	e := guardIssuer(t, s, f)
+	g := guardOpen(t, s)
+	p := revisionInput(f, e.path)
+	p.Spec.MaxPopulationPrincipals = 50000
+	members := principalList(p.Spec.MaxPopulationPrincipals)
+	b := &p.Spec.Bindings[0]
+	b.Population = "ops"
+	b.Principals = members[:1]
+	first, err := json.Marshal(p)
+	must(t, err)
+	remaining := size - len(first)
+	for _, id := range members[1:] {
+		wire, err := json.Marshal(id)
+		must(t, err)
+		if len(wire)+1 > remaining {
+			break
+		}
+		remaining -= len(wire) + 1 // comma and encoded identity
+		b.Principals = members[:len(b.Principals)+1]
+	}
+	if remaining < 0 || remaining > MaxProvisionerBytes-len(b.Population) {
+		t.Fatal("cannot reach canonical byte boundary")
+	}
+	b.Population += strings.Repeat("x", remaining)
+	n := len(b.Principals)
+	p.Spec.MaxPopulationPrincipals = n
+	b.Principals = members[:n+1]
+	if _, err := s.PrepareRevision(p, clock()); !errors.Is(err, ErrPopulationLimit) {
+		t.Fatalf("excess identity accepted: %v", err)
+	}
+	b.Principals = members[:n]
+	raw, err := json.Marshal(p)
+	must(t, err)
+	if len(raw) != size {
+		t.Fatalf("canonical proposal is %d bytes, want %d", len(raw), size)
+	}
+	a := activationInput(t, s, p, e)
+	checkObjectSize(t, s, s.config.index("proposal", a.Candidate[:]), raw)
+	head, err := g.Activate(t.Context(), s, a)
+	must(t, err)
+	approved, err := s.LoadProposal(head.Candidate)
+	must(t, err)
+	if !approved.Spec.Equal(p.Spec) {
+		t.Fatal("activated proposal differs from the approved revision")
+	}
+	hit, err := approved.ResolveBinding(ACME, "acme", members[n-1])
+	must(t, err)
+	if hit.Population != b.Population {
+		t.Fatal("last principal was not selected")
+	}
+}
+
 func TestLogicalRevisionBounds(t *testing.T) {
 	f := initFixture(t, Bolt)
 	s := f.open(t)
 	for _, size := range []int{maxRecord - 1, maxRecord, maxRecord + 1, 2*maxRecord + 1} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			checkRevisionAtSize(t, size)
 			b := bytes.NewBufferString("{\"assignments\":[")
 			for i := 0; b.Len()+69 < size; i++ {
 				if i != 0 {

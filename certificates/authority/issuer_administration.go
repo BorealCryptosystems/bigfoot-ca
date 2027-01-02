@@ -25,6 +25,14 @@ var ErrIssuerPermission = errors.New("issuer administration permission required"
 // authority UUID is checked separately. Key operations are always scoped to
 // one provisioner. Global operations additionally require a super admin.
 type IssuerAdminGrant struct {
+	ReadPopulations       bool      `json:"readPopulations,omitempty"`
+	SimulatePopulations   bool      `json:"simulatePopulations,omitempty"`
+	ProposePopulations    bool      `json:"proposePopulations,omitempty"`
+	ApprovePopulations    bool      `json:"approvePopulations,omitempty"`
+	ActivatePopulations   bool      `json:"activatePopulations,omitempty"`
+	EmergencyPopulations  bool      `json:"emergencyPopulations,omitempty"`
+	MovePopulations       bool      `json:"movePopulations,omitempty"`
+	ExemptPopulations     bool      `json:"exemptPopulations,omitempty"`
 	PreparePlan           bool      `json:"preparePlan,omitempty"`
 	LoadPlan              bool      `json:"loadPlan,omitempty"`
 	PublishPlan           bool      `json:"publishPlan,omitempty"`

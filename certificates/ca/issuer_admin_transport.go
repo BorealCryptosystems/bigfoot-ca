@@ -87,6 +87,9 @@ func (c *AdminClient) issuerAdminCall(ctx context.Context, method, route string,
 			return err
 		}
 		limit := 4096
+		if route == "issuer-populations" {
+			limit = authority.IssuerPlanImportLimit
+		}
 		if strings.HasPrefix(route, "issuer-plans/") && strings.HasSuffix(route, "/apply") {
 			limit = authority.IssuerPlanApplyLimit
 		} else if strings.HasPrefix(route, "issuer-plans/") && strings.HasSuffix(route, "/import") {
@@ -125,6 +128,9 @@ func (c *AdminClient) issuerAdminCall(ctx context.Context, method, route string,
 		return failure(clientError(err))
 	}
 	limit := maxClientResponseBytes
+	if route == "issuer-populations" && response.StatusCode == http.StatusOK {
+		limit = authority.IssuerPlanImportLimit
+	}
 	if strings.HasPrefix(route, "issuer-plans/") && response.StatusCode == http.StatusOK {
 		limit = authority.IssuerPlanImportLimit
 	}
@@ -158,6 +164,9 @@ func (c *AdminClient) issuerAdminCall(ctx context.Context, method, route string,
 func decodeIssuerAdminSuccess(data []byte, output any) error {
 	var required, optional []string
 	switch output.(type) {
+	case *authority.PopulationView:
+		required = []string{"authority", "revision", "at", "action"}
+		optional = []string{"fingerprint", "plan", "plans", "approval", "activation", "groups", "counts", "members", "moves", "before", "restrictions", "exceptions", "findings", "timeline", "selection", "decision", "summary", "exposure", "cursor", "assumptions"}
 	case *authority.IssuerPlanView:
 		required = []string{"name", "id", "version", "authority", "epoch", "base", "previous", "state", "intent", "adopted"}
 		optional = []string{"rehearsal", "draftCRL", "authorization", "evidenceSHA256", "approvalSHA256", "requiredReplicas", "localReplica", "currentLocalObligations", "anchorSHA256", "publicKeySHA256", "csr", "before", "after", "fingerprint", "candidate", "revision"}
@@ -165,7 +174,7 @@ func decodeIssuerAdminSuccess(data []byte, output any) error {
 		required = []string{"revision", "candidate"}
 	case *authority.RevisionView:
 		required = []string{"authority", "epoch", "revision", "candidate", "policySHA256", "issuers"}
-		optional = []string{"acme", "acmeProfileWarnings", "renewal", "bindings", "policies", "revocation", "admissible", "revocationLosses"}
+		optional = []string{"maxPopulationPrincipals", "acme", "acmeProfileWarnings", "renewal", "bindings", "policies", "revocation", "admissible", "revocationLosses"}
 	case *authority.ImpactPage:
 		required = []string{"items"}
 		optional = []string{"cursor"}
@@ -194,6 +203,12 @@ func decodeIssuerAdminSuccess(data []byte, output any) error {
 		var raw json.RawMessage
 		if err := d.Decode(&raw); err != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && slices.Contains(required, name) && name != "items" {
 			return invalid
+		}
+		if name == "maxPopulationPrincipals" {
+			var limit int
+			if json.Unmarshal(raw, &limit) != nil || limit < 1 || limit > 2147483647 {
+				return invalid
+			}
 		}
 	}
 	if token, err := d.Token(); err != nil || token != json.Delim('}') {
@@ -252,5 +267,5 @@ func decodeIssuerAdminError(response *http.Response, data []byte, route string) 
 }
 
 func issuerAdminMutation(route string) bool {
-	return route == "issuer-plans" || strings.HasPrefix(route, "issuer-plans/") && strings.Count(route, "/") == 2 || route == "issuer-revisions/activate"
+	return route == "issuer-populations" || route == "issuer-plans" || strings.HasPrefix(route, "issuer-plans/") && strings.Count(route, "/") == 2 || route == "issuer-revisions/activate"
 }

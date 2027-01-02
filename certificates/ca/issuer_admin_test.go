@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -76,7 +75,7 @@ func (c issuerAPIClient) call(t *testing.T, method, path string, body any, want 
 	}
 	res, err := c.http.Do(req)
 	require.NoError(t, err)
-	data, err := io.ReadAll(io.LimitReader(res.Body, registry.MaxRevisionBytes))
+	data, err := readLimitedClientBody(res.Body, maxClientResponseBytes)
 	require.NoError(t, err)
 	require.NoError(t, res.Body.Close())
 	require.Equal(t, want, res.StatusCode, method+" "+path)
@@ -204,6 +203,17 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	auditor := reader
 	auditor.AdminID = fourth.Id
 	grant.RotateJWK = true
+	grant.AllowException = option.largePolicy
+	if option.population != nil {
+		grant.ReadPopulations = true
+		grant.ProposePopulations = true
+		grant.ApprovePopulations = true
+		grant.ActivatePopulations = true
+		grant.SimulatePopulations = true
+		grant.MovePopulations = true
+		grant.ExemptPopulations = true
+		grant.EmergencyPopulations = true
+	}
 	management, err := r.EnableAdministration([]authority.IssuerAdminGrant{grant, reader, registrar, auditor})
 	require.NoError(t, err)
 	instance, err := New(cfg, WithQuiet(true), WithIssuerService(f.service))
@@ -216,7 +226,7 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	}
 	handler := instance.srv.Handler
 	instance.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if strings.HasPrefix(req.URL.Path, "/admin/issuer-revisions/") || strings.HasPrefix(req.URL.Path, "/admin/key-") || strings.HasPrefix(req.URL.Path, "/admin/issuances/") {
+		if req.URL.Path == "/admin/issuer-populations" || strings.HasPrefix(req.URL.Path, "/admin/issuer-revisions/") || strings.HasPrefix(req.URL.Path, "/admin/key-") || strings.HasPrefix(req.URL.Path, "/admin/issuances/") {
 			requests.Add(1)
 		}
 		if loss != nil && req.Method == http.MethodPost && req.URL.Path == "/admin/issuer-revisions/activate" && loss.armed.CompareAndSwap(true, false) {
@@ -241,6 +251,10 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	actor.root, other.root = cfg.Root[0], cfg.Root[0]
 	actor.requests, other.requests = &requests, &requests
 	actor.loss, other.loss = loss, loss
+	if option.population != nil {
+		option.population(actor, other)
+		return
+	}
 	anonymous := actor
 	anonymous.credentials = nil
 	const current = "/issuer-revisions/current"
@@ -248,6 +262,33 @@ func exerciseIssuerAdministration(t *testing.T, sdk bool, binary string, options
 	const activate = "/issuer-revisions/activate"
 	anonymous.call(t, "GET", current, nil, 401)
 	actor.call(t, "GET", current, nil, 403)
+	if option.largePolicy {
+		addLargePolicy(t, &spec, &policy)
+		candidate, _ := f.prepareListener(t, spec, policy, []issuers.Source{e.source})
+		require.NoError(t, management.Stage(candidate))
+		checkLargePolicy(t, actor, other, s, candidate.Activation, policy)
+		return
+	}
+	if option.largeRevision {
+		spec.MaxPopulationPrincipals = 50000
+		group := spec.Bindings[0]
+		group.Population = "operations"
+		group.Principals = make([]registry.Digest, 40000)
+		for i := range group.Principals {
+			group.Principals[i] = sha256.Sum256([]byte(uuid.NewString()))
+		}
+		spec.Bindings = append(spec.Bindings, group)
+		row := policy.Certificates[0]
+		row.Scope.Population = group.Population
+		policy.Certificates = append(policy.Certificates, row)
+		right := policy.Revocation[0]
+		right.Policy.Scope = row.Scope
+		policy.Revocation = append(policy.Revocation, right)
+		candidate, _ := f.prepareListener(t, spec, policy, []issuers.Source{e.source})
+		require.NoError(t, management.Stage(candidate))
+		checkLargeAdmin(t, actor, other, candidate.Activation, group.Principals)
+		return
+	}
 	var before authority.RevisionView
 	require.NoError(t, json.Unmarshal(other.call(t, "GET", current+"?generation="+e.spec.Path.Generation.String(), nil, 200), &before))
 	require.Len(t, before.Revocation, 1)

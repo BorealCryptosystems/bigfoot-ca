@@ -18,14 +18,17 @@ import (
 // derives the actor, checks the exact action rights and pins a base revision.
 // A movement selects exact certificate fingerprints, not public key hashes.
 type PopulationDraft struct {
-	Base         PopulationRevision `json:"base"`
-	Catalog      PopulationCatalog  `json:"catalog"`
-	Action       string             `json:"action"`
-	Author       string             `json:"author"`
-	Reason       string             `json:"reason"`
-	Fingerprints []Digest           `json:"fingerprints,omitempty"`
-	Target       uuid.UUID          `json:"target,omitzero"`
-	Emergency    bool               `json:"emergency,omitempty"`
+	Command       string             `json:"command,omitempty"`
+	Parameters    Digest             `json:"parameters,omitzero"`
+	ReferenceTime time.Time          `json:"referenceTime,omitzero"`
+	Base          PopulationRevision `json:"base"`
+	Catalog       PopulationCatalog  `json:"catalog"`
+	Action        string             `json:"action"`
+	Author        string             `json:"author"`
+	Reason        string             `json:"reason"`
+	Fingerprints  []Digest           `json:"fingerprints,omitempty"`
+	Target        uuid.UUID          `json:"target,omitzero"`
+	Emergency     bool               `json:"emergency,omitempty"`
 }
 
 // PopulationApproval records the actor separately from the immutable plan.
@@ -134,6 +137,9 @@ func (s *Store) PreparePopulation(ctx context.Context, d PopulationDraft) (Popul
 		d.Catalog.Authority != s.AuthorityID() || !validCounter(d.Base.Number+1) {
 		return plan, ErrInvalid
 	}
+	if d.Command != "" && (!groupText(d.Command) || !present(d.Parameters) || d.ReferenceTime.IsZero()) {
+		return plan, ErrInvalid
+	}
 	switch d.Action {
 	case "configure":
 		if len(d.Fingerprints) != 0 || validID(d.Target) {
@@ -156,6 +162,7 @@ func (s *Store) PreparePopulation(ctx context.Context, d PopulationDraft) (Popul
 	plan = PopulationPlan{
 		Authority: s.AuthorityID(), Epoch: s.Epoch(), Base: d.Base, Author: d.Author,
 		Action: d.Action, Reason: d.Reason, Emergency: d.Emergency, Catalog: id,
+		Command: d.Command, Parameters: d.Parameters, ReferenceTime: d.ReferenceTime,
 	}
 	moves := make([]GroupMove, 0, len(d.Fingerprints))
 	err = s.run(false, func(tx transaction) error {

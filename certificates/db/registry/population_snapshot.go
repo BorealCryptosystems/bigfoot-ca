@@ -11,6 +11,9 @@ import (
 // PopulationPlan is the immutable commitment shared by preview, approval
 // and activation. Catalog and MovementRoot bind content, not storage paths.
 type PopulationPlan struct {
+	Command          string             `json:"command,omitempty"`
+	Parameters       Digest             `json:"parameters,omitzero"`
+	ReferenceTime    time.Time          `json:"referenceTime,omitzero"`
 	Authority        uuid.UUID          `json:"authority"`
 	Epoch            uint64             `json:"epoch"`
 	Issuers          Revision           `json:"issuers"`
