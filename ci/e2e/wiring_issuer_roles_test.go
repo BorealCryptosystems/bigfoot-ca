@@ -85,7 +85,7 @@ func (r *functionReview) reviewIssuerInterfaces(t *testing.T) {
 	r.add(t, authority+".Authority", internalOnly, "service selection and protected owners used by the authenticated operation",
 		"UsesIssuerRuntime ScopedLists IssuerAdministration")
 	r.add(t, authority+".Authority", internalOnly, "ACME account/order authorization owns assignment, signing and result recording",
-		"AssignACMEOrder AssignAuthenticatedACMEOrder PrepareACMEIssuer ObserveACMEResult InspectACMEResult ObserveACMEKEMResult ConfirmACMEKEMStored")
+		"AssignACMEOrder AssignAuthenticatedACMEOrder AssignAuthenticatedACMEReplacement PrepareACMEIssuer ObserveACMEResult InspectACMEResult ObserveACMEKEMResult ConfirmACMEKEMStored")
 	r.add(t, authority+".Authority", internalOnly, "RA service authenticates and binds the operation before using its issuer transaction",
 		"PrepareRAIssuer ReadRAResult RevokeRA ReadRARevocation PublishRAList CurrentRAList SettleRAIssue SettleRARevocation")
 	r.add(t, authority, internalOnly, "authorized ACME or RA transaction stage; never an independent signing endpoint",

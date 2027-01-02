@@ -107,7 +107,7 @@ func (r *functionReview) reviewPopulationInterfaces(t *testing.T) {
 	const authority = "certificates/authority"
 	const decision = authority + "/provisioner/decision"
 	r.add(t, decision, internalOnly, "the authority resolves policy using the authenticated protocol, factual key properties and the evaluation instant",
-		"PopulationWindow PopulationGeneration EvaluatePopulation EvaluateRekeyReturn EvaluateWithPopulation PopulationDecision.Allowed ValidatePopulationPolicy ValidatePopulationRules ValidateRestrictions Restriction.MatchesUse")
+		"PopulationWindow PopulationRules.RoutingWindow PopulationGeneration EvaluatePopulation EvaluateRekeyReturn EvaluateWithPopulation PopulationDecision.Allowed ValidatePopulationPolicy ValidatePopulationRules ValidateRestrictions Restriction.MatchesUse")
 	r.add(t, decision, sdkOnly, "public value decoding and algorithm inspection, without certificate issuance or policy changes",
 		"ParsePopulationAlgorithm AlgorithmFamily AlgorithmComponents Window.UnmarshalJSON Restriction.UnmarshalJSON Exemption.UnmarshalJSON")
 	r.add(t, decision, internalOnly, "only an authorized inventory scope can feed the filter, exposure and audit calculators",
