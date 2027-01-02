@@ -35,9 +35,43 @@ pop group list
 pop crypto impact --algorithm ECDSA-P256
 ```
 
-Record the desired certificate's `exposure[].thumbprint` as `SHA256`. The helper requests machine-readable output. Omit `--json` for the readable summary with full details. Protect both forms of output as administrative data. Local files default to an 8 MiB limit each, adjustable with `--max-input-bytes` in bytes. The administrator transport enforces its own [request limit](../certificates/authority/issuer_plans.go).
+Record the desired certificate's `exposure[].thumbprint` as `SHA256`. The helper requests machine-readable output. Omit `--json` for the default human-readable output. Protect all forms of output as administrative data. Local files default to an 8 MiB limit each, adjustable with `--max-input-bytes` in bytes. The administrator transport enforces its own [request limit](../certificates/authority/issuer_plans.go).
 
 For many results use `--limit` (1 to 1,000, default 100) and pass the returned `cursor` unchanged via `--cursor` to the same command. Keep all other parameters and the authority unchanged. An empty or missing cursor ends a listing. On a stale cursor discard the partial listing and start a fresh read. Certificate inventories bind the revision, instant, selection and observed receipt state. A plan review uses the exact plan fingerprint. History pages bind the revision and filter. The plan listing also checks the complete set of plan fingerprints on each page, so another draft invalidates the cursor even without activation.
+
+## Tables and exports
+
+The following commands display a table by default. Pass `--format table`, `--format csv`, `--format html` or `--format json` to select an output. The existing `--json` option is equivalent to `--format json` and conflicts with another explicit format. Single-record inspections, decisions, proposals, approvals and activations retain their detailed output. The SDK and HTTP payloads are unchanged.
+
+| Commands under `bigfoot ca` | Exported records |
+|---|---|
+| `group list`, `group search`, `group history`, `group plan list` | Groups with counts, memberships, transfers or plans |
+| `policy timeline`, `policy audit` | Configured periods or findings |
+| `policy restriction list`, `policy exception list` | Restrictions or exceptions with their scopes and dates |
+| `crypto summary` | Totals, policy exposure bounds and counts by dimension |
+| `crypto impact` | Exposed or uncertain certificates with their status, dependencies and recommended actions |
+
+Use a private output directory and the appropriate administrative identity. The `pop` helper above always requests JSON. These Bash examples use the same credentials with an explicit format.
+
+```bash
+umask 077
+report() {
+  bigfoot ca "$@" --ca-url="$CA_URL" --root="$ROOT" \
+    --admin-cert="$ADMIN_CERT" --admin-key="$ADMIN_KEY" \
+    --admin-password-file="$ADMIN_PASSWORD_FILE"
+}
+report group list
+report crypto summary --format=html > inventory.html
+report crypto impact --group=remediation --format=html > impact.html
+report crypto impact --algorithm=ECDSA-P256 --format=csv > impact.csv
+report policy audit --format=csv > findings.csv
+```
+
+Each invocation requests **one page**. A table shows the next cursor, HTML shows a continuation section and CSV includes `nextCursor` on the first data row. Follow the pagination rules above. A continuation page may have no next cursor. For `crypto impact`, totals and distributions describe the selection across all pages. Never add these totals across pages. The expiry schedule counts valid and future rows on the displayed page by UTC month. A projected date is an upper bound on exposure under policy. It is not a scheduled migration or revocation. HTML is standalone and script-free. Use the browser print dialog for PDF output.
+
+CSV uses UTF-8, comma separators, a header and CRLF records. Import identifiers, serial numbers, fingerprints and cursors as text in spreadsheets to avoid rounding and automatic conversion. For `crypto summary`, each row contains a dimension, label and value. The `summary` dimension contains totals. Other dimensions can overlap. The scope, warnings and continuation appear on the first data row. Empty lists produce only column headings. Check the JSON response for metadata on an empty page. An incomplete fingerprint selection fails CSV export. Discard partial output after any command error.
+
+Table and HTML reports are intended for reading. CSV escapes control characters and prefixes potentially formula-like cells with an apostrophe. Spreadsheet applications can reinterpret untrusted text on import or after saving. Use text import and disable formula evaluation. Use JSON for complete data including unmodified labels, arrays, full selection diagnostics and exact policy definitions. An exported table of memberships is different from the single-column selection file accepted by `--input`. Treat all exports as sensitive administrative data.
 
 ## Preview, approve and activate
 

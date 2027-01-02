@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- Copyright 2027 Boreal Cryptosystems. SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Bigfoot CA</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f7;color:#173142;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:1180px;margin:auto;padding:32px}
+header{background:#123344;color:white;border-top:5px solid #1cb6a0;padding:26px 30px}
+.brand,h3,dt,th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;font-weight:650}
+.brand{color:#8de8d8;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(24px,4vw,36px);letter-spacing:-.03em;line-height:1.15;margin:26px 0 14px}
+h2{font-size:20px;margin:26px 0 8px}
+h3{margin:0 0 8px;color:#245166}
+code{font:13px/1.5 ui-monospace,monospace}
+article,section,aside,figure{margin:0;background:white;border:1px solid #d6e1e7;padding:18px}
+aside{background:#fff6dc;border-left:4px solid #b37509;margin-top:10px;color:#64440c}
+.tiles,.plots,.dates{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr))}
+.tiles{margin-top:16px}
+.tiles b{display:block;font-size:27px;color:#086354}
+time{display:block;font-weight:650}
+small,footer,p{color:#456371}
+p{margin:5px 0 12px}
+.plots{grid-template-columns:repeat(auto-fit,minmax(min(100%,355px),1fr))}
+.bar{display:grid;grid-template-columns: minmax(0,1.25fr) minmax(42px,1fr) auto;gap:12px;align-items:center;margin:6px 0}
+meter{width:100%;height:16px;accent-color:#088976}
+meter::-webkit-meter-optimum-value{background:#088976}
+table{border-collapse:collapse;width:100%;text-align:left;table-layout:fixed}
+td,th{vertical-align:top;padding:10px}
+th{background:#e2eef0;color:#25495a}
+tbody{border-top:1px solid #cddde1}
+td{font-size:14px}
+dl{display:grid;grid-template-columns:minmax(90px,1fr) 4fr;margin:0;gap:3px 16px}
+dt{color:#476574}
+dd{margin:0}
+.extra{padding-top:0}
+footer{margin:24px 0;border-top:1px solid #b9ced4;padding-top:10px;font-size:13px}
+@media(max-width:620px){main{padding:10px}section,header{padding:12px}th,td{padding:5px;font-size:12px}}
+@page{margin:14mm}
+@media print{
+ body{background:white;color:black;font-size:10pt}
+ main{padding:0;max-width:none}
+ header,.brand{background:white;color:#123344}
+ header{padding:12px 0}
+ .plots{display:block;columns:2}
+ .tiles{grid-template-columns:repeat(4,1fr)}
+ article,aside,section,figure{padding:8px}
+ figure{display:inline-block;width:100%;margin-bottom:8px}
+ h2,h3,thead{break-after:avoid}
+ tbody,article,figure,.bar,aside{break-inside:avoid}
+ td,code{font-size:9pt}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><span>Bigfoot CA &nbsp; / &nbsp; {{.View.Action}}</span><span>Revision {{.View.Revision.Number}}</span></div>
+<h1>{{.Title}}</h1>
+<code>{{.View.Authority}} &nbsp; · &nbsp; {{instant .View.At}}</code>
+{{if .Scope}}<div>{{plain .Scope}}</div>{{end}}
+</header>
+{{range .Warnings}}<aside>{{plain .}}</aside>{{end}}
+{{if .View.Cursor}}<aside>More records are available. This report contains one page. Use the continuation at the end.</aside>{{end}}
+{{with .View.Summary}}
+<div class="tiles">
+<article>Certificates<b>{{.Total}}</b></article>
+<article>Exposed<b>{{.Exposed}}</b></article>
+<article>Valid and exposed<b>{{.ValidExposed}}</b></article>
+<article>Uncertain<b>{{.Uncertain}}</b></article>
+</div>
+<p>{{.DistinctKeys}} distinct keys · {{.DistinctIssuers}} issuers · {{.DistinctCRLs}} CRLs · {{.Rows}} impact rows across the selection</p>
+<h2>Migration horizon</h2>
+<div class="dates">
+<article><h3>Assessment</h3><time>{{instant .At}}</time>{{if .Complete}}Complete inventory{{else}}Incomplete inventory{{end}}</article>
+<article><h3>Current exposure until</h3>{{if .CurrentUntil.IsZero}}No established date{{else}}<time>{{instant .CurrentUntil}}</time>{{end}}<small>Certificates already on record</small></article>
+<article><h3>Future exposure until</h3>{{if .Indeterminate}}Indeterminate{{else if .FutureUntil.IsZero}}No projected date{{else}}<time>{{instant .FutureUntil}}</time>{{end}}<small>Policy upper bound for further issuance</small></article>
+</div>
+{{end}}
+{{if .Schedule}}
+<h2>Expiry schedule</h2>
+<p>Valid and future certificates on this page by expiry month in UTC. These dates do not schedule a renewal.</p>
+<section>{{range .Schedule}}<div class="bar"><span>{{.Label}}</span><meter min="0" max="{{len $.Rows}}" value="{{.Value}}"></meter><b>{{.Value}}</b></div>{{end}}</section>
+{{end}}
+{{if .Distributions}}
+<h2>Inventory breakdown</h2>
+<p>Counts cover the selected inventory. Categories can overlap. Each chart is scaled to its largest count.</p>
+<div class="plots">
+{{range .Distributions}}<figure><h3>{{.Label}}</h3>
+{{$peak := .Peak}}{{range .Counts}}<div class="bar"><span>{{plain .Label}}</span><meter min="0" max="{{$peak}}" value="{{.Value}}"></meter><b>{{.Value}}</b></div>{{end}}
+</figure>{{end}}
+</div>
+{{end}}
+{{if .Columns}}
+<h2>Records · {{len .Rows}} on this page</h2>
+<section>
+<table>
+<thead><tr>{{range primary .Columns}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+{{$labels := details .Columns}}
+{{range .Rows}}
+<tbody>
+<tr>{{range primary .}}<td>{{if .}}{{plain .}}{{else}}–{{end}}</td>{{end}}</tr>
+{{if $labels}}<tr><td class="extra" colspan="{{$.Primary}}"><dl>{{range $i,$val := details .}}{{if $val}}<dt>{{index $labels $i}}</dt><dd>{{plain $val}}</dd>{{end}}{{end}}</dl></td></tr>{{end}}
+</tbody>
+{{end}}
+</table>
+</section>
+{{end}}
+{{if .View.Cursor}}<h2>Continuation</h2><section>Repeat the same command with <code>--cursor {{plain .View.Cursor}}</code></section>{{end}}
+<footer>Bigfoot CA · Administrative data · Keep this report private · All times UTC</footer>
+</main>
+</body>
+</html>

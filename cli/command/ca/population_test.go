@@ -104,6 +104,10 @@ func TestPopulationCommandValidation(t *testing.T) {
 	require.Equal(t, fp, in.Fingerprint)
 	require.False(t, in.Activate)
 	for _, args := range [][]string{
+		{"group", "list", "--format=pdf"},
+		{"group", "list", "--format=table", "--json"},
+		{"crypto", "impact", "--format=html", "--format=csv"},
+		{"policy", "audit", "--format="},
 		{"group", "create", "all"},
 		{"group", "create", "first", "second"},
 		{"group", "move", "--thumbprint", fp, "--to", "a"},
@@ -160,12 +164,12 @@ func TestPopulationOutput(t *testing.T) {
 		Counts: map[string]int{id.String(): 42}, Summary: &decision.ExposureSummary{Total: 42, Exposed: 1, Indeterminate: true},
 	}
 	var output bytes.Buffer
-	require.NoError(t, writePopulation(&output, view, false))
+	require.NoError(t, writePopulation(&output, view, "", authority.PopulationRequest{}))
 	require.Contains(t, output.String(), "Prepared for review")
 	require.Contains(t, output.String(), "42 members")
 	require.Contains(t, output.String(), "Incomplete inventory")
 	output.Reset()
-	require.NoError(t, writePopulation(&output, view, true))
+	require.NoError(t, writePopulation(&output, view, "json", authority.PopulationRequest{}))
 	var got authority.PopulationView
 	require.NoError(t, json.Unmarshal(output.Bytes(), &got))
 	require.Equal(t, view, &got)

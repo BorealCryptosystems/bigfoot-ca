@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/csv"
 	"encoding/json"
 	"encoding/pem"
 	"os"
@@ -24,7 +25,7 @@ import (
 
 // populationCommandRunner reuses a single real admin identity for the whole
 // sequence. Each invocation starts a fresh process against the running CA.
-func populationCommandRunner(t *testing.T, c issuerAPIClient) func(bool, ...string) authority.PopulationView {
+func populationCommandRunner(t *testing.T, c issuerAPIClient) func(bool, ...string) []byte {
 	t.Helper()
 	dir := t.TempDir()
 	root, err := filepath.Abs(c.root)
@@ -46,12 +47,12 @@ func populationCommandRunner(t *testing.T, c issuerAPIClient) func(bool, ...stri
 	require.NoError(t, os.WriteFile(password, secret, 0600))
 	_, err = pemutil.Serialize(c.credentials.x5cJWK.Key, pemutil.WithPKCS8(true), pemutil.WithPassword(secret), pemutil.ToFile(key, 0600))
 	require.NoError(t, err)
-	return func(wantSuccess bool, args ...string) authority.PopulationView {
+	return func(wantSuccess bool, args ...string) []byte {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Second)
 		defer cancel()
 		opts := append([]string{"ca"}, args...)
-		opts = append(opts, "--ca-url="+c.base, "--root="+root, "--admin-cert="+cert, "--admin-key="+key, "--admin-password-file="+password, "--json")
+		opts = append(opts, "--ca-url="+c.base, "--root="+root, "--admin-cert="+cert, "--admin-key="+key, "--admin-password-file="+password)
 		cmd := exec.CommandContext(ctx, binary, opts...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "BIGFOOTPATH="+filepath.Join(dir, "bigfoot"), "STEPPATH="+filepath.Join(dir, "step"))
@@ -61,16 +62,27 @@ func populationCommandRunner(t *testing.T, c issuerAPIClient) func(bool, ...stri
 		err := cmd.Run()
 		require.False(t, bytes.Contains(out.Bytes(), secret) || bytes.Contains(diag.Bytes(), secret), "credential leaked")
 		require.Equal(t, before+1, c.requests.Load(), "%v: %s", args, diag.Bytes())
-		var v authority.PopulationView
 		if !wantSuccess {
 			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit)
 			require.Empty(t, out.String())
 			require.NotEmpty(t, diag.String())
-			return v
+			return nil
 		}
 		require.NoError(t, err, "%v: %s", args, diag.Bytes())
-		require.NoError(t, json.Unmarshal(out.Bytes(), &v))
+		return out.Bytes()
+	}
+}
+
+func populationJSONRunner(t *testing.T, run func(bool, ...string) []byte) func(bool, ...string) authority.PopulationView {
+	return func(wantSuccess bool, args ...string) authority.PopulationView {
+		t.Helper()
+		data := run(wantSuccess, append(args, "--json")...)
+		var v authority.PopulationView
+		if !wantSuccess {
+			return v
+		}
+		require.NoError(t, json.Unmarshal(data, &v))
 		require.NotEmpty(t, v.Action)
 		return v
 	}
@@ -82,9 +94,12 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		t.Skip("requires the real CLI binary")
 	}
 	exerciseIssuerAdministration(t, false, binary, issuerAdminTestOptions{population: func(operator, observer issuerAPIClient) {
-		call := populationCommandRunner(t, operator)
+		run := populationCommandRunner(t, operator)
+		call := populationJSONRunner(t, run)
 		unauthorized := populationCommandRunner(t, observer)
-		unauthorized(false, "group", "list")
+		unauthorized(false, "group", "list", "--json")
+		unauthorized(false, "crypto", "impact", "--format=csv")
+		unauthorized(false, "crypto", "summary", "--format=html")
 		approveAndApply := func(draft authority.PopulationView) {
 			t.Helper()
 			require.Len(t, draft.Fingerprint, 64)
@@ -105,6 +120,20 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		require.Equal(t, before.Revision, call(true, "group", "list").Revision)
 		call(false, "group", "plan", "apply", "--fingerprint="+draft.Fingerprint)
 		approveAndApply(draft)
+		table := string(run(true, "group", "list"))
+		require.Contains(t, table, "Certificate groups")
+		require.Contains(t, table, "remediation")
+		require.NotContains(t, table, "Administrative details")
+		csvPage := run(true, "group", "list", "--limit=1", "--format=csv")
+		records, err := csv.NewReader(bytes.NewReader(csvPage)).ReadAll()
+		require.NoError(t, err)
+		require.Len(t, records, 2)
+		require.Equal(t, "nextCursor", records[0][len(records[0])-1])
+		cursor := records[1][len(records[1])-1]
+		require.NotEmpty(t, cursor)
+		lastPage := run(true, "group", "list", "--limit=1", "--cursor="+cursor, "--format=html")
+		require.Contains(t, string(lastPage), "Continuation page")
+		require.NotContains(t, string(lastPage), "More records are available")
 		first := call(true, "group", "list", "--limit=1")
 		require.Len(t, first.Groups, 1)
 		require.NotEmpty(t, first.Cursor)
@@ -119,6 +148,12 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		impact := call(true, "crypto", "impact", "--algorithm=ECDSA-P256")
 		require.Len(t, impact.Exposure, 1)
 		thumb := "--thumbprint=" + impact.Exposure[0].Thumbprint
+		impactPage := string(run(true, "crypto", "impact", "--algorithm=ECDSA-P256", "--format=html"))
+		require.Contains(t, impactPage, impact.Exposure[0].Thumbprint)
+		require.Contains(t, impactPage, "Expiry schedule")
+		require.Contains(t, impactPage, "Algorithm ECDSA-P256")
+		require.Contains(t, impactPage, "<meter")
+		require.NotContains(t, impactPage, "<script")
 		draft = call(true, "group", "move", thumb, "--to=remediation", "--reason=Review key exposure")
 		require.Len(t, draft.Moves, 1)
 		approveAndApply(draft)
@@ -127,6 +162,15 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		require.Len(t, members.Members, 1)
 		require.Equal(t, target, members.Members[0].Current)
 		require.Equal(t, draft.Moves, call(true, "group", "history", thumb).Moves)
+		for _, action := range [][]string{
+			{"group", "history", thumb}, {"group", "search", thumb}, {"group", "plan", "list"},
+		} {
+			output := run(true, append(action, "--format=csv")...)
+			page, err := csv.NewReader(bytes.NewReader(output)).ReadAll()
+			require.NoError(t, err)
+			require.Greater(t, len(page), 1)
+			require.Equal(t, "authority", page[0][0])
+		}
 		for _, action := range []string{"show", "timeline", "audit"} {
 			require.Equal(t, "policy."+action, call(true, "policy", action, "--group=remediation").Action)
 		}
@@ -153,6 +197,7 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		const gap = "--at=2029-04-01T00:00:00Z"
 		timeline := call(true, "policy", "timeline", scope, gap)
 		require.Len(t, timeline.Timeline, 5)
+		require.Contains(t, string(run(true, "policy", "timeline", scope, gap, "--format=table")), "NO_ACTIVE_WINDOW")
 		require.Equal(t, "NO_ACTIVE_WINDOW", timeline.Timeline[2].Effect)
 		require.True(t, timeline.Timeline[2].Current)
 		require.Equal(t, "NO_ACTIVE_WINDOW", call(true, "policy", "evaluate", scope, "--operation=renew", thumb, gap).Decision.Reason)
@@ -162,6 +207,8 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		require.Equal(t, "ALGORITHM_RESTRICTED", call(true, "policy", "evaluate", scope, "--operation=renew", thumb, grace).Decision.Reason)
 		approveAndApply(call(true, "policy", "exception", "set", "--file="+file("temporary")))
 		require.Len(t, call(true, "policy", "exception", "list", scope).Exceptions, 1)
+		require.Contains(t, string(run(true, "policy", "exception", "list", scope, "--format=csv")), "short-grace")
+		require.Contains(t, string(run(true, "policy", "restriction", "list", scope, "--format=html")), "subject-p256")
 		granted := call(true, "policy", "evaluate", scope, "--operation=renew", thumb, grace).Decision
 		require.True(t, granted.Allowed(), granted.Reason)
 		require.Len(t, granted.Exceptions, 1)
@@ -194,6 +241,10 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		require.NotNil(t, projection)
 		require.False(t, projection.Indeterminate)
 		require.True(t, projection.FutureUntil.Equal(cutover.Add(30*24*time.Hour)), projection)
+		for _, format := range []string{"table", "csv", "html"} {
+			summaryReport := string(run(true, "crypto", "summary", scope, grace, "--format="+format))
+			require.Contains(t, summaryReport, projection.FutureUntil.UTC().Format(time.RFC3339))
+		}
 		beforeCutover := call(true, "policy", "evaluate", scope, "--operation=renew", thumb, grace).Decision
 		require.Equal(t, []decision.Algorithm{{Name: "ML-DSA-44"}}, beforeCutover.RekeyProfiles)
 		atCutover := call(true, "policy", "evaluate", scope, "--operation=renew", thumb, gap).Decision
@@ -208,6 +259,7 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		}
 		require.Contains(t, rekeyCodes, "NO_ALLOWED_PROFILE")
 		require.Contains(t, rekeyCodes, "NO_SUCCESSOR_WINDOW")
+		require.Contains(t, string(run(true, "policy", "audit", scope, gap, "--format=html")), "NO_SUCCESSOR_WINDOW")
 		approveAndApply(call(true, "policy", "restriction", "remove", "--name=retire-new-key", "--reason=End exercise"))
 
 		approveAndApply(call(true, "policy", "remove-profile", "--groups=remediation", "--algorithm=ML-DSA-44", "--reason=Close rekey"))

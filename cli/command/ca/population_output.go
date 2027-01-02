@@ -21,12 +21,19 @@ func populationInstant(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func writePopulation(w io.Writer, view *authority.PopulationView, asJSON bool) error {
+func writePopulation(w io.Writer, view *authority.PopulationView, format string, request authority.PopulationRequest) error {
 	if view == nil || w == nil {
 		return errPopulationInput
 	}
-	if asJSON {
+	switch format {
+	case "json":
 		return json.NewEncoder(w).Encode(view)
+	case "table", "csv", "html":
+		return renderPopulationReport(w, view, format, request)
+	case "":
+		// Preserve full review details for proposals and individual records.
+	default:
+		return errPopulationInput
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Authority %s   Revision %d   %s\n", view.Authority, view.Revision.Number, view.At.UTC().Format(time.RFC3339))

@@ -6,6 +6,7 @@ package ca
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/cli-utils/command"
@@ -20,7 +21,7 @@ func populationGroupCommand() cli.Command {
 		Usage: "inspect certificate membership and prepare changes on the running authority",
 		Subcommands: cli.Commands{
 			populationCommand("group.create", "prepare a new named group", "<name>", "description access"),
-			populationCommand("group.list", "list groups and member counts", "", ""),
+			populationCommand("group.list", "list groups and member counts", "", "format"),
 			populationCommand("group.show", "inspect one group", "<name>", ""),
 			populationCommand("group.update", "prepare group metadata and access settings", "<name>", "description access"),
 			populationCommand("group.rename", "prepare a new name for a stable group ID", "<name>", "name"),
@@ -32,10 +33,10 @@ func populationGroupCommand() cli.Command {
 			populationCommand("group.move", "prepare a movement of selected certificates", "", "from to thumbprint input filter"),
 			populationCommand("group.split", "prepare a subset transfer between existing groups", "", "from to thumbprint input filter key-algorithm key-size"),
 			populationCommand("group.merge", "prepare a transfer from comma-separated groups to one existing group", "", "from to"),
-			populationCommand("group.search", "search authorized certificates", "", "group thumbprint input filter at"),
-			populationCommand("group.history", "inspect historical membership movements", "", "group thumbprint"),
+			populationCommand("group.search", "search authorized certificates", "", "group thumbprint input filter at format"),
+			populationCommand("group.history", "inspect historical membership movements", "", "group thumbprint format"),
 			{Name: "plan", Usage: "review, approve and activate exact population plans", Subcommands: cli.Commands{
-				populationCommand("plan.list", "list visible plans", "", ""),
+				populationCommand("plan.list", "list visible plans", "", "format"),
 				populationCommand("plan.show", "inspect the reviewed change and its fingerprint", "", "fingerprint"),
 				populationCommand("plan.approve", "approve exactly one reviewed plan without activating it", "", "fingerprint"),
 				populationCommand("plan.apply", "activate a previously approved plan", "", "fingerprint"),
@@ -47,19 +48,19 @@ func populationGroupCommand() cli.Command {
 func populationPolicyCommand(base cli.Command) cli.Command {
 	base.Subcommands = append(base.Subcommands,
 		populationCommand("policy.show", "inspect active policy and effective constraints", "", "group at"),
-		populationCommand("policy.timeline", "list operation windows for one group", "", "group at"),
+		populationCommand("policy.timeline", "list operation windows for one group", "", "group at format"),
 		populationCommand("policy.evaluate", "simulate a decision without signing or reserving a certificate", "", "group operation at thumbprint facts algorithm"),
-		populationCommand("policy.audit", "check policy compatibility and future transitions", "", "group at"),
+		populationCommand("policy.audit", "check policy compatibility and future transitions", "", "group at format"),
 		populationCommand("policy.set", "prepare an explicit population policy revision", "", "group file"),
 		populationCommand("policy.clear", "prepare withdrawal of a group's active policy", "", "group"),
 		populationCommand("policy.remove-profile", "prepare removal of a subject profile from selected groups", "", "groups algorithm"),
 		cli.Command{Name: "restriction", Usage: "manage cross-group cryptographic restrictions", Subcommands: cli.Commands{
-			populationCommand("restriction.list", "inspect restrictions", "", "group name at"),
+			populationCommand("restriction.list", "inspect restrictions", "", "group name at format"),
 			populationCommand("restriction.set", "prepare a restriction version", "", "file"),
 			populationCommand("restriction.remove", "prepare withdrawal of a restriction", "", "name"),
 		}},
 		cli.Command{Name: "exception", Usage: "manage scoped, expiring exceptions", Subcommands: cli.Commands{
-			populationCommand("exception.list", "inspect exceptions", "", "group name at thumbprint"),
+			populationCommand("exception.list", "inspect exceptions", "", "group name at thumbprint format"),
 			populationCommand("exception.set", "prepare an exception version", "", "file"),
 			populationCommand("exception.revoke", "prepare early revocation of an exception", "", "name"),
 		}},
@@ -69,8 +70,8 @@ func populationPolicyCommand(base cli.Command) cli.Command {
 
 func populationCryptoCommand() cli.Command {
 	return cli.Command{Name: "crypto", Usage: "inspect algorithm use and exposure", Subcommands: cli.Commands{
-		populationCommand("crypto.summary", "summarize certificate and issuer dependencies", "", "group at thumbprint input filter"),
-		populationCommand("crypto.impact", "list certificate exposure without changing any policy", "", "group at algorithm thumbprint input filter"),
+		populationCommand("crypto.summary", "summarize certificate and issuer dependencies", "", "group at thumbprint input filter format"),
+		populationCommand("crypto.impact", "list certificate exposure without changing any policy", "", "group at algorithm thumbprint input filter format"),
 	}}
 }
 
@@ -132,6 +133,21 @@ func populationCommand(action, usage, args, options string) cli.Command {
 			if args == "" && ctx.NArg() != 0 || args != "" && ctx.NArg() != 1 {
 				return errors.New("unexpected population command arguments")
 			}
+			format := params["format"]
+			if ctx.Bool("json") {
+				if format != "" && format != "json" {
+					return errors.New("--json conflicts with --format")
+				}
+				format = "json"
+			}
+			switch format {
+			case "", "table", "json", "csv", "html":
+			default:
+				return errors.New("--format must be table, json, csv or html")
+			}
+			if format == "" && slices.Contains(names, "format") {
+				format = "table"
+			}
 			request, err := populationInput(action, ctx.Args().First(), params, ctx.Bool("emergency"))
 			if err != nil {
 				return err
@@ -146,13 +162,15 @@ func populationCommand(action, usage, args, options string) cli.Command {
 			if err != nil {
 				return err
 			}
-			return writePopulation(ctx.App.Writer, view, ctx.Bool("json"))
+			return writePopulation(ctx.App.Writer, view, format, request)
 		}),
 	}
 }
 
 func populationFlagHelp(name string) string {
 	switch name {
+	case "format":
+		return "Output one page as table (default), json, csv or standalone html on stdout"
 	case "thumbprint":
 		return "SHA-256 fingerprint of the exact certificate DER"
 	case "fingerprint":
