@@ -13,6 +13,10 @@ import (
 // Evaluate checks one revision. Use EvaluateBoth when an earlier policy was
 // reserved. Repeat with fresh, ordered facts at the point of commitment.
 func Evaluate(r Request, p Policy) Result {
+	return evaluate(r, p, PopulationDecision{})
+}
+
+func evaluate(r Request, p Policy, migration PopulationDecision) Result {
 	if !r.Authorized || !validTime(r.Now) || !identifier(r.Scope.Provisioner) || !identifier(r.Scope.Population) ||
 		r.Scope.Generation == [16]byte{} || r.Scope != p.Scope {
 		return Result{Reason: "scope_denied"}
@@ -28,7 +32,7 @@ func Evaluate(r Request, p Policy) Result {
 	default:
 		return Result{Reason: "issuer_inactive"}
 	}
-	op, reason := classify(r, p)
+	op, reason := classify(r, p, migration)
 	if reason != "" {
 		return Result{Reason: reason}
 	}
@@ -159,7 +163,7 @@ func (r Rights) get(op Operation) Permission {
 	}
 }
 
-func classify(r Request, p Policy) (Operation, string) {
+func classify(r Request, p Policy, migration PopulationDecision) (Operation, string) {
 	if r.Scope.Protocol == Publisher {
 		if r.Proof != AuthorizedPublication || r.Intent != PublishCRL || r.Account != "" ||
 			r.Previous != nil || r.Scope.Subject != (Profile{}) || r.Key != 0 {
@@ -187,7 +191,7 @@ func classify(r Request, p Policy) (Operation, string) {
 		if r.Previous == nil {
 			return Issue, ""
 		}
-		return replacement(r, p)
+		return replacement(r, p, migration)
 	}
 	if r.Scope.Subject.Algorithm.kem() {
 		return "", "order_proof_required"
@@ -209,10 +213,10 @@ func classify(r Request, p Policy) (Operation, string) {
 	default:
 		return "", "operation_denied"
 	}
-	return replacement(r, p)
+	return replacement(r, p, migration)
 }
 
-func replacement(r Request, p Policy) (Operation, string) {
+func replacement(r Request, p Policy, migration PopulationDecision) (Operation, string) {
 	old := r.Previous
 	if old == nil || old.Provisioner != r.Scope.Provisioner || old.Account != r.Account ||
 		old.Generation == [16]byte{} || !old.Subject.valid() || old.Status != Current && old.Status != Revoked {
@@ -246,10 +250,18 @@ func replacement(r Request, p Policy) (Operation, string) {
 		return "", "revoked_predecessor"
 	}
 	if old.Status == Revoked || old.Generation != r.Scope.Generation || old.Subject != r.Scope.Subject {
-		if r.Scope.Protocol != ACME {
+		if r.Scope.Protocol == ACME {
+			return Issue, ""
+		}
+		// A native transition changes only the explicitly selected issuer
+		// or (for a rekey) algorithm. It cannot alter usages or waive any
+		// predecessor, key relation, proof or base policy checks.
+		if !migration.Allowed() || migration.PolicyVersion == 0 ||
+			migration.Operation != r.Intent || migration.Generation != r.Scope.Generation ||
+			old.Subject.Usage != r.Scope.Subject.Usage || old.Subject.Extended != r.Scope.Subject.Extended ||
+			r.Intent == Renew && old.Subject.Algorithm != r.Scope.Subject.Algorithm {
 			return "", "explicit_issue_required"
 		}
-		return Issue, ""
 	}
 	if old.Relation == SharedComponent {
 		return "", "partial_rekey"
