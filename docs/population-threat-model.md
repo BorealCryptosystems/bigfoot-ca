@@ -1,6 +1,6 @@
 # Certificate population threat model
 
-Version 1.2 for the issuer service in Bigfoot CA 0.4.0. This analysis
+Version 1.3 for the issuer service in Bigfoot CA 0.4.0. This analysis
 uses STRIDE to cover the request, approval, signing and inventory paths.
 The protected assets are authority and group identity, authorization,
 key use, issuer selection, signed bytes, revocation state and audit history.
@@ -21,6 +21,7 @@ the host is outside this model.
 | Remediation to return group. Unauthorized transfer or duplicate effect after response loss | Check both decisions. Keep the old receipt, return only a conforming successor and distinguish an uncertain signature from a recorded issuance. | `TestRoutedPopulationRecovery` |
 | Storage to service. Tampering, partial publication or resource exhaustion | Limit physical values, validate manifest, page order and content, and check references before use. Treat an invalid snapshot as a failure. | `TestLogicalRevisionIntegrity`, `TestMovementPageIntegrity`, `TestLogicalRevisionInterrupted` |
 | Administrative queries. Disclosure or misleading totals | Authenticate and scope reads. Validate selectors, paginate, count each DER once per category and keep key roles separate. Account for valid leaves spanning future restrictions and filter rekey advice against applicable rules. | `TestPopulationResidualExposure`, `TestPopulationRenewalAdvice`, `TestPopulationRekeyIntervals`, `TestPopulationAdministrationCLI`, `TestPopulationExposure`, `TestRoutedPopulationIncident` |
+| Correlation of CN, SANs, membership and policy, substitution or oversized replies | Require both read and simulation grants, bind reads to the authority and the page cursor, derive names and fingerprints from signed leaves, bound the retained page and the wire response. No identity rows in aggregate summaries. | `TestPopulationInventoryRights`, `TestPopulationInventorySDK`, `TestPopulationInventoryIdentities`, `TestPopulationInventoryBudget`, `TestPopulationAdministration`, `TestPopulationInventoryOutputEscaping` |
 | Reports to terminals, spreadsheets and browsers. Display tampering, formula interpretation or disclosure | Render only the authorized response page. Escape controls and HTML, neutralize leading formula characters, prohibit active content and retain warnings. Protect output files and import spreadsheet columns as text. | `TestPopulationReportUntrustedLabels`, `TestPopulationReportBoundaries`, `TestPopulationReportFormats`, `TestPopulationAdministrationCLI` |
 
 Incorrect signing or cross-authority access has critical impact. An

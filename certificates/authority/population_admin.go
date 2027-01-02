@@ -34,7 +34,7 @@ func populationRights(g IssuerAdminGrant, in PopulationRequest) bool {
 	switch in.Action {
 	case "plan.list", "plan.show", "group.list", "group.show", "group.history", "group.search", "policy.show", "policy.timeline", "restriction.list", "exception.list":
 		return true
-	case "crypto.summary", "crypto.impact", "policy.evaluate", "policy.audit":
+	case "crypto.summary", "crypto.inventory", "crypto.impact", "policy.evaluate", "policy.audit":
 		return g.SimulatePopulations
 	case "plan.approve":
 		return g.ApprovePopulations
@@ -72,7 +72,7 @@ func (m *IssuerAdministration) Population(ctx context.Context, in PopulationRequ
 	actor := g.actor()
 	who := hex.EncodeToString(actor[:])
 	switch in.Action {
-	case "group.list", "group.show", "group.search", "policy.show", "policy.timeline", "policy.audit", "policy.evaluate", "crypto.summary", "crypto.impact", "restriction.list", "exception.list":
+	case "group.list", "group.show", "group.search", "policy.show", "policy.timeline", "policy.audit", "policy.evaluate", "crypto.summary", "crypto.inventory", "crypto.impact", "restriction.list", "exception.list":
 		if !in.At.IsZero() {
 			v.At = in.At.UTC()
 		}
@@ -207,7 +207,7 @@ func validPopulationFields(in PopulationRequest) bool {
 		allowed = "Cursor"
 	case "group.show", "policy.show", "policy.timeline", "policy.audit":
 		allowed = "Group Cursor At"
-	case "group.search", "crypto.summary", "crypto.impact":
+	case "group.search", "crypto.summary", "crypto.inventory", "crypto.impact":
 		allowed = "Group Cursor At Select Algorithm"
 	case "group.update":
 		allowed = "Group Access Description Reason"

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -99,6 +100,7 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		unauthorized := populationCommandRunner(t, observer)
 		unauthorized(false, "group", "list", "--json")
 		unauthorized(false, "crypto", "impact", "--format=csv")
+		unauthorized(false, "crypto", "inventory", "--format=html")
 		unauthorized(false, "crypto", "summary", "--format=html")
 		approveAndApply := func(draft authority.PopulationView) {
 			t.Helper()
@@ -161,6 +163,32 @@ func TestPopulationAdministrationCLI(t *testing.T) {
 		members := call(true, "group", "search", "--filter=group = \"remediation\" AND family = \"ECDSA\"")
 		require.Len(t, members.Members, 1)
 		require.Equal(t, target, members.Members[0].Current)
+		inventory := call(true, "crypto", "inventory", "--group=remediation", thumb)
+		require.Len(t, inventory.Inventory, 1)
+		item := inventory.Inventory[0]
+		require.Equal(t, target.String(), item.Group)
+		require.Equal(t, "remediation", item.GroupName)
+		require.Equal(t, impact.Exposure[0].Thumbprint, item.Thumbprint)
+		require.Equal(t, "ECDSA-P256", item.Algorithm)
+		for _, command := range []string{"inventory", "impact"} {
+			args := []string{"crypto", command, "--group=remediation", "--algorithm=ECDSA-P256"}
+			for _, format := range []string{"table", "html", "csv"} {
+				data := run(true, append(args, "--format="+format)...)
+				require.Contains(t, string(data), item.Thumbprint)
+				require.Contains(t, string(data), item.Algorithm)
+				require.Contains(t, string(data), "cn")
+				if format == "csv" {
+					records, err := csv.NewReader(bytes.NewReader(data)).ReadAll()
+					require.NoError(t, err)
+					require.Len(t, records, 2)
+					for column, want := range map[string]string{"cn": item.CN, "serial": item.Serial, "issuerDN": item.IssuerDN, "thumbprint": item.Thumbprint, "generation": item.Generation, "groupName": "remediation"} {
+						index := slices.Index(records[0], column)
+						require.GreaterOrEqual(t, index, 0)
+						require.Equal(t, want, records[1][index])
+					}
+				}
+			}
+		}
 		require.Equal(t, draft.Moves, call(true, "group", "history", thumb).Moves)
 		for _, action := range [][]string{
 			{"group", "history", thumb}, {"group", "search", thumb}, {"group", "plan", "list"},

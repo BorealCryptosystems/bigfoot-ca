@@ -27,7 +27,7 @@ func TestPopulationReportFormats(t *testing.T) {
 	for action, field := range map[string]string{
 		"group.list": "name", "group.search": "thumbprint", "group.history": "from", "plan.list": "fingerprint",
 		"restriction.list": "operations", "exception.list": "restrictionId", "policy.audit": "code",
-		"policy.timeline": "window", "crypto.summary": "dimension", "crypto.impact": "serial",
+		"policy.timeline": "window", "crypto.summary": "dimension", "crypto.impact": "serial", "crypto.inventory": "cn",
 	} {
 		t.Run(action, func(t *testing.T) {
 			v := &authority.PopulationView{
@@ -50,6 +50,9 @@ func TestPopulationReportFormats(t *testing.T) {
 					{Serial: "456", Status: "revoked", Expires: now.AddDate(0, 1, 0)},
 				}
 			}
+			if action == "crypto.inventory" {
+				v.Inventory, v.Exposure = v.Exposure, nil
+			}
 			req := authority.PopulationRequest{Action: action, Group: "named", Cursor: "previous"}
 			var buf bytes.Buffer
 			for _, format := range []string{"table", "html", "csv", "json"} {
@@ -70,7 +73,7 @@ func TestPopulationReportFormats(t *testing.T) {
 				switch format {
 				case "table":
 					require.NotContains(t, out, "Administrative details")
-					if action == "crypto.impact" {
+					if action == "crypto.impact" || action == "crypto.inventory" {
 						require.NotContains(t, out, "returnOrigin")
 						require.Contains(t, out, "thumbprint")
 						require.Contains(t, out, "123")
@@ -88,7 +91,7 @@ func TestPopulationReportFormats(t *testing.T) {
 						require.Contains(t, out, "Incomplete inventory")
 						require.Contains(t, out, "Indeterminate")
 					}
-					if action == "crypto.impact" {
+					if action == "crypto.impact" || action == "crypto.inventory" {
 						require.Contains(t, out, "<span>2027-01</span>")
 						require.NotContains(t, out, "<span>2027-02</span>")
 					}
@@ -101,7 +104,7 @@ func TestPopulationReportFormats(t *testing.T) {
 					if action == "crypto.summary" {
 						require.Len(t, rows, 11)
 						require.Contains(t, out, "byProfile,ECDSA,4")
-					} else if action == "crypto.impact" {
+					} else if action == "crypto.impact" || action == "crypto.inventory" {
 						require.Len(t, rows, 3)
 						require.Equal(t, "123", rows[1][slices.Index(rows[0], "serial")])
 						require.Equal(t, "true", rows[1][slices.Index(rows[0], "indeterminate")])
@@ -174,4 +177,26 @@ func TestPopulationReportBoundaries(t *testing.T) {
 	require.Contains(t, out.String(), "Selection incomplete")
 	req.Action = "group.list"
 	require.Error(t, writePopulation(io.Discard, v, "html", req))
+}
+
+func TestPopulationInventoryOutputEscaping(t *testing.T) {
+	item := decision.ExposureItem{CN: "=1+1", Subject: "<script>unsafe</script>", SANs: []string{"URI:https://example.test/a,b", "DNS:example.test"}, IssuerDN: "bad\x1b[31m"}
+	v := &authority.PopulationView{Action: "crypto.inventory", Summary: &decision.ExposureSummary{Complete: true, Total: 1}, Inventory: []decision.ExposureItem{item}}
+	for _, format := range []string{"csv", "html", "table"} {
+		var buf bytes.Buffer
+		require.NoError(t, writePopulation(&buf, v, format, authority.PopulationRequest{Action: v.Action}))
+		require.NotContains(t, buf.String(), "\x1b")
+		switch format {
+		case "html":
+			require.NotContains(t, buf.String(), "<script>")
+			require.Contains(t, buf.String(), "&lt;script&gt;")
+		case "csv":
+			rows, err := csv.NewReader(&buf).ReadAll()
+			require.NoError(t, err)
+			require.Equal(t, "'=1+1", rows[1][slices.Index(rows[0], "cn")])
+			var sans []string
+			require.NoError(t, json.Unmarshal([]byte(rows[1][slices.Index(rows[0], "sans")]), &sans))
+			require.Equal(t, item.SANs, sans)
+		}
+	}
 }

@@ -85,3 +85,14 @@ func TestPopulationRefusalProjection(t *testing.T) {
 	}
 	require.Same(t, fallback, routedRefusal(registry.ErrStore, fallback))
 }
+
+func TestPopulationInventoryRights(t *testing.T) {
+	for _, action := range []string{"crypto.inventory", "crypto.impact", "crypto.summary"} {
+		for _, read := range []bool{false, true} {
+			for _, simulate := range []bool{false, true} {
+				g := IssuerAdminGrant{ReadPopulations: read, SimulatePopulations: simulate}
+				require.Equal(t, read && simulate, populationRights(g, PopulationRequest{Action: action}), action)
+			}
+		}
+	}
+}

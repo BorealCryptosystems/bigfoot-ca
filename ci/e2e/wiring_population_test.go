@@ -21,7 +21,7 @@ var populationCommands = strings.Fields(`
     ca/policy/show ca/policy/timeline ca/policy/evaluate ca/policy/audit ca/policy/set
     ca/policy/clear ca/policy/remove-profile ca/policy/restriction/list
     ca/policy/restriction/set ca/policy/restriction/remove ca/policy/exception/list
-    ca/policy/exception/set ca/policy/exception/revoke ca/crypto/summary ca/crypto/impact
+    ca/policy/exception/set ca/policy/exception/revoke ca/crypto/summary ca/crypto/impact ca/crypto/inventory
 `)
 
 func (i *commandInputs) populationOptions(t *testing.T, pkg string, call *ast.CallExpr, action string, flags map[string]bool, reads map[string]string) string {
@@ -111,7 +111,7 @@ func (r *functionReview) reviewPopulationInterfaces(t *testing.T) {
 	r.add(t, decision, sdkOnly, "public value decoding and algorithm inspection, without certificate issuance or policy changes",
 		"ParsePopulationAlgorithm AlgorithmFamily AlgorithmComponents Window.UnmarshalJSON Restriction.UnmarshalJSON Exemption.UnmarshalJSON")
 	r.add(t, decision, internalOnly, "only an authorized inventory scope can feed the filter, exposure and audit calculators",
-		"NewProfileExposureReport CompileSelection SelectionMatcher.Match SelectionMatcher.Finish InventoryRow.LifetimeSeconds NewExposureReport ExposureReport.Add ExposureReport.RetainPage ExposureReport.Page ExposureReport.Result ExposureReport.ObserveGroup AuditPopulation")
+		"NewProfileExposureReport CompileSelection SelectionMatcher.Match SelectionMatcher.Finish InventoryRow.LifetimeSeconds NewExposureReport ExposureReport.Add ExposureReport.RetainPage ExposureReport.RetainCertificatePage ExposureReport.Page ExposureReport.Result ExposureReport.ObserveGroup AuditPopulation")
 	r.add(t, registry, sdkOnly, "public immutable binding metadata and group identifiers, with no independent mutation",
 		"PolicyValueDigest RevisionSpec.Equal RevisionSpec.PrincipalLimit PopulationCatalog.Resolve PopulationCatalog.Rules DefaultGroupID ValidGroupName PopulationPlan.Fingerprint PopulationError.Error PopulationError.Unwrap")
 	r.add(t, registry, internalOnly, "requests already authorized by the authority own group changes and inventory access",

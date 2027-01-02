@@ -52,6 +52,8 @@ The test checks the signed certificate's 30-day lifetime against the
 original 60-day lifetime. The successor does not inherit the exception.
 An absolute prohibition then blocks the operation.
 
+Use `pop crypto inventory --algorithm ECDSA-P256` to list holder keys
+and compare certificate SHA-256 fingerprints, including unaffected leaves.
 An administrator can inspect possible dependencies with
 `pop crypto impact --algorithm ECDSA-P256`. That broader search can also
 match the issuer. Compare roles before drawing conclusions about holder keys.

@@ -24,6 +24,11 @@ import (
 
 func inventorySample(t *testing.T) (InventoryRow, InventoryRow, time.Time) {
 	t.Helper()
+	return inventoryNamedSample(t, "Service")
+}
+
+func inventoryNamedSample(t *testing.T, cn string) (InventoryRow, InventoryRow, time.Time) {
+	t.Helper()
 	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +54,7 @@ func inventorySample(t *testing.T) (InventoryRow, InventoryRow, time.Time) {
 	generation := uuid.UUID(f.Generation).String()
 	first := func(serial int64) InventoryRow {
 		leaf := &x509.Certificate{
-			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "Service"},
+			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn},
 			NotBefore: f.NotBefore, NotAfter: f.NotAfter,
 			KeyUsage:       x509.KeyUsageDigitalSignature,
 			ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -397,5 +402,56 @@ func TestPopulationProfileExposurePages(t *testing.T) {
 	}
 	if ok, err := m.Match(a); err != nil || !ok {
 		t.Fatal("published CRL changed the leaf decision", err)
+	}
+}
+
+func TestPopulationInventoryIdentities(t *testing.T) {
+	for _, name := range []string{"Service", ""} {
+		a, b, at := inventoryNamedSample(t, name)
+		report := NewExposureReport(at)
+		if err := report.RetainCertificatePage(1, 1, 1<<20, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []InventoryRow{a, a, b} {
+			if err := report.Add(row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s := report.Result(true); s.Total != 2 || s.Rows != 0 || s.Exposed != 0 {
+			t.Fatalf("unexpected counts %+v", s)
+		}
+		page, err := report.Page(1, 1)
+		if err != nil || len(page) != 1 {
+			t.Fatalf("page size %d, error %v", len(page), err)
+		}
+		v := page[0]
+		want := []string{"DNS:Service.Example", "email:Owner@Example.TEST", "IP:2001:db8::1", "URI:https://Service.Example/Case"}
+		if v.Thumbprint != thumb(b) || v.CN != name || v.Serial != "12" || !slices.Equal(v.SANs, want) ||
+			v.IssuerDN != "CN=Issuer" || v.Algorithm != "ECDSA-P256" || v.GroupName != "alpha" ||
+			v.PolicyVersion != 3 || v.IssueWindow != "normal" || v.Action != "none" || !v.IssuedAt.Equal(at) {
+			t.Fatalf("unexpected identity %+v", v)
+		}
+		page[0].SANs[0] = "changed"
+		again, err := report.Page(1, 1)
+		if err != nil || len(again) != 1 || !slices.Equal(again[0].SANs, want) {
+			t.Fatal("aliased page")
+		}
+	}
+}
+
+func TestPopulationInventoryBudget(t *testing.T) {
+	a, _, at := inventorySample(t)
+	report := NewExposureReport(at)
+	if report.RetainCertificatePage(-1, 1, 100, true) == nil || report.RetainCertificatePage(0, 1, 0, true) == nil {
+		t.Fatal("invalid bounds accepted")
+	}
+	if err := report.RetainCertificatePage(0, 1, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if report.Add(a) != ErrInventoryPageSize || report.Result(true).Complete {
+		t.Fatal("oversized row was not refused")
+	}
+	if _, err := report.Page(0, 1); err == nil {
+		t.Fatal("incomplete page returned")
 	}
 }

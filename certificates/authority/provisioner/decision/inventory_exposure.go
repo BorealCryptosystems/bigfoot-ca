@@ -4,6 +4,9 @@
 package decision
 
 import (
+	"crypto/x509"
+	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -12,23 +15,43 @@ import (
 	"github.com/google/uuid"
 )
 
+// ErrInventoryPageSize signals that callers need a smaller page.
+var ErrInventoryPageSize = errors.New("certificate inventory page too large")
+
 // ExposureItem is an administrative, public-only row. Action describes the
 // next policy step to investigate, never an assurance of a usable new key.
 type ExposureItem struct {
-	Thumbprint   string       `json:"thumbprint"`
-	Serial       string       `json:"serial"`
-	Issuer       string       `json:"issuer"`
-	Generation   string       `json:"generation"`
-	Group        string       `json:"group"`
-	Origin       string       `json:"origin,omitempty"`
-	ReturnOrigin string       `json:"returnOrigin,omitempty"`
-	Expires      time.Time    `json:"expires"`
-	Status       string       `json:"status"`
-	Reasons      []string     `json:"reasons,omitempty"`
-	Roles        []CryptoRole `json:"roles,omitempty"`
-	Exceptions   []string     `json:"exceptions,omitempty"`
-	Action       string       `json:"action"`
-	Incomplete   bool         `json:"incomplete"`
+	// CN may be empty. Never synthesize it from a SAN. Each SAN value carries
+	// its X.509 name type and remains a separate array element.
+	CN                 string       `json:"cn"`
+	Subject            string       `json:"subject"`
+	SANs               []string     `json:"sans"`
+	Algorithm          string       `json:"algorithm"`
+	SignerAlgorithm    string       `json:"signerAlgorithm"`
+	SignatureAlgorithm string       `json:"signatureAlgorithm"`
+	IssuerDN           string       `json:"issuerDN"`
+	NotBefore          time.Time    `json:"notBefore"`
+	IssuedAt           time.Time    `json:"issuedAt,omitzero"`
+	GroupName          string       `json:"groupName"`
+	PolicyVersion      uint64       `json:"policyVersion,omitempty"`
+	IssueWindow        string       `json:"issueWindow,omitempty"`
+	RenewWindow        string       `json:"renewWindow,omitempty"`
+	RekeyWindow        string       `json:"rekeyWindow,omitempty"`
+	Conforms           string       `json:"conforms"`
+	Thumbprint         string       `json:"thumbprint"`
+	Serial             string       `json:"serial"`
+	Issuer             string       `json:"issuer"`
+	Generation         string       `json:"generation"`
+	Group              string       `json:"group"`
+	Origin             string       `json:"origin,omitempty"`
+	ReturnOrigin       string       `json:"returnOrigin,omitempty"`
+	Expires            time.Time    `json:"expires"`
+	Status             string       `json:"status"`
+	Reasons            []string     `json:"reasons,omitempty"`
+	Roles              []CryptoRole `json:"roles,omitempty"`
+	Exceptions         []string     `json:"exceptions,omitempty"`
+	Action             string       `json:"action"`
+	Incomplete         bool         `json:"incomplete"`
 }
 
 // ExposureSummary counts each DER once per bucket, even when several
@@ -63,8 +86,8 @@ type ExposureSummary struct {
 	Indeterminate   bool           `json:"indeterminate"`
 }
 
-// ExposureReport scans one fixed, already authorized snapshot. Only public
-// display rows for matches or uncertain facts are retained, never leaf DER.
+// ExposureReport scans one fixed, already authorized snapshot. It retains
+// public display fields for the requested rows, never leaf DER.
 type ExposureReport struct {
 	focus                     Algorithm
 	authority                 string
@@ -73,6 +96,8 @@ type ExposureReport struct {
 	seen, keys, issuers, crls map[string]bool
 	rows                      []ExposureItem
 	pageOnly                  bool
+	inventory                 bool
+	remaining                 int
 	first, limit              int
 	groups                    map[string]bool
 }
@@ -80,7 +105,8 @@ type ExposureReport struct {
 // NewExposureReport fixes a reference time for the whole scan.
 func NewExposureReport(at time.Time) *ExposureReport {
 	return &ExposureReport{
-		failed: !validTime(at),
+		remaining: -1,
+		failed:    !validTime(at),
 		summary: ExposureSummary{
 			At: at.UTC(), ByStatus: map[string]int{}, ByCause: map[string]int{}, ByRole: map[string]int{},
 			ByGroup: map[string]int{}, ByGeneration: map[string]int{}, ByFamily: map[string]int{},
@@ -161,7 +187,77 @@ func (r *ExposureReport) RetainPage(offset, limit int) error {
 		return ErrSelection
 	}
 	r.pageOnly, r.first, r.limit = true, offset, limit
+	r.inventory, r.remaining = false, -1
 	return nil
+}
+
+// RetainCertificatePage selects the population of the page before scanning.
+// inventory includes unaffected certificates. The byte budget bounds total
+// serialized row data retained on behalf of a remote administrative reader.
+func (r *ExposureReport) RetainCertificatePage(offset, limit, maxBytes int, inventory bool) error {
+	if maxBytes <= 0 || r == nil || inventory && r.focus != (Algorithm{}) {
+		return ErrSelection
+	}
+	if err := r.RetainPage(offset, limit); err != nil {
+		return err
+	}
+	r.inventory = inventory
+	r.remaining = maxBytes
+	return nil
+}
+
+// Fill identity fields only for rows on the requested page. The subject
+// profile comes from the parsed SPKI, including when the issuer differs.
+func (e inventoryEntry) describe(item *ExposureItem, at time.Time) {
+	c := e.cert
+	item.CN = c.Subject.CommonName
+	item.Subject = c.Subject.String()
+	item.IssuerDN = c.Issuer.String()
+	item.SANs = make([]string, 0, len(c.DNSNames)+len(c.EmailAddresses)+len(c.IPAddresses)+len(c.URIs))
+	for _, name := range c.DNSNames {
+		item.SANs = append(item.SANs, "DNS:"+name)
+	}
+	for _, mail := range c.EmailAddresses {
+		item.SANs = append(item.SANs, "email:"+mail)
+	}
+	for _, ip := range c.IPAddresses {
+		item.SANs = append(item.SANs, "IP:"+ip.String())
+	}
+	for _, uri := range c.URIs {
+		item.SANs = append(item.SANs, "URI:"+uri.String())
+	}
+	item.NotBefore = c.NotBefore.UTC()
+	item.IssuedAt = e.row.IssuedAt.UTC()
+	item.Algorithm = algorithmLabel(e.row.Subject)
+	item.SignerAlgorithm = algorithmLabel(e.row.Signer)
+	if c.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
+		item.SignatureAlgorithm = c.SignatureAlgorithm.String()
+	}
+	item.GroupName = e.row.GroupName
+	if p := e.row.Rules.Policy; p != nil {
+		item.PolicyVersion = p.Version
+		for _, w := range p.Windows {
+			if !inInterval(at, w.Start, w.End) {
+				continue
+			}
+			switch w.Operation {
+			case Issue:
+				item.IssueWindow = w.ID
+			case Renew:
+				item.RenewWindow = w.ID
+			case Rekey:
+				item.RekeyWindow = w.ID
+			}
+		}
+	}
+	switch e.conforms(at) {
+	case isTrue:
+		item.Conforms = "true"
+	case isFalse:
+		item.Conforms = "false"
+	default:
+		item.Conforms = "unknown"
+	}
 }
 
 // Add processes a single certificate. A rejected row invalidates any claim
@@ -213,19 +309,14 @@ func (r *ExposureReport) Add(row InventoryRow) error {
 	if partial {
 		s.Uncertain++
 	}
-	if len(causes) == 0 && !partial {
+	index := s.Rows
+	if len(causes) > 0 || partial {
+		s.Rows++
+	} else if !r.inventory {
 		return nil
 	}
-	item := ExposureItem{
-		Roles:      focusRoles,
-		Thumbprint: e.fingerprint, Serial: e.cert.SerialNumber.String(), Issuer: row.Issuer, Generation: row.Generation,
-		Group: row.Group, Origin: row.Origin, ReturnOrigin: row.ReturnOrigin, Expires: e.cert.NotAfter.UTC(), Status: e.status,
-		Reasons: causes, Exceptions: grants, Incomplete: partial,
-	}
-	if partial {
-		item.Action = "inspect-dependencies"
-	} else {
-		item.Action = e.action(s.At)
+	if r.inventory {
+		index = s.Total - 1
 	}
 	if len(causes) > 0 {
 		s.Exposed++
@@ -239,6 +330,24 @@ func (r *ExposureReport) Add(row InventoryRow) error {
 		for _, v := range causes {
 			s.ByCause[v]++
 		}
+	}
+	if r.pageOnly && (index < r.first || index-r.first >= r.limit) {
+		return nil
+	}
+	item := ExposureItem{
+		Roles:      focusRoles,
+		Thumbprint: e.fingerprint, Serial: e.cert.SerialNumber.String(), Issuer: row.Issuer, Generation: row.Generation,
+		Group: row.Group, Origin: row.Origin, ReturnOrigin: row.ReturnOrigin, Expires: e.cert.NotAfter.UTC(), Status: e.status,
+		Reasons: causes, Exceptions: grants, Incomplete: partial,
+	}
+	if partial {
+		item.Action = "inspect-dependencies"
+	} else if len(causes) > 0 || e.status != "valid" {
+		item.Action = e.action(s.At)
+	} else {
+		item.Action = "none"
+	}
+	if len(causes) > 0 {
 		for _, rule := range row.Rules.Restrictions {
 			if !slices.Contains(causes, rule.ID) {
 				continue
@@ -250,17 +359,27 @@ func (r *ExposureReport) Add(row InventoryRow) error {
 			}
 		}
 	}
-	if !r.pageOnly || s.Rows >= r.first && s.Rows-r.first < r.limit {
-		r.rows = append(r.rows, item)
+	e.describe(&item, s.At)
+	if r.remaining >= 0 {
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			r.failed = true
+			return ErrSelection
+		}
+		if len(encoded)+1 > r.remaining {
+			r.failed = true
+			return ErrInventoryPageSize
+		}
+		r.remaining -= len(encoded) + 1
 	}
-	s.Rows++
+	r.rows = append(r.rows, item)
 	return nil
 }
 
-// Page returns a detached page of exposed or uncertain certificates in
+// Page returns a detached page of the selected certificate set in
 // snapshot order. Pagination does not change counts or projections.
 func (r *ExposureReport) Page(offset, limit int) ([]ExposureItem, error) {
-	if r == nil || offset < 0 || limit < 1 || limit > 1000 || offset > r.summary.Rows {
+	if r == nil || r.failed || offset < 0 || limit < 1 || limit > 1000 || (!r.inventory && offset > r.summary.Rows) || offset > r.summary.Total {
 		return nil, ErrSelection
 	}
 	if r.pageOnly {
@@ -271,6 +390,7 @@ func (r *ExposureReport) Page(offset, limit int) ([]ExposureItem, error) {
 	}
 	page := slices.Clone(r.rows[offset : offset+min(len(r.rows)-offset, limit)])
 	for i := range page {
+		page[i].SANs = slices.Clone(page[i].SANs)
 		page[i].Reasons = slices.Clone(page[i].Reasons)
 		page[i].Roles = slices.Clone(page[i].Roles)
 		page[i].Exceptions = slices.Clone(page[i].Exceptions)

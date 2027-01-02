@@ -4,6 +4,7 @@
 package ca
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -204,14 +205,45 @@ func renderPopulationReport(w io.Writer, v *authority.PopulationView, format str
 		}
 	case "crypto.summary":
 		r.Title = "Cryptographic inventory"
-	case "crypto.impact":
-		r.columns("Certificate exposure", 5, "serial status expires action thumbprint issuer generation group origin returnOrigin reasons roles exceptions incomplete")
+	case "crypto.impact", "crypto.inventory":
+		title, items := "Certificate exposure", v.Exposure
+		if v.Action == "crypto.inventory" {
+			title, items = "Certificate inventory", v.Inventory
+		}
+		r.columns(title, 8, "serial status expires action thumbprint issuer generation group origin returnOrigin reasons roles exceptions incomplete "+
+			"cn subject sans algorithm signerAlgorithm signatureAlgorithm issuerDN notBefore issuedAt groupName policyVersion issueWindow renewWindow rekeyWindow conforms")
 		months := map[string]int{}
-		for _, e := range v.Exposure {
+		for _, e := range items {
+			sans := strings.Join(e.SANs, " | ")
+			if format == "csv" {
+				encoded, err := json.Marshal(e.SANs)
+				if err != nil {
+					return err
+				}
+				sans = string(encoded)
+			}
+			version := ""
+			if e.PolicyVersion != 0 {
+				version = strconv.FormatUint(e.PolicyVersion, 10)
+			}
 			r.add(e.Serial, e.Status, reportDate(e.Expires), e.Action, e.Thumbprint, e.Issuer, e.Generation, e.Group, e.Origin, e.ReturnOrigin,
-				reportList(e.Reasons), reportList(e.Roles), reportList(e.Exceptions), strconv.FormatBool(e.Incomplete))
+				reportList(e.Reasons), reportList(e.Roles), reportList(e.Exceptions), strconv.FormatBool(e.Incomplete),
+				e.CN, e.Subject, sans, e.Algorithm, e.SignerAlgorithm, e.SignatureAlgorithm, e.IssuerDN, reportDate(e.NotBefore), reportDate(e.IssuedAt), e.GroupName, version, e.IssueWindow, e.RenewWindow, e.RekeyWindow, e.Conforms)
 			if (e.Status == "valid" || e.Status == "future") && !e.Expires.IsZero() {
 				months[e.Expires.UTC().Format("2006-01")]++
+			}
+		}
+		// Keep the existing impact CSV fields in order. Prioritize identity
+		// and the full fingerprint in both human-readable views.
+		if format != "csv" {
+			primary := []string{"cn", "algorithm", "issuerDN", "serial", "expires", "status", "action", "thumbprint"}
+			r.Primary = len(primary)
+			for i, name := range primary {
+				j := slices.Index(r.Columns, name)
+				r.Columns[i], r.Columns[j] = r.Columns[j], r.Columns[i]
+				for _, row := range r.Rows {
+					row[i], row[j] = row[j], row[i]
+				}
 			}
 		}
 		for _, month := range slices.Sorted(maps.Keys(months)) {

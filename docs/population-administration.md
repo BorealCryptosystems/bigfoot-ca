@@ -21,7 +21,7 @@ Use a super administrator bound to the correct authority, administrative identit
 
 Movement, emergency and exception permissions apply to approval and activation too. None of these actions grants a holder the right to issue or sign. The group assignment is checked independently of the holder's authorization and proof of possession.
 
-The CLI sends a single administrative request through the Go SDK. The SDK entry point is `(*ca.AdminClient).PopulationWithContext(ctx, authority.PopulationRequest)`, returning a `*authority.PopulationView` and an error. The wire endpoint is `POST /admin/issuer-populations` with a JSON object and no query. The `action` value is the dotted command, e.g. `group.list`, `policy.evaluate`, `crypto.impact`, `plan.show`, `restriction.set` or `exception.revoke`. The [request and response types](../certificates/authority/population_types.go) define the fields. Reject duplicate or unknown members and use the exact JSON spelling. Each request is bound to the authenticated authority. Never submit private keys or passwords in the action body.
+The CLI sends a single administrative request through the Go SDK. The SDK entry point is `(*ca.AdminClient).PopulationWithContext(ctx, authority.PopulationRequest)`, returning a `*authority.PopulationView` and an error. The wire endpoint is `POST /admin/issuer-populations` with a JSON object and no query. The `action` value is the dotted command, e.g. `group.list`, `policy.evaluate`, `crypto.inventory`, `crypto.impact`, `plan.show`, `restriction.set` or `exception.revoke`. The [request and response types](../certificates/authority/population_types.go) define the fields. Reject duplicate or unknown members and use the exact JSON spelling. Each request is bound to the authenticated authority. Never submit private keys or passwords in the action body.
 
 The examples use Bash from the repository root. Use an **isolated test CA** with an existing ECDSA P-256 leaf and an administrator explicitly granted the appropriate rights. Point the environment variables at the test server, its trusted root and the test administrator's certificate, encrypted key and protected password file. Do not put a password on the command line.
 
@@ -32,6 +32,7 @@ pop() {
     --admin-password-file="$ADMIN_PASSWORD_FILE" --json
 }
 pop group list
+pop crypto inventory --algorithm ECDSA-P256
 pop crypto impact --algorithm ECDSA-P256
 ```
 
@@ -41,7 +42,7 @@ For many results use `--limit` (1 to 1,000, default 100) and pass the returned `
 
 ## Tables and exports
 
-The following commands display a table by default. Pass `--format table`, `--format csv`, `--format html` or `--format json` to select an output. The existing `--json` option is equivalent to `--format json` and conflicts with another explicit format. Single-record inspections, decisions, proposals, approvals and activations retain their detailed output. The SDK and HTTP payloads are unchanged.
+The following commands display a table by default. Pass `--format table`, `--format csv`, `--format html` or `--format json` to select an output. The existing `--json` option is equivalent to `--format json` and conflicts with another explicit format. Single-record inspections, decisions, proposals, approvals and activations retain their detailed output. Formatting runs in the CLI on one typed SDK response. Use the matching CLI and server for detailed certificate reads.
 
 | Commands under `bigfoot ca` | Exported records |
 |---|---|
@@ -49,6 +50,7 @@ The following commands display a table by default. Pass `--format table`, `--for
 | `policy timeline`, `policy audit` | Configured periods or findings |
 | `policy restriction list`, `policy exception list` | Restrictions or exceptions with their scopes and dates |
 | `crypto summary` | Totals, policy exposure bounds and counts by dimension |
+| `crypto inventory` | All selected local certificates, including unaffected, expired and revoked leaves |
 | `crypto impact` | Exposed or uncertain certificates with their status, dependencies and recommended actions |
 
 Use a private output directory and the appropriate administrative identity. The `pop` helper above always requests JSON. These Bash examples use the same credentials with an explicit format.
@@ -61,17 +63,69 @@ report() {
     --admin-password-file="$ADMIN_PASSWORD_FILE"
 }
 report group list
-report crypto summary --format=html > inventory.html
+report crypto summary --format=html > summary.html
+report crypto inventory --group=production --format=html > inventory.html
+report crypto inventory --filter='cn = "service.example"' --format=csv > service.csv
 report crypto impact --group=remediation --format=html > impact.html
 report crypto impact --algorithm=ECDSA-P256 --format=csv > impact.csv
 report policy audit --format=csv > findings.csv
 ```
 
-Each invocation requests **one page**. A table shows the next cursor, HTML shows a continuation section and CSV includes `nextCursor` on the first data row. Follow the pagination rules above. A continuation page may have no next cursor. For `crypto impact`, totals and distributions describe the selection across all pages. Never add these totals across pages. The expiry schedule counts valid and future rows on the displayed page by UTC month. A projected date is an upper bound on exposure under policy. It is not a scheduled migration or revocation. HTML is standalone and script-free. Use the browser print dialog for PDF output.
+Each invocation requests **one page**. A table shows the next cursor, HTML shows a continuation section and CSV includes `nextCursor` on the first data row. Follow the pagination rules above. A continuation page may have no next cursor. For `crypto inventory` and `crypto impact`, totals and distributions describe the selection across all pages. Never add these totals across pages. The expiry schedule counts valid and future rows on the displayed page by UTC month. A projected date is an upper bound on exposure under policy. It is not a scheduled migration or revocation. HTML is standalone and script-free. Use the browser print dialog for PDF output.
 
 CSV uses UTF-8, comma separators, a header and CRLF records. Import identifiers, serial numbers, fingerprints and cursors as text in spreadsheets to avoid rounding and automatic conversion. For `crypto summary`, each row contains a dimension, label and value. The `summary` dimension contains totals. Other dimensions can overlap. The scope, warnings and continuation appear on the first data row. Empty lists produce only column headings. Check the JSON response for metadata on an empty page. An incomplete fingerprint selection fails CSV export. Discard partial output after any command error.
 
 Table and HTML reports are intended for reading. CSV escapes control characters and prefixes potentially formula-like cells with an apostrophe. Spreadsheet applications can reinterpret untrusted text on import or after saving. Use text import and disable formula evaluation. Use JSON for complete data including unmodified labels, arrays, full selection diagnostics and exact policy definitions. An exported table of memberships is different from the single-column selection file accepted by `--input`. Treat all exports as sensitive administrative data.
+
+### Find individual certificates
+
+Use both `readPopulations` and `simulatePopulations` for these read-only actions on
+`POST /admin/issuer-populations`. For example, the JSON body
+`{"action":"crypto.inventory","group":"production","limit":50}` returns the first
+page. The same request in Go uses the authenticated admin client.
+
+```go
+request := authority.PopulationRequest{
+    Action: "crypto.inventory", Group: "production", Limit: 50,
+}
+page, err := client.PopulationWithContext(ctx, request)
+if err != nil {
+    return err
+}
+// Check page.Selection for errors and page.Summary for completeness.
+// Read page.Inventory. If page.Cursor is nonempty, set request.Cursor
+// to that value before fetching the next page.
+```
+
+* `crypto.inventory` returns `inventory` (Go `Inventory`). Its `algorithm`
+  filter selects the exact **subject public key** profile.
+* `crypto.impact` returns `exposure` (Go `Exposure`). Its `algorithm`
+  focus includes matching components and issuer dependencies. Read
+  `roles`, `reasons`, `exceptions` and `incomplete` before acting.
+* Both accept the [same certificate selectors](population-filters.md).
+  `summary.total` counts selected leaves and `summary.rows` counts affected
+  or uncertain leaves. Empty arrays may be omitted. A missing summary on an
+  incomplete exact selection means no result. Inspect `selection`. Use a
+  smaller limit if the page exceeds the administrative size limit (HTTP 413).
+  A changed snapshot or cursor conflict requires a new observation.
+
+Each record identifies the complete DER certificate by its lowercase SHA-256
+`thumbprint` and gives the decimal `serial`. The terminal table includes the
+actual `cn`, subject key `algorithm`, `issuerDN`, expiry, status, suggested
+action and full fingerprint. A dash denotes an empty field. Never use a CN
+as a unique identifier. A SAN-only leaf has an empty CN.
+HTML, CSV and JSON also include the formatted subject DN, typed DNS, email,
+IP and URI names in `sans` (a JSON array in CSV), issuer identifier and
+generation, signer key profile, signature algorithm when recognized, validity
+start and recorded issuance time when available. CSV readers should select
+columns by header. Keep these exports private, including SANs and email addresses.
+
+The current group and its policy version, when configured, are evaluated at
+the report instant. The issue, renew and rekey window IDs can refer to deny
+windows. `conforms` describes the active issuance check as `true`, `false` or
+`unknown`. It grants no authorization. An action of `none` means no exposure
+was identified for that valid leaf under the current assessment. Future
+bounds include the applicable group policies even with a narrower selection.
 
 ## Preview, approve and activate
 

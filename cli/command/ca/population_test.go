@@ -44,7 +44,7 @@ func TestPopulationCommands(t *testing.T) {
 		"policy show", "policy timeline", "policy evaluate", "policy audit", "policy set",
 		"policy clear", "policy remove-profile", "policy restriction list",
 		"policy restriction set", "policy restriction remove", "policy exception list",
-		"policy exception set", "policy exception revoke", "crypto summary", "crypto impact",
+		"policy exception set", "policy exception revoke", "crypto summary", "crypto inventory", "crypto impact",
 		"issuer plan", "policy authority", "policy provisioner", "policy acme",
 	} {
 		t.Run(path, func(t *testing.T) {

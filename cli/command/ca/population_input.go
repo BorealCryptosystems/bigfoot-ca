@@ -244,7 +244,7 @@ func checkPopulationInput(in *authority.PopulationRequest, v map[string]string) 
 		if _, err := issuerParseDigest(in.Fingerprint); err != nil {
 			return err
 		}
-	case "group.search", "group.list", "group.history", "policy.audit", "crypto.summary", "crypto.impact",
+	case "group.search", "group.list", "group.history", "policy.audit", "crypto.summary", "crypto.inventory", "crypto.impact",
 		"restriction.list", "exception.list", "plan.list":
 	default:
 		return errPopulationInput

@@ -6,6 +6,7 @@ package ca
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,9 +72,37 @@ func TestPopulationAdministration(t *testing.T) {
 		preview := call(request{Action: "group.create", Name: "another-preview"})
 		require.Equal(t, first.Revision, preview.Revision)
 		operator.call(t, http.MethodPost, path, more, http.StatusConflict)
+		observer.call(t, http.MethodPost, path, request{Action: "crypto.inventory"}, http.StatusForbidden)
+		operator.call(t, http.MethodPost, path, request{Action: "crypto.inventory", Activate: true}, http.StatusBadRequest)
+		body = operator.call(t, http.MethodPost, path, request{Action: "crypto.inventory"}, http.StatusOK)
+		var inventory authority.PopulationView
+		require.NoError(t, json.Unmarshal(body, &inventory))
+		require.Len(t, inventory.Inventory, 1)
+		require.Empty(t, inventory.Exposure)
+		req := request{Action: "crypto.inventory"}
+		require.NoError(t, checkCertificatePage(req, &inventory))
+		bad := inventory
+		bad.Exposure = inventory.Inventory
+		require.Error(t, checkCertificatePage(req, &bad))
+		bad = inventory
+		bad.Inventory = nil
+		require.Error(t, checkCertificatePage(req, &bad))
+		bad = inventory
+		bad.Inventory = []decision.ExposureItem{inventory.Inventory[0]}
+		bad.Inventory[0].Thumbprint = "truncated"
+		require.Error(t, checkCertificatePage(req, &bad))
+		missing := call(request{Action: "crypto.inventory", Select: decision.SelectionFilter{Thumbprint: strings.Repeat("a", 64)}})
+		require.Nil(t, missing.Summary)
+		require.Empty(t, missing.Inventory)
+		require.Len(t, missing.Selection.Unknown, 1)
+		require.Empty(t, call(request{Action: "crypto.inventory", Algorithm: "ML-DSA-44"}).Inventory)
 		impact := call(request{Action: "crypto.impact", Algorithm: "ECDSA-P256"})
 		require.Len(t, impact.Exposure, 1)
 		item := impact.Exposure[0]
+		require.Equal(t, inventory.Inventory[0].CN, item.CN)
+		require.Equal(t, inventory.Inventory[0].Thumbprint, item.Thumbprint)
+		require.Equal(t, inventory.Inventory[0].SANs, item.SANs)
+		require.Equal(t, "ECDSA-P256", item.Algorithm)
 		require.Equal(t, direct.Groups[0].ID.String(), item.Group)
 		require.Greater(t, len(item.Roles), 1)
 		selector := decision.SelectionFilter{Thumbprint: item.Thumbprint}

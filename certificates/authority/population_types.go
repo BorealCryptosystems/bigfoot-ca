@@ -65,6 +65,7 @@ type PopulationView struct {
 	Selection    *decision.SelectionReport        `json:"selection,omitempty"`
 	Decision     *decision.PopulationDecision     `json:"decision,omitempty"`
 	Summary      *decision.ExposureSummary        `json:"summary,omitempty"`
+	Inventory    []decision.ExposureItem          `json:"inventory,omitempty"`
 	Exposure     []decision.ExposureItem          `json:"exposure,omitempty"`
 	Cursor       string                           `json:"cursor,omitempty"`
 	Assumptions  []string                         `json:"assumptions,omitempty"`

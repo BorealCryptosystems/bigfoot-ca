@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority"
+	"github.com/BorealCryptosystems/bigfoot-ca/certificates/authority/provisioner/decision"
 	"github.com/BorealCryptosystems/bigfoot-ca/certificates/db/registry"
 )
 
@@ -28,5 +29,24 @@ func issuerPopulations(m *authority.IssuerAdministration, r *http.Request) (any,
 		}
 		return nil, registry.ErrInvalid
 	}
-	return m.Population(r.Context(), input)
+	view, err := m.Population(r.Context(), input)
+	if errors.Is(err, decision.ErrInventoryPageSize) {
+		return nil, &http.MaxBytesError{Limit: authority.IssuerPlanImportLimit}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if input.Action == "crypto.inventory" || input.Action == "crypto.impact" {
+		// Rows are bounded while scanning. Include metadata and the encoder's
+		// trailing newline before sending a response the SDK cannot consume.
+		body, err := json.Marshal(view)
+		if err != nil {
+			return nil, err
+		}
+		if len(body)+1 > authority.IssuerPlanImportLimit {
+			return nil, &http.MaxBytesError{Limit: authority.IssuerPlanImportLimit}
+		}
+		return json.RawMessage(body), nil
+	}
+	return view, nil
 }

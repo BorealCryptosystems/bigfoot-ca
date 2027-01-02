@@ -241,7 +241,8 @@ be combined with `--mtc-config`. No remote inventory/admin route is added.
 
 The local report and the [certificate group inventory](population-filters.md)
 have different inputs. Authorized administrators can query the latter with
-`bigfoot ca group search` and `bigfoot ca crypto impact`. The inventory reads
+`bigfoot ca group search`, [`bigfoot ca crypto inventory`](population-administration.md#find-individual-certificates)
+and `bigfoot ca crypto impact`. The inventory reads
 verified results in the selected authority. It excludes pending work, uncertain
 effects without a receipt, third-party leaves and fleet discovery. A key shared
 by multiple certificates can yield multiple rows. Deduplication uses the

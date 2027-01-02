@@ -71,6 +71,7 @@ func populationPolicyCommand(base cli.Command) cli.Command {
 func populationCryptoCommand() cli.Command {
 	return cli.Command{Name: "crypto", Usage: "inspect algorithm use and exposure", Subcommands: cli.Commands{
 		populationCommand("crypto.summary", "summarize certificate and issuer dependencies", "", "group at thumbprint input filter format"),
+		populationCommand("crypto.inventory", "list registered certificates including unaffected certificates", "", "group at algorithm thumbprint input filter format"),
 		populationCommand("crypto.impact", "list certificate exposure without changing any policy", "", "group at algorithm thumbprint input filter format"),
 	}}
 }

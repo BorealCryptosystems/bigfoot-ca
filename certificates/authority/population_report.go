@@ -209,7 +209,7 @@ func populationReport(ctx context.Context, s *registry.Store, c registry.Populat
 			}
 		}
 		return populationSlice(page, v, findings, &v.Findings)
-	case "crypto.summary", "crypto.impact":
+	case "crypto.summary", "crypto.inventory", "crypto.impact":
 		return page.exposure(ctx, s, c, groups, groupID, in, v)
 	case "restriction.list":
 		var items []decision.Restriction
@@ -294,23 +294,30 @@ func (p *populationPage) exposure(ctx context.Context, s *registry.Store, c regi
 		}
 		v.Assumptions = append(v.Assumptions, "Certificate counts cover the selection. Future bounds include all policies within the requested group scope.")
 	}
+	inventory := in.Action == "crypto.inventory"
+	var subject decision.Algorithm
 	report := decision.NewExposureReport(v.At)
 	if in.Algorithm != "" {
 		alg, err := decision.ParsePopulationAlgorithm(in.Algorithm)
 		if err != nil {
 			return registry.ErrInvalid
 		}
-		report, err = decision.NewProfileExposureReport(v.At, alg)
-		if err != nil {
-			return registry.ErrInvalid
+		if inventory {
+			subject = alg
+			v.Assumptions = append(v.Assumptions, "The algorithm filter selects the exact subject key profile. Future bounds cover the group policy.")
+		} else {
+			report, err = decision.NewProfileExposureReport(v.At, alg)
+			if err != nil {
+				return registry.ErrInvalid
+			}
+			v.Assumptions = append(v.Assumptions, "The algorithm filter reports matches, including components. A match alone does not establish compromise.")
 		}
-		v.Assumptions = append(v.Assumptions, "The algorithm filter reports matches, including components. A match alone does not establish compromise.")
 	}
 	limit := p.limit
 	if in.Action == "crypto.summary" {
 		limit = 0
 	}
-	if err := report.RetainPage(p.offset, limit); err != nil {
+	if err := report.RetainCertificatePage(p.offset, limit, IssuerPlanImportLimit, inventory); err != nil {
 		return registry.ErrInvalid
 	}
 	for _, g := range groups {
@@ -322,6 +329,9 @@ func (p *populationPage) exposure(ctx context.Context, s *registry.Store, c regi
 		}
 	}
 	if err := p.scan(ctx, s, v, groupID, func(_ registry.CertificateMembership, row decision.InventoryRow) error {
+		if subject != (decision.Algorithm{}) && row.Subject != subject {
+			return nil
+		}
 		if matcher != nil {
 			matched, err := matcher.Match(row)
 			if err != nil {
@@ -332,6 +342,9 @@ func (p *populationPage) exposure(ctx context.Context, s *registry.Store, c regi
 			}
 		}
 		if err := report.Add(row); err != nil {
+			if errors.Is(err, decision.ErrInventoryPageSize) {
+				return err
+			}
 			return registry.ErrStore
 		}
 		return nil
@@ -351,15 +364,23 @@ func (p *populationPage) exposure(ctx context.Context, s *registry.Store, c regi
 	if in.Action == "crypto.summary" {
 		return p.finish(v, 0)
 	}
-	if _, _, err := p.bounds(summary.Rows); err != nil {
+	total := summary.Rows
+	if inventory {
+		total = summary.Total
+	}
+	if _, _, err := p.bounds(total); err != nil {
 		return err
 	}
 	items, err := report.Page(p.offset, p.limit)
 	if err != nil {
 		return registry.ErrInvalid
 	}
-	v.Exposure = items
-	return p.finish(v, summary.Rows)
+	if inventory {
+		v.Inventory = items
+	} else {
+		v.Exposure = items
+	}
+	return p.finish(v, total)
 }
 
 func (p *populationPage) simulate(ctx context.Context, s *registry.Store, c registry.PopulationCatalog, g registry.CertificateGroup,

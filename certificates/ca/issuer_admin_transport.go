@@ -166,7 +166,7 @@ func decodeIssuerAdminSuccess(data []byte, output any) error {
 	switch output.(type) {
 	case *authority.PopulationView:
 		required = []string{"authority", "revision", "at", "action"}
-		optional = []string{"fingerprint", "plan", "plans", "approval", "activation", "groups", "counts", "members", "moves", "before", "restrictions", "exceptions", "findings", "timeline", "selection", "decision", "summary", "exposure", "cursor", "assumptions"}
+		optional = []string{"fingerprint", "plan", "plans", "approval", "activation", "groups", "counts", "members", "moves", "before", "restrictions", "exceptions", "findings", "timeline", "selection", "decision", "summary", "inventory", "exposure", "cursor", "assumptions"}
 	case *authority.IssuerPlanView:
 		required = []string{"name", "id", "version", "authority", "epoch", "base", "previous", "state", "intent", "adopted"}
 		optional = []string{"rehearsal", "draftCRL", "authorization", "evidenceSHA256", "approvalSHA256", "requiredReplicas", "localReplica", "currentLocalObligations", "anchorSHA256", "publicKeySHA256", "csr", "before", "after", "fingerprint", "candidate", "revision"}

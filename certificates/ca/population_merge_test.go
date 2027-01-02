@@ -84,3 +84,58 @@ func TestPopulationMergeRevoked(t *testing.T) {
 		require.Equal(t, first.id, revoked.Members[0].Issuance)
 	}})
 }
+
+func TestPopulationInventorySDK(t *testing.T) {
+	exerciseIssuerAdministration(t, false, "", issuerAdminTestOptions{merge: func(operator issuerAPIClient, native transitionClient, first observedLeaf) {
+		second := native.issue(t, "second.example", false, uuid.Nil, http.StatusCreated)
+		expected := map[string]observedLeaf{}
+		for _, leaf := range []observedLeaf{first, second} {
+			expected[fmt.Sprintf("%x", sha256.Sum256(leaf.cert.Raw))] = leaf
+		}
+		in := authority.PopulationRequest{Action: "crypto.inventory", Limit: 1}
+		var previous *authority.PopulationView
+		for i := 0; i < 2; i++ {
+			v, err := operator.credentials.PopulationWithContext(t.Context(), in)
+			require.NoError(t, err)
+			require.Len(t, v.Inventory, 1)
+			require.Empty(t, v.Exposure)
+			require.Equal(t, 2, v.Summary.Total)
+			require.Zero(t, v.Summary.Rows)
+			item := v.Inventory[0]
+			leaf, ok := expected[item.Thumbprint]
+			require.True(t, ok)
+			delete(expected, item.Thumbprint)
+			require.Equal(t, leaf.cert.Subject.CommonName, item.CN)
+			require.Equal(t, leaf.cert.Subject.String(), item.Subject)
+			require.Equal(t, leaf.cert.Issuer.String(), item.IssuerDN)
+			require.Equal(t, leaf.cert.SerialNumber.String(), item.Serial)
+			require.Equal(t, leaf.cert.NotAfter.UTC(), item.Expires)
+			for _, name := range leaf.cert.DNSNames {
+				require.Contains(t, item.SANs, "DNS:"+name)
+			}
+			if i == 0 {
+				require.NotEmpty(t, v.Cursor)
+				previous = v
+				in.Cursor = v.Cursor
+				altered := in
+				altered.Action = "crypto.impact"
+				_, err = operator.credentials.PopulationWithContext(t.Context(), altered)
+				require.Error(t, err)
+			} else {
+				require.Empty(t, v.Cursor)
+				require.Equal(t, previous.At, v.At)
+			}
+		}
+		native.post(t, "revoke", first.id.String(), map[string]any{}, map[string]any{
+			"issuanceId": first.id.String(), "serial": first.cert.SerialNumber.String(), "passive": true, "reasonCode": 1,
+		}, http.StatusOK)
+		_, err := operator.credentials.PopulationWithContext(t.Context(), in)
+		require.Error(t, err)
+		in.Cursor = ""
+		in.Select.Thumbprint = fmt.Sprintf("%x", sha256.Sum256(first.cert.Raw))
+		revoked, err := operator.credentials.PopulationWithContext(t.Context(), in)
+		require.NoError(t, err)
+		require.Len(t, revoked.Inventory, 1)
+		require.Equal(t, "revoked", revoked.Inventory[0].Status)
+	}})
+}
